@@ -366,3 +366,70 @@ async fn scratch_root_leases_recovery_and_unrelated_entries_are_preserved() {
     assert!(scratch_root::Root::open(path.clone()).await.is_err());
     assert!(temporary.path().exists());
 }
+
+#[tokio::test]
+async fn local_non_git_workspace_omits_without_spawning_git() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = temporary.path().join("plain-dir");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("notes.txt"), "not a git repo\n").unwrap();
+    let scratch_dir = temporary.path().join("scratch");
+    let root = scratch_root::Root::open(scratch_dir).await.unwrap();
+
+    let runtime = Runtime::default();
+    let process = runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked(
+                "process",
+                "test",
+                UpdateMode::Replayable,
+                Arc::new(rsi_process_local::ProcessLocalFactory),
+            ),
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sandbox: Arc<dyn rsi_sandbox::Sandbox> = Arc::new(CountedSandbox {
+        inner: Arc::new(TestSandbox),
+        calls: calls.clone(),
+    });
+    let files = Arc::new(rsi_files::LocalFiles::new().unwrap());
+    let quota = Arc::new(tokio::sync::Semaphore::new(64 * 1024 * 1024));
+    let tasks = TaskTracker::new();
+    let git = Git {
+        program: "/usr/bin/git".into(),
+        files: files.clone(),
+        process: runtime.root().lookup_local::<ProcessContract>().unwrap(),
+        sandbox,
+        quota,
+        tasks: tasks.clone(),
+    };
+    let stop = CancellationToken::new();
+    let mut scratch = git.scratch();
+    for _ in 0..45 {
+        let capture = git
+            .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+            .await
+            .unwrap();
+        assert_eq!(
+            capture.omissions,
+            vec![rsi_workspace_review_api::Omission {
+                kind: OmissionKind::NonGit,
+                count: 1
+            }]
+        );
+    }
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "non-Git local workspace must never spawn git subprocesses"
+    );
+    drop((scratch, git));
+    tasks.close();
+    tasks.wait().await;
+    files.close().await;
+    assert!(process.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}

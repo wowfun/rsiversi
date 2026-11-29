@@ -93,19 +93,22 @@ impl Driver {
                 return;
             }
         };
-        let began = match &interval {
-            Some(interval) => observation::begin(interval, stop, deadline).await,
-            None => true,
-        };
         drop(preparation_guard);
+        let flight = interval
+            .as_ref()
+            .map(|interval| observation::BeginFlight::spawn(interval.clone(), stop, deadline));
         let drive = self.run_observed_claim(&mut claim, stop);
-        if let Some(interval) = &interval {
+        if let Some(flight) = &flight {
             observation::FIRST_TOOL
-                .scope(std::cell::Cell::new(Some(interval.clone())), drive)
+                .scope(std::cell::Cell::new(Some(flight.clone())), drive)
                 .await;
         } else {
             drive.await;
         }
+        let began = match &flight {
+            Some(flight) => flight.finish_after_drive().await,
+            None => true,
+        };
         // Only observation ownership is dropped; Tools retains uncertain effects.
         let unconfirmed = self
             .active_tools

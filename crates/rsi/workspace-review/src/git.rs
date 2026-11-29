@@ -211,14 +211,20 @@ impl Git {
             "--",
             ".",
         ];
-        let Some(execution) = execution else {
-            return self.run(workspace, None, ARGS, vec![], stop).await;
-        };
         if stop.is_cancelled() {
             return Err(OmissionKind::Deadline);
         }
+        let Some(execution) = execution else {
+            if !has_local_git_repository(workspace) {
+                return Err(OmissionKind::NonGit);
+            }
+            return self.run(workspace, None, ARGS, vec![], stop).await;
+        };
         let program = match execution.binding().location() {
             ExecutionLocation::Local => {
+                if !has_local_git_repository(workspace) {
+                    return Err(OmissionKind::NonGit);
+                }
                 execution
                     .resolve_local_program(ResolvedProgram {
                         program: self.program.clone(),
@@ -764,6 +770,12 @@ async fn collected(process: ManagedProcess, stop: &CancellationToken) -> Result<
         return Err(OmissionKind::Limit);
     }
     Ok(output.bytes)
+}
+
+fn has_local_git_repository(workspace: &Path) -> bool {
+    workspace
+        .ancestors()
+        .any(|dir| dir.join(".git").symlink_metadata().is_ok())
 }
 
 fn arguments(args: &[&str]) -> Vec<String> {

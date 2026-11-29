@@ -110,8 +110,12 @@ it never authorizes replay of that source's Tools. Kernel startup recovery still
 interrupts unfinished Turns after process loss.
 
 `observe_execution` defaults to false. When enabled, the exact injected
-`ExecutionObserver` is a required dependency. Executor awaits interval begin before
-Job preparation or other effects. After releasing its drive guard it transfers
+`ExecutionObserver` is a required dependency. Executor admits the observation
+interval before Job preparation or other effects, launches interval begin
+concurrently so model requests proceed without waiting on baseline capture, and
+awaits baseline completion before the first Tool effect (cancelling an unneeded
+in-flight baseline if the Turn finishes with no Tool activity). After releasing
+its drive guard it transfers
 interval end to a bounded owned task, so observation no longer retains an execution
 lane. Admission failure
 fails the claim before effects; baseline/end failure does not rewrite the Turn

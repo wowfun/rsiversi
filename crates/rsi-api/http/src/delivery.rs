@@ -29,6 +29,7 @@ pub(crate) struct Delivery {
     flush: Option<Arc<Flush>>,
 }
 impl Delivery {
+    #[cfg(test)]
     pub fn new(permit: OwnedSemaphorePermit, flush: Option<Arc<Flush>>) -> Arc<Self> {
         Arc::new(Self {
             admission: Mutex::new(Some(Retained {
@@ -38,7 +39,7 @@ impl Delivery {
             flush,
         })
     }
-    pub fn for_h2(activity: &Arc<Activity>, flush: Arc<Flush>) -> Option<Arc<Self>> {
+    pub fn for_stream(activity: &Arc<Activity>, flush: Arc<Flush>) -> Option<Arc<Self>> {
         let (permit, lease) = activity.start()?;
         Some(Arc::new(Self {
             admission: Mutex::new(Some(Retained {
@@ -131,8 +132,18 @@ pub(crate) struct Flush {
 struct FlushState {
     closed: bool,
     pending: Vec<Retained>,
+    upgraded: Option<Arc<Delivery>>,
 }
 impl Flush {
+    pub fn retain_until_close(&self, delivery: Arc<Delivery>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.closed {
+            state.upgraded = Some(delivery);
+        }
+    }
     fn defer(&self, admission: Retained) {
         let mut state = self
             .state
@@ -147,15 +158,16 @@ impl Flush {
         }
     }
     fn release(&self, close: bool) {
-        let pending = {
+        let (pending, upgraded) = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.closed |= close;
-            std::mem::take(&mut state.pending)
+            let upgraded = if close { state.upgraded.take() } else { None };
+            (std::mem::take(&mut state.pending), upgraded)
         };
-        drop(pending);
+        drop((pending, upgraded));
         if !close
             && let Some(activity) = self
                 .activity
@@ -424,7 +436,7 @@ mod tests {
         let slots = Arc::new(Semaphore::new(1));
         let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
         let flush = Arc::new(Flush::default());
-        let delivery = Delivery::for_h2(&activity, flush.clone()).unwrap();
+        let delivery = Delivery::for_stream(&activity, flush.clone()).unwrap();
         tokio::time::advance(std::time::Duration::from_secs(11)).await;
         assert!(activity.expired().now_or_never().is_none());
         drop(delivery);
@@ -506,7 +518,7 @@ mod tests {
         let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
         let flush = Arc::new(Flush::default());
         activity.track_flush(&flush);
-        let delivery = Delivery::for_h2(&activity, flush.clone()).unwrap();
+        let delivery = Delivery::for_stream(&activity, flush.clone()).unwrap();
         delivery.begin_body(true);
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
         sender.send(Bytes::from_static(b": ready\n\n")).unwrap();
@@ -551,7 +563,7 @@ mod tests {
         for streaming in [false, true] {
             let slots = Arc::new(Semaphore::new(1));
             let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
-            let delivery = Delivery::for_h2(&activity, Arc::new(Flush::default())).unwrap();
+            let delivery = Delivery::for_stream(&activity, Arc::new(Flush::default())).unwrap();
             delivery.begin_body(streaming);
             tokio::time::advance(std::time::Duration::from_secs(30)).await;
             assert!(activity.expired().now_or_never().is_some());

@@ -1,6 +1,5 @@
 use crate::{
     access::Access,
-    delivery::Delivery,
     server::{State, serve_connection},
 };
 #[cfg(windows)]
@@ -80,14 +79,7 @@ impl LocalHttpService {
             .clone()
             .try_acquire_owned()
             .map_err(|_| ApiError::Capacity)?;
-        serve_connection(
-            stream,
-            self.state.clone(),
-            stop,
-            Delivery::new(handshake, None),
-            None,
-        )
-        .await;
+        serve_connection(stream, self.state.clone(), stop, handshake, None, false).await;
         Ok(())
     }
 

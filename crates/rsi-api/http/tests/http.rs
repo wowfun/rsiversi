@@ -974,7 +974,7 @@ async fn chunked_requests_retain_received_bytes_instead_of_each_operation_maximu
     for expected in 1..=2 {
         let mut peer = TcpStream::connect(harness.address).await.unwrap();
         let headers = format!(
-            "POST /api/v2/rsi-api-protocol/5/test/chunked/1/read HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n",
+            "POST /api/v2/rsi-api-protocol/5/test/chunked/1/read HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n",
             harness.address,
             harness.epoch.as_str()
         );
@@ -1841,7 +1841,7 @@ async fn listener_recovers_from_descriptor_pressure_and_can_stop_during_backoff(
         // Queue a real connection without yielding to accept, then exhaust this
         // isolated subprocess's descriptors before its next scheduler turn.
         let mut peer = std::net::TcpStream::connect(harness.address).unwrap();
-        std::io::Write::write_all(&mut peer, format!("POST /api/v2/rsi-api-protocol/5/connection/describe/1/read HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nContent-Type: application/json\r\nContent-Length: 18\r\n\r\n{{\"wire_version\":2}}", harness.address).as_bytes()).unwrap();
+        std::io::Write::write_all(&mut peer, format!("POST /api/v2/rsi-api-protocol/5/connection/describe/1/read HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 18\r\n\r\n{{\"wire_version\":2}}", harness.address).as_bytes()).unwrap();
         peer.set_nonblocking(true).unwrap();
         let mut peer = TcpStream::from_std(peer).unwrap();
         let limits = rustix::process::getrlimit(rustix::process::Resource::Nofile);

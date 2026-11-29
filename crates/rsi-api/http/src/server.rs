@@ -219,6 +219,7 @@ impl HttpServer {
                         retry_at = Some(shared.execution.deadline_after(Duration::from_millis(100)));
                         continue;
                     };
+                    let _ = socket.set_nodelay(true);
                     retry_at = None;
                     let Ok(permit) = connections.clone().try_acquire_owned() else { shared.diagnostics.connection_failure(); continue; };
                     let Ok(handshake) = handshakes.clone().try_acquire_owned() else { shared.diagnostics.connection_failure(); continue; };
@@ -236,10 +237,10 @@ impl HttpServer {
                                 if stream.get_ref().1.alpn_protocol() == Some(b"h2") {
                                     serve_h2(stream, state, stop, handshake, peer).await;
                                 } else {
-                                    serve_connection(stream, state, stop, Delivery::new(handshake, None), Some(peer)).await;
+                                    serve_connection(stream, state, stop, handshake, Some(peer), true).await;
                                 }
                             } else { state.diagnostics.tls_failure(); }
-                        } else { serve_connection(socket, state, stop, Delivery::new(handshake, None), Some(peer)).await; }
+                        } else { serve_connection(socket, state, stop, handshake, Some(peer), true).await; }
                     }));
                 }
             }
@@ -262,44 +263,70 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
     socket: T,
     state: Arc<State>,
     stop: CancellationToken,
-    connection: Arc<Delivery>,
+    idle_permit: tokio::sync::OwnedSemaphorePermit,
     peer: Option<SocketAddr>,
+    keep_alive: bool,
 ) {
     let diagnostics = state.diagnostics.clone();
-    let socket = crate::bounded_io::WriteBound::new(socket, state.execution.clone());
-    // Hyper may drop the Body after queuing its last frame, before writing it.
-    let delivery = connection.clone();
+    let flush = Arc::new(Flush::default());
+    let socket = FlushIo::new(
+        crate::bounded_io::WriteBound::new(socket, state.execution.clone()),
+        flush.clone(),
+    );
+    let activity = crate::delivery::Activity::new(state.unclassified.clone(), idle_permit);
+    activity.track_flush(&flush);
+    let requests = activity.clone();
     let upgraded = Arc::new(std::sync::Mutex::new(None));
     let pending = upgraded.clone();
     let owner = state.clone();
     let service = service_fn(move |request| {
         let state = state.clone();
-        let connection = connection.clone();
         let pending = pending.clone();
+        let flush = flush.clone();
+        let delivery = Delivery::for_stream(&requests, flush.clone());
         async move {
-            let application_route = state
-                .upstream
-                .as_ref()
-                .is_some_and(|u| u.current().owns(request.uri().path()));
-            let mut response = if !application_route && crate::browser_stream::is_upgrade(&request)
-            {
-                match crate::browser_stream::prepare(&state, request, &connection).await {
-                    Ok((response, socket)) => {
-                        *pending.lock().expect("upgrade slot poisoned") = Some(socket);
-                        state.decorate(response, http::Version::HTTP_11)
+            let response = if let Some(delivery) = delivery {
+                let application_route = state
+                    .upstream
+                    .as_ref()
+                    .is_some_and(|u| u.current().owns(request.uri().path()));
+                let mut response =
+                    if !application_route && crate::browser_stream::is_upgrade(&request) {
+                        match crate::browser_stream::prepare(&state, request, &delivery).await {
+                            Ok((response, socket)) => {
+                                *pending.lock().expect("upgrade slot poisoned") = Some(socket);
+                                state.decorate(response, http::Version::HTTP_11)
+                            }
+                            Err(error) => state.decorate(failure(error), http::Version::HTTP_11),
+                        }
+                    } else {
+                        state.response(request, &delivery, peer).await
+                    };
+                if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+                    flush.retain_until_close(delivery);
+                    response
+                } else {
+                    if !keep_alive {
+                        response
+                            .headers_mut()
+                            .insert("connection", http::HeaderValue::from_static("close"));
                     }
-                    Err(error) => state.decorate(failure(error), http::Version::HTTP_11),
+                    delivery.begin_body(
+                        response
+                            .headers()
+                            .get(http::header::CONTENT_TYPE)
+                            .is_some_and(|value| value == "text/event-stream"),
+                    );
+                    response.map(|body| delivery.body(body))
                 }
             } else {
-                state.response(request, &connection, peer).await
-            };
-            // Permit the upgrade handshake; ordinary HTTP/1 exchanges still
-            // own exactly one connection and never enter an idle keepalive pool.
-            if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+                let mut response =
+                    state.decorate(failure(ApiError::Capacity), http::Version::HTTP_11);
                 response
                     .headers_mut()
                     .insert("connection", http::HeaderValue::from_static("close"));
-            }
+                response
+            };
             Ok::<_, Infallible>(response)
         }
     });
@@ -309,20 +336,26 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
         .header_read_timeout(Duration::from_secs(10))
         .max_buf_size(32 * 1024)
         .max_headers(64)
-        .keep_alive(true)
+        .keep_alive(keep_alive)
         .writev(true);
-    tokio::select! {
-        biased;
-        () = stop.cancelled() => {},
-        result = builder.serve_connection(TokioIo::new(socket), service).with_upgrades() => {
-            if result.is_err() { diagnostics.connection_failure(); }
-        },
+    {
+        let connection = builder
+            .serve_connection(TokioIo::new(socket), service)
+            .with_upgrades();
+        tokio::pin!(connection);
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => {},
+            result = &mut connection => {
+                if result.is_err() { diagnostics.connection_failure(); }
+            },
+            () = activity.expired() => {},
+        }
     }
     let pending = upgraded.lock().expect("upgrade slot poisoned").take();
     if let Some(pending) = pending {
         pending.run(owner, stop).await;
     }
-    drop(delivery);
 }
 
 async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
@@ -344,7 +377,7 @@ async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let requests = activity.clone();
     let service = service_fn(move |request: Request<Incoming>| {
         let state = state.clone();
-        let delivery = Delivery::for_h2(&requests, flush.clone());
+        let delivery = Delivery::for_stream(&requests, flush.clone());
         async move {
             let response = if let Some(delivery) = delivery {
                 let response = state.response(request, &delivery, Some(peer)).await;

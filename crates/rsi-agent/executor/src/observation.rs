@@ -12,18 +12,92 @@ use tokio_util::task::TaskTracker;
 
 pub(super) const OBSERVATION_WAIT: Duration = Duration::from_secs(30);
 
+pub(super) struct BeginFlight {
+    interval: Arc<dyn ExecutionInterval>,
+    begin_stop: CancellationToken,
+    task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<bool>>>,
+    began: AtomicBool,
+    tool_called: AtomicBool,
+}
+
+impl BeginFlight {
+    pub(super) fn spawn(
+        interval: Arc<dyn ExecutionInterval>,
+        retirement: &CancellationToken,
+        deadline: Instant,
+    ) -> Arc<Self> {
+        let begin_stop = retirement.child_token();
+        let task_stop = begin_stop.clone();
+        let task_interval = interval.clone();
+        let task = tokio::spawn(async move { begin(&task_interval, &task_stop, deadline).await });
+        Arc::new(Self {
+            interval,
+            begin_stop,
+            task: tokio::sync::Mutex::new(Some(task)),
+            began: AtomicBool::new(false),
+            tool_called: AtomicBool::new(false),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn immediate(interval: Arc<dyn ExecutionInterval>, began: bool) -> Arc<Self> {
+        Arc::new(Self {
+            interval,
+            begin_stop: CancellationToken::new(),
+            task: tokio::sync::Mutex::new(None),
+            began: AtomicBool::new(began),
+            tool_called: AtomicBool::new(false),
+        })
+    }
+
+    async fn await_begin(&self, retirement: &CancellationToken) -> bool {
+        let mut guard = self.task.lock().await;
+        let Some(mut handle) = guard.take() else {
+            return self.began.load(Ordering::Acquire);
+        };
+        let ok = tokio::select! {
+            biased;
+            () = retirement.cancelled() => {
+                self.begin_stop.cancel();
+                handle.await.unwrap_or(false)
+            }
+            result = &mut handle => result.unwrap_or(false),
+        };
+        self.began.store(ok, Ordering::Release);
+        ok
+    }
+
+    pub(super) async fn finish_after_drive(&self) -> bool {
+        let mut guard = self.task.lock().await;
+        let Some(handle) = guard.take() else {
+            return self.began.load(Ordering::Acquire);
+        };
+        if !handle.is_finished() && !self.tool_called.load(Ordering::Acquire) {
+            self.begin_stop.cancel();
+        }
+        let ok = handle.await.unwrap_or(false);
+        self.began.store(ok, Ordering::Release);
+        ok
+    }
+}
+
 tokio::task_local! {
-    pub(super) static FIRST_TOOL: std::cell::Cell<Option<Arc<dyn ExecutionInterval>>>;
+    pub(super) static FIRST_TOOL: std::cell::Cell<Option<Arc<BeginFlight>>>;
 }
 
 pub(super) async fn first_tool(retirement: &CancellationToken) {
-    let Ok(Some(interval)) = FIRST_TOOL.try_with(std::cell::Cell::take) else {
+    let Ok(Some(flight)) = FIRST_TOOL.try_with(std::cell::Cell::take) else {
         return;
     };
+    flight.tool_called.store(true, Ordering::Release);
+    flight.await_begin(retirement).await;
+    if retirement.is_cancelled() {
+        return;
+    }
     let stop = retirement.child_token();
     let _guard = stop.clone().drop_guard();
     tokio::select! { biased;
-        _ = tokio::time::timeout(OBSERVATION_WAIT, interval.first_tool(stop)) => {},
+        _ = tokio::time::timeout(OBSERVATION_WAIT, flight.interval.first_tool(stop)) => {},
         () = retirement.cancelled() => {},
     }
 }
@@ -169,16 +243,19 @@ mod tests {
         );
         let (_tracker, work) = super::super::controlled_work::Tracker::new();
         FIRST_TOOL
-            .scope(std::cell::Cell::new(Some(interval.clone())), async {
-                let retirement = CancellationToken::new();
-                let start = Instant::now();
-                first_tool(&retirement).await;
-                assert_eq!(Instant::now() - start, OBSERVATION_WAIT);
-                let notified = implementation.tool.lock().unwrap().clone().unwrap();
-                assert!(notified.is_cancelled());
-                first_tool(&retirement).await;
-                assert_eq!(Instant::now() - start, OBSERVATION_WAIT);
-            })
+            .scope(
+                std::cell::Cell::new(Some(BeginFlight::immediate(interval.clone(), false))),
+                async {
+                    let retirement = CancellationToken::new();
+                    let start = Instant::now();
+                    first_tool(&retirement).await;
+                    assert_eq!(Instant::now() - start, OBSERVATION_WAIT);
+                    let notified = implementation.tool.lock().unwrap().clone().unwrap();
+                    assert!(notified.is_cancelled());
+                    first_tool(&retirement).await;
+                    assert_eq!(Instant::now() - start, OBSERVATION_WAIT);
+                },
+            )
             .await;
         let before = Instant::now();
         end(interval, false, work, &CancellationToken::new()).await;

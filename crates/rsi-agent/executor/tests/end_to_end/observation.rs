@@ -226,7 +226,7 @@ impl TurnFinalizer for Finalizer {
 }
 
 #[tokio::test]
-async fn executor_awaits_baseline_before_model_effects_and_end_after_finalization() {
+async fn executor_dispatches_model_concurrently_with_baseline_and_ends_after_finalization() {
     let stack = BaseStack::activate().await;
     let (observer, owner) = install(&stack).await;
     let starts = Arc::new(AtomicUsize::new(0));
@@ -281,20 +281,19 @@ async fn executor_awaits_baseline_before_model_effects_and_end_after_finalizatio
         })
         .await
         .unwrap();
-    observer.entered.notified().await;
+    // Model dispatch and finalizer entry proceed concurrently without waiting on `begin`.
+    tokio::join!(observer.entered.notified(), entered.notified());
     assert_eq!(
         starts.load(Ordering::SeqCst),
-        0,
-        "baseline must complete before dispatch"
+        1,
+        "model request must proceed concurrently without blocking on baseline capture"
     );
-    assert!(observer.result.lock().unwrap().is_none());
-    observer.release.cancel();
-    entered.notified().await;
-    assert_eq!(starts.load(Ordering::SeqCst), 1);
     assert!(
         observer.result.lock().unwrap().is_none(),
         "end cannot race a parallel finalizer"
     );
+    observer.release.cancel();
+    tokio::task::yield_now().await;
     release.cancel();
     tokio::time::timeout(std::time::Duration::from_secs(2), observer.ended.notified())
         .await
@@ -317,6 +316,93 @@ async fn executor_awaits_baseline_before_model_effects_and_end_after_finalizatio
     assert!(executor.dispose().await.is_clean());
     drop(lease);
     assert!(finalizer_owner.dispose().await.is_clean());
+    assert!(owner.dispose().await.is_clean());
+    assert!(language.dispose().await.is_clean());
+    stack.dispose_services().await;
+}
+
+#[tokio::test]
+async fn executor_fences_first_tool_until_concurrent_baseline_settles() {
+    let stack = BaseStack::activate().await;
+    let (observer, owner) = install(&stack).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let tool_lease = stack
+        .tool_registrar
+        .register(ToolRegistration {
+            definition: ToolDefinition::new("echo", "echo", json!({"type":"object"})).unwrap(),
+            output: None,
+            executor: Arc::new(EchoTool {
+                store: stack.store.clone(),
+                calls: calls.clone(),
+            }),
+            run_policy: rsi_tools_protocol::ToolRunPolicy::execution(Duration::from_secs(2)),
+        })
+        .unwrap();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let language = stack
+        .activate_language(
+            "test.language.observed-tool",
+            Arc::new(LanguageFixture {
+                outcomes: Mutex::new(VecDeque::from([
+                    StartOutcome::Stream(tool_script()),
+                    StartOutcome::Stream(answer_script()),
+                ])),
+                requests: Mutex::new(vec![]),
+                starts: starts.clone(),
+                store: stack.store.clone(),
+                retry_policy: RetryPolicy::default(),
+            }),
+        )
+        .await;
+    let executor = stack
+        .activate_executor_with_config(
+            json!({"executor_id":"observed-tool","observe_execution":true}),
+        )
+        .await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    let submitted = stack
+        .submit_fresh(&turns, "observed-tool-session", "run echo")
+        .await;
+    observer.entered.notified().await;
+    // Wait until the first model stream has started and emitted its ToolStarted marker.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while starts.load(Ordering::Acquire) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "tool execution must wait for concurrent baseline capture to settle"
+    );
+    assert_eq!(observer.tool_intervals.load(Ordering::SeqCst), 0);
+
+    observer.release.cancel();
+    assert_eq!(
+        wait_for_outcome(&turns, &submitted).await,
+        TurnOutcome::Completed
+    );
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+    assert_eq!(observer.tool_intervals.load(Ordering::SeqCst), 1);
+    tokio::time::timeout(Duration::from_secs(2), observer.ended.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        *observer.result.lock().unwrap(),
+        Some(ExecutionObservationEnd {
+            begin_completed: true,
+            controlled_work: ControlledWorkStatus::Settled
+        })
+    );
+    drop(tool_lease);
+    assert!(executor.dispose().await.is_clean());
     assert!(owner.dispose().await.is_clean());
     assert!(language.dispose().await.is_clean());
     stack.dispose_services().await;

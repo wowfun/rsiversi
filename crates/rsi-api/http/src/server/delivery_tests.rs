@@ -47,33 +47,41 @@ impl ApiHandler for LargeReply {
     }
 }
 
+async fn request_with_connection(
+    state: &Arc<State>,
+    path: &str,
+    body: &str,
+    close: bool,
+    tasks: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> DuplexStream {
+    // Fixed capacity establishes actual write backpressure on every platform;
+    // Windows loopback TCP can buffer the complete large response in the kernel.
+    let (mut peer, socket) = tokio::io::duplex(1024);
+    let handshake = state.unclassified.clone().try_acquire_owned().unwrap();
+    tasks.push(tokio::spawn(serve_connection(
+        socket,
+        state.clone(),
+        CancellationToken::new(),
+        handshake,
+        None,
+        true,
+    )));
+    let connection = if close { "Connection: close\r\n" } else { "" };
+    let request = format!(
+        "POST /api/v2/rsi-api-protocol/5/{path}/1/read HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\n{connection}Content-Length: {}\r\n\r\n{body}",
+        state.epoch.as_str(),
+        body.len()
+    );
+    peer.write_all(request.as_bytes()).await.unwrap();
+    peer
+}
 async fn request(
     state: &Arc<State>,
     path: &str,
     body: &str,
     tasks: &mut Vec<tokio::task::JoinHandle<()>>,
 ) -> DuplexStream {
-    // Fixed capacity establishes actual write backpressure on every platform;
-    // Windows loopback TCP can buffer the complete large response in the kernel.
-    let (mut peer, socket) = tokio::io::duplex(1024);
-    let delivery = Delivery::new(
-        state.unclassified.clone().try_acquire_owned().unwrap(),
-        None,
-    );
-    tasks.push(tokio::spawn(serve_connection(
-        socket,
-        state.clone(),
-        CancellationToken::new(),
-        delivery,
-        None,
-    )));
-    let request = format!(
-        "POST /api/v2/rsi-api-protocol/5/{path}/1/read HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        state.epoch.as_str(),
-        body.len()
-    );
-    peer.write_all(request.as_bytes()).await.unwrap();
-    peer
+    request_with_connection(state, path, body, false, tasks).await
 }
 async fn finite(
     state: &Arc<State>,
@@ -82,7 +90,7 @@ async fn finite(
     tasks: &mut Vec<tokio::task::JoinHandle<()>>,
     status: u16,
 ) {
-    let mut peer = request(state, path, body, tasks).await;
+    let mut peer = request_with_connection(state, path, body, true, tasks).await;
     let mut response = Vec::new();
     peer.read_to_end(&mut response).await.unwrap();
     assert!(response.starts_with(format!("HTTP/1.1 {status}").as_bytes()));
@@ -169,6 +177,51 @@ async fn verify() {
     for task in tasks {
         task.await.unwrap();
     }
+
+    // Prove persistent HTTP/1.1 keep-alive reuses one stream across 10 sequential
+    // exchanges while releasing per-request device quota upon each flushed reply.
+    let (mut peer, socket) = tokio::io::duplex(4096);
+    let handshake = state.unclassified.clone().try_acquire_owned().unwrap();
+    let conn_task = tokio::spawn(serve_connection(
+        socket,
+        state.clone(),
+        CancellationToken::new(),
+        handshake,
+        None,
+        true,
+    ));
+    for idx in 0..10 {
+        let close_hdr = if idx == 9 { "Connection: close\r\n" } else { "" };
+        let req = format!(
+            "POST /api/v2/rsi-api-protocol/5/connection/operations/1/read HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\n{close_hdr}Content-Length: 2\r\n\r\n{{}}",
+            state.epoch.as_str()
+        );
+        peer.write_all(req.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(peer.read_u8().await.unwrap());
+        }
+        let head_str = String::from_utf8(head).unwrap();
+        assert!(head_str.starts_with("HTTP/1.1 200"), "{head_str}");
+        if idx < 9 {
+            assert!(!head_str.to_ascii_lowercase().contains("connection: close"));
+        }
+        let len: usize = head_str
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse().unwrap())
+            })
+            .unwrap();
+        let mut body = vec![0_u8; len];
+        peer.read_exact(&mut body).await.unwrap();
+    }
+    let mut eof = Vec::new();
+    peer.read_to_end(&mut eof).await.unwrap();
+    assert!(eof.is_empty());
+    conn_task.await.unwrap();
+
     connection.close().await;
     registry.close().await;
 }
