@@ -330,13 +330,19 @@ impl CordisPluginSidecar {
         *guard = Some(active);
         drop(guard);
 
-        self.spawn_sidecar_monitor(stop, exited);
+        self.spawn_sidecar_monitor(stop, exited, sidecar_upstream.clone());
         Ok((port, key, sidecar_upstream))
     }
 
-    fn spawn_sidecar_monitor(self: &Arc<Self>, stop: CancellationToken, exited: CancellationToken) {
+    fn spawn_sidecar_monitor(
+        self: &Arc<Self>,
+        stop: CancellationToken,
+        exited: CancellationToken,
+        sidecar_upstream: Arc<ApplicationUpstream>,
+    ) {
         let this = self.clone();
         let _ = self.scope.runtime().execution().clone().spawn(async move {
+            let mut idle_ticks = 0_u8;
             loop {
                 tokio::select! {
                     biased;
@@ -358,27 +364,25 @@ impl CordisPluginSidecar {
                         }
                         return;
                     }
-                    () = tokio::time::sleep(Duration::from_millis(350)) => {}
+                    () = tokio::time::sleep(Duration::from_millis(450)) => {}
                 }
 
                 if this.active_forwards.load(Ordering::Acquire) == 0
+                    && sidecar_upstream.active_http_requests() == 0
                     && !profile_has_enabled_third_party_plugins(&this.profile)
                 {
-                    tokio::select! {
-                        biased;
-                        () = this.lifetime.cancelled() => return,
-                        () = stop.cancelled() => return,
-                        () = tokio::time::sleep(Duration::from_millis(150)) => {}
-                    }
-                    if this.reconcile_if_idle().await {
+                    idle_ticks = idle_ticks.saturating_add(1);
+                    if idle_ticks >= 4 && this.reconcile_if_idle().await {
                         return;
                     }
+                } else {
+                    idle_ticks = 0;
                 }
             }
         });
     }
 
-    /// If zero third-party bundles are enabled and zero unary forwards are in flight,
+    /// If zero third-party bundles are enabled and zero unary/HTTP requests are in flight,
     /// swaps routes back to `InProcess` `DshGateway` and reaps the `node` sidecar (`1 -> 0`).
     pub(super) async fn reconcile_if_idle(&self) -> bool {
         if self.active_forwards.load(Ordering::Acquire) != 0
@@ -389,6 +393,9 @@ impl CordisPluginSidecar {
         let mut guard = self.state.lock().await;
         if self.active_forwards.load(Ordering::Acquire) != 0
             || profile_has_enabled_third_party_plugins(&self.profile)
+            || guard
+                .as_ref()
+                .is_some_and(|active| active.upstream.active_http_requests() != 0)
         {
             return false;
         }

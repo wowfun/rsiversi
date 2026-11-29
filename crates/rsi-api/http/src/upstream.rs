@@ -290,6 +290,7 @@ pub struct ApplicationUpstream {
     prefixes: Vec<String>,
     retired: CancellationToken,
     slots: Arc<Semaphore>,
+    active_http: Arc<std::sync::atomic::AtomicUsize>,
     requests: Requests,
     client: client::DeviceClient,
 }
@@ -317,6 +318,7 @@ impl Drop for RequestResource {
 pub struct ApplicationCallback {
     id: String,
     requests: Requests,
+    active_http: Option<Arc<std::sync::atomic::AtomicUsize>>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl std::fmt::Debug for ApplicationCallback {
@@ -334,6 +336,9 @@ impl ApplicationCallback {
 }
 impl Drop for ApplicationCallback {
     fn drop(&mut self) {
+        if let Some(counter) = &self.active_http {
+            counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
         self.requests
             .lock()
             .expect("application requests")
@@ -342,6 +347,12 @@ impl Drop for ApplicationCallback {
 }
 
 impl ApplicationUpstream {
+    /// Returns the number of currently active non-upgrade HTTP requests on this upstream.
+    #[must_use]
+    pub fn active_http_requests(&self) -> usize {
+        self.active_http.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Whether this process completed its route handshake.
     #[must_use]
     pub fn published(&self) -> bool {
@@ -396,6 +407,7 @@ impl ApplicationUpstream {
             prefixes,
             retired,
             slots: Arc::new(Semaphore::new(32)),
+            active_http: Arc::default(),
             requests: Arc::default(),
             client: client::DeviceClient::default(),
         })
@@ -424,6 +436,7 @@ impl ApplicationUpstream {
             prefixes,
             retired,
             slots: Arc::new(Semaphore::new(32)),
+            active_http: Arc::default(),
             requests: Arc::default(),
             client: client::DeviceClient::default(),
         })
@@ -527,12 +540,13 @@ impl ApplicationUpstream {
     /// Retains an explicitly supplied device principal until the returned guard retires.
     /// The caller owns the principal and its cancellation policy; this grants no local authority.
     pub fn open_callback(&self, device: &AuthenticatedDevice) -> Result<ApplicationCallback> {
-        self.open_browser_callback(device, None)
+        self.open_browser_callback(device, None, false)
     }
     fn open_browser_callback(
         &self,
         device: &AuthenticatedDevice,
         domain_id: Option<rsi_api_protocol::DeviceId>,
+        count_http: bool,
     ) -> Result<ApplicationCallback> {
         if device.revoked.is_cancelled() || self.retired.is_cancelled() {
             return Err(ApiError::Unauthorized);
@@ -556,9 +570,15 @@ impl ApplicationUpstream {
                     resources: std::collections::BTreeMap::new(),
                 },
             );
+        let active_http = count_http.then(|| {
+            self.active_http
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.active_http.clone()
+        });
         Ok(ApplicationCallback {
             id,
             requests: self.requests.clone(),
+            active_http,
             _permit: permit,
         })
     }
@@ -712,7 +732,7 @@ impl ApplicationUpstream {
             .application_device(incoming.headers(), safe_read, upgrade)?;
         let principal = state.browser_principal().await?;
         let is_owner = state.browser_owner.is_some() && device.id == principal;
-        let slot = Arc::new(self.open_browser_callback(&device, Some(principal.clone()))?);
+        let slot = Arc::new(self.open_browser_callback(&device, Some(principal.clone()), !upgrade)?);
         delivery.admit(rsi_api_protocol::ApiAdmission::new(slot.clone()));
         let mut endpoint = self.endpoint.subscribe();
         let target = tokio::select! {biased;
