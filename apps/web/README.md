@@ -1,17 +1,19 @@
-# Web document bridge
+# Web document bundle
 
-The Web package supplies the shared RSIversi browser and Desktop document.
-The [runtime contract](docs/runtime.md) owns the Worker connection, frame
-acknowledgement and teardown. [Presentation](docs/presentation.md) owns layout,
-interaction and the graphical brand; [renderer hosting](docs/renderers.md)
-owns independently published extensions and their document integration.
-[Document persistence](docs/persistence.md) owns saved input and device-local
-preferences, with separate storage and failure boundaries.
+The Web package supplies the shared zero-WASM RSIversi browser and Desktop
+workbench bundle, connecting directly to the native [Serve gateway](../serve/README.md)
+over `/api` and `/api/remote.mux`.
+The [runtime contract](docs/runtime.md) owns bundle assembly, connection
+bootstrap and Desktop bridge integration. [Presentation](docs/presentation.md)
+owns layout, interaction and the graphical brand; [renderer hosting](docs/renderers.md)
+owns client module mounting and disposal.
+[Document persistence](docs/persistence.md) owns lightweight browser view
+preferences without IndexedDB draft journals.
 
 Build with `node apps/devtools/build.mjs web ABSOLUTE_PACKAGE [--debug]`,
 then install using `rsi plugin install --local ABSOLUTE_PACKAGE` and launch with
-`rsi web`. The producer builds the document/Worker/WASM package independently
-from the native core. The [development guide](../../docs/development.md) explains
+`rsi web`. The producer builds the static Web bundle independently
+from the native core without requiring a WebAssembly toolchain. The [development guide](../../docs/development.md) explains
 ordinary `--watch` recipes and Vite supervision.
 Dependency installation keeps lifecycle scripts disabled. The [pnpm policy](pnpm-workspace.yaml)
 explicitly denies esbuild's install script; its locked platform package supplies

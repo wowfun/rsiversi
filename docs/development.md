@@ -66,7 +66,7 @@ for your checkout (Linux uses `/...` paths):
 directory = 'D:/Projects/rsiversi'
 command = ['node', 'apps/devtools/build.mjs', 'web', 'D:/Projects/rsiversi/.local/packages/watch-web', '--debug', '--replace']
 output = '.local/packages/watch-web/package.json'
-inputs = ['apps/web/src', 'apps/web/worker.js', 'apps/web/admission.js', 'apps/web-worker/src']
+inputs = ['apps/web/src', 'apps/web/build.mjs']
 
 [sources.web.frontend]
 command = ['node', 'apps/web/development-server.mjs']

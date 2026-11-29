@@ -1,0 +1,75 @@
+---
+name: Zstandard session log, slim catalog index and non-blocking workspace review
+---
+
+## Problem
+
+Schema 62 of [`rsi-agent-store-sqlite`](../../../../crates/rsi-agent/store-sqlite/README.md)
+stored individual `SessionFact` and `AgentControlRecord` rows across 23 SQLite
+tables and 31 secondary indexes with `page_size = 1024` and
+`PRAGMA synchronous = FULL`. Small records (`< 256 B`) remained uncompressed and
+larger records compressed as isolated single-row Zstandard frames unable to
+share an LZ77 window across repeated JSON keys, bloating a 45-turn conversation
+to ~710 KB of SQLite state (versus ~93 KB in DeepSeek Harness) and issuing 5–6
+synchronous filesystem flushes per turn. Cold activity-cut batches also replayed
+full canonical histories across up to 64 validation jobs.
+
+Separately, [`rsi-agent-executor`](../../../../crates/rsi-agent/executor/README.md)
+synchronously awaited [`rsi-workspace-review`](../../../../crates/rsi/workspace-review/README.md)
+turn-start capture before dispatching the model request, spawning sandboxed
+`git` subprocesses on every turn even in non-Git directories and on pure chat
+turns that invoked zero tools. [`rsi-api-http`](../../../../crates/rsi-api/http/README.md)
+also omitted `TCP_NODELAY` and forced `Connection: close` on every HTTP/1.1
+response because handshake permits were held for the full connection lifetime.
+
+## Decision
+
+Advance the Agent Store to schema 63 with a hybrid layout inside
+`rsi-agent-store-sqlite`:
+
+1. **Concatenated checksummed Zstandard per-session logs**
+   (`sessions/<shard>/<sha256(session_id)>.log.zst`): Frame 0 stores the
+   immutable `SessionHeader`; live intra-turn steps stage small records in a
+   crash-safe compressed `tail_frame` inside SQLite WAL and seal multi-record
+   checksummed Zstandard frames (`~32 KiB` uncompressed, or on Store close) into
+   `.log.zst`, sharing compression context across repeated protocol keys while
+   keeping a compact per-session frame-offset index for `O(1)` tail window and
+   backward page reads.
+2. **Single-frame overwritten Context checkpoints**
+   (`sessions/<shard>/<sha256(session_id)>.ckpt.zst`): Only the latest
+   validated `StoredContextCheckpoint` is retained per session.
+3. **Slim `512 B`-page WAL SQLite catalog** (`sessions.sqlite3` with
+   `PRAGMA synchronous = NORMAL` during live steps and explicit tail-seal + WAL
+   truncate barriers on close and maintenance): Retains cross-session
+   ordering/activity scalars, active-only scheduling tables (`open_turns`,
+   `pending_messages`, `ready_messages`, `active_activations`,
+   `active_programs`), domain heads, compressed per-session `session_index`
+   history metadata, reference/purge tombstones and CAS metadata, eliminating
+   per-fact/per-control SQLite B-tree tables and empty root-page bloat.
+
+In `rsi-workspace-review` and `rsi-agent-executor`, cache Git worktree root
+detection per workspace coordinates and start turn-baseline capture
+asynchronously in the background without blocking model dispatch, awaiting
+baseline settlement only before the first tool execution (`first_tool`). In
+`rsi-api-http`, enable `TCP_NODELAY` on accepted TCP sockets and acquire
+unclassified request permits per HTTP/1.1 exchange so persistent keep-alive
+connections reuse sockets safely.
+
+## Alternatives considered
+
+Compressing rows below 256 bytes inside the existing 23-table `1 KiB`-page
+SQLite layout recovered less than 10% of the storage gap in offline testing
+because B-tree leaf, index and per-frame header overhead dominated. Skipping
+workspace-review capture altogether until tool call start would miss baseline
+state if an external writer or first tool raced turn start; asynchronous
+turn-start capture awaited at `first_tool` preserves exact before-tool state
+with zero pre-model latency on chat turns.
+
+## Consequences
+
+Single-session persisted bytes on a 45-turn workload drop from ~710 KB (+430 KB
+browser IndexedDB) to <= 80 KB (`<=` DeepSeek Harness's ~93 KB), per-turn disk
+flushes drop from 5–6 synchronous commits to buffered append + turn-frame
+compaction, non-Git workspaces spawn zero repeated `git` checks across turns,
+and HTTP/1.1 loopback clients reuse keep-alive connections without Nagle delay.
+Pre-63 Store directories fail closed with `StoreError::SchemaMismatch`.

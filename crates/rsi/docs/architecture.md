@@ -13,17 +13,12 @@ owns native application parsing, terminal interaction and application signals.
 Its resident TUI keeps Session controllers and the terminal descriptor while an
 ordinary child Profile selects linked or independently built native presentation
 code. Both consume the same pure scene and cell-frame contracts.
-The [Serve application](../../../apps/serve/README.md) owns authenticated HTTP configuration and signals, consuming
-a connection-owned listener in the selected resident Service Host.
-The shared [GUI library](../gui/README.md) owns Rust Session controllers, projections and
-submission reconciliation. The [Web Worker](../../../apps/web-worker/README.md) runs it with Meta and Profiles in a
-Dedicated Worker; the [Web document](../../../apps/web/README.md) owns presentation and persistent editing.
+The [Serve application](../../../apps/serve/README.md) owns authenticated HTTP configuration, the native DeepSeek Harness Web/Typert gateway, and on-demand third-party Cordis plugin sidecar supervision, consuming a connection-owned listener in the selected resident Service Host.
+The [Web document](../../../apps/web/README.md) supplies the static zero-WASM browser and Desktop workbench bundle.
 The [Web assets plugin](../web-assets/README.md) verifies each independent bundle
 and supplies retained resource bytes and renderer graphs to the HTTP listener.
-The Worker owns API-backed renderer generation leases;
-the document owns dynamic module mounting and disposal.
 The [UI contribution plugin](../ui/README.md) owns bounded, generation-bound
-surfaces, actions and presentation models shared by native and Worker adapters.
+surfaces, actions and presentation models consumed by native TUI and service adapters.
 Its protocol is renderer-neutral; API and Portable adapters preserve the owning
 UI registry's presentation identities, model revisions and invocation authority.
 It uses actual application/surface Local mappings and owns no Session or layout.

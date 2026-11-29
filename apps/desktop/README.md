@@ -23,8 +23,8 @@ An installed executable also retains its own package lease. Its launcher's
 control input closes when that Application attachment retires or disappears;
 Desktop then uses the same draft-draining close path as a window close.
 
-The window loads the ordinary Web document and Worker using a one-use launch
-ticket. Its private WebView data lives beneath the selected state home.
+The window loads the static Web workbench bundle using a one-use launch
+ticket and connects directly to the Host's native Serve gateway. Its private WebView data lives beneath the selected state home.
 The Host's [Desktop listener contract](../serve/README.md#resident-product-listeners)
 preserves its Origin across restarts so that saved drafts remain accessible.
 Windows requires the Microsoft Edge WebView2 Runtime; Linux requires WebKitGTK.

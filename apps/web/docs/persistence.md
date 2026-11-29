@@ -25,21 +25,10 @@ changes it through the Session command. All windows submit new messages under
 the Session policy. Older device-local access preferences are ignored. An
 already prepared request retains its identity and its original arguments on retry.
 
-IndexedDB schema 12 namespaces composer records by endpoint, real principal
-(`local` or authenticated DeviceId), stable surface key and SessionId. The first
-three components of that primary key select a pane's saved drafts in key order.
-The primary key alone serves listing and single-record lookup. Its endpoint and
-device IDs use their 16 bytes; a zero-length principal selects local access.
-The value stores the draft content once and takes its scope from the key.
-Upgrading schemas 7 through 11 preserves editor text, captures, pending identities
-and their exact request bodies in one transaction. It drops completed receipt
-copies and fences older writers. Other schemas are refused without rewriting
-their records, ledgers or version. Refusal explains that the saved drafts remain on this device;
-validation failures during asynchronous upgrade reads retain their specific reason
-and abort the whole upgrade, including earlier cursor updates. Explicit discard
-permanently deletes them. After a failed read, the window retains its input
-and exposes recovery. Rust
-checks every pending operation and immutable Header binding before reconciliation.
+Composer input lives in memory on the active document and submits directly to the
+native Host mailbox (`session/prompt`) without per-turn IndexedDB draft journals
+or frozen browser request copies; queued and steered prompts are authoritative on
+the Host immediately upon acceptance.
 Ordinary Session text drafts use the available browser storage independently for
 each Session, including when the same pane switches between them. Typing or
 inserting a command checks the text and reference previews of the current draft.

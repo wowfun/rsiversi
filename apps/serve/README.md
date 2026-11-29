@@ -96,7 +96,19 @@ live driver's status.
 
 ## Resident product listeners
 
-Opening an application may restore multiple installed package leases. The
+Serve natively hosts the DeepSeek Harness browser workbench, `window.__DSH_BOOT__`
+module graph, `/api` Connection RPCs, `/api/remote.mux` Typert stream multiplexing,
+`$events` notifications and waterfalls, workspace file views/search, inline
+`fileReferences/list` completions, attachments and workspace-change diffs directly
+inside `rsi.exe`. When zero third-party Cordis bundles are enabled in the managed
+profile and no Marketplace staging operation is active, Serve runs with zero
+`node` child processes.
+
+Opening an application with enabled third-party Cordis bundles (or invoking a
+Marketplace package staging/install operation) lazily activates the supervised
+plugin sidecar and restores its installed package leases; when the last enabled
+third-party bundle is disabled or uninstalled and in-flight plugin work settles,
+Serve closes and reaps the `node` sidecar back to zero processes. The
 process connection supervises liveness and the application scope cancels
 preparation on retirement. Time spent verifying installed artifacts does not
 expire the document handoff.

@@ -37,9 +37,8 @@ identity avoids deriving this policy from English labels or opaque block keys.
 Activity preserves chronological evidence. This partially supersedes the
 [turn presentation decision](2026-09-26-turn-presentation-index.md), whose
 partial-history, failure and candidate visibility rules remain.
-This extends the earlier [React workbench decision](../architecture/2026-10-27-dsh-aligned-react-workbench.md)
-with the requested DSH-style navigation while retaining that decision's rendering
-and commit ownership. Current UI behavior lives in the
+This aligns with the [native DSH Web gateway decision](../architecture/2026-11-29-native-dsh-web-gateway-and-on-demand-sidecar.md)
+for DSH-style navigation and native Host commit ownership. Current UI behavior lives in the
 [presentation contract](../../../../apps/web/docs/presentation.md).
 
 Session statistics reuse the existing metrics owner instead of summing a paged

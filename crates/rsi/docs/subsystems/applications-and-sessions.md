@@ -1,7 +1,7 @@
 # Applications and Sessions
 
 Native Session artifacts use the shared [Session export contract](../../session-export/README.md).
-The [terminal](../../../../apps/terminal/README.md) and [GUI](../../gui/README.md) entrypoints authorize
+The [terminal](../../../../apps/terminal/README.md) and [Web](../../../../apps/web/README.md) entrypoints authorize
 the selected handle and deliver the same fixed-cut Markdown or JSON stream.
 
 On Windows and Linux, `rsi serve` attaches an independent authenticated
@@ -16,8 +16,7 @@ its listener; `host status`, `reload` and `stop` address the shared owner normal
 `--assets ABSOLUTE_DIRECTORY` to Serve to admit an independent
 [Web bundle](../../web-assets/README.md) on the same authenticated listener.
 The [Web build and launch reference](../../../../apps/web/README.md) provides
-the application Profile and bundle command. Its Rust Worker owns shared client
-controllers and two independent panes; the document renders views and forwards input.
+the static workbench bundle command; the native Serve gateway owns Typert RPC, stream multiplexing and Session projections.
 
 `rsi run inspector runtime [AFTER_FIBER]`, `profile [OFFSET]`,
 `factories [OFFSET]` and `native` read one finite local operator JSON page from

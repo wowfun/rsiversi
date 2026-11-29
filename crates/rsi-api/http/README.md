@@ -233,8 +233,11 @@ transport headers and TLS buffers have separate fixed bounds.
 
 Run the native HTTP tests with isolated loopback listeners and fixture credentials.
 They cover front-door rejection, real disconnect, admission, revocation, binary/SSE
-framing and TLS. Application, browser-client and live-provider evidence remain
-with their owning integration fixtures.
+framing and TLS. Accepted TCP sockets enable `TCP_NODELAY`. HTTP/1.1 connections support persistent
+keep-alive reuse with bounded idle header timeouts, acquiring unclassified admission
+per request exchange rather than holding a handshake slot while idle, and honoring
+explicit client `Connection: close` headers. Application, live-provider and integration
+evidence remain with their owning fixtures.
 
 Static assets are available only through `HttpServer::with_assets`; the Unix
 `LocalHttpService` has no asset provider or browser origin and serves API exchanges

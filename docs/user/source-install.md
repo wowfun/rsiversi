@@ -135,15 +135,13 @@ rsi plugin install desktop
 rsi desktop
 ```
 
-For local source packages, install Node.js 22.18 or newer, the pinned pnpm version,
-the WASM target and matching wasm-bindgen. WSL must use Linux Node.
+For local source packages, install Node.js 22.18 or newer and the pinned pnpm
+version. WSL must use Linux Node.
 
 <!-- rsi-example id=install-web-tools platform=all -->
 ```bash
 npm install --global pnpm@12.6.0
 pnpm -C apps/web install --frozen-lockfile --ignore-scripts
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --locked --version 0.2.127
 ```
 
 Build and install the Web package into the same product homes:

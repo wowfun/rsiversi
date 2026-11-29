@@ -1,11 +1,11 @@
 # Web document runtime
 
 `node apps/web/build.mjs ABSOLUTE_EMPTY_DIRECTORY [--dev]` builds an independent
-Web bundle. Document, Worker and WASM share one freshly generated internal
-identity and a verified closed set of file hashes. It does not build a native
-core or require a native build-family identity. The package manifest declares
-the wire interfaces needed from the Host. Desktop bridge compatibility is
-checked against the descriptor held with the admitted Web bootstrap.
+zero-WASM static Web bundle with a verified closed set of file hashes. It does
+not build a native core, spawn a Dedicated Worker, or require a native
+build-family identity. The package manifest declares the wire interfaces needed
+from the Host. Desktop bridge compatibility is checked against the descriptor
+held with the admitted Web bootstrap.
 
 The supervised development overlay uses the pinned Vite 6.4.3. Its owned HTTP
 listener preserves port zero, proxy configuration retains Vite's supplied option
@@ -59,28 +59,10 @@ Presentation patches retain the previous immutable turn registry when it has no
 delta. Consumers can skip unchanged turn classification by identity; snapshots
 and turn deltas replace that identity even when the number of turns is unchanged.
 
-These assets render the views of the ordinary [Rust Web application](../../web-worker/README.md).
-The document owns DOM nodes, focus and input delivery; the Dedicated Worker owns
-the actual Rust Profile and application. One view crosses the bridge at a time,
-acknowledged only after DOM rendering. Input delivery admits eight ordinary calls
-and one separate lifecycle call at both bridge ends. Terminal reads and writes
-have separate 32-slot and eight-slot lanes at both ends; frame acknowledgements use
-neither lane. A failed draft flush cancels document close, keeps the current
-editor and connection available for recovery, and never reports clean disconnect.
-A completed close updates the document from its owner's Closed phase, including
-when the transport returns an empty or null disconnect receipt.
-Native close requests arriving during draining or after failure wait for that
-owner's cleanup and acknowledge every queued attempt in arrival order. Each attempt is consumed before
-awaiting the bridge, so rejection or a later attempt cannot reuse an old identity.
-Document close waits at most 30 seconds for each authentication, draft-save,
-renderer-disposal, disconnect-receipt and transport-cleanup stage. A draft-save
-deadline restores the current editor for recovery; a late save cannot continue
-that close attempt. Cleanup deadlines remain observable failures and block
-replacement even if the underlying operation completes later. Waiting never
-asserts that native work was cancelled or that disconnect succeeded.
-Browser and Desktop share Worker RPC and frame acknowledgement. The
-[Desktop adapter](../../desktop/README.md) separately owns the bounded native bridge
-for window close, clipboard and save dialogs.
+These assets connect directly to the native [Serve Web gateway](../../serve/README.md)
+over persistent loopback HTTP/1.1 and WebSocket streams without an intermediate
+Rust WebAssembly Worker. The [Desktop adapter](../../desktop/README.md)
+separately owns the bounded native bridge for window close, clipboard and save dialogs.
 Native close cancellation also cancels that attempt's drain deadline; a later
 close starts a new attempt after recovery. The native close attempt has a thirty-second watchdog.
 Failure to cancel native close retains the draft-save

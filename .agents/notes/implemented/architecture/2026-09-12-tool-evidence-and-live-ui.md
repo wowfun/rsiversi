@@ -41,7 +41,7 @@ separate recovery design and are outside current-Turn status observation.
 ## Consequences
 
 The [apply-patch contract](../../../../crates/rsi-apply-patch/core/README.md),
-[GUI owner](../../../../crates/rsi/gui/README.md) and [Session Jobs
+[Web presentation](../../../../apps/web/README.md) and [Session Jobs
 boundary](../../../../crates/rsi/session-protocol/README.md) own the
 corresponding current limits and interfaces.
 

@@ -38,12 +38,25 @@ Message feedback is stored once in its canonical control. A partial index on
 Session, answer sequence and control sequence seeks the last change for one
 answer. Appends and replay check the predecessor and local Fact anchor.
 
-Schema 59 stores an ordinary Fact of 256 bytes or more in an independent
-checksummed zstd frame when the frame plus its SQL index projection is smaller
-than the canonical JSON. Uncompressed rows are read directly from SQLite. Model-effect coordinates
-remain queryable without expanding frames. Standalone command records and
-mailbox acceptance references keep their indexed JSON representation. Page
-admission uses the original logical size before decompression. Replay and inspection use the original bytes. Purge counts the stored bytes.
+Schema 63 uses a hybrid durable layout combining concatenated checksummed
+Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
+single-frame overwritten Context checkpoints (`<sha256(session_id)>.ckpt.zst`)
+and a slim `512 B`-page WAL SQLite catalog (`sessions.sqlite3`, using
+`PRAGMA synchronous = NORMAL` during live steps with explicit tail-seal and
+`PRAGMA wal_checkpoint(TRUNCATE)` barriers on close and maintenance). Frame 0 of
+each Session log stores the immutable `SessionHeader`; intra-turn appends stage
+small records in a crash-safe compressed `tail_frame` on `sessions` and seal
+multi-record checksummed Zstandard frames (`~32 KiB` uncompressed) into
+`.log.zst`, sharing an LZ77 window across repeated protocol keys while isolating
+large records into dedicated frames. Active cross-Session scheduling tables
+(`open_turns`, `pending_messages`, `ready_messages`, `active_activations`,
+`active_programs`, `domain_heads`, `agent_nodes`) hold only live operational
+rows, while per-Session historical boundaries, settled mailbox metadata, Domain
+versions and frame-offset directories live in a compressed `session_index` blob
+on `sessions` so cold tail windows and backward Fact pages seek directly to the
+final frames without scanning earlier history. Page admission uses indexed
+logical UTF-8 byte lengths before decompression, and metadata batches read
+validated catalog scalars without opening dormant Session logs.
 
 Each Session row points to its latest working-directory control. The path lives
 in the canonical control. Reading a Session with a change fetches its path by
@@ -194,12 +207,11 @@ query per result or decoding an unbounded JSON value. The decoder retains the
 already selected activity time and Fact/control watermarks in each returned row;
 the Header and these scalars describe that same SQLite snapshot.
 
-The `model_effect_coordinates` unique expression index derives Session/Turn/effect/role
-directly from canonical Fact JSON for ModelIntent, ModelStarted and
-ModelAttemptSettled. It is schema-validated on open and enforced by both append
-paths. Inserting an existing coordinate returns an invalid append and rolls back
-the whole transaction. The writer uses the Fact insert itself to detect the conflict.
-The same index answers Kernel's pre-publication durable intent lookup.
+Both append paths enforce unique Session/Turn/effect/role coordinates for
+ModelIntent, ModelStarted and ModelAttemptSettled across the open Turn's facts
+and current batch, returning an invalid append and rolling back the whole
+transaction on conflict. Bounded Turn-scoped segment reads answer Kernel's
+pre-publication durable intent lookup.
 
 Public Store preparation and open require native filesystem protection on Unix
 or fixed local Windows NTFS. Windows validates exact no-reparse paths, private
@@ -531,7 +543,7 @@ capture the database and WAL consistently. Open initializes only a missing or
 zero-length database; an existing nonempty database without the exact schema is
 rejected instead of being republished as an empty Store.
 
-New Session databases use 1 KiB pages to limit space reserved by sparse
+New Session catalog databases use 512 B pages to limit space reserved by sparse
 tables and indexes. Opening a compatible database preserves its page size.
 
 Schema validation compares SQLite's stored DDL exactly with the declarations

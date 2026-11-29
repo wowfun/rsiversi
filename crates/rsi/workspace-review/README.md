@@ -12,7 +12,13 @@ Comparison paths are sorted once at capture. Exact Diff lookup uses that orderin
 before the one-entry patch cache, without rescanning the whole comparison.
 
 Captures enumerate tracked and nonignored untracked paths below the selected Git
-workspace through the original claim execution lease. Missing remote authority or
+workspace through the original claim execution lease. Git repository root detection
+is cached per Session workspace coordinates so non-Git directories spawn no repeated
+`git` subprocesses across subsequent turns. Turn-start baseline capture runs
+asynchronously in the background without blocking model request dispatch; the
+executor awaits baseline settlement only before the first tool execution (`first_tool`),
+and drops unfinished baselines without publishing a review when a turn finishes
+with no tool invocations. Missing remote authority or
 a mismatched location is rejected before capture admission. The interval retains
 its admitted operation through completion, including independently retained
 capture tasks. Each new capture

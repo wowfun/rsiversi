@@ -38,8 +38,8 @@ cells, geometry and acknowledged source maps.
 
 The [Line and Headless reference](../../apps/terminal/docs/line-application.md) owns their
 input grammar, cancellation and exit behavior. The [terminal package](../../apps/terminal/README.md)
-owns native input and cleanup, while [GUI](gui/README.md) owns shared graphical
-controllers and [Desktop](../../apps/desktop/README.md) provides the Linux and Windows native adapter.
+owns native input and cleanup, while [Web](../../apps/web/README.md) supplies the shared graphical
+workbench and [Desktop](../../apps/desktop/README.md) provides the Linux and Windows native adapter.
 
 ## Local Web application
 

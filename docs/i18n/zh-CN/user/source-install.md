@@ -118,15 +118,13 @@ rsi plugin install desktop
 rsi desktop
 ```
 
-从本地源码构建包时，安装 Node.js 22.18 或更新版本、固定版本的 pnpm、
-WASM target 和匹配的 wasm-bindgen。WSL 必须使用 Linux Node。
+从本地源码构建包时，安装 Node.js 22.18 或更新版本和固定版本的 pnpm。
+WSL 必须使用 Linux Node。
 
 <!-- rsi-example id=install-web-tools platform=all -->
 ```bash
 npm install --global pnpm@12.6.0
 pnpm -C apps/web install --frozen-lockfile --ignore-scripts
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --locked --version 0.2.127
 ```
 
 构建 Web 包并安装到同一组产品目录：

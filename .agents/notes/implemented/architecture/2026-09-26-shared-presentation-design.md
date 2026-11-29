@@ -33,8 +33,8 @@ unneeded branded assets and unrelated vendor changes.
 
 ## Consequences
 
-The [DSH-aligned React decision](2026-10-27-dsh-aligned-react-workbench.md)
-supersedes the reference revision and non-brand theme scope while preserving
+The [native DSH Web gateway decision](2026-11-29-native-dsh-web-gateway-and-on-demand-sidecar.md)
+supersedes the earlier Worker-backed React workbench while preserving
 these platform boundaries and shared interaction principles.
 
 Profile-owned appearance applies live across clients. Layout stays in a separate
