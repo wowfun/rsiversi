@@ -113,6 +113,7 @@ struct LiveAssistantAttempt {
 struct LiveAssistantState {
     revision: u64,
     pending_start: Option<PendingAssistantStart>,
+    last_settled_attempt: Option<String>,
     active: Option<LiveAssistantAttempt>,
 }
 
@@ -2847,20 +2848,25 @@ impl SessionHistoryRuntime {
                     }
                     if current_effect.as_ref() != Some(&snap.effect_id) {
                         let mut ready = false;
-                        for _ in 0..8 {
-                            ready = {
+                        for _ in 0..16 {
+                            let (is_ready, is_settled) = {
                                 let st = assistant_state
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                st.active
+                                let r = st
+                                    .active
                                     .as_ref()
                                     .is_some_and(|a| a.attempt_id == snap.effect_id.as_str())
                                     || st
                                         .pending_start
                                         .as_ref()
-                                        .is_some_and(|p| p.attempt_id == snap.effect_id.as_str())
+                                        .is_some_and(|p| p.attempt_id == snap.effect_id.as_str());
+                                let s = st.last_settled_attempt.as_deref()
+                                    == Some(snap.effect_id.as_str());
+                                (r, s)
                             };
-                            if ready || !matches!(snap.status, ModelLiveStatus::Streaming) {
+                            ready = is_ready;
+                            if is_ready || is_settled {
                                 break;
                             }
                             tokio::task::yield_now().await;
@@ -3141,7 +3147,10 @@ impl SessionHistoryRuntime {
             let mut st = ast_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if settled_conv_effect.is_some() || turn_ended {
+            if let Some(ref eff) = settled_conv_effect {
+                st.pending_start = None;
+                st.last_settled_attempt = Some(eff.clone());
+            } else if turn_ended {
                 st.pending_start = None;
             }
             for ev in new_events {

@@ -506,7 +506,20 @@ pub(crate) async fn serve_remote_mux(
                 break;
             }
             Some(outbound) = out_rx.recv() => {
-                if socket.send(outbound).await.is_err() {
+                if socket.feed(outbound).await.is_err() {
+                    break;
+                }
+                let mut feed_failed = false;
+                for _ in 0..63 {
+                    let Ok(more) = out_rx.try_recv() else {
+                        break;
+                    };
+                    if socket.feed(more).await.is_err() {
+                        feed_failed = true;
+                        break;
+                    }
+                }
+                if feed_failed || socket.flush().await.is_err() {
                     break;
                 }
             }
