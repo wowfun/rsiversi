@@ -953,6 +953,17 @@ impl ProjectedSession {
                 ManualCompactionEvent::Prepared(prepared) => {
                     let cid = effect_id.as_str().to_owned();
                     let cmd_id = command_id.as_str().to_owned();
+                    self.push_event(
+                        "command/run",
+                        time,
+                        json!({
+                            "commandId": cmd_id,
+                            "name": "compact",
+                            "source": { "kind": "user" },
+                        }),
+                        None,
+                        None,
+                    );
                     let start_seq = self.push_event(
                         "compaction/start",
                         time,
@@ -1536,10 +1547,24 @@ impl ProjectedSession {
             "compactionId": cid,
             "turn": turn_opt,
         });
-        if let Some(cmd) = cmd_opt {
+        if let Some(cmd) = &cmd_opt {
             end_data["sourceCommandId"] = json!(cmd);
         }
         self.push_event("compaction/end", time, end_data, None, None);
+        if let Some(cmd) = cmd_opt {
+            self.push_event(
+                "command/done",
+                time,
+                json!({
+                    "commandId": cmd,
+                    "kind": "success",
+                    "text": "Conversation context compacted.",
+                    "sourceEventSeq": summary_seq,
+                }),
+                None,
+                None,
+            );
+        }
     }
 }
 
@@ -3209,6 +3234,15 @@ impl SessionHistoryRuntime {
         query: &str,
     ) -> Result<Value, RemoteError> {
         let needle = query.trim().to_lowercase();
+        let current_cwd = if let Some(cur) = current_session_id {
+            self.workspace_files
+                .resolve_session_cwd(caller, cur)
+                .await
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+        } else {
+            None
+        };
         let list = self.list_sessions(caller).await?;
         let mut out = Vec::new();
         if let Some(items) = list.get("items").and_then(Value::as_array) {
@@ -3225,23 +3259,34 @@ impl SessionHistoryRuntime {
                     .and_then(|v| v.get("title"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let cwd = item
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
                 if needle.is_empty()
                     || sid.to_lowercase().contains(&needle)
                     || title.to_lowercase().contains(&needle)
+                    || cwd.is_some_and(|c| c.to_lowercase().contains(&needle))
                 {
-                    out.push(json!({
-                        "sessionId": sid,
-                        "title": if title.is_empty() { Value::Null } else { json!(title) },
-                        "updatedAt": item.get("updatedAt").cloned().unwrap_or_else(|| json!(0)),
-                        "cwd": item.get("cwd").cloned().unwrap_or(Value::Null),
-                    }));
+                    let created_at = item
+                        .get("createdAt")
+                        .or_else(|| item.get("updatedAt"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    out.push(format_session_reference_candidate(
+                        sid,
+                        title,
+                        cwd,
+                        current_cwd.as_deref(),
+                        created_at,
+                    ));
                     if out.len() >= 20 {
                         break;
                     }
                 }
             }
         }
-        Ok(json!({ "items": out }))
+        Ok(Value::Array(out))
     }
 
     pub async fn serve_changes_summary(
@@ -4077,6 +4122,36 @@ fn json_no_store_response(value: &Value) -> Response<ApplicationBody> {
         .expect("valid json response")
 }
 
+fn format_session_reference_candidate(
+    sid: &str,
+    title: &str,
+    cwd: Option<&str>,
+    current_cwd: Option<&str>,
+    created_at: u64,
+) -> Value {
+    let label = if title.is_empty() { sid } else { title };
+    let escaped_label = label.replace('\\', "\\\\").replace(']', "\\]");
+    let sid_json = serde_json::to_string(sid).unwrap_or_else(|_| format!("\"{sid}\""));
+    let encoded_uri = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        sid_json.as_bytes(),
+    );
+    let mention = format!("@[{escaped_label}](dsh-session:{encoded_uri})");
+    let same_workspace = matches!((cwd, current_cwd), (Some(a), Some(b)) if a == b);
+    let mut row = json!({
+        "sessionId": sid,
+        "label": label,
+        "displayTitle": label,
+        "sameWorkspace": same_workspace,
+        "createdAt": created_at,
+        "mention": mention,
+    });
+    if let Some(c) = cwd {
+        row["cwd"] = json!(c);
+    }
+    row
+}
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4119,6 +4194,32 @@ mod tests {
             values.get("contextPressure"),
             Some(&json!({ "contextWindow": 128_000 }))
         );
+    }
+
+    #[test]
+    fn session_reference_candidate_matches_dsh_mention_contract() {
+        let row = format_session_reference_candidate(
+            "session-abc",
+            "Build [v2]\\plan",
+            Some("/ws/a"),
+            Some("/ws/a"),
+            1_700_000_000_123,
+        );
+        assert_eq!(row["sessionId"], "session-abc");
+        assert_eq!(row["label"], "Build [v2]\\plan");
+        assert_eq!(row["displayTitle"], "Build [v2]\\plan");
+        assert_eq!(row["cwd"], "/ws/a");
+        assert_eq!(row["sameWorkspace"], true);
+        assert_eq!(row["createdAt"], 1_700_000_000_123_u64);
+        assert_eq!(
+            row["mention"],
+            "@[Build [v2\\]\\\\plan](dsh-session:InNlc3Npb24tYWJjIg)"
+        );
+
+        let untitled = format_session_reference_candidate("session-xyz", "", None, Some("/ws/a"), 42);
+        assert_eq!(untitled["label"], "session-xyz");
+        assert_eq!(untitled["sameWorkspace"], false);
+        assert!(untitled.get("cwd").is_none());
     }
 
     #[test]

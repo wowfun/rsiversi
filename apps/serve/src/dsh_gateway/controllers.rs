@@ -2474,6 +2474,7 @@ impl GatewayControllers {
             (n, inp)
         };
 
+        let mut exec_command_id = format!("cmd-{}", random_uuid_v4());
         let result_obj = match parsed_name {
             "export" => {
                 if !parsed_input.is_empty() {
@@ -2501,7 +2502,8 @@ impl GatewayControllers {
                     .history
                     .ensure_projected(caller, &sid_str, true)
                     .await;
-                let req_id = DomainRequestId::new(format!("compact-{}", random_uuid_v4()))
+                exec_command_id = format!("compact-{}", random_uuid_v4());
+                let req_id = DomainRequestId::new(exec_command_id.clone())
                     .map_err(|e| RemoteError::internal(e.to_string()))?;
                 handle
                     .compact(req_id)
@@ -2518,7 +2520,7 @@ impl GatewayControllers {
             }),
         };
         Ok(json!({
-            "commandId": format!("cmd-{}", random_uuid_v4()),
+            "commandId": exec_command_id,
             "result": result_obj,
         }))
     }
