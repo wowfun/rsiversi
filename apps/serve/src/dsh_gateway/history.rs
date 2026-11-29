@@ -2813,10 +2813,27 @@ impl SessionHistoryRuntime {
                         () = obs_stop.cancelled() => break,
                         item = obs_stream.next() => item,
                     };
-                    let Some(Ok(observation)) = next else {
+                    let Some(Ok(first)) = next else {
                         break;
                     };
-                    obs_rt.apply_live_observation(&obs_sid, &obs_proj, observation);
+                    let mut flush_now = is_observation_flush_boundary(&first, &obs_proj, true);
+                    let mut batch = Vec::with_capacity(8);
+                    batch.push(first);
+                    while !flush_now && batch.len() < 64 {
+                        let follow = tokio::select! {
+                            biased;
+                            () = obs_stop.cancelled() => break,
+                            res = tokio::time::timeout(Duration::from_millis(5), obs_stream.next()) => res,
+                        };
+                        match follow {
+                            Ok(Some(Ok(obs))) => {
+                                flush_now = is_observation_flush_boundary(&obs, &obs_proj, false);
+                                batch.push(obs);
+                            }
+                            _ => break,
+                        }
+                    }
+                    obs_rt.apply_live_observation_batch(&obs_sid, &obs_proj, batch);
                 }
             });
 
@@ -2847,6 +2864,10 @@ impl SessionHistoryRuntime {
                         continue;
                     }
                     if current_effect.as_ref() != Some(&snap.effect_id) {
+                        if !matches!(snap.status, ModelLiveStatus::Streaming) {
+                            current_effect = None;
+                            continue;
+                        }
                         let mut ready = false;
                         for _ in 0..16 {
                             let (is_ready, is_settled) = {
@@ -3030,44 +3051,29 @@ impl SessionHistoryRuntime {
         });
     }
 
-    fn apply_live_observation(
+    #[allow(clippy::too_many_lines)]
+    fn apply_live_observation_batch(
         &self,
         session_id: &str,
         proj_arc: &Arc<Mutex<ProjectedSession>>,
-        observation: SessionObservation,
+        batch: Vec<SessionObservation>,
     ) {
-        let mut started_conv_effect: Option<String> = None;
-        let mut settled_conv_effect: Option<String> = None;
-        if let SessionObservation::Fact { ref fact, .. } = observation {
-            match fact.body() {
-                SessionFactBody::ModelIntent {
-                    effect_id,
-                    purpose: ModelPurpose::Conversation,
-                    ..
-                } => {
-                    started_conv_effect = Some(effect_id.as_str().to_owned());
-                }
-                SessionFactBody::ModelAttemptSettled {
-                    effect_id,
-                    purpose: ModelEventPurpose::Conversation,
-                    ..
-                } => {
-                    settled_conv_effect = Some(effect_id.as_str().to_owned());
-                }
-                _ => {}
-            }
+        if batch.is_empty() {
+            return;
         }
+        let mut started_conv_effect: Option<(String, i64, u64, u64)> = None;
+        let mut settled_conv_effects: Vec<String> = Vec::new();
+        let mut saw_turn_start = false;
+        let mut saw_turn_end = false;
+        let mut state_relevant = false;
 
         let (
             new_events,
             proj_frame,
             cwd_changed,
-            turn_started,
-            turn_ended,
+            was_in_turn,
+            now_in_turn,
             user_msg_time,
-            after_cursor,
-            after_turn,
-            after_step,
         ) = {
             let mut guard = proj_arc
                 .lock()
@@ -3080,18 +3086,81 @@ impl SessionHistoryRuntime {
             }
             let before_len = guard.events.len();
             let before_cwd = guard.cwd.clone();
+            let before_inbox_len = guard.inbox.len();
             let was_in_turn = guard.turn_id.is_some();
 
-            match observation {
-                SessionObservation::Control { record, .. } => {
-                    guard.apply_control(&record);
+            for observation in batch {
+                let prev_in_turn = guard.turn_id.is_some();
+                match observation {
+                    SessionObservation::Control { record, .. } => {
+                        if matches!(
+                            record.body(),
+                            AgentControlRecordBody::ActivationSettled { .. }
+                                | AgentControlRecordBody::ActivationStarted { .. }
+                                | AgentControlRecordBody::WaitParked { .. }
+                                | AgentControlRecordBody::WaitResumed { .. }
+                        ) {
+                            state_relevant = true;
+                        }
+                        guard.apply_control(&record);
+                    }
+                    SessionObservation::Fact { fact, .. } => {
+                        let mut conv_intent: Option<String> = None;
+                        let mut conv_settled: Option<String> = None;
+                        match fact.body() {
+                            SessionFactBody::ModelIntent {
+                                effect_id,
+                                purpose: ModelPurpose::Conversation,
+                                ..
+                            } => {
+                                conv_intent = Some(effect_id.as_str().to_owned());
+                            }
+                            SessionFactBody::ModelAttemptSettled {
+                                effect_id,
+                                purpose: ModelEventPurpose::Conversation,
+                                ..
+                            } => {
+                                conv_settled = Some(effect_id.as_str().to_owned());
+                            }
+                            _ => {}
+                        }
+                        guard.apply_fact(&fact);
+                        if let Some(eff) = conv_intent {
+                            started_conv_effect = Some((
+                                eff,
+                                guard.cursor(),
+                                guard.turn.max(1),
+                                guard.step.max(1),
+                            ));
+                        }
+                        if let Some(eff) = conv_settled {
+                            if started_conv_effect
+                                .as_ref()
+                                .is_some_and(|(s, ..)| s == &eff)
+                            {
+                                started_conv_effect = None;
+                            }
+                            settled_conv_effects.push(eff);
+                        }
+                    }
                 }
-                SessionObservation::Fact { fact, .. } => {
-                    guard.apply_fact(&fact);
+                let cur_in_turn = guard.turn_id.is_some();
+                if !prev_in_turn && cur_in_turn {
+                    saw_turn_start = true;
+                }
+                if prev_in_turn && !cur_in_turn {
+                    saw_turn_end = true;
                 }
             }
 
             let new_events: Vec<Value> = guard.events[before_len..].to_vec();
+            if !new_events.is_empty()
+                || saw_turn_start
+                || saw_turn_end
+                || guard.inbox.len() != before_inbox_len
+            {
+                state_relevant = true;
+            }
             let after_cursor = guard.cursor();
             let mut changes = Vec::new();
             if after_cursor >= 0 {
@@ -3117,9 +3186,7 @@ impl SessionHistoryRuntime {
             });
             let cwd_changed = (guard.cwd != before_cwd).then(|| PathBuf::from(&guard.cwd));
             let now_in_turn = guard.turn_id.is_some();
-            let turn_started = !was_in_turn && now_in_turn;
-            let turn_ended = was_in_turn && !now_in_turn;
-            let user_msg_time = new_events.iter().find_map(|ev| {
+            let user_msg_time = new_events.iter().rev().find_map(|ev| {
                 if ev.get("type").and_then(Value::as_str) == Some("user/message") {
                     ev.get("time").and_then(Value::as_u64)
                 } else {
@@ -3130,12 +3197,9 @@ impl SessionHistoryRuntime {
                 new_events,
                 proj_frame,
                 cwd_changed,
-                turn_started,
-                turn_ended,
+                was_in_turn,
+                now_in_turn,
                 user_msg_time,
-                after_cursor,
-                guard.turn.max(1),
-                guard.step.max(1),
             )
         };
 
@@ -3147,10 +3211,10 @@ impl SessionHistoryRuntime {
             let mut st = ast_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(ref eff) = settled_conv_effect {
+            if let Some(last_eff) = settled_conv_effects.last() {
                 st.pending_start = None;
-                st.last_settled_attempt = Some(eff.clone());
-            } else if turn_ended {
+                st.last_settled_attempt = Some(last_eff.clone());
+            } else if saw_turn_end && started_conv_effect.is_none() {
                 st.pending_start = None;
             }
             for ev in new_events {
@@ -3167,9 +3231,9 @@ impl SessionHistoryRuntime {
                 let _ = self
                     .follow_tx
                     .send((session_id.to_owned(), json!({ "type": "event", "event": ev })));
-                if let Some(ref eff) = settled_conv_effect
-                    && (ev_type == "assistant/message" || ev_type == "assistant/attempt")
-                    && st.active.as_ref().is_some_and(|a| a.attempt_id == *eff)
+                if (ev_type == "assistant/message" || ev_type == "assistant/attempt")
+                    && let Some(active_id) = st.active.as_ref().map(|a| a.attempt_id.clone())
+                    && settled_conv_effects.iter().any(|eff| eff == &active_id)
                 {
                     let active = st.active.take().expect("checked active");
                     st.revision += 1;
@@ -3191,15 +3255,8 @@ impl SessionHistoryRuntime {
                     ));
                 }
             }
-            if let Some(eff) = started_conv_effect {
-                st.pending_start = Some(PendingAssistantStart {
-                    attempt_id: eff,
-                    started_after_seq: after_cursor,
-                    turn: after_turn,
-                    step: after_step,
-                });
-            }
-            if turn_ended
+            if saw_turn_end
+                && started_conv_effect.is_none()
                 && let Some(active) = st.active.take()
             {
                 st.revision += 1;
@@ -3216,6 +3273,14 @@ impl SessionHistoryRuntime {
                     json!({ "type": "assistant-stream", "frame": abandoned_frame }),
                 ));
             }
+            if let Some((eff, started_after_seq, turn, step)) = started_conv_effect {
+                st.pending_start = Some(PendingAssistantStart {
+                    attempt_id: eff,
+                    started_after_seq,
+                    turn,
+                    step,
+                });
+            }
         }
         if let Some(frame) = proj_frame {
             let _ = self
@@ -3223,13 +3288,25 @@ impl SessionHistoryRuntime {
                 .projection_tx
                 .send((session_id.to_owned(), frame));
         }
-        let _ = self.event_hub.session_state_tx.send(session_id.to_owned());
-        if turn_started {
+        if state_relevant {
+            let _ = self.event_hub.session_state_tx.send(session_id.to_owned());
+        }
+        if !was_in_turn && now_in_turn {
             self.event_hub
                 .emit_remote_event("api-session/status", vec![json!(session_id), json!(true)]);
-        } else if turn_ended {
+        } else if was_in_turn && !now_in_turn {
             self.event_hub
                 .emit_remote_event("api-session/status", vec![json!(session_id), json!(false)]);
+        } else if !was_in_turn && !now_in_turn && saw_turn_start && saw_turn_end {
+            self.event_hub
+                .emit_remote_event("api-session/status", vec![json!(session_id), json!(true)]);
+            self.event_hub
+                .emit_remote_event("api-session/status", vec![json!(session_id), json!(false)]);
+        } else if was_in_turn && now_in_turn && saw_turn_end && saw_turn_start {
+            self.event_hub
+                .emit_remote_event("api-session/status", vec![json!(session_id), json!(false)]);
+            self.event_hub
+                .emit_remote_event("api-session/status", vec![json!(session_id), json!(true)]);
         }
         if let Some(t) = user_msg_time {
             self.event_hub
@@ -3315,18 +3392,29 @@ impl SessionHistoryRuntime {
         let rt = self.clone();
         let mut rx = self.event_hub.session_state_tx.subscribe();
         Box::pin(stream! {
-            let initial = rt.read_state(&caller, &session_id).await?;
-            yield Ok(initial);
+            let mut last_state = rt.read_state(&caller, &session_id).await?;
+            yield Ok(last_state.clone());
             loop {
-                match rx.recv().await {
-                    Ok(changed_id) if changed_id == session_id => {
-                        yield rt.read_state(&caller, &session_id).await;
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        yield rt.read_state(&caller, &session_id).await;
-                    }
+                let should_read = match rx.recv().await {
+                    Ok(changed_id) => changed_id == session_id,
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
                     Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if !should_read {
+                    continue;
+                }
+                while matches!(
+                    rx.try_recv(),
+                    Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_))
+                ) {}
+                match rt.read_state(&caller, &session_id).await {
+                    Ok(next_state) => {
+                        if next_state != last_state {
+                            last_state = next_state.clone();
+                            yield Ok(next_state);
+                        }
+                    }
+                    Err(err) => yield Err(err),
                 }
             }
         })
@@ -4494,6 +4582,70 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(1, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+fn is_fact_flush_boundary(body: &SessionFactBody) -> bool {
+    matches!(
+        body,
+        SessionFactBody::ModelStarted { .. }
+            | SessionFactBody::ToolStarted { .. }
+            | SessionFactBody::ManualCompaction {
+                event: ManualCompactionEvent::Started | ManualCompactionEvent::Installed,
+                ..
+            }
+            | SessionFactBody::ContextCompactionInstalled { .. }
+            | SessionFactBody::PluginContextCompacted { .. }
+    )
+}
+
+fn is_control_flush_boundary(
+    body: &AgentControlRecordBody,
+    proj_arc: &Arc<Mutex<ProjectedSession>>,
+    is_first: bool,
+) -> bool {
+    match body {
+        AgentControlRecordBody::TurnBoundaryRecorded { .. }
+        | AgentControlRecordBody::ActivationSettled { .. }
+        | AgentControlRecordBody::WaitParked { .. }
+        | AgentControlRecordBody::DomainStateCommitted { .. }
+        | AgentControlRecordBody::WorkingDirectoryChanged { .. }
+        | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
+        | AgentControlRecordBody::MessageFeedbackChanged { .. }
+        | AgentControlRecordBody::MessageDiscarded { .. }
+        | AgentControlRecordBody::MessageSuccessor { .. }
+        | AgentControlRecordBody::MessagePromoted { .. }
+        | AgentControlRecordBody::MessageAccepted {
+            target: MessageTarget::NextStep,
+            ..
+        } => true,
+        AgentControlRecordBody::MessageAccepted {
+            target: MessageTarget::NextTurn,
+            ..
+        } => {
+            if !is_first {
+                true
+            } else {
+                let g = proj_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                g.turn_id.is_some() || !g.inbox.is_empty()
+            }
+        }
+        _ => false,
+    }
+}
+
+fn is_observation_flush_boundary(
+    obs: &SessionObservation,
+    proj_arc: &Arc<Mutex<ProjectedSession>>,
+    is_first: bool,
+) -> bool {
+    match obs {
+        SessionObservation::Fact { fact, .. } => is_fact_flush_boundary(fact.body()),
+        SessionObservation::Control { record, .. } => {
+            is_control_flush_boundary(record.body(), proj_arc, is_first)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4738,5 +4890,62 @@ mod tests {
                 r#"{"path":"delivered.txt"}"#.into(),
             )]
         );
+    }
+
+    #[test]
+    fn observation_flush_boundary_coalesces_turn_edges_without_delaying_active_queue() {
+        let sid = SessionId::new("session-batch-test").unwrap();
+        let header = SessionHeader::new_local(
+            sid.clone(),
+            1_700_000_000_000,
+            "/workspace",
+            AgentPresetId::new("standard").unwrap(),
+            FrozenAgentSettings::new(
+                "default",
+                "system",
+                rsi_ai_protocol::ModelRef::new("live", "deepseek-chat").unwrap(),
+                rsi_sandbox::SandboxMode::WorkspaceWrite,
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let proj = Arc::new(Mutex::new(ProjectedSession::new(header)));
+
+        let accepted_body = AgentControlRecordBody::MessageAccepted {
+            message: AgentMessage {
+                message_id: MessageId::new("msg-b1").unwrap(),
+                source: AgentMessageSource::Human { attribution: None },
+                content: vec![AgentMessageContent::Text { text: "hi".into() }],
+                options: MessageOptions::default(),
+            },
+            delivery: MessageDelivery::NextTurn,
+            bound_turn_id: None,
+            root_session_id: sid.clone(),
+            target: MessageTarget::NextTurn,
+            wake_required: true,
+        };
+        assert!(!is_control_flush_boundary(&accepted_body, &proj, true));
+
+        let model_started_body = SessionFactBody::ModelStarted {
+            turn_id: TurnId::new("turn-1").unwrap(),
+            effect_id: EffectId::new("eff-1").unwrap(),
+        };
+        assert!(is_fact_flush_boundary(&model_started_body));
+
+        proj.lock().unwrap().turn_id = Some("turn-1".into());
+        assert!(is_control_flush_boundary(&accepted_body, &proj, true));
+
+        let terminal_body = SessionFactBody::CancelRequested {
+            turn_id: TurnId::new("turn-1").unwrap(),
+            reason: None,
+        };
+        assert!(!is_fact_flush_boundary(&terminal_body));
+
+        let boundary_body = AgentControlRecordBody::TurnBoundaryRecorded {
+            turn_id: TurnId::new("turn-1").unwrap(),
+            terminal_fact_seq: 3,
+        };
+        assert!(is_control_flush_boundary(&boundary_body, &proj, false));
     }
 }
