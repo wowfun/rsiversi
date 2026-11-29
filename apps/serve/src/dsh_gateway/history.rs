@@ -81,10 +81,20 @@ struct ClaimedInputFact {
 #[derive(Clone, Debug)]
 struct PendingQueueEntry {
     id: String,
+    wire_id: String,
+    wire_source: Value,
     target: &'static str,
     rpc_id: Option<String>,
     source_kind: String,
     content: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingAssistantStart {
+    attempt_id: String,
+    started_after_seq: i64,
+    turn: u64,
+    step: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +110,7 @@ struct LiveAssistantAttempt {
 #[derive(Clone, Debug, Default)]
 struct LiveAssistantState {
     revision: u64,
+    pending_start: Option<PendingAssistantStart>,
     active: Option<LiveAssistantAttempt>,
 }
 
@@ -545,7 +556,8 @@ impl ProjectedSession {
             AgentControlRecordBody::MessageAccepted {
                 message, target, ..
             } => {
-                let (source_kind, rpc_id) = extract_agent_message_source(message);
+                let (wire_id, wire_source, source_kind, rpc_id) =
+                    extract_agent_message_source(&self.session_id, message);
                 let content = convert_agent_content(&message.content);
                 let id = message.message_id.as_str().to_owned();
                 let tgt = match target {
@@ -557,6 +569,8 @@ impl ProjectedSession {
                 }
                 let entry = PendingQueueEntry {
                     id: id.clone(),
+                    wire_id,
+                    wire_source,
                     target: tgt,
                     rpc_id,
                     source_kind,
@@ -1972,23 +1986,67 @@ fn model_selection_to_wire(selection: &ModelSelection) -> Value {
     wire
 }
 
-fn extract_agent_message_source(message: &AgentMessage) -> (String, Option<String>) {
+fn extract_agent_message_source(
+    session_id: &SessionId,
+    message: &AgentMessage,
+) -> (String, Value, String, Option<String>) {
     match &message.source {
         AgentMessageSource::Human { attribution } => {
-            if let Some(attr) = attribution
-                && let Some(kind) = attr.source.get("kind").and_then(Value::as_str)
-            {
+            if let Some(attr) = attribution {
+                let kind = attr
+                    .source
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("user")
+                    .to_owned();
                 let rpc_id = attr
                     .source
                     .get("rpcId")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
                     .or_else(|| Some(message.message_id.as_str().to_owned()));
-                return (kind.to_owned(), rpc_id);
+                return (attr.id.clone(), attr.source.clone(), kind, rpc_id);
             }
-            ("user".into(), Some(message.message_id.as_str().to_owned()))
+            let mid = message.message_id.as_str();
+            (
+                format!("rsi:{session_id}:input:{mid}"),
+                json!({ "kind": "user", "rpcId": mid }),
+                "user".into(),
+                Some(mid.to_owned()),
+            )
         }
-        _ => ("system".into(), None),
+        AgentMessageSource::Application { attribution } => {
+            if let Some(attr) = attribution {
+                let kind = attr
+                    .source
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("rsi-application")
+                    .to_owned();
+                let rpc_id = attr
+                    .source
+                    .get("rpcId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                return (attr.id.clone(), attr.source.clone(), kind, rpc_id);
+            }
+            let mid = message.message_id.as_str();
+            (
+                format!("rsi:{session_id}:input:{mid}"),
+                json!({ "kind": "rsi-application" }),
+                "rsi-application".into(),
+                None,
+            )
+        }
+        _ => {
+            let mid = message.message_id.as_str();
+            (
+                format!("rsi:{session_id}:input:{mid}"),
+                json!({ "kind": "rsi-context" }),
+                "system".into(),
+                None,
+            )
+        }
     }
 }
 
@@ -2759,18 +2817,30 @@ impl SessionHistoryRuntime {
                         continue;
                     }
                     if current_effect.as_ref() != Some(&snap.effect_id) {
-                        let is_active = || {
-                            assistant_state
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .active
-                                .as_ref()
-                                .is_some_and(|a| a.attempt_id == snap.effect_id.as_str())
-                        };
-                        if !is_active() && matches!(snap.status, ModelLiveStatus::Streaming) {
-                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        if !matches!(snap.status, ModelLiveStatus::Streaming) {
+                            current_effect = None;
+                            continue;
                         }
-                        if !is_active() {
+                        let mut ready = false;
+                        for _ in 0..8 {
+                            ready = {
+                                let st = assistant_state
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                st.active
+                                    .as_ref()
+                                    .is_some_and(|a| a.attempt_id == snap.effect_id.as_str())
+                                    || st
+                                        .pending_start
+                                        .as_ref()
+                                        .is_some_and(|p| p.attempt_id == snap.effect_id.as_str())
+                            };
+                            if ready {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                        if !ready {
                             continue;
                         }
                         current_effect = Some(snap.effect_id.clone());
@@ -2778,23 +2848,53 @@ impl SessionHistoryRuntime {
                         converter = StreamChunkConverter::new(now_ms());
                     }
 
+                    let mut produced_chunks = Vec::new();
                     for ev_res in snap.prefix.events_after(&mut cursor) {
                         let Ok((elapsed, lang_ev)) = ev_res else {
                             continue;
                         };
-                        let chunks = converter.accept(elapsed, &lang_ev);
-                        for (chunk_time, chunk_val) in chunks {
-                            let chunk_frame = {
-                                let mut st = assistant_state
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                if !st
-                                    .active
-                                    .as_ref()
-                                    .is_some_and(|a| a.attempt_id == snap.effect_id.as_str())
-                                {
-                                    continue;
-                                }
+                        produced_chunks.extend(converter.accept(elapsed, &lang_ev));
+                    }
+                    if !produced_chunks.is_empty() {
+                        let mut st = assistant_state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if st.active.is_none()
+                            && st
+                                .pending_start
+                                .as_ref()
+                                .is_some_and(|p| p.attempt_id == snap.effect_id.as_str())
+                        {
+                            let meta = st.pending_start.take().expect("checked pending_start");
+                            st.revision += 1;
+                            let rev = st.revision;
+                            st.active = Some(LiveAssistantAttempt {
+                                attempt_id: meta.attempt_id.clone(),
+                                started_after_seq: meta.started_after_seq,
+                                turn: meta.turn,
+                                step: meta.step,
+                                next_index: 0,
+                                stream: Vec::new(),
+                            });
+                            let start_frame = json!({
+                                "type": "start",
+                                "revision": rev,
+                                "attemptId": meta.attempt_id,
+                                "startedAfterSeq": meta.started_after_seq,
+                                "turn": meta.turn,
+                                "step": meta.step,
+                            });
+                            let _ = model_rt.follow_tx.send((
+                                model_sid.clone(),
+                                json!({ "type": "assistant-stream", "frame": start_frame }),
+                            ));
+                        }
+                        if st
+                            .active
+                            .as_ref()
+                            .is_some_and(|a| a.attempt_id == snap.effect_id.as_str())
+                        {
+                            for (chunk_time, chunk_val) in produced_chunks {
                                 st.revision += 1;
                                 let rev = st.revision;
                                 let active = st.active.as_mut().expect("checked active");
@@ -2805,19 +2905,19 @@ impl SessionHistoryRuntime {
                                     "time": chunk_time,
                                     "chunk": chunk_val,
                                 }));
-                                json!({
+                                let chunk_frame = json!({
                                     "type": "chunk",
                                     "revision": rev,
                                     "attemptId": snap.effect_id.as_str(),
                                     "index": idx,
                                     "time": chunk_time,
                                     "chunk": chunk_val,
-                                })
-                            };
-                            let _ = model_rt.follow_tx.send((
-                                model_sid.clone(),
-                                json!({ "type": "assistant-stream", "frame": chunk_frame }),
-                            ));
+                                });
+                                let _ = model_rt.follow_tx.send((
+                                    model_sid.clone(),
+                                    json!({ "type": "assistant-stream", "frame": chunk_frame }),
+                                ));
+                            }
                         }
                     }
 
@@ -3000,107 +3100,75 @@ impl SessionHistoryRuntime {
         if let Some(old_cwd) = cwd_changed {
             self.workspace_files.invalidate_cwd(&old_cwd);
         }
-        for ev in new_events {
-            let ev_type = ev
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let ev_seq = ev.get("seq").and_then(Value::as_i64).unwrap_or(0);
-            let _ = self
-                .event_hub
-                .session_event_tx
-                .send((session_id.to_owned(), ev.clone()));
-            let _ = self
-                .follow_tx
-                .send((session_id.to_owned(), json!({ "type": "event", "event": ev })));
-            if let Some(ref eff) = settled_conv_effect
-                && (ev_type == "assistant/message" || ev_type == "assistant/attempt")
-            {
-                let ast_arc = self.assistant_state_for(session_id);
-                let end_frame = {
-                    let mut st = ast_arc
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if st.active.as_ref().is_some_and(|a| a.attempt_id == *eff) {
-                        let active = st.active.take().expect("checked active");
-                        st.revision += 1;
-                        let rev = st.revision;
-                        Some(json!({
-                            "type": "end",
-                            "revision": rev,
-                            "attemptId": active.attempt_id,
-                            "index": active.next_index,
-                            "outcome": {
-                                "kind": "committed",
-                                "eventType": ev_type,
-                                "seq": ev_seq,
-                            }
-                        }))
-                    } else {
-                        None
-                    }
-                };
-                if let Some(frame) = end_frame {
-                    let _ = self.follow_tx.send((
-                        session_id.to_owned(),
-                        json!({ "type": "assistant-stream", "frame": frame }),
-                    ));
-                }
+        {
+            let ast_arc = self.assistant_state_for(session_id);
+            let mut st = ast_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if settled_conv_effect.is_some() || turn_ended {
+                st.pending_start = None;
             }
-        }
-        if let Some(eff) = started_conv_effect {
-            let ast_arc = self.assistant_state_for(session_id);
-            let start_frame = {
-                let mut st = ast_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                st.revision += 1;
-                let rev = st.revision;
-                st.active = Some(LiveAssistantAttempt {
-                    attempt_id: eff.clone(),
-                    started_after_seq: after_cursor,
-                    turn: after_turn,
-                    step: after_step,
-                    next_index: 0,
-                    stream: Vec::new(),
-                });
-                json!({
-                    "type": "start",
-                    "revision": rev,
-                    "attemptId": eff,
-                    "startedAfterSeq": after_cursor,
-                    "turn": after_turn,
-                    "step": after_step,
-                })
-            };
-            let _ = self.follow_tx.send((
-                session_id.to_owned(),
-                json!({ "type": "assistant-stream", "frame": start_frame }),
-            ));
-        }
-        if turn_ended {
-            let ast_arc = self.assistant_state_for(session_id);
-            let abandoned_frame = {
-                let mut st = ast_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                st.active.take().map(|active| {
+            for ev in new_events {
+                let ev_type = ev
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let ev_seq = ev.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                let _ = self
+                    .event_hub
+                    .session_event_tx
+                    .send((session_id.to_owned(), ev.clone()));
+                let _ = self
+                    .follow_tx
+                    .send((session_id.to_owned(), json!({ "type": "event", "event": ev })));
+                if let Some(ref eff) = settled_conv_effect
+                    && (ev_type == "assistant/message" || ev_type == "assistant/attempt")
+                    && st.active.as_ref().is_some_and(|a| a.attempt_id == *eff)
+                {
+                    let active = st.active.take().expect("checked active");
                     st.revision += 1;
                     let rev = st.revision;
-                    json!({
+                    let end_frame = json!({
                         "type": "end",
                         "revision": rev,
                         "attemptId": active.attempt_id,
                         "index": active.next_index,
-                        "outcome": { "kind": "abandoned" },
-                    })
-                })
-            };
-            if let Some(frame) = abandoned_frame {
+                        "outcome": {
+                            "kind": "committed",
+                            "eventType": ev_type,
+                            "seq": ev_seq,
+                        }
+                    });
+                    let _ = self.follow_tx.send((
+                        session_id.to_owned(),
+                        json!({ "type": "assistant-stream", "frame": end_frame }),
+                    ));
+                }
+            }
+            if let Some(eff) = started_conv_effect {
+                st.pending_start = Some(PendingAssistantStart {
+                    attempt_id: eff,
+                    started_after_seq: after_cursor,
+                    turn: after_turn,
+                    step: after_step,
+                });
+            }
+            if turn_ended
+                && let Some(active) = st.active.take()
+            {
+                st.revision += 1;
+                let rev = st.revision;
+                let abandoned_frame = json!({
+                    "type": "end",
+                    "revision": rev,
+                    "attemptId": active.attempt_id,
+                    "index": active.next_index,
+                    "outcome": { "kind": "abandoned" },
+                });
                 let _ = self.follow_tx.send((
                     session_id.to_owned(),
-                    json!({ "type": "assistant-stream", "frame": frame }),
+                    json!({ "type": "assistant-stream", "frame": abandoned_frame }),
                 ));
             }
         }
@@ -3339,11 +3407,8 @@ impl SessionHistoryRuntime {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
 
-            // Subscribe BEFORE reading the snapshot so zero events or stream chunks are missed.
-            let mut follow_rx = rt.follow_tx.subscribe();
-
             let proj_arc = rt.ensure_projected(&caller, &session_id, true).await?;
-            let (opening, opening_cursor, opening_rev) = build_follow_opening(
+            let (opening, opening_cursor, opening_rev, mut follow_rx) = build_follow_opening(
                 &rt,
                 &proj_arc,
                 &session_id,
@@ -3865,10 +3930,15 @@ fn build_follow_opening(
     through_seq: Option<i64>,
     turn_window: Option<&Value>,
     want_assistant: bool,
-) -> Result<(Value, i64, u64), RemoteError> {
+) -> Result<(Value, i64, u64, broadcast::Receiver<(String, Value)>), RemoteError> {
     let guard = proj_arc
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ast_arc = rt.assistant_state_for(session_id);
+    let ast = ast_arc
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let follow_rx = rt.follow_tx.subscribe();
     let page = paginate_projected(&guard, before_seq, max_messages, through_seq, turn_window)?;
     let cursor = page.get("cursor").and_then(Value::as_i64).unwrap_or(-1);
     let mut snap = json!({
@@ -3884,14 +3954,10 @@ fn build_follow_opening(
     });
     let mut rev = 0;
     if want_assistant {
-        let ast_arc = rt.assistant_state_for(session_id);
-        let ast = ast_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         rev = ast.revision;
         snap["assistantStream"] = ast.snapshot_json();
     }
-    Ok((snap, cursor, rev))
+    Ok((snap, cursor, rev, follow_rx))
 }
 
 fn collect_lagged_events(proj_arc: &Mutex<ProjectedSession>, next_seq: i64) -> Vec<Value> {
@@ -4342,14 +4408,10 @@ fn format_session_reference_candidate(
 }
 
 fn inbox_entry_wire(entry: &PendingQueueEntry) -> Value {
-    let mut source = json!({ "kind": entry.source_kind });
-    if let Some(rpc_id) = &entry.rpc_id {
-        source["rpcId"] = json!(rpc_id);
-    }
     json!({
-        "id": entry.id,
+        "id": entry.wire_id,
         "role": "user",
-        "source": source,
+        "source": entry.wire_source,
         "content": entry.content,
     })
 }
