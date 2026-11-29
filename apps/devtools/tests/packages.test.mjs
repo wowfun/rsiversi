@@ -4,7 +4,7 @@ import {mkdtemp, writeFile, readFile, rm, mkdir, truncate, stat} from 'node:fs/p
 import {tmpdir} from 'node:os';
 import {join, resolve, dirname, basename} from 'node:path';
 import {generateKeyPairSync, verify, createHash} from 'node:crypto';
-import {assemble, signRepository, hostInterfacePackages, validateManifest, parseManifest} from '../packages.mjs';
+import {assemble, signRepository, webRequirements, validateManifest, parseManifest} from '../packages.mjs';
 
 async function cleanup(root) {
   const absolute = resolve(root);
@@ -84,20 +84,15 @@ test('SSH helper is an independent Linux package with its own required interface
   } finally { await cleanup(root); }
 });
 
-test('Web requires declared Host interfaces without promoting auxiliary codecs or development dependencies', () => {
-  const entry = {id:'worker',name:'rsi-web',metadata:{rsi:{'host-interface-packages':['host-api']}}};
-  const api = {id:'api',name:'host-api',source:null};
-  const auxiliary = {id:'helper',name:'native-helper',source:null};
-  const development = {id:'test',name:'test-api',source:null};
-  const edge = (pkg,kind=null) => ({pkg,dep_kinds:[{kind}]});
-  const metadata = {packages:[entry,api,auxiliary,development],resolve:{nodes:[
-    {id:'worker',deps:[edge('api'),edge('test','dev')]},
-    {id:'api',deps:[edge('helper')]}, {id:'helper',deps:[]}, {id:'test',deps:[]},
-  ]}};
-  assert.deepEqual(hostInterfacePackages(metadata,entry),[api]);
-  for (const declared of [['test-api'],['missing-api'],['host-api','host-api'],[]]) {
-    entry.metadata.rsi['host-interface-packages']=declared;
-    assert.throws(()=>hostInterfacePackages(metadata,entry),/Host interface/);
+test('Web requires the exact zero-WASM launcher Host interfaces', async () => {
+  const required = await webRequirements();
+  assert.deepEqual(
+    required.map(item => item.name),
+    ['rsi-api-protocol', 'rsi-web-assets-api'],
+  );
+  for (const item of required) {
+    assert.equal(typeof item.version, 'number');
+    assert.ok(item.version >= 1);
   }
 });
 

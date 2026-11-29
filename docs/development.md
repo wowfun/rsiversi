@@ -56,21 +56,17 @@ Valid `rsi.toml` application/source changes replace the current attachment and
 source leases; malformed edits retain the current configuration. Service selection
 changes require an explicit Host restart. See the [launch contract](../crates/rsi/core/docs/launch.md).
 
-For Web, install the frontend prerequisites from the source-install guide and
-add an explicit trusted recipe to `.local/dev/config/rsi.toml`. This Windows
-example uses a checkout at `D:/Projects/rsiversi`; replace both absolute paths
-for your checkout (Linux uses `/...` paths):
+For Web, install Node.js 22.18 or newer and add an explicit trusted recipe to
+`.local/dev/config/rsi.toml`. This Windows example uses a checkout at
+`D:/Projects/rsiversi`; replace both absolute paths for your checkout (Linux
+uses `/...` paths):
 
 ```toml
 [sources.web]
 directory = 'D:/Projects/rsiversi'
 command = ['node', 'apps/devtools/build.mjs', 'web', 'D:/Projects/rsiversi/.local/packages/watch-web', '--debug', '--replace']
 output = '.local/packages/watch-web/package.json'
-inputs = ['apps/web/src', 'apps/web/build.mjs']
-
-[sources.web.frontend]
-command = ['node', 'apps/web/development-server.mjs']
-port = 0
+inputs = ['apps/web/index.html', 'apps/web/app.js', 'apps/web/build.mjs']
 ```
 
 Inputs are explicit bounded files/directories, not a whole checkout containing
@@ -84,11 +80,10 @@ admission; a failed build preserves the installed good generation.
 target/debug/rsi --config-home .local/dev/config --data-home .local/dev/data --state-home .local/dev/state --cache-home .local/dev/cache --tmp-home .local/dev/tmp --watch web --no-open
 ```
 
-Web watch runs in the foreground. The owned Vite process reports its actual
-Origin before proxy readiness and launch. Renderer changes retain the listener;
-Worker/bootstrap changes require a new application attachment. Ctrl+C closes
-this frontend and its listener, leaving other clients and the shared Host alive.
-An installed Desktop package uses the same recipe with `--watch desktop`.
+Web watch runs in the foreground. Launcher bundle changes publish a new asset
+generation cleanly. Ctrl+C closes this frontend and its listener, leaving other
+clients and the shared Host alive. An installed Desktop package uses the same
+recipe with `--watch desktop`.
 
 Without `--watch`, `rsi web` starts or reuses the persistent browser listener,
 opens a fresh sign-in link and returns. `web status`, `web stop` and `host stop`

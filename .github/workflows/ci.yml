@@ -136,10 +136,6 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 22.23.2
-      - name: Install locked source bootstrap tools
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: npm ci --prefix apps/devtools/tools --ignore-scripts --no-audit --no-fund
       - name: Build independent native maintenance tool
         id: maintenance_tool
         timeout-minutes: 10
@@ -204,18 +200,9 @@ jobs:
           cache-dependency-path: |
             fixtures/rsi-meta/browser-probe/package-lock.json
             fixtures/rsi-api/browser-probe/package-lock.json
-            fixtures/rsi-api/browser-fetch/package-lock.json
             fixtures/rsi/client-probe/package-lock.json
             fixtures/rsi/web-product/package-lock.json
             fixtures/rsi/acp/package-lock.json
-      - name: Install pinned frontend package manager
-        timeout-minutes: 5
-        run: npm install --global pnpm@12.6.0
-      - name: Cache frontend packages
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: target/rsi-app/pnpm-store
-          key: pnpm-${{ runner.os }}-${{ hashFiles('apps/web/pnpm-lock.yaml') }}
       - name: Install matching bindings generator
         id: bindings
         timeout-minutes: 15
@@ -244,16 +231,6 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/rsi-browser-logs"
           exec > >(tee "$RUNNER_TEMP/rsi-browser-logs/api_worker.log") 2>&1
-          npm ci --ignore-scripts
-          npm test
-      - name: Exercise actual browser Fetch and cookie cleanup
-        id: fetch
-        if: ${{ !cancelled() && steps.bindings.outcome == 'success' && steps.browsers.outcome == 'success' }}
-        timeout-minutes: 10
-        working-directory: fixtures/rsi-api/browser-fetch
-        run: |
-          mkdir -p "$RUNNER_TEMP/rsi-browser-logs"
-          exec > >(tee "$RUNNER_TEMP/rsi-browser-logs/fetch.log") 2>&1
           npm ci --ignore-scripts
           npm test
       - name: Exercise shared application controllers inside real Workers
@@ -323,14 +300,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/rsi-browser-logs"
           exec > >(tee "$RUNNER_TEMP/rsi-browser-logs/web_build.log") 2>&1
-          mkdir -p "$GITHUB_WORKSPACE/target/rsi-tools/pnpm"
-          cp ../../../apps/devtools/tools/package{,-lock}.json "$GITHUB_WORKSPACE/target/rsi-tools/pnpm/"
-          npm ci --prefix "$GITHUB_WORKSPACE/target/rsi-tools/pnpm" --ignore-scripts --no-audit --no-fund
-          cargo test --locked -p rsi-app-tools --test frontend_install -- --ignored --list | rg ": test$"
-          cargo test --locked -p rsi-app-tools --test frontend_install -- --ignored
-          pnpm -C ../../../apps/web install --frozen-lockfile --ignore-scripts --store-dir "$GITHUB_WORKSPACE/target/rsi-app/pnpm-store"
-          pnpm -C ../../../apps/web typecheck
-          pnpm -C ../../../apps/web test
+          npm --prefix ../../../apps/web run typecheck
+          npm --prefix ../../../apps/web test
           cd "$GITHUB_WORKSPACE"
           cargo run --locked -p rsi-app-tools -- fixture-dist web --debug
           echo "RSI_APP_TOOLS_BINARY=$GITHUB_WORKSPACE/target/debug/rsi-app-tools" >> "$GITHUB_ENV"
@@ -793,12 +764,6 @@ jobs:
           source "$GITHUB_WORKSPACE/.github/scripts/standard-packages.sh"
           cargo clippy --locked "${RSI_STANDARD_PACKAGE_ARGS[@]}" --all-targets -- -D warnings
         timeout-minutes: 20
-      - name: Check GUI test-support contracts
-        if: ${{ !cancelled() && steps.native_setup.outcome == 'success' }}
-        run: |
-          cargo clippy --locked -p rsi-gui --features test-support --all-targets -- -D warnings
-          cargo test --locked -p rsi-gui --features test-support --test submission
-        timeout-minutes: 10
       - name: Check independent terminal presentation
         if: ${{ !cancelled() && steps.native_setup.outcome == 'success' }}
         run: |
@@ -1046,6 +1011,7 @@ jobs:
       CARGO_BUILD_JOBS: 2
     steps:
       - name: Enable Git long paths before checkout
+        timeout-minutes: 1
         run: git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1146,6 +1112,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Enable Git long paths before checkout
+        timeout-minutes: 1
         run: git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1386,17 +1353,15 @@ jobs:
       - name: Exercise native admission
         timeout-minutes: 10
         run: dbus-run-session -- xvfb-run -a cargo run --locked --manifest-path fixtures/rsi/desktop-admission/Cargo.toml
-      - name: Install pinned frontend package manager
+      - name: Install ACP fixture dependencies
         timeout-minutes: 5
         run: |
-          npm install --global pnpm@12.6.0
           npm ci --ignore-scripts --prefix fixtures/rsi/acp
       - name: Build shared document and desktop
         id: build
         if: ${{ !cancelled() }}
         timeout-minutes: 100
         run: |
-          cargo install wasm-bindgen-cli --version 0.2.127 --locked
           cargo run --locked -p rsi-app-tools -- fixture-dist desktop "$RUNNER_TEMP/rsi-desktop-dist" --debug
       - name: Build independent desktop family
         id: foreign

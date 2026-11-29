@@ -114,15 +114,13 @@ Before compilation and publication, the verifier walks the captured tree and
 checks each source against the manifest. It visits real directories once per
 walk and preserves literal backslashes in Unix filenames.
 The build-family fingerprint also identifies an unchanged manifest on disk.
-The frontend install gives pnpm the same store path when different checkouts
-reach the shared build cache through directory links.
 Its synchronous command runner waits for the build lock, drains both child
 output pipes and retains failure diagnostics before reporting the exit status.
 Watched-build cancellation and process-tree settlement belong to the ordinary
 Host build plugin described above.
-Web selects those contract owners from the Worker package's explicit Host-interface
-declaration and verifies that each is a WASM normal dependency. It does not infer
-remote requirements from every codec in the transitive dependency graph.
+Web declares the exact `rsi.api` and `rsi.web.assets.api` wire contracts needed
+by the zero-WASM launcher bundle without requiring a WebAssembly target or
+frontend package manager.
 
 `node apps/devtools/packages.mjs sign ROOT NAME SEQUENCE` validates the complete
 repository before signing `repository.json`. Publisher-side manifest checks use

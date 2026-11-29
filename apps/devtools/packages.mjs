@@ -136,43 +136,15 @@ async function bounded(path, limit = 1024 * 1024) {
 async function descriptor(directory) {
   return wireDescriptor(join(directory, 'wire-contract.json'));
 }
-async function webRequirements() {
-  const cargo = spawnSync('cargo', ['metadata', '--locked', '--format-version', '1',
-    '--filter-platform', 'wasm32-unknown-unknown'], {cwd:root, encoding:'utf8', maxBuffer:32 * 1024 * 1024});
-  if (cargo.status !== 0) throw cargo.error ?? new Error(cargo.stderr);
-  const metadata = JSON.parse(cargo.stdout);
-  const entry = metadata.packages.find(pkg => pkg.name === 'rsi-web');
-  if (!entry) throw new Error('Missing Web package');
+export async function webRequirements() {
+  const dirs = ['crates/rsi-api/protocol', 'crates/rsi/web-assets-api'];
   const requirements = new Map();
-  for (const pkg of hostInterfacePackages(metadata, entry)) {
-    const value = await descriptor(dirname(pkg.manifest_path));
+  for (const rel of dirs) {
+    const value = await descriptor(join(root, rel));
     if (requirements.has(value.name)) throw new Error(`Duplicate Host interface: ${value.name}`);
     requirements.set(value.name, value);
   }
   return [...requirements.values()].sort((a,b) => a.name.localeCompare(b.name));
-}
-export function hostInterfacePackages(metadata, entry) {
-  const declared = entry.metadata?.rsi?.['host-interface-packages'];
-  if (!Array.isArray(declared) || !declared.length || declared.length > 128 ||
-      declared.some(name => typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,127}$/.test(name)) ||
-      new Set(declared).size !== declared.length) throw new Error('Invalid declared Host interfaces');
-  const packages = new Map(metadata.packages.map(pkg => [pkg.id, pkg]));
-  const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
-  const pending = [entry.id], seen = new Set();
-  while (pending.length) {
-    const id = pending.pop();
-    if (seen.has(id)) continue;
-    seen.add(id);
-    for (const dep of nodes.get(id)?.deps ?? []) {
-      if (dep.dep_kinds.some(kind => kind.kind === null)) pending.push(dep.pkg);
-    }
-  }
-  return declared.map(name => {
-    const matches = [...seen].filter(id => id !== entry.id).map(id => packages.get(id))
-      .filter(pkg => pkg && !pkg.source && pkg.name === name);
-    if (matches.length !== 1) throw new Error(`Host interface must name one WASM normal dependency: ${name}`);
-    return matches[0];
-  });
 }
 
 export async function assemble(kind, output, input, uninstaller) {

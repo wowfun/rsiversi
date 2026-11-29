@@ -3990,7 +3990,6 @@ name = "pulldown-cmark"
 version = "0.13.6"
 dependencies = [
  "bitflags 2.13.1",
- "icu_properties",
  "memchr",
  "pulldown-cmark-escape",
  "unicase",
@@ -5810,29 +5809,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsi-api-browser-client"
-version = "0.0.1"
-dependencies = [
- "async-stream",
- "async-trait",
- "futures-util",
- "http",
- "js-sys",
- "rsi-api-client",
- "rsi-api-protocol",
- "rsi-credentials-protocol",
- "rsi-meta",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "zeroize",
-]
-
-[[package]]
 name = "rsi-api-client"
 version = "0.0.1"
 dependencies = [
@@ -6774,74 +6750,6 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
-]
-
-[[package]]
-name = "rsi-gui"
-version = "0.0.1"
-dependencies = [
- "async-stream",
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "futures-util",
- "image",
- "percent-encoding",
- "pulldown-cmark",
- "rsi-acp-api",
- "rsi-acp-protocol",
- "rsi-agent-goal",
- "rsi-agent-model-selection",
- "rsi-agent-session-protocol",
- "rsi-agent-store-protocol",
- "rsi-agent-turn-protocol",
- "rsi-ai-models-api",
- "rsi-ai-protocol",
- "rsi-api-protocol",
- "rsi-application",
- "rsi-approval-protocol",
- "rsi-automation-api",
- "rsi-client",
- "rsi-client-composition",
- "rsi-client-preferences",
- "rsi-configuration-api",
- "rsi-conversation",
- "rsi-directory-picker-api",
- "rsi-files-protocol",
- "rsi-goal",
- "rsi-history-api",
- "rsi-host",
- "rsi-media-api",
- "rsi-media-protocol",
- "rsi-meta",
- "rsi-meta-execution",
- "rsi-navigation-api",
- "rsi-process",
- "rsi-sandbox",
- "rsi-session-api",
- "rsi-session-files",
- "rsi-session-files-ui",
- "rsi-session-protocol",
- "rsi-session-tree-ui",
- "rsi-session-ui",
- "rsi-settings-api",
- "rsi-settings-protocol",
- "rsi-spill",
- "rsi-tools-protocol",
- "rsi-ui",
- "rsi-ui-api",
- "rsi-user-questions-protocol",
- "rsi-workbench-ui",
- "rsi-workspace-api",
- "rsi-workspace-default-api",
- "rsi-workspace-protocol",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "url",
 ]
 
 [[package]]
@@ -8575,38 +8483,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.20",
  "tokio-util",
-]
-
-[[package]]
-name = "rsi-web"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "futures-util",
- "js-sys",
- "rsi-api-browser-client",
- "rsi-api-protocol",
- "rsi-client-composition",
- "rsi-credentials-protocol",
- "rsi-gui",
- "rsi-host",
- "rsi-meta",
- "rsi-meta-execution",
- "rsi-session-files-ui",
- "rsi-session-tree-ui",
- "rsi-session-ui",
- "rsi-ui",
- "rsi-web-assets-api",
- "rsi-workbench-ui",
- "rsi-workspace-review-ui",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "zeroize",
 ]
 
 [[package]]

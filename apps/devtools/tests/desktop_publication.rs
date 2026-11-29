@@ -12,25 +12,11 @@ fn windows_desktop_publication_pairs_exe_names_assets_and_receipt() {
     let tools = root.path().join("tools");
     fs::create_dir_all(repo.join("apps/devtools")).unwrap();
     fs::create_dir_all(repo.join("apps/web")).unwrap();
-    fs::create_dir_all(repo.join("target/rsi-tools/pnpm/node_modules/pnpm/bin")).unwrap();
     fs::create_dir(&tools).unwrap();
     fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
-    fs::write(
-        repo.join("Cargo.lock"),
-        "[[package]]\nname = 'wasm-bindgen'\nversion = '0.2.100'\n",
-    )
-    .unwrap();
+    fs::write(repo.join("Cargo.lock"), "").unwrap();
     fs::write(repo.join("apps/devtools/Cargo.toml"), "").unwrap();
-    fs::write(
-        repo.join("apps/web/package.json"),
-        r#"{"packageManager":"pnpm@12.6.0"}"#,
-    )
-    .unwrap();
-    fs::write(
-        repo.join("target/rsi-tools/pnpm/node_modules/pnpm/bin/pnpm.mjs"),
-        "fixture",
-    )
-    .unwrap();
+    fs::write(repo.join("apps/web/package.json"), "{}").unwrap();
     fs::write(repo.join(".gitignore"), "/target/\n").unwrap();
     assert!(
         Command::new("git")
@@ -60,16 +46,13 @@ fn main() {
             fs::create_dir_all(&out).unwrap();
             for binary in ["rsi.exe", "rsi-desktop.exe"] { fs::write(out.join(binary), binary).unwrap(); }
         },
-        "wasm-bindgen" => println!("wasm-bindgen 0.2.100"),
         "node" if args == ["--version"] => println!("v26.5.0"),
-        "node" if args.iter().any(|a| a == "--version") => println!("12.6.0"),
         "node" if args.first().map(String::as_str) == Some("apps/web/build.mjs") => {
             assert_eq!(env::var("RSI_WEB_BUNDLE_ID").unwrap(), env::var("RSI_BUILD_FAMILY_SHA256").unwrap());
             let out = PathBuf::from(&args[1]);
             fs::create_dir_all(&out).unwrap();
             fs::write(out.join("index.html"), "fixture document").unwrap();
         },
-        "node" => assert!(args.iter().any(|a| a == "install")),
         _ => panic!("unexpected tool: {tool}")
     }
 }
@@ -86,7 +69,7 @@ fn main() {
         "{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    for tool in ["rustc", "cargo", "node", "wasm-bindgen"] {
+    for tool in ["rustc", "cargo", "node"] {
         fs::copy(&executable, tools.join(format!("{tool}.exe"))).unwrap();
     }
     let path = std::env::join_paths(
@@ -99,8 +82,7 @@ fn main() {
         command
             .args(["fixture-dist", "desktop"])
             .current_dir(&repo)
-            .env("PATH", &path)
-            .env_remove("RSI_WASM_BINDGEN");
+            .env("PATH", &path);
         if debug {
             command.arg("--debug");
         }
@@ -125,10 +107,10 @@ fn main() {
             receipt["family_sha256"],
             format!("{:x}", Sha256::digest(bytes))
         );
-        assert_eq!(manifest["worker_target"], "wasm32-unknown-unknown");
+        assert!(manifest["worker_target"].is_null());
         assert_eq!(
             manifest["packages"],
-            serde_json::json!(["rsi-cli", "rsi-web", "rsi-desktop"])
+            serde_json::json!(["rsi-cli", "rsi-desktop"])
         );
         for name in ["rsi.exe", "rsi-desktop.exe", "assets/index.html"] {
             assert_eq!(

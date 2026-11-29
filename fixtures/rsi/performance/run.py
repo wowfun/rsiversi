@@ -16,10 +16,6 @@ def capture(*args):
 
 COMMANDS = {
     "store": [["cargo", "bench", "--locked", "-p", "rsi-agent-store-sqlite", "--features", "test-support", "--bench", "store_scaling"]],
-    "gui": [
-        ["cargo", "test", "--locked", "--release", "-p", "rsi-gui", "--lib", "projection_performance", "--", "--ignored", "--nocapture", "--test-threads=1"],
-        ["cargo", "test", "--locked", "--release", "-p", "rsi-gui", "--features", "test-support", "--test", "submission", "measure_actual_frames", "--", "--ignored", "--nocapture", "--test-threads=1"],
-    ],
     "tui": [["cargo", "test", "--locked", "--release", "-p", "rsi-terminal-ui", "--lib", "deterministic_render_cost", "--", "--ignored", "--nocapture", "--test-threads=1"]],
 }
 
@@ -73,21 +69,9 @@ def validate_store(output):
 
 
 def validate_evidence(surface, index, output):
+    _ = index
     if surface == "store":
         validate_store(output)
-    elif surface == "gui":
-        marker = "PROJECTION_PERF " if index == 0 else "global_frame "
-        rows = [json.loads(line.split(marker, 1)[1]) for line in (output / f"probe-{index}.log").read_text(encoding="utf-8").splitlines() if marker in line]
-        if index == 0:
-            require_matrix(rows, ("blocks", "run"), {(blocks, run) for blocks in (16, 64, 128) for run in range(10)})
-            nonnegative_samples(rows, ("iterations", "baseline_cpu_ns", "cached_cpu_ns", "unchanged_reparses"))
-            if any(row["iterations"] != 500 or row["unchanged_reparses"] != 0 for row in rows):
-                raise ValueError("Incomplete GUI projection work")
-        else:
-            require_matrix(rows, ("detail_bytes", "scenario", "sample"), {(size, scenario, sample) for size in (32, 65536) for scenario in ("unchanged", "single_block", "single_detail") for sample in range(10)})
-            nonnegative_samples(rows, ("output_bytes", "allocation_calls", "allocation_requested_bytes"))
-            if any(row["output_bytes"] == 0 for row in rows):
-                raise ValueError("GUI probe measured no work")
     else:
         report = json.loads((output / "cells.json").read_text(encoding="utf-8"))
         if any(report[key] != expected for key, expected in (("width", 120), ("height", 40), ("iterations_per_run", 50))):

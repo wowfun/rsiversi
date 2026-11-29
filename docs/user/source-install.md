@@ -135,14 +135,8 @@ rsi plugin install desktop
 rsi desktop
 ```
 
-For local source packages, install Node.js 22.18 or newer and the pinned pnpm
-version. WSL must use Linux Node.
-
-<!-- rsi-example id=install-web-tools platform=all -->
-```bash
-npm install --global pnpm@12.6.0
-pnpm -C apps/web install --frozen-lockfile --ignore-scripts
-```
+For local source packages, install Node.js 22.18 or newer. WSL must use Linux
+Node.
 
 Build and install the Web package into the same product homes:
 

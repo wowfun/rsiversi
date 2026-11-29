@@ -25,7 +25,6 @@ RSI_STANDARD_PACKAGE_ARGS=(
   -p rsi-schedule
   -p 'rsi-session*'
   -p rsi-application
-  -p rsi-gui
   -p rsi-workbench-ui
   -p 'rsi-configuration*'
   -p rsi-managed-providers

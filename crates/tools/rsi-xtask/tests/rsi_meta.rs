@@ -79,7 +79,13 @@ fn ci_executes_offline_install_policy_and_an_isolated_ordinary_runtime_smoke() {
         build["run"]
             .as_str()
             .unwrap()
-            .contains("cargo test --locked -p rsi-app-tools --test frontend_install -- --ignored")
+            .contains("npm --prefix ../../../apps/web test")
+    );
+    assert!(
+        build["run"]
+            .as_str()
+            .unwrap()
+            .contains("cargo run --locked -p rsi-app-tools -- fixture-dist web --debug")
     );
     let smoke = steps
         .iter()
@@ -449,7 +455,11 @@ fn windows_clippy_checks_the_workspace_once_and_keeps_native_behavior_checks() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|step| step["run"].is_string() && step["id"] != "native_architecture")
+        .filter(|step| {
+            step["run"].is_string()
+                && step["id"] != "native_architecture"
+                && step["name"] != "Enable Git long paths before checkout"
+        })
     {
         let prerequisite = if step["name"] == "Exercise ordinary Windows frontend watch" {
             "native_cli_tests"
@@ -1434,8 +1444,8 @@ fn gui_jobs_exercise_document_types_and_native_failure_boundaries() {
     };
     let browser = scripts("rsi-meta-browser");
     for command in [
-        "pnpm -C ../../../apps/web typecheck",
-        "pnpm -C ../../../apps/web test",
+        "npm --prefix ../../../apps/web run typecheck",
+        "npm --prefix ../../../apps/web test",
     ] {
         assert!(
             browser.contains(command),
@@ -2322,7 +2332,9 @@ fn release_and_ci_tool_pins_match_their_dependency_owners() {
         &fs::read_to_string(repository().join("apps/web/package.json")).unwrap(),
     )
     .unwrap();
-    let pnpm = package["packageManager"].as_str().unwrap();
+    assert!(package.get("packageManager").is_none());
+    assert!(package.get("dependencies").is_none());
+    assert!(package.get("devDependencies").is_none());
     let lock: toml::Value =
         toml::from_str(&fs::read_to_string(repository().join("Cargo.lock")).unwrap()).unwrap();
     let bindgen = lock["package"]
@@ -2336,9 +2348,7 @@ fn release_and_ci_tool_pins_match_their_dependency_owners() {
     for path in ["ci.yml", "package-repository.yml"] {
         let source = fs::read_to_string(repository().join(".github/workflows").join(path)).unwrap();
         for line in source.lines() {
-            if line.contains("npm install --global pnpm@") {
-                assert!(line.contains(pnpm), "{line}");
-            }
+            assert!(!line.contains("npm install --global pnpm@"), "{line}");
             if line.contains("cargo install wasm-bindgen-cli") {
                 assert!(line.contains(&format!("--version {bindgen}")), "{line}");
             }

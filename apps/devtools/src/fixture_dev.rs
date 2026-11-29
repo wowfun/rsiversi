@@ -257,7 +257,6 @@ impl Development {
             }
         }
         for (name, directory) in [
-            ("npm_config_store_dir", "pnpm-store"),
             ("COREPACK_HOME", "corepack"),
             ("XDG_CACHE_HOME", "tool-cache"),
         ] {
@@ -672,23 +671,11 @@ async fn prepare_tui(dev: &Development, target: &str, signals: &mut Signals) -> 
     dev.addon("terminal.toml", "dev.terminal", signals).await?;
     dev.profile("dev-tui",true,vec![step("connection","rsi.application.connection",Some(json!({"host_profile":"dev"}))),step("ui","rsi.ui",None),step("target","rsi.ui.target",Some(json!("application"))),step("session-ui","rsi.session.ui",None),step("tree-ui","rsi.session.tree.ui",None),step("files-ui","rsi.session.files.ui",None),step("application","rsi.application.tui",Some(json!({"presentation":[{"id":"native","plugin":"rsi.terminal.native"},{"id":"adapter","plugin":"rsi.terminal.portable"}]})))])
 }
-async fn prepare_web(dev: &Development, _watch: bool, signals: &mut Signals) -> Result<(), String> {
+async fn prepare_web(dev: &Development, _watch: bool, _signals: &mut Signals) -> Result<(), String> {
+    let _family = dev.web_family()?;
     eprintln!(
-        "Development source overlay: Vite serves mutable document source; native and Worker remain paired. Rust/Worker changes require rebuilding and restarting pnpm dev."
+        "Development Web listener: zero-WASM launcher redirects authenticated browsers to native Rust DSH /document/."
     );
-    let mut install = tokio::process::Command::new("pnpm");
-    install
-        .env_clear()
-        .envs(dev.build_environment())
-        .current_dir(dev.root.join("apps/web"))
-        .args([
-            "install",
-            "--frozen-lockfile",
-            "--ignore-scripts",
-            "--store-dir",
-        ])
-        .arg(dev.root.join("target/rsi-app/pnpm-store"));
-    logged(install, &dev.log, signals).await?;
     dev.profile(
         "dev-web",
         true,
@@ -703,58 +690,25 @@ async fn prepare_web(dev: &Development, _watch: bool, signals: &mut Signals) -> 
     )
 }
 async fn launch(dev: &Development, options: &Options, signals: &mut Signals) -> Result<(), String> {
-    let mut watcher = if options.watch {
-        let mut command = if options.surface == "tui" {
-            dev.command(&[
-                "addon",
-                "watch",
-                dev.directory
-                    .join("terminal.toml")
-                    .to_str()
-                    .ok_or("non-UTF-8 path")?,
-                "--enable",
-            ])
-        } else {
-            let mut command = tokio::process::Command::new("node");
-            command
-                .env_clear()
-                .envs(dev.build_environment())
-                .current_dir(&dev.root)
-                .arg("apps/web/renderers.mjs")
-                .arg(dev.directory.join("publication/bundle/assets"))
-                .arg("--watch");
-            command
-        };
+    let mut watcher = if options.watch && options.surface == "tui" {
+        let mut command = dev.command(&[
+            "addon",
+            "watch",
+            dev.directory
+                .join("terminal.toml")
+                .to_str()
+                .ok_or("non-UTF-8 path")?,
+            "--enable",
+        ]);
         redirect(&mut command, &dev.directory.join("logs/watch.log"))?;
         Some(Child::spawn(command, true)?)
     } else {
         None
     };
-    let mut frontend = None;
     let mut command = dev.command(&["run", &format!("dev-{}", options.surface)]);
     if options.surface == "web" {
         let origin = format!("http://127.0.0.1:{}", options.port);
-        let bind = if options.watch {
-            // This fixture configures a fixed upstream before API startup. The
-            // reservation is released before that bind, so contention fails
-            // closed and retains logs. Ordinary dev uses owned port-zero readiness.
-            let reserved = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(problem)?;
-            let address = reserved.local_addr().map_err(problem)?;
-            let upstream = format!("http://{address}");
-            let mut vite = tokio::process::Command::new("pnpm");
-            vite.env_clear()
-                .envs(dev.build_environment())
-                .env("RSI_DEV_UPSTREAM", upstream)
-                .env("RSI_DEV_BUILD_FAMILY", dev.web_family()?)
-                .current_dir(dev.root.join("apps/web"))
-                .args(["exec", "vite"])
-                .args(["--host", "127.0.0.1", "--port", &options.port.to_string()]);
-            redirect(&mut vite, &dev.directory.join("logs/vite.log"))?;
-            frontend = Some(Child::spawn(vite, true)?);
-            address.to_string()
-        } else {
-            format!("127.0.0.1:{}", options.port)
-        };
+        let bind = format!("127.0.0.1:{}", options.port);
         command.args(["--bind", &bind, "--origin", &origin, "--dev-http"]);
         command
             .arg("--assets")
@@ -779,11 +733,7 @@ async fn launch(dev: &Development, options: &Options, signals: &mut Signals) -> 
         ()=signals.interrupted()=>{application.stop().await?;true},
         result=application.wait()=>application_succeeded(result.map_err(problem)?),
         stopped=async{match &mut watcher{Some(watcher)=>watcher.wait().await,None=>std::future::pending().await}}=>{stopped.map_err(problem)?;application.stop().await?;return Err("frontend source watcher stopped; inspect logs/watch.log".into());},
-        stopped=async{match &mut frontend{Some(frontend)=>frontend.wait().await,None=>std::future::pending().await}}=>{stopped.map_err(problem)?;application.stop().await?;return Err("Vite stopped; inspect logs/vite.log".into());},
     };
-    if let Some(frontend) = &mut frontend {
-        frontend.stop().await?;
-    }
     if let Some(watcher) = &mut watcher {
         watcher.stop().await?;
     }

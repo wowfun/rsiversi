@@ -112,29 +112,14 @@ fn fixture_supervisor_pins_one_generation_across_child_restart_gaps() {
 }
 
 #[test]
-fn source_tool_lock_matches_the_web_package_manager() {
+fn web_package_manifest_is_zero_dependency_without_pnpm_shim() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |path| {
-        serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(path)).unwrap()).unwrap()
-    };
-    let web = read("../web/package.json");
-    let tools = read("tools/package.json");
-    let lock = read("tools/package-lock.json");
-    let pinned = web["packageManager"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("pnpm@")
-        .unwrap();
-    assert_eq!(tools["dependencies"]["pnpm"], pinned);
-    assert_eq!(lock["lockfileVersion"], 3);
-    assert_eq!(lock["packages"][""]["dependencies"], tools["dependencies"]);
-    assert_eq!(lock["packages"]["node_modules/pnpm"]["version"], pinned);
-    assert!(
-        lock["packages"]["node_modules/pnpm"]["integrity"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha512-")
-    );
+    assert!(!root.join("tools").exists());
+    let web: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("../web/package.json")).unwrap()).unwrap();
+    assert!(web.get("packageManager").is_none());
+    assert!(web.get("dependencies").is_none());
+    assert!(web.get("devDependencies").is_none());
 }
 
 #[test]

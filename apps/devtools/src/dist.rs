@@ -309,9 +309,6 @@ fn collect_selected(arguments: &[String]) -> Result<()> {
 fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
-fn pnpm_store(cache: &Path) -> std::io::Result<PathBuf> {
-    Ok(command_path(cache.canonicalize()?).join("pnpm-store"))
-}
 pub(crate) fn command_path(path: PathBuf) -> PathBuf {
     // Node's JS module resolver does not consistently accept verbatim Win32 paths.
     // Keep canonical identity, but use the ordinary absolute spelling at process boundaries.
@@ -414,70 +411,9 @@ fn build(
     } else {
         Value::Null
     };
-    let (pnpm, tools) = if options.kind.web() {
-        let package: Value =
-            serde_json::from_slice(&fs::read(captured.join("apps/web/package.json"))?)?;
-        let expected = package["packageManager"]
-            .as_str()
-            .ok_or("missing packageManager")?
-            .strip_prefix("pnpm@")
-            .ok_or("expected pinned pnpm")?;
-        let pnpm_script = root.join("target/rsi-tools/pnpm/node_modules/pnpm/bin/pnpm.mjs");
-        let pnpm = if pnpm_script.is_file() {
-            vec![
-                "node".to_owned(),
-                pnpm_script.to_string_lossy().into_owned(),
-            ]
-        } else if cfg!(windows) {
-            return Err(format!("missing repository pnpm; run npm install --prefix target/rsi-tools/pnpm pnpm@{expected}").into());
-        } else {
-            vec!["pnpm".into()]
-        };
-        let bindgen = std::env::var("RSI_WASM_BINDGEN").unwrap_or_else(|_| {
-            let path = root
-                .join("target/rsi-tools/wasm-bindgen/bin")
-                .join(executable("wasm-bindgen"));
-            if path.is_file() {
-                path.to_string_lossy().into_owned()
-            } else {
-                "wasm-bindgen".into()
-            }
-        });
-        runner
-            .environment
-            .insert("RSI_WASM_BINDGEN".into(), bindgen.clone().into());
+    let tools = if options.kind.web() {
         let node = runner.version("node", &["--version"])?;
-        let pnpm_version = runner.version(
-            &pnpm[0],
-            &pnpm[1..]
-                .iter()
-                .map(String::as_str)
-                .chain(["--version"])
-                .collect::<Vec<_>>(),
-        )?;
-        let bindgen_version = runner.version(&bindgen, &["--version"])?;
-        if pnpm_version != expected {
-            return Err(format!(
-                "pnpm {expected} required; install pnpm@{expected} (found {pnpm_version})"
-            )
-            .into());
-        }
-        let lock: toml::Value = toml::from_str(&fs::read_to_string(captured.join("Cargo.lock"))?)?;
-        let expected_bindgen = lock["package"]
-            .as_array()
-            .and_then(|p| {
-                p.iter()
-                    .find(|p| p["name"].as_str() == Some("wasm-bindgen"))
-            })
-            .and_then(|p| p["version"].as_str())
-            .ok_or("missing wasm-bindgen version")?;
-        if bindgen_version != format!("wasm-bindgen {expected_bindgen}") {
-            return Err(format!(
-                "wasm-bindgen version differs from Cargo.lock; run cargo install wasm-bindgen-cli --version {expected_bindgen} --locked"
-            )
-            .into());
-        }
-        let mut tools = json!({"node":node,"pnpm":pnpm_version,"wasm_bindgen":bindgen_version});
+        let mut tools = json!({"node":node});
         if options.kind == Kind::Desktop && cfg!(target_os = "linux") {
             tools["gtk3"] = runner
                 .version("pkg-config", &["--modversion", "gtk+-3.0"])?
@@ -486,22 +422,19 @@ fn build(
                 .version("pkg-config", &["--modversion", "webkit2gtk-4.1"])?
                 .into();
         }
-        (pnpm, tools)
+        tools
     } else {
-        (Vec::new(), json!({}))
+        json!({})
     };
     tools_stage.complete();
     let mut packages = vec!["rsi-cli"];
-    if options.kind.web() {
-        packages.push("rsi-web");
-    }
     if options.kind == Kind::Desktop {
         packages.push("rsi-desktop");
     }
     if helper_target.is_some() {
         packages.push("rsi-ssh-helper-app");
     }
-    let manifest = json!({"format":1,"files":files,"rustc":rustc,"cargo":cargo,"target":target,"worker_target":if options.kind.web() { Some("wasm32-unknown-unknown") } else { None },"profile":profile,"helper":helper,"document_toolchain":tools,"packages":packages,"default_features":true,"features":[],"managed":managed,"flags":{"RUSTFLAGS":std::env::var("RUSTFLAGS").unwrap_or_default(),"CARGO_ENCODED_RUSTFLAGS":std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default()}});
+    let manifest = json!({"format":1,"files":files,"rustc":rustc,"cargo":cargo,"target":target,"worker_target":Value::Null,"profile":profile,"helper":helper,"document_toolchain":tools,"packages":packages,"default_features":true,"features":[],"managed":managed,"flags":{"RUSTFLAGS":std::env::var("RUSTFLAGS").unwrap_or_default(),"CARGO_ENCODED_RUSTFLAGS":std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default()}});
     let bytes = serde_json::to_vec(&manifest)?;
     if bytes.len() > 16 * 1024 * 1024 {
         return Err("source manifest exceeds 16 MiB".into());
@@ -554,17 +487,6 @@ fn build(
     }
     let assets = bundle.join("assets");
     if options.kind.web() {
-        runner.cwd = captured.join("apps/web");
-        let store = pnpm_store(cache)?;
-        let mut install = pnpm[1..].iter().map(String::as_str).collect::<Vec<_>>();
-        install.extend([
-            "install",
-            "--frozen-lockfile",
-            "--ignore-scripts",
-            "--store-dir",
-            store.to_str().ok_or("non-Unicode store path")?,
-        ]);
-        runner.run("Install locked frontend dependencies", &pnpm[0], &install)?;
         runner.cwd.clone_from(&captured);
         let mut args = vec![
             "apps/web/build.mjs",
@@ -573,7 +495,7 @@ fn build(
         if options.debug {
             args.push("--dev");
         }
-        runner.run("Build Worker and Web resources", "node", &args)?;
+        runner.run("Build Web launcher bundle", "node", &args)?;
     }
     let packaging = Stage::new("Verify captured inputs and publish artifacts");
     source::verify(&captured, &files)?;
@@ -783,7 +705,7 @@ mod tests {
         }
     }
     #[test]
-    fn cache_aliases_preserve_output_exclusion_and_pnpm_store_identity() {
+    fn cache_aliases_preserve_output_exclusion_and_canonical_identity() {
         let root = tempfile::tempdir().unwrap();
         let cache = root.path().join("cache");
         fs::create_dir(&cache).unwrap();
@@ -817,7 +739,10 @@ mod tests {
         #[cfg(any(unix, windows))]
         {
             assert!(validate_external_output(&cache, &alias.join("generations/notes")).is_err());
-            assert_eq!(pnpm_store(&alias).unwrap(), pnpm_store(&cache).unwrap());
+            assert_eq!(
+                command_path(alias.canonicalize().unwrap()),
+                command_path(cache.canonicalize().unwrap())
+            );
         }
         assert!(!cache.join("generations").exists());
     }
