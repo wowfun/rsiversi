@@ -588,8 +588,8 @@ impl GatewayControllers {
                         "description": "Inspect files without modifying the workspace",
                     },
                     {
-                        "value": "full-access",
-                        "name": "Full Access",
+                        "value": "danger-full-access",
+                        "name": "Full access",
                         "description": "Unrestricted command and filesystem execution",
                     }
                 ]);

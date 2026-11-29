@@ -182,12 +182,8 @@ impl ProjectedSession {
         if let Some(effort) = header.settings().default_reasoning_effort() {
             next_model["reasoningEffort"] = json!(effort.as_str());
         }
-        let sandbox = serde_json::to_value(header.settings().sandbox()).unwrap_or_else(|_| json!("workspace-write"));
-        let approval_policy = if header.settings().require_approval() {
-            "always"
-        } else {
-            "on-request"
-        };
+        let sandbox = serde_json::to_value(header.settings().sandbox())
+            .unwrap_or_else(|_| json!("workspace-write"));
         let created_at = header.created_at_ms();
         Self {
             session_id: header.session_id().clone(),
@@ -196,10 +192,7 @@ impl ProjectedSession {
             agent_preset: preset,
             model_next: next_model,
             model_last_used: Value::Null,
-            permissions_current: json!({
-                "sandbox": sandbox,
-                "approval": approval_policy,
-            }),
+            permissions_current: sandbox,
             goal_current: Value::Null,
             title_current: Value::Null,
             events: Vec::new(),
@@ -292,9 +285,12 @@ impl ProjectedSession {
             json!({
                 "pressureTokens": self.last_total_tokens,
                 "projectedTokens": self.last_total_tokens,
+                "contextWindow": 128_000,
             })
         } else {
-            json!({})
+            json!({
+                "contextWindow": 128_000,
+            })
         };
         let mut map = Map::new();
         map.insert(
@@ -315,14 +311,8 @@ impl ProjectedSession {
         map.insert(
             "inbox".into(),
             json!({
-                "queues": {
-                    "next-turn": next_turn_q,
-                    "next-step": next_step_q,
-                },
-                "claim": {
-                    "pending": [],
-                    "interrupted": [],
-                }
+                "next-turn": next_turn_q,
+                "next-step": next_step_q,
             }),
         );
         map.insert("subagentCatalog".into(), json!([]));
@@ -612,16 +602,7 @@ impl ProjectedSession {
                         {
                             let sandbox = serde_json::to_value(perm.sandbox)
                                 .unwrap_or_else(|_| json!("workspace-write"));
-                            let approval = match perm.approval {
-                                rsi_agent_session_protocol::ApprovalPromptPolicy::Ask => {
-                                    "on-request"
-                                }
-                                rsi_agent_session_protocol::ApprovalPromptPolicy::Never => "never",
-                            };
-                            self.permissions_current = json!({
-                                "sandbox": sandbox,
-                                "approval": approval,
-                            });
+                            self.permissions_current = sandbox;
                         }
                     } else if domain_id == rsi_agent_goal::GOAL_DOMAIN
                         && let Ok(goal_state) = rsi_agent_goal::GoalState::decode(update.snapshot())
@@ -4104,4 +4085,43 @@ pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(1, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings};
+
+    #[test]
+    fn projection_values_match_dsh_023_alpha3_session_projection_map() {
+        let header = SessionHeader::new_local(
+            SessionId::new("session-proj-test").unwrap(),
+            1_700_000_000_000,
+            "/workspace",
+            AgentPresetId::new("standard").unwrap(),
+            FrozenAgentSettings::new(
+                "default",
+                "system",
+                rsi_ai_protocol::ModelRef::new("live", "deepseek-chat").unwrap(),
+                rsi_sandbox::SandboxMode::WorkspaceWrite,
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let projected = ProjectedSession::new(header);
+        let values = projected.projection_values();
+        assert_eq!(
+            values.get("inbox"),
+            Some(&json!({ "next-turn": [], "next-step": [] }))
+        );
+        assert_eq!(
+            values.get("permissions"),
+            Some(&json!({ "currentValue": "workspace-write" }))
+        );
+        assert_eq!(
+            values.get("contextPressure"),
+            Some(&json!({ "contextWindow": 128_000 }))
+        );
+    }
 }
