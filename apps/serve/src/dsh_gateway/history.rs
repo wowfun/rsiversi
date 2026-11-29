@@ -265,15 +265,7 @@ impl ProjectedSession {
         let mut next_step_q = Vec::new();
         for id in &self.inbox_order {
             if let Some(entry) = self.inbox.get(id) {
-                let msg = json!({
-                    "id": entry.id,
-                    "role": "user",
-                    "source": {
-                        "kind": entry.source_kind,
-                        "rpcId": entry.rpc_id,
-                    },
-                    "content": entry.content,
-                });
+                let msg = inbox_entry_wire(entry);
                 if entry.target == "next-step" {
                     next_step_q.push(msg);
                 } else {
@@ -489,6 +481,50 @@ impl ProjectedSession {
         }
     }
 
+    fn remove_inbox_entry(
+        &mut self,
+        id: &str,
+        time: u64,
+        canceled: bool,
+        keep_order_slot_for: Option<&str>,
+    ) {
+        let Some(entry) = self.inbox.get(id) else {
+            if let Some(succ) = keep_order_slot_for
+                && let Some(pos) = self.inbox_order.iter().position(|x| x == id)
+            {
+                self.inbox_order[pos] = succ.to_owned();
+            } else {
+                self.inbox_order.retain(|x| x != id);
+            }
+            return;
+        };
+        let target = entry.target;
+        let start = self
+            .inbox_order
+            .iter()
+            .take_while(|oid| oid.as_str() != id)
+            .filter(|oid| self.inbox.get(*oid).is_some_and(|e| e.target == target))
+            .count();
+        self.inbox.remove(id);
+        if let Some(succ) = keep_order_slot_for
+            && let Some(pos) = self.inbox_order.iter().position(|x| x == id)
+        {
+            self.inbox_order[pos] = succ.to_owned();
+        } else {
+            self.inbox_order.retain(|x| x != id);
+        }
+        let mut data = json!({
+            "target": target,
+            "start": start,
+            "removedCount": 1,
+            "inserted": [],
+        });
+        if canceled {
+            data["outcome"] = json!("canceled");
+        }
+        self.push_event("agent/inbox/spliced", time, data, None, None);
+    }
+
     fn apply_control(&mut self, record: &AgentControlRecord) {
         if record.seq() <= self.control_cursor {
             return;
@@ -516,18 +552,34 @@ impl ProjectedSession {
                     MessageTarget::NextStep => "next-step",
                     MessageTarget::NextTurn => "next-turn",
                 };
-                if !self.inbox.contains_key(&id) {
+                if !self.inbox_order.iter().any(|x| x == &id) {
                     self.inbox_order.push(id.clone());
                 }
-                self.inbox.insert(
-                    id,
-                    PendingQueueEntry {
-                        id: message.message_id.as_str().to_owned(),
-                        target: tgt,
-                        rpc_id,
-                        source_kind,
-                        content,
-                    },
+                let entry = PendingQueueEntry {
+                    id: id.clone(),
+                    target: tgt,
+                    rpc_id,
+                    source_kind,
+                    content,
+                };
+                let inserted_msg = inbox_entry_wire(&entry);
+                let start = self
+                    .inbox_order
+                    .iter()
+                    .take_while(|oid| oid.as_str() != id)
+                    .filter(|oid| self.inbox.get(*oid).is_some_and(|e| e.target == tgt))
+                    .count();
+                self.inbox.insert(id, entry);
+                self.push_event(
+                    "agent/inbox/spliced",
+                    time,
+                    json!({
+                        "target": tgt,
+                        "start": start,
+                        "inserted": [inserted_msg],
+                    }),
+                    None,
+                    None,
                 );
             }
             AgentControlRecordBody::MessageSuccessor {
@@ -535,21 +587,50 @@ impl ProjectedSession {
                 successor_id,
                 ..
             } => {
-                let pred = predecessor_id.as_str();
-                if let Some(pos) = self.inbox_order.iter().position(|id| id == pred) {
-                    self.inbox_order[pos] = successor_id.as_str().to_owned();
-                }
-                self.inbox.remove(pred);
+                self.remove_inbox_entry(
+                    predecessor_id.as_str(),
+                    time,
+                    true,
+                    Some(successor_id.as_str()),
+                );
             }
-            AgentControlRecordBody::MessageClaimed { message_id, .. }
-            | AgentControlRecordBody::MessageDiscarded { message_id, .. } => {
-                let id = message_id.as_str();
-                self.inbox.remove(id);
-                self.inbox_order.retain(|x| x != id);
+            AgentControlRecordBody::MessageClaimed { message_id, .. } => {
+                self.remove_inbox_entry(message_id.as_str(), time, false, None);
+            }
+            AgentControlRecordBody::MessageDiscarded { message_id, .. } => {
+                self.remove_inbox_entry(message_id.as_str(), time, true, None);
             }
             AgentControlRecordBody::MessagePromoted { message_id } => {
-                if let Some(entry) = self.inbox.get_mut(message_id.as_str()) {
-                    entry.target = "next-turn";
+                let id = message_id.as_str().to_owned();
+                if let Some(existing) = self.inbox.get(&id).cloned()
+                    && existing.target != "next-turn"
+                {
+                    self.remove_inbox_entry(&id, time, true, None);
+                    let mut promoted = existing;
+                    promoted.target = "next-turn";
+                    let inserted_msg = inbox_entry_wire(&promoted);
+                    let start = self
+                        .inbox_order
+                        .iter()
+                        .filter(|oid| {
+                            self.inbox
+                                .get(*oid)
+                                .is_some_and(|e| e.target == "next-turn")
+                        })
+                        .count();
+                    self.inbox_order.push(id.clone());
+                    self.inbox.insert(id, promoted);
+                    self.push_event(
+                        "agent/inbox/spliced",
+                        time,
+                        json!({
+                            "target": "next-turn",
+                            "start": start,
+                            "inserted": [inserted_msg],
+                        }),
+                        None,
+                        None,
+                    );
                 }
             }
             AgentControlRecordBody::WorkspaceChangesRecorded { turn_id } => {
@@ -651,9 +732,7 @@ impl ProjectedSession {
                 ..
             } => {
                 for mid in message_ids {
-                    let s = mid.as_str();
-                    self.inbox.remove(s);
-                    self.inbox_order.retain(|x| x != s);
+                    self.remove_inbox_entry(mid.as_str(), time, false, None);
                 }
                 self.open_turn_if_needed(turn_id, fact.seq(), time);
             }
@@ -665,8 +744,7 @@ impl ProjectedSession {
                 source, content, ..
             } => {
                 if let Some(mid) = input_source_message_id(source) {
-                    self.inbox.remove(mid);
-                    self.inbox_order.retain(|x| x != mid);
+                    self.remove_inbox_entry(mid, time, false, None);
                 }
                 let msg = build_claimed_input_message(&self.session_id, fact.seq(), source, content);
                 self.claimed_inputs.push(ClaimedInputFact {
@@ -1492,12 +1570,18 @@ impl ProjectedSession {
             (Some(&s), Some(&e)) => (s, e),
             _ => (0, 0),
         };
+        let shadowed_bytes: usize = shadowed
+            .iter()
+            .filter_map(|&s| self.events.get(s))
+            .map(estimate_event_text_bytes)
+            .sum();
+        let shadowed_tokens = shadowed_bytes.div_ceil(4);
         let mut summary_data = json!({
             "compactionId": cid,
             "summary": summary_blocks,
             "shadowedRange": { "start": range_start, "end": range_end },
             "shadowedSeqs": shadowed,
-            "shadowedTokenCount": 0,
+            "shadowedTokenCount": shadowed_tokens,
             "provider": provider,
             "model": model,
         });
@@ -4257,6 +4341,46 @@ fn format_session_reference_candidate(
     row
 }
 
+fn inbox_entry_wire(entry: &PendingQueueEntry) -> Value {
+    let mut source = json!({ "kind": entry.source_kind });
+    if let Some(rpc_id) = &entry.rpc_id {
+        source["rpcId"] = json!(rpc_id);
+    }
+    json!({
+        "id": entry.id,
+        "role": "user",
+        "source": source,
+        "content": entry.content,
+    })
+}
+
+fn estimate_event_text_bytes(ev: &Value) -> usize {
+    let Some(data) = ev.get("data") else {
+        return 0;
+    };
+    let blocks = data
+        .get("content")
+        .and_then(Value::as_array)
+        .or_else(|| {
+            data.get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+        });
+    let Some(blocks) = blocks else {
+        return 0;
+    };
+    let mut bytes = 0usize;
+    for block in blocks {
+        if let Some(t) = block.get("text").and_then(Value::as_str) {
+            bytes += t.len();
+        }
+        if let Some(a) = block.get("arguments").and_then(Value::as_str) {
+            bytes += a.len();
+        }
+    }
+    bytes
+}
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4266,7 +4390,103 @@ pub(crate) fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings};
+    use rsi_agent_session_protocol::{
+        ActivationId, AgentPresetId, FrozenAgentSettings, MessageDelivery, MessageId,
+        MessageOptions, StepId,
+    };
+
+    #[test]
+    fn inbox_splice_events_advance_cursor_and_estimate_compacted_tokens() {
+        let sid = SessionId::new("session-inbox-test").unwrap();
+        let header = SessionHeader::new_local(
+            sid.clone(),
+            1_700_000_000_000,
+            "/workspace",
+            AgentPresetId::new("standard").unwrap(),
+            FrozenAgentSettings::new(
+                "default",
+                "system",
+                rsi_ai_protocol::ModelRef::new("live", "deepseek-chat").unwrap(),
+                rsi_sandbox::SandboxMode::WorkspaceWrite,
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut projected = ProjectedSession::new(header);
+        assert_eq!(projected.cursor(), -1);
+
+        let mid = MessageId::new("msg-q-1").unwrap();
+        let accepted = AgentControlRecord::new(
+            1,
+            1_700_000_000_010,
+            AgentControlRecordBody::MessageAccepted {
+                message: AgentMessage {
+                    message_id: mid.clone(),
+                    source: AgentMessageSource::Human { attribution: None },
+                    content: vec![AgentMessageContent::Text {
+                        text: "QUESTION_003 Retain this recent exchange.".into(),
+                    }],
+                    options: MessageOptions::default(),
+                },
+                delivery: MessageDelivery::NextTurn,
+                bound_turn_id: None,
+                root_session_id: sid,
+                target: MessageTarget::NextTurn,
+                wake_required: true,
+            },
+        )
+        .unwrap();
+        projected.apply_control(&accepted);
+        assert_eq!(projected.cursor(), 0);
+        assert_eq!(projected.events[0]["type"], "agent/inbox/spliced");
+        assert_eq!(
+            projected.projection_values()["inbox"]["next-turn"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let claimed = AgentControlRecord::new(
+            2,
+            1_700_000_000_020,
+            AgentControlRecordBody::MessageClaimed {
+                message_id: mid,
+                activation_id: ActivationId::new("act-1").unwrap(),
+                turn_id: TurnId::new("turn-1").unwrap(),
+                step_id: StepId::new("step-1").unwrap(),
+                claimed_fact_seq: 1,
+            },
+        )
+        .unwrap();
+        projected.apply_control(&claimed);
+        assert_eq!(projected.cursor(), 1);
+        assert_eq!(projected.events[1]["type"], "agent/inbox/spliced");
+        assert_eq!(projected.events[1]["data"]["removedCount"], 1);
+        assert_eq!(
+            projected.projection_values()["inbox"],
+            json!({ "next-turn": [], "next-step": [] })
+        );
+
+        let user_ev = json!({
+            "type": "user/message",
+            "data": { "content": [{ "type": "text", "text": "abcd1234" }] }
+        });
+        let assistant_ev = json!({
+            "type": "assistant/message",
+            "data": {
+                "message": {
+                    "content": [
+                        { "type": "text", "text": "hello" },
+                        { "type": "tool-call", "arguments": "{\"k\":1}" }
+                    ]
+                }
+            }
+        });
+        assert_eq!(estimate_event_text_bytes(&user_ev), 8);
+        assert_eq!(estimate_event_text_bytes(&assistant_ev), 12);
+    }
 
     #[test]
     fn projection_values_match_dsh_023_alpha3_session_projection_map() {
