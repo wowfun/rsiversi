@@ -2849,6 +2849,8 @@ impl SessionHistoryRuntime {
                 let mut current_effect: Option<EffectId> = None;
                 let mut cursor = ModelEventCursor::default();
                 let mut converter = StreamChunkConverter::new(now_ms());
+                let mut pending_chunks: Vec<(u64, Value)> = Vec::new();
+                let mut saw_delta = false;
 
                 loop {
                     let next = tokio::select! {
@@ -2856,14 +2858,22 @@ impl SessionHistoryRuntime {
                         () = model_stop.cancelled() => break,
                         item = model_stream.next() => item,
                     };
-                    let Some(Ok(observed)) = next else {
+                    let Some(Ok(mut observed)) = next else {
                         break;
                     };
+                    tokio::task::yield_now().await;
+                    while let Some(Some(Ok(newer))) =
+                        futures_util::FutureExt::now_or_never(model_stream.next())
+                    {
+                        observed = newer;
+                    }
                     let snap = observed.as_ref();
                     if snap.purpose != ModelEventPurpose::Conversation {
                         continue;
                     }
                     if current_effect.as_ref() != Some(&snap.effect_id) {
+                        pending_chunks.clear();
+                        saw_delta = false;
                         if !matches!(snap.status, ModelLiveStatus::Streaming) {
                             current_effect = None;
                             continue;
@@ -2900,53 +2910,81 @@ impl SessionHistoryRuntime {
                         converter = StreamChunkConverter::new(now_ms());
                     }
 
-                    let mut produced_chunks = Vec::new();
+                    let mut saw_terminal_event = !matches!(snap.status, ModelLiveStatus::Streaming);
                     for ev_res in snap.prefix.events_after(&mut cursor) {
                         let Ok((elapsed, lang_ev)) = ev_res else {
                             continue;
                         };
-                        produced_chunks.extend(converter.accept(elapsed, &lang_ev));
+                        if matches!(
+                            lang_ev,
+                            LanguageEvent::ContentDelta { .. }
+                                | LanguageEvent::ContentStarted {
+                                    content: ContentStart::ToolCall { .. },
+                                    ..
+                                }
+                        ) {
+                            saw_delta = true;
+                        }
+                        if matches!(
+                            lang_ev,
+                            LanguageEvent::Finished { .. } | LanguageEvent::Failed { .. }
+                        ) {
+                            saw_terminal_event = true;
+                        }
+                        pending_chunks.extend(converter.accept(elapsed, &lang_ev));
                     }
-                    if !produced_chunks.is_empty() {
+                    if !pending_chunks.is_empty() {
                         let mut st = assistant_state
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if st.active.is_none()
-                            && st
-                                .pending_start
-                                .as_ref()
-                                .is_some_and(|p| p.attempt_id == snap.effect_id.as_str())
-                        {
-                            let meta = st.pending_start.take().expect("checked pending_start");
-                            st.revision += 1;
-                            let rev = st.revision;
-                            st.active = Some(LiveAssistantAttempt {
-                                attempt_id: meta.attempt_id.clone(),
-                                started_after_seq: meta.started_after_seq,
-                                turn: meta.turn,
-                                step: meta.step,
-                                next_index: 0,
-                                stream: Vec::new(),
-                            });
-                            let start_frame = json!({
-                                "type": "start",
-                                "revision": rev,
-                                "attemptId": meta.attempt_id,
-                                "startedAfterSeq": meta.started_after_seq,
-                                "turn": meta.turn,
-                                "step": meta.step,
-                            });
-                            let _ = model_rt.follow_tx.send((
-                                model_sid.clone(),
-                                json!({ "type": "assistant-stream", "frame": start_frame }),
-                            ));
+                        let is_active = st
+                            .active
+                            .as_ref()
+                            .is_some_and(|a| a.attempt_id == snap.effect_id.as_str());
+                        if !is_active {
+                            if saw_terminal_event {
+                                pending_chunks.clear();
+                                saw_delta = false;
+                                current_effect = None;
+                                continue;
+                            }
+                            if saw_delta
+                                && st
+                                    .pending_start
+                                    .as_ref()
+                                    .is_some_and(|p| p.attempt_id == snap.effect_id.as_str())
+                            {
+                                let meta = st.pending_start.take().expect("checked pending_start");
+                                st.revision += 1;
+                                let rev = st.revision;
+                                st.active = Some(LiveAssistantAttempt {
+                                    attempt_id: meta.attempt_id.clone(),
+                                    started_after_seq: meta.started_after_seq,
+                                    turn: meta.turn,
+                                    step: meta.step,
+                                    next_index: 0,
+                                    stream: Vec::new(),
+                                });
+                                let start_frame = json!({
+                                    "type": "start",
+                                    "revision": rev,
+                                    "attemptId": meta.attempt_id,
+                                    "startedAfterSeq": meta.started_after_seq,
+                                    "turn": meta.turn,
+                                    "step": meta.step,
+                                });
+                                let _ = model_rt.follow_tx.send((
+                                    model_sid.clone(),
+                                    json!({ "type": "assistant-stream", "frame": start_frame }),
+                                ));
+                            }
                         }
                         if st
                             .active
                             .as_ref()
                             .is_some_and(|a| a.attempt_id == snap.effect_id.as_str())
                         {
-                            for (chunk_time, chunk_val) in produced_chunks {
+                            for (chunk_time, chunk_val) in pending_chunks.drain(..) {
                                 st.revision += 1;
                                 let rev = st.revision;
                                 let active = st.active.as_mut().expect("checked active");
@@ -2973,7 +3011,9 @@ impl SessionHistoryRuntime {
                         }
                     }
 
-                    if !matches!(snap.status, ModelLiveStatus::Streaming) {
+                    if saw_terminal_event {
+                        pending_chunks.clear();
+                        saw_delta = false;
                         current_effect = None;
                     }
                 }
