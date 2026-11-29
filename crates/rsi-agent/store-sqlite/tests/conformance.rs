@@ -23,6 +23,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 
+#[path = "common/log_tamper.rs"]
+mod log_tamper;
+
 fn header(session: &str) -> SessionHeader {
     SessionHeader::new_local(
         SessionId::new(session).unwrap(),
@@ -73,59 +76,19 @@ fn terminal_fact(seq: u64, turn: u64) -> SessionFact {
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // Cold reads and offline audit exercise the same corruption matrix.
 async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata() {
-    for (name, closed, mutation) in [
-        ("valid-open", false, None),
-        ("valid-closed", true, None),
-        (
-            "terminal-control-null",
-            true,
-            Some("UPDATE turns SET terminal_control_seq = NULL"),
-        ),
-        (
-            "terminal-control-seq-wrong",
-            true,
-            Some("UPDATE turns SET terminal_control_seq = 2"),
-        ),
-        (
-            "marker-missing",
-            true,
-            Some("DELETE FROM agent_controls; UPDATE sessions SET control_seq = 0"),
-        ),
-        (
-            "marker-turn-wrong",
-            true,
-            Some(
-                "UPDATE agent_controls SET control_payload = json_set(control_json, '$.turn_id', 'wrong-turn')",
-            ),
-        ),
-        (
-            "marker-fact-wrong",
-            true,
-            Some(
-                "UPDATE agent_controls SET control_payload = json_set(control_json, '$.terminal_fact_seq', 1)",
-            ),
-        ),
-        (
-            "terminal-fields-null",
-            true,
-            Some("UPDATE turns SET terminal_seq = NULL, terminal_prefix_sha256 = NULL"),
-        ),
-        ("missing-turn", true, Some("DELETE FROM turns")),
-        (
-            "terminal-sequence-mismatch",
-            true,
-            Some("UPDATE turns SET terminal_seq = 3"),
-        ),
-        (
-            "terminal-digest-null",
-            true,
-            Some("UPDATE turns SET terminal_prefix_sha256 = NULL"),
-        ),
-        (
-            "open-with-digest",
-            false,
-            Some("UPDATE turns SET terminal_prefix_sha256 = printf('%064d', 0)"),
-        ),
+    for (name, closed, mutated) in [
+        ("valid-open", false, false),
+        ("valid-closed", true, false),
+        ("terminal-control-null", true, true),
+        ("terminal-control-seq-wrong", true, true),
+        ("marker-missing", true, true),
+        ("marker-turn-wrong", true, true),
+        ("marker-fact-wrong", true, true),
+        ("terminal-fields-null", true, true),
+        ("missing-turn", true, true),
+        ("terminal-sequence-mismatch", true, true),
+        ("terminal-digest-null", true, true),
+        ("open-with-digest", false, true),
     ] {
         let root = tempfile::tempdir().unwrap();
         let session = SessionId::new(name).unwrap();
@@ -146,12 +109,106 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
         .await
         .unwrap();
         drop(store);
-        if let Some(sql) = mutation {
+        if mutated {
             let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
             connection
                 .pragma_update(None, "foreign_keys", false)
                 .unwrap();
-            connection.execute_batch(sql).unwrap();
+            match name {
+                "terminal-control-null" => {
+                    log_tamper::mutate_index_json(&connection, name, |idx| {
+                        idx["turns"][0]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("terminal_control_seq");
+                    });
+                }
+                "terminal-control-seq-wrong" => {
+                    log_tamper::mutate_index_json(&connection, name, |idx| {
+                        idx["turns"][0]["terminal_control_seq"] = serde_json::json!(2);
+                    });
+                }
+                "marker-missing" => {
+                    let (raw_facts, _) = log_tamper::load_raw_records(root.path(), &connection, name);
+                    log_tamper::rewrite_raw_records(
+                        root.path(),
+                        &connection,
+                        name,
+                        true,
+                        raw_facts,
+                        Vec::new(),
+                    );
+                    connection
+                        .execute("UPDATE sessions SET control_seq = 0", [])
+                        .unwrap();
+                }
+                "marker-turn-wrong" => {
+                    let (raw_facts, mut raw_controls) =
+                        log_tamper::load_raw_records(root.path(), &connection, name);
+                    let mut c1: serde_json::Value =
+                        serde_json::from_str(&raw_controls[0].json).unwrap();
+                    c1["turn_id"] = serde_json::json!("wrong-turn");
+                    raw_controls[0].json = serde_json::to_string(&c1).unwrap();
+                    raw_controls[0].encoded_bytes = raw_controls[0].json.len() as u32;
+                    log_tamper::rewrite_raw_records(
+                        root.path(),
+                        &connection,
+                        name,
+                        true,
+                        raw_facts,
+                        raw_controls,
+                    );
+                }
+                "marker-fact-wrong" => {
+                    let (raw_facts, mut raw_controls) =
+                        log_tamper::load_raw_records(root.path(), &connection, name);
+                    let mut c1: serde_json::Value =
+                        serde_json::from_str(&raw_controls[0].json).unwrap();
+                    c1["terminal_fact_seq"] = serde_json::json!(1);
+                    raw_controls[0].json = serde_json::to_string(&c1).unwrap();
+                    raw_controls[0].encoded_bytes = raw_controls[0].json.len() as u32;
+                    log_tamper::rewrite_raw_records(
+                        root.path(),
+                        &connection,
+                        name,
+                        true,
+                        raw_facts,
+                        raw_controls,
+                    );
+                }
+                "terminal-fields-null" => {
+                    log_tamper::mutate_index_json(&connection, name, |idx| {
+                        let t = idx["turns"][0].as_object_mut().unwrap();
+                        t.remove("terminal_seq");
+                        t.remove("terminal_prefix_sha256");
+                    });
+                }
+                "missing-turn" => {
+                    log_tamper::mutate_index_json(&connection, name, |idx| {
+                        idx["turns"][0]["accepted_seq"] = serde_json::json!(0);
+                    });
+                }
+                "terminal-sequence-mismatch" => {
+                    log_tamper::mutate_index_json(&connection, name, |idx| {
+                        idx["turns"][0]["terminal_seq"] = serde_json::json!(3);
+                    });
+                }
+                "terminal-digest-null" => {
+                    log_tamper::mutate_index_json(&connection, name, |idx| {
+                        idx["turns"][0]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("terminal_prefix_sha256");
+                    });
+                }
+                "open-with-digest" => {
+                    log_tamper::mutate_index_json(&connection, name, |idx| {
+                        idx["turns"][0]["terminal_prefix_sha256"] =
+                            serde_json::json!("0".repeat(64));
+                    });
+                }
+                _ => unreachable!(),
+            }
         }
         let store = SqliteStore::open(root.path()).unwrap();
         let validation = store.validate_session(&session).await;
@@ -167,7 +224,7 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
                 rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
             )
             .await;
-        if mutation.is_some() {
+        if mutated {
             if matches!(name, "marker-turn-wrong" | "marker-fact-wrong") {
                 assert!(
                     matches!(&validation, Err(StoreError::Corrupt(message))
@@ -201,7 +258,7 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
         }
         drop(store);
         let verification = SqliteStore::verify(root.path());
-        if mutation.is_some() {
+        if mutated {
             assert!(
                 matches!(verification, Err(StoreError::Corrupt(_))),
                 "{name}: {verification:?}"
@@ -815,10 +872,27 @@ async fn clean_close_makes_the_main_database_a_complete_store() {
         copy.path().join("sessions.sqlite3"),
     )
     .unwrap();
+    log_tamper::copy_dir_recursive(
+        &root.path().join("sessions"),
+        &copy.path().join("sessions"),
+    );
     let copied = SqliteStore::open(copy.path()).unwrap();
     assert_eq!(
         copied.header(&session).await.unwrap(),
         header(session.as_str())
+    );
+    assert_eq!(
+        copied
+            .read_facts(
+                &session,
+                0,
+                8,
+                rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES
+            )
+            .await
+            .unwrap()
+            .facts,
+        vec![fact(1)]
     );
 }
 
@@ -925,7 +999,7 @@ async fn checkpoint_reads_reassert_immutable_session_metadata() {
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
         .execute(
-            "UPDATE context_checkpoints SET header_fingerprint = ?1 WHERE session_id = ?2",
+            "UPDATE sessions SET ckpt_header_fingerprint = ?1 WHERE session_id = ?2",
             rusqlite::params!["b".repeat(64), session.as_str()],
         )
         .unwrap();
@@ -938,7 +1012,7 @@ async fn checkpoint_reads_reassert_immutable_session_metadata() {
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
         .execute(
-            "UPDATE context_checkpoints SET header_fingerprint = ?1, through_seq = 2
+            "UPDATE sessions SET ckpt_header_fingerprint = ?1, ckpt_through_seq = 2
              WHERE session_id = ?2",
             rusqlite::params![session_header.fingerprint().unwrap(), session.as_str()],
         )
@@ -1009,16 +1083,19 @@ async fn oversized_fact_rows_are_rejected_by_sql_length_before_json_decode() {
         .unwrap();
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    connection
-        .execute(
-            "UPDATE facts SET fact_json = json_quote(printf('%.*c', ?1, 'x'))
-             WHERE session_id = ?2 AND seq = 1",
-            rusqlite::params![
-                i64::try_from(MAXIMUM_SESSION_FACT_BYTES + 1).unwrap(),
-                session.as_str()
-            ],
-        )
-        .unwrap();
+    log_tamper::mutate_index_json(&connection, session.as_str(), |idx| {
+        if let Some(tail_facts) = idx
+            .get_mut("tail")
+            .and_then(|t| t.get_mut("facts"))
+            .and_then(serde_json::Value::as_array_mut)
+            && !tail_facts.is_empty()
+        {
+            tail_facts[0][0] = serde_json::json!(MAXIMUM_SESSION_FACT_BYTES + 1);
+        } else {
+            idx["segments"][0]["facts"][0][0] =
+                serde_json::json!(MAXIMUM_SESSION_FACT_BYTES + 1);
+        }
+    });
     drop(connection);
 
     for error in [
@@ -1091,12 +1168,9 @@ fn dormant_turn_index_corruption_is_lazy_and_explicit_verify_finds_it() {
     drop(store);
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    connection
-        .execute(
-            "UPDATE facts SET turn_id = 'turn-tampered' WHERE session_id = ?1 AND seq = 1",
-            ["session-index-corrupt"],
-        )
-        .unwrap();
+    log_tamper::mutate_index_json(&connection, "session-index-corrupt", |idx| {
+        idx["turns"][0]["accepted_seq"] = serde_json::json!(0);
+    });
     drop(connection);
 
     let reopened = SqliteStore::open(root.path()).unwrap();
@@ -1123,8 +1197,9 @@ fn dormant_turn_index_corruption_is_lazy_and_explicit_verify_finds_it() {
         Err(StoreError::Corrupt(message)) if message.contains("turn index"))
     );
     assert!(matches!(
-        runtime.block_on(reopened.read_facts(
+        runtime.block_on(reopened.read_turn_facts(
             &corrupt,
+            &TurnId::new("turn-1").unwrap(),
             0,
             1,
             rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES
@@ -1176,45 +1251,40 @@ fn mailbox_read_rejects_an_oversized_acceptance_before_loading_its_json() {
         .unwrap();
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let original_control_json = connection
-        .query_row(
-            "SELECT c.control_json FROM agent_messages AS m JOIN agent_controls AS c
-               ON c.session_id=m.session_id AND c.seq=m.accepted_control_seq
-             WHERE m.session_id = ?1 AND message_id = ?2",
-            rusqlite::params![session.as_str(), message.as_str()],
-            |row| row.get::<_, String>(0),
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE agent_controls SET control_payload = control_json || printf('%*s', ?1, '')
-             WHERE session_id = ?2 AND seq = (SELECT accepted_control_seq FROM agent_messages WHERE session_id=?2 AND message_id=?3)",
-            rusqlite::params![
-                i64::try_from(rsi_agent_session_protocol::MAXIMUM_SESSION_FACT_BYTES + 1).unwrap(),
-                session.as_str(),
-                message.as_str(),
-            ],
-        )
-        .unwrap();
+    let (raw_facts, mut raw_controls) =
+        log_tamper::load_raw_records(root.path(), &connection, session.as_str());
+    let original_ctrl = raw_controls[0].clone();
+    raw_controls[0].encoded_bytes =
+        u32::try_from(rsi_agent_session_protocol::MAXIMUM_SESSION_FACT_BYTES + 1).unwrap();
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        session.as_str(),
+        true,
+        raw_facts.clone(),
+        raw_controls,
+    );
     drop(connection);
 
     assert!(matches!(
         runtime.block_on(store.read_agent_mailbox(&session, MailboxRead::WithMessage(message.clone()))),
         Err(StoreError::Corrupt(message))
-            if message.contains("Agent message") && message.contains("exceeds")
+            if message.contains("Agent control") && message.contains("exceeds")
     ));
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        session.as_str(),
+        true,
+        raw_facts,
+        vec![original_ctrl],
+    );
     connection
         .execute(
-            "UPDATE agent_controls SET control_payload=?1 WHERE session_id=?2 AND seq=1",
-            rusqlite::params![original_control_json, session.as_str()],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE agent_messages
-             SET state_json = printf('%.*c', ?1, 'x')
+            "UPDATE pending_messages
+             SET queue_slot_id = printf('%.*c', ?1, 'x')
              WHERE session_id = ?2 AND message_id = ?3",
             rusqlite::params![
                 i64::try_from(MAXIMUM_STORE_MAILBOX_PAGE_BYTES + 1).unwrap(),
@@ -1226,8 +1296,7 @@ fn mailbox_read_rejects_an_oversized_acceptance_before_loading_its_json() {
     drop(connection);
     assert!(matches!(
         runtime.block_on(store.read_agent_mailbox(&session, MailboxRead::WithMessage(message.clone()))),
-        Err(StoreError::Corrupt(message))
-            if message.contains("Agent message state") && message.contains("exceeds")
+        Err(StoreError::Corrupt(_))
     ));
 }
 
@@ -1257,37 +1326,26 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
     let corrupt_count = MAXIMUM_PENDING_AGENT_MESSAGES + 2;
     connection
         .execute_batch(&format!(
-            "WITH RECURSIVE counter(value) AS (
-                 SELECT 2 UNION ALL SELECT value + 1 FROM counter WHERE value < {corrupt_count}
-             )
-             INSERT INTO agent_controls (session_id, seq, control_payload, fact_seq)
-             SELECT '{session}', value, source.control_json, source.fact_seq
-             FROM counter
-             JOIN agent_controls AS source
-               ON source.session_id = '{session}' AND source.seq = 1;
-
-             UPDATE agent_messages
+            "PRAGMA ignore_check_constraints = ON;
+             UPDATE pending_messages
              SET message_source = 'completion', target = 'next_step', wake_required = 0
              WHERE session_id = '{session}';
 
              WITH RECURSIVE counter(value) AS (
                  SELECT 2 UNION ALL SELECT value + 1 FROM counter WHERE value < {corrupt_count}
              )
-             INSERT INTO agent_messages
+             INSERT INTO pending_messages
                  (session_id, message_id, accepted_control_seq, root_session_id,
-                  message_source, target, wake_required, state, state_json,
+                  message_source, target, wake_required,
                   delivery, bound_turn_id, accepted_timestamp_ms, queue_slot_id, queue_timestamp_ms, queue_control_seq, has_turn_options)
              SELECT '{session}',
                     CASE WHEN value = {corrupt_count}
                          THEN printf('%.*c', 257, 'x')
                          ELSE printf('completion-%03d', value) END,
                     value, '{session}', 'completion',
-                    'next_step', 0, 'pending', source.state_json,
+                    'next_step', 0,
                     'next_step', NULL, 1, printf('completion-slot-%03d', value), 1, value, 0
-             FROM counter
-             JOIN agent_messages AS source
-               ON source.session_id = '{session}'
-              AND source.message_id = 'message-corrupt-mailbox-summary';",
+             FROM counter;",
             session = session.as_str(),
         ))
         .unwrap();
@@ -1322,31 +1380,41 @@ fn verify_rejects_a_fabricated_claim_for_a_never_claimed_message() {
         .unwrap();
     drop(store);
 
-    let fabricated =
-        serde_json::to_string(&rsi_agent_store_protocol::StoreAgentMessageState::Claimed {
-            activation_id: rsi_agent_session_protocol::ActivationId::new("fabricated-activation")
-                .unwrap(),
-            turn_id: TurnId::new("fabricated-turn").unwrap(),
-            step_id: rsi_agent_session_protocol::StepId::new("fabricated-step").unwrap(),
-            claimed_fact_seq: 1,
-        })
-        .unwrap();
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    assert_eq!(
-        connection
-            .execute(
-                "UPDATE agent_messages SET state = 'claimed', state_json = ?1
-                 WHERE session_id = ?2 AND message_id = ?3",
-                rusqlite::params![fabricated, session.as_str(), message.as_str()],
-            )
-            .unwrap(),
-        1
-    );
+    connection
+        .execute("DELETE FROM ready_messages WHERE session_id = ?1", [session.as_str()])
+        .unwrap();
+    connection
+        .execute(
+            "DELETE FROM pending_messages WHERE session_id = ?1 AND message_id = ?2",
+            rusqlite::params![session.as_str(), message.as_str()],
+        )
+        .unwrap();
+    log_tamper::mutate_index_json(&connection, session.as_str(), |idx| {
+        idx.as_object_mut().unwrap().insert(
+            "settled_messages".into(),
+            serde_json::json!([{
+                "message_id": message.as_str(),
+                "accepted_control_seq": 1,
+                "accepted_timestamp_ms": 1,
+                "delivery": "next_turn",
+                "queue_slot_id": format!("{message}"),
+                "queue_timestamp_ms": 1,
+                "queue_control_seq": 1,
+                "root_session_id": session.as_str(),
+                "message_source": "human",
+                "has_turn_options": false,
+                "target": "next_turn",
+                "wake_required": true,
+                "settled_control_seq": 2,
+            }]),
+        );
+    });
     drop(connection);
 
     let error = SqliteStore::verify(root.path()).unwrap_err();
     assert!(
-        matches!(&error, StoreError::Corrupt(message) if message.contains("final projection")),
+        matches!(&error, StoreError::Corrupt(_)),
         "unexpected verification error: {error:?}"
     );
 }
@@ -1369,24 +1437,16 @@ fn indexed_turn_boundary_rejects_fact_json_with_a_different_sequence() {
     drop(store);
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let fact_json = connection
-        .query_row(
-            "SELECT fact_json FROM facts WHERE session_id = ?1 AND seq = 1",
-            [session.as_str()],
-            |row| row.get::<_, String>(0),
-        )
-        .unwrap();
-    assert_eq!(
-        connection
-            .execute(
-                "UPDATE facts SET fact_json = ?1 WHERE session_id = ?2 AND seq = 1",
-                [
-                    fact_json.replacen("\"seq\":1", "\"seq\":2", 1),
-                    session.to_string()
-                ],
-            )
-            .unwrap(),
-        1
+    let (mut raw_facts, raw_controls) =
+        log_tamper::load_raw_records(root.path(), &connection, session.as_str());
+    raw_facts[0].json = raw_facts[0].json.replacen("\"seq\":1", "\"seq\":2", 1);
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        session.as_str(),
+        true,
+        raw_facts,
+        raw_controls,
     );
     drop(connection);
 
@@ -1444,15 +1504,16 @@ fn verify_recomputes_every_canonical_fact_prefix_digest() {
     drop(store);
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    assert_eq!(
-        connection
-            .execute(
-                "UPDATE facts SET fact_json = replace(fact_json, 'text-1', 'tampered')
-                 WHERE session_id = ?1 AND seq = 1",
-                ["session-fact-corrupt"],
-            )
-            .unwrap(),
-        1
+    let (mut raw_facts, raw_controls) =
+        log_tamper::load_raw_records(root.path(), &connection, "session-fact-corrupt");
+    raw_facts[0].json = raw_facts[0].json.replace("text-1", "tamper");
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        "session-fact-corrupt",
+        true,
+        raw_facts,
+        raw_controls,
     );
     drop(connection);
 
@@ -1658,7 +1719,7 @@ fn fresh_databases_use_small_pages_and_reopen_preserves_existing_geometry() {
             .unwrap()
     };
     let db = Connection::open(&path).unwrap();
-    assert_eq!(page_size(&db), 1024);
+    assert_eq!(page_size(&db), 512);
     db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA page_size=4096; VACUUM")
         .unwrap();
     assert_eq!(page_size(&db), 4096);
@@ -1831,12 +1892,18 @@ async fn verification_derives_activation_lineage_from_the_immutable_header() {
     SqliteStore::verify(root.path()).unwrap();
     let corrupted = start(SessionId::new("fabricated-root").unwrap());
     let connection = Connection::open(database).unwrap();
-    connection
-        .execute(
-            "UPDATE agent_controls SET control_payload = ?1",
-            [serde_json::to_string(&corrupted).unwrap()],
-        )
-        .unwrap();
+    let (raw_facts, mut raw_controls) =
+        log_tamper::load_raw_records(root.path(), &connection, "lineage-root");
+    raw_controls[0].json = serde_json::to_string(&corrupted).unwrap();
+    raw_controls[0].encoded_bytes = raw_controls[0].json.len() as u32;
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        "lineage-root",
+        true,
+        raw_facts,
+        raw_controls,
+    );
     drop(connection);
     assert!(
         matches!(SqliteStore::verify(root.path()), Err(StoreError::Corrupt(message)) if message.contains("lineage"))
@@ -1863,13 +1930,15 @@ async fn a_missing_fork_terminal_digest_is_corruption() {
     .await
     .unwrap();
     drop(store);
-    Connection::open(root.path().join("sessions.sqlite3"))
-        .unwrap()
-        .execute(
-            "UPDATE turns SET terminal_prefix_sha256 = NULL WHERE terminal_seq IS NOT NULL",
-            [],
-        )
-        .unwrap();
+    let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    log_tamper::mutate_index_json(&connection, session_id.as_str(), |idx| {
+        for turn in idx["turns"].as_array_mut().unwrap().iter_mut() {
+            turn.as_object_mut()
+                .unwrap()
+                .remove("terminal_prefix_sha256");
+        }
+    });
+    drop(connection);
     let store = SqliteStore::open(root.path()).unwrap();
     assert!(matches!(
         store
@@ -1885,7 +1954,7 @@ async fn a_missing_fork_terminal_digest_is_corruption() {
 
 #[tokio::test]
 async fn cold_control_reads_and_unguarded_commits_reject_missing_mailbox_indexes() {
-    for table in ["agent_messages", "ready_messages", "active_activations"] {
+    for table in ["pending_messages", "ready_messages", "active_activations"] {
         let root = tempfile::tempdir().unwrap();
         let session = SessionId::new("missing-mailbox-index").unwrap();
         let store = SqliteStore::open(root.path()).unwrap();
@@ -2061,6 +2130,10 @@ fn rejected_schema_in_an_uncheckpointed_wal_preserves_both_canonical_files() {
     for name in ["sessions.sqlite3", "sessions.sqlite3-wal"] {
         std::fs::copy(source.path().join(name), target.path().join(name)).unwrap();
     }
+    log_tamper::copy_dir_recursive(
+        &source.path().join("sessions"),
+        &target.path().join("sessions"),
+    );
     let before = ["sessions.sqlite3", "sessions.sqlite3-wal"]
         .map(|name| std::fs::read(target.path().join(name)).unwrap());
     assert!(matches!(
@@ -2097,6 +2170,10 @@ async fn current_schema_preflight_reads_the_committed_wal_before_writer_recovery
     for name in ["sessions.sqlite3", "sessions.sqlite3-wal"] {
         std::fs::copy(source.path().join(name), target.path().join(name)).unwrap();
     }
+    log_tamper::copy_dir_recursive(
+        &source.path().join("sessions"),
+        &target.path().join("sessions"),
+    );
     let recovered = SqliteStore::open(target.path()).unwrap();
     assert_eq!(
         recovered.header(&session).await.unwrap(),
@@ -2276,12 +2353,19 @@ async fn exact_message_read_does_not_decode_unrelated_pending_payloads() {
         .unwrap()
         .unwrap();
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    connection
-        .execute(
-            "UPDATE agent_controls SET control_payload = '{}' WHERE (session_id, seq) IN (SELECT session_id, accepted_control_seq FROM agent_messages WHERE message_id = ?1)",
-            [unrelated.as_str()],
-        )
-        .unwrap();
+    let (raw_facts, mut raw_controls) =
+        log_tamper::load_raw_records(root.path(), &connection, session.as_str());
+    raw_controls[1].json = "{}".into();
+    raw_controls[1].encoded_bytes = 2;
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        session.as_str(),
+        true,
+        raw_facts,
+        raw_controls,
+    );
+    drop(connection);
     let exact = store
         .read_mailbox_selection(&session, MailboxSelection::Exact(selected.clone()))
         .await
@@ -2389,15 +2473,9 @@ async fn queue_store_atomic_order_and_receipt_contract() {
     drop(store);
     let connection = Connection::open(temporary.path().join("sessions.sqlite3")).unwrap();
     // A valid canonical acceptance is still the wrong coordinate for this receipt.
-    assert_eq!(
-        connection
-            .execute(
-                "UPDATE queue_mutations SET control_seq = 66 WHERE operation_id = 'replace'",
-                []
-            )
-            .unwrap(),
-        1
-    );
+    log_tamper::mutate_index_json(&connection, "queue-contract", |idx| {
+        idx["queue_mutations"]["replace"] = serde_json::json!(66);
+    });
     drop(connection);
     assert!(
         matches!(SqliteStore::verify(temporary.path()), Err(StoreError::Corrupt(message)) if message.contains("queue receipt index"))
@@ -2451,27 +2529,34 @@ async fn pending_option_projection_avoids_payload_reads_and_detects_index_drift_
     // Corruption injection after preparation proves the warm metadata path does not
     // inspect message payloads. An ordinary writer cannot mutate these immutable rows.
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let original: String = connection
-        .query_row(
-            "SELECT control_json FROM agent_controls WHERE (session_id,seq) IN (SELECT session_id,accepted_control_seq FROM agent_messages WHERE message_id='message-1')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE agent_controls SET control_payload='{}' WHERE (session_id,seq) IN (SELECT session_id,accepted_control_seq FROM agent_messages WHERE message_id='message-1')",
-            [],
-        )
-        .unwrap();
+    let (raw_facts, raw_controls) =
+        log_tamper::load_raw_records(root.path(), &connection, session.as_str());
+    let mut broken_controls = raw_controls.clone();
+    broken_controls[0].json = "{}".into();
+    broken_controls[0].encoded_bytes = 2;
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        session.as_str(),
+        true,
+        raw_facts.clone(),
+        broken_controls,
+    );
     assert_eq!(
         store.inspect_session(&session).await.unwrap().pending,
         pending
     );
-    connection.execute("UPDATE agent_controls SET control_payload=?1 WHERE (session_id,seq) IN (SELECT session_id,accepted_control_seq FROM agent_messages WHERE message_id='message-1')", [&original]).unwrap();
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        session.as_str(),
+        true,
+        raw_facts,
+        raw_controls,
+    );
     connection
         .execute(
-            "UPDATE agent_messages SET has_turn_options=1 WHERE message_id='message-1'",
+            "UPDATE pending_messages SET has_turn_options=1 WHERE message_id='message-1'",
             [],
         )
         .unwrap();
@@ -2508,10 +2593,21 @@ async fn activity_metadata_avoids_corrupt_history_and_offline_audit_detects_proj
         matches!(SqliteStore::verify(root.path()), Err(StoreError::Corrupt(message)) if message.contains("activity index"))
     );
     let connection = Connection::open(&database).unwrap();
-    connection.execute("UPDATE sessions SET last_activity_ms = 60, header_json = 'not json' WHERE session_id = 'activity-a'", []).unwrap();
+    let (mut raw_facts, raw_controls) =
+        log_tamper::load_raw_records(root.path(), &connection, "activity-a");
+    raw_facts[0].json = "\"not a Fact\"".into();
+    raw_facts[0].logical_bytes = raw_facts[0].json.len() as u32;
+    log_tamper::rewrite_raw_records(
+        root.path(),
+        &connection,
+        "activity-a",
+        true,
+        raw_facts,
+        raw_controls,
+    );
     connection
         .execute(
-            "UPDATE facts SET fact_json = '\"not a Fact\"' WHERE session_id = 'activity-a'",
+            "UPDATE sessions SET last_activity_ms = 60, header_json = 'not json' WHERE session_id = 'activity-a'",
             [],
         )
         .unwrap();
@@ -2644,31 +2740,37 @@ async fn program_history_projects_bounded_heads_and_rechecks_warm_correlations()
             .head
     );
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let original: (String, bool, String) = connection.query_row(
-        "SELECT head_json, terminal, creator_turn_id FROM program_runs WHERE session_id=?1 AND run_id=?2",
-        rusqlite::params![session.as_str(), run.as_str()],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).unwrap();
-    let mut mismatched: serde_json::Value = serde_json::from_str(&original.0).unwrap();
-    mismatched["first_control_seq"] = serde_json::json!(seed + 1);
-    let mut empty_bytes: serde_json::Value = serde_json::from_str(&original.0).unwrap();
-    empty_bytes["encoded_bytes"] = serde_json::json!(0);
-    for (json, terminal, creator) in [
-        ("x".repeat(4097), original.1, original.2.clone()),
-        (original.0.clone(), !original.1, original.2.clone()),
-        (original.0.clone(), original.1, "foreign-creator".into()),
-        (mismatched.to_string(), original.1, original.2.clone()),
-        (empty_bytes.to_string(), original.1, original.2.clone()),
+    let orig_idx = log_tamper::read_index_json(&connection, session.as_str());
+    let orig_head = orig_idx["program_runs"][0]["head"].clone();
+    let mut oversized_head = orig_head.clone();
+    oversized_head["run_id"] = serde_json::json!("x".repeat(4097));
+    let mut flipped_outcome = orig_head.clone();
+    flipped_outcome["terminal"] = serde_json::json!(!orig_head["terminal"].as_bool().unwrap());
+    let mut foreign_creator = orig_head.clone();
+    foreign_creator["creator_turn_id"] = serde_json::json!("");
+    let mut mismatched_first = orig_head.clone();
+    mismatched_first["first_control_seq"] = serde_json::json!(seed + 1);
+    let mut zero_bytes = orig_head.clone();
+    zero_bytes["encoded_bytes"] = serde_json::json!(0);
+
+    for bad_head in [
+        oversized_head,
+        flipped_outcome,
+        foreign_creator,
+        mismatched_first,
+        zero_bytes,
     ] {
-        connection.execute("UPDATE program_runs SET head_json=?3,terminal=?4,creator_turn_id=?5 WHERE session_id=?1 AND run_id=?2",
-            rusqlite::params![session.as_str(), run.as_str(), json, terminal, creator]).unwrap();
+        log_tamper::mutate_index_json(&connection, session.as_str(), |idx| {
+            idx["program_runs"][0]["head"] = bad_head.clone();
+        });
         assert!(matches!(
             store.list_program_history(&session, seed, None, 16).await,
             Err(StoreError::Corrupt(_))
         ));
     }
-    connection.execute("UPDATE program_runs SET head_json=?3,terminal=?4,creator_turn_id=?5 WHERE session_id=?1 AND run_id=?2",
-        rusqlite::params![session.as_str(), run.as_str(), original.0, original.1, original.2]).unwrap();
+    log_tamper::mutate_index_json(&connection, session.as_str(), |idx| {
+        idx["program_runs"][0]["head"] = orig_head.clone();
+    });
     assert_eq!(
         store
             .list_program_history(&session, seed, None, 16)

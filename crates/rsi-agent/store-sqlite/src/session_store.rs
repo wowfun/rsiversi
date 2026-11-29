@@ -1,56 +1,58 @@
+use super::session_log::{self, SettledMessageEntry};
 use super::*;
 use rsi_agent_store_protocol::{MailboxRead, admit_page_record};
-
-const MAILBOX_PENDING_FROM_SQL: &str = "FROM agent_messages AS m LEFT JOIN agent_controls AS c
-       ON c.session_id = m.session_id AND c.seq = m.accepted_control_seq
-     WHERE m.session_id = ?1 AND m.state = 'pending'";
 
 pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str =
     "SELECT r.session_id, r.message_id, r.ready_control_seq, r.timestamp_ms, r.target,
             CASE WHEN length(CAST(m.message_source AS BLOB)) <= 12
                  THEN CAST(m.message_source AS BLOB) ELSE X'' END,
-            COALESCE(m.root_session_id = r.root_session_id AND m.state = 'pending'
+            COALESCE(m.root_session_id = r.root_session_id
                      AND m.target = r.target AND m.wake_required = 1, 0)
      FROM ready_messages AS r
-     LEFT JOIN agent_messages AS m ON m.session_id = r.session_id AND m.message_id = r.message_id
+     LEFT JOIN pending_messages AS m ON m.session_id = r.session_id AND m.message_id = r.message_id
      WHERE r.root_session_id = ?1
        AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
        AND (r.timestamp_ms, r.session_id, r.ready_control_seq) > (?2, ?3, ?4)
      ORDER BY r.timestamp_ms, r.session_id, r.ready_control_seq LIMIT ?5";
+
 const LIST_READY_MESSAGES_FIRST_SQL: &str =
     "SELECT r.session_id, r.message_id, r.ready_control_seq, r.timestamp_ms, r.target,
             CASE WHEN length(CAST(m.message_source AS BLOB)) <= 12
                  THEN CAST(m.message_source AS BLOB) ELSE X'' END,
-            COALESCE(m.root_session_id = r.root_session_id AND m.state = 'pending'
+            COALESCE(m.root_session_id = r.root_session_id
                      AND m.target = r.target AND m.wake_required = 1, 0)
      FROM ready_messages AS r
-     LEFT JOIN agent_messages AS m ON m.session_id = r.session_id AND m.message_id = r.message_id
+     LEFT JOIN pending_messages AS m ON m.session_id = r.session_id AND m.message_id = r.message_id
      WHERE r.root_session_id = ?1
        AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
      ORDER BY r.timestamp_ms, r.session_id, r.ready_control_seq LIMIT ?5";
+
 pub(super) const LIST_AGENT_CHILDREN_AFTER_SQL: &str =
     "SELECT session_id, path_json, task_name FROM agent_nodes
      WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND parent_session_id = ?1 AND session_id > ?2
      ORDER BY session_id LIMIT ?3";
+
 const LIST_AGENT_CHILDREN_FIRST_SQL: &str =
     "SELECT session_id, path_json, task_name FROM agent_nodes
      WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND parent_session_id = ?1
      ORDER BY session_id LIMIT ?3";
+
 pub(super) const LIST_WAITING_ACTIVATIONS_AFTER_SQL: &str =
     "SELECT session_id FROM active_activations
      WHERE phase = 'waiting' AND session_id > ?1
      ORDER BY session_id LIMIT ?2";
+
 pub(super) const LIST_WAITING_ACTIVATIONS_FIRST_SQL: &str =
     "SELECT session_id FROM active_activations
      WHERE phase = 'waiting'
      ORDER BY session_id LIMIT ?2";
-// Point reads preserve the ready-index seek plan under ANALYZE without
-// statistics-dependent join work before LIMIT.
+
 pub(super) const LIST_READY_ROOTS_AFTER_SQL: &str =
     "SELECT r.root_session_id FROM ready_messages AS r
      WHERE r.root_session_id > ?1
        AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
      ORDER BY r.root_session_id LIMIT ?2";
+
 pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str =
     "SELECT r.root_session_id FROM ready_messages AS r
      WHERE COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
@@ -72,14 +74,15 @@ fn live_watermarks(
     session_id: SessionId,
 ) -> Result<StoreSessionWatermarks> {
     let (fact, control) = connection
-                .query_row(
-                    "SELECT durable_seq, control_seq FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-                    [session_id.as_str()],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+        .query_row(
+            "SELECT durable_seq, control_seq FROM sessions
+             WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
+            [session_id.as_str()],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(sql_error)?
+        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
     Ok(StoreSessionWatermarks {
         session_id,
         durable_fact_seq: decode_u64("durable Fact sequence", fact)?,
@@ -88,7 +91,7 @@ fn live_watermarks(
 }
 
 #[async_trait]
-#[allow(clippy::too_many_lines)] // The trait implementation keeps each Store seam explicit.
+#[allow(clippy::too_many_lines)]
 impl SessionStore for SqliteStore {
     async fn save_blank(
         &self,
@@ -112,7 +115,9 @@ impl SessionStore for SqliteStore {
                 &header,
                 previous_preset.as_ref(),
             )? {
-                BlankWrite::Insert => append::insert_session(&tx, &header, &references)?,
+                BlankWrite::Insert => {
+                    append::insert_session(&tx, &header, &references)?;
+                }
                 BlankWrite::Keep => {}
                 BlankWrite::SelectPreset => {
                     tx.execute(
@@ -126,16 +131,19 @@ impl SessionStore for SqliteStore {
         })
         .await
     }
+
     async fn read_message_feedback(
         &self,
         id: &SessionId,
         message: std::num::NonZeroU64,
     ) -> Result<rsi_agent_store_protocol::StoreMessageFeedback> {
         let id = id.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let tx = connection.transaction().map_err(sql_error)?;
             let watermarks = live_watermarks(&tx, id)?;
             let current = super::feedback::read(
+                &root,
                 &tx,
                 &watermarks.session_id,
                 message,
@@ -156,16 +164,35 @@ impl SessionStore for SqliteStore {
     ) -> Result<Option<SessionFact>> {
         let id = session.clone();
         let command = command.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let tx = connection.transaction().map_err(sql_error)?;
             reference_index::available(&tx, &id)?;
-            let seq = tx.query_row(
-                "SELECT max(seq) FROM facts WHERE session_id=?1 AND fact_kind='command' AND command_id=?2",
-                params![id.as_str(), command.as_str()],
-                |row| row.get::<_, Option<i64>>(0),
-            ).map_err(sql_error)?;
-            seq.map(|seq| read_indexed_fact(&tx, &id, seq)).transpose()
-        }).await
+            let state = match session_log::load_live_session_log_state(&tx, &id) {
+                Ok(state) => state,
+                Err(StoreError::NotFound(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let seq = state
+                .index
+                .command_facts
+                .iter()
+                .filter(|entry| entry.command_id == command.as_str())
+                .map(|entry| entry.seq)
+                .max();
+            let Some(seq) = seq else {
+                return Ok(None);
+            };
+            let mut facts = session_log::read_facts_admitted(
+                &root,
+                &id,
+                &state.index,
+                state.tail_frame.as_deref(),
+                &[seq],
+            )?;
+            Ok(facts.pop())
+        })
+        .await
     }
 
     async fn previous_model_intent(
@@ -179,18 +206,57 @@ impl SessionStore for SqliteStore {
             ModelEventPurpose::Conversation => "conversation",
             ModelEventPurpose::ContextCompaction => "context_compaction",
         };
+        let _ = sqlite_u64("intent cursor", before)?;
         self.ensure_session_validated(session_id).await?;
         let id = session_id.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let tx = connection.transaction().map_err(sql_error)?;
             reference_index::available(&tx, &id)?;
-            tx.query_row("SELECT seq FROM facts WHERE session_id=?1 AND intent_purpose=?2 AND seq<?3 ORDER BY seq DESC LIMIT 1", params![id.as_str(), kind, sqlite_u64("intent cursor", before)?], |row| row.get::<_, i64>(0)).optional().map_err(sql_error)?
-                .map(|seq| decode_u64("model intent sequence", seq)).transpose()
-        }).await
+            let state = session_log::load_live_session_log_state(&tx, &id)?;
+            let upper = before.saturating_sub(1).min(state.durable_seq);
+            if upper == 0 {
+                return Ok(None);
+            }
+            let mut ranges: Vec<(u64, u64)> = Vec::new();
+            for seg in &state.index.segments {
+                if seg.facts.is_empty() || seg.first_fact_seq > upper {
+                    continue;
+                }
+                let end = (seg.first_fact_seq + seg.facts.len() as u64 - 1).min(upper);
+                ranges.push((seg.first_fact_seq, end));
+            }
+            if !state.index.tail.facts.is_empty() && state.index.tail.first_fact_seq <= upper {
+                let end = (state.index.tail.first_fact_seq
+                    + state.index.tail.facts.len() as u64
+                    - 1)
+                    .min(upper);
+                ranges.push((state.index.tail.first_fact_seq, end));
+            }
+            for (start, end) in ranges.into_iter().rev() {
+                let seqs: Vec<u64> = (start..=end).collect();
+                let facts = session_log::read_facts_admitted(
+                    &root,
+                    &id,
+                    &state.index,
+                    state.tail_frame.as_deref(),
+                    &seqs,
+                )?;
+                for fact in facts.into_iter().rev() {
+                    if session_log::intent_purpose(fact.body()) == Some(kind) {
+                        return Ok(Some(fact.seq()));
+                    }
+                }
+            }
+            Ok(None)
+        })
+        .await
     }
+
     fn maintenance(&self) -> Option<&dyn rsi_agent_store_protocol::StoreMaintenance> {
         Some(self)
     }
+
     async fn contains_model_intent(
         &self,
         session_id: &SessionId,
@@ -201,26 +267,49 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         let effect_id = effect_id.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
             reference_index::available(&transaction, &session_id)?;
-            transaction
-                .query_row(
-                    append::MODEL_COORDINATE_LOOKUP,
-                    params![
-                        session_id.as_str(),
-                        effect_id.as_str(),
-                        "model_intent",
-                        turn_id.as_str()
-                    ],
-                    |_| Ok(()),
+            let state = match session_log::load_live_session_log_state(&transaction, &session_id) {
+                Ok(state) => state,
+                Err(StoreError::NotFound(_)) => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            let Some((turn_ord, turn)) = state.index.find_turn(turn_id.as_str()) else {
+                return Ok(false);
+            };
+            let end = turn.terminal_seq.unwrap_or(state.durable_seq);
+            if turn.accepted_seq > end {
+                return Ok(false);
+            }
+            let mut seqs = Vec::new();
+            for seq in turn.accepted_seq..=end {
+                let (meta, _) = state.index.locate_fact(seq)?;
+                if meta.turn_ord() == Some(turn_ord) {
+                    seqs.push(seq);
+                }
+            }
+            let facts = session_log::read_facts_admitted(
+                &root,
+                &session_id,
+                &state.index,
+                state.tail_frame.as_deref(),
+                &seqs,
+            )?;
+            Ok(facts.iter().any(|fact| {
+                matches!(
+                    fact.body(),
+                    SessionFactBody::ModelIntent {
+                        effect_id: candidate,
+                        ..
+                    } if candidate == &effect_id
                 )
-                .optional()
-                .map(|value| value.is_some())
-                .map_err(sql_error)
+            }))
         })
         .await
     }
+
     async fn session_activity_summaries(
         &self,
         sessions: &[SessionId],
@@ -238,6 +327,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<rsi_agent_store_protocol::StoreActivityPage> {
         self.activity_page(locations, scope, after, limit).await
     }
+
     async fn session_order_seed(
         &self,
         locations: &rsi_agent_store_protocol::ExecutionLocations,
@@ -254,14 +344,46 @@ impl SessionStore for SqliteStore {
         use rsi_agent_store_protocol::{StoreProgramNotice, StoreProgramNoticePage};
         validate_session_read_limit(limit)?;
         let after = after.cloned();
-        self.with_reader(move|connection| {
-            let sql=if after.is_some(){"SELECT session_id,message_id FROM agent_messages WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND state='pending' AND message_source='program' AND (session_id,message_id)>(?1,?2) ORDER BY session_id,message_id LIMIT ?3"}else{"SELECT session_id,message_id FROM agent_messages WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND state='pending' AND message_source='program' ORDER BY session_id,message_id LIMIT ?1"};
-            let mut statement=connection.prepare(sql).map_err(sql_error)?;
-            let mut rows=if let Some(after)=after {statement.query(params![after.session_id.as_str(),after.message_id.as_str(),sqlite_u64("program notice limit", (limit+1) as u64)?])}else{statement.query([sqlite_u64("program notice limit", (limit+1) as u64)?])}.map_err(sql_error)?;
-            let mut notices=Vec::new();while let Some(row)=rows.next().map_err(sql_error)? {notices.push(StoreProgramNotice {session_id:SessionId::new(bounded_text(row,0,256).map_err(sql_error)?).map_err(|e|StoreError::Corrupt(e.to_string()))?,message_id:MessageId::new(bounded_text(row,1,256).map_err(sql_error)?).map_err(|e|StoreError::Corrupt(e.to_string()))?});}
-            let has_more=notices.len()>limit;notices.truncate(limit);Ok(StoreProgramNoticePage{notices,has_more})
-        }).await
+        self.with_reader(move |connection| {
+            let sql = if after.is_some() {
+                "SELECT session_id, message_id FROM pending_messages
+                 WHERE session_id NOT IN (SELECT session_id FROM session_tombstones)
+                   AND message_source = 'program'
+                   AND (session_id, message_id) > (?1, ?2)
+                 ORDER BY session_id, message_id LIMIT ?3"
+            } else {
+                "SELECT session_id, message_id FROM pending_messages
+                 WHERE session_id NOT IN (SELECT session_id FROM session_tombstones)
+                   AND message_source = 'program'
+                 ORDER BY session_id, message_id LIMIT ?1"
+            };
+            let mut statement = connection.prepare(sql).map_err(sql_error)?;
+            let mut rows = if let Some(after) = after {
+                statement.query(params![
+                    after.session_id.as_str(),
+                    after.message_id.as_str(),
+                    sqlite_u64("program notice limit", (limit + 1) as u64)?
+                ])
+            } else {
+                statement.query([sqlite_u64("program notice limit", (limit + 1) as u64)?])
+            }
+            .map_err(sql_error)?;
+            let mut notices = Vec::new();
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                notices.push(StoreProgramNotice {
+                    session_id: SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
+                        .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                    message_id: MessageId::new(bounded_text(row, 1, 256).map_err(sql_error)?)
+                        .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                });
+            }
+            let has_more = notices.len() > limit;
+            notices.truncate(limit);
+            Ok(StoreProgramNoticePage { notices, has_more })
+        })
+        .await
     }
+
     async fn program_run_for_creator(
         &self,
         session: &SessionId,
@@ -272,22 +394,17 @@ impl SessionStore for SqliteStore {
         self.with_reader(move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
             reference_index::available(&transaction, &session)?;
-            let run = transaction
-                .query_row(
-                    "SELECT run_id FROM program_runs WHERE session_id=?1 AND creator_turn_id=?2",
-                    params![session.as_str(), turn.as_str()],
-                    |row| bounded_text(row, 0, 256),
-                )
-                .optional()
-                .map_err(sql_error)?;
-            run.map(|run| {
-                rsi_agent_session_protocol::ProgramRunId::new(run)
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))
-            })
-            .transpose()
+            let state = session_log::load_live_session_log_state(&transaction, &session)?;
+            Ok(state
+                .index
+                .program_runs
+                .iter()
+                .find(|entry| entry.head.creator_turn_id == turn)
+                .map(|entry| entry.head.run_id.clone()))
         })
         .await
     }
+
     async fn read_program_records(
         &self,
         session: &SessionId,
@@ -295,6 +412,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<Option<rsi_agent_store_protocol::StoreProgramRecords>> {
         self.program_records(session, run).await
     }
+
     async fn read_program_records_after(
         &self,
         session: &SessionId,
@@ -303,6 +421,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<Option<rsi_agent_store_protocol::StoreProgramRecords>> {
         self.program_records_after(session, run, after).await
     }
+
     async fn list_program_history(
         &self,
         session: &SessionId,
@@ -312,6 +431,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<rsi_agent_store_protocol::StoreProgramHistoryPage> {
         self.program_history(session, seed, before, limit).await
     }
+
     async fn list_active_program_runs(
         &self,
         after: Option<&rsi_agent_store_protocol::StoreProgramCursor>,
@@ -319,6 +439,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<rsi_agent_store_protocol::StoreProgramPage> {
         self.active_programs(after, limit).await
     }
+
     async fn read_fact_window(
         &self,
         session_id: &SessionId,
@@ -329,6 +450,7 @@ impl SessionStore for SqliteStore {
         self.fact_window(session_id, after_seq, limit, maximum_bytes)
             .await
     }
+
     async fn read_fact_suffix(
         &self,
         session_id: &SessionId,
@@ -337,6 +459,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<rsi_agent_store_protocol::StoreFactSuffix> {
         self.fact_suffix(session_id, limit, maximum_bytes).await
     }
+
     async fn prepare_session(
         &self,
         session_id: &SessionId,
@@ -360,6 +483,7 @@ impl SessionStore for SqliteStore {
         {
             self.ensure_session_validated(&session_id).await?;
         }
+        let root = Arc::clone(&self.inner.root);
         let commit = self
             .with_writer(move |connection| {
                 let transaction = connection
@@ -367,7 +491,7 @@ impl SessionStore for SqliteStore {
                     .map_err(sql_error)?;
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
                 admit_append(&transaction, &batch, &references)?;
-                let durable_seq = append_facts(&transaction, &batch, &references)?;
+                let durable_seq = append_facts(&root, &transaction, &batch, &references)?;
                 super::activity::advance_activity(
                     &transaction,
                     &batch.session_id,
@@ -395,8 +519,6 @@ impl SessionStore for SqliteStore {
             }
         }
         for guard in &commit.required_active_activations {
-            // A source guard may be outside this commit's write set. Its
-            // canonical proof is required before trusting a positive index hit.
             if let Err(error) = self.ensure_session_validated(&guard.session_id).await {
                 return Err(match error {
                     StoreError::NotFound(_) => StoreError::ActivationGuardConflict {
@@ -441,9 +563,16 @@ impl SessionStore for SqliteStore {
                         rsi_agent_store_protocol::ProgramGraphChecks::capture(&commit.sessions);
                     let mut sessions = Vec::with_capacity(commit.sessions.len());
                     for append in commit.sessions {
-                        sessions.push(apply_atomic_sqlite_append(&transaction, append)?);
+                        sessions.push(apply_atomic_sqlite_append(
+                            &owner.root,
+                            &transaction,
+                            append,
+                        )?);
                     }
-                    graph.validate(&program_graph::Graph(&transaction))?;
+                    graph.validate(&program_graph::Graph {
+                        root: &owner.root,
+                        connection: &transaction,
+                    })?;
                     let subtree = validate_sqlite_quiescence_guard(
                         &transaction,
                         commit.quiescent_descendants_of.as_ref(),
@@ -538,6 +667,7 @@ impl SessionStore for SqliteStore {
         })
         .await
     }
+
     async fn read_executable_generation(
         &self,
         session_id: &SessionId,
@@ -547,16 +677,18 @@ impl SessionStore for SqliteStore {
     )> {
         self.ensure_session_validated(session_id).await?;
         let id = session_id.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let generation = domain::read_executable_generation(&tx, &id)?;
+            let generation = domain::read_executable_generation(&root, &tx, &id)?;
             tx.commit().map_err(sql_error)?;
             Ok(generation)
         })
         .await
     }
+
     async fn read_domain_admission(
         &self,
         session_id: &SessionId,
@@ -573,6 +705,7 @@ impl SessionStore for SqliteStore {
         })
         .await
     }
+
     async fn read_domain_states(
         &self,
         session_id: &SessionId,
@@ -582,11 +715,13 @@ impl SessionStore for SqliteStore {
         self.ensure_session_validated(session_id).await?;
         let session_id = session_id.clone();
         let domain = domain.map(str::to_owned);
+        let root = Arc::clone(&self.inner.root);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
             let states = super::domain::read_states(
+                &root,
                 &transaction,
                 &session_id,
                 at_control_seq,
@@ -606,12 +741,14 @@ impl SessionStore for SqliteStore {
         self.ensure_session_validated(session_id).await?;
         let session_id = session_id.clone();
         let request_id = request_id.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
             reference_index::available(&transaction, &session_id)?;
-            let record = super::domain::read_request(&transaction, &session_id, &request_id)?;
+            let record =
+                super::domain::read_request(&root, &transaction, &session_id, &request_id)?;
             transaction.commit().map_err(sql_error)?;
             Ok(record)
         })
@@ -626,15 +763,66 @@ impl SessionStore for SqliteStore {
         self.ensure_session_validated(session).await?;
         let session = session.clone();
         let slot = slot.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let transaction=connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(sql_error)?;
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
             reference_index::available(&transaction, &session)?;
-            let id:Option<String>=transaction.query_row("SELECT message_id FROM agent_messages WHERE session_id=?1 AND queue_slot_id=?2 ORDER BY accepted_control_seq DESC LIMIT 1",params![session.as_str(),slot.as_str()],|row|bounded_text(row,0,256)).optional().map_err(sql_error)?;
-            let entry=id.map(|id| MessageId::new(id).map_err(|error|StoreError::Corrupt(error.to_string())).and_then(|id|super::validation::read_indexed_agent_message(&transaction,&session,&id))).transpose()?;
+            let state = session_log::load_live_session_log_state(&transaction, &session)?;
+            let pending_hit: Option<(String, u64)> = transaction
+                .query_row(
+                    "SELECT message_id, accepted_control_seq FROM pending_messages
+                     WHERE session_id = ?1 AND queue_slot_id = ?2
+                     ORDER BY accepted_control_seq DESC LIMIT 1",
+                    params![session.as_str(), slot.as_str()],
+                    |row| Ok((bounded_text(row, 0, 256)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()
+                .map_err(sql_error)?
+                .map(|(id, seq)| Ok((id, decode_u64("slot acceptance", seq)?)))
+                .transpose()?;
+            let settled_hit: Option<&SettledMessageEntry> = state
+                .index
+                .settled_messages
+                .iter()
+                .filter(|entry| entry.queue_slot_id == slot.as_str())
+                .max_by_key(|entry| entry.accepted_control_seq);
+
+            let chosen_id = match (pending_hit, settled_hit) {
+                (Some((pid, pseq)), Some(settled)) => {
+                    if pseq >= settled.accepted_control_seq {
+                        Some(pid)
+                    } else {
+                        Some(settled.message_id.clone())
+                    }
+                }
+                (Some((pid, _)), None) => Some(pid),
+                (None, Some(settled)) => Some(settled.message_id.clone()),
+                (None, None) => None,
+            };
+
+            let entry = match chosen_id {
+                Some(id) => {
+                    let msg_id =
+                        MessageId::new(id).map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                    append::read_message_in_state(
+                        &root,
+                        &transaction,
+                        &session,
+                        &state,
+                        &[],
+                        &msg_id,
+                    )?
+                }
+                None => None,
+            };
             transaction.commit().map_err(sql_error)?;
             Ok(entry)
-        }).await
+        })
+        .await
     }
+
     async fn read_queue_mutation(
         &self,
         session: &SessionId,
@@ -643,23 +831,27 @@ impl SessionStore for SqliteStore {
         self.ensure_session_validated(session).await?;
         let session = session.clone();
         let operation = operation.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
             reference_index::available(&transaction, &session)?;
-            super::queue::read(&transaction, &session, &operation)
+            super::queue::read(&root, &transaction, &session, &operation)
         })
         .await
     }
+
     async fn queue_mutation_count(&self, session: &SessionId) -> Result<usize> {
         self.ensure_session_validated(session).await?;
         let session = session.clone();
         self.with_reader(move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
             reference_index::available(&transaction, &session)?;
-            super::queue::count(&transaction, &session)
+            let state = session_log::load_live_session_log_state(&transaction, &session)?;
+            Ok(super::queue::count(&state.index))
         })
         .await
     }
+
     async fn read_turn_domain_usage(
         &self,
         session_id: &SessionId,
@@ -683,6 +875,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<StoreFactPage> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
         let session_id = session_id.clone();
+        let root = Arc::clone(&self.inner.root);
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         #[cfg(feature = "test-support")]
@@ -692,71 +885,59 @@ impl SessionStore for SqliteStore {
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Deferred)
                     .map_err(sql_error)?;
-                let durable_seq = transaction
-                    .query_row(
-                        "SELECT durable_seq FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-                        [session_id.as_str()],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .optional()
-                    .map_err(sql_error)?
-                    .ok_or_else(|| StoreError::NotFound(session_id.as_str().into()))
-                    .and_then(|value| decode_u64("durable sequence", value))?;
+                let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
+                let durable_seq = state.durable_seq;
                 if after_seq > durable_seq {
                     return Err(StoreError::Invalid(
                         "Fact cursor exceeds the durable tail".into(),
                     ));
                 }
-                let page = {
-                    let mut statement = transaction
-                        .prepare_cached(
-                            fact_rows!("?4", "WHERE f.session_id = ?1 AND f.seq > ?2 AND f.seq <= ?5 ORDER BY f.seq LIMIT ?3"),
-                        )
-                        .map_err(sql_error)?;
-                    let mut rows = statement
-                        .query(params![
-                            session_id.as_str(),
-                            sqlite_u64("Fact cursor", after_seq)?,
-                            i64::try_from(limit).map_err(|_| {
-                                StoreError::Invalid("read limit exceeds SQLite".into())
-                            })?,
-                            i64::try_from(MAXIMUM_SESSION_FACT_BYTES)
-                                .expect("session Fact bound fits SQLite INTEGER"),
-                            sqlite_u64("Fact watermark", durable_seq)?,
-                        ])
-                        .map_err(sql_error)?;
-                    let mut facts = Vec::new();
-                    let mut encoded_bytes = 0_usize;
-                    loop {
-                        let Some(row) = rows.next().map_err(sql_error)? else {
-                            if facts.len() < limit
-                                && facts.last().map_or(after_seq, SessionFact::seq) < durable_seq
-                            {
-                                return Err(StoreError::Corrupt("missing canonical Fact".into()));
-                            }
-                            break;
-                        };
-                        let encoded_len = super::fact_storage::logical_len(row)?;
-                        let projected = encoded_bytes
-                            .checked_add(encoded_len)
-                            .ok_or_else(|| StoreError::Corrupt("Fact page size overflow".into()))?;
-                        if !admit_page_record(projected, maximum_bytes, facts.is_empty())? {
-                            break;
-                        }
-                        #[cfg(any(test, feature = "test-support"))]
-                        materializations.fetch_add(1, Ordering::Relaxed);
-                        let fact = super::fact_storage::decode(row)?;
-                        encoded_bytes = projected;
-                        facts.push(fact);
+                let _ = i64::try_from(limit)
+                    .map_err(|_| StoreError::Invalid("read limit exceeds SQLite".into()))?;
+                if state.index.fact_count()? != durable_seq {
+                    return Err(StoreError::Corrupt("missing canonical Fact".into()));
+                }
+                let mut admitted = Vec::new();
+                let mut encoded_bytes = 0_usize;
+                for seq in (after_seq + 1)..=durable_seq {
+                    if admitted.len() == limit {
+                        break;
                     }
-                    let page = StoreFactPage {
-                        after_seq,
-                        facts,
-                        durable_seq,
-                    };
-                    page.validate()?;
-                    page
+                    let (meta, _) = state.index.locate_fact(seq)?;
+                    let encoded_len = meta.logical_bytes();
+                    if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+                        return Err(StoreError::Corrupt(
+                            "session Fact exceeds its byte bound".into(),
+                        ));
+                    }
+                    let projected = encoded_bytes
+                        .checked_add(encoded_len)
+                        .ok_or_else(|| StoreError::Corrupt("Fact page size overflow".into()))?;
+                    if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
+                        break;
+                    }
+                    encoded_bytes = projected;
+                    admitted.push(seq);
+                }
+                let facts = if admitted.is_empty() {
+                    Vec::new()
+                } else {
+                    #[cfg(any(test, feature = "test-support"))]
+                    materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+                    session_log::read_facts_admitted(
+                        &root,
+                        &session_id,
+                        &state.index,
+                        state.tail_frame.as_deref(),
+                        &admitted,
+                    )?
                 };
+                let page = StoreFactPage {
+                    after_seq,
+                    facts,
+                    durable_seq,
+                };
+                page.validate()?;
                 transaction.commit().map_err(sql_error)?;
                 Ok(page)
             })
@@ -787,71 +968,44 @@ impl SessionStore for SqliteStore {
     ) -> Result<StoreControlPage> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
         let session_id = session_id.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let durable_seq = transaction
-                .query_row(
-                    "SELECT control_seq, durable_seq,
-                            (SELECT fact_seq FROM agent_controls WHERE session_id = ?1 AND seq = ?2)
-                     FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-                    params![session_id.as_str(), sqlite_u64("control cursor", after_seq)?],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<i64>>(2)?)),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
-                .and_then(|(control, fact, anchor)| Ok((decode_u64("control sequence", control)?, decode_u64("Fact sequence", fact)?, anchor)))?;
-            let (durable_seq, durable_fact_seq, anchor) = durable_seq;
+            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
+            let durable_seq = state.control_seq;
+            let durable_fact_seq = state.durable_seq;
             if after_seq > durable_seq {
                 return Err(StoreError::Invalid(
                     "control cursor exceeds the durable tail".into(),
                 ));
             }
+            let _ = i64::try_from(limit)
+                .map_err(|_| StoreError::Invalid("read limit exceeds SQLite".into()))?;
+            if state.index.control_count()? != durable_seq {
+                return Err(StoreError::Corrupt("missing canonical control".into()));
+            }
             let previous_anchor = if after_seq == 0 {
                 0
             } else {
-                decode_u64("control cursor anchor", anchor.ok_or_else(|| StoreError::Corrupt("missing control cursor".into()))?)?
+                let (meta, _) = state.index.locate_control(after_seq)?;
+                meta.fact_seq()
             };
             if previous_anchor > durable_fact_seq {
-                return Err(StoreError::Corrupt("control cursor anchor exceeds Fact tail".into()));
+                return Err(StoreError::Corrupt(
+                    "control cursor anchor exceeds Fact tail".into(),
+                ));
             }
-            let mut statement = transaction
-                .prepare(
-                    "SELECT control_bytes,
-                            CASE WHEN control_bytes <= ?4 THEN control_payload END, fact_seq, seq
-                     FROM agent_controls
-                     WHERE session_id = ?1 AND seq > ?2 AND seq <= ?5
-                     ORDER BY seq LIMIT ?3",
-                )
-                .map_err(sql_error)?;
-            let mut rows = statement
-                .query(params![
-                    session_id.as_str(),
-                    sqlite_u64("control cursor", after_seq)?,
-                    i64::try_from(limit)
-                        .map_err(|_| StoreError::Invalid("read limit exceeds SQLite".into()))?,
-                    i64::try_from(MAXIMUM_SESSION_FACT_BYTES)
-                        .expect("control bound fits SQLite INTEGER"),
-                    sqlite_u64("control watermark", durable_seq)?,
-                ])
-                .map_err(sql_error)?;
-            let mut records = Vec::new();
-            let mut fact_cursors = Vec::new();
+            let mut admitted = Vec::new();
             let mut encoded_bytes = 0_usize;
-            loop {
-                let Some(row) = rows.next().map_err(sql_error)? else {
-                    if records.len() < limit
-                        && records.last().map_or(after_seq, AgentControlRecord::seq) < durable_seq
-                    {
-                        return Err(StoreError::Corrupt("missing canonical control".into()));
-                    }
+            for seq in (after_seq + 1)..=durable_seq {
+                if admitted.len() == limit {
                     break;
-                };
-                let encoded_len = usize::try_from(row.get::<_, i64>(0).map_err(sql_error)?)
-                    .map_err(|_| StoreError::Corrupt("negative Agent control length".into()))?;
-                if encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+                }
+                let (meta, _) = state.index.locate_control(seq)?;
+                let encoded_len = meta.encoded_bytes();
+                if encoded_len == 0 || encoded_len > MAXIMUM_STORE_CONTROL_PAGE_BYTES {
                     return Err(StoreError::Corrupt(
                         "Agent control exceeds its byte bound".into(),
                     ));
@@ -859,31 +1013,29 @@ impl SessionStore for SqliteStore {
                 let projected = encoded_bytes
                     .checked_add(encoded_len)
                     .ok_or_else(|| StoreError::Corrupt("control page size overflow".into()))?;
-                if !admit_page_record(projected, maximum_bytes, records.is_empty())? {
+                if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
                     break;
                 }
-                let record: AgentControlRecord = super::cas::decode_projected_json(
-                    "Agent control record",
-                    (
-                        i64::try_from(encoded_len)
-                            .expect("bounded control length fits SQLite INTEGER"),
-                        Some(super::record_codec::payload(row, 0, MAXIMUM_SESSION_FACT_BYTES).map_err(sql_error)?),
-                    ),
-                    MAXIMUM_SESSION_FACT_BYTES,
-                )?;
-                if record.seq() != decode_u64("control row sequence", row.get(3).map_err(sql_error)?)? {
-                    return Err(StoreError::Corrupt("control row and record sequence disagree".into()));
-                }
-                let anchor = decode_u64("control Fact watermark", row.get(2).map_err(sql_error)?)?;
-                if records.is_empty() && anchor < previous_anchor {
+                encoded_bytes = projected;
+                admitted.push(seq);
+            }
+            let decoded = session_log::read_controls_admitted(
+                &root,
+                &session_id,
+                &state.index,
+                state.tail_frame.as_deref(),
+                &admitted,
+                MAXIMUM_STORE_CONTROL_PAGE_BYTES,
+            )?;
+            let mut records = Vec::with_capacity(decoded.len());
+            let mut fact_cursors = Vec::with_capacity(decoded.len());
+            for (idx, (record, anchor)) in decoded.into_iter().enumerate() {
+                if idx == 0 && anchor < previous_anchor {
                     return Err(StoreError::Corrupt("control Fact anchors descend".into()));
                 }
-                encoded_bytes = projected;
                 fact_cursors.push(anchor);
                 records.push(record);
             }
-            drop(rows);
-            drop(statement);
             let page = StoreControlPage {
                 after_seq,
                 records,
@@ -907,22 +1059,15 @@ impl SessionStore for SqliteStore {
     ) -> Result<StoreBackwardFactPage> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
         let session_id = session_id.clone();
+        let root = Arc::clone(&self.inner.root);
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let durable_seq = transaction
-                .query_row(
-                    "SELECT durable_seq FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-                    [session_id.as_str()],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.as_str().into()))
-                .and_then(|value| decode_u64("durable sequence", value))?;
+            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
+            let durable_seq = state.durable_seq;
             let maximum_before = durable_seq
                 .checked_add(1)
                 .ok_or_else(|| StoreError::Corrupt("durable sequence is exhausted".into()))?;
@@ -936,59 +1081,54 @@ impl SessionStore for SqliteStore {
                     "backward Fact cursor exceeds one past the durable tail".into(),
                 ));
             }
-            let page = {
-                let mut statement = transaction
-                    .prepare_cached(
-                        fact_rows!("?4", "WHERE f.session_id = ?1 AND f.seq < ?2
-                         ORDER BY f.seq DESC LIMIT ?3"),
-                    )
-                    .map_err(sql_error)?;
-                let mut rows = statement
-                    .query(params![
-                        session_id.as_str(),
-                        sqlite_u64("backward Fact cursor", before_seq)?,
-                        i64::try_from(limit).map_err(|_| {
-                            StoreError::Invalid("read limit exceeds SQLite".into())
-                        })?,
-                        i64::try_from(MAXIMUM_SESSION_FACT_BYTES)
-                            .expect("session Fact bound fits SQLite INTEGER"),
-                    ])
-                    .map_err(sql_error)?;
-                let mut facts = Vec::new();
-                let mut encoded_bytes = 0_usize;
-                loop {
-                    let Some(row) = rows.next().map_err(sql_error)? else {
-                        if facts.len() < limit
-                            && facts.last().map_or(before_seq, SessionFact::seq) > 1
-                        {
-                            return Err(StoreError::Corrupt("missing canonical Fact".into()));
-                        }
-                        break;
-                    };
-                    let encoded_len = super::fact_storage::logical_len(row)?;
-                    let projected = encoded_bytes
-                        .checked_add(encoded_len)
-                        .ok_or_else(|| StoreError::Corrupt("Fact page size overflow".into()))?;
-                    if !admit_page_record(projected, maximum_bytes, facts.is_empty())? {
-                        break;
-                    }
-                    #[cfg(any(test, feature = "test-support"))]
-                    materializations.fetch_add(1, Ordering::Relaxed);
-                    let fact = super::fact_storage::decode(row)?;
-                    encoded_bytes = projected;
-                    facts.push(fact);
+            let _ = i64::try_from(limit)
+                .map_err(|_| StoreError::Invalid("read limit exceeds SQLite".into()))?;
+            if state.index.fact_count()? != durable_seq {
+                return Err(StoreError::Corrupt("missing canonical Fact".into()));
+            }
+            let mut admitted = Vec::new();
+            let mut encoded_bytes = 0_usize;
+            let mut cursor = before_seq - 1;
+            while cursor > 0 && admitted.len() < limit {
+                let (meta, _) = state.index.locate_fact(cursor)?;
+                let encoded_len = meta.logical_bytes();
+                if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+                    return Err(StoreError::Corrupt(
+                        "session Fact exceeds its byte bound".into(),
+                    ));
                 }
-                facts.reverse();
-                let has_more = facts.first().is_some_and(|fact| fact.seq() > 1);
-                let page = StoreBackwardFactPage {
-                    before_seq,
-                    facts,
-                    durable_seq,
-                    has_more,
-                };
-                page.validate()?;
-                page
+                let projected = encoded_bytes
+                    .checked_add(encoded_len)
+                    .ok_or_else(|| StoreError::Corrupt("Fact page size overflow".into()))?;
+                if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
+                    break;
+                }
+                encoded_bytes = projected;
+                admitted.push(cursor);
+                cursor -= 1;
+            }
+            admitted.reverse();
+            let facts = if admitted.is_empty() {
+                Vec::new()
+            } else {
+                #[cfg(any(test, feature = "test-support"))]
+                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+                session_log::read_facts_admitted(
+                    &root,
+                    &session_id,
+                    &state.index,
+                    state.tail_frame.as_deref(),
+                    &admitted,
+                )?
             };
+            let has_more = facts.first().is_some_and(|fact| fact.seq() > 1);
+            let page = StoreBackwardFactPage {
+                before_seq,
+                facts,
+                durable_seq,
+                has_more,
+            };
+            page.validate()?;
             transaction.commit().map_err(sql_error)?;
             Ok(page)
         })
@@ -1007,93 +1147,81 @@ impl SessionStore for SqliteStore {
         self.ensure_session_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
+        let root = Arc::clone(&self.inner.root);
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let durable_seq = transaction
-                .query_row(
-                    "SELECT durable_seq FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-                    [session_id.as_str()],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
-                .and_then(|value| decode_u64("durable sequence", value))?;
+            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
+            let durable_seq = state.durable_seq;
             if after_seq > durable_seq {
                 return Err(StoreError::Invalid(
                     "turn Fact cursor exceeds the durable tail".into(),
                 ));
             }
-            let turn_exists = transaction
-                .query_row(
-                    "SELECT EXISTS(
-                       SELECT 1 FROM turns WHERE session_id = ?1 AND turn_id = ?2
-                     )",
-                    params![session_id.as_str(), turn_id.as_str()],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(sql_error)?;
-            if !turn_exists {
+            let Some((turn_ord, turn)) = state.index.find_turn(turn_id.as_str()) else {
                 return Err(StoreError::TurnNotFound {
                     session: session_id.to_string(),
                     turn: turn_id.to_string(),
                 });
-            }
-            let sqlite_limit = i64::try_from(limit + 1)
+            };
+            let _ = i64::try_from(limit + 1)
                 .map_err(|_| StoreError::Invalid("turn read limit exceeds SQLite".into()))?;
-            let page = {
-                let mut statement = transaction
-                    .prepare_cached(
-                        fact_rows!("?5", "WHERE f.session_id = ?1 AND f.turn_id = ?2 AND f.seq > ?3
-                     ORDER BY f.seq LIMIT ?4"),
-                    )
-                    .map_err(sql_error)?;
-                let mut rows = statement
-                    .query(params![
-                        session_id.as_str(),
-                        turn_id.as_str(),
-                        sqlite_u64("turn Fact cursor", after_seq)?,
-                        sqlite_limit,
-                        i64::try_from(MAXIMUM_SESSION_FACT_BYTES)
-                            .expect("session Fact bound fits SQLite INTEGER"),
-                    ])
-                    .map_err(sql_error)?;
-                let mut facts = Vec::new();
-                let mut encoded_bytes = 0_usize;
-                let mut has_more = false;
-                while let Some(row) = rows.next().map_err(sql_error)? {
-                    let encoded_len = super::fact_storage::logical_len(row)?;
+            let end = turn.terminal_seq.unwrap_or(durable_seq);
+            let start = (after_seq + 1).max(turn.accepted_seq);
+            let mut admitted = Vec::new();
+            let mut encoded_bytes = 0_usize;
+            let mut has_more = false;
+            if start <= end {
+                for seq in start..=end {
+                    let (meta, _) = state.index.locate_fact(seq)?;
+                    if meta.turn_ord() != Some(turn_ord) {
+                        continue;
+                    }
+                    let encoded_len = meta.logical_bytes();
+                    if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+                        return Err(StoreError::Corrupt(
+                            "session Fact exceeds its byte bound".into(),
+                        ));
+                    }
                     let projected = encoded_bytes
                         .checked_add(encoded_len)
                         .ok_or_else(|| StoreError::Corrupt("Fact page size overflow".into()))?;
-                    if !admit_page_record(projected, maximum_bytes, facts.is_empty())? {
+                    if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
                         has_more = true;
                         break;
                     }
-                    if facts.len() == limit {
+                    if admitted.len() == limit {
                         has_more = true;
                         break;
                     }
-                    #[cfg(any(test, feature = "test-support"))]
-                    materializations.fetch_add(1, Ordering::Relaxed);
-                    let fact = super::fact_storage::decode(row)?;
                     encoded_bytes = projected;
-                    facts.push(fact);
+                    admitted.push(seq);
                 }
-                let page = StoreTurnFactPage {
-                    turn_id,
-                    after_seq,
-                    facts,
-                    durable_seq,
-                    has_more,
-                };
-                page.validate()?;
-                page
+            }
+            let facts = if admitted.is_empty() {
+                Vec::new()
+            } else {
+                #[cfg(any(test, feature = "test-support"))]
+                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+                session_log::read_facts_admitted(
+                    &root,
+                    &session_id,
+                    &state.index,
+                    state.tail_frame.as_deref(),
+                    &admitted,
+                )?
             };
+            let page = StoreTurnFactPage {
+                turn_id,
+                after_seq,
+                facts,
+                durable_seq,
+                has_more,
+            };
+            page.validate()?;
             transaction.commit().map_err(sql_error)?;
             Ok(page)
         })
@@ -1108,40 +1236,39 @@ impl SessionStore for SqliteStore {
         self.ensure_session_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let indexed = transaction
-                .query_row(
-                    "SELECT session.durable_seq, turn.accepted_seq, turn.terminal_seq
-                     FROM (SELECT * FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones)) AS session
-                     LEFT JOIN turns AS turn
-                       ON turn.session_id = session.session_id AND turn.turn_id = ?2
-                     WHERE session.session_id = ?1",
-                    params![session_id.as_str(), turn_id.as_str()],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, Option<i64>>(1)?,
-                            row.get::<_, Option<i64>>(2)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-            let durable_seq = decode_u64("durable sequence", indexed.0)?;
-            let accepted_seq = indexed.1.ok_or_else(|| StoreError::TurnNotFound {
-                session: session_id.to_string(),
-                turn: turn_id.to_string(),
-            })?;
-            let accepted = read_indexed_fact(&transaction, &session_id, accepted_seq)?;
-            let terminal = indexed
-                .2
-                .map(|seq| read_indexed_fact(&transaction, &session_id, seq))
-                .transpose()?;
-            let boundary = StoreTurnBoundary::new(turn_id, accepted, terminal, durable_seq)?;
+            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
+            let Some((_, turn)) = state.index.find_turn(turn_id.as_str()) else {
+                return Err(StoreError::TurnNotFound {
+                    session: session_id.to_string(),
+                    turn: turn_id.to_string(),
+                });
+            };
+            let mut seqs = vec![turn.accepted_seq];
+            if let Some(tseq) = turn.terminal_seq {
+                seqs.push(tseq);
+            }
+            let mut facts = session_log::read_facts_admitted(
+                &root,
+                &session_id,
+                &state.index,
+                state.tail_frame.as_deref(),
+                &seqs,
+            )?;
+            let terminal = if turn.terminal_seq.is_some() {
+                facts.pop()
+            } else {
+                None
+            };
+            let accepted = facts
+                .pop()
+                .ok_or_else(|| StoreError::Corrupt("missing turn acceptance Fact".into()))?;
+            let boundary =
+                StoreTurnBoundary::new(turn_id, accepted, terminal, state.durable_seq)?;
             transaction.commit().map_err(sql_error)?;
             Ok(boundary)
         })
@@ -1194,27 +1321,20 @@ impl SessionStore for SqliteStore {
             {
                 return Ok(boundary);
             }
-            let (accepted, terminal) = transaction
-                .query_row(
-                    "SELECT accepted_seq, terminal_seq FROM turns WHERE session_id = ?1 AND turn_id = ?2",
-                    params![session_id.as_str(), invoking_turn_id.as_str()],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::TurnNotFound {
+            let state = session_log::load_any_session_log_state(transaction, &session_id)?;
+            let Some((_, invoking)) = state.index.find_turn(invoking_turn_id.as_str()) else {
+                return Err(StoreError::TurnNotFound {
                     session: session_id.to_string(),
                     turn: invoking_turn_id.to_string(),
-                })?;
+                });
+            };
             let invoking_accepted_seq = match point {
-                rsi_agent_session_protocol::ForkPoint::BeforeTurn { .. } => {
-                    decode_u64("invoking acceptance sequence", accepted)?
-                }
-                rsi_agent_session_protocol::ForkPoint::ThroughTurn { .. } => terminal
+                rsi_agent_session_protocol::ForkPoint::BeforeTurn { .. } => invoking.accepted_seq,
+                rsi_agent_session_protocol::ForkPoint::ThroughTurn { .. } => invoking
+                    .terminal_seq
                     .ok_or_else(|| {
                         StoreError::Invalid("through-Turn fork requires a completed source".into())
-                    })
-                    .and_then(|value| decode_u64("selected terminal sequence", value))?
+                    })?
                     .checked_add(1)
                     .ok_or_else(|| StoreError::Invalid("fork source sequence exhausted".into()))?,
             };
@@ -1227,36 +1347,22 @@ impl SessionStore for SqliteStore {
                     let _ = release.recv();
                 }
             }
+            let mut completed: Vec<&session_log::IndexedTurn> = state
+                .index
+                .turns
+                .iter()
+                .filter(|turn| turn.terminal_seq.is_some_and(|t| t < invoking_accepted_seq))
+                .collect();
+            completed.sort_unstable_by_key(|turn| turn.terminal_seq.unwrap());
+
             let effective_turns = match selection {
-                ForkTurnSelection::None => 0,
-                ForkTurnSelection::All => transaction
-                    .query_row(
-                        "SELECT COUNT(*) FROM turns
-                     WHERE session_id = ?1 AND terminal_seq IS NOT NULL AND terminal_seq < ?2",
-                        params![
-                            session_id.as_str(),
-                            sqlite_u64("invoking acceptance sequence", invoking_accepted_seq)?
-                        ],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .map_err(sql_error)
-                    .and_then(|value| decode_u64("completed turn count", value))?,
-                ForkTurnSelection::Last(count) => transaction
-                    .query_row(
-                        "SELECT COUNT(*) FROM (
-                       SELECT 1 FROM turns
-                       WHERE session_id = ?1 AND terminal_seq IS NOT NULL AND terminal_seq < ?2
-                       ORDER BY terminal_seq DESC LIMIT ?3
-                     )",
-                        params![
-                            session_id.as_str(),
-                            sqlite_u64("invoking acceptance sequence", invoking_accepted_seq)?,
-                            i64::try_from(count).unwrap_or(i64::MAX)
-                        ],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .map_err(sql_error)
-                    .and_then(|value| decode_u64("completed turn count", value))?,
+                ForkTurnSelection::None => 0_u64,
+                ForkTurnSelection::All => completed.len() as u64,
+                ForkTurnSelection::Last(count) => {
+                    completed
+                        .len()
+                        .min(usize::try_from(count).unwrap_or(usize::MAX)) as u64
+                }
             };
             let (
                 resolved_after_seq,
@@ -1266,91 +1372,56 @@ impl SessionStore for SqliteStore {
             ) = if effective_turns == 0 {
                 (0, 0, hex::encode(EMPTY_FACT_PREFIX_DIGEST), 0)
             } else {
-                let (sequence, digest, control_seq) = transaction
-                    .query_row(
-                        "SELECT terminal_seq, terminal_prefix_sha256, terminal_control_seq FROM turns
-                         WHERE session_id = ?1 AND terminal_seq IS NOT NULL AND terminal_seq < ?2
-                         ORDER BY terminal_seq DESC LIMIT 1",
-                        params![
-                            session_id.as_str(),
-                            sqlite_u64("invoking acceptance sequence", invoking_accepted_seq)?,
-                        ],
-                        |row| Ok((row.get::<_, i64>(0)?, bounded_text(row, 1, 64)?, row.get::<_, i64>(2)?)),
-                    )
-                    .map_err(sql_error)?;
-                let resolved_terminal_seq = decode_u64("fork terminal sequence", sequence)?;
-                let first_accepted = transaction
-                        .query_row(
-                            "SELECT accepted_seq FROM (
-                               SELECT accepted_seq, terminal_seq FROM turns
-                               WHERE session_id = ?1 AND terminal_seq IS NOT NULL AND terminal_seq < ?2
-                               ORDER BY terminal_seq DESC LIMIT ?3
-                             ) ORDER BY terminal_seq ASC LIMIT 1",
-                            params![
-                                session_id.as_str(),
-                                sqlite_u64(
-                                    "invoking acceptance sequence",
-                                    invoking_accepted_seq,
-                                )?,
-                                sqlite_u64("effective fork turn count", effective_turns)?,
-                            ],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .map_err(sql_error)
-                        .and_then(|value| decode_u64("first inherited acceptance", value))?;
+                let take_from = completed.len() - (effective_turns as usize);
+                let selected_turns = &completed[take_from..];
+                let first_accepted = selected_turns[0].accepted_seq;
                 let resolved_after_seq = first_accepted.checked_sub(1).ok_or_else(|| {
                     StoreError::Corrupt("first inherited acceptance is zero".into())
                 })?;
-                let interval_turns = transaction
-                    .query_row(
-                        "SELECT COUNT(*) FROM turns
-                             WHERE session_id = ?1 AND accepted_seq > ?2 AND accepted_seq <= ?3",
-                        params![
-                            session_id.as_str(),
-                            sqlite_u64("fork interval start", resolved_after_seq)?,
-                            sqlite_u64("fork interval end", resolved_terminal_seq)?,
-                        ],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .map_err(sql_error)
-                    .and_then(|value| decode_u64("fork interval turn count", value))?;
-                let interval_fact_turns = transaction
-                    .query_row(
-                        "SELECT COUNT(DISTINCT turn_id) FROM (
-                             SELECT turn_id FROM facts WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3
-                             ORDER BY seq
-                         )",
-                        params![
-                            session_id.as_str(),
-                            sqlite_u64("fork interval start", resolved_after_seq)?,
-                            sqlite_u64("fork interval end", resolved_terminal_seq)?,
-                        ],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .map_err(sql_error)
-                    .and_then(|value| decode_u64("fork interval Fact turn count", value))?;
-                if interval_turns != effective_turns || interval_fact_turns != effective_turns {
+                let last_turn = selected_turns.last().expect("nonempty fork slice");
+                let resolved_terminal_seq = last_turn.terminal_seq.expect("completed turn");
+                let digest = last_turn
+                    .terminal_prefix_sha256
+                    .clone()
+                    .ok_or_else(|| StoreError::Corrupt("missing terminal digest".into()))?;
+                let control_seq = last_turn
+                    .terminal_control_seq
+                    .ok_or_else(|| StoreError::Corrupt("missing terminal control seq".into()))?;
+
+                let interval_turns = state
+                    .index
+                    .turns
+                    .iter()
+                    .filter(|turn| {
+                        turn.accepted_seq > resolved_after_seq
+                            && turn.accepted_seq <= resolved_terminal_seq
+                    })
+                    .count() as u64;
+                let mut distinct_fact_turns = BTreeSet::new();
+                for seq in (resolved_after_seq + 1)..=resolved_terminal_seq {
+                    let (meta, _) = state.index.locate_fact(seq)?;
+                    if let Some(ord) = meta.turn_ord() {
+                        distinct_fact_turns.insert(ord);
+                    }
+                }
+                if interval_turns != effective_turns
+                    || distinct_fact_turns.len() as u64 != effective_turns
+                {
                     return Err(StoreError::Invalid(
-                            "fork selection does not form a balanced contiguous completed-turn interval"
-                                .into(),
-                        ));
+                        "fork selection does not form a balanced contiguous completed-turn interval"
+                            .into(),
+                    ));
                 }
                 validate_sha256("terminal-prefix digest", &digest)?;
-                (
-                    resolved_after_seq,
-                    resolved_terminal_seq,
-                    digest,
-                    decode_u64("terminal control sequence", control_seq)?,
-                )
+                (resolved_after_seq, resolved_terminal_seq, digest, control_seq)
             };
-            let boundary = StoreForkBoundary {
+            Ok(StoreForkBoundary {
                 resolved_terminal_control_seq,
                 resolved_after_seq,
                 resolved_terminal_seq,
                 terminal_prefix_sha256,
                 effective_turns,
-            };
-            Ok(boundary)
+            })
         };
         if historical {
             self.with_validation_publish(resolve, move |boundary| {
@@ -1388,14 +1459,14 @@ impl SessionStore for SqliteStore {
                 .map_err(sql_error)?;
             let (durable_seq, durable_control_seq) = transaction
                 .query_row(
-                    "SELECT durable_seq, control_seq FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
+                    "SELECT durable_seq, control_seq FROM sessions
+                     WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
                     [session_id.as_str()],
                     |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
                 )
                 .optional()
                 .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
-                ?;
+                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
             let durable_seq = decode_u64("durable sequence", durable_seq)?;
             let durable_control_seq = decode_u64("control sequence", durable_control_seq)?;
             if after_accepted_seq > durable_seq {
@@ -1408,10 +1479,9 @@ impl SessionStore for SqliteStore {
             let page = {
                 let mut statement = transaction
                     .prepare(
-                        "SELECT turn_id, accepted_seq FROM turns
-                     WHERE session_id = ?1 AND terminal_seq IS NULL
-                       AND accepted_seq > ?2
-                     ORDER BY accepted_seq LIMIT ?3",
+                        "SELECT turn_id, accepted_seq FROM open_turns
+                         WHERE session_id = ?1 AND accepted_seq > ?2
+                         ORDER BY accepted_seq LIMIT ?3",
                     )
                     .map_err(sql_error)?;
                 let rows = statement
@@ -1567,45 +1637,56 @@ impl SessionStore for SqliteStore {
         let locations = locations.clone();
         let after = after.cloned();
         let edited_domain = edited_domain.map(str::to_owned);
-        let page = self
-            .with_reader(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
+        self.with_reader(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let (sql, parameters) = crate::activity::ordered_query(
+                &locations,
+                None,
+                crate::activity::Ordering::Created {
+                    edited_domain: edited_domain.as_deref(),
+                },
+                after
+                    .as_ref()
+                    .map(|cursor| (cursor.created_at_ms, &cursor.session_id)),
+                limit + 1,
+            )?;
+            let sql = format!(
+                "SELECT session_id, {} FROM sessions WHERE session_id IN (SELECT session_id FROM ({sql})) ORDER BY created_at_ms DESC, session_id DESC",
+                crate::validation::header_projection()
+            );
+            let mut sessions = Vec::with_capacity(limit + 1);
+            let mut has_more = false;
+            {
+                let mut statement = transaction.prepare(&sql).map_err(sql_error)?;
+                let mut rows = statement
+                    .query(rusqlite::params_from_iter(parameters))
                     .map_err(sql_error)?;
-                let (sql, parameters) = crate::activity::ordered_query(
-                    &locations,
-                    None,
-                    crate::activity::Ordering::Created { edited_domain: edited_domain.as_deref() },
-                    after
-                        .as_ref()
-                        .map(|cursor| (cursor.created_at_ms, &cursor.session_id)),
-                    limit + 1,
-                )?;
-                let sql = format!("SELECT session_id, {} FROM sessions WHERE session_id IN (SELECT session_id FROM ({sql})) ORDER BY created_at_ms DESC, session_id DESC", crate::validation::header_projection());
-                let mut sessions = Vec::with_capacity(limit + 1);
-                let mut has_more = false;
-                {
-                    let mut statement = transaction.prepare(&sql).map_err(sql_error)?;
-                    let mut rows = statement.query(rusqlite::params_from_iter(parameters)).map_err(sql_error)?;
-                    while let Some(row) = rows.next().map_err(sql_error)? {
-                        if sessions.len() == limit { has_more = true; break; }
-                        let session_id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                        sessions.push(crate::validation::decode_header_projection(&session_id,
-                            crate::validation::read_header_projection(row, 1).map_err(sql_error)?)?);
+                while let Some(row) = rows.next().map_err(sql_error)? {
+                    if sessions.len() == limit {
+                        has_more = true;
+                        break;
                     }
+                    let session_id =
+                        SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                    sessions.push(crate::validation::decode_header_projection(
+                        &session_id,
+                        crate::validation::read_header_projection(row, 1).map_err(sql_error)?,
+                    )?);
                 }
-                let page = StoreRecentSessionPage {
-                    after,
-                    sessions,
-                    has_more,
-                };
-                page.validate()?;
-                transaction.commit().map_err(sql_error)?;
-                Ok(page)
-            })
-            .await?;
-        Ok(page)
+            }
+            let page = StoreRecentSessionPage {
+                after,
+                sessions,
+                has_more,
+            };
+            page.validate()?;
+            transaction.commit().map_err(sql_error)?;
+            Ok(page)
+        })
+        .await
     }
 
     async fn list_open_sessions(
@@ -1622,8 +1703,8 @@ impl SessionStore for SqliteStore {
             if let Some(after) = &after {
                 let mut statement = connection
                     .prepare(
-                        "SELECT DISTINCT session_id FROM turns
-                         WHERE terminal_seq IS NULL AND session_id > ?1
+                        "SELECT DISTINCT session_id FROM open_turns
+                         WHERE session_id > ?1
                          ORDER BY session_id LIMIT ?2",
                     )
                     .map_err(sql_error)?;
@@ -1641,8 +1722,7 @@ impl SessionStore for SqliteStore {
             } else {
                 let mut statement = connection
                     .prepare(
-                        "SELECT DISTINCT session_id FROM turns
-                         WHERE terminal_seq IS NULL
+                        "SELECT DISTINCT session_id FROM open_turns
                          ORDER BY session_id LIMIT ?1",
                     )
                     .map_err(sql_error)?;
@@ -1744,41 +1824,89 @@ impl SessionStore for SqliteStore {
         self.ensure_session_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(sql_error)?;
-            let (fact_seq, control_seq, inbox_paused, has_open_turn, has_active_activation, has_waking_message) = transaction.query_row(
-                "SELECT durable_seq, control_seq, inbox_paused,
-                   EXISTS(SELECT 1 FROM turns WHERE session_id = ?1 AND terminal_seq IS NULL),
-                   EXISTS(SELECT 1 FROM active_activations WHERE session_id = ?1),
-                   NOT inbox_paused AND EXISTS(SELECT 1 FROM ready_messages WHERE session_id = ?1)
-                 FROM sessions WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)", [id.as_str()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?, row.get::<_, bool>(4)?, row.get::<_, bool>(5)?)),
-            ).map_err(sql_error)?;
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let (
+                fact_seq,
+                control_seq,
+                inbox_paused,
+                has_open_turn,
+                has_active_activation,
+                has_waking_message,
+            ) = transaction
+                .query_row(
+                    "SELECT durable_seq, control_seq, inbox_paused,
+                       EXISTS(SELECT 1 FROM open_turns WHERE session_id = ?1),
+                       EXISTS(SELECT 1 FROM active_activations WHERE session_id = ?1),
+                       NOT inbox_paused AND EXISTS(SELECT 1 FROM ready_messages WHERE session_id = ?1)
+                     FROM sessions
+                     WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)",
+                    [id.as_str()],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, bool>(2)?,
+                            row.get::<_, bool>(3)?,
+                            row.get::<_, bool>(4)?,
+                            row.get::<_, bool>(5)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(sql_error)?
+                .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
             let mut pending_message_ids = Vec::new();
             if include_pending {
-            let mut statement = transaction.prepare_cached(
-                "SELECT message_id FROM agent_messages WHERE session_id = ?1 AND state = 'pending'
-                 ORDER BY accepted_control_seq LIMIT ?2"
-            ).map_err(sql_error)?;
-            let mut rows = statement.query(params![id.as_str(),
-                i64::try_from(rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1).expect("mailbox bound fits SQLite INTEGER")
-            ]).map_err(sql_error)?;
-            while let Some(row) = rows.next().map_err(sql_error)? {
-                if pending_message_ids.len() == rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES {
-                    return Err(StoreError::Corrupt("pending inbox exceeds its bound".into()));
+                let mut statement = transaction
+                    .prepare_cached(
+                        "SELECT message_id FROM pending_messages
+                         WHERE session_id = ?1
+                         ORDER BY accepted_control_seq LIMIT ?2",
+                    )
+                    .map_err(sql_error)?;
+                let mut rows = statement
+                    .query(params![
+                        id.as_str(),
+                        i64::try_from(
+                            rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
+                        )
+                        .expect("mailbox bound fits SQLite INTEGER")
+                    ])
+                    .map_err(sql_error)?;
+                while let Some(row) = rows.next().map_err(sql_error)? {
+                    if pending_message_ids.len()
+                        == rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
+                    {
+                        return Err(StoreError::Corrupt("pending inbox exceeds its bound".into()));
+                    }
+                    pending_message_ids.push(
+                        MessageId::new(
+                            bounded_text(
+                                row,
+                                0,
+                                rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
+                            )
+                            .map_err(sql_error)?,
+                        )
+                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    );
                 }
-                pending_message_ids.push(MessageId::new(bounded_text(row, 0,
-                    rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES).map_err(sql_error)?)
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))?);
-            }
             }
             let state = rsi_agent_store_protocol::StoreInboxControlState {
                 durable_fact_seq: decode_u64("inbox Fact tail", fact_seq)?,
                 durable_control_seq: decode_u64("inbox control tail", control_seq)?,
-                inbox_paused, has_open_turn, has_active_activation, has_waking_message, pending_message_ids,
+                inbox_paused,
+                has_open_turn,
+                has_active_activation,
+                has_waking_message,
+                pending_message_ids,
             };
             transaction.commit().map_err(sql_error)?;
             Ok(state)
-        }).await
+        })
+        .await
     }
 
     async fn inspect_session(
@@ -1789,41 +1917,142 @@ impl SessionStore for SqliteStore {
         use rsi_agent_store_protocol::{StorePendingMessage, StoreSessionInspection};
         let root = session_id.clone();
         let session_id = session_id.clone();
-        self.with_subtree_reader(&root, move |transaction, tree| {
-            let (header, _) = read_session_header_row(transaction, &session_id)?;
-            let (fact_seq, control_seq) = transaction.query_row("SELECT durable_seq, control_seq FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1", [session_id.as_str()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))).map_err(sql_error)?;
-            let mut statement = transaction.prepare("SELECT
-                message_id, delivery, target, bound_turn_id,
-                accepted_control_seq, (message_source IN ('completion', 'program') OR delivery = 'steer' AND bound_turn_id IS NOT NULL), queue_slot_id, queue_timestamp_ms, queue_control_seq, message_source, has_turn_options FROM agent_messages WHERE session_id = ?1 AND state = 'pending' ORDER BY accepted_control_seq LIMIT ?2").map_err(sql_error)?;
-            let rows = statement.query_map(params![session_id.as_str(), i64::try_from(rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1).expect("bounded mailbox")], |row| {
-                Ok((bounded_text(row, 0, 256)?, bounded_text(row, 1, 16)?, bounded_text(row, 2, 16)?, optional_text(row, 3, 256)?, row.get::<_, i64>(4)?, row.get::<_, bool>(5)?, bounded_text(row,6,256)?, row.get::<_, i64>(7)?, row.get::<_, i64>(8)?, bounded_text(row,9,32)?,row.get::<_,bool>(10)?))
-            }).map_err(sql_error)?;
-            let mut pending = Vec::new();
-            for row in rows {
-                let (id, delivery, target, bound, seq, permits_promotion, slot, time, order, source, has_turn_options) = row.map_err(sql_error)?;
-                pending.push(StorePendingMessage {
-                    queue_slot: rsi_agent_session_protocol::QueueSlot {id:rsi_agent_session_protocol::QueueSlotId::new(slot).map_err(|error|StoreError::Corrupt(error.to_string()))?, timestamp_ms:decode_u64("queue timestamp",time)?, control_seq:decode_u64("queue sequence",order)?},
-                    source_kind: crate::append::decode_message_source(source.as_bytes())?,
-                    has_turn_options,
-                    permits_promotion,
-                    message_id: MessageId::new(id).map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                    delivery: match delivery.as_str() { "next_turn" => MessageDelivery::NextTurn, "next_step" => MessageDelivery::NextStep, "steer" => MessageDelivery::Steer, _ => return Err(StoreError::Corrupt("invalid inspected delivery".into())) },
-                    target: match target.as_str() { "next_turn" => MessageTarget::NextTurn, "next_step" => MessageTarget::NextStep, _ => return Err(StoreError::Corrupt("invalid inspected target".into())) },
-                    bound_turn_id: bound.map(TurnId::new).transpose().map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                    accepted_control_seq: decode_u64("inspected message acceptance", seq)?,
-                });
-            }
-            drop(statement);
-            let active_turn_id = transaction.query_row("SELECT turn_id FROM turns WHERE session_id = ?1 AND terminal_seq IS NULL ORDER BY accepted_seq LIMIT 1", [session_id.as_str()], |row| bounded_text(row, 0, 256)).optional().map_err(sql_error)?
-                .map(TurnId::new).transpose().map_err(|error| StoreError::Corrupt(error.to_string()))?;
-            let phase = transaction.query_row("SELECT phase FROM active_activations WHERE session_id = ?1", [session_id.as_str()], |row| bounded_text(row, 0, 32)).optional().map_err(sql_error)?;
-            let activation_phase = phase.map(|phase| match phase.as_str() { "running" => Ok(StoreActivationPhase::Running), "parked" => Ok(StoreActivationPhase::Parked), "waiting" => Ok(StoreActivationPhase::WaitingForDescendants), _ => Err(StoreError::Corrupt("invalid inspected activation phase".into())) }).transpose()?;
-            let inspection = StoreSessionInspection { header, durable_fact_seq: decode_u64("inspection Fact tail", fact_seq)?, durable_control_seq: decode_u64("inspection control tail", control_seq)?,
-                pending, active_turn_id, activation_phase, tree, };
-            inspection.validate()?;
-            Ok(inspection)
-        }, |inspection| &inspection.tree).await
+        self.with_subtree_reader(
+            &root,
+            move |transaction, tree| {
+                let (header, _) = read_session_header_row(transaction, &session_id)?;
+                let (fact_seq, control_seq) = transaction
+                    .query_row(
+                        "SELECT durable_seq, control_seq FROM sessions
+                         WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
+                        [session_id.as_str()],
+                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                    )
+                    .map_err(sql_error)?;
+                let mut statement = transaction
+                    .prepare(
+                        "SELECT message_id, delivery, target, bound_turn_id,
+                                accepted_control_seq,
+                                (message_source IN ('completion', 'program') OR delivery = 'steer' AND bound_turn_id IS NOT NULL),
+                                queue_slot_id, queue_timestamp_ms, queue_control_seq, message_source, has_turn_options
+                         FROM pending_messages WHERE session_id = ?1
+                         ORDER BY accepted_control_seq LIMIT ?2",
+                    )
+                    .map_err(sql_error)?;
+                let rows = statement
+                    .query_map(
+                        params![
+                            session_id.as_str(),
+                            i64::try_from(
+                                rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
+                            )
+                            .expect("bounded mailbox")
+                        ],
+                        |row| {
+                            Ok((
+                                bounded_text(row, 0, 256)?,
+                                bounded_text(row, 1, 16)?,
+                                bounded_text(row, 2, 16)?,
+                                optional_text(row, 3, 256)?,
+                                row.get::<_, i64>(4)?,
+                                row.get::<_, bool>(5)?,
+                                bounded_text(row, 6, 256)?,
+                                row.get::<_, i64>(7)?,
+                                row.get::<_, i64>(8)?,
+                                bounded_text(row, 9, 32)?,
+                                row.get::<_, bool>(10)?,
+                            ))
+                        },
+                    )
+                    .map_err(sql_error)?;
+                let mut pending = Vec::new();
+                for row in rows {
+                    let (
+                        id,
+                        delivery,
+                        target,
+                        bound,
+                        seq,
+                        permits_promotion,
+                        slot,
+                        time,
+                        order,
+                        source,
+                        has_turn_options,
+                    ) = row.map_err(sql_error)?;
+                    pending.push(StorePendingMessage {
+                        queue_slot: rsi_agent_session_protocol::QueueSlot {
+                            id: rsi_agent_session_protocol::QueueSlotId::new(slot)
+                                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                            timestamp_ms: decode_u64("queue timestamp", time)?,
+                            control_seq: decode_u64("queue sequence", order)?,
+                        },
+                        source_kind: crate::append::decode_message_source(source.as_bytes())?,
+                        has_turn_options,
+                        permits_promotion,
+                        message_id: MessageId::new(id)
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                        delivery: match delivery.as_str() {
+                            "next_turn" => MessageDelivery::NextTurn,
+                            "next_step" => MessageDelivery::NextStep,
+                            "steer" => MessageDelivery::Steer,
+                            _ => return Err(StoreError::Corrupt("invalid inspected delivery".into())),
+                        },
+                        target: match target.as_str() {
+                            "next_turn" => MessageTarget::NextTurn,
+                            "next_step" => MessageTarget::NextStep,
+                            _ => return Err(StoreError::Corrupt("invalid inspected target".into())),
+                        },
+                        bound_turn_id: bound
+                            .map(TurnId::new)
+                            .transpose()
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                        accepted_control_seq: decode_u64("inspected message acceptance", seq)?,
+                    });
+                }
+                drop(statement);
+                let active_turn_id = transaction
+                    .query_row(
+                        "SELECT turn_id FROM open_turns WHERE session_id = ?1 ORDER BY accepted_seq LIMIT 1",
+                        [session_id.as_str()],
+                        |row| bounded_text(row, 0, 256),
+                    )
+                    .optional()
+                    .map_err(sql_error)?
+                    .map(TurnId::new)
+                    .transpose()
+                    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                let phase = transaction
+                    .query_row(
+                        "SELECT phase FROM active_activations WHERE session_id = ?1",
+                        [session_id.as_str()],
+                        |row| bounded_text(row, 0, 32),
+                    )
+                    .optional()
+                    .map_err(sql_error)?;
+                let activation_phase = phase
+                    .map(|phase| match phase.as_str() {
+                        "running" => Ok(StoreActivationPhase::Running),
+                        "parked" => Ok(StoreActivationPhase::Parked),
+                        "waiting" => Ok(StoreActivationPhase::WaitingForDescendants),
+                        _ => Err(StoreError::Corrupt("invalid inspected activation phase".into())),
+                    })
+                    .transpose()?;
+                let inspection = StoreSessionInspection {
+                    header,
+                    durable_fact_seq: decode_u64("inspection Fact tail", fact_seq)?,
+                    durable_control_seq: decode_u64("inspection control tail", control_seq)?,
+                    pending,
+                    active_turn_id,
+                    activation_phase,
+                    tree,
+                };
+                inspection.validate()?;
+                Ok(inspection)
+            },
+            |inspection| &inspection.tree,
+        )
+        .await
     }
 
     async fn agent_message_exists(&self, session: &SessionId, message: &MessageId) -> Result<bool> {
@@ -1831,11 +2060,10 @@ impl SessionStore for SqliteStore {
         let session = session.clone();
         let message = message.clone();
         self.with_reader(move |connection| {
-            connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM agent_messages WHERE session_id=?1 AND message_id=?2) FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id=?1",
-                params![session.as_str(), message.as_str()], |row| row.get(0),
-            ).optional().map_err(sql_error)?.ok_or_else(|| StoreError::NotFound(session.to_string()))
-        }).await
+            let state = session_log::load_live_session_log_state(connection, &session)?;
+            append::message_exists_in_state(connection, &session, &state.index, &message)
+        })
+        .await
     }
 
     async fn read_mailbox_selection(
@@ -1848,66 +2076,138 @@ impl SessionStore for SqliteStore {
         };
         self.ensure_session_validated(session_id).await?;
         let session_id = session_id.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
-            let (fact_seq, control_seq, inbox_paused, has_ordinary_pending_turn) = transaction.query_row(
-                "SELECT durable_seq, control_seq, inbox_paused,
-                    CASE WHEN ?2 THEN EXISTS (SELECT 1 FROM agent_messages m WHERE m.session_id=s.session_id
-                      AND m.state='pending' AND m.target='next_turn' AND m.message_source!='continuation') ELSE 0 END
-                 FROM sessions s WHERE session_id=?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)",
-                params![session_id.as_str(), matches!(selection, MailboxSelection::Wake(_) | MailboxSelection::Step)], |row| Ok((row.get::<_,i64>(0)?, row.get::<_,i64>(1)?, row.get::<_,bool>(2)?, row.get::<_,bool>(3)?)),
-            ).optional().map_err(sql_error)?.ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-            let selected = selection.message().map(|id| read_indexed_message(&transaction, &session_id, id)).transpose()?.flatten();
+            let (fact_seq, control_seq, inbox_paused, has_ordinary_pending_turn) = transaction
+                .query_row(
+                    "SELECT durable_seq, control_seq, inbox_paused,
+                        CASE WHEN ?2 THEN EXISTS (
+                            SELECT 1 FROM pending_messages m
+                            WHERE m.session_id = s.session_id
+                              AND m.target = 'next_turn'
+                              AND m.message_source != 'continuation'
+                        ) ELSE 0 END
+                     FROM sessions s
+                     WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)",
+                    params![
+                        session_id.as_str(),
+                        matches!(selection, MailboxSelection::Wake(_) | MailboxSelection::Step)
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, bool>(2)?,
+                            row.get::<_, bool>(3)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(sql_error)?
+                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+            let state = session_log::load_any_session_log_state(&transaction, &session_id)?;
+            let selected = selection
+                .message()
+                .map(|id| {
+                    append::read_message_in_state(&root, &transaction, &session_id, &state, &[], id)
+                })
+                .transpose()?
+                .flatten();
             let mut pending = Vec::new();
             if !matches!(selection, MailboxSelection::Exact(_)) {
-                // Only a waking command needs its siblings' canonical command provenance.
-                let siblings = match (&selection, selected.as_ref().map(|entry| &entry.message.source)) {
-                    (MailboxSelection::Wake(_), Some(AgentMessageSource::Command { source })) => Some(source),
+                let command_key = match (
+                    &selection,
+                    selected.as_ref().map(|entry| &entry.message.source),
+                ) {
+                    (MailboxSelection::Wake(_), Some(AgentMessageSource::Command { source })) => {
+                        Some(format!(
+                            "{}:{}",
+                            source.request_id.as_str(),
+                            source.invocation_sha256
+                        ))
+                    }
                     _ => None,
                 };
-                let (from, siblings_filter) = if siblings.is_some() {
-                    (MAILBOX_PENDING_FROM_SQL, " OR (m.message_source='command'
-                        AND json_extract(c.control_json, '$.message.source.source.request_id')=?4
-                        AND json_extract(c.control_json, '$.message.source.source.invocation_sha256')=?5)")
+                let siblings_filter = if command_key.is_some() {
+                    " OR (m.message_source = 'command' AND m.command_key = ?4)"
                 } else {
-                    ("FROM agent_messages AS m WHERE m.session_id=?1 AND m.state='pending'", "")
+                    ""
                 };
-                let mut statement = transaction.prepare(&format!(
-                    "SELECT m.message_id, m.target, m.accepted_control_seq, m.message_source
-                     {from} AND (?2 OR m.target='next_step' OR m.message_id=?3 {siblings_filter})
-                     ORDER BY m.accepted_control_seq LIMIT ?6"
-                )).map_err(sql_error)?;
-                let waking = match &selection { MailboxSelection::Wake(id) => Some(id.as_str()), _ => None };
-                let mut rows = statement.query(params![
-                    session_id.as_str(), matches!(selection, MailboxSelection::Submit(_)), waking,
-                    siblings.map(|source| source.request_id.as_str()), siblings.map(|source| source.invocation_sha256.as_str()),
-                    i64::try_from(rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1).expect("bounded mailbox"),
-                ]).map_err(sql_error)?;
+                let mut statement = transaction
+                    .prepare(&format!(
+                        "SELECT m.message_id, m.target, m.accepted_control_seq, m.message_source
+                         FROM pending_messages AS m
+                         WHERE m.session_id = ?1
+                           AND (?2 OR m.target = 'next_step' OR m.message_id = ?3 {siblings_filter})
+                         ORDER BY m.accepted_control_seq LIMIT ?5"
+                    ))
+                    .map_err(sql_error)?;
+                let waking = match &selection {
+                    MailboxSelection::Wake(id) => Some(id.as_str()),
+                    _ => None,
+                };
+                let mut rows = if command_key.is_some() {
+                    statement.query(params![
+                        session_id.as_str(),
+                        matches!(selection, MailboxSelection::Submit(_)),
+                        waking,
+                        command_key,
+                        i64::try_from(
+                            rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
+                        )
+                        .expect("bounded mailbox"),
+                    ])
+                } else {
+                    statement.query(params![
+                        session_id.as_str(),
+                        matches!(selection, MailboxSelection::Submit(_)),
+                        waking,
+                        rusqlite::types::Null,
+                        i64::try_from(
+                            rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
+                        )
+                        .expect("bounded mailbox"),
+                    ])
+                }
+                .map_err(sql_error)?;
                 while let Some(row) = rows.next().map_err(sql_error)? {
                     let id = bounded_text(row, 0, 256).map_err(sql_error)?;
                     let target = crate::text::borrowed_text(row, 1, 16).map_err(sql_error)?;
                     let source = crate::text::borrowed_text(row, 3, 16).map_err(sql_error)?;
                     pending.push(StoreSelectedMessage {
-                        message_id: MessageId::new(id).map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                        message_id: MessageId::new(id)
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                         target: match target {
                             "next_step" => MessageTarget::NextStep,
                             "next_turn" => MessageTarget::NextTurn,
-                            _ => return Err(StoreError::Corrupt("invalid mailbox message target".into())),
+                            _ => {
+                                return Err(StoreError::Corrupt(
+                                    "invalid mailbox message target".into(),
+                                ));
+                            }
                         },
-                        accepted_control_seq: decode_u64("message acceptance", row.get(2).map_err(sql_error)?)?,
+                        accepted_control_seq: decode_u64(
+                            "message acceptance",
+                            row.get(2).map_err(sql_error)?,
+                        )?,
                         source_kind: crate::append::decode_message_source(source.as_bytes())?,
                     });
                 }
             }
             let result = StoreMailboxSelection {
-                inbox_paused, has_ordinary_pending_turn, selected, pending,
+                inbox_paused,
+                has_ordinary_pending_turn,
+                selected,
+                pending,
                 durable_fact_seq: decode_u64("claim Fact tail", fact_seq)?,
                 durable_control_seq: decode_u64("claim control tail", control_seq)?,
             };
             result.validate()?;
             transaction.commit().map_err(sql_error)?;
             Ok(result)
-        }).await
+        })
+        .await
     }
 
     async fn read_agent_mailbox(
@@ -1917,69 +2217,50 @@ impl SessionStore for SqliteStore {
     ) -> Result<StoreAgentMailbox> {
         self.ensure_session_validated(session_id).await?;
         let session_id = session_id.clone();
+        let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let (durable_fact_seq, durable_control_seq, inbox_paused) = transaction
+            let inbox_paused: bool = transaction
                 .query_row(
-                    "SELECT durable_seq, control_seq, inbox_paused
-                     FROM sessions AS s WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
+                    "SELECT inbox_paused FROM sessions
+                     WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
                     [session_id.as_str()],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, bool>(2)?)),
+                    |row| row.get(0),
                 )
                 .optional()
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-            let durable_fact_seq = decode_u64("mailbox durable Fact sequence", durable_fact_seq)?;
-            let durable_control_seq =
-                decode_u64("mailbox durable control sequence", durable_control_seq)?;
+            let state = session_log::load_any_session_log_state(&transaction, &session_id)?;
+            let durable_fact_seq = state.durable_seq;
+            let durable_control_seq = state.control_seq;
             let selected = match &query {
-                MailboxRead::WithMessage(id) => read_indexed_message(&transaction, &session_id, id)?,
+                MailboxRead::WithMessage(id) => {
+                    append::read_message_in_state(&root, &transaction, &session_id, &state, &[], id)?
+                }
                 MailboxRead::All => None,
             };
-            let pending_count = transaction
-                .query_row(
-                    &format!("SELECT COUNT(*) {MAILBOX_PENDING_FROM_SQL}"),
-                    [session_id.as_str()],
-                    |row| row.get::<_, i64>(0),
-                )
-                .map_err(sql_error)
-                .and_then(|count| {
-                    usize::try_from(count).map_err(|_| {
-                        StoreError::Corrupt("mailbox pending count is outside usize".into())
-                    })
-                })?;
-            let mut statement = transaction
-                .prepare(
-                    &format!("SELECT coalesce(c.control_bytes, -1),
-                            CASE WHEN c.control_bytes <= ?2 THEN c.control_payload END,
-                            message_source, root_session_id, target, wake_required,
-                            accepted_control_seq, state,
-                            length(CAST(state_json AS BLOB)),
-                            CASE WHEN length(CAST(state_json AS BLOB)) <= ?3
-                                 THEN state_json END,
-                    delivery, CASE WHEN bound_turn_id IS NULL OR length(CAST(bound_turn_id AS BLOB)) <= 256 THEN bound_turn_id ELSE '' END, accepted_timestamp_ms, CASE WHEN length(CAST(queue_slot_id AS BLOB)) <= 256 THEN queue_slot_id ELSE '' END, queue_timestamp_ms, queue_control_seq, has_turn_options,
-                    CASE WHEN length(CAST(m.message_id AS BLOB)) <= 256 THEN m.message_id ELSE '' END
-                     {MAILBOX_PENDING_FROM_SQL} ORDER BY accepted_control_seq"),
-                )
-                .map_err(sql_error)?;
-            let rows = statement
-                .query_map(
-                    params![
-                        session_id.as_str(),
-                        i64::try_from(MAXIMUM_SESSION_FACT_BYTES)
-                            .expect("control record bound fits SQLite INTEGER"),
-                        i64::try_from(MAXIMUM_INDEXED_MESSAGE_STATE_BYTES)
-                            .expect("message state bound fits SQLite INTEGER"),
-                    ],
-                    indexed_message_row,
-                )
-                .map_err(sql_error)?;
+            let pending_rows: Vec<append::PendingRowData> = {
+                let mut stmt = transaction
+                    .prepare(&format!(
+                        "SELECT {} FROM pending_messages WHERE session_id = ?1 ORDER BY accepted_control_seq",
+                        append::PENDING_MESSAGE_COLUMNS
+                    ))
+                    .map_err(sql_error)?;
+                let mut rows = stmt.query([session_id.as_str()]).map_err(sql_error)?;
+                let mut collected = Vec::new();
+                while let Some(row) = rows.next().map_err(sql_error)? {
+                    collected.push(append::read_pending_row_from_sql(row)?);
+                }
+                collected
+            };
+            let pending_count = pending_rows.len();
             let mut pending = Vec::new();
             let mut encoded_bytes = 0_usize;
-            for row in rows {
-                let entry = decode_indexed_message(row.map_err(sql_error)?)?;
+            for row in &pending_rows {
+                let entry =
+                    append::decode_pending_message_from_row(&root, &session_id, &state, &[], row)?;
                 let projected = encoded_bytes
                     .checked_add(entry.encoded_message_bytes)
                     .ok_or_else(|| StoreError::Corrupt("mailbox byte count overflowed".into()))?;
@@ -1998,7 +2279,6 @@ impl SessionStore for SqliteStore {
                 durable_fact_seq,
             };
             mailbox.validate()?;
-            drop(statement);
             transaction.commit().map_err(sql_error)?;
             Ok(mailbox)
         })
@@ -2015,14 +2295,21 @@ impl SessionStore for SqliteStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let (durable_fact_seq, durable_control_seq, pending_count, inbox_paused, first_step_source, injected_commands) = transaction
+            let (
+                durable_fact_seq,
+                durable_control_seq,
+                pending_count,
+                inbox_paused,
+                first_step_source,
+                injected_commands,
+            ) = transaction
                 .query_row(
                     "SELECT s.durable_seq, s.control_seq, COUNT(m.session_id), s.inbox_paused,
-                            (SELECT message_source FROM agent_messages
-                             WHERE session_id = ?1 AND state = 'pending' AND target = 'next_step'
+                            (SELECT message_source FROM pending_messages
+                             WHERE session_id = ?1 AND target = 'next_step'
                              ORDER BY accepted_control_seq LIMIT 1),
                             COUNT(*) FILTER (WHERE m.message_source = 'command' AND m.delivery = 'next_step' AND m.target = 'next_step')
-                     FROM sessions s LEFT JOIN agent_messages m ON m.session_id = s.session_id AND m.state = 'pending'
+                     FROM sessions s LEFT JOIN pending_messages m ON m.session_id = s.session_id
                      WHERE s.session_id = ?1 AND s.session_id NOT IN (SELECT session_id FROM session_tombstones)
                      GROUP BY s.session_id",
                     [session_id.as_str()],
@@ -2042,8 +2329,8 @@ impl SessionStore for SqliteStore {
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
             let mut statement = transaction
                 .prepare(
-                    "SELECT message_id, message_source = 'continuation' FROM agent_messages
-                     WHERE session_id = ?1 AND state = 'pending'
+                    "SELECT message_id, message_source = 'continuation' FROM pending_messages
+                     WHERE session_id = ?1
                        AND (message_source = 'continuation' OR
                             (target = 'next_step' AND wake_required = 0 AND
                              (message_source IN ('completion', 'program') OR delivery = 'steer' AND bound_turn_id IS NOT NULL)))
@@ -2077,7 +2364,8 @@ impl SessionStore for SqliteStore {
             let summary = StoreAgentMailboxSummary {
                 inbox_paused,
                 injected_commands,
-                first_pending_step_source: first_step_source.as_deref()
+                first_pending_step_source: first_step_source
+                    .as_deref()
                     .map(|source| crate::append::decode_message_source(source.as_bytes()))
                     .transpose()?,
                 pending_count: usize::try_from(pending_count).map_err(|_| {
@@ -2189,7 +2477,7 @@ impl SessionStore for SqliteStore {
                             bounded_text(row, 0, 256)?,
                             optional_text(row, 1, 256)?,
                             optional_text(row, 2, 256)?,
-                            bounded_text(row, 3, 32)?,
+                            bounded_text(row, 4 - 1, 32)?,
                             row.get::<_, Option<i64>>(4)?,
                             row.get::<_, bool>(5)?,
                         ))
@@ -2239,7 +2527,8 @@ impl SessionStore for SqliteStore {
         self.with_reader(move |connection| {
             let count = connection
                 .query_row(
-                    "SELECT (SELECT COUNT(*) FROM active_activations WHERE parent_session_id=?1 AND completion_reserved_bytes IS NOT NULL) + (SELECT COUNT(*) FROM program_runs WHERE session_id=?1 AND terminal=0)",
+                    "SELECT (SELECT COUNT(*) FROM active_activations WHERE parent_session_id=?1 AND completion_reserved_bytes IS NOT NULL)
+                          + (SELECT COUNT(*) FROM active_programs WHERE session_id=?1)",
                     [parent_session_id.as_str()],
                     |row| row.get::<_, i64>(0),
                 )
@@ -2358,20 +2647,25 @@ impl SessionStore for SqliteStore {
     ) -> Result<Option<StoredContextCheckpoint>> {
         self.ensure_session_validated(session_id).await?;
         let session_id = session_id.clone();
+        let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
+            let _guard = owner
+                .checkpoint_files
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
             let projection = transaction
                 .prepare_cached(
-                    "SELECT c.header_fingerprint, c.through_seq, c.fact_prefix_sha256,
-                            length(c.checkpoint_bytes),
-                            CASE WHEN c.through_seq IS NOT NULL THEN length(CAST(s.header_json AS BLOB)) END,
-                            CASE WHEN c.through_seq IS NOT NULL AND length(CAST(s.header_json AS BLOB)) <= ?2
-                                 THEN s.header_json END,
-                            s.durable_seq, c.uncompressed_bytes
-                     FROM sessions s LEFT JOIN context_checkpoints c USING (session_id)
-                     WHERE s.session_id = ?1 AND s.session_id NOT IN (SELECT session_id FROM session_tombstones)",
+                    "SELECT ckpt_gen, ckpt_header_fingerprint, ckpt_through_seq,
+                            ckpt_fact_prefix_sha256, ckpt_encoded_bytes, ckpt_uncompressed_bytes,
+                            CASE WHEN ckpt_through_seq IS NOT NULL THEN length(CAST(header_json AS BLOB)) END,
+                            CASE WHEN ckpt_through_seq IS NOT NULL AND length(CAST(header_json AS BLOB)) <= ?2
+                                 THEN header_json END,
+                            durable_seq
+                     FROM sessions
+                     WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)",
                 )
                 .map_err(sql_error)?
                 .query_row(
@@ -2381,30 +2675,48 @@ impl SessionStore for SqliteStore {
                             .expect("session header bound fits SQLite INTEGER"),
                     ],
                     |row| {
-                        let Some(through_seq) = row.get(1)? else {
-                            return Ok(None);
+                        let ckpt_gen = row.get::<_, i64>(0)?;
+                        let Some(through_seq) = row.get::<_, Option<i64>>(2)? else {
+                            return Ok((ckpt_gen, None));
                         };
-                        Ok(Some(cas::ContextCheckpointProjection {
-                            header_fingerprint: bounded_text(row, 0, 64)?,
-                            through_seq,
-                            fact_prefix_sha256: bounded_text(row, 2, 64)?,
-                            encoded_len: row.get(3)?,
-                            header_encoded_len: row.get(4)?,
-                            header_json: row.get(5)?,
-                            durable_seq: row.get(6)?,
-                            uncompressed_len: row.get(7)?,
-                        }))
+                        Ok((
+                            ckpt_gen,
+                            Some((
+                                bounded_text(row, 1, 64)?,
+                                through_seq,
+                                bounded_text(row, 3, 64)?,
+                                row.get::<_, u32>(4)?,
+                                row.get::<_, Option<u32>>(5)?,
+                                row.get::<_, i64>(6)?,
+                                row.get::<_, Option<String>>(7)?,
+                                row.get::<_, i64>(8)?,
+                            )),
+                        ))
                     },
                 )
                 .optional()
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-            let checkpoint = if let Some(value) = projection {
-                if value.encoded_len == 0 {
-                    return Err(StoreError::Corrupt("checkpoint bytes are empty".into()));
+            let ckpt_gen = decode_u64("checkpoint generation", projection.0)?;
+            let checkpoint = if let Some((
+                header_fingerprint,
+                through_seq,
+                fact_prefix_sha256,
+                encoded_len,
+                uncompressed_len,
+                header_encoded_len,
+                header_json,
+                durable_seq,
+            )) = projection.1
+            {
+                if ckpt_gen == 0 {
+                    return Err(StoreError::Corrupt("checkpoint metadata is incomplete".into()));
                 }
-                let length = value.uncompressed_len.unwrap_or(value.encoded_len) as usize;
-                if value.uncompressed_len.is_some_and(|raw| raw <= value.encoded_len)
+                if encoded_len == 0 {
+                    return Err(StoreError::Corrupt("empty context checkpoint".into()));
+                }
+                let length = uncompressed_len.unwrap_or(encoded_len) as usize;
+                if uncompressed_len.is_some_and(|raw| raw <= encoded_len)
                     || length > MAXIMUM_CONTEXT_CHECKPOINT_BYTES
                 {
                     return Err(StoreError::Corrupt(
@@ -2414,34 +2726,31 @@ impl SessionStore for SqliteStore {
                 let reservation = reservation
                     .reserve(length)
                     .map_err(StoreError::read_admission)?;
-                let mut statement = transaction
-                    .prepare_cached(
-                        "SELECT checkpoint_bytes FROM context_checkpoints WHERE session_id = ?1",
-                    )
-                    .map_err(sql_error)?;
-                let mut rows = statement.query([session_id.as_str()]).map_err(sql_error)?;
-                let row = rows.next().map_err(sql_error)?.ok_or_else(|| {
-                    StoreError::Corrupt("checkpoint disappeared within its read snapshot".into())
-                })?;
-                let bytes = row
-                    .get_ref(0)
-                    .map_err(sql_error)?
-                    .as_blob()
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                let bytes = if value.uncompressed_len.is_some() {
-                    let decoded = zstd::bulk::decompress(bytes, length).map_err(|error| {
-                        StoreError::Corrupt(format!("invalid checkpoint frame: {error}"))
-                    })?;
-                    if decoded.len() != length {
-                        return Err(StoreError::Corrupt("checkpoint decoded length mismatch".into()));
-                    }
-                    reservation.retain_vec(decoded)
-                } else {
-                    reservation.copy(bytes)
-                }
-                .map_err(StoreError::read_admission)?;
-                Some(decode_context_checkpoint(value, bytes)?)
+                let bytes = session_log::read_checkpoint_file(
+                    &owner.root,
+                    &session_id,
+                    ckpt_gen,
+                    encoded_len as usize,
+                    uncompressed_len.map(|n| n as usize),
+                    reservation,
+                )?;
+                Some(decode_context_checkpoint(
+                    cas::ContextCheckpointProjection {
+                        header_fingerprint,
+                        through_seq,
+                        fact_prefix_sha256,
+                        header_encoded_len,
+                        header_json,
+                        durable_seq,
+                    },
+                    bytes,
+                )?)
             } else {
+                if ckpt_gen != 0 {
+                    return Err(StoreError::Corrupt(
+                        "nonzero checkpoint generation lacks metadata".into(),
+                    ));
+                }
                 None
             };
             transaction.commit().map_err(sql_error)?;
@@ -2453,18 +2762,21 @@ impl SessionStore for SqliteStore {
     async fn write_context_checkpoint(&self, write: WriteContextCheckpoint) -> Result<()> {
         write.validate()?;
         self.ensure_session_validated(&write.session_id).await?;
+        let owner = Arc::clone(&self.inner);
         self.with_writer(move |connection| {
             reference_index::available(connection, &write.session_id)?;
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
-            let (actual, fact_prefix_sha256, header_encoded_len, header_json) = transaction
+            let (actual, fact_prefix_sha256, header_encoded_len, header_json, old_gen) = transaction
                 .query_row(
                     "SELECT durable_seq, fact_prefix_sha256,
                             length(CAST(header_json AS BLOB)),
                             CASE WHEN length(CAST(header_json AS BLOB)) <= ?2
-                                 THEN header_json END
-                     FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
+                                 THEN header_json END,
+                            ckpt_gen
+                     FROM sessions
+                     WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
                     params![
                         write.session_id.as_str(),
                         i64::try_from(MAXIMUM_SESSION_HEADER_BYTES)
@@ -2476,18 +2788,20 @@ impl SessionStore for SqliteStore {
                             bounded_text(row, 1, 64)?,
                             row.get::<_, i64>(2)?,
                             row.get::<_, Option<String>>(3)?,
+                            row.get::<_, i64>(4)?,
                         ))
                     },
                 )
                 .optional()
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(write.session_id.to_string()))
-                .and_then(|(value, digest, header_len, header)| {
+                .and_then(|(value, digest, header_len, header, ckpt_gen)| {
                     Ok((
                         decode_u64("durable sequence", value)?,
                         digest,
                         header_len,
                         header,
+                        decode_u64("checkpoint generation", ckpt_gen)?,
                     ))
                 })?;
             if actual != write.expected_durable_seq {
@@ -2516,37 +2830,61 @@ impl SessionStore for SqliteStore {
                     "checkpoint Fact-prefix digest differs from the durable session".into(),
                 ));
             }
-            let raw = write.checkpoint.bytes.as_ref();
-            let encoded = zstd::bulk::compress(raw, 3)
-                .map_err(|error| StoreError::Io(format!("compressing checkpoint: {error}")))?;
-            let (body, uncompressed_bytes) = if encoded.len() < raw.len() {
-                (encoded.as_slice(), Some(i64::try_from(raw.len()).expect("bounded checkpoint")))
-            } else {
-                (raw, None)
-            };
-            transaction
-                .execute(
-                    "INSERT INTO context_checkpoints
-                         (session_id, header_fingerprint, through_seq,
-                          fact_prefix_sha256, checkpoint_bytes, uncompressed_bytes)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(session_id) DO UPDATE SET
-                         header_fingerprint = excluded.header_fingerprint,
-                         through_seq = excluded.through_seq,
-                         fact_prefix_sha256 = excluded.fact_prefix_sha256,
-                         checkpoint_bytes = excluded.checkpoint_bytes,
-                         uncompressed_bytes = excluded.uncompressed_bytes",
-                    params![
-                        write.session_id.as_str(),
-                        write.checkpoint.header_fingerprint,
-                        sqlite_u64("checkpoint sequence", write.checkpoint.through_seq)?,
-                        write.checkpoint.fact_prefix_sha256,
-                        body,
-                        uncompressed_bytes,
-                    ],
-                )
-                .map_err(sql_error)?;
-            transaction.commit().map_err(sql_error)
+            let next_gen = old_gen
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Invalid("checkpoint generation overflow".into()))?;
+            let (encoded_len, uncompressed_len) = session_log::write_checkpoint_file(
+                &owner.root,
+                &write.session_id,
+                next_gen,
+                write.checkpoint.bytes.as_ref(),
+            )?;
+            if let Err(error) = transaction.execute(
+                "UPDATE sessions
+                 SET ckpt_gen = ?2,
+                     ckpt_header_fingerprint = ?3,
+                     ckpt_through_seq = ?4,
+                     ckpt_fact_prefix_sha256 = ?5,
+                     ckpt_encoded_bytes = ?6,
+                     ckpt_uncompressed_bytes = ?7
+                 WHERE session_id = ?1",
+                params![
+                    write.session_id.as_str(),
+                    sqlite_u64("checkpoint generation", next_gen)?,
+                    write.checkpoint.header_fingerprint,
+                    sqlite_u64("checkpoint sequence", write.checkpoint.through_seq)?,
+                    write.checkpoint.fact_prefix_sha256,
+                    i64::from(encoded_len),
+                    uncompressed_len.map(i64::from),
+                ],
+            ) {
+                session_log::remove_checkpoint_file_best_effort(
+                    &owner.root,
+                    &write.session_id,
+                    next_gen,
+                );
+                return Err(sql_error(error));
+            }
+            transaction.commit().map_err(|error| {
+                session_log::remove_checkpoint_file_best_effort(
+                    &owner.root,
+                    &write.session_id,
+                    next_gen,
+                );
+                sql_error(error)
+            })?;
+            if old_gen > 0 {
+                let _guard = owner
+                    .checkpoint_files
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                session_log::remove_checkpoint_file_best_effort(
+                    &owner.root,
+                    &write.session_id,
+                    old_gen,
+                );
+            }
+            Ok(())
         })
         .await
     }
@@ -2696,7 +3034,6 @@ impl SessionStore for SqliteStore {
 }
 
 impl StoreInner {
-    #[cfg_attr(not(test), allow(clippy::unused_self))] // Per-Store deterministic validation instrumentation.
     pub(super) fn validate_selected(
         &self,
         connection: &Connection,
@@ -2715,7 +3052,7 @@ impl StoreInner {
         validation::READY_ROWS.set(0);
         #[cfg(any(test, feature = "test-support"))]
         let _observer = validation::ControlObserver::enter(self.control_decodes.clone());
-        let result = validate_session(connection, session_id);
+        let result = validate_session(&self.root, connection, session_id);
         #[cfg(test)]
         self.ready_rows_decoded
             .fetch_add(validation::READY_ROWS.get() as u64, Ordering::Relaxed);
@@ -2761,7 +3098,7 @@ pub(super) fn subtree_session_ids(
     )
 }
 
-#[allow(clippy::too_many_lines)] // One SQL snapshot binds ancestry and all derived watermarks.
+#[allow(clippy::too_many_lines)]
 pub(super) fn read_agent_subtree(
     connection: &Connection,
     root: &SessionId,
@@ -2769,30 +3106,33 @@ pub(super) fn read_agent_subtree(
     let mut statement = connection
         .prepare(
             "WITH RECURSIVE subtree(session_id) AS (
-           SELECT session_id FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1
-           UNION
-           SELECT child.session_id FROM agent_nodes child JOIN subtree parent
-             ON child.parent_session_id = parent.session_id WHERE child.session_id NOT IN (SELECT session_id FROM session_tombstones) LIMIT ?2
-         )
-         SELECT CASE WHEN length(CAST(subtree.session_id AS BLOB)) <= ?4 THEN subtree.session_id END,
-           CASE WHEN length(CAST(node.parent_session_id AS BLOB)) <= ?4 THEN node.parent_session_id END,
-           CASE WHEN length(CAST(node.path_json AS BLOB)) <= ?3 THEN node.path_json END,
-           CASE WHEN length(CAST(node.task_name AS BLOB)) <= ?4 THEN node.task_name END,
-           session.control_seq,
-           EXISTS(SELECT 1 FROM turns WHERE session_id = subtree.session_id AND terminal_seq IS NULL),
-           EXISTS(SELECT 1 FROM active_activations WHERE session_id = subtree.session_id),
-           NOT session.inbox_paused AND EXISTS(SELECT 1 FROM ready_messages WHERE session_id = subtree.session_id),
-           CASE WHEN subtree.session_id = ?1 THEN
-             EXISTS(SELECT 1 FROM subtree ancestry WHERE ancestry.session_id = node.parent_session_id)
-             ELSE 0 END,
-           session.last_settled_control_seq,
-           EXISTS(SELECT 1 FROM program_runs WHERE session_id = subtree.session_id AND terminal=0),
-           length(CAST(node.execution_owner_json AS BLOB)),
-           CASE WHEN length(CAST(node.execution_owner_json AS BLOB)) <= ?5 THEN node.execution_owner_json END,
-           session.inbox_paused
-         FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id
-         LEFT JOIN agent_nodes node ON node.session_id = subtree.session_id
-         ORDER BY subtree.session_id",
+               SELECT session_id FROM sessions
+               WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1
+               UNION
+               SELECT child.session_id FROM agent_nodes child JOIN subtree parent
+                 ON child.parent_session_id = parent.session_id
+               WHERE child.session_id NOT IN (SELECT session_id FROM session_tombstones)
+               LIMIT ?2
+             )
+             SELECT CASE WHEN length(CAST(subtree.session_id AS BLOB)) <= ?4 THEN subtree.session_id END,
+               CASE WHEN length(CAST(node.parent_session_id AS BLOB)) <= ?4 THEN node.parent_session_id END,
+               CASE WHEN length(CAST(node.path_json AS BLOB)) <= ?3 THEN node.path_json END,
+               CASE WHEN length(CAST(node.task_name AS BLOB)) <= ?4 THEN node.task_name END,
+               session.control_seq,
+               EXISTS(SELECT 1 FROM open_turns WHERE session_id = subtree.session_id),
+               EXISTS(SELECT 1 FROM active_activations WHERE session_id = subtree.session_id),
+               NOT session.inbox_paused AND EXISTS(SELECT 1 FROM ready_messages WHERE session_id = subtree.session_id),
+               CASE WHEN subtree.session_id = ?1 THEN
+                 EXISTS(SELECT 1 FROM subtree ancestry WHERE ancestry.session_id = node.parent_session_id)
+                 ELSE 0 END,
+               session.last_settled_control_seq,
+               EXISTS(SELECT 1 FROM active_programs WHERE session_id = subtree.session_id),
+               length(CAST(node.execution_owner_json AS BLOB)),
+               CASE WHEN length(CAST(node.execution_owner_json AS BLOB)) <= ?5 THEN node.execution_owner_json END,
+               session.inbox_paused
+             FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id
+             LEFT JOIN agent_nodes node ON node.session_id = subtree.session_id
+             ORDER BY subtree.session_id",
         )
         .map_err(sql_error)?;
     let mut rows = statement
@@ -2855,7 +3195,12 @@ pub(super) fn read_agent_subtree(
                 "execution owner",
                 (
                     row.get(11).map_err(sql_error)?,
-                    super::text::optional_borrowed_text(row, 12, super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES).map_err(sql_error)?,
+                    super::text::optional_borrowed_text(
+                        row,
+                        12,
+                        super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES,
+                    )
+                    .map_err(sql_error)?,
                 ),
                 super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES,
             )?,
@@ -2892,38 +3237,4 @@ pub(super) fn read_agent_subtree(
     };
     snapshot.validate()?;
     Ok(snapshot)
-}
-
-pub(super) fn read_indexed_message(
-    connection: &Connection,
-    session_id: &SessionId,
-    message_id: &MessageId,
-) -> Result<Option<StoreAgentMessage>> {
-    connection
-                        .query_row(
-                            "SELECT coalesce(c.control_bytes, -1),
-                                    CASE WHEN c.control_bytes <= ?3 THEN c.control_payload END,
-                                    message_source, root_session_id, target, wake_required,
-                                    accepted_control_seq, state,
-                                    length(CAST(state_json AS BLOB)),
-                                    CASE WHEN length(CAST(state_json AS BLOB)) <= ?4
-                                         THEN state_json END,
-                    delivery, CASE WHEN bound_turn_id IS NULL OR length(CAST(bound_turn_id AS BLOB)) <= 256 THEN bound_turn_id ELSE '' END, accepted_timestamp_ms, CASE WHEN length(CAST(queue_slot_id AS BLOB)) <= 256 THEN queue_slot_id ELSE '' END, queue_timestamp_ms, queue_control_seq, has_turn_options,
-                    CASE WHEN length(CAST(m.message_id AS BLOB)) <= 256 THEN m.message_id ELSE '' END
-                             FROM agent_messages AS m LEFT JOIN agent_controls AS c
-                               ON c.session_id = m.session_id AND c.seq = m.accepted_control_seq
-                             WHERE m.session_id = ?1 AND message_id = ?2",
-                            params![
-                                session_id.as_str(),
-                                message_id.as_str(),
-                                i64::try_from(MAXIMUM_SESSION_FACT_BYTES)
-                                    .expect("control record bound fits SQLite INTEGER"),
-                                i64::try_from(MAXIMUM_INDEXED_MESSAGE_STATE_BYTES)
-                                    .expect("message state bound fits SQLite INTEGER"),
-                            ],
-                            indexed_message_row,
-                        )
-                        .optional()
-                        .map_err(sql_error)
-                        .and_then(|row| row.map(decode_indexed_message).transpose())
 }

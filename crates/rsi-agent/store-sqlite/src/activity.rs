@@ -48,7 +48,7 @@ impl SqliteStore {
                 let values = (0..sessions.len()).map(|index| format!("({index},?{})", index + 1)).collect::<Vec<_>>().join(",");
                 let sql = format!("WITH requested(ordinal, id) AS (VALUES {values})
                     SELECT sessions.durable_seq,
-                        EXISTS(SELECT 1 FROM turns WHERE turns.session_id=requested.id AND terminal_seq IS NULL)
+                        EXISTS(SELECT 1 FROM open_turns WHERE open_turns.session_id=requested.id)
                     FROM requested LEFT JOIN sessions ON sessions.session_id=requested.id
                         AND NOT EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=requested.id)
                     ORDER BY requested.ordinal");

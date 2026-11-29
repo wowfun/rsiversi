@@ -99,7 +99,6 @@ async fn mailbox_claim_checks_the_append_without_rereading_its_fact() {
 
 #[tokio::test]
 async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
-    static BODY_READS: AtomicU64 = AtomicU64::new(0);
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let header = test_header("claim-reference");
@@ -149,39 +148,18 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
         StoreAgentMessageState::Pending
     );
     store
-        .with_writer(|connection| {
-            connection
-                .trace_v2(
-                    TraceEventCodes::SQLITE_TRACE_STMT,
-                    Some(|event: TraceEvent<'_>| {
-                        if let TraceEvent::Stmt(_, sql) = event
-                            && sql.trim_start().starts_with("SELECT")
-                            && sql.contains("control_payload")
-                        {
-                            BODY_READS.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }),
-                )
-                .unwrap();
-            Ok(())
-        })
-        .await
-        .unwrap();
+        .inner
+        .admitted_control_decodes
+        .store(0, Ordering::Relaxed);
     store.commit_agent(commit(append)).await.unwrap();
     assert_eq!(
-        BODY_READS.load(Ordering::Relaxed),
+        store
+            .inner
+            .admitted_control_decodes
+            .load(Ordering::Relaxed),
         1,
         "one canonical body read per claim"
     );
-    store
-        .with_writer(|connection| {
-            connection
-                .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
-                .unwrap();
-            Ok(())
-        })
-        .await
-        .unwrap();
     let facts = store.read_facts(&session, 0, 3, 1024 * 1024).await.unwrap();
     assert!(
         matches!(facts.facts[2].body(), SessionFactBody::InputMessageClaimed { content, .. } if content == &message.content)

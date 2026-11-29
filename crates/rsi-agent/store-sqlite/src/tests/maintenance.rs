@@ -218,7 +218,7 @@ async fn cached_integrity_never_exposes_retiring_secondary_rows() {
     };
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let request = seed(&store, "retiring-reads", 160).await;
+    let request = seed(&store, "retiring-reads", 200).await;
     let id = &request.targets[0].session_id;
     store.validate_session(id).await.unwrap();
     store.begin_purge(request.clone()).await.unwrap().unwrap();
@@ -478,24 +478,22 @@ fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.inner.connections.writer.lock().unwrap();
     let connection = slot.as_mut().unwrap();
-    for (table, key, sequence, length, expected) in [
-        ("facts", "rowid", "seq", "length(fact_json)", "USING INDEX"),
+    for (table, subkey, length, expected) in [
         (
             "domain_heads",
             "domain_id",
-            "control_seq",
             "length(domain_id)",
             "USING PRIMARY KEY",
         ),
         (
-            "domain_versions",
-            "domain_id",
-            "control_seq",
-            "length(domain_id)",
+            "pending_messages",
+            "message_id",
+            "length(message_id)",
             "USING",
         ),
+        ("open_turns", "turn_id", "length(turn_id)", "USING"),
     ] {
-        let sql = crate::maintenance::deletion_query(table, key, sequence, length);
+        let sql = crate::maintenance::secondary_deletion_query(table, subkey, length);
         let mut statement = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .unwrap();
@@ -668,14 +666,14 @@ async fn seed_header(store: &dyn SessionStore, header: SessionHeader, turns: u64
 async fn purge_restarts_between_bounded_batches_and_rejects_old_proofs_and_resurrection() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let request = seed(&store, "bounded-purge", 160).await;
+    let request = seed(&store, "bounded-purge", 200).await;
     let id = request.targets[0].session_id.clone();
     let summaries = store
         .session_activity_summaries(std::slice::from_ref(&id))
         .await
         .unwrap();
     let row = summaries[0].as_ref().unwrap();
-    assert_eq!((row.durable_fact_seq, row.durable_control_seq), (320, 160));
+    assert_eq!((row.durable_fact_seq, row.durable_control_seq), (400, 200));
     let pin = store.prepare_session(&id).await.unwrap();
     assert!(
         store
@@ -1009,7 +1007,7 @@ async fn interrupted_cas_deletion_rejects_readers_and_publishers_and_resumes_aft
 async fn interrupted_purge_revalidates_surviving_reference_edges() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let request = seed(&store, "retiring-corruption", 160).await;
+    let request = seed(&store, "retiring-corruption", 200).await;
     store.begin_purge(request.clone()).await.unwrap().unwrap();
     let receipt = store
         .purge_batch(request.operation_id.as_str())
@@ -1280,7 +1278,7 @@ async fn purge_batches_do_not_replay_unrelated_history_and_reject_extra_retiring
         store.purge_batch("unknown").await,
         Err(StoreError::NotFound(_))
     ));
-    let request = seed(&store, "selected", 160).await;
+    let request = seed(&store, "selected", 200).await;
     seed(&store, "unrelated", 32).await;
     store.begin_purge(request.clone()).await.unwrap().unwrap();
     let before = store

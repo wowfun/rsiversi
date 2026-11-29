@@ -69,7 +69,7 @@ use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -79,276 +79,63 @@ const MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES: usize = 4096;
 const MAXIMUM_ORPHANED_CAS_STAGING_FILES: usize = 64;
 const VALIDATED_SESSION_CACHE_CAPACITY: usize = 256;
 const FORK_BOUNDARY_CACHE_CAPACITY: usize = 256;
-const MAXIMUM_INDEXED_MESSAGE_STATE_BYTES: usize = 4 * 1024;
-const EXPECTED_TABLES: [(&str, &str); 23] = [
-    ("domain_removals", "CREATE TABLE domain_removals (
-        session_id TEXT NOT NULL,
-        domain_id TEXT NOT NULL,
-        control_seq INTEGER NOT NULL CHECK (control_seq > 0),
-        codec_version INTEGER NOT NULL CHECK (codec_version > 0),
-        PRIMARY KEY (session_id, domain_id, control_seq),
-        FOREIGN KEY (session_id, control_seq) REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-    ) STRICT"),
-    ("domain_membership_cuts", "CREATE TABLE domain_membership_cuts (
-        session_id TEXT NOT NULL,
-        control_seq INTEGER NOT NULL CHECK (control_seq > 0),
-        names_json TEXT NOT NULL,
-        PRIMARY KEY (session_id, control_seq),
-        FOREIGN KEY (session_id, control_seq) REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-    ) STRICT"),
-    ("generation_selections", "CREATE TABLE generation_selections (
-        session_id TEXT NOT NULL,
-        control_seq INTEGER NOT NULL CHECK (control_seq > 0),
-        PRIMARY KEY (session_id, control_seq),
-        FOREIGN KEY (session_id, control_seq) REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-    ) STRICT"),
-    ("cas_deletions", "CREATE TABLE cas_deletions (operation_id TEXT PRIMARY KEY NOT NULL, sha256 TEXT NOT NULL, byte_len INTEGER NOT NULL CHECK (byte_len > 0), generation INTEGER NOT NULL CHECK (generation > 0), state TEXT NOT NULL CHECK (state IN ('deleting', 'deleted')), UNIQUE (sha256, generation)) STRICT"),
-    ("reference_edges", "CREATE TABLE reference_edges (session_id TEXT NOT NULL, stream TEXT NOT NULL CHECK (stream IN ('header','fact','control')), seq INTEGER NOT NULL CHECK(seq >= 0), target_kind TEXT NOT NULL CHECK (target_kind IN ('session', 'cas')), target_id TEXT NOT NULL, target_bytes INTEGER NOT NULL CHECK (target_bytes >= 0), PRIMARY KEY (session_id, stream, seq, target_kind DESC, target_id)) STRICT, WITHOUT ROWID"),
-    ("purge_operations", "CREATE TABLE purge_operations (operation_id TEXT PRIMARY KEY NOT NULL, request_json TEXT NOT NULL, locations_json TEXT NOT NULL, locations_sha256 TEXT NOT NULL, complete INTEGER NOT NULL CHECK (complete IN (0, 1)), deleted_records INTEGER NOT NULL CHECK (deleted_records >= 0), deleted_payload_bytes INTEGER NOT NULL CHECK (deleted_payload_bytes >= 0)) STRICT"),
-    ("session_tombstones", "CREATE TABLE session_tombstones (session_id TEXT PRIMARY KEY NOT NULL, operation_id TEXT NOT NULL REFERENCES purge_operations(operation_id) ON DELETE RESTRICT, state TEXT NOT NULL CHECK (state IN ('retiring', 'purged'))) STRICT"),
-    ("program_runs", "CREATE TABLE program_runs (
-        session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT,
-        run_id TEXT NOT NULL,
-        creator_turn_id TEXT NOT NULL,
-        accepted_control_seq INTEGER NOT NULL CHECK (accepted_control_seq > 0),
-        terminal INTEGER NOT NULL CHECK (terminal IN (0, 1)),
-        head_json TEXT NOT NULL,
-        PRIMARY KEY (session_id, run_id),
-        UNIQUE (session_id, creator_turn_id)
-    ) STRICT"),
-    ("program_records", "CREATE TABLE program_records (
-        session_id TEXT NOT NULL,
-        run_id TEXT NOT NULL,
-        control_seq INTEGER NOT NULL CHECK (control_seq > 0),
-        encoded_bytes INTEGER NOT NULL CHECK (encoded_bytes > 0),
-        PRIMARY KEY (session_id, run_id, control_seq),
-        UNIQUE (session_id, control_seq),
-        FOREIGN KEY (session_id, run_id) REFERENCES program_runs(session_id, run_id) ON DELETE RESTRICT,
-        FOREIGN KEY (session_id, control_seq) REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-    ) STRICT"),
-    (
-        "domain_versions",
-        "CREATE TABLE domain_versions (
-            session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            domain_id TEXT NOT NULL,
-            control_seq INTEGER NOT NULL CHECK (control_seq > 0),
-            update_index INTEGER NOT NULL CHECK (update_index >= 0 AND update_index < 64),
-            codec_version INTEGER NOT NULL CHECK (codec_version > 0),
-            revision INTEGER NOT NULL CHECK (revision > 0),
-            snapshot_bytes INTEGER NOT NULL CHECK (snapshot_bytes > 0),
-            PRIMARY KEY (session_id, domain_id, control_seq),
-            FOREIGN KEY (session_id, control_seq) REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-         ) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "domain_heads",
-        "CREATE TABLE domain_heads (
-            session_id TEXT NOT NULL,
-            domain_id TEXT NOT NULL,
-            control_seq INTEGER NOT NULL CHECK (control_seq > 0),
-            update_index INTEGER NOT NULL CHECK (update_index >= 0 AND update_index < 64),
-            codec_version INTEGER NOT NULL CHECK (codec_version > 0),
-            revision INTEGER NOT NULL CHECK (revision > 0),
-            snapshot_bytes INTEGER NOT NULL CHECK (snapshot_bytes > 0),
-            PRIMARY KEY (session_id, domain_id),
-            FOREIGN KEY (session_id, domain_id, control_seq) REFERENCES domain_versions(session_id, domain_id, control_seq) ON DELETE RESTRICT
-         ) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "domain_requests",
-        "CREATE TABLE domain_requests (
-            session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            request_id TEXT NOT NULL,
-            control_seq INTEGER NOT NULL CHECK (control_seq > 0),
-            source_turn_id TEXT,
-            control_bytes INTEGER NOT NULL CHECK (control_bytes > 0),
-            PRIMARY KEY (session_id, request_id),
-            UNIQUE (session_id, control_seq),
-            FOREIGN KEY (session_id, control_seq) REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-         ) STRICT",
-    ),
+
+const EXPECTED_TABLES: [(&str, &str); 13] = [
     (
         "sessions",
-        "CREATE TABLE sessions (
-            session_id TEXT PRIMARY KEY NOT NULL,
-            created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0),
-            header_json TEXT NOT NULL,
-            coordinates_key TEXT NOT NULL,
-            last_activity_ms INTEGER NOT NULL CHECK (last_activity_ms >= created_at_ms),
-            durable_seq INTEGER NOT NULL CHECK (durable_seq >= 0),
-            fact_prefix_sha256 TEXT NOT NULL,
-            control_seq INTEGER NOT NULL CHECK (control_seq >= 0),
-            inbox_paused INTEGER NOT NULL DEFAULT 0 CHECK (inbox_paused IN (0, 1)),
-            directory_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (directory_control_seq >= 0),
-            last_settled_control_seq INTEGER NOT NULL DEFAULT 0
-                CHECK (last_settled_control_seq >= 0 AND last_settled_control_seq <= control_seq)
-         ) STRICT",
+        "CREATE TABLE sessions (session_id TEXT PRIMARY KEY NOT NULL, created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0), header_json TEXT NOT NULL, coordinates_key TEXT NOT NULL, last_activity_ms INTEGER NOT NULL CHECK (last_activity_ms >= created_at_ms), durable_seq INTEGER NOT NULL CHECK (durable_seq >= 0), fact_prefix_sha256 TEXT NOT NULL, control_seq INTEGER NOT NULL CHECK (control_seq >= 0), inbox_paused INTEGER NOT NULL DEFAULT 0 CHECK (inbox_paused IN (0, 1)), directory_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (directory_control_seq >= 0), working_directory TEXT, last_settled_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_settled_control_seq >= 0 AND last_settled_control_seq <= control_seq), log_bytes INTEGER NOT NULL DEFAULT 0 CHECK (log_bytes >= 0), session_index BLOB NOT NULL DEFAULT X'', tail_frame BLOB, ckpt_gen INTEGER NOT NULL DEFAULT 0 CHECK (ckpt_gen >= 0), ckpt_header_fingerprint TEXT, ckpt_through_seq INTEGER CHECK (ckpt_through_seq > 0), ckpt_fact_prefix_sha256 TEXT, ckpt_encoded_bytes INTEGER CHECK (ckpt_encoded_bytes > 0), ckpt_uncompressed_bytes INTEGER CHECK (ckpt_uncompressed_bytes > ckpt_encoded_bytes), CHECK ((ckpt_gen = 0) = (ckpt_through_seq IS NULL)), CHECK ((ckpt_through_seq IS NULL) = (ckpt_header_fingerprint IS NULL AND ckpt_fact_prefix_sha256 IS NULL AND ckpt_encoded_bytes IS NULL))) STRICT, WITHOUT ROWID",
     ),
     (
-        "agent_nodes",
-        "CREATE TABLE agent_nodes (
-            session_id TEXT PRIMARY KEY NOT NULL
-                REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            root_session_id TEXT NOT NULL
-                REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            parent_session_id TEXT NOT NULL
-                REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            path_json TEXT NOT NULL,
-            task_name TEXT NOT NULL,
-            execution_owner_json TEXT NOT NULL,
-            UNIQUE (parent_session_id, task_name)
-         ) STRICT",
+        "open_turns",
+        "CREATE TABLE open_turns (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, accepted_seq INTEGER NOT NULL CHECK (accepted_seq > 0), turn_id TEXT NOT NULL, PRIMARY KEY (session_id, accepted_seq), UNIQUE (session_id, turn_id)) STRICT, WITHOUT ROWID",
     ),
     (
-        "active_activations",
-        "CREATE TABLE active_activations (
-            session_id TEXT PRIMARY KEY NOT NULL
-                REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            activation_id TEXT NOT NULL,
-            parent_session_id TEXT,
-            turn_id TEXT,
-            phase TEXT NOT NULL CHECK (phase IN ('running', 'parked', 'waiting')),
-            completion_reserved_bytes INTEGER CHECK (completion_reserved_bytes > 0),
-            completion_to_program INTEGER NOT NULL DEFAULT 0 CHECK (completion_to_program IN (0, 1))
-         ) STRICT",
-    ),
-    (
-        "facts",
-        "CREATE TABLE facts (
-            session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            seq INTEGER NOT NULL CHECK (seq > 0),
-            turn_id TEXT,
-            fact_kind TEXT NOT NULL
-                CHECK (fact_kind IN ('accepted', 'terminal', 'event', 'command')),
-            fact_json TEXT NOT NULL,
-            fact_frame BLOB,
-            intent_purpose TEXT CHECK(intent_purpose IN ('conversation', 'context_compaction')),
-            command_id TEXT GENERATED ALWAYS AS (CASE WHEN fact_kind='command' THEN json_extract(fact_json,'$.command_id') END) VIRTUAL,
-            acceptance_control_seq INTEGER CHECK (acceptance_control_seq > 0),
-            logical_bytes INTEGER CHECK (logical_bytes > 0),
-            CHECK ((acceptance_control_seq IS NULL AND fact_frame IS NULL) = (logical_bytes IS NULL)),
-            CHECK (fact_frame IS NULL OR (acceptance_control_seq IS NULL AND fact_kind != 'command')),
-            CHECK ((turn_id IS NULL) = (fact_kind='command') AND (command_id IS NOT NULL) = (fact_kind='command')),
-            PRIMARY KEY (session_id, seq)
-         ) STRICT",
-    ),
-    (
-        "turns",
-        "CREATE TABLE turns (
-            session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            turn_id TEXT NOT NULL,
-            accepted_seq INTEGER NOT NULL CHECK (accepted_seq > 0),
-            terminal_seq INTEGER CHECK (terminal_seq > accepted_seq),
-            terminal_prefix_sha256 TEXT,
-            terminal_control_seq INTEGER CHECK (terminal_control_seq > 0),
-            PRIMARY KEY (session_id, turn_id),
-            UNIQUE (session_id, accepted_seq),
-            UNIQUE (session_id, terminal_seq),
-            UNIQUE (session_id, terminal_control_seq),
-            FOREIGN KEY (session_id, accepted_seq)
-                REFERENCES facts(session_id, seq) ON DELETE RESTRICT,
-            FOREIGN KEY (session_id, terminal_seq)
-                REFERENCES facts(session_id, seq) ON DELETE RESTRICT,
-            FOREIGN KEY (session_id, terminal_control_seq)
-                REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-         ) STRICT",
-    ),
-    (
-        "agent_controls",
-        "CREATE TABLE agent_controls (
-            session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            seq INTEGER NOT NULL CHECK (seq > 0),
-            fact_seq INTEGER NOT NULL CHECK (fact_seq >= 0),
-            control_payload ANY NOT NULL,
-            frame_bytes INTEGER,
-            control_json TEXT AS (CASE WHEN frame_bytes IS NULL THEN control_payload END),
-            control_bytes INTEGER AS (max(ifnull(frame_bytes,0),octet_length(control_payload))),
-            CHECK ((typeof(control_payload)='text' AND frame_bytes IS NULL) OR
-                   (typeof(control_payload)='blob' AND frame_bytes IS NOT NULL AND length(control_payload) BETWEEN 1 AND frame_bytes-1)),
-            PRIMARY KEY (session_id, seq)
-         ) STRICT",
-    ),
-    (
-        "queue_mutations",
-        "CREATE TABLE queue_mutations (
-            session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            operation_id TEXT NOT NULL,
-            control_seq INTEGER NOT NULL CHECK (control_seq > 0),
-            PRIMARY KEY (session_id, operation_id),
-            UNIQUE (session_id, control_seq),
-            FOREIGN KEY (session_id, control_seq) REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-         ) STRICT",
-    ),
-    (
-        "agent_messages",
-        "CREATE TABLE agent_messages (
-            session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            message_id TEXT NOT NULL,
-            accepted_control_seq INTEGER NOT NULL CHECK (accepted_control_seq > 0),
-            delivery TEXT NOT NULL CHECK (delivery IN ('next_turn', 'next_step', 'steer')),
-            bound_turn_id TEXT,
-            accepted_timestamp_ms INTEGER NOT NULL CHECK (accepted_timestamp_ms > 0),
-            queue_slot_id TEXT NOT NULL,
-            queue_timestamp_ms INTEGER NOT NULL CHECK (queue_timestamp_ms > 0),
-            queue_control_seq INTEGER NOT NULL CHECK (queue_control_seq > 0 AND queue_control_seq <= accepted_control_seq),
-            root_session_id TEXT NOT NULL,
-            message_source TEXT NOT NULL,
-            has_turn_options INTEGER NOT NULL CHECK (has_turn_options IN (0, 1)),
-            target TEXT NOT NULL CHECK (target IN ('next_turn', 'next_step')),
-            wake_required INTEGER NOT NULL CHECK (wake_required IN (0, 1)),
-            state TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'discarded')),
-            state_json TEXT NOT NULL,
-            PRIMARY KEY (session_id, message_id),
-            UNIQUE (session_id, accepted_control_seq),
-            FOREIGN KEY (session_id, accepted_control_seq)
-                REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-         ) STRICT",
+        "pending_messages",
+        "CREATE TABLE pending_messages (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, message_id TEXT NOT NULL, accepted_control_seq INTEGER NOT NULL CHECK (accepted_control_seq > 0), root_session_id TEXT NOT NULL, message_source TEXT NOT NULL, command_key TEXT, target TEXT NOT NULL CHECK (target IN ('next_turn', 'next_step')), wake_required INTEGER NOT NULL CHECK (wake_required IN (0, 1)), delivery TEXT NOT NULL CHECK (delivery IN ('next_turn', 'next_step', 'steer')), bound_turn_id TEXT, accepted_timestamp_ms INTEGER NOT NULL CHECK (accepted_timestamp_ms > 0), queue_slot_id TEXT NOT NULL, queue_timestamp_ms INTEGER NOT NULL CHECK (queue_timestamp_ms > 0), queue_control_seq INTEGER NOT NULL CHECK (queue_control_seq > 0 AND queue_control_seq <= accepted_control_seq), has_turn_options INTEGER NOT NULL CHECK (has_turn_options IN (0, 1)), PRIMARY KEY (session_id, message_id), UNIQUE (session_id, accepted_control_seq)) STRICT, WITHOUT ROWID",
     ),
     (
         "ready_messages",
-        "CREATE TABLE ready_messages (
-            root_session_id TEXT NOT NULL,
-            session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            message_id TEXT NOT NULL,
-            ready_control_seq INTEGER NOT NULL CHECK (ready_control_seq > 0),
-            timestamp_ms INTEGER NOT NULL CHECK (timestamp_ms > 0),
-            target TEXT NOT NULL CHECK (target = 'next_turn'),
-            PRIMARY KEY (session_id, message_id),
-            UNIQUE (session_id, ready_control_seq),
-            FOREIGN KEY (session_id, ready_control_seq)
-                REFERENCES agent_controls(session_id, seq) ON DELETE RESTRICT
-         ) STRICT",
+        "CREATE TABLE ready_messages (root_session_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, message_id TEXT NOT NULL, ready_control_seq INTEGER NOT NULL CHECK (ready_control_seq > 0), timestamp_ms INTEGER NOT NULL CHECK (timestamp_ms > 0), target TEXT NOT NULL CHECK (target = 'next_turn'), PRIMARY KEY (session_id, message_id), UNIQUE (session_id, ready_control_seq)) STRICT, WITHOUT ROWID",
     ),
     (
-        "context_checkpoints",
-        "CREATE TABLE context_checkpoints (
-            session_id TEXT PRIMARY KEY NOT NULL
-                REFERENCES sessions(session_id) ON DELETE RESTRICT,
-            header_fingerprint TEXT NOT NULL,
-            through_seq INTEGER NOT NULL CHECK (through_seq > 0),
-            fact_prefix_sha256 TEXT NOT NULL,
-            checkpoint_bytes BLOB NOT NULL,
-            uncompressed_bytes INTEGER
-         ) STRICT",
+        "agent_nodes",
+        "CREATE TABLE agent_nodes (session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, root_session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, parent_session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, path_json TEXT NOT NULL, task_name TEXT NOT NULL, execution_owner_json TEXT NOT NULL, UNIQUE (parent_session_id, task_name)) STRICT, WITHOUT ROWID",
+    ),
+    (
+        "active_activations",
+        "CREATE TABLE active_activations (session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, activation_id TEXT NOT NULL, parent_session_id TEXT, turn_id TEXT, phase TEXT NOT NULL CHECK (phase IN ('running', 'parked', 'waiting')), completion_reserved_bytes INTEGER CHECK (completion_reserved_bytes > 0), completion_to_program INTEGER NOT NULL DEFAULT 0 CHECK (completion_to_program IN (0, 1))) STRICT, WITHOUT ROWID",
+    ),
+    (
+        "domain_heads",
+        "CREATE TABLE domain_heads (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, domain_id TEXT NOT NULL, control_seq INTEGER NOT NULL CHECK (control_seq > 0), update_index INTEGER NOT NULL CHECK (update_index >= 0 AND update_index < 64), codec_version INTEGER NOT NULL CHECK (codec_version > 0), revision INTEGER NOT NULL CHECK (revision > 0), snapshot_bytes INTEGER NOT NULL CHECK (snapshot_bytes > 0), PRIMARY KEY (session_id, domain_id)) STRICT, WITHOUT ROWID",
+    ),
+    (
+        "active_programs",
+        "CREATE TABLE active_programs (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, run_id TEXT NOT NULL, creator_turn_id TEXT NOT NULL, PRIMARY KEY (session_id, run_id), UNIQUE (session_id, creator_turn_id)) STRICT, WITHOUT ROWID",
+    ),
+    (
+        "reference_edges",
+        "CREATE TABLE reference_edges (session_id TEXT NOT NULL, stream TEXT NOT NULL CHECK (stream IN ('header','fact','control')), seq INTEGER NOT NULL CHECK(seq >= 0), target_kind TEXT NOT NULL CHECK (target_kind IN ('session', 'cas')), target_id TEXT NOT NULL, target_bytes INTEGER NOT NULL CHECK (target_bytes >= 0), PRIMARY KEY (session_id, stream, seq, target_kind DESC, target_id)) STRICT, WITHOUT ROWID",
+    ),
+    (
+        "purge_operations",
+        "CREATE TABLE purge_operations (operation_id TEXT PRIMARY KEY NOT NULL, request_json TEXT NOT NULL, locations_json TEXT NOT NULL, locations_sha256 TEXT NOT NULL, complete INTEGER NOT NULL CHECK (complete IN (0, 1)), deleted_records INTEGER NOT NULL CHECK (deleted_records >= 0), deleted_payload_bytes INTEGER NOT NULL CHECK (deleted_payload_bytes >= 0)) STRICT, WITHOUT ROWID",
+    ),
+    (
+        "session_tombstones",
+        "CREATE TABLE session_tombstones (session_id TEXT PRIMARY KEY NOT NULL, operation_id TEXT NOT NULL REFERENCES purge_operations(operation_id) ON DELETE RESTRICT, state TEXT NOT NULL CHECK (state IN ('retiring', 'purged')), purged_fact_seq INTEGER NOT NULL DEFAULT 0 CHECK (purged_fact_seq >= 0), purged_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (purged_control_seq >= 0)) STRICT, WITHOUT ROWID",
     ),
     (
         "cas_objects",
-        "CREATE TABLE cas_objects (
-            generation INTEGER NOT NULL DEFAULT 1 CHECK (generation > 0),
-            sha256 TEXT PRIMARY KEY NOT NULL,
-            byte_len INTEGER NOT NULL CHECK (byte_len > 0)
-         ) STRICT",
+        "CREATE TABLE cas_objects (generation INTEGER NOT NULL DEFAULT 1 CHECK (generation > 0), sha256 TEXT PRIMARY KEY NOT NULL, byte_len INTEGER NOT NULL CHECK (byte_len > 0)) STRICT",
+    ),
+    (
+        "cas_deletions",
+        "CREATE TABLE cas_deletions (operation_id TEXT PRIMARY KEY NOT NULL, sha256 TEXT NOT NULL, byte_len INTEGER NOT NULL CHECK (byte_len > 0), generation INTEGER NOT NULL CHECK (generation > 0), state TEXT NOT NULL CHECK (state IN ('deleting', 'deleted')), UNIQUE (sha256, generation)) STRICT, WITHOUT ROWID",
     ),
 ];
-const EXPECTED_INDEXES: [(&str, &str); 31] = [
-    (
-        "domain_removals_by_control",
-        "CREATE INDEX domain_removals_by_control ON domain_removals(session_id, control_seq, domain_id)",
-    ),
-    (
-        "domain_versions_by_control",
-        "CREATE INDEX domain_versions_by_control ON domain_versions(session_id, control_seq, domain_id)",
-    ),
+
+const EXPECTED_INDEXES: [(&str, &str); 18] = [
     (
         "purge_operations_pending",
         "CREATE INDEX purge_operations_pending ON purge_operations(operation_id) WHERE complete=0",
@@ -364,18 +151,6 @@ const EXPECTED_INDEXES: [(&str, &str); 31] = [
     (
         "incoming_references",
         "CREATE INDEX incoming_references ON reference_edges(target_kind, target_id, session_id)",
-    ),
-    (
-        "model_effect_coordinates",
-        "CREATE UNIQUE INDEX model_effect_coordinates ON facts (session_id, turn_id, json_extract(fact_json, '$.effect_id'), json_extract(fact_json, '$.type')) WHERE json_extract(fact_json, '$.type') IN ('model_intent', 'model_started', 'model_attempt_settled')",
-    ),
-    (
-        "model_intents_by_purpose",
-        "CREATE INDEX model_intents_by_purpose ON facts(session_id, intent_purpose, seq) WHERE intent_purpose IS NOT NULL",
-    ),
-    (
-        "command_effect_stages",
-        "CREATE UNIQUE INDEX command_effect_stages ON facts(session_id, command_id, json_extract(fact_json,'$.event.stage')) WHERE fact_kind='command'",
     ),
     (
         "sessions_by_location_created",
@@ -402,77 +177,36 @@ const EXPECTED_INDEXES: [(&str, &str); 31] = [
         "CREATE INDEX sessions_by_coordinates_id ON sessions (coordinates_key, session_id)",
     ),
     (
-        "agent_messages_by_slot",
-        "CREATE INDEX agent_messages_by_slot ON agent_messages (session_id, queue_slot_id, accepted_control_seq DESC)",
-    ),
-    (
-        "message_feedback_by_answer",
-        "CREATE INDEX message_feedback_by_answer ON agent_controls(session_id,json_extract(control_json,'$.change.message_seq'),seq) WHERE json_extract(control_json,'$.type')='message_feedback_changed'",
-    ),
-    (
-        "agent_controls_by_activation",
-        "CREATE INDEX agent_controls_by_activation ON agent_controls(session_id, json_extract(control_json,'$.type'), json_extract(control_json,'$.activation_id')) WHERE json_extract(control_json,'$.activation_id') IS NOT NULL",
+        "sessions_by_created_at",
+        "CREATE INDEX sessions_by_created_at ON sessions (created_at_ms DESC, session_id DESC)",
     ),
     (
         "pending_program_notices",
-        "CREATE INDEX pending_program_notices ON agent_messages(session_id, message_id) WHERE state = 'pending' AND message_source = 'program'",
+        "CREATE INDEX pending_program_notices ON pending_messages(session_id, message_id) WHERE message_source = 'program'",
     ),
     (
-        "program_history",
-        "CREATE UNIQUE INDEX program_history ON program_runs(session_id, accepted_control_seq)",
-    ),
-    (
-        "active_program_runs",
-        "CREATE INDEX active_program_runs ON program_runs(terminal, session_id, run_id)",
+        "pending_messages_by_slot",
+        "CREATE INDEX pending_messages_by_slot ON pending_messages (session_id, queue_slot_id, accepted_control_seq DESC)",
     ),
     (
         "active_activations_waiting",
         "CREATE INDEX active_activations_waiting ON active_activations (session_id) WHERE phase = 'waiting'",
     ),
     (
-        "domain_requests_by_turn",
-        "CREATE INDEX domain_requests_by_turn ON domain_requests (session_id, source_turn_id, control_seq)",
-    ),
-    (
-        "facts_by_turn",
-        "CREATE INDEX facts_by_turn ON facts (session_id, turn_id, seq)",
-    ),
-    (
-        "open_turns_by_session",
-        "CREATE INDEX open_turns_by_session ON turns (session_id, accepted_seq)
-         WHERE terminal_seq IS NULL",
-    ),
-    (
-        "sessions_by_created_at",
-        "CREATE INDEX sessions_by_created_at
-         ON sessions (created_at_ms DESC, session_id DESC)",
+        "active_activations_by_parent",
+        "CREATE INDEX active_activations_by_parent ON active_activations (parent_session_id, session_id) WHERE completion_reserved_bytes IS NOT NULL",
     ),
     (
         "ready_messages_by_root",
-        "CREATE INDEX ready_messages_by_root
-         ON ready_messages (root_session_id, timestamp_ms, session_id, ready_control_seq)",
-    ),
-    (
-        "agent_messages_pending",
-        "CREATE INDEX agent_messages_pending
-         ON agent_messages (session_id, accepted_control_seq)
-         WHERE state = 'pending'",
+        "CREATE INDEX ready_messages_by_root ON ready_messages (root_session_id, timestamp_ms, session_id, ready_control_seq)",
     ),
     (
         "agent_nodes_by_parent",
-        "CREATE INDEX agent_nodes_by_parent
-         ON agent_nodes (parent_session_id, session_id)",
+        "CREATE INDEX agent_nodes_by_parent ON agent_nodes (parent_session_id, session_id)",
     ),
     (
         "agent_nodes_by_root_path",
-        "CREATE UNIQUE INDEX agent_nodes_by_root_path
-         ON agent_nodes (root_session_id, path_json)",
-    ),
-    (
-        "active_activations_by_parent",
-        "CREATE INDEX active_activations_by_parent
-         ON active_activations (parent_session_id, session_id)
-         WHERE completion_reserved_bytes IS NOT NULL",
+        "CREATE UNIQUE INDEX agent_nodes_by_root_path ON agent_nodes (root_session_id, path_json)",
     ),
 ];
 
@@ -540,6 +274,7 @@ struct StoreInner {
     reference_audits: AtomicU64,
     cas_ownership: cas_ownership::Ownership,
     cas_publication: cas::Publication,
+    checkpoint_files: RwLock<()>,
     connections: DatabaseConnections,
     #[cfg(windows)]
     _namespace: rsi_files_native_fs::NamespaceLease,
@@ -576,6 +311,8 @@ struct StoreInner {
     fact_materializations: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
     control_decodes: Arc<AtomicU64>,
+    #[cfg(test)]
+    admitted_control_decodes: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
     validation_barrier: Mutex<
         Option<(
@@ -602,6 +339,41 @@ struct StoreInner {
     _writer_lock: filesystem::WriterLease,
 }
 
+impl Drop for StoreInner {
+    fn drop(&mut self) {
+        if let Ok(mut readers) = self.connections.readers.lock() {
+            readers.clear();
+        }
+        if let Ok(mut val_reader) = self.connections.validation_reader.lock() {
+            drop(val_reader.take());
+        }
+        if let Ok(mut guard) = self.connections.writer.lock()
+            && let Some(mut writer) = guard.take()
+        {
+            if !std::thread::panicking() && writer.is_autocommit() {
+                let sealed = session_log::seal_all_open_tails(&mut writer, &self.root).unwrap_or(0);
+                if sealed > 0 || self.reference_commits.load(Ordering::Relaxed) > 0 {
+                    let has_pending_retirements = writer
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM purge_operations WHERE complete=0)",
+                            [],
+                            |row| row.get::<_, bool>(0),
+                        )
+                        .unwrap_or(true);
+                    if !has_pending_retirements
+                        && let Ok(mut stmt) = writer.prepare("PRAGMA incremental_vacuum")
+                        && let Ok(mut rows) = stmt.query([])
+                    {
+                        while let Ok(Some(_)) = rows.next() {}
+                    }
+                }
+                let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            }
+            drop(writer);
+        }
+    }
+}
+
 struct DatabaseConnections {
     // Readers close before the final writer, which checkpoints the WAL.
     readers: Mutex<Vec<Connection>>,
@@ -609,7 +381,6 @@ struct DatabaseConnections {
     writer: Mutex<Option<Connection>>,
 }
 
-// The checkout owns the Store, so readers cannot outlive its writer lease.
 struct ReaderLease {
     connection: Option<Connection>,
     owner: Arc<StoreInner>,
@@ -730,13 +501,6 @@ impl std::fmt::Debug for SqliteStore {
 
 impl SqliteStore {
     /// Opens or creates one exact-schema Store after acquiring its writer lease.
-    ///
-    /// Opening validates the exact schema, owned paths, and writer exclusivity.
-    /// First access validates the selected session's bounded Header, mechanical
-    /// watermark, stored digest shape, Fact/turn relationships, and canonical
-    /// Agent-control index projections, then caches that proof with bounded recency. It does not decode every Fact or
-    /// recompute the canonical Fact-prefix digest; use [`Self::verify`] for that
-    /// explicit full audit.
     #[expect(
         clippy::too_many_lines,
         reason = "Store startup validates schema before any writable preparation"
@@ -757,8 +521,6 @@ impl SqliteStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
             Err(error) => return Err(io_error(error)),
         };
-        // Preserve rejected durable formats before any writer PRAGMA, WAL recovery, or staging cleanup.
-        // The process-wide writer lease keeps this proof valid through writer construction.
         let validated_reader = if may_initialize {
             None
         } else {
@@ -779,9 +541,8 @@ impl SqliteStore {
         )
         .map_err(sql_error)?;
         if may_initialize {
-            // SQLite fixes the page size when the new database enters WAL mode.
             writer_connection
-                .pragma_update(None, "page_size", 1024)
+                .execute_batch("PRAGMA page_size = 512; PRAGMA auto_vacuum = INCREMENTAL;")
                 .map_err(sql_error)?;
         }
         configure_writer(&writer_connection)?;
@@ -835,7 +596,6 @@ impl SqliteStore {
                         )
                         .map_err(sql_error)?,
                 ),
-
                 reference_proof: Mutex::new(None),
                 reference_commits,
                 #[cfg(feature = "test-support")]
@@ -848,6 +608,7 @@ impl SqliteStore {
                 reference_audits: AtomicU64::new(0),
                 cas_ownership: cas_ownership::Ownership::default(),
                 cas_publication: cas::Publication::default(),
+                checkpoint_files: RwLock::new(()),
                 connections: DatabaseConnections {
                     readers: Mutex::new(vec![reader_connection, second_reader]),
                     validation_reader: Mutex::new(Some(validation_connection)),
@@ -883,6 +644,8 @@ impl SqliteStore {
                 fact_materializations: Arc::new(AtomicU64::new(0)),
                 #[cfg(any(test, feature = "test-support"))]
                 control_decodes: Arc::new(AtomicU64::new(0)),
+                #[cfg(test)]
+                admitted_control_decodes: Arc::new(AtomicU64::new(0)),
                 #[cfg(any(test, feature = "test-support"))]
                 validation_barrier: Mutex::new(None),
                 #[cfg(feature = "test-support")]
@@ -907,15 +670,10 @@ impl SqliteStore {
     }
 
     /// Verifies an existing Store without creating any database or CAS path.
-    ///
-    /// The offline audit acquires the same writer lease as [`Self::open`] and
-    /// checks the exact schema, `SQLite` integrity, foreign keys, every bounded
-    /// Header and Fact, durable watermark, recomputed canonical Fact-prefix
-    /// digest, and all turn-index relationships.
     pub fn verify(root: impl AsRef<Path>) -> Result<()> {
         let offline = filesystem::open_offline_store(root.as_ref())?;
         offline_maintenance::require_settled(&offline.connection)?;
-        reference_index::verify_database(&offline.connection)
+        reference_index::verify_database(&offline.root, &offline.connection)
     }
 
     async fn with_database<T, F>(
@@ -983,6 +741,10 @@ impl SqliteStore {
                     StoreError::Io("SQLite writer connection mutex was poisoned".into())
                 })?;
                 run_connection(&mut connection, &owner.writer_admission, |connection| {
+                    #[cfg(test)]
+                    let _admitted = session_log::AdmittedControlObserver::enter(
+                        owner.admitted_control_decodes.clone(),
+                    );
                     reference_validation::check_cached(&owner, connection)?;
                     let result = operation(connection);
                     if connection.is_autocommit() {
@@ -1170,16 +932,7 @@ impl SqliteStore {
     }
 }
 
-#[macro_use]
-mod fact_storage;
 mod activity;
-mod feedback;
-mod maintenance;
-mod offline_maintenance;
-mod record_codec;
-mod reference_index;
-mod reference_validation;
-pub use offline_maintenance::CompactReceipt;
 mod append;
 mod cas;
 mod cas_gc;
@@ -1187,38 +940,42 @@ mod cas_ownership;
 mod cold_validation;
 pub use cold_validation::ColdValidationMetrics;
 mod domain;
+mod feedback;
 mod filesystem;
 mod inspection;
 pub use inspection::{
     CasInspectionCompletion, CasInspectionError, CasInspectionEvent, CasInspectionIssue,
     CasInspectionLocation, CasInspectionMode, CasInspectionStream, CasInspectionSummary,
 };
+mod maintenance;
+mod offline_maintenance;
+pub use offline_maintenance::CompactReceipt;
+mod preparation;
 mod program;
 mod program_graph;
 mod queue;
+mod reference_index;
+mod reference_validation;
 mod reset;
 pub use reset::{SqliteStoreResetError, SqliteStoreResetReceipt};
-mod preparation;
+mod session_log;
 mod session_store;
 mod suffix;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod text;
+mod validation;
 mod window;
 use text::{bounded_text, optional_text};
-mod validation;
 
 use append::{
-    admit_append, append_facts, apply_atomic_sqlite_append, decode_indexed_message,
-    decode_ready_message, indexed_message_row, message_target_name,
-    validate_sqlite_activation_guards, validate_sqlite_quiescence_guard,
+    admit_append, append_facts, apply_atomic_sqlite_append, decode_ready_message,
+    message_target_name, validate_sqlite_activation_guards, validate_sqlite_quiescence_guard,
 };
 use cas::{
     decode_context_checkpoint, decode_json, decode_projected_json, decode_sha256, decode_u64,
-    encode_json, fact_index_kind, install_cas, io_error, sql_error, sqlite_u64, sync_directory,
-    validate_sha256,
+    encode_json, install_cas, io_error, sql_error, sqlite_u64, sync_directory, validate_sha256,
 };
-use fact_storage::read_indexed_fact;
 use filesystem::{
     acquire_writer_lock, configure_reader, configure_writer, prepare_cas_staging_directory,
     prepare_owned_directory, prepare_root, reject_symlink_if_present,

@@ -65,33 +65,13 @@ async fn validation_mailbox() -> (tempfile::TempDir, SqliteStore, SessionId) {
 
 #[tokio::test]
 async fn cold_mailbox_validation_does_not_reload_acceptance_bodies() {
-    static BODY_RESELECTS: AtomicU64 = AtomicU64::new(0);
-    let (_root, store, id) = validation_mailbox().await;
+    let (root, store, id) = validation_mailbox().await;
     let mut writer = store.inner.connections.writer.lock().unwrap();
     let writer = writer.as_mut().unwrap();
-    writer
-        .trace_v2(
-            TraceEventCodes::SQLITE_TRACE_STMT,
-            Some(|event: rusqlite::trace::TraceEvent<'_>| {
-                if let TraceEvent::Stmt(_, sql) = event
-                    && sql.contains("FROM agent_messages")
-                    && (sql.contains("control_json") || sql.contains("control_payload"))
-                {
-                    BODY_RESELECTS.fetch_add(1, Ordering::Relaxed);
-                }
-            }),
-        )
-        .unwrap();
-    BODY_RESELECTS.store(0, Ordering::Relaxed);
-    validation::validate_session(writer, &id).unwrap();
-    writer
-        .trace_v2(
-            TraceEventCodes::empty(),
-            None::<fn(rusqlite::trace::TraceEvent<'_>)>,
-        )
-        .unwrap();
+    crate::session_log::ADMITTED_CONTROL_DECODES.set(0);
+    validation::validate_session(root.path(), writer, &id).unwrap();
     assert_eq!(
-        BODY_RESELECTS.load(Ordering::Relaxed),
+        crate::session_log::ADMITTED_CONTROL_DECODES.get(),
         0,
         "pending and settled index checks reuse the canonical acceptance already replayed"
     );
@@ -99,57 +79,103 @@ async fn cold_mailbox_validation_does_not_reload_acceptance_bodies() {
 
 #[tokio::test]
 async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
-    let (_root, store, id) = validation_mailbox().await;
+    let (root, store, id) = validation_mailbox().await;
     let mut writer = store.inner.connections.writer.lock().unwrap();
     let writer = writer.as_mut().unwrap();
-    let expected =
-        validation::read_indexed_agent_message(writer, &id, &MessageId::new("discarded").unwrap())
-            .unwrap();
-    validation::validate_indexed_message(writer, &id, &expected).unwrap();
+    let expected = validation::read_indexed_agent_message(
+        root.path(),
+        writer,
+        &id,
+        &MessageId::new("discarded").unwrap(),
+    )
+    .unwrap();
+    let base_state = session_log::load_any_session_log_state(writer, &id).unwrap();
+    validation::validate_indexed_message(root.path(), writer, &id, &base_state, &expected).unwrap();
+    for case in 0..14_u8 {
+        let mut mutated = base_state.clone();
+        let settled = &mut mutated.index.settled_messages[0];
+        match case {
+            0 => settled.message_id = "different".into(),
+            1 => settled.message_source = "application".into(),
+            2 => settled.root_session_id = "foreign".into(),
+            3 => settled.target = "next_step".into(),
+            4 => settled.wake_required = false,
+            5 => settled.accepted_control_seq = 3,
+            6 => settled.delivery = "next_step".into(),
+            7 => settled.bound_turn_id = Some("other-turn".into()),
+            8 => settled.accepted_timestamp_ms = 9,
+            9 => settled.queue_slot_id = "different".into(),
+            10 => settled.queue_timestamp_ms = 9,
+            11 => settled.queue_control_seq = 1,
+            12 => settled.has_turn_options = true,
+            _ => settled.settled_control_seq = 2,
+        }
+        assert!(
+            matches!(
+                validation::validate_indexed_message(
+                    root.path(),
+                    writer,
+                    &id,
+                    &mutated,
+                    &expected
+                ),
+                Err(StoreError::Corrupt(_))
+            ),
+            "case {case}"
+        );
+    }
+    let pending_expected = validation::read_indexed_agent_message(
+        root.path(),
+        writer,
+        &id,
+        &MessageId::new("pending").unwrap(),
+    )
+    .unwrap();
+    writer
+        .execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
     for change in [
-        "message_id = 'different'",
         "message_source = 'application'",
         "root_session_id = 'foreign'",
         "target = 'next_step'",
         "wake_required = 0",
         "accepted_control_seq = 3",
-        "state = 'pending'",
         "delivery = 'next_step'",
         "bound_turn_id = 'other-turn'",
         "accepted_timestamp_ms = 9",
         "queue_slot_id = 'different'",
         "queue_timestamp_ms = 9",
-        "queue_control_seq = 1",
+        "queue_control_seq = 2",
         "has_turn_options = 1",
-        "state_json = '{}'",
-        "state_json = json_set(state_json, '$.control_seq', 2)",
-        "state_json = printf('%4097s', '') || state_json",
     ] {
         let transaction = writer.transaction().unwrap();
-        transaction.execute(
-            &format!("UPDATE agent_messages SET {change} WHERE session_id = ?1 AND message_id = 'discarded'"),
-            [id.as_str()],
-        ).unwrap();
+        transaction
+            .execute(
+                &format!(
+                    "UPDATE pending_messages SET {change} WHERE session_id = ?1 AND message_id = 'pending'"
+                ),
+                [id.as_str()],
+            )
+            .unwrap();
         assert!(
             matches!(
-                validation::validate_indexed_message(&transaction, &id, &expected),
+                validation::validate_indexed_message(
+                    root.path(),
+                    &transaction,
+                    &id,
+                    &base_state,
+                    &pending_expected,
+                ),
                 Err(StoreError::Corrupt(_))
             ),
             "{change}"
         );
         transaction.rollback().unwrap();
     }
-    let transaction = writer.transaction().unwrap();
-    transaction.execute(
-        "UPDATE agent_messages SET state_json = ?1 WHERE session_id = ?2 AND message_id = 'discarded'",
-        params![serde_json::to_string_pretty(&expected.state).unwrap(), id.as_str()],
-    ).unwrap();
-    validation::validate_indexed_message(&transaction, &id, &expected).unwrap();
-    transaction.rollback().unwrap();
     let mut oversized = expected;
     oversized.encoded_message_bytes = MAXIMUM_STORE_MAILBOX_PAGE_BYTES + 1;
     assert!(matches!(
-        validation::validate_indexed_message(writer, &id, &oversized),
+        validation::validate_indexed_message(root.path(), writer, &id, &base_state, &oversized),
         Err(StoreError::Corrupt(_))
     ));
 }
@@ -237,7 +263,7 @@ async fn summary_observes_pending_step_order_without_materializing_bodies() {
                         && sql.trim_start().starts_with("SELECT")
                     {
                         SELECTS.fetch_add(1, Ordering::Relaxed);
-                        if ["control_json", "control_payload", "fact_json", "header_json"]
+                        if ["session_index", "tail_frame", "header_json"]
                             .iter()
                             .any(|column| sql.contains(column))
                         {

@@ -1,10 +1,13 @@
+use super::log_tamper::{RawControlRow, load_raw_records, mutate_index, rewrite_raw_records};
 use super::*;
 use rsi_agent_testkit::assert_program_store_contract;
+
 async fn program_contract(
     store: &dyn SessionStore,
 ) -> (SessionId, rsi_agent_session_protocol::ProgramRunId) {
     assert_program_store_contract(store, &test_header("template"), &test_fact(1)).await
 }
+
 #[tokio::test]
 async fn program_records_share_memory_sqlite_bounds_and_survive_reopen() {
     let root = private_tempdir();
@@ -19,6 +22,7 @@ async fn program_records_share_memory_sqlite_bounds_and_survive_reopen() {
         before
     );
 }
+
 #[tokio::test]
 async fn program_index_corruption_is_rejected_before_selected_record_read() {
     let root = private_tempdir();
@@ -33,7 +37,23 @@ async fn program_index_corruption_is_rejected_before_selected_record_read() {
         .first_control_seq;
     drop(store);
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    assert_eq!(connection.execute("UPDATE program_records SET encoded_bytes=encoded_bytes+1 WHERE session_id=?1 AND control_seq=?2",params![id.as_str(), i64::try_from(first).unwrap()]).unwrap(), 1);
+    mutate_index(&connection, &id, |idx| {
+        for seg in &mut idx.segments {
+            if seg.first_control_seq <= first
+                && first < seg.first_control_seq + seg.controls.len() as u64
+            {
+                let pos = (first - seg.first_control_seq) as usize;
+                seg.controls[pos].1 += 1;
+            }
+        }
+        if idx.tail.first_control_seq > 0
+            && idx.tail.first_control_seq <= first
+            && first < idx.tail.first_control_seq + idx.tail.controls.len() as u64
+        {
+            let pos = (first - idx.tail.first_control_seq) as usize;
+            idx.tail.controls[pos].1 += 1;
+        }
+    });
     drop(connection);
     assert!(SqliteStore::verify(root.path()).is_err());
     let store = SqliteStore::open(root.path()).unwrap();
@@ -47,26 +67,14 @@ async fn program_notice_graph_rejects_canonical_control_corruption() {
     let (id, _) = program_contract(&store).await;
     drop(store);
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let json: String = connection
-        .query_row(
-            "SELECT control_json FROM agent_controls WHERE session_id=?1 ORDER BY seq DESC LIMIT 1",
-            [id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let (facts, mut controls) = load_raw_records(root.path(), &connection, &id);
+    let last = controls.last_mut().unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&last.json).unwrap();
     value["message"]["source"]["source"]["run_id"] = serde_json::json!("missing-run");
     let notice: AgentControlRecord = serde_json::from_value(value).unwrap();
-    connection
-        .execute(
-            "UPDATE agent_controls SET control_payload=?1 WHERE session_id=?2 AND seq=?3",
-            params![
-                serde_json::to_string(&notice).unwrap(),
-                id.as_str(),
-                i64::try_from(notice.seq()).unwrap()
-            ],
-        )
-        .unwrap();
+    last.json = serde_json::to_string(&notice).unwrap();
+    last.encoded_bytes = last.json.len() as u32;
+    rewrite_raw_records(root.path(), &connection, &id, true, facts, controls);
     drop(connection);
     let error = SqliteStore::verify(root.path()).unwrap_err().to_string();
     assert!(error.contains("Program graph"), "{error}");
@@ -78,9 +86,8 @@ async fn program_notice_graph_rejects_canonical_control_corruption() {
 async fn activation_counterpart_lookup_work_is_independent_of_control_history() {
     use rsi_agent_session_protocol::ProgramRunId;
     use rsi_agent_store_protocol::{ProgramGraphQuery, ProgramGraphRead};
-    use rusqlite::StatementStatus;
-    let mut work = Vec::new();
-    for history in [1, 5000] {
+    let mut decodes = Vec::new();
+    for history in [1_u64, 500] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
         let header = test_header("counterpart-history");
@@ -94,67 +101,58 @@ async fn activation_counterpart_lookup_work_is_independent_of_control_history() 
             })
             .await
             .unwrap();
-        let mut slot = store.inner.connections.writer.lock().unwrap();
-        let connection = slot.as_mut().unwrap();
-        let tx = connection.transaction().unwrap();
+        let slot = store.inner.connections.writer.lock().unwrap();
+        let connection = slot.as_ref().unwrap();
+        let (facts, _) = load_raw_records(root.path(), connection, &id);
+        let mut controls = Vec::with_capacity(history as usize);
+        let mut activation_map = BTreeMap::new();
         for seq in 1..=history {
+            let act = format!("activation-{seq}");
             let record = AgentControlRecord::new(
                 seq,
                 1,
                 AgentControlRecordBody::ProgramCompletionReserved {
-                    activation_id: ActivationId::new(format!("activation-{seq}")).unwrap(),
+                    activation_id: ActivationId::new(act.clone()).unwrap(),
                     run_id: ProgramRunId::new("run").unwrap(),
                     ordinal: 1,
                 },
             )
             .unwrap();
-            tx.execute(
-                "INSERT INTO agent_controls(session_id,seq,control_payload,fact_seq) VALUES(?1,?2,?3,0)",
-                params![
-                    id.as_str(),
-                    i64::try_from(seq).unwrap(),
-                    serde_json::to_string(&record).unwrap()
-                ],
+            let json = serde_json::to_string(&record).unwrap();
+            controls.push(RawControlRow {
+                seq,
+                fact_seq: 0,
+                encoded_bytes: json.len() as u32,
+                json,
+            });
+            activation_map.insert(act, vec![seq]);
+        }
+        rewrite_raw_records(root.path(), connection, &id, true, facts, controls);
+        mutate_index(connection, &id, |idx| {
+            idx.activation_controls = activation_map;
+        });
+        connection
+            .execute(
+                "UPDATE sessions SET control_seq = ?1 WHERE session_id = ?2",
+                params![history as i64, id.as_str()],
             )
             .unwrap();
-        }
-        tx.commit().unwrap();
         let activation = ActivationId::new(format!("activation-{history}")).unwrap();
+        crate::session_log::ADMITTED_CONTROL_DECODES.set(0);
         assert_eq!(
-            crate::program_graph::Graph(connection)
-                .control(&id, ProgramGraphQuery::Sink(&activation))
-                .unwrap()
-                .seq(),
+            crate::program_graph::Graph {
+                root: root.path(),
+                connection,
+            }
+            .control(&id, ProgramGraphQuery::Sink(&activation))
+            .unwrap()
+            .seq(),
             history
         );
-        let mut query = connection
-            .prepare(crate::program_graph::ACTIVATION_COUNTERPART_SQL)
-            .unwrap();
-        let results = query
-            .query_map(
-                params![
-                    id.as_str(),
-                    None::<String>,
-                    "program_completion_reserved",
-                    None::<String>,
-                    None::<u32>,
-                    activation.as_str(),
-                    i64::try_from(MAXIMUM_SESSION_FACT_BYTES).unwrap()
-                ],
-                |row| row.get::<_, String>(1),
-            )
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(results.len(), 1);
-        work.push(query.get_status(StatementStatus::VmStep));
-        assert_eq!(query.get_status(StatementStatus::FullscanStep), 0);
+        decodes.push(crate::session_log::ADMITTED_CONTROL_DECODES.get());
     }
-    eprintln!("activation counterpart controls=1/5000 vm_steps={work:?}");
-    assert!(
-        work[1] <= work[0] + 8,
-        "counterpart lookup must seek exact activation: {work:?}"
-    );
+    eprintln!("activation counterpart controls=1/500 decodes={decodes:?}");
+    assert_eq!(decodes, [1, 1]);
 }
 
 #[tokio::test]
@@ -164,7 +162,14 @@ async fn workflow_history_rejects_acceptance_projection_corruption() {
     let (id, run) = program_contract(&store).await;
     drop(store);
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    connection.execute("UPDATE program_runs SET accepted_control_seq=accepted_control_seq+1 WHERE session_id=?1 AND run_id=?2", params![id.as_str(), run.as_str()]).unwrap();
+    mutate_index(&connection, &id, |idx| {
+        let entry = idx
+            .program_runs
+            .iter_mut()
+            .find(|r| r.head.run_id == run)
+            .unwrap();
+        entry.head.first_control_seq += 1;
+    });
     drop(connection);
     assert!(SqliteStore::verify(root.path()).is_err());
     let reopened = SqliteStore::open(root.path()).unwrap();

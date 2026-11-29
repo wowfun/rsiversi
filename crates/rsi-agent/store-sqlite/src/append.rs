@@ -1,16 +1,20 @@
 use super::bounded_text;
+use super::feedback::read_control_from_state_or_staged;
+use super::session_log::{
+    self, ControlEntryMeta, FactEntryMeta, IndexedCommandFact, IndexedTurn, RawLogRecord,
+    SessionIndex, SessionLogState, SettledMessageEntry,
+};
 use super::{
     ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageSource,
     AppendBatch, AtomicAgentCommit, AtomicSessionAppend, Connection, EMPTY_FACT_PREFIX_DIGEST,
-    MAXIMUM_INDEXED_MESSAGE_STATE_BYTES, MAXIMUM_SESSION_FACT_BYTES,
-    MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId, MessageTarget,
-    OptionalExtension, Result, SessionFact, SessionFactBody, SessionHeader, SessionId, StepId,
-    StoreAgentMessage, StoreAgentMessageState, StoreAgentSubtreeSnapshot, StoreError,
-    StoreFactTurnRole, StoreReadyMessage, StoreSessionWatermarks, Transaction, TurnId,
-    advance_fact_prefix_digest, decode_projected_json, decode_sha256, decode_u64, encode_json,
-    fact_index_kind, params, read_session_header_row, sql_error, sqlite_u64,
-    validate_message_claim_fact,
+    MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId,
+    MessageTarget, OptionalExtension, Path, Result, SessionFact, SessionFactBody, SessionHeader,
+    SessionId, StepId, StoreAgentMessage, StoreAgentMessageState, StoreAgentSubtreeSnapshot,
+    StoreError, StoreFactTurnRole, StoreReadyMessage, StoreSessionWatermarks, Transaction, TurnId,
+    advance_fact_prefix_digest, decode_json, decode_sha256, decode_u64, encode_json, optional_text,
+    params, read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn validate_sqlite_activation_guards(
     transaction: &Transaction<'_>,
@@ -68,28 +72,134 @@ pub(super) fn validate_sqlite_quiescence_guard(
     Ok(None)
 }
 
-fn atomic_fact_prefix(
+fn model_effect_stage(body: &SessionFactBody) -> Option<(&'static str, &str)> {
+    match body {
+        SessionFactBody::ModelIntent { effect_id, .. } => Some(("model_intent", effect_id.as_str())),
+        SessionFactBody::ModelStarted { effect_id, .. } => {
+            Some(("model_started", effect_id.as_str()))
+        }
+        SessionFactBody::ModelAttemptSettled { effect_id, .. } => {
+            Some(("model_attempt_settled", effect_id.as_str()))
+        }
+        _ => None,
+    }
+}
+
+fn ensure_unique_model_effects_for_turn(
+    root: &Path,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    loaded_turns: &mut BTreeSet<String>,
+    seen: &mut BTreeSet<(String, String, &'static str)>,
+    fact: &SessionFact,
+) -> Result<()> {
+    let Some((stage, effect_id)) = model_effect_stage(fact.body()) else {
+        return Ok(());
+    };
+    let Some(turn_id) = fact.body().turn_id() else {
+        return Ok(());
+    };
+    if loaded_turns.insert(turn_id.to_string())
+        && let Some((turn_ord, turn)) = state.index.find_turn(turn_id.as_str())
+        && turn.accepted_seq <= state.durable_seq
+    {
+        let mut seqs = Vec::new();
+        for seq in turn.accepted_seq..=state.durable_seq {
+            let (meta, _) = state.index.locate_fact(seq)?;
+            if meta.turn_ord() == Some(turn_ord) {
+                seqs.push(seq);
+            }
+        }
+        let existing = session_log::read_facts_admitted(
+            root,
+            session_id,
+            &state.index,
+            state.tail_frame.as_deref(),
+            &seqs,
+        )?;
+        for item in existing {
+            if let Some((prev_stage, prev_effect)) = model_effect_stage(item.body()) {
+                seen.insert((turn_id.to_string(), prev_effect.to_owned(), prev_stage));
+            }
+        }
+    }
+    if !seen.insert((turn_id.to_string(), effect_id.to_owned(), stage)) {
+        return Err(StoreError::Invalid(
+            "duplicate model effect coordinate".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_and_record_compaction_fact(
+    transaction: &Transaction<'_>,
+    session_id: &SessionId,
+    index: &mut SessionIndex,
+    fact: &SessionFact,
+) -> Result<()> {
+    let SessionFactBody::ManualCompaction {
+        command_id,
+        effect_id,
+        event,
+    } = fact.body()
+    else {
+        return Ok(());
+    };
+    let stage = event.stage();
+    if index
+        .command_facts
+        .iter()
+        .any(|entry| entry.command_id == command_id.as_str() && entry.stage == stage)
+    {
+        return Err(StoreError::Invalid("duplicate command effect stage".into()));
+    }
+    let valid = if let Some(pred_stage) = event.predecessor() {
+        index.command_facts.iter().any(|entry| {
+            entry.seq + 1 == fact.seq()
+                && entry.command_id == command_id.as_str()
+                && entry.effect_id == effect_id.as_str()
+                && entry.stage == pred_stage
+        })
+    } else {
+        matches!(
+            event,
+            rsi_agent_session_protocol::ManualCompactionEvent::Prepared(prepared)
+                if &prepared.plan.session == session_id
+        ) && !transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM open_turns WHERE session_id=?1)",
+                [session_id.as_str()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(sql_error)?
+    };
+    if !valid {
+        return Err(StoreError::Invalid(
+            "invalid standalone compaction boundary".into(),
+        ));
+    }
+    index.command_facts.push(IndexedCommandFact {
+        command_id: command_id.to_string(),
+        stage: stage.to_owned(),
+        effect_id: effect_id.to_string(),
+        seq: fact.seq(),
+    });
+    Ok(())
+}
+
+fn admit_atomic_session_state(
     transaction: &Transaction<'_>,
     append: &AtomicSessionAppend,
     references: &super::reference_index::Writer<'_>,
-) -> Result<[u8; 32]> {
-    let mut statement = transaction
-        .prepare_cached(
-            "SELECT durable_seq, control_seq, fact_prefix_sha256
-             FROM sessions WHERE session_id = ?1",
-        )
-        .map_err(sql_error)?;
-    let mut rows = statement
-        .query([append.session_id.as_str()])
-        .map_err(sql_error)?;
-    let existing = rows.next().map_err(sql_error)?;
-    let (actual_fact, actual_control) = match existing {
-        Some(row) => (
-            decode_u64("durable sequence", row.get(0).map_err(sql_error)?)?,
-            decode_u64("control sequence", row.get(1).map_err(sql_error)?)?,
-        ),
-        None => (0, 0),
+) -> Result<SessionLogState> {
+    let existing = match session_log::load_any_session_log_state(transaction, &append.session_id) {
+        Ok(state) => Some(state),
+        Err(StoreError::NotFound(_)) => None,
+        Err(error) => return Err(error),
     };
+    let (actual_fact, actual_control) = existing
+        .as_ref()
+        .map_or((0, 0), |state| (state.durable_seq, state.control_seq));
     if actual_fact != append.expected_fact_seq {
         return Err(StoreError::Conflict {
             expected: append.expected_fact_seq,
@@ -105,58 +215,78 @@ fn atomic_fact_prefix(
     }
     match (existing, append.header.as_ref()) {
         (None, Some(header)) => {
-            insert_session(transaction, header, references)?;
-            Ok(EMPTY_FACT_PREFIX_DIGEST)
+            let header_json = insert_session(transaction, header, references)?;
+            Ok(SessionLogState {
+                header_json,
+                durable_seq: 0,
+                control_seq: 0,
+                fact_prefix_sha256: hex::encode(EMPTY_FACT_PREFIX_DIGEST),
+                log_bytes: 0,
+                index: SessionIndex::default(),
+                tail_frame: None,
+            })
         }
         (None, None) => Err(StoreError::NotFound(append.session_id.to_string())),
-        (Some(row), header) => {
+        (Some(state), header) => {
             admit_existing_header(
                 transaction,
                 &append.session_id,
                 actual_fact == 0 && actual_control == 0,
                 header,
             )?;
-            decode_sha256(
-                "Fact-prefix digest",
-                super::text::borrowed_text(row, 2, 64).map_err(sql_error)?,
-            )
+            Ok(state)
         }
     }
 }
 
-#[allow(clippy::too_many_lines)] // Publish all affected streams and indexes in the same transaction.
+#[allow(clippy::too_many_lines)]
 pub(super) fn apply_atomic_sqlite_append(
+    root: &Path,
     transaction: &Transaction<'_>,
     append: AtomicSessionAppend,
 ) -> Result<StoreSessionWatermarks> {
     let references = super::reference_index::Writer::new(transaction, &append.session_id)?;
-    let mut fact_digest = atomic_fact_prefix(transaction, &append, &references)?;
+    let mut state = admit_atomic_session_state(transaction, &append, &references)?;
+    let mut fact_digest = decode_sha256("Fact-prefix digest", &state.fact_prefix_sha256)?;
     let suffix = append.fact_suffix()?;
     let durable_fact_seq = suffix.last().map_or(
         append.expected_fact_seq,
         rsi_agent_store_protocol::StoreFactAppend::seq,
     );
-    let mut resolved_claims = std::collections::BTreeMap::new();
+    let mut resolved_claims = BTreeMap::new();
     let mut domain_facts = if append.has_referenced_claims() {
         rsi_agent_store_protocol::StoreDomainFactCheck::new(&append.controls)
     } else {
         None
     };
+
+    let mut loaded_effect_turns = BTreeSet::new();
+    let mut seen_model_effects = BTreeSet::new();
+    let mut pending_facts: Vec<(SessionFact, u32, Option<u64>, Option<String>)> =
+        Vec::with_capacity(suffix.len());
+
     for item in suffix {
         let materialized;
         let (fact, acceptance) = match item {
             rsi_agent_store_protocol::StoreFactAppend::Inline(fact) => (fact.as_ref(), None),
             rsi_agent_store_protocol::StoreFactAppend::Claimed(claim) => {
-                let entry = super::validation::read_indexed_agent_message(
+                let entry = read_pending_message_in_state(
+                    root,
                     transaction,
                     &append.session_id,
+                    &state,
+                    &[],
                     claim.message_id,
-                )?;
-                if entry.state != StoreAgentMessageState::Pending {
-                    return Err(StoreError::Corrupt(
-                        "claim acceptance is not pending".into(),
-                    ));
-                }
+                )?
+                .ok_or_else(|| {
+                    if message_exists_in_state(transaction, &append.session_id, &state.index, claim.message_id)
+                        .unwrap_or(false)
+                    {
+                        StoreError::Corrupt("claim acceptance is not pending".into())
+                    } else {
+                        StoreError::Corrupt("canonical mailbox control has no indexed message".into())
+                    }
+                })?;
                 entry.validate_claim_turn(claim.turn_id)?;
                 let acceptance = entry.accepted_control_seq;
                 materialized = claim.materialize(entry.message)?;
@@ -164,88 +294,106 @@ pub(super) fn apply_atomic_sqlite_append(
                 (&materialized, Some(acceptance))
             }
         };
-        fact_digest = if matches!(fact.body(), SessionFactBody::InputMessageClaimed { .. }) {
-            // Inline claims wait for control admission to resolve their acceptance.
-            if acceptance.is_some() {
-                insert_fact_row(
-                    transaction,
-                    &append.session_id,
-                    fact,
-                    &references,
-                    acceptance,
-                    super::fact_storage::claim_json(fact, acceptance)?,
-                )?;
-            }
-            update_turn_index(transaction, &append.session_id, fact)?;
-            advance_fact_prefix_digest(fact_digest, fact)
-                .map_err(|error| StoreError::Invalid(error.to_string()))?
+
+        ensure_unique_model_effects_for_turn(
+            root,
+            &append.session_id,
+            &state,
+            &mut loaded_effect_turns,
+            &mut seen_model_effects,
+            fact,
+        )?;
+        validate_and_record_compaction_fact(
+            transaction,
+            &append.session_id,
+            &mut state.index,
+            fact,
+        )?;
+        references.fact(fact)?;
+
+        let (encoded_json, next_digest) = if matches!(
+            fact.body(),
+            SessionFactBody::InputMessageClaimed { .. }
+        ) {
+            let next = advance_fact_prefix_digest(fact_digest, fact)
+                .map_err(|error| StoreError::Invalid(error.to_string()))?;
+            let pre_encoded = if acceptance.is_some() {
+                Some(session_log::claim_json(fact, acceptance)?)
+            } else {
+                None
+            };
+            (pre_encoded, next)
         } else {
-            insert_fact(
-                transaction,
-                &append.session_id,
-                fact,
-                &references,
-                fact_digest,
-            )?
+            let (json, next) =
+                rsi_agent_session_protocol::encode_fact_with_prefix_digest(fact_digest, fact)
+                    .map_err(|error| StoreError::Invalid(error.to_string()))?;
+            (Some(json), next)
         };
+        fact_digest = next_digest;
+
+        let turn_ord = update_turn_index(
+            transaction,
+            &append.session_id,
+            &mut state.index,
+            fact,
+            Some(&hex::encode(fact_digest)),
+        )?;
+
         if let Some(domain_facts) = &mut domain_facts {
             domain_facts.push(fact)?;
         }
-        if let SessionFactBody::TurnTerminal { turn_id, .. } = fact.body() {
-            let changed = transaction
-                .execute(
-                    "UPDATE turns SET terminal_prefix_sha256 = ?1
-                     WHERE session_id = ?2 AND turn_id = ?3 AND terminal_seq = ?4",
-                    params![
-                        hex::encode(fact_digest),
-                        append.session_id.as_str(),
-                        turn_id.as_str(),
-                        sqlite_u64("turn terminal sequence", fact.seq())?,
-                    ],
-                )
-                .map_err(sql_error)?;
-            if changed != 1 {
-                return Err(StoreError::Corrupt(
-                    "SQLite lost an atomic terminal-prefix predicate".into(),
-                ));
-            }
-        }
+        pending_facts.push((fact.clone(), turn_ord, acceptance, encoded_json));
     }
     if let Some(domain_facts) = domain_facts {
         domain_facts.finish()?;
     }
+
     let minimum_claimed_fact_seq = append
         .expected_fact_seq
         .checked_add(1)
         .ok_or_else(|| StoreError::Invalid("Fact sequence is exhausted".into()))?;
 
     let mut claimed_acceptances = Vec::new();
-    let mut directory_control_seq = None;
+    let mut directory_change: Option<(i64, String)> = None;
+    let mut control_staged: Vec<RawLogRecord> = Vec::with_capacity(append.controls.len());
+
     for (index, record) in append.controls.iter().enumerate() {
-        if matches!(
-            record.body(),
-            AgentControlRecordBody::WorkingDirectoryChanged { .. }
-        ) {
-            directory_control_seq = Some(sqlite_u64("working-directory control", record.seq())?);
+        if let AgentControlRecordBody::WorkingDirectoryChanged { cwd } = record.body() {
+            directory_change = Some((
+                sqlite_u64("working-directory control", record.seq())?,
+                cwd.clone(),
+            ));
         }
         if let AgentControlRecordBody::MessageDiscarded { message_id, .. } = record.body()
             && let Some(AgentControlRecordBody::QueueMutationRecorded { receipt }) =
                 append.controls.get(index + 1).map(AgentControlRecord::body)
             && receipt.outcome == rsi_agent_session_protocol::QueueMutationOutcome::Withdrawn
         {
-            let predecessor = super::validation::read_indexed_agent_message(
+            let predecessor = read_message_in_state(
+                root,
                 transaction,
                 &append.session_id,
+                &state,
+                &control_staged,
                 message_id,
-            )?;
+            )?
+            .ok_or_else(|| {
+                StoreError::Corrupt("canonical mailbox control has no indexed message".into())
+            })?;
             rsi_agent_store_protocol::validate_queue_withdrawal(&predecessor, receipt)?;
         }
         if let AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } = record.body() {
-            let predecessor = super::validation::read_indexed_agent_message(
+            let predecessor = read_message_in_state(
+                root,
                 transaction,
                 &append.session_id,
+                &state,
+                &control_staged,
                 predecessor_id,
-            )?;
+            )?
+            .ok_or_else(|| {
+                StoreError::Corrupt("canonical mailbox control has no indexed message".into())
+            })?;
             rsi_agent_store_protocol::validate_queue_successor(
                 &predecessor,
                 record,
@@ -254,17 +402,22 @@ pub(super) fn apply_atomic_sqlite_append(
             )?;
         }
         let json = encode_json("control record", record)?;
+        let encoded_bytes = u32::try_from(json.len())
+            .map_err(|_| StoreError::Invalid("control record exceeds u32 byte bound".into()))?;
         references.control(record)?;
         if let Some(claim) = (ControlIndexer {
+            root,
             transaction,
             session_id: &append.session_id,
+            state: &mut state,
+            control_staged: &control_staged,
             facts: &append.facts,
             resolved_claims: &resolved_claims,
             minimum_claimed_fact_seq,
             after_fact_seq: durable_fact_seq,
             record,
         })
-        .insert(&json)?
+        .insert()?
         {
             claimed_acceptances.push(claim);
         }
@@ -273,54 +426,90 @@ pub(super) fn apply_atomic_sqlite_append(
             terminal_fact_seq,
         } = record.body()
         {
-            let changed = transaction
-                .execute(
-                    "UPDATE turns SET terminal_control_seq = ?1
-                 WHERE session_id = ?2 AND turn_id = ?3 AND terminal_seq = ?4
-                   AND terminal_control_seq IS NULL",
-                    params![
-                        sqlite_u64("terminal control sequence", record.seq())?,
-                        append.session_id.as_str(),
-                        turn_id.as_str(),
-                        sqlite_u64("terminal Fact sequence", *terminal_fact_seq)?
-                    ],
-                )
-                .map_err(sql_error)?;
-            if changed != 1 {
+            let Some((_, turn)) = state.index.find_turn_mut(turn_id.as_str()) else {
+                return Err(StoreError::Corrupt(
+                    "SQLite lost the terminal Fact/control correlation".into(),
+                ));
+            };
+            if turn.terminal_seq != Some(*terminal_fact_seq) || turn.terminal_control_seq.is_some()
+            {
                 return Err(StoreError::Corrupt(
                     "SQLite lost the terminal Fact/control correlation".into(),
                 ));
             }
+            turn.terminal_control_seq = Some(record.seq());
         }
+        control_staged.push(RawLogRecord::Control {
+            seq: record.seq(),
+            meta: ControlEntryMeta(durable_fact_seq, encoded_bytes),
+            json,
+        });
     }
+
     claimed_acceptances.sort_unstable_by_key(|&(seq, _)| seq);
-    for fact in &append.facts {
-        if matches!(fact.body(), SessionFactBody::InputMessageClaimed { .. }) {
-            let acceptance = claimed_acceptances
+    let mut all_records = Vec::with_capacity(pending_facts.len() + control_staged.len());
+    for (fact, turn_ord, explicit_acc, pre_encoded) in pending_facts {
+        let acceptance = explicit_acc.or_else(|| {
+            claimed_acceptances
                 .binary_search_by_key(&fact.seq(), |&(seq, _)| seq)
                 .ok()
-                .map(|index| claimed_acceptances[index].1);
-            insert_fact_row(
-                transaction,
-                &append.session_id,
-                fact,
-                &references,
-                acceptance,
-                super::fact_storage::claim_json(fact, acceptance)?,
-            )?;
-        }
+                .map(|idx| claimed_acceptances[idx].1)
+        });
+        let physical_json = match pre_encoded {
+            Some(json) => json,
+            None => session_log::claim_json(&fact, acceptance)?,
+        };
+        let logical_bytes =
+            u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
+        all_records.push(RawLogRecord::Fact {
+            seq: fact.seq(),
+            meta: FactEntryMeta(logical_bytes, turn_ord, acceptance.unwrap_or(0)),
+            physical_json,
+        });
     }
+    all_records.extend(control_staged);
+
+    session_log::append_records_to_state(
+        root,
+        &append.session_id,
+        &state.header_json,
+        &mut state.log_bytes,
+        &mut state.index,
+        &mut state.tail_frame,
+        all_records,
+        false,
+    )?;
+
     let durable_control_seq = append
         .controls
         .last()
         .map_or(append.expected_control_seq, AgentControlRecord::seq);
+    let encoded_index = session_log::encode_session_index(&state.index)?;
+    let settled_seq = append
+        .controls
+        .iter()
+        .rev()
+        .find(|record| {
+            matches!(
+                record.body(),
+                AgentControlRecordBody::ActivationSettled { .. }
+            )
+        })
+        .map(|record| sqlite_u64("settlement control sequence", record.seq()))
+        .transpose()?;
+
     let changed = transaction
         .execute(
             "UPDATE sessions
-             SET durable_seq = ?1, fact_prefix_sha256 = ?2,
+             SET durable_seq = ?1,
+                 fact_prefix_sha256 = ?2,
                  control_seq = ?3,
                  last_settled_control_seq = COALESCE(?7, last_settled_control_seq),
-                 directory_control_seq = COALESCE(?8, directory_control_seq)
+                 directory_control_seq = COALESCE(?8, directory_control_seq),
+                 working_directory = COALESCE(?9, working_directory),
+                 log_bytes = ?10,
+                 session_index = ?11,
+                 tail_frame = ?12
              WHERE session_id = ?4 AND durable_seq = ?5 AND control_seq = ?6",
             params![
                 sqlite_u64("durable sequence", durable_fact_seq)?,
@@ -329,17 +518,12 @@ pub(super) fn apply_atomic_sqlite_append(
                 append.session_id.as_str(),
                 sqlite_u64("expected sequence", append.expected_fact_seq)?,
                 sqlite_u64("expected control sequence", append.expected_control_seq)?,
-                append
-                    .controls
-                    .iter()
-                    .rev()
-                    .find(|record| matches!(
-                        record.body(),
-                        AgentControlRecordBody::ActivationSettled { .. }
-                    ))
-                    .map(|record| sqlite_u64("settlement control sequence", record.seq()))
-                    .transpose()?,
-                directory_control_seq,
+                settled_seq,
+                directory_change.as_ref().map(|(seq, _)| *seq),
+                directory_change.as_ref().map(|(_, cwd)| cwd.as_str()),
+                sqlite_u64("session log bytes", state.log_bytes)?,
+                encoded_index,
+                state.tail_frame,
             ],
         )
         .map_err(sql_error)?;
@@ -365,57 +549,51 @@ pub(super) fn apply_atomic_sqlite_append(
 }
 
 struct ControlIndexer<'a, 'connection> {
+    root: &'a Path,
     transaction: &'a Transaction<'connection>,
     session_id: &'a SessionId,
+    state: &'a mut SessionLogState,
+    control_staged: &'a [RawLogRecord],
     facts: &'a [std::sync::Arc<SessionFact>],
-    resolved_claims: &'a std::collections::BTreeMap<u64, u64>,
+    resolved_claims: &'a BTreeMap<u64, u64>,
     minimum_claimed_fact_seq: u64,
     after_fact_seq: u64,
     record: &'a AgentControlRecord,
 }
 
 impl ControlIndexer<'_, '_> {
-    #[allow(clippy::too_many_lines)] // One transaction projects the closed set of control records into mechanical indexes.
-    fn insert(&self, json: &str) -> Result<Option<(u64, u64)>> {
-        let frame = if json.len() >= 1024 && super::record_codec::direct_acceptance(self.record) {
-            Some(super::record_codec::compress(json)?).filter(|bytes| bytes.len() + 8 < json.len())
-        } else {
-            None
-        };
-        let payload: &dyn rusqlite::ToSql = match &frame {
-            Some(bytes) => bytes,
-            None => &json,
-        };
-        self.transaction
-            .execute(
-                "INSERT INTO agent_controls (session_id, seq, control_payload, fact_seq, frame_bytes)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    self.session_id.as_str(),
-                    sqlite_u64("control sequence", self.record.seq())?,
-                    payload,
-                    sqlite_u64("control Fact watermark", self.after_fact_seq)?,
-                    frame.as_ref().map(|_| i64::try_from(json.len()).expect("bounded control length")),
-                ],
-            )
-            .map_err(sql_error)?;
+    #[allow(clippy::too_many_lines)]
+    fn insert(&mut self) -> Result<Option<(u64, u64)>> {
         match self.record.body() {
             AgentControlRecordBody::WorkingDirectoryChanged { .. } => {
                 let (header, _) = read_session_header_row(self.transaction, self.session_id)?;
-                if header.coordinates().location() != &rsi_agent_session_protocol::ExecutionLocation::Local {
-                    return Err(StoreError::Invalid("working-directory changes require a local Session".into()));
+                if header.coordinates().location()
+                    != &rsi_agent_session_protocol::ExecutionLocation::Local
+                {
+                    return Err(StoreError::Invalid(
+                        "working-directory changes require a local Session".into(),
+                    ));
                 }
                 Ok(())
             }
             AgentControlRecordBody::WorkspaceChangesRecorded { .. } => Ok(()),
-            AgentControlRecordBody::MessageFeedbackChanged { change } => super::feedback::validate_change(
-                self.transaction, self.session_id, change, self.record.seq() - 1, self.after_fact_seq
-            ),
+            AgentControlRecordBody::MessageFeedbackChanged { change } => {
+                super::feedback::validate_and_insert(
+                    self.root,
+                    self.session_id,
+                    self.state,
+                    self.control_staged,
+                    self.facts,
+                    change,
+                    self.record.seq(),
+                    self.after_fact_seq,
+                )
+            }
             AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => {
                 self.insert_message_discarded(predecessor_id, MessageDiscardReason::Replaced)
             }
             AgentControlRecordBody::QueueMutationRecorded { receipt } => {
-                super::queue::insert(self.transaction, self.session_id, receipt)
+                super::queue::insert(&mut self.state.index, receipt)
             }
             AgentControlRecordBody::ProgramCompletionReserved {
                 activation_id,
@@ -426,15 +604,34 @@ impl ControlIndexer<'_, '_> {
                 rsi_agent_store_protocol::validate_program_completion_sink(
                     &header, run_id, *ordinal,
                 )?;
-                let changed=self.transaction.execute("UPDATE active_activations SET completion_to_program=1 WHERE session_id=?1 AND activation_id=?2 AND completion_reserved_bytes IS NULL AND completion_to_program=0",params![self.session_id.as_str(),activation_id.as_str()]).map_err(sql_error)?;
-                ensure_changed(changed, "program sink is already reserved or mismatched")
+                let changed = self
+                    .transaction
+                    .execute(
+                        "UPDATE active_activations SET completion_to_program=1
+                         WHERE session_id=?1 AND activation_id=?2
+                           AND completion_reserved_bytes IS NULL AND completion_to_program=0",
+                        params![self.session_id.as_str(), activation_id.as_str()],
+                    )
+                    .map_err(sql_error)?;
+                ensure_changed(changed, "program sink is already reserved or mismatched")?;
+                self.state
+                    .index
+                    .activation_controls
+                    .entry(activation_id.as_str().to_owned())
+                    .or_default()
+                    .push(self.record.seq());
+                Ok(())
             }
-            AgentControlRecordBody::ProgramRun { .. } => {
-                super::program::insert(self.transaction, self.session_id, self.record)
-            }
+            AgentControlRecordBody::ProgramRun { .. } => super::program::insert(
+                self.transaction,
+                self.session_id,
+                &mut self.state.index,
+                self.record,
+            ),
             AgentControlRecordBody::DomainStateCommitted { commit } => super::domain::insert(
                 self.transaction,
                 self.session_id,
+                &mut self.state.index,
                 self.minimum_claimed_fact_seq,
                 self.record,
                 commit,
@@ -451,7 +648,6 @@ impl ControlIndexer<'_, '_> {
                     .map_err(sql_error)?;
                 Ok(())
             }
-            // The enclosing atomic append derives the correlated digest after inserting this row.
             AgentControlRecordBody::TurnBoundaryRecorded { .. } => Ok(()),
             AgentControlRecordBody::MessageAccepted {
                 message,
@@ -477,13 +673,17 @@ impl ControlIndexer<'_, '_> {
                 turn_id,
                 step_id,
                 claimed_fact_seq,
-            } => return self.insert_message_claimed(
-                message_id,
-                activation_id,
-                turn_id,
-                step_id,
-                *claimed_fact_seq,
-            ).map(Some),
+            } => {
+                return self
+                    .insert_message_claimed(
+                        message_id,
+                        activation_id,
+                        turn_id,
+                        step_id,
+                        *claimed_fact_seq,
+                    )
+                    .map(Some);
+            }
             AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
                 self.insert_message_discarded(message_id, *reason)
             }
@@ -511,7 +711,14 @@ impl ControlIndexer<'_, '_> {
                 maximum_bytes,
             } => self.insert_completion_reserved(activation_id, parent_session_id, *maximum_bytes),
             AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
-                self.insert_activation_settled(activation_id)
+                self.insert_activation_settled(activation_id)?;
+                self.state
+                    .index
+                    .activation_controls
+                    .entry(activation_id.as_str().to_owned())
+                    .or_default()
+                    .push(self.record.seq());
+                Ok(())
             }
             AgentControlRecordBody::WaitParked {
                 activation_id,
@@ -523,10 +730,11 @@ impl ControlIndexer<'_, '_> {
                 turn_id,
                 ..
             } => self.insert_wait_resumed(activation_id, turn_id),
-        }.map(|()| None)
+        }
+        .map(|()| None)
     }
 
-    #[allow(clippy::too_many_lines)] // Canonical acceptance and its route indexes share one transaction.
+    #[allow(clippy::too_many_lines)]
     fn insert_message_accepted(
         &self,
         message: &AgentMessage,
@@ -538,10 +746,14 @@ impl ControlIndexer<'_, '_> {
     ) -> Result<()> {
         let expected_root = derived_session_root(self.transaction, self.session_id)?;
         if let Some(bound) = bound_turn_id {
-            let active = self.transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM active_activations WHERE session_id = ?1 AND turn_id = ?2 AND phase IN ('running', 'parked'))",
-                params![self.session_id.as_str(), bound.as_str()], |row| row.get::<_, bool>(0),
-            ).map_err(sql_error)?;
+            let active = self
+                .transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM active_activations WHERE session_id = ?1 AND turn_id = ?2 AND phase IN ('running', 'parked'))",
+                    params![self.session_id.as_str(), bound.as_str()],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sql_error)?;
             if !active {
                 return Err(StoreError::Invalid(
                     "steering binding requires the current activation Turn".into(),
@@ -553,18 +765,12 @@ impl ControlIndexer<'_, '_> {
                 "Agent message root differs from its target Session root".into(),
             ));
         }
-        let duplicate = self
-            .transaction
-            .query_row(
-                "SELECT EXISTS(
-                   SELECT 1 FROM agent_messages
-                   WHERE session_id = ?1 AND message_id = ?2
-                 )",
-                params![self.session_id.as_str(), message.message_id.as_str()],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(sql_error)?;
-        if duplicate {
+        if message_exists_in_state(
+            self.transaction,
+            self.session_id,
+            &self.state.index,
+            &message.message_id,
+        )? {
             return Err(StoreError::Corrupt(
                 "mailbox index repeats a message identity".into(),
             ));
@@ -572,8 +778,7 @@ impl ControlIndexer<'_, '_> {
         let pending = self
             .transaction
             .query_row(
-                "SELECT COUNT(*) FROM agent_messages
-                 WHERE session_id = ?1 AND state = 'pending'",
+                "SELECT COUNT(*) FROM pending_messages WHERE session_id = ?1",
                 [self.session_id.as_str()],
                 |row| row.get::<_, i64>(0),
             )
@@ -581,7 +786,8 @@ impl ControlIndexer<'_, '_> {
         let reservations = self
             .transaction
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM active_activations WHERE parent_session_id = ?1 AND completion_reserved_bytes IS NOT NULL) + (SELECT COUNT(*) FROM program_runs WHERE session_id=?1 AND terminal=0)",
+                "SELECT (SELECT COUNT(*) FROM active_activations WHERE parent_session_id = ?1 AND completion_reserved_bytes IS NOT NULL)
+                      + (SELECT COUNT(*) FROM active_programs WHERE session_id = ?1)",
                 [self.session_id.as_str()],
                 |row| row.get::<_, i64>(0),
             )
@@ -594,23 +800,38 @@ impl ControlIndexer<'_, '_> {
                 "mailbox exceeds its pending-message bound".into(),
             ));
         }
-        let slot = super::queue::acceptance_slot(self.transaction, self.session_id, self.record)?;
+        let slot = super::queue::acceptance_slot(
+            self.root,
+            self.session_id,
+            self.state,
+            self.control_staged,
+            self.record,
+        )?;
+        let command_key = match &message.source {
+            AgentMessageSource::Command { source } => Some(format!(
+                "{}:{}",
+                source.request_id.as_str(),
+                source.invocation_sha256
+            )),
+            _ => None,
+        };
         self.transaction
             .execute(
-                "INSERT INTO agent_messages
+                "INSERT INTO pending_messages
                     (session_id, message_id, accepted_control_seq, root_session_id,
-                     message_source, target, wake_required, state, state_json,
-                     delivery, bound_turn_id, accepted_timestamp_ms, queue_slot_id, queue_timestamp_ms, queue_control_seq, has_turn_options)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                     message_source, command_key, target, wake_required,
+                     delivery, bound_turn_id, accepted_timestamp_ms, queue_slot_id,
+                     queue_timestamp_ms, queue_control_seq, has_turn_options)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     self.session_id.as_str(),
                     message.message_id.as_str(),
                     sqlite_u64("accepted control sequence", self.record.seq())?,
                     root_session_id.as_str(),
                     message_source_name(&message.source),
+                    command_key,
                     message_target_name(target),
                     wake_required,
-                    encode_json("Agent message state", &StoreAgentMessageState::Pending)?,
                     message_delivery_name(delivery),
                     bound_turn_id.map(TurnId::as_str),
                     sqlite_u64("acceptance timestamp", self.record.timestamp_ms())?,
@@ -627,8 +848,7 @@ impl ControlIndexer<'_, '_> {
         self.transaction
             .execute(
                 "INSERT INTO ready_messages
-                    (root_session_id, session_id, message_id, ready_control_seq,
-                     timestamp_ms, target)
+                    (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms, target)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     root_session_id.as_str(),
@@ -644,16 +864,23 @@ impl ControlIndexer<'_, '_> {
     }
 
     fn insert_message_promoted(&self, message_id: &MessageId) -> Result<()> {
-        let entry = super::validation::read_indexed_agent_message(
+        let entry = read_pending_message_in_state(
+            self.root,
             self.transaction,
             self.session_id,
+            self.state,
+            self.control_staged,
             message_id,
-        )?;
+        )?
+        .ok_or_else(|| {
+            StoreError::Corrupt(
+                "mailbox promotion requires eligible pending next-Step input".into(),
+            )
+        })?;
         let (timestamp_ms, control_seq) =
             entry.promotion_order(self.record.timestamp_ms(), self.record.seq());
         if entry.target != MessageTarget::NextStep
             || entry.wake_required
-            || !matches!(entry.state, StoreAgentMessageState::Pending)
             || !entry.permits_promotion()
         {
             return Err(StoreError::Corrupt(
@@ -663,9 +890,9 @@ impl ControlIndexer<'_, '_> {
         let changed = self
             .transaction
             .execute(
-                "UPDATE agent_messages SET target = 'next_turn', wake_required = 1
+                "UPDATE pending_messages SET target = 'next_turn', wake_required = 1
                  WHERE session_id = ?1 AND message_id = ?2
-                   AND state = 'pending' AND target = 'next_step' AND wake_required = 0",
+                   AND target = 'next_step' AND wake_required = 0",
                 params![self.session_id.as_str(), message_id.as_str()],
             )
             .map_err(sql_error)?;
@@ -676,8 +903,7 @@ impl ControlIndexer<'_, '_> {
         self.transaction
             .execute(
                 "INSERT INTO ready_messages
-                    (root_session_id, session_id, message_id, ready_control_seq,
-                     timestamp_ms, target)
+                    (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms, target)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'next_turn')",
                 params![
                     entry.root_session_id.as_str(),
@@ -692,29 +918,26 @@ impl ControlIndexer<'_, '_> {
     }
 
     fn insert_message_claimed(
-        &self,
+        &mut self,
         message_id: &MessageId,
         activation_id: &ActivationId,
         turn_id: &TurnId,
         step_id: &StepId,
         claimed_fact_seq: u64,
     ) -> Result<(u64, u64)> {
+        let pending_row = read_pending_row(self.transaction, self.session_id, message_id)?
+            .ok_or_else(|| StoreError::Corrupt("mailbox claim has no pending indexed message".into()))?;
         let accepted_control_seq =
             if let Some(acceptance) = self.resolved_claims.get(&claimed_fact_seq) {
-                // Resolved from this exact control before indexing. The pending-state
-                // UPDATE below still rejects an intervening discard or duplicate.
                 *acceptance
             } else {
-                let entry = super::validation::read_indexed_agent_message(
-                    self.transaction,
+                let entry = decode_pending_message_from_row(
+                    self.root,
                     self.session_id,
-                    message_id,
+                    self.state,
+                    self.control_staged,
+                    &pending_row,
                 )?;
-                if !matches!(entry.state, StoreAgentMessageState::Pending) {
-                    return Err(StoreError::Corrupt(
-                        "mailbox claim has no pending indexed message".into(),
-                    ));
-                }
                 entry.validate_claim_turn(turn_id)?;
                 let message = entry.message;
                 let fact = self
@@ -731,31 +954,22 @@ impl ControlIndexer<'_, '_> {
                 )?;
                 entry.accepted_control_seq
             };
+        let _ = step_id;
         self.transaction
             .execute(
                 "DELETE FROM ready_messages WHERE session_id = ?1 AND message_id = ?2",
                 params![self.session_id.as_str(), message_id.as_str()],
             )
             .map_err(sql_error)?;
-        let state = StoreAgentMessageState::Claimed {
-            activation_id: activation_id.clone(),
-            turn_id: turn_id.clone(),
-            step_id: step_id.clone(),
-            claimed_fact_seq,
-        };
         let changed = self
             .transaction
             .execute(
-                "UPDATE agent_messages SET state = 'claimed', state_json = ?1
-                 WHERE session_id = ?2 AND message_id = ?3 AND state = 'pending'",
-                params![
-                    encode_json("Agent message state", &state)?,
-                    self.session_id.as_str(),
-                    message_id.as_str(),
-                ],
+                "DELETE FROM pending_messages WHERE session_id = ?1 AND message_id = ?2",
+                params![self.session_id.as_str(), message_id.as_str()],
             )
             .map_err(sql_error)?;
         ensure_changed(changed, "message claim disagrees with the mailbox index")?;
+        self.state.index.settled_messages.push(pending_row.into_settled(self.record.seq(), None));
         let changed = self
             .transaction
             .execute(
@@ -777,33 +991,31 @@ impl ControlIndexer<'_, '_> {
     }
 
     fn insert_message_discarded(
-        &self,
+        &mut self,
         message_id: &MessageId,
         reason: MessageDiscardReason,
     ) -> Result<()> {
+        let pending_row = read_pending_row(self.transaction, self.session_id, message_id)?
+            .ok_or_else(|| StoreError::Corrupt("message discard disagrees with the mailbox index".into()))?;
         self.transaction
             .execute(
                 "DELETE FROM ready_messages WHERE session_id = ?1 AND message_id = ?2",
                 params![self.session_id.as_str(), message_id.as_str()],
             )
             .map_err(sql_error)?;
-        let state = StoreAgentMessageState::Discarded {
-            reason,
-            control_seq: self.record.seq(),
-        };
         let changed = self
             .transaction
             .execute(
-                "UPDATE agent_messages SET state = 'discarded', state_json = ?1
-                 WHERE session_id = ?2 AND message_id = ?3 AND state = 'pending'",
-                params![
-                    encode_json("Agent message state", &state)?,
-                    self.session_id.as_str(),
-                    message_id.as_str(),
-                ],
+                "DELETE FROM pending_messages WHERE session_id = ?1 AND message_id = ?2",
+                params![self.session_id.as_str(), message_id.as_str()],
             )
             .map_err(sql_error)?;
-        ensure_changed(changed, "message discard disagrees with the mailbox index")
+        ensure_changed(changed, "message discard disagrees with the mailbox index")?;
+        self.state
+            .index
+            .settled_messages
+            .push(pending_row.into_settled(self.record.seq(), Some(reason)));
+        Ok(())
     }
 
     fn insert_activation_started(
@@ -814,9 +1026,7 @@ impl ControlIndexer<'_, '_> {
         let active = self
             .transaction
             .query_row(
-                "SELECT EXISTS(
-                   SELECT 1 FROM active_activations WHERE session_id = ?1
-                 )",
+                "SELECT EXISTS(SELECT 1 FROM active_activations WHERE session_id = ?1)",
                 [self.session_id.as_str()],
                 |row| row.get::<_, bool>(0),
             )
@@ -829,8 +1039,7 @@ impl ControlIndexer<'_, '_> {
         self.transaction
             .execute(
                 "INSERT INTO active_activations
-                    (session_id, activation_id, parent_session_id, turn_id, phase,
-                     completion_reserved_bytes)
+                    (session_id, activation_id, parent_session_id, turn_id, phase, completion_reserved_bytes)
                  VALUES (?1, ?2, ?3, NULL, 'running', NULL)",
                 params![
                     self.session_id.as_str(),
@@ -867,11 +1076,9 @@ impl ControlIndexer<'_, '_> {
             .transaction
             .query_row(
                 "SELECT
-                    (SELECT COUNT(*) FROM agent_messages
-                     WHERE session_id = ?1 AND state = 'pending') +
-                    (SELECT COUNT(*) FROM active_activations
-                     WHERE parent_session_id = ?1
-                       AND completion_reserved_bytes IS NOT NULL) + (SELECT COUNT(*) FROM program_runs WHERE session_id=?1 AND terminal=0)",
+                    (SELECT COUNT(*) FROM pending_messages WHERE session_id = ?1) +
+                    (SELECT COUNT(*) FROM active_activations WHERE parent_session_id = ?1 AND completion_reserved_bytes IS NOT NULL) +
+                    (SELECT COUNT(*) FROM active_programs WHERE session_id = ?1)",
                 [parent_session_id.as_str()],
                 |row| row.get::<_, i64>(0),
             )
@@ -890,7 +1097,7 @@ impl ControlIndexer<'_, '_> {
                 "UPDATE active_activations SET completion_reserved_bytes = ?1
                  WHERE session_id = ?2 AND activation_id = ?3
                    AND parent_session_id = ?4
-                   AND completion_reserved_bytes IS NULL AND completion_to_program=0",
+                   AND completion_reserved_bytes IS NULL AND completion_to_program = 0",
                 params![
                     sqlite_u64("completion reservation bytes", maximum_bytes)?,
                     self.session_id.as_str(),
@@ -912,9 +1119,9 @@ impl ControlIndexer<'_, '_> {
                 "DELETE FROM active_activations
                  WHERE session_id = ?1 AND activation_id = ?2
                    AND (parent_session_id IS NULL
-                        OR completion_reserved_bytes IS NOT NULL OR completion_to_program=1
-                        OR EXISTS (SELECT 1 FROM agent_nodes WHERE session_id=?1
-                                   AND json_extract(execution_owner_json,'$.kind')='plugin'))",
+                        OR completion_reserved_bytes IS NOT NULL OR completion_to_program = 1
+                        OR EXISTS (SELECT 1 FROM agent_nodes WHERE session_id = ?1
+                                   AND json_extract(execution_owner_json,'$.kind') = 'plugin'))",
                 params![self.session_id.as_str(), activation_id.as_str()],
             )
             .map_err(sql_error)?;
@@ -959,6 +1166,350 @@ impl ControlIndexer<'_, '_> {
     }
 }
 
+pub(super) struct PendingRowData {
+    pub message_id: String,
+    pub accepted_control_seq: u64,
+    pub accepted_timestamp_ms: u64,
+    pub delivery: String,
+    pub bound_turn_id: Option<String>,
+    pub queue_slot_id: String,
+    pub queue_timestamp_ms: u64,
+    pub queue_control_seq: u64,
+    pub root_session_id: String,
+    pub message_source: String,
+    pub has_turn_options: bool,
+    pub target: String,
+    pub wake_required: bool,
+}
+
+impl PendingRowData {
+    fn into_settled(
+        self,
+        settled_control_seq: u64,
+        discarded_reason: Option<MessageDiscardReason>,
+    ) -> SettledMessageEntry {
+        SettledMessageEntry {
+            message_id: self.message_id,
+            accepted_control_seq: self.accepted_control_seq,
+            accepted_timestamp_ms: self.accepted_timestamp_ms,
+            delivery: self.delivery,
+            bound_turn_id: self.bound_turn_id,
+            queue_slot_id: self.queue_slot_id,
+            queue_timestamp_ms: self.queue_timestamp_ms,
+            queue_control_seq: self.queue_control_seq,
+            root_session_id: self.root_session_id,
+            message_source: self.message_source,
+            has_turn_options: self.has_turn_options,
+            target: self.target,
+            wake_required: self.wake_required,
+            settled_control_seq,
+            discarded_reason,
+        }
+    }
+}
+
+pub(super) fn read_pending_row_from_sql(row: &rusqlite::Row<'_>) -> Result<PendingRowData> {
+    Ok(PendingRowData {
+        message_id: bounded_text(row, 0, 256).map_err(sql_error)?,
+        accepted_control_seq: decode_u64(
+            "message acceptance control sequence",
+            row.get(1).map_err(sql_error)?,
+        )?,
+        accepted_timestamp_ms: decode_u64("acceptance timestamp", row.get(2).map_err(sql_error)?)?,
+        delivery: bounded_text(row, 3, 16).map_err(sql_error)?,
+        bound_turn_id: optional_text(row, 4, 256).map_err(sql_error)?,
+        queue_slot_id: bounded_text(row, 5, 256).map_err(sql_error)?,
+        queue_timestamp_ms: decode_u64("queue timestamp", row.get(6).map_err(sql_error)?)?,
+        queue_control_seq: decode_u64("queue control", row.get(7).map_err(sql_error)?)?,
+        root_session_id: bounded_text(row, 8, 256).map_err(sql_error)?,
+        message_source: bounded_text(row, 9, 32).map_err(sql_error)?,
+        has_turn_options: row.get(10).map_err(sql_error)?,
+        target: bounded_text(row, 11, 16).map_err(sql_error)?,
+        wake_required: row.get(12).map_err(sql_error)?,
+    })
+}
+
+pub(super) const PENDING_MESSAGE_COLUMNS: &str =
+    "message_id, accepted_control_seq, accepted_timestamp_ms, delivery, bound_turn_id,
+     queue_slot_id, queue_timestamp_ms, queue_control_seq, root_session_id, message_source,
+     has_turn_options, target, wake_required";
+
+pub(super) fn read_pending_row(
+    connection: &Connection,
+    session_id: &SessionId,
+    message_id: &MessageId,
+) -> Result<Option<PendingRowData>> {
+    let mut stmt = connection
+        .prepare_cached(&format!(
+            "SELECT {PENDING_MESSAGE_COLUMNS} FROM pending_messages WHERE session_id = ?1 AND message_id = ?2"
+        ))
+        .map_err(sql_error)?;
+    let mut rows = stmt
+        .query(params![session_id.as_str(), message_id.as_str()])
+        .map_err(sql_error)?;
+    rows.next()
+        .map_err(sql_error)?
+        .map(read_pending_row_from_sql)
+        .transpose()
+}
+
+pub(super) fn message_exists_in_state(
+    connection: &Connection,
+    session_id: &SessionId,
+    index: &SessionIndex,
+    message_id: &MessageId,
+) -> Result<bool> {
+    let pending: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_messages WHERE session_id = ?1 AND message_id = ?2)",
+            params![session_id.as_str(), message_id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if pending {
+        return Ok(true);
+    }
+    Ok(index
+        .settled_messages
+        .iter()
+        .any(|entry| entry.message_id == message_id.as_str()))
+}
+
+pub(super) fn decode_pending_message_from_row(
+    root: &Path,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    staged: &[RawLogRecord],
+    row: &PendingRowData,
+) -> Result<StoreAgentMessage> {
+    let acceptance = read_control_from_state_or_staged(
+        root,
+        session_id,
+        &state.index,
+        state.tail_frame.as_deref(),
+        staged,
+        row.accepted_control_seq,
+        MAXIMUM_SESSION_FACT_BYTES,
+    )?;
+    build_store_agent_message(
+        acceptance,
+        &row.message_id,
+        row.accepted_control_seq,
+        row.accepted_timestamp_ms,
+        &row.delivery,
+        row.bound_turn_id.as_deref(),
+        &row.queue_slot_id,
+        row.queue_timestamp_ms,
+        row.queue_control_seq,
+        &row.root_session_id,
+        &row.message_source,
+        row.has_turn_options,
+        &row.target,
+        row.wake_required,
+        StoreAgentMessageState::Pending,
+    )
+}
+
+pub(super) fn decode_settled_message(
+    root: &Path,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    staged: &[RawLogRecord],
+    entry: &SettledMessageEntry,
+) -> Result<StoreAgentMessage> {
+    let acceptance = read_control_from_state_or_staged(
+        root,
+        session_id,
+        &state.index,
+        state.tail_frame.as_deref(),
+        staged,
+        entry.accepted_control_seq,
+        MAXIMUM_SESSION_FACT_BYTES,
+    )?;
+    let msg_state = if let Some(reason) = entry.discarded_reason {
+        StoreAgentMessageState::Discarded {
+            reason,
+            control_seq: entry.settled_control_seq,
+        }
+    } else {
+        let settled = read_control_from_state_or_staged(
+            root,
+            session_id,
+            &state.index,
+            state.tail_frame.as_deref(),
+            staged,
+            entry.settled_control_seq,
+            MAXIMUM_SESSION_FACT_BYTES,
+        )?;
+        let AgentControlRecordBody::MessageClaimed {
+            message_id,
+            activation_id,
+            turn_id,
+            step_id,
+            claimed_fact_seq,
+        } = settled.into_body()
+        else {
+            return Err(StoreError::Corrupt(
+                "settled claim message does not point to a MessageClaimed control".into(),
+            ));
+        };
+        if message_id.as_str() != entry.message_id {
+            return Err(StoreError::Corrupt(
+                "settled claim identity disagrees with its control".into(),
+            ));
+        }
+        StoreAgentMessageState::Claimed {
+            activation_id,
+            turn_id,
+            step_id,
+            claimed_fact_seq,
+        }
+    };
+    build_store_agent_message(
+        acceptance,
+        &entry.message_id,
+        entry.accepted_control_seq,
+        entry.accepted_timestamp_ms,
+        &entry.delivery,
+        entry.bound_turn_id.as_deref(),
+        &entry.queue_slot_id,
+        entry.queue_timestamp_ms,
+        entry.queue_control_seq,
+        &entry.root_session_id,
+        &entry.message_source,
+        entry.has_turn_options,
+        &entry.target,
+        entry.wake_required,
+        msg_state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_store_agent_message(
+    acceptance: AgentControlRecord,
+    message_id: &str,
+    accepted_control_seq: u64,
+    accepted_timestamp_ms: u64,
+    delivery: &str,
+    bound_turn_id: Option<&str>,
+    queue_slot_id: &str,
+    queue_timestamp_ms: u64,
+    queue_control_seq: u64,
+    root_session_id: &str,
+    message_source: &str,
+    has_turn_options: bool,
+    target: &str,
+    wake_required: bool,
+    state: StoreAgentMessageState,
+) -> Result<StoreAgentMessage> {
+    if acceptance.seq() != accepted_control_seq
+        || acceptance.timestamp_ms() != accepted_timestamp_ms
+    {
+        return Err(StoreError::Corrupt(
+            "mailbox acceptance coordinates differ from its control".into(),
+        ));
+    }
+    let AgentControlRecordBody::MessageAccepted { message, .. } = acceptance.into_body() else {
+        return Err(StoreError::Corrupt(
+            "mailbox acceptance is not a message control".into(),
+        ));
+    };
+    if message_id != message.message_id.as_str() {
+        return Err(StoreError::Corrupt(
+            "mailbox identity differs from its acceptance".into(),
+        ));
+    }
+    let encoded_message_bytes = message
+        .encoded_len()
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    if encoded_message_bytes > MAXIMUM_STORE_MAILBOX_PAGE_BYTES {
+        return Err(StoreError::Corrupt(
+            "Agent message exceeds mailbox byte capacity".into(),
+        ));
+    }
+    if message_source != message_source_name(&message.source) {
+        return Err(StoreError::Corrupt(
+            "mailbox source discriminator differs from its typed message".into(),
+        ));
+    }
+    if has_turn_options != (message.options != rsi_agent_session_protocol::MessageOptions::default())
+    {
+        return Err(StoreError::Corrupt(
+            "mailbox option presence differs from its typed message".into(),
+        ));
+    }
+    let target = match target {
+        "next_turn" => MessageTarget::NextTurn,
+        "next_step" => MessageTarget::NextStep,
+        _ => return Err(StoreError::Corrupt("mailbox target is invalid".into())),
+    };
+    Ok(StoreAgentMessage {
+        queue_slot: rsi_agent_session_protocol::QueueSlot {
+            id: rsi_agent_session_protocol::QueueSlotId::new(queue_slot_id)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+            timestamp_ms: queue_timestamp_ms,
+            control_seq: queue_control_seq,
+        },
+        delivery: match delivery {
+            "next_turn" => rsi_agent_session_protocol::MessageDelivery::NextTurn,
+            "next_step" => rsi_agent_session_protocol::MessageDelivery::NextStep,
+            "steer" => rsi_agent_session_protocol::MessageDelivery::Steer,
+            _ => return Err(StoreError::Corrupt("invalid message delivery".into())),
+        },
+        bound_turn_id: bound_turn_id
+            .map(TurnId::new)
+            .transpose()
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        accepted_timestamp_ms,
+        message,
+        encoded_message_bytes,
+        root_session_id: SessionId::new(root_session_id)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        target,
+        wake_required,
+        accepted_control_seq,
+        state,
+    })
+}
+
+pub(super) fn read_pending_message_in_state(
+    root: &Path,
+    connection: &Connection,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    staged: &[RawLogRecord],
+    message_id: &MessageId,
+) -> Result<Option<StoreAgentMessage>> {
+    let Some(row) = read_pending_row(connection, session_id, message_id)? else {
+        return Ok(None);
+    };
+    decode_pending_message_from_row(root, session_id, state, staged, &row).map(Some)
+}
+
+pub(super) fn read_message_in_state(
+    root: &Path,
+    connection: &Connection,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    staged: &[RawLogRecord],
+    message_id: &MessageId,
+) -> Result<Option<StoreAgentMessage>> {
+    if let Some(pending) =
+        read_pending_message_in_state(root, connection, session_id, state, staged, message_id)?
+    {
+        return Ok(Some(pending));
+    }
+    let Some(settled) = state
+        .index
+        .settled_messages
+        .iter()
+        .find(|entry| entry.message_id == message_id.as_str())
+    else {
+        return Ok(None);
+    };
+    decode_settled_message(root, session_id, state, staged, settled).map(Some)
+}
+
 pub(super) fn ensure_changed(changed: usize, mismatch: &str) -> Result<()> {
     if changed != 1 {
         return Err(StoreError::Corrupt(mismatch.into()));
@@ -970,14 +1521,6 @@ pub(super) const fn message_target_name(target: MessageTarget) -> &'static str {
     match target {
         MessageTarget::NextTurn => "next_turn",
         MessageTarget::NextStep => "next_step",
-    }
-}
-
-pub(super) const fn message_state_name(state: &StoreAgentMessageState) -> &'static str {
-    match state {
-        StoreAgentMessageState::Pending => "pending",
-        StoreAgentMessageState::Claimed { .. } => "claimed",
-        StoreAgentMessageState::Discarded { .. } => "discarded",
     }
 }
 
@@ -1003,139 +1546,6 @@ pub(super) const fn message_source_name(source: &AgentMessageSource) -> &'static
         AgentMessageSourceKind::Agent => "agent",
         AgentMessageSourceKind::Completion => "completion",
     }
-}
-
-pub(super) type IndexedMessageRow = (
-    i64,
-    Option<String>,
-    String,
-    String,
-    String,
-    bool,
-    i64,
-    String,
-    i64,
-    Option<String>,
-    String,
-    Option<String>,
-    i64,
-    String,
-    i64,
-    i64,
-    bool,
-    String,
-);
-
-pub(super) fn indexed_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedMessageRow> {
-    Ok((
-        row.get(0)?,
-        super::record_codec::projected(row, 0, MAXIMUM_SESSION_FACT_BYTES)?
-            .map(std::borrow::Cow::into_owned),
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-        row.get(6)?,
-        row.get(7)?,
-        row.get(8)?,
-        row.get(9)?,
-        row.get(10)?,
-        row.get(11)?,
-        row.get(12)?,
-        row.get(13)?,
-        row.get(14)?,
-        row.get(15)?,
-        row.get(16)?,
-        row.get(17)?,
-    ))
-}
-
-pub(super) fn decode_indexed_message(row: IndexedMessageRow) -> Result<StoreAgentMessage> {
-    let acceptance = decode_projected_json::<AgentControlRecord>(
-        "Agent message acceptance",
-        (row.0, row.1),
-        MAXIMUM_SESSION_FACT_BYTES,
-    )?;
-    let accepted_control_seq = decode_u64("message acceptance control sequence", row.6)?;
-    let accepted_timestamp_ms = decode_u64("acceptance timestamp", row.12)?;
-    if acceptance.seq() != accepted_control_seq
-        || acceptance.timestamp_ms() != accepted_timestamp_ms
-    {
-        return Err(StoreError::Corrupt(
-            "mailbox acceptance coordinates differ from its control".into(),
-        ));
-    }
-    let AgentControlRecordBody::MessageAccepted { message, .. } = acceptance.into_body() else {
-        return Err(StoreError::Corrupt(
-            "mailbox acceptance is not a message control".into(),
-        ));
-    };
-    if row.17 != message.message_id.as_str() {
-        return Err(StoreError::Corrupt(
-            "mailbox identity differs from its acceptance".into(),
-        ));
-    }
-    let encoded_message_bytes = message
-        .encoded_len()
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    if encoded_message_bytes > MAXIMUM_STORE_MAILBOX_PAGE_BYTES {
-        return Err(StoreError::Corrupt(
-            "Agent message exceeds mailbox byte capacity".into(),
-        ));
-    }
-    if row.2 != message_source_name(&message.source) {
-        return Err(StoreError::Corrupt(
-            "mailbox source discriminator differs from its typed message".into(),
-        ));
-    }
-    if row.16 != (message.options != rsi_agent_session_protocol::MessageOptions::default()) {
-        return Err(StoreError::Corrupt(
-            "mailbox option presence differs from its typed message".into(),
-        ));
-    }
-    let target = match row.4.as_str() {
-        "next_turn" => MessageTarget::NextTurn,
-        "next_step" => MessageTarget::NextStep,
-        _ => return Err(StoreError::Corrupt("mailbox target is invalid".into())),
-    };
-    let state = decode_projected_json::<StoreAgentMessageState>(
-        "Agent message state",
-        (row.8, row.9),
-        MAXIMUM_INDEXED_MESSAGE_STATE_BYTES,
-    )?;
-    if row.7 != message_state_name(&state) {
-        return Err(StoreError::Corrupt(
-            "mailbox state discriminator differs from its typed state".into(),
-        ));
-    }
-    Ok(StoreAgentMessage {
-        queue_slot: rsi_agent_session_protocol::QueueSlot {
-            id: rsi_agent_session_protocol::QueueSlotId::new(row.13)
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-            timestamp_ms: decode_u64("queue timestamp", row.14)?,
-            control_seq: decode_u64("queue control", row.15)?,
-        },
-        delivery: match row.10.as_str() {
-            "next_turn" => rsi_agent_session_protocol::MessageDelivery::NextTurn,
-            "next_step" => rsi_agent_session_protocol::MessageDelivery::NextStep,
-            "steer" => rsi_agent_session_protocol::MessageDelivery::Steer,
-            _ => return Err(StoreError::Corrupt("invalid message delivery".into())),
-        },
-        bound_turn_id: row
-            .11
-            .map(TurnId::new)
-            .transpose()
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-        accepted_timestamp_ms,
-        message,
-        encoded_message_bytes,
-        root_session_id: SessionId::new(row.3)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-        target,
-        wake_required: row.5,
-        accepted_control_seq,
-        state,
-    })
 }
 
 pub(super) fn decode_message_source(
@@ -1210,7 +1620,7 @@ pub(super) fn admit_append(
         });
     }
     match (existing, batch.header.as_ref()) {
-        (None, Some(header)) => insert_session(transaction, header, references),
+        (None, Some(header)) => insert_session(transaction, header, references).map(|_| ()),
         (None, None) => Err(StoreError::NotFound(batch.session_id.as_str().into())),
         (Some((fact, control)), header) => admit_existing_header(
             transaction,
@@ -1240,7 +1650,8 @@ pub(super) fn insert_session(
     transaction: &Transaction<'_>,
     header: &SessionHeader,
     references: &super::reference_index::Writer<'_>,
-) -> Result<()> {
+) -> Result<String> {
+    let header_json = references.header(header)?;
     transaction
         .execute(
             "INSERT INTO sessions
@@ -1250,14 +1661,14 @@ pub(super) fn insert_session(
             params![
                 header.session_id().as_str(),
                 sqlite_u64("session creation timestamp", header.created_at_ms())?,
-                references.header(header)?,
+                &header_json,
                 hex::encode(EMPTY_FACT_PREFIX_DIGEST),
                 super::activity::coordinates_key(header.coordinates())?,
             ],
         )
         .map_err(sql_error)?;
     let Some(origin) = header.fork_origin() else {
-        return Ok(());
+        return Ok(header_json);
     };
     let (parent, _) = read_session_header_row(transaction, origin.parent.session_id())?;
     rsi_agent_store_protocol::validate_agent_parent(header, &parent)?;
@@ -1290,12 +1701,17 @@ pub(super) fn insert_session(
                 origin.parent.session_id().as_str(),
                 path_json,
                 &origin.task_name,
-                encode_json("execution owner", &header.execution_owner().ok_or_else(|| StoreError::Invalid("child execution owner is absent".into()))?)?,
+                encode_json(
+                    "execution owner",
+                    &header
+                        .execution_owner()
+                        .ok_or_else(|| StoreError::Invalid("child execution owner is absent".into()))?
+                )?,
             ],
         )
         .map_err(sql_error)?;
     if inserted == 1 {
-        return Ok(());
+        return Ok(header_json);
     }
     let path_exists: bool = transaction
         .query_row(
@@ -1322,181 +1738,84 @@ pub(super) fn derived_session_root(
     ))
 }
 
-pub(super) const MODEL_COORDINATE_LOOKUP: &str = "SELECT 1 FROM facts WHERE session_id = ?1 AND json_extract(fact_json, '$.effect_id') = ?2 AND turn_id = ?4
-             AND json_extract(fact_json, '$.type') = ?3
-             AND json_extract(fact_json, '$.type') IN ('model_intent', 'model_started', 'model_attempt_settled')";
-
-#[test]
-fn model_coordinate_lookup_uses_the_unique_expression_index() {
-    let connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(
-            crate::EXPECTED_TABLES
-                .iter()
-                .find(|(name, _)| *name == "facts")
-                .unwrap()
-                .1,
-        )
-        .unwrap();
-    connection
-        .execute_batch(
-            crate::EXPECTED_INDEXES
-                .iter()
-                .find(|(name, _)| *name == "model_effect_coordinates")
-                .unwrap()
-                .1,
-        )
-        .unwrap();
-    let mut query = connection
-        .prepare(&format!("EXPLAIN QUERY PLAN {MODEL_COORDINATE_LOOKUP}"))
-        .unwrap();
-    let details = query
-        .query_map(
-            params!["session", "effect", "model_started", "turn"],
-            |row| row.get::<_, String>(3),
-        )
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    assert!(
-        details
-            .iter()
-            .any(|detail| detail.contains("SEARCH facts USING")
-                && detail.contains("model_effect_coordinates")),
-        "{details:?}"
-    );
-}
-
-fn insert_fact(
-    transaction: &Transaction<'_>,
-    session_id: &SessionId,
-    fact: &SessionFact,
-    references: &super::reference_index::Writer<'_>,
-    prefix: [u8; 32],
-) -> Result<[u8; 32]> {
-    if let SessionFactBody::ManualCompaction {
-        command_id,
-        effect_id,
-        event,
-    } = fact.body()
-    {
-        let valid = if let Some(stage) = event.predecessor() {
-            transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM facts WHERE session_id=?1 AND seq=?2
-                 AND fact_kind='command' AND command_id=?3 AND json_extract(fact_json,'$.effect_id')=?4
-                 AND json_extract(fact_json,'$.event.stage')=?5)",
-                params![session_id.as_str(), sqlite_u64("previous command sequence", fact.seq()-1)?, command_id.as_str(), effect_id.as_str(), stage],
-                |row| row.get::<_, bool>(0),
-            ).map_err(sql_error)?
-        } else {
-            matches!(event, rsi_agent_session_protocol::ManualCompactionEvent::Prepared(prepared) if &prepared.plan.session == session_id)
-                && !transaction.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE session_id=?1 AND terminal_seq IS NULL)", [session_id.as_str()], |row| row.get::<_, bool>(0)).map_err(sql_error)?
-        };
-        if !valid {
-            return Err(StoreError::Invalid(
-                "invalid standalone compaction boundary".into(),
-            ));
-        }
-    }
-    let (json, next) = rsi_agent_session_protocol::encode_fact_with_prefix_digest(prefix, fact)
-        .map_err(|error| StoreError::Invalid(error.to_string()))?;
-    insert_fact_row(transaction, session_id, fact, references, None, json)?;
-    update_turn_index(transaction, session_id, fact)?;
-    Ok(next)
-}
-
-fn insert_fact_row(
-    transaction: &Transaction<'_>,
-    session_id: &SessionId,
-    fact: &SessionFact,
-    references: &super::reference_index::Writer<'_>,
-    acceptance: Option<u64>,
-    json: String,
-) -> Result<()> {
-    references.fact(fact)?;
-    let encoded = super::fact_storage::pack(fact, acceptance, json)?;
-    let logical_bytes = (acceptance.is_some() || encoded.frame.is_some())
-        .then(|| i64::try_from(fact.encoded_len()).expect("bounded Fact length"));
-    let inserted = transaction
-        .prepare_cached(
-            "INSERT INTO facts (session_id, seq, turn_id, fact_kind, fact_json, acceptance_control_seq, logical_bytes, intent_purpose, fact_frame)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(session_id, turn_id, json_extract(fact_json, '$.effect_id'), json_extract(fact_json, '$.type'))
-             WHERE json_extract(fact_json, '$.type') IN ('model_intent', 'model_started', 'model_attempt_settled')
-             DO NOTHING",
-        )
-        .map_err(sql_error)?
-        .execute(params![
-            session_id.as_str(),
-            sqlite_u64("fact sequence", fact.seq())?,
-            fact.body().turn_id().map(TurnId::as_str),
-            fact_index_kind(fact.body()),
-            encoded.json.as_ref(),
-            acceptance.map(|seq| sqlite_u64("claim acceptance", seq)).transpose()?,
-            logical_bytes,
-            super::fact_storage::intent_purpose(fact.body()),
-            encoded.frame,
-        ])
-        .map_err(sql_error)?;
-    if inserted == 0 {
-        return Err(StoreError::Invalid(
-            "duplicate model effect coordinate".into(),
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn update_turn_index(
     transaction: &Transaction<'_>,
     session_id: &SessionId,
+    index: &mut SessionIndex,
     fact: &SessionFact,
-) -> Result<()> {
+    terminal_digest_hex: Option<&str>,
+) -> Result<u32> {
     let Some((role, turn_id)) = rsi_agent_store_protocol::store_fact_turn_role(fact.body()) else {
-        return Ok(());
+        return Ok(FactEntryMeta::NO_TURN);
     };
-    let changed = match role {
-        StoreFactTurnRole::Acceptance => transaction
-            .execute(
-                "INSERT OR IGNORE INTO turns
-                 (session_id, turn_id, accepted_seq, terminal_seq, terminal_prefix_sha256)
-                 VALUES (?1, ?2, ?3, NULL, NULL)",
-                params![
-                    session_id.as_str(),
-                    turn_id.as_str(),
-                    sqlite_u64("turn acceptance sequence", fact.seq())?,
-                ],
-            )
-            .map_err(sql_error)?,
-        StoreFactTurnRole::Terminal => transaction
-            .execute(
-                "UPDATE turns SET terminal_seq = ?1
-                 WHERE session_id = ?2 AND turn_id = ?3 AND terminal_seq IS NULL",
-                params![
-                    sqlite_u64("turn terminal sequence", fact.seq())?,
-                    session_id.as_str(),
-                    turn_id.as_str(),
-                ],
-            )
-            .map_err(sql_error)?,
-        StoreFactTurnRole::Event => transaction
-            .query_row(
-                "SELECT EXISTS(
-                   SELECT 1 FROM turns
-                   WHERE session_id = ?1 AND turn_id = ?2 AND terminal_seq IS NULL
-                 )",
-                params![session_id.as_str(), turn_id.as_str()],
-                |row| row.get::<_, bool>(0),
-            )
-            .map(usize::from)
-            .map_err(sql_error)?,
-    };
-    if changed == 1 {
-        return Ok(());
+    match role {
+        StoreFactTurnRole::Acceptance => {
+            if index.find_turn(turn_id.as_str()).is_some() {
+                return Err(StoreError::Corrupt(role.rejected_message().into()));
+            }
+            let changed = transaction
+                .execute(
+                    "INSERT OR IGNORE INTO open_turns (session_id, accepted_seq, turn_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![
+                        session_id.as_str(),
+                        sqlite_u64("turn acceptance sequence", fact.seq())?,
+                        turn_id.as_str(),
+                    ],
+                )
+                .map_err(sql_error)?;
+            if changed != 1 {
+                return Err(StoreError::Corrupt(role.rejected_message().into()));
+            }
+            let ord = u32::try_from(index.turns.len())
+                .map_err(|_| StoreError::Invalid("turn count exceeds u32".into()))?;
+            index.turns.push(IndexedTurn {
+                turn_id: turn_id.to_string(),
+                accepted_seq: fact.seq(),
+                terminal_seq: None,
+                terminal_prefix_sha256: None,
+                terminal_control_seq: None,
+            });
+            Ok(ord)
+        }
+        StoreFactTurnRole::Terminal => {
+            let changed = transaction
+                .execute(
+                    "DELETE FROM open_turns WHERE session_id = ?1 AND turn_id = ?2",
+                    params![session_id.as_str(), turn_id.as_str()],
+                )
+                .map_err(sql_error)?;
+            let Some((ord, entry)) = index.find_turn_mut(turn_id.as_str()) else {
+                return Err(StoreError::Corrupt(role.rejected_message().into()));
+            };
+            if changed != 1 || entry.terminal_seq.is_some() || fact.seq() <= entry.accepted_seq {
+                return Err(StoreError::Corrupt(role.rejected_message().into()));
+            }
+            entry.terminal_seq = Some(fact.seq());
+            entry.terminal_prefix_sha256 = terminal_digest_hex.map(str::to_owned);
+            Ok(u32::try_from(ord).expect("bounded turn ordinal"))
+        }
+        StoreFactTurnRole::Event => {
+            let open_in_sql: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM open_turns WHERE session_id = ?1 AND turn_id = ?2)",
+                    params![session_id.as_str(), turn_id.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)?;
+            let Some((ord, entry)) = index.find_turn(turn_id.as_str()) else {
+                return Err(StoreError::Corrupt(role.rejected_message().into()));
+            };
+            if !open_in_sql || entry.terminal_seq.is_some() || fact.seq() <= entry.accepted_seq {
+                return Err(StoreError::Corrupt(role.rejected_message().into()));
+            }
+            Ok(u32::try_from(ord).expect("bounded turn ordinal"))
+        }
     }
-    Err(StoreError::Corrupt(role.rejected_message().into()))
 }
 
 pub(super) fn append_facts(
+    root: &Path,
     transaction: &Transaction<'_>,
     batch: &AppendBatch,
     references: &super::reference_index::Writer<'_>,
@@ -1506,32 +1825,76 @@ pub(super) fn append_facts(
         .last()
         .expect("validated append is nonempty")
         .seq();
-    let previous = transaction
-        .query_row(
-            "SELECT fact_prefix_sha256 FROM sessions WHERE session_id = ?1",
-            [batch.session_id.as_str()],
-            |row| bounded_text(row, 0, 64),
-        )
-        .map_err(sql_error)?;
-    let mut fact_prefix_digest = decode_sha256("Fact-prefix digest", &previous)?;
+    let mut state = session_log::load_any_session_log_state(transaction, &batch.session_id)?;
+    let mut fact_prefix_digest = decode_sha256("Fact-prefix digest", &state.fact_prefix_sha256)?;
+    let mut loaded_effect_turns = BTreeSet::new();
+    let mut seen_model_effects = BTreeSet::new();
+    let mut records = Vec::with_capacity(batch.facts.len());
+
     for fact in &batch.facts {
-        fact_prefix_digest = insert_fact(
+        ensure_unique_model_effects_for_turn(
+            root,
+            &batch.session_id,
+            &state,
+            &mut loaded_effect_turns,
+            &mut seen_model_effects,
+            fact,
+        )?;
+        validate_and_record_compaction_fact(
             transaction,
             &batch.session_id,
+            &mut state.index,
             fact,
-            references,
-            fact_prefix_digest,
         )?;
+        references.fact(fact)?;
+        let (json, next) =
+            rsi_agent_session_protocol::encode_fact_with_prefix_digest(fact_prefix_digest, fact)
+                .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        fact_prefix_digest = next;
+        let turn_ord = update_turn_index(
+            transaction,
+            &batch.session_id,
+            &mut state.index,
+            fact,
+            None,
+        )?;
+        let logical_bytes =
+            u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
+        records.push(RawLogRecord::Fact {
+            seq: fact.seq(),
+            meta: FactEntryMeta(logical_bytes, turn_ord, 0),
+            physical_json: json,
+        });
     }
+
+    session_log::append_records_to_state(
+        root,
+        &batch.session_id,
+        &state.header_json,
+        &mut state.log_bytes,
+        &mut state.index,
+        &mut state.tail_frame,
+        records,
+        false,
+    )?;
+    let encoded_index = session_log::encode_session_index(&state.index)?;
     let changed = transaction
         .execute(
-            "UPDATE sessions SET durable_seq = ?1, fact_prefix_sha256 = ?2
+            "UPDATE sessions
+             SET durable_seq = ?1,
+                 fact_prefix_sha256 = ?2,
+                 log_bytes = ?5,
+                 session_index = ?6,
+                 tail_frame = ?7
              WHERE session_id = ?3 AND durable_seq = ?4",
             params![
                 sqlite_u64("durable sequence", durable_seq)?,
                 hex::encode(fact_prefix_digest),
                 batch.session_id.as_str(),
                 sqlite_u64("expected sequence", batch.expected_seq)?,
+                sqlite_u64("session log bytes", state.log_bytes)?,
+                encoded_index,
+                state.tail_frame,
             ],
         )
         .map_err(sql_error)?;
@@ -1540,5 +1903,6 @@ pub(super) fn append_facts(
             "SQLite lost a transaction-local append predicate".into(),
         ));
     }
+    let _ = decode_json::<serde_json::Value>;
     Ok(durable_seq)
 }

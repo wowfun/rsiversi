@@ -6,6 +6,9 @@ use rsi_agent_store_sqlite::SqliteStore;
 use rsi_ai_protocol::ModelRef;
 use rsi_sandbox::SandboxMode;
 
+#[path = "common/log_tamper.rs"]
+mod log_tamper;
+
 fn header() -> SessionHeader {
     SessionHeader::new_local(
         SessionId::new("generations").unwrap(),
@@ -83,12 +86,12 @@ async fn missing_generation_index_is_rejected_by_cold_reads_and_offline_verifica
     rsi_agent_testkit::assert_generation_store_contract(&store, header(), accepted()).await;
     drop(store);
     let connection = rusqlite::Connection::open(root.join("sessions.sqlite3")).unwrap();
-    connection
-        .execute(
-            "DELETE FROM generation_selections WHERE control_seq = 2",
-            [],
-        )
-        .unwrap();
+    log_tamper::mutate_index_json(&connection, "generations", |idx| {
+        idx["generation_selections"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v.as_u64() != Some(2));
+    });
     drop(connection);
     let store = SqliteStore::open(&root).unwrap();
     assert!(matches!(
@@ -106,18 +109,31 @@ async fn missing_generation_index_is_rejected_by_cold_reads_and_offline_verifica
 
 #[tokio::test]
 async fn invalid_membership_index_is_rejected_by_cold_reads_and_offline_verification() {
-    for tamper in [
-        "UPDATE domain_membership_cuts SET names_json='[\"fabricated\"]' WHERE control_seq=2",
-        "DELETE FROM domain_membership_cuts WHERE control_seq=2",
-        "INSERT INTO domain_membership_cuts(session_id, control_seq, names_json) VALUES('generations', 5, '[]')",
-    ] {
+    for case in 0..3_u8 {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().join("store");
         let store = SqliteStore::open(&root).unwrap();
         rsi_agent_testkit::assert_generation_store_contract(&store, header(), accepted()).await;
         drop(store);
         let connection = rusqlite::Connection::open(root.join("sessions.sqlite3")).unwrap();
-        connection.execute(tamper, []).unwrap();
+        log_tamper::mutate_index_json(&connection, "generations", |idx| {
+            let cuts = idx["domain_memberships"].as_array_mut().unwrap();
+            match case {
+                0 => {
+                    for entry in cuts.iter_mut() {
+                        if entry[0].as_u64() == Some(2) {
+                            entry[1] = serde_json::json!(["fabricated"]);
+                        }
+                    }
+                }
+                1 => {
+                    cuts.retain(|entry| entry[0].as_u64() != Some(2));
+                }
+                _ => {
+                    cuts.push(serde_json::json!([5, []]));
+                }
+            }
+        });
         drop(connection);
         let store = SqliteStore::open(&root).unwrap();
         assert!(matches!(
@@ -292,14 +308,7 @@ async fn purging_history_releases_explicit_roots_without_loading_removed_plugins
     drop(store);
     SqliteStore::verify(&root).unwrap();
     let connection = rusqlite::Connection::open(root.join("sessions.sqlite3")).unwrap();
-    for table in [
-        "generation_selections",
-        "domain_membership_cuts",
-        "domain_heads",
-        "domain_versions",
-        "domain_requests",
-        "domain_removals",
-    ] {
+    for table in ["domain_heads", "sessions"] {
         let count: i64 = connection
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -307,6 +316,7 @@ async fn purging_history_releases_explicit_roots_without_loading_removed_plugins
             .unwrap();
         assert_eq!(count, 0, "{table}");
     }
+    assert!(!log_tamper::session_log_path(&root, "generations").exists());
 }
 
 #[tokio::test]
@@ -370,17 +380,16 @@ async fn unchanged_large_state_is_stored_once_across_generation_history() {
     assert_eq!(current.states[0].snapshot, state);
     drop(store);
     let connection = rusqlite::Connection::open(root.join("sessions.sqlite3")).unwrap();
-    let (versions, bytes): (i64, i64) = connection.query_row("SELECT (SELECT COUNT(*) FROM domain_versions), (SELECT SUM(length(CAST(control_json AS BLOB))) FROM agent_controls)", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    let idx = log_tamper::read_index_json(&connection, "generations");
+    let versions = idx["domain_versions"]["large"].as_array().unwrap().len();
     assert_eq!(versions, 1);
-    let memberships: i64 = connection
-        .query_row("SELECT COUNT(*) FROM domain_membership_cuts", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
+    let memberships = idx["domain_memberships"].as_array().unwrap().len();
     assert_eq!(
         memberships, 1,
         "unchanged names must not duplicate membership cuts"
     );
+    let (_, raw_controls) = log_tamper::load_raw_records(&root, &connection, "generations");
+    let bytes: usize = raw_controls.iter().map(|c| c.json.len()).sum();
     assert!(
         bytes < 300 * 1024,
         "unchanged payload was duplicated: {bytes}"

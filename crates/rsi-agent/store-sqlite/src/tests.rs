@@ -36,6 +36,9 @@ mod claim_storage;
 #[path = "tests/claim_storage_bench.rs"]
 mod claim_storage_bench;
 #[cfg(any(unix, windows))]
+#[path = "tests/log_tamper.rs"]
+mod log_tamper;
+#[cfg(any(unix, windows))]
 #[path = "tests/mailbox_summary.rs"]
 mod mailbox_summary;
 #[cfg(any(unix, windows))]
@@ -44,61 +47,88 @@ mod maintenance;
 
 #[tokio::test]
 async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
-    for mutation in [
-        None,
-        Some("UPDATE agent_controls SET fact_seq = 0 WHERE seq = 2"),
-        Some("UPDATE agent_controls SET fact_seq = 3 WHERE seq = 2"),
-        Some("DELETE FROM agent_controls WHERE seq = 1"),
-        Some("DELETE FROM agent_controls WHERE seq = 2"),
-        Some("DELETE FROM agent_controls WHERE seq = 3"),
-        Some("UPDATE sessions SET control_seq = 2"),
-        Some("UPDATE sessions SET control_seq = 4"),
-        Some(
-            "UPDATE agent_controls SET control_payload = json_set(control_json, '$.seq', 4) WHERE seq = 3",
-        ),
-    ] {
+    for case in 0..9_u8 {
         let root = private_tempdir();
         let header = test_header("control-cuts");
+        let id = header.session_id();
         let store = SqliteStore::open(root.path()).unwrap();
         rsi_agent_testkit::assert_control_fact_order(&store, header.clone()).await;
         drop(store);
-        if let Some(sql) = mutation {
+        if case > 0 {
             let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-            connection
-                .pragma_update(None, "foreign_keys", false)
-                .unwrap();
-            connection.execute_batch(sql).unwrap();
+            let (facts, mut controls) = log_tamper::load_raw_records(root.path(), &connection, id);
+            match case {
+                1 => {
+                    controls[1].fact_seq = 0;
+                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                }
+                2 => {
+                    controls[1].fact_seq = 3;
+                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                }
+                3 => {
+                    controls.remove(0);
+                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                }
+                4 => {
+                    controls.remove(1);
+                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                }
+                5 => {
+                    controls.remove(2);
+                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                }
+                6 => {
+                    connection
+                        .execute("UPDATE sessions SET control_seq = 2", [])
+                        .unwrap();
+                }
+                7 => {
+                    connection
+                        .execute("UPDATE sessions SET control_seq = 4", [])
+                        .unwrap();
+                }
+                _ => {
+                    let mut c3: serde_json::Value = serde_json::from_str(&controls[2].json).unwrap();
+                    c3["seq"] = serde_json::json!(4);
+                    controls[2].json = serde_json::to_string(&c3).unwrap();
+                    controls[2].encoded_bytes = controls[2].json.len() as u32;
+                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                }
+            }
         }
         let store = SqliteStore::open(root.path()).unwrap();
         let page = store
             .read_controls(
-                header.session_id(),
+                id,
                 0,
                 4,
                 rsi_agent_store_protocol::MAXIMUM_STORE_CONTROL_PAGE_BYTES,
             )
             .await;
-        if let Some(sql) = mutation {
-            if sql == "UPDATE sessions SET control_seq = 2" {
-                assert_eq!(page.unwrap().fact_cursors, [1, 1]);
+        if case > 0 {
+            if case == 6 {
+                // In Schema 63, `read_controls` also checks `index.control_count() == durable_seq`,
+                // so a truncated `sessions.control_seq` fails closed immediately as corruption!
+                assert!(matches!(page, Err(StoreError::Corrupt(_))));
             } else {
                 assert!(
                     matches!(page, Err(StoreError::Corrupt(_))),
-                    "accepted {sql}"
+                    "accepted case {case}"
                 );
             }
             assert!(
                 matches!(
-                    store.prepare_session(header.session_id()).await,
+                    store.prepare_session(id).await,
                     Err(StoreError::Corrupt(_))
                 ),
-                "prepared {sql}"
+                "prepared case {case}"
             );
         } else {
             assert_eq!(page.unwrap().fact_cursors, [1, 1, 2]);
         }
         drop(store);
-        assert_eq!(SqliteStore::verify(root.path()).is_ok(), mutation.is_none());
+        assert_eq!(SqliteStore::verify(root.path()).is_ok(), case == 0);
     }
 }
 
@@ -108,8 +138,7 @@ async fn cold_control_replay_scans_canonical_rows_once() {
     static SCANS: AtomicU64 = AtomicU64::new(0);
     fn trace(event: TraceEvent<'_>) {
         if let TraceEvent::Profile(statement, _) = event
-            // The Header also contains an indexed cwd subquery, skipped for this Session.
-            && statement.sql().rsplit_once("FROM ").is_some_and(|(_, from)| from.starts_with("agent_controls "))
+            && statement.sql().contains("session_index")
         {
             SCANS.fetch_add(1, Ordering::Relaxed);
         }
@@ -134,8 +163,9 @@ async fn cold_control_replay_scans_canonical_rows_once() {
     assert_eq!(
         SCANS.load(Ordering::Relaxed),
         1,
-        "cold proof must check control continuity and anchors in its canonical replay"
+        "cold proof must load session_index once and replay canonical controls once"
     );
+    assert_eq!(store.inner.control_decodes.load(Ordering::Relaxed), 3);
 }
 
 #[cfg(windows)]
@@ -338,7 +368,7 @@ async fn previous_session_format_is_rejected_without_rewriting_database_bytes() 
 fn integrity_check_reports_the_actual_bounded_sqlite_failure() {
     let connection = Connection::open_in_memory().unwrap();
     connection.execute_batch("CREATE TABLE broken (value INTEGER CHECK(value > 0)); PRAGMA ignore_check_constraints = ON; INSERT INTO broken VALUES (-1); PRAGMA ignore_check_constraints = OFF;").unwrap();
-    let error = validation::validate_database(&connection).unwrap_err();
+    let error = validation::validate_database(Path::new(""), &connection).unwrap_err();
     assert!(
         matches!(&error, StoreError::Corrupt(message) if message.contains("CHECK constraint failed in broken")),
         "{error}"
@@ -750,12 +780,17 @@ async fn control_projection_replay_enforces_the_individual_control_bound() {
         },
     )
     .unwrap();
-    writer.execute("INSERT INTO agent_controls (session_id,seq,control_payload,fact_seq) VALUES (?1,1,?2 || printf('%*s',?3,''),0)",
-        params![header.session_id().as_str(), serde_json::to_string(&record).unwrap(), i64::try_from(MAXIMUM_SESSION_FACT_BYTES).unwrap()]).unwrap();
-    writer
-        .execute("UPDATE sessions SET control_seq = 1", [])
-        .unwrap();
-    let result = crate::validation::validate_session(writer, header.session_id());
+    let mut oversized_json = serde_json::to_string(&record).unwrap();
+    oversized_json.extend(std::iter::repeat_n(' ', MAXIMUM_SESSION_FACT_BYTES));
+    log_tamper::append_raw_control(
+        root.path(),
+        writer,
+        header.session_id(),
+        1,
+        0,
+        &oversized_json,
+    );
+    let result = crate::validation::validate_session(root.path(), writer, header.session_id());
     assert!(
         matches!(result, Err(StoreError::Corrupt(message)) if message.contains("encoded bytes")),
         "activation projection admitted an individually oversized control"
@@ -1076,6 +1111,7 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
         .unwrap();
 
     let database = root.path().join("sessions.sqlite3");
+    let writer_root = root.path().to_path_buf();
     let writer_session = session_id.clone();
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -1093,7 +1129,7 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
         };
         let references = reference_index::Writer::new(&transaction, &batch.session_id).unwrap();
         admit_append(&transaction, &batch, &references).unwrap();
-        append_facts(&transaction, &batch, &references).unwrap();
+        append_facts(&writer_root, &transaction, &batch, &references).unwrap();
         entered_tx.send(()).unwrap();
         release_rx.recv().unwrap();
         transaction.commit().unwrap();
@@ -1248,7 +1284,7 @@ fn null_schema_definition_is_corruption() {
     let root = private_tempdir();
     drop(SqliteStore::open(root.path()).unwrap());
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    connection.execute_batch("PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql=NULL WHERE type='index' AND name='agent_messages_pending'").unwrap();
+    connection.execute_batch("PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql=NULL WHERE type='index' AND name='cas_deletions_pending'").unwrap();
     drop(connection);
     assert!(matches!(
         SqliteStore::open(root.path()),
@@ -1291,7 +1327,7 @@ async fn missing_subtree_session_is_corruption() {
 fn schema_literals_are_compared_without_normalization() {
     for (kind, name, literal) in [
         ("table", "active_activations", "running"),
-        ("index", "agent_messages_pending", "pending"),
+        ("index", "cas_deletions_pending", "deleting"),
     ] {
         for replacement in [
             literal.to_uppercase(),
@@ -1336,8 +1372,8 @@ fn schema_literals_are_compared_without_normalization() {
 #[cfg(unix)]
 async fn cold_subtree_and_quiescence_reject_a_descendant_missing_its_indexes() {
     for table in [
-        "turns",
-        "agent_messages",
+        "open_turns",
+        "pending_messages",
         "ready_messages",
         "active_activations",
     ] {
@@ -1419,6 +1455,7 @@ async fn cold_subtree_and_quiescence_reject_a_descendant_missing_its_indexes() {
         assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 2);
         drop(store);
         let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+        connection.pragma_update(None, "foreign_keys", false).unwrap();
         connection
             .execute(
                 &format!("DELETE FROM {table} WHERE session_id=?1"),
@@ -1748,23 +1785,8 @@ async fn control_pages_admit_stored_lengths_before_materializing_the_next_body()
             .unwrap();
             let mut json = serde_json::to_string(&record).unwrap();
             json.extend(std::iter::repeat_n(' ', 32 * 1024 * 1024));
-            writer
-                .execute(
-                    "INSERT INTO agent_controls (session_id,seq,control_payload,fact_seq) VALUES (?1,?2,?3,0)",
-                    params![
-                        header.session_id().as_str(),
-                        i64::try_from(seq).unwrap(),
-                        json
-                    ],
-                )
-                .unwrap();
+            log_tamper::append_raw_control(root.path(), writer, header.session_id(), seq, 0, &json);
         }
-        writer
-            .execute(
-                "UPDATE sessions SET control_seq=2 WHERE session_id=?1",
-                [header.session_id().as_str()],
-            )
-            .unwrap();
     }
     let page = store
         .read_controls(
@@ -2167,13 +2189,24 @@ async fn cold_control_replay_decodes_each_record_once() {
         database
             .execute_batch("PRAGMA foreign_keys = ON; DELETE FROM ready_messages")
             .unwrap();
-        database.execute("INSERT INTO ready_messages SELECT ?1, ?1, printf('excess-%04d', seq), seq, seq, 'next_turn' FROM agent_controls WHERE session_id=?1 AND seq % 2 = 1 LIMIT ?2", params![id.as_str(), count]).unwrap();
+        database
+            .execute(
+                "WITH RECURSIVE cnt(seq) AS (
+                     SELECT 1 UNION ALL SELECT seq + 2 FROM cnt WHERE seq + 2 <= 500
+                 )
+                 INSERT INTO ready_messages
+                 SELECT ?1, ?1, printf('excess-%04d', seq), seq, seq, 'next_turn'
+                 FROM cnt LIMIT ?2",
+                params![id.as_str(), count],
+            )
+            .unwrap();
         let violations: i64 = database
             .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
                 row.get(0)
             })
             .unwrap();
         assert_eq!(violations, 0);
+        let _ = database.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
         drop(database);
         let store = SqliteStore::open(root.path()).unwrap();
         assert!(matches!(
@@ -2194,10 +2227,11 @@ async fn cold_control_replay_decodes_each_record_once() {
 #[cfg(unix)]
 async fn assert_one_header_read_for_control_validation(store: &SqliteStore, id: &SessionId) {
     let id = id.clone();
+    let root = Arc::clone(&store.inner.root);
     let reads = store
         .with_validation(move |connection| {
             crate::validation::HEADER_READS.set(0);
-            validate_session(connection, &id)?;
+            validate_session(&root, connection, &id)?;
             Ok(crate::validation::HEADER_READS.get())
         })
         .await
@@ -2805,11 +2839,9 @@ async fn cold_control_replay_rejects_an_out_of_range_fact_anchor_before_read_or_
         .unwrap();
     drop(store);
     let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    db.execute(
-        "UPDATE agent_controls SET fact_seq = 999 WHERE session_id = ?1 AND seq = 2",
-        [id.as_str()],
-    )
-    .unwrap();
+    let (facts, mut controls) = log_tamper::load_raw_records(root.path(), &db, &id);
+    controls[1].fact_seq = 999;
+    log_tamper::rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
     drop(db);
     let store = SqliteStore::open(root.path()).unwrap();
     assert!(matches!(
@@ -3396,8 +3428,8 @@ async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
     let connection = Connection::open(&database).unwrap();
     let (stored, decoded): (u32, u32) = connection
         .query_row(
-            "SELECT length(checkpoint_bytes), uncompressed_bytes FROM context_checkpoints",
-            [],
+            "SELECT ckpt_encoded_bytes, ckpt_uncompressed_bytes FROM sessions WHERE session_id=?1",
+            [id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
@@ -3410,15 +3442,18 @@ async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
         Err(StoreError::ReadCapacity)
     ));
     let selected = id.clone();
+    let writer_root = root.path().to_path_buf();
     let pool = rsi_api_protocol::ByteBudget::new(decoded).unwrap();
     let reading = pool.clone();
     let admission = rsi_api_protocol::ByteAdmission::new(move |length| {
         assert_eq!(length, decoded);
+        let (encoded_len, uncompressed_len) =
+            session_log::write_checkpoint_file(&writer_root, &selected, 2, b"replacement").unwrap();
         let writer = Connection::open(database).unwrap();
         writer
             .execute(
-                "UPDATE context_checkpoints SET checkpoint_bytes=?1, uncompressed_bytes=NULL WHERE session_id=?2",
-                params![b"replacement", selected.as_str()],
+                "UPDATE sessions SET ckpt_gen=2, ckpt_encoded_bytes=?1, ckpt_uncompressed_bytes=?2 WHERE session_id=?3",
+                params![i64::from(encoded_len), uncompressed_len.map(i64::from), selected.as_str()],
             )
             .unwrap();
         reading.reserve(length)
@@ -3443,8 +3478,11 @@ async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
         b"replacement"
     );
     connection
+        .execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    connection
         .execute(
-            "UPDATE context_checkpoints SET checkpoint_bytes=x'' WHERE session_id=?1",
+            "UPDATE sessions SET ckpt_encoded_bytes=0 WHERE session_id=?1",
             [id.as_str()],
         )
         .unwrap();
@@ -3464,11 +3502,14 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
     let id = seed_session(&store, "checkpoint-format").await;
     write_test_checkpoint(&store, &id, &[42; 1024]).await;
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    connection
+        .execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
     for length in [1023, 1025] {
         connection
             .execute(
-                "UPDATE context_checkpoints SET uncompressed_bytes=?1",
-                [length],
+                "UPDATE sessions SET ckpt_uncompressed_bytes=?1 WHERE session_id=?2",
+                params![length, id.as_str()],
             )
             .unwrap();
         assert!(matches!(
@@ -3485,8 +3526,8 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
     ] {
         connection
             .execute(
-                "UPDATE context_checkpoints SET uncompressed_bytes=?1",
-                [length],
+                "UPDATE sessions SET ckpt_uncompressed_bytes=?1 WHERE session_id=?2",
+                params![length, id.as_str()],
             )
             .unwrap();
         let refuse = rsi_api_protocol::ByteAdmission::new(|_| {
@@ -3497,10 +3538,19 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
             Err(StoreError::Corrupt(_))
         ));
     }
+    let ckpt_gen: i64 = connection
+        .query_row(
+            "SELECT ckpt_gen FROM sessions WHERE session_id=?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let ckpt_path = session_log::session_checkpoint_path(root.path(), &id, ckpt_gen as u64);
+    std::fs::write(&ckpt_path, [0x12, 0x34]).unwrap();
     connection
         .execute(
-            "UPDATE context_checkpoints SET checkpoint_bytes=x'1234', uncompressed_bytes=1024",
-            [],
+            "UPDATE sessions SET ckpt_encoded_bytes=2, ckpt_uncompressed_bytes=1024 WHERE session_id=?1",
+            [id.as_str()],
         )
         .unwrap();
     assert!(matches!(
@@ -3510,14 +3560,17 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
         Err(StoreError::Corrupt(_))
     ));
     write_test_checkpoint(&store, &id, b"raw").await;
-    let (bytes, length): (Vec<u8>, Option<i64>) = connection
+    let (next_gen, encoded_len, length): (i64, i64, Option<i64>) = connection
         .query_row(
-            "SELECT checkpoint_bytes, uncompressed_bytes FROM context_checkpoints",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            "SELECT ckpt_gen, ckpt_encoded_bytes, ckpt_uncompressed_bytes FROM sessions WHERE session_id=?1",
+            [id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(bytes, b"raw");
+    let raw_bytes =
+        std::fs::read(session_log::session_checkpoint_path(root.path(), &id, next_gen as u64)).unwrap();
+    assert_eq!(encoded_len, 3);
+    assert_eq!(raw_bytes, b"raw");
     assert_eq!(length, None);
     assert_eq!(
         store
@@ -3678,7 +3731,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
             if sql.trim_start().starts_with("SELECT") {
                 let mut reads = READS.get();
                 reads[0] += usize::from(sql.contains("FROM session_tombstones"));
-                reads[1] += usize::from(sql.contains("FROM sessions "));
+                reads[1] += usize::from(sql.contains("FROM sessions"));
                 READS.set(reads);
             }
         }
@@ -3698,6 +3751,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
             .unwrap();
         READS.set([0; 2]);
         let result = apply_atomic_sqlite_append(
+            root.path(),
             &transaction,
             AtomicSessionAppend {
                 session_id: header.session_id().clone(),
@@ -3721,25 +3775,13 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
 async fn domain_reads_query_only_the_selected_keys_and_reuse_their_common_control() {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     thread_local! {
-        static QUERIES: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+        static HEAD_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
     fn trace(event: TraceEvent<'_>) {
-        if let TraceEvent::Stmt(statement, _) = event {
-            let sql = statement.sql();
-            for (index, table) in [
-                "FROM domain_heads",
-                "FROM domain_versions",
-                "FROM agent_controls",
-            ]
-            .iter()
-            .enumerate()
-            {
-                if sql.contains(table) && !sql.starts_with("SELECT durable_seq,control_seq,") {
-                    let mut counts = QUERIES.get();
-                    counts[index] += 1;
-                    QUERIES.set(counts);
-                }
-            }
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement.sql().contains("FROM domain_heads")
+        {
+            HEAD_QUERIES.set(HEAD_QUERIES.get() + 1);
         }
     }
     let root = private_tempdir();
@@ -3765,11 +3807,15 @@ async fn domain_reads_query_only_the_selected_keys_and_reuse_their_common_contro
     connection
         .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
         .unwrap();
-    QUERIES.set([0; 3]);
+    HEAD_QUERIES.set(0);
+    crate::session_log::ADMITTED_CONTROL_DECODES.set(0);
     let metadata = domain::read_admission(&connection, &id).unwrap();
     assert_eq!(
-        QUERIES.get(),
-        [1, 0, 0],
+        (
+            HEAD_QUERIES.get(),
+            crate::session_log::ADMITTED_CONTROL_DECODES.get()
+        ),
+        (1, 0),
         "admission must not materialize canonical payloads"
     );
     let current = store.read_domain_states(&id, None, None).await.unwrap();
@@ -3785,17 +3831,21 @@ async fn domain_reads_query_only_the_selected_keys_and_reuse_their_common_contro
             .map(|state| state.head.clone())
             .collect::<Vec<_>>()
     );
-    for (domain_id, horizon, expected) in [
-        (Some("missing"), None, [0, 1, 0]),
-        (Some("b"), Some(1), [0, 1, 1]),
-        (None, None, [1, 0, 1]),
-        (None, Some(1), [0, 2, 1]),
+    for (domain_id, horizon, expected_heads, expected_decodes) in [
+        (Some("missing"), None, 0, 0),
+        (Some("b"), Some(1), 0, 1),
+        (None, None, 1, 1),
+        (None, Some(1), 0, 1),
     ] {
-        QUERIES.set([0; 3]);
-        domain::read_states(&connection, &id, horizon, domain_id).unwrap();
+        HEAD_QUERIES.set(0);
+        crate::session_log::ADMITTED_CONTROL_DECODES.set(0);
+        domain::read_states(root.path(), &connection, &id, horizon, domain_id).unwrap();
         assert_eq!(
-            QUERIES.get(),
-            expected,
+            (
+                HEAD_QUERIES.get(),
+                crate::session_log::ADMITTED_CONTROL_DECODES.get()
+            ),
+            (expected_heads, expected_decodes),
             "domain={domain_id:?}, horizon={horizon:?}"
         );
     }
@@ -3812,16 +3862,6 @@ async fn domain_reads_batch_distinct_controls_and_reject_missing_canonical_rows(
         DomainIdentity, DomainMutationSource, DomainRequestId, DomainRevision, DomainSnapshot,
         DomainStateCommit, DomainStateUpdate, DomainStateValue,
     };
-    thread_local! {
-        static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-    fn trace(event: rusqlite::trace::TraceEvent<'_>) {
-        if let rusqlite::trace::TraceEvent::Stmt(statement, _) = event
-            && statement.sql().contains("FROM agent_controls")
-        {
-            READS.set(READS.get() + 1);
-        }
-    }
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let header = test_header("domain-batch");
@@ -3891,16 +3931,10 @@ async fn domain_reads_batch_distinct_controls_and_reject_missing_canonical_rows(
             .await
             .unwrap();
     }
-    let mut connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    connection
-        .trace_v2(
-            rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
-            Some(trace),
-        )
-        .unwrap();
-    for horizon in [None, Some(1)] {
-        READS.set(0);
-        let page = domain::read_states(&connection, &session, horizon, None).unwrap();
+    let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    for (horizon, expected_decodes) in [(None, 2_usize), (Some(1), 1_usize)] {
+        crate::session_log::ADMITTED_CONTROL_DECODES.set(0);
+        let page = domain::read_states(root.path(), &connection, &session, horizon, None).unwrap();
         assert_eq!(
             page.states
                 .iter()
@@ -3915,31 +3949,58 @@ async fn domain_reads_batch_distinct_controls_and_reject_missing_canonical_rows(
                 .collect::<Vec<_>>(),
             [false, horizon.is_none(), false]
         );
-        assert_eq!(READS.get(), 1, "distinct controls must share one SQL query");
+        assert_eq!(
+            crate::session_log::ADMITTED_CONTROL_DECODES.get(),
+            expected_decodes,
+            "each referenced canonical control must decode once"
+        );
     }
-    connection
-        .execute_batch("PRAGMA foreign_keys = OFF")
-        .unwrap();
-    for mutation in [
-        "DELETE FROM agent_controls WHERE session_id = ?1 AND seq = 1",
-        "DELETE FROM agent_controls WHERE session_id = ?1 AND seq = 2",
-        "UPDATE agent_controls SET control_payload = json_set(control_json, '$.seq', 3) WHERE session_id = ?1 AND seq = 2",
-        "UPDATE agent_controls SET control_payload = json_set(control_json, '$.padding', hex(zeroblob(1048576))) WHERE session_id = ?1 AND seq = 2",
-    ] {
-        connection
-            .execute_batch("SAVEPOINT corrupt_domain")
-            .unwrap();
-        connection.execute(mutation, [session.as_str()]).unwrap();
+    drop(store);
+    let (base_facts, base_controls) =
+        log_tamper::load_raw_records(root.path(), &connection, &session);
+    for case in 0..4_u8 {
+        let mut controls = base_controls.clone();
+        match case {
+            0 => {
+                controls.remove(0);
+            }
+            1 => {
+                controls.remove(1);
+            }
+            2 => {
+                let mut c2: serde_json::Value = serde_json::from_str(&controls[1].json).unwrap();
+                c2["seq"] = serde_json::json!(3);
+                controls[1].json = serde_json::to_string(&c2).unwrap();
+                controls[1].encoded_bytes = controls[1].json.len() as u32;
+            }
+            _ => {
+                controls[1].json.extend(std::iter::repeat_n(' ', 2 * 1024 * 1024));
+                controls[1].encoded_bytes = controls[1].json.len() as u32;
+            }
+        }
+        log_tamper::rewrite_raw_records(
+            root.path(),
+            &connection,
+            &session,
+            case >= 2,
+            base_facts.clone(),
+            controls,
+        );
         assert!(
             matches!(
-                domain::read_states(&connection, &session, None, None),
+                domain::read_states(root.path(), &connection, &session, None, None),
                 Err(StoreError::Corrupt(_))
             ),
-            "{mutation}"
+            "case {case}"
         );
-        connection
-            .execute_batch("ROLLBACK TO corrupt_domain; RELEASE corrupt_domain")
-            .unwrap();
+        log_tamper::rewrite_raw_records(
+            root.path(),
+            &connection,
+            &session,
+            true,
+            base_facts.clone(),
+            base_controls.clone(),
+        );
     }
 }
 
@@ -4013,5 +4074,320 @@ async fn recent_page_uses_one_bounded_header_query() {
     assert_eq!(
         page.sessions[0].last_activity_ms,
         test_fact(1).timestamp_ms()
+    );
+}
+
+#[tokio::test]
+#[cfg(any(unix, windows))]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Full 45-turn session simulation measures exact closed Store directory footprint against DSH"
+)]
+async fn closed_45_turn_session_store_root_stays_under_dsh_byte_budget() {
+    use rsi_agent_session_protocol::{
+        ActivationOutcome, AgentMessageContent, EffectId, EvidenceUnavailable, MessageDelivery,
+        MessageOptions, ModelAttemptLog, ModelEventPurpose, ModelPurpose, RequestEvidence,
+        StepOutcome, TurnOutcome,
+    };
+    use rsi_ai_protocol::{
+        AiCapability, ContentDelta, ContentStart, FinishReason, LanguageEvent,
+        PreparedCallSnapshot, RetryPolicy,
+    };
+
+    fn directory_bytes(path: &Path) -> u64 {
+        let mut total = 0_u64;
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let ty = entry.file_type().unwrap();
+            if ty.is_dir() {
+                total += directory_bytes(&entry.path());
+            } else {
+                total += entry.metadata().unwrap().len();
+            }
+        }
+        total
+    }
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("dsh-45-turn-budget");
+    let id = header.session_id().clone();
+    let mut fact_seq = 0_u64;
+    let mut control_seq = 0_u64;
+
+    for turn_num in 1..=45_u64 {
+        let turn_id = TurnId::new(format!("turn-{turn_num:02}")).unwrap();
+        let step_id = StepId::new(format!("step-{turn_num:02}")).unwrap();
+        let act_id = ActivationId::new(format!("act-{turn_num:02}")).unwrap();
+        let msg_id = MessageId::new(format!("msg-{turn_num:02}")).unwrap();
+        let eff_id = EffectId::new(format!("eff-{turn_num:02}")).unwrap();
+        let user_text = format!(
+            "Turn {turn_num}: explain how Zstandard frame coalescing and 512-byte SQLite pages minimize session persistence."
+        );
+        let assistant_text = format!(
+            "Turn {turn_num} response: By coalescing active records into tail_frame up to 32 KiB and sealing checksummed Zstandard frames into <sha256>.log.zst while keeping sessions.sqlite3 on 512-byte pages with only active operational indexes, the 45-turn session stays far under DSH."
+        );
+
+        let message = AgentMessage {
+            message_id: msg_id.clone(),
+            source: AgentMessageSource::Human { attribution: None },
+            content: vec![AgentMessageContent::Text {
+                text: user_text.clone(),
+            }],
+            options: MessageOptions::default(),
+        };
+        store
+            .commit_agent(AtomicAgentCommit {
+                sessions: vec![AtomicSessionAppend {
+                    session_id: id.clone(),
+                    expected_fact_seq: fact_seq,
+                    expected_control_seq: control_seq,
+                    header: (turn_num == 1).then(|| header.clone()),
+                    facts: Vec::new(),
+                    controls: vec![
+                        AgentControlRecord::new(
+                            control_seq + 1,
+                            turn_num * 10,
+                            AgentControlRecordBody::MessageAccepted {
+                                message: message.clone(),
+                                root_session_id: id.clone(),
+                                delivery: MessageDelivery::NextTurn,
+                                bound_turn_id: None,
+                                target: MessageTarget::NextTurn,
+                                wake_required: true,
+                            },
+                        )
+                        .unwrap(),
+                        AgentControlRecord::new(
+                            control_seq + 2,
+                            turn_num * 10,
+                            AgentControlRecordBody::ActivationStarted {
+                                activation_id: act_id.clone(),
+                                root_session_id: id.clone(),
+                                parent_session_id: None,
+                                path: rsi_agent_session_protocol::AgentPath::root(),
+                            },
+                        )
+                        .unwrap(),
+                    ],
+                }],
+                required_active_activations: Vec::new(),
+                quiescent_descendants_of: None,
+            })
+            .await
+            .unwrap();
+        control_seq += 2;
+
+        let f_accepted = SessionFact::new(
+            fact_seq + 1,
+            turn_num * 10 + 1,
+            SessionFactBody::MessageTurnAccepted {
+                turn_id: turn_id.clone(),
+                activation_id: act_id.clone(),
+                message_ids: vec![msg_id.clone()],
+                model: None,
+                reasoning_effort: None,
+                sandbox: SandboxMode::WorkspaceWrite,
+                require_approval: false,
+            },
+        )
+        .unwrap();
+        let f_step_start = SessionFact::new(
+            fact_seq + 2,
+            turn_num * 10 + 2,
+            SessionFactBody::StepStarted {
+                turn_id: turn_id.clone(),
+                step_id: step_id.clone(),
+            },
+        )
+        .unwrap();
+        let f_claim = SessionFact::new(
+            fact_seq + 3,
+            turn_num * 10 + 3,
+            SessionFactBody::InputMessageClaimed {
+                turn_id: turn_id.clone(),
+                step_id: step_id.clone(),
+                source: message.claimed_source(),
+                content: message.content.clone(),
+            },
+        )
+        .unwrap();
+        let f_intent = SessionFact::new(
+            fact_seq + 4,
+            turn_num * 10 + 4,
+            SessionFactBody::ModelIntent {
+                turn_id: turn_id.clone(),
+                effect_id: eff_id.clone(),
+                snapshot: PreparedCallSnapshot {
+                    call_id: eff_id.as_str().into(),
+                    deployment_id: "deepseek".into(),
+                    provider_family: "openai-compatible".into(),
+                    capability: AiCapability::Language,
+                    model: "deepseek-chat".into(),
+                    protocol: "chat-completions".into(),
+                    transport: "https".into(),
+                    endpoint_fingerprint: "deepseek".into(),
+                    config_generation: 1,
+                    credential_source: None,
+                    retry_policy: RetryPolicy::default(),
+                    request_sha256: hex::encode(Sha256::digest(user_text.as_bytes())),
+                    language_settings: None,
+                },
+                purpose: ModelPurpose::Conversation,
+                price_quote: None,
+                evidence: RequestEvidence::Unavailable {
+                    reason: EvidenceUnavailable::NotCaptured,
+                },
+            },
+        )
+        .unwrap();
+        let f_settled = SessionFact::new(
+            fact_seq + 5,
+            turn_num * 10 + 5,
+            SessionFactBody::ModelAttemptSettled {
+                purpose: ModelEventPurpose::Conversation,
+                turn_id: turn_id.clone(),
+                effect_id: eff_id,
+                attempt: ModelAttemptLog::from_events(
+                    [
+                        LanguageEvent::ContentStarted {
+                            index: 0,
+                            content: ContentStart::Text,
+                        },
+                        LanguageEvent::ContentDelta {
+                            index: 0,
+                            delta: ContentDelta::Text(assistant_text.clone()),
+                        },
+                        LanguageEvent::ContentFinished { index: 0 },
+                        LanguageEvent::Finished {
+                            reason: FinishReason::Stop,
+                            replay: None,
+                        },
+                    ]
+                    .into_iter()
+                    .map(|ev| (0, ev)),
+                    true,
+                )
+                .unwrap(),
+            },
+        )
+        .unwrap();
+        let f_step_end = SessionFact::new(
+            fact_seq + 6,
+            turn_num * 10 + 6,
+            SessionFactBody::StepEnded {
+                turn_id: turn_id.clone(),
+                step_id: step_id.clone(),
+                outcome: StepOutcome::Completed,
+            },
+        )
+        .unwrap();
+        let f_term = SessionFact::new(
+            fact_seq + 7,
+            turn_num * 10 + 7,
+            SessionFactBody::TurnTerminal {
+                turn_id: turn_id.clone(),
+                outcome: TurnOutcome::Completed,
+                result: None,
+            },
+        )
+        .unwrap();
+
+        store
+            .commit_agent(AtomicAgentCommit {
+                sessions: vec![AtomicSessionAppend {
+                    session_id: id.clone(),
+                    expected_fact_seq: fact_seq,
+                    expected_control_seq: control_seq,
+                    header: None,
+                    facts: vec![
+                        Arc::new(f_accepted),
+                        Arc::new(f_step_start),
+                        Arc::new(f_claim),
+                        Arc::new(f_intent),
+                        Arc::new(f_settled),
+                        Arc::new(f_step_end),
+                        Arc::new(f_term),
+                    ],
+                    controls: vec![
+                        AgentControlRecord::new(
+                            control_seq + 1,
+                            turn_num * 10 + 3,
+                            AgentControlRecordBody::MessageClaimed {
+                                message_id: msg_id,
+                                activation_id: act_id.clone(),
+                                turn_id: turn_id.clone(),
+                                step_id,
+                                claimed_fact_seq: fact_seq + 3,
+                            },
+                        )
+                        .unwrap(),
+                        AgentControlRecord::new(
+                            control_seq + 2,
+                            turn_num * 10 + 7,
+                            AgentControlRecordBody::ActivationSettled {
+                                activation_id: act_id,
+                                outcome: ActivationOutcome::Completed { result: None },
+                            },
+                        )
+                        .unwrap(),
+                        AgentControlRecord::new(
+                            control_seq + 3,
+                            turn_num * 10 + 7,
+                            AgentControlRecordBody::TurnBoundaryRecorded {
+                                turn_id,
+                                terminal_fact_seq: fact_seq + 7,
+                            },
+                        )
+                        .unwrap(),
+                    ],
+                }],
+                required_active_activations: Vec::new(),
+                quiescent_descendants_of: None,
+            })
+            .await
+            .unwrap();
+        fact_seq += 7;
+        control_seq += 3;
+    }
+
+    let page = store
+        .read_facts(
+            &id,
+            0,
+            512,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.facts.len(), 315);
+    store
+        .write_context_checkpoint(WriteContextCheckpoint {
+            session_id: id.clone(),
+            expected_durable_seq: fact_seq,
+            checkpoint: StoredContextCheckpoint {
+                header_fingerprint: header.fingerprint().unwrap(),
+                through_seq: fact_seq,
+                fact_prefix_sha256: rsi_agent_session_protocol::fact_prefix_sha256(&page.facts)
+                    .unwrap(),
+                bytes: rsi_api_protocol::ByteBudget::default()
+                    .copy(&serde_json::to_vec(&page.facts).unwrap())
+                    .unwrap(),
+            },
+        })
+        .await
+        .unwrap();
+
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+
+    let sqlite_bytes = std::fs::metadata(root.path().join("sessions.sqlite3"))
+        .unwrap()
+        .len();
+    let total_bytes = directory_bytes(root.path());
+    eprintln!("45-turn closed Store: sessions.sqlite3={sqlite_bytes} B, total={total_bytes} B");
+    assert!(
+        total_bytes < 80 * 1024,
+        "45-turn closed Store root ({total_bytes} B) must stay strictly below DSH (~93 KB) and < 80 KiB"
     );
 }

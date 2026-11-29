@@ -1,3 +1,4 @@
+use super::log_tamper::{load_raw_records, rewrite_raw_records};
 use super::*;
 
 async fn ready_fixture(store: &SqliteStore) -> SessionId {
@@ -46,7 +47,7 @@ async fn ready_fixture(store: &SqliteStore) -> SessionId {
 
 #[tokio::test]
 async fn previous_body_encodings_are_refused_without_touching_the_database() {
-    for version in [44, 45, 46] {
+    for version in [44, 45, 46, 62] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
         ready_fixture(&store).await;
@@ -63,7 +64,7 @@ async fn previous_body_encodings_are_refused_without_touching_the_database() {
 }
 
 #[tokio::test]
-async fn indexed_message_reads_join_once_and_reject_a_missing_canonical_acceptance() {
+async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical_acceptance() {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::sync::atomic::{AtomicUsize, Ordering};
     static READS: AtomicUsize = AtomicUsize::new(0);
@@ -71,6 +72,7 @@ async fn indexed_message_reads_join_once_and_reject_a_missing_canonical_acceptan
     let store = SqliteStore::open(root.path()).unwrap();
     let id = ready_fixture(&store).await;
     let mut db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let state = session_log::load_any_session_log_state(&db, &id).unwrap();
     db.trace_v2(
         TraceEventCodes::SQLITE_TRACE_STMT,
         Some(|event: rusqlite::trace::TraceEvent<'_>| {
@@ -83,7 +85,7 @@ async fn indexed_message_reads_join_once_and_reject_a_missing_canonical_acceptan
     let message = MessageId::new("message-1").unwrap();
     READS.store(0, Ordering::Relaxed);
     assert!(
-        super::super::session_store::read_indexed_message(&db, &id, &message)
+        crate::append::read_message_in_state(root.path(), &db, &id, &state, &[], &message)
             .unwrap()
             .is_some()
     );
@@ -93,10 +95,12 @@ async fn indexed_message_reads_join_once_and_reject_a_missing_canonical_acceptan
         None::<fn(rusqlite::trace::TraceEvent<'_>)>,
     )
     .unwrap();
-    db.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM agent_controls WHERE seq=1")
-        .unwrap();
+    let (facts, mut controls) = load_raw_records(root.path(), &db, &id);
+    controls.remove(0);
+    rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
+    let damaged_state = session_log::load_any_session_log_state(&db, &id).unwrap();
     assert!(matches!(
-        super::super::session_store::read_indexed_message(&db, &id, &message),
+        crate::append::read_message_in_state(root.path(), &db, &id, &damaged_state, &[], &message),
         Err(StoreError::Corrupt(_))
     ));
 }
@@ -104,10 +108,10 @@ async fn indexed_message_reads_join_once_and_reject_a_missing_canonical_acceptan
 #[tokio::test]
 async fn inspection_rejects_corrupt_scalar_text_without_filtering_pending_messages() {
     for corruption in [
-        "UPDATE agent_messages SET message_id = printf('%1000000s', '') WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET delivery = printf('%1000000s', '') WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET target = CAST(X'ff' AS TEXT) WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET bound_turn_id = printf('%1000000s', '') WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET message_id = printf('%1000000s', '') WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET delivery = printf('%1000000s', '') WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET target = CAST(X'ff' AS TEXT) WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET bound_turn_id = printf('%1000000s', '') WHERE message_id = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
@@ -138,14 +142,13 @@ async fn inspection_rejects_corrupt_scalar_text_without_filtering_pending_messag
 #[tokio::test]
 async fn ready_projection_bounds_source_and_rejects_corrupt_lookahead_without_filtering() {
     for corruption in [
-        "DELETE FROM agent_messages WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET message_source = 'unknown' WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET message_source = printf('%1000000s', '') WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET message_source = CAST(X'ff' AS TEXT) WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET root_session_id = 'other-root' WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET state = 'claimed' WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET target = 'next_step' WHERE message_id = 'message-2'",
-        "UPDATE agent_messages SET wake_required = 0 WHERE message_id = 'message-2'",
+        "DELETE FROM pending_messages WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET message_source = 'unknown' WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET message_source = printf('%1000000s', '') WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET message_source = CAST(X'ff' AS TEXT) WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET root_session_id = 'other-root' WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET target = 'next_step' WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET wake_required = 0 WHERE message_id = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
@@ -174,9 +177,12 @@ async fn ready_projection_classifies_metadata_without_reading_message_bodies() {
     let store = SqliteStore::open(root.path()).unwrap();
     let id = ready_fixture(&store).await;
     let database = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    database
-        .execute("UPDATE agent_controls SET control_payload = '{}'", [])
-        .unwrap();
+    let (facts, mut controls) = load_raw_records(root.path(), &database, &id);
+    for ctrl in &mut controls {
+        ctrl.json = "{}".into();
+        ctrl.encoded_bytes = 2;
+    }
+    rewrite_raw_records(root.path(), &database, &id, true, facts, controls);
     for (encoded, expected) in [
         ("human", AgentMessageSourceKind::Human),
         ("application", AgentMessageSourceKind::Application),
@@ -185,7 +191,7 @@ async fn ready_projection_classifies_metadata_without_reading_message_bodies() {
         ("continuation", AgentMessageSourceKind::Continuation),
     ] {
         database
-            .execute("UPDATE agent_messages SET message_source = ?1", [encoded])
+            .execute("UPDATE pending_messages SET message_source = ?1", [encoded])
             .unwrap();
         let page = store.list_ready_messages(&id, None, 2).await.unwrap();
         assert!(page.has_more);

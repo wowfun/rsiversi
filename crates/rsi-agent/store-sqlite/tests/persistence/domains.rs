@@ -115,26 +115,7 @@ async fn purging_one_session_preserves_matching_domain_keys_in_another() {
 
 #[tokio::test]
 async fn cold_domain_reads_and_offline_verify_reject_corrupted_canonical_indexes() {
-    let mutations = [
-        "UPDATE domain_heads SET snapshot_bytes = snapshot_bytes + 1 WHERE domain_id = 'a'",
-        "UPDATE domain_heads SET codec_version = 2 WHERE domain_id = 'a'",
-        "UPDATE domain_heads SET update_index = 1 WHERE domain_id = 'a'",
-        "UPDATE domain_heads SET revision = 3 WHERE domain_id = 'a'",
-        "DELETE FROM domain_heads WHERE domain_id = 'a'",
-        "UPDATE domain_versions SET snapshot_bytes = snapshot_bytes + 1 WHERE domain_id = 'a' AND control_seq = 1",
-        "UPDATE domain_versions SET update_index = 1 WHERE domain_id = 'a' AND control_seq = 1",
-        "DELETE FROM domain_versions WHERE domain_id = 'a' AND control_seq = 1",
-        "UPDATE domain_requests SET control_seq = 1",
-        "UPDATE domain_requests SET request_id = 'renamed'",
-        "DELETE FROM domain_requests",
-        "INSERT INTO domain_requests VALUES ('domains', 'fabricated', 99, NULL, 1)",
-        "UPDATE domain_requests SET source_turn_id = NULL",
-        "UPDATE domain_requests SET control_bytes = control_bytes + 1",
-        "UPDATE agent_controls SET control_payload = json_set(control_json, '$.commit.updates[0].snapshot.state', 'changed') WHERE seq = 2",
-        "UPDATE agent_controls SET control_payload = json_set(control_json, '$.commit.fact_span.first_seq', 1) WHERE seq = 2",
-        "UPDATE domain_heads SET domain_id = printf('%0500000d', 1) WHERE domain_id = 'a'",
-    ];
-    for mutation in mutations {
+    for case in 0..17_u8 {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().join("store");
         seed(&root).await;
@@ -142,7 +123,119 @@ async fn cold_domain_reads_and_offline_verify_reject_corrupted_canonical_indexes
         connection
             .pragma_update(None, "foreign_keys", false)
             .unwrap();
-        connection.execute_batch(mutation).unwrap();
+        match case {
+            0 => {
+                connection
+                    .execute_batch(
+                        "UPDATE domain_heads SET snapshot_bytes = snapshot_bytes + 1 WHERE domain_id = 'a'",
+                    )
+                    .unwrap();
+            }
+            1 => {
+                connection
+                    .execute_batch(
+                        "UPDATE domain_heads SET codec_version = 2 WHERE domain_id = 'a'",
+                    )
+                    .unwrap();
+            }
+            2 => {
+                connection
+                    .execute_batch(
+                        "UPDATE domain_heads SET update_index = 1 WHERE domain_id = 'a'",
+                    )
+                    .unwrap();
+            }
+            3 => {
+                connection
+                    .execute_batch("UPDATE domain_heads SET revision = 3 WHERE domain_id = 'a'")
+                    .unwrap();
+            }
+            4 => {
+                connection
+                    .execute_batch("DELETE FROM domain_heads WHERE domain_id = 'a'")
+                    .unwrap();
+            }
+            5 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
+                let v = &mut idx["domain_versions"]["a"][0];
+                v["snapshot_bytes"] = serde_json::json!(v["snapshot_bytes"].as_u64().unwrap() + 1);
+            }),
+            6 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
+                idx["domain_versions"]["a"][0]["update_index"] = serde_json::json!(1);
+            }),
+            7 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
+                idx["domain_versions"]["a"].as_array_mut().unwrap().remove(0);
+            }),
+            8 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
+                for (_, req) in idx["domain_requests"].as_object_mut().unwrap().iter_mut() {
+                    req["control_seq"] = serde_json::json!(1);
+                }
+            }),
+            9 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
+                let map = idx["domain_requests"].as_object_mut().unwrap();
+                let first_key = map.keys().next().unwrap().clone();
+                let val = map.remove(&first_key).unwrap();
+                map.insert("renamed".into(), val);
+            }),
+            10 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
+                idx.as_object_mut().unwrap().remove("domain_requests");
+            }),
+            11 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
+                idx["domain_requests"].as_object_mut().unwrap().insert(
+                    "fabricated".into(),
+                    serde_json::json!({"control_seq": 99, "control_bytes": 1}),
+                );
+            }),
+            12 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
+                for (_, req) in idx["domain_requests"].as_object_mut().unwrap().iter_mut() {
+                    req.as_object_mut().unwrap().remove("source_turn_id");
+                }
+            }),
+            13 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
+                for (_, req) in idx["domain_requests"].as_object_mut().unwrap().iter_mut() {
+                    req["control_bytes"] =
+                        serde_json::json!(req["control_bytes"].as_u64().unwrap() + 1);
+                }
+            }),
+            14 => {
+                let (facts, mut controls) =
+                    super::log_tamper::load_raw_records(&root, &connection, "domains");
+                let mut c2: serde_json::Value = serde_json::from_str(&controls[1].json).unwrap();
+                c2["commit"]["updates"][0]["snapshot"]["state"] = serde_json::json!("changed");
+                controls[1].json = serde_json::to_string(&c2).unwrap();
+                controls[1].encoded_bytes = controls[1].json.len() as u32;
+                super::log_tamper::rewrite_raw_records(
+                    &root,
+                    &connection,
+                    "domains",
+                    true,
+                    facts,
+                    controls,
+                );
+            }
+            15 => {
+                let (facts, mut controls) =
+                    super::log_tamper::load_raw_records(&root, &connection, "domains");
+                let mut c2: serde_json::Value = serde_json::from_str(&controls[1].json).unwrap();
+                c2["commit"]["fact_span"]["first_seq"] = serde_json::json!(1);
+                controls[1].json = serde_json::to_string(&c2).unwrap();
+                controls[1].encoded_bytes = controls[1].json.len() as u32;
+                super::log_tamper::rewrite_raw_records(
+                    &root,
+                    &connection,
+                    "domains",
+                    true,
+                    facts,
+                    controls,
+                );
+            }
+            _ => {
+                connection
+                    .execute_batch(
+                        "UPDATE domain_heads SET domain_id = printf('%0500000d', 1) WHERE domain_id = 'a'",
+                    )
+                    .unwrap();
+            }
+        }
         drop(connection);
         let reopened = SqliteStore::open(&root).unwrap();
         assert!(
@@ -152,12 +245,12 @@ async fn cold_domain_reads_and_offline_verify_reject_corrupted_canonical_indexes
                     .await,
                 Err(StoreError::Corrupt(_))
             ),
-            "cold read accepted {mutation}"
+            "cold read accepted case {case}"
         );
         drop(reopened);
         assert!(
             matches!(SqliteStore::verify(&root), Err(StoreError::Corrupt(_))),
-            "offline verify accepted {mutation}"
+            "offline verify accepted case {case}"
         );
     }
 }

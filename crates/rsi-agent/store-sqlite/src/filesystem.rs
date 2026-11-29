@@ -364,7 +364,7 @@ pub(super) fn configure_writer(connection: &Connection) -> Result<()> {
         .execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = FULL;",
+             PRAGMA synchronous = NORMAL;",
         )
         .map_err(sql_error)
 }

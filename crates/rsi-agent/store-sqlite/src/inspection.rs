@@ -204,6 +204,7 @@ impl SqliteStore {
         })?;
         let cas = offline.root.join("cas");
         let mut inspection = Inspection {
+            root: &offline.root,
             connection: &offline.connection,
             cas: &cas,
             mode,
@@ -224,6 +225,7 @@ enum MetadataLength {
 }
 
 struct Inspection<'a, V> {
+    root: &'a Path,
     connection: &'a Connection,
     cas: &'a Path,
     mode: CasInspectionMode,
@@ -240,7 +242,7 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> Inspection<'_, V> {
         #[cfg(any(unix, windows))]
         self.directory()?;
         if self.mode == CasInspectionMode::Full {
-            validation::validate_database_observed(self.connection, self)?;
+            validation::validate_database_observed(self.root, self.connection, self)?;
         }
         Ok(())
     }
@@ -600,6 +602,7 @@ mod tests {
             panic!("unsupported inspection must not publish observations")
         };
         let mut inspection = Inspection {
+            root: Path::new("unused"),
             connection: &connection,
             cas: Path::new("unused"),
             mode: CasInspectionMode::Full,
@@ -692,6 +695,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let mut visitor = |_| ControlFlow::Continue(());
         let mut inspection = Inspection {
+            root: Path::new("unused"),
             connection: &connection,
             cas: Path::new("unused"),
             mode: CasInspectionMode::Full,

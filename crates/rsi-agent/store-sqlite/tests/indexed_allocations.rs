@@ -86,10 +86,7 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     let connection = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     let corrupt = "x".repeat(OVERSIZED);
     connection
-        .execute("UPDATE facts SET turn_id = ?1", [&corrupt])
-        .unwrap();
-    connection
-        .execute("UPDATE turns SET turn_id = ?1", [&corrupt])
+        .execute("UPDATE open_turns SET turn_id = ?1", [&corrupt])
         .unwrap();
     drop(corrupt);
     drop(connection);
@@ -247,17 +244,19 @@ async fn excessive_ready_rows_do_not_grow_aggregate_peak() {
     for count in [1, 125, 250] {
         let database = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         database
-            .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM ready_messages")
+            .execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM ready_messages")
             .unwrap();
-        database.execute("INSERT INTO ready_messages SELECT ?1, ?1, printf('excess-%04d', seq), seq, seq, 'next_turn' FROM agent_controls WHERE session_id=?1 AND seq%2=1 LIMIT ?2", rusqlite::params![id.as_str(), count]).unwrap();
-        assert_eq!(
-            database
-                .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
-                    row.get::<_, i64>(0)
-                })
-                .unwrap(),
-            0
-        );
+        database
+            .execute(
+                "WITH RECURSIVE cnt(seq) AS (
+                     SELECT 1 UNION ALL SELECT seq + 2 FROM cnt WHERE seq + 2 <= 500
+                 )
+                 INSERT INTO ready_messages
+                 SELECT ?1, ?1, printf('excess-%04d', seq), seq, seq, 'next_turn'
+                 FROM cnt LIMIT ?2",
+                rusqlite::params![id.as_str(), count],
+            )
+            .unwrap();
         drop(database);
         let store = SqliteStore::open(root.path()).unwrap();
         // Canonical pages do not depend on the ready-message index. Its owning

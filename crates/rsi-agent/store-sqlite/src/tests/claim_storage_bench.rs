@@ -1,3 +1,4 @@
+use super::log_tamper::{load_raw_records, rewrite_raw_records};
 use super::*;
 use std::time::Instant;
 
@@ -13,6 +14,7 @@ async fn compare_referenced_and_inline_claim_storage() {
     let output = std::env::var_os("RSI_STORE_CLAIM_BENCH_OUTPUT").expect("explicit evidence path");
     let roots = [private_tempdir(), private_tempdir()];
     let mut expected = Vec::new();
+    let id = SessionId::new("claim-storage").unwrap();
     for (index, root) in roots.iter().enumerate() {
         let store = SqliteStore::open(root.path()).unwrap();
         let (_, facts) = super::claim_storage::seed(&store, true).await;
@@ -20,8 +22,12 @@ async fn compare_referenced_and_inline_claim_storage() {
         drop(store);
         if index == 1 {
             let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+            let (mut raw_facts, raw_controls) = load_raw_records(root.path(), &db, &id);
             let encoded = serde_json::to_string(&expected[2]).unwrap();
-            db.execute("UPDATE facts SET fact_json=?1, acceptance_control_seq=NULL, logical_bytes=NULL WHERE seq=3", [&encoded]).unwrap();
+            raw_facts[2].acceptance = 0;
+            raw_facts[2].logical_bytes = encoded.len() as u32;
+            raw_facts[2].json = encoded;
+            rewrite_raw_records(root.path(), &db, &id, true, raw_facts, raw_controls);
         }
         SqliteStore::verify(root.path()).unwrap();
         SqliteStore::compact(root.path()).unwrap();
@@ -30,7 +36,6 @@ async fn compare_referenced_and_inline_claim_storage() {
         .iter()
         .map(|root| SqliteStore::open(root.path()).unwrap())
         .collect::<Vec<_>>();
-    let id = SessionId::new("claim-storage").unwrap();
     for store in &stores {
         assert_eq!(
             store

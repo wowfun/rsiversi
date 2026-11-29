@@ -1,71 +1,36 @@
-//! Bounded receipt lookup and immutable queue-slot projections.
+//! Bounded receipt lookup and immutable queue-slot projections over `SessionIndex` and `.log.zst`.
+
+use super::feedback::read_control_from_state_or_staged;
+use super::session_log::{self, RawLogRecord, SessionIndex, SessionLogState};
 use super::{
-    AgentControlRecord, AgentControlRecordBody as Body, Connection, OptionalExtension, Result,
-    SessionId, StoreError, decode_projected_json, decode_u64, params, sql_error, sqlite_u64,
+    AgentControlRecord, AgentControlRecordBody as Body, Connection, Path, Result, SessionId,
+    StoreError,
 };
 use rsi_agent_session_protocol::{
     MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTES, MAXIMUM_SESSION_FACT_BYTES, QueueMutationReceipt,
     QueueOperationId, QueueSlot,
 };
 
-// Includes the enclosing control record's discriminator, sequence and timestamp.
 const MAXIMUM_RECEIPT_CONTROL_BYTES: usize = MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTES + 1024;
 
-pub(super) fn read_control(
-    connection: &Connection,
-    session: &SessionId,
-    seq: u64,
-    maximum: usize,
-) -> Result<AgentControlRecord> {
-    let maximum_sql = i64::try_from(maximum)
-        .map_err(|_| StoreError::Invalid("queue read bound overflow".into()))?;
-    let bytes = connection
-        .query_row(
-            "SELECT control_bytes, CASE WHEN control_bytes <= ?3 THEN control_payload END
-             FROM agent_controls WHERE session_id=?1 AND seq=?2",
-            params![
-                session.as_str(),
-                sqlite_u64("queue control", seq)?,
-                maximum_sql
-            ],
-            |row| {
-                let payload = super::record_codec::projected(row, 0, maximum)?;
-                Ok((row.get(0)?, payload.map(std::borrow::Cow::into_owned)))
-            },
-        )
-        .optional()
-        .map_err(sql_error)?
-        .ok_or_else(|| StoreError::Corrupt("queue control is absent".into()))?;
-    let record: AgentControlRecord = decode_projected_json("queue control", bytes, maximum)?;
-    if record.seq() != seq {
-        return Err(StoreError::Corrupt("queue control cursor differs".into()));
-    }
-    Ok(record)
-}
-
 pub(super) fn acceptance_slot(
-    connection: &Connection,
+    root: &Path,
     session: &SessionId,
+    state: &SessionLogState,
+    staged: &[RawLogRecord],
     acceptance: &AgentControlRecord,
 ) -> Result<QueueSlot> {
     if acceptance.seq() > 1 {
-        // Inspect the discriminator in SQLite before projecting any preceding large payload.
-        let linked = connection
-            .query_row(
-                "SELECT json_extract(control_json, '$.type') = 'message_successor'
-                 FROM agent_controls WHERE session_id=?1 AND seq=?2",
-                params![
-                    session.as_str(),
-                    sqlite_u64("previous queue control", acceptance.seq() - 1)?
-                ],
-                |row| row.get::<_, Option<bool>>(0),
-            )
-            .optional()
-            .map_err(sql_error)?
-            .flatten()
-            .unwrap_or(false);
-        if linked {
-            let previous = read_control(connection, session, acceptance.seq() - 1, 4096)?;
+        let previous = read_control_from_state_or_staged(
+            root,
+            session,
+            &state.index,
+            state.tail_frame.as_deref(),
+            staged,
+            acceptance.seq() - 1,
+            MAXIMUM_SESSION_FACT_BYTES,
+        )?;
+        if matches!(previous.body(), Body::MessageSuccessor { .. }) {
             return acceptance_slot_from_link(acceptance, Some(&previous));
         }
     }
@@ -104,46 +69,33 @@ pub(super) fn acceptance_slot_from_link(
     ))
 }
 
-pub(super) fn count(connection: &Connection, session: &SessionId) -> Result<usize> {
-    let count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM queue_mutations WHERE session_id=?1",
-            [session.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(sql_error)?;
-    let count = usize::try_from(count).map_err(|_| {
-        StoreError::Corrupt("queue receipt count is negative or overflowing".into())
-    })?;
-    Ok(count)
+pub(super) fn count(index: &SessionIndex) -> usize {
+    index.queue_mutations.len()
 }
 
-pub(super) fn receipt_position(
-    connection: &Connection,
-    session: &SessionId,
-    operation: &QueueOperationId,
-) -> Result<Option<u64>> {
-    let seq: Option<i64> = connection
-        .query_row(
-            "SELECT control_seq FROM queue_mutations WHERE session_id=?1 AND operation_id=?2",
-            params![session.as_str(), operation.as_str()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sql_error)?;
-    seq.map(|seq| decode_u64("queue receipt cursor", seq))
-        .transpose()
+pub(super) fn receipt_position(index: &SessionIndex, operation: &QueueOperationId) -> Option<u64> {
+    index.queue_mutations.get(operation.as_str()).copied()
 }
 
 pub(super) fn read(
+    root: &Path,
     connection: &Connection,
     session: &SessionId,
     operation: &QueueOperationId,
 ) -> Result<Option<QueueMutationReceipt>> {
-    let Some(seq) = receipt_position(connection, session, operation)? else {
+    let state = session_log::load_any_session_log_state(connection, session)?;
+    let Some(seq) = receipt_position(&state.index, operation) else {
         return Ok(None);
     };
-    let record = read_control(connection, session, seq, MAXIMUM_RECEIPT_CONTROL_BYTES)?;
+    let record = read_control_from_state_or_staged(
+        root,
+        session,
+        &state.index,
+        state.tail_frame.as_deref(),
+        &[],
+        seq,
+        MAXIMUM_RECEIPT_CONTROL_BYTES,
+    )?;
     let Body::QueueMutationRecorded { receipt } = record.body() else {
         return Err(StoreError::Corrupt(
             "queue receipt index points to another control".into(),
@@ -160,26 +112,15 @@ pub(super) fn read(
     Ok(Some(receipt.clone()))
 }
 
-pub(super) fn insert(
-    connection: &Connection,
-    session: &SessionId,
-    receipt: &QueueMutationReceipt,
-) -> Result<()> {
+pub(super) fn insert(index: &mut SessionIndex, receipt: &QueueMutationReceipt) -> Result<()> {
     receipt
         .validate()
         .map_err(|error| StoreError::Invalid(error.to_string()))?;
-    let inserted = connection
-        .execute(
-            "INSERT INTO queue_mutations (session_id,operation_id,control_seq) VALUES (?1,?2,?3)
-             ON CONFLICT(session_id,operation_id) DO NOTHING",
-            params![
-                session.as_str(),
-                receipt.operation_id.as_str(),
-                sqlite_u64("queue receipt cursor", receipt.control_seq)?
-            ],
-        )
-        .map_err(sql_error)?;
-    if inserted == 0 {
+    if index
+        .queue_mutations
+        .insert(receipt.operation_id.to_string(), receipt.control_seq)
+        .is_some()
+    {
         return Err(StoreError::Invalid(
             "queue receipt operation already exists".into(),
         ));
@@ -188,20 +129,27 @@ pub(super) fn insert(
 }
 
 pub(super) fn validate_successor(
-    connection: &Connection,
+    root: &Path,
     session: &SessionId,
+    state: &SessionLogState,
     predecessor: &super::StoreAgentMessage,
     link: &AgentControlRecord,
 ) -> Result<()> {
-    let acceptance = read_control(
-        connection,
+    let acceptance = read_control_from_state_or_staged(
+        root,
         session,
+        &state.index,
+        state.tail_frame.as_deref(),
+        &[],
         link.seq() + 1,
         MAXIMUM_SESSION_FACT_BYTES,
     )?;
-    let receipt = read_control(
-        connection,
+    let receipt = read_control_from_state_or_staged(
+        root,
         session,
+        &state.index,
+        state.tail_frame.as_deref(),
+        &[],
         link.seq() + 2,
         MAXIMUM_RECEIPT_CONTROL_BYTES,
     )?;
@@ -210,8 +158,10 @@ pub(super) fn validate_successor(
 }
 
 pub(super) fn validate_receipt_boundary(
+    root: &Path,
     connection: &Connection,
     session: &SessionId,
+    state: &SessionLogState,
     record: &AgentControlRecord,
 ) -> Result<()> {
     use rsi_agent_session_protocol::QueueMutationOutcome;
@@ -230,9 +180,12 @@ pub(super) fn validate_receipt_boundary(
         .filter(|seq| *seq > 0)
         .ok_or_else(|| StoreError::Corrupt("queue receipt has no mutation boundary".into()))?;
     for seq in start..record.seq() {
-        records.push(read_control(
-            connection,
+        records.push(read_control_from_state_or_staged(
+            root,
             session,
+            &state.index,
+            state.tail_frame.as_deref(),
+            &[],
             seq,
             MAXIMUM_SESSION_FACT_BYTES,
         )?);
@@ -241,6 +194,7 @@ pub(super) fn validate_receipt_boundary(
     rsi_agent_store_protocol::validate_queue_suffix(&records)?;
     if matches!(receipt.outcome, QueueMutationOutcome::Withdrawn) {
         let predecessor = super::validation::read_indexed_agent_message(
+            root,
             connection,
             session,
             &receipt.expected_message_id,

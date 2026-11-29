@@ -1,7 +1,8 @@
+use super::session_log;
 use super::{
-    AgentControlRecord, Connection, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Result,
-    SessionFact, SessionHeader, SessionId, StoreError, bounded_text, cas_ownership, decode_u64,
-    maintenance, params, read_session_header_row, sql_error, sqlite_u64, validation,
+    AgentControlRecord, Connection, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
+    Result, SessionFact, SessionHeader, SessionId, StoreError, bounded_text, cas_ownership,
+    decode_u64, maintenance, params, read_session_header_row, sql_error, sqlite_u64, validation,
 };
 use rsi_agent_session_protocol::{DurableReference, ReferenceCollector};
 use rsi_agent_store_protocol::{control_references, fact_references, header_references};
@@ -20,6 +21,7 @@ pub(super) fn available(connection: &Connection, id: &SessionId) -> Result<()> {
         Ok(())
     }
 }
+
 fn write(
     connection: &Connection,
     id: &SessionId,
@@ -51,15 +53,30 @@ fn write(
                 ("cas", sha256.as_str(), *byte_len)
             }
         };
-        connection.execute("INSERT INTO reference_edges(session_id,stream,seq,target_kind,target_id,target_bytes) VALUES(?1,?2,?3,?4,?5,?6)", params![id.as_str(),stream,sqlite_u64("reference sequence",seq)?,kind,target,sqlite_u64("reference bytes",bytes)?]).map_err(sql_error)?;
+        connection
+            .execute(
+                "INSERT INTO reference_edges(session_id,stream,seq,target_kind,target_id,target_bytes)
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    id.as_str(),
+                    stream,
+                    sqlite_u64("reference sequence", seq)?,
+                    kind,
+                    target,
+                    sqlite_u64("reference bytes", bytes)?
+                ],
+            )
+            .map_err(sql_error)?;
     }
     Ok(())
 }
+
 /// Writes the edges of canonical records in their owning transaction.
 pub(super) struct Writer<'a> {
     connection: &'a Connection,
     id: &'a SessionId,
 }
+
 impl<'a> Writer<'a> {
     pub(super) fn new(connection: &'a Connection, id: &'a SessionId) -> Result<Self> {
         available(connection, id)?;
@@ -95,6 +112,7 @@ impl<'a> Writer<'a> {
         )
     }
 }
+
 fn verify(
     connection: &Connection,
     id: &SessionId,
@@ -106,11 +124,10 @@ fn verify(
     if expected.peek().is_none() {
         return Ok(0);
     }
-    // The key orders Session edges before CAS, matching DurableReference.
     let mut statement = connection
         .prepare_cached(
             "SELECT target_kind,target_id,target_bytes FROM reference_edges
-         WHERE session_id=?1 AND stream=?2 AND seq=?3 ORDER BY target_kind DESC,target_id",
+             WHERE session_id=?1 AND stream=?2 AND seq=?3 ORDER BY target_kind DESC,target_id",
         )
         .map_err(sql_error)?;
     let mut rows = statement
@@ -142,10 +159,12 @@ fn verify(
     }
     Ok(count)
 }
+
 struct Observer<'a> {
     connection: &'a Connection,
     edges: u64,
 }
+
 impl validation::CanonicalObserver for Observer<'_> {
     fn header(&mut self, header: &SessionHeader) -> Result<()> {
         self.edges += verify(
@@ -178,8 +197,15 @@ impl validation::CanonicalObserver for Observer<'_> {
         Ok(())
     }
 }
-pub(super) fn validate_all(connection: &Connection) -> Result<()> {
-    let mut statement = connection.prepare("SELECT session_id FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) ORDER BY session_id").map_err(sql_error)?;
+
+pub(super) fn validate_all(root: &Path, connection: &Connection) -> Result<()> {
+    let mut statement = connection
+        .prepare(
+            "SELECT session_id FROM sessions
+             WHERE session_id NOT IN (SELECT session_id FROM session_tombstones)
+             ORDER BY session_id",
+        )
+        .map_err(sql_error)?;
     let mut rows = statement.query([]).map_err(sql_error)?;
     let mut observer = Observer {
         connection,
@@ -188,16 +214,16 @@ pub(super) fn validate_all(connection: &Connection) -> Result<()> {
     while let Some(row) = rows.next().map_err(sql_error)? {
         let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
             .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        validation::validate_session_observed(connection, &id, &mut observer)?;
-        validation::validate_canonical_fact_prefix(connection, &id, &mut observer)?;
+        validation::validate_session_observed(root, connection, &id, &mut observer)?;
+        validation::validate_canonical_fact_prefix(root, connection, &id, &mut observer)?;
     }
-    observer.finish()
+    observer.finish(root)
 }
 
 impl Observer<'_> {
-    fn finish(self) -> Result<()> {
+    fn finish(self, root: &Path) -> Result<()> {
         let connection = self.connection;
-        let expected = self.edges + validate_retiring(connection)?;
+        let expected = self.edges + validate_retiring(root, connection)?;
         let indexed = connection
             .query_row("SELECT COUNT(*) FROM reference_edges", [], |row| {
                 row.get::<_, i64>(0)
@@ -212,60 +238,70 @@ impl Observer<'_> {
     }
 }
 
-pub(super) fn verify_database(connection: &Connection) -> Result<()> {
+pub(super) fn verify_database(root: &Path, connection: &Connection) -> Result<()> {
     let mut observer = Observer {
         connection,
         edges: 0,
     };
-    validation::validate_database_observed(connection, &mut observer)?;
-    observer.finish()
+    validation::validate_database_observed(root, connection, &mut observer)?;
+    observer.finish(root)
 }
 
-// A partially retired history still owns all edges of each surviving record.
-fn validate_retiring(connection: &Connection) -> Result<u64> {
+fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
     validate_retirement_bindings(connection, None)?;
-    let mut edges = 0;
-    for (table, stream, column, seq, maximum) in [
-        (
-            "sessions",
-            "header",
-            "length(CAST(header_json AS BLOB)),header_json",
-            "0",
-            rsi_agent_session_protocol::MAXIMUM_SESSION_HEADER_BYTES,
-        ),
-        (
-            "agent_controls",
-            "control",
-            "control_bytes,control_payload",
-            "seq",
-            MAXIMUM_STORE_CONTROL_PAGE_BYTES,
-        ),
-    ] {
-        let mut statement = connection.prepare(&format!("SELECT session_id,{seq},{column} FROM {table} WHERE session_id IN (SELECT session_id FROM session_tombstones WHERE state='retiring') ORDER BY session_id,2")).map_err(sql_error)?;
-        let mut rows = statement.query([]).map_err(sql_error)?;
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
-                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            let seq = decode_u64(
-                "retiring reference sequence",
-                row.get(1).map_err(sql_error)?,
-            )?;
-            let encoded = super::record_codec::payload(row, 2, maximum).map_err(sql_error)?;
-            edges += verify_encoded(connection, &id, stream, seq, &encoded)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT t.session_id, t.purged_fact_seq, t.purged_control_seq
+             FROM session_tombstones t
+             JOIN sessions s ON s.session_id = t.session_id
+             WHERE t.state = 'retiring'
+             ORDER BY t.session_id",
+        )
+        .map_err(sql_error)?;
+    let retiring: Vec<(String, i64, i64)> = statement
+        .query_map([], |row| {
+            Ok((bounded_text(row, 0, 256)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(sql_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sql_error)?;
+    let mut edges = 0_u64;
+    for (id_str, purged_fact_raw, purged_control_raw) in retiring {
+        let id = SessionId::new(id_str).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let purged_fact = decode_u64("retiring purged Fact cursor", purged_fact_raw)?;
+        let purged_control = decode_u64("retiring purged control cursor", purged_control_raw)?;
+        let state = session_log::load_any_session_log_state(connection, &id)?;
+        edges += verify_encoded(connection, &id, "header", 0, &state.header_json)?;
+        if purged_fact < state.durable_seq {
+            let seqs: Vec<u64> = ((purged_fact + 1)..=state.durable_seq).collect();
+            for chunk in seqs.chunks(256) {
+                let facts = session_log::read_facts_admitted(
+                    root,
+                    &id,
+                    &state.index,
+                    state.tail_frame.as_deref(),
+                    chunk,
+                )?;
+                for fact in &facts {
+                    edges += verify_fact(connection, &id, fact)?;
+                }
+            }
         }
-    }
-    {
-        let mut statement = connection.prepare(fact_rows!("?1", "WHERE f.session_id IN (SELECT session_id FROM session_tombstones WHERE state='retiring') ORDER BY f.session_id,f.seq")).map_err(sql_error)?;
-        let mut rows = statement
-            .query(params![
-                i64::try_from(super::MAXIMUM_SESSION_FACT_BYTES).expect("bounded Fact length")
-            ])
-            .map_err(sql_error)?;
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            let id = SessionId::new(bounded_text(row, 9, 256).map_err(sql_error)?)
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-            let fact = super::fact_storage::decode(row)?;
-            edges += verify_fact(connection, &id, &fact)?;
+        if purged_control < state.control_seq {
+            let seqs: Vec<u64> = ((purged_control + 1)..=state.control_seq).collect();
+            for chunk in seqs.chunks(256) {
+                let controls = session_log::read_controls_admitted(
+                    root,
+                    &id,
+                    &state.index,
+                    state.tail_frame.as_deref(),
+                    chunk,
+                    MAXIMUM_STORE_CONTROL_PAGE_BYTES,
+                )?;
+                for (control, _) in &controls {
+                    edges += verify_control(connection, &id, control)?;
+                }
+            }
         }
     }
     Ok(edges)
@@ -303,10 +339,25 @@ pub(super) fn verify_fact(
     verify(connection, id, "fact", fact.seq(), &fact_references(fact)?)
 }
 
+pub(super) fn verify_control(
+    connection: &Connection,
+    id: &SessionId,
+    control: &AgentControlRecord,
+) -> Result<u64> {
+    verify(
+        connection,
+        id,
+        "control",
+        control.seq(),
+        &control_references(control)?,
+    )
+}
+
 struct Rebuilder<'a> {
     connection: &'a Connection,
     records: u64,
 }
+
 impl validation::CanonicalObserver for Rebuilder<'_> {
     fn header(&mut self, header: &SessionHeader) -> Result<()> {
         write(
@@ -342,7 +393,8 @@ impl validation::CanonicalObserver for Rebuilder<'_> {
         Ok(())
     }
 }
-pub(super) fn rebuild(connection: &Connection) -> Result<u64> {
+
+pub(super) fn rebuild(root: &Path, connection: &Connection) -> Result<u64> {
     validate_retirement_bindings(connection, None)?;
     connection
         .execute("DELETE FROM reference_edges", [])
@@ -358,8 +410,8 @@ pub(super) fn rebuild(connection: &Connection) -> Result<u64> {
             break;
         }
         for id in &ids {
-            validation::validate_session_observed(connection, id, &mut rebuilder)?;
-            validation::validate_canonical_fact_prefix(connection, id, &mut rebuilder)?;
+            validation::validate_session_observed(root, connection, id, &mut rebuilder)?;
+            validation::validate_canonical_fact_prefix(root, connection, id, &mut rebuilder)?;
         }
         cursor = ids.last().cloned();
     }
@@ -381,7 +433,16 @@ pub(super) fn validate_retirement_bindings(
         let operation = bounded_text(row, 0, 256).map_err(sql_error)?;
         let request = maintenance::operation_request(connection, &operation)?
             .ok_or_else(|| StoreError::Corrupt("missing retirement binding".into()))?;
-        let invalid: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM session_tombstones t JOIN purge_operations p USING(operation_id) WHERE t.operation_id=?1 AND (t.state='purged') != (p.complete=1)) OR EXISTS(SELECT 1 FROM session_tombstones t JOIN sessions s USING(session_id) WHERE t.operation_id=?1 AND t.state='purged')", [&operation], |row| row.get(0)).map_err(sql_error)?;
+        let invalid: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_tombstones t JOIN purge_operations p USING(operation_id)
+                               WHERE t.operation_id=?1 AND (t.state='purged') != (p.complete=1))
+                     OR EXISTS(SELECT 1 FROM session_tombstones t JOIN sessions s USING(session_id)
+                               WHERE t.operation_id=?1 AND t.state='purged')",
+                [&operation],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
         if invalid {
             return Err(StoreError::Corrupt(
                 "retirement receipt state differs".into(),
@@ -399,7 +460,13 @@ pub(super) fn validate_retirement_bindings(
         }
         let locations = maintenance::operation_locations(connection, &request)?;
         for (target, location) in request.targets.into_iter().zip(locations) {
-            let bound=connection.query_row("SELECT EXISTS(SELECT 1 FROM session_tombstones WHERE operation_id=?1 AND session_id=?2)",params![operation,target.session_id.as_str()],|row| row.get::<_,bool>(0)).map_err(sql_error)?;
+            let bound = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM session_tombstones WHERE operation_id=?1 AND session_id=?2)",
+                    params![operation, target.session_id.as_str()],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sql_error)?;
             if !bound {
                 return Err(StoreError::Corrupt(
                     "retirement tombstone binding differs".into(),

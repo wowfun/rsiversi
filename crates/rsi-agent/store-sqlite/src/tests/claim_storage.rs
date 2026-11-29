@@ -1,4 +1,5 @@
 use super::claim_admission::{accepted_append, claim_append};
+use super::log_tamper::{load_raw_records, mutate_index, rewrite_raw_records};
 use super::*;
 use rsi_agent_session_protocol::{
     ActivationOutcome, AgentMessageContent, ContributionId, ForkPoint, ForkTurnSelection,
@@ -136,30 +137,34 @@ async fn queued_claims_store_one_body_and_preserve_every_logical_reader() {
         let store = SqliteStore::open(root.path()).unwrap();
         let (header, expected) = seed(&store, together).await;
         let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-        let (raw, acceptance, logical): (String, i64, i64) = db
+        let (facts, controls) = load_raw_records(root.path(), &db, header.session_id());
+        assert!(facts[2].json.len() < 512);
+        assert!(!facts[2].json.contains("content") && !facts[2].json.contains("source"));
+        assert_eq!(facts[2].acceptance, 1);
+        assert_eq!(facts[2].logical_bytes as usize, expected[2].encoded_len());
+        let length = controls[0].encoded_bytes as usize;
+        let canonical = controls[0].json.clone();
+        assert_eq!(canonical.matches("ONE_COPY_BODY:").count(), 1);
+        let total_copies: usize = facts
+            .iter()
+            .map(|f| f.json.matches("ONE_COPY_BODY:").count())
+            .sum::<usize>()
+            + controls
+                .iter()
+                .map(|c| c.json.matches("ONE_COPY_BODY:").count())
+                .sum::<usize>();
+        assert_eq!(total_copies, 1);
+        let sqlite_bytes: i64 = db
             .query_row(
-                "SELECT fact_json, acceptance_control_seq, logical_bytes FROM facts WHERE seq=3",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                "SELECT length(session_index) + COALESCE(length(tail_frame), 0) FROM sessions WHERE session_id = ?1",
+                [header.session_id().as_str()],
+                |row| row.get(0),
             )
             .unwrap();
-        assert!(raw.len() < 512);
-        assert!(!raw.contains("content") && !raw.contains("source"));
-        assert_eq!(acceptance, 1);
-        assert_eq!(usize::try_from(logical).unwrap(), expected[2].encoded_len());
-        let (frame, length): (Vec<u8>, i64) = db.query_row(
-            "SELECT control_payload,control_bytes FROM agent_controls WHERE seq=1 AND control_json IS NULL",
-            [], |row| Ok((row.get(0)?, row.get(1)?))
-        ).unwrap();
-        let length = usize::try_from(length).unwrap();
-        let canonical = crate::record_codec::expand(&frame, length).unwrap();
-        assert_eq!(canonical.matches("ONE_COPY_BODY:").count(), 1);
-        let plain_copies: i64 = db.query_row(
-            "SELECT count(*) FROM (SELECT fact_json AS body FROM facts UNION ALL SELECT control_json FROM agent_controls)
-             WHERE instr(body,'ONE_COPY_BODY:')>0",
-            [], |row| row.get(0),
-        ).unwrap();
-        assert_eq!(plain_copies, 0);
+        assert!(
+            (sqlite_bytes as usize) < length / 2,
+            "compressed stream + index must stay compact: {sqlite_bytes} vs {length}"
+        );
         let page = store
             .read_controls(header.session_id(), 0, 1, length)
             .await
@@ -169,12 +174,14 @@ async fn queued_claims_store_one_body_and_preserve_every_logical_reader() {
             matches!(store.read_controls(header.session_id(), 0, 1, length - 1).await,
             Err(StoreError::ReadRequiresCapacity {minimum_bytes}) if minimum_bytes == length)
         );
-        assert!(db.query_row("SELECT acceptance_control_seq IS NULL AND instr(fact_json,'inline context')>0 FROM facts WHERE seq=4", [], |row|row.get::<_,bool>(0)).unwrap());
+        assert_eq!(facts[3].acceptance, 0);
+        assert!(facts[3].json.contains("inline context"));
         drop(db);
         check_reads(&store, header.session_id(), &expected).await;
         let id = header.session_id().clone();
+        let root_path = root.path().to_path_buf();
         let point = store
-            .with_reader(move |db| read_indexed_fact(db, &id, 3))
+            .with_reader(move |db| session_log::read_fact_at(&root_path, db, &id, 3))
             .await
             .unwrap();
         assert_eq!(point, expected[2]);
@@ -345,63 +352,79 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
 
 #[tokio::test]
 async fn normalized_claim_rejects_broken_references_and_false_byte_projections() {
-    for sql in [
-        "UPDATE facts SET acceptance_control_seq=2 WHERE seq=3",
-        "UPDATE facts SET logical_bytes=logical_bytes-1 WHERE seq=3",
-        "UPDATE facts SET fact_json=json_set(fact_json,'$.accepted_control_seq',2) WHERE seq=3",
-        "DELETE FROM agent_controls WHERE seq=1",
-        "UPDATE agent_controls SET control_payload=zeroblob(length(control_payload)) WHERE seq=1",
-        "UPDATE agent_controls SET frame_bytes=frame_bytes+1 WHERE seq=1",
-        "UPDATE agent_controls SET control_payload=json_set(control_json,'$.wake_required',json('false')) WHERE seq=1",
-    ] {
+    for case in 0..7_u8 {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
         let (header, _) = seed(&store, true).await;
+        let id = header.session_id();
         drop(store);
         let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-        db.pragma_update(None, "foreign_keys", false).unwrap();
-        if sql.contains("wake_required") {
-            let original = db
-                .query_row(
-                    "SELECT control_bytes,control_payload FROM agent_controls WHERE seq=1",
-                    [],
-                    |row| {
-                        crate::record_codec::payload(row, 0, MAXIMUM_SESSION_FACT_BYTES)
-                            .map(std::borrow::Cow::into_owned)
-                    },
-                )
-                .unwrap();
-            db.execute(
-                "UPDATE agent_controls SET control_payload=?1,frame_bytes=NULL WHERE seq=1",
-                [original],
-            )
-            .unwrap();
+        let (mut facts, mut controls) = load_raw_records(root.path(), &db, id);
+        match case {
+            0 => {
+                facts[2].acceptance = 2;
+                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
+            }
+            1 => {
+                facts[2].logical_bytes -= 1;
+                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
+            }
+            2 => {
+                let mut f3: serde_json::Value = serde_json::from_str(&facts[2].json).unwrap();
+                f3["accepted_control_seq"] = serde_json::json!(2);
+                facts[2].json = serde_json::to_string(&f3).unwrap();
+                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
+            }
+            3 => {
+                controls.remove(0);
+                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
+            }
+            4 => {
+                controls[0].json = "\0".repeat(controls[0].json.len());
+                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
+            }
+            5 => {
+                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
+                mutate_index(&db, id, |idx| {
+                    for seg in &mut idx.segments {
+                        if seg.first_control_seq == 1 {
+                            seg.raw_len += 1;
+                        }
+                    }
+                });
+            }
+            _ => {
+                let mut c1: serde_json::Value = serde_json::from_str(&controls[0].json).unwrap();
+                c1["wake_required"] = serde_json::json!(false);
+                controls[0].json = serde_json::to_string(&c1).unwrap();
+                controls[0].encoded_bytes = controls[0].json.len() as u32;
+                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
+            }
         }
-        db.execute(sql, []).unwrap();
         drop(db);
         assert!(
             matches!(
                 SqliteStore::verify(root.path()),
                 Err(StoreError::Corrupt(_))
             ),
-            "{sql}"
+            "case {case}"
         );
         let store = SqliteStore::open(root.path()).unwrap();
         let page = store
-            .read_facts(header.session_id(), 0, 64, MAXIMUM_STORE_FACT_PAGE_BYTES)
+            .read_facts(id, 0, 64, MAXIMUM_STORE_FACT_PAGE_BYTES)
             .await;
-        if sql.contains("wake_required") {
+        if case == 6 {
             // Routing is execution state; changing it does not change the claimed payload.
             assert_eq!(page.unwrap().facts.len(), 4);
             assert!(
                 matches!(
-                    store.prepare_session(header.session_id()).await,
+                    store.prepare_session(id).await,
                     Err(StoreError::Corrupt(_))
                 ),
-                "prepared {sql}"
+                "prepared case {case}"
             );
         } else {
-            assert!(matches!(page, Err(StoreError::Corrupt(_))), "{sql}");
+            assert!(matches!(page, Err(StoreError::Corrupt(_))), "case {case}");
         }
     }
 }

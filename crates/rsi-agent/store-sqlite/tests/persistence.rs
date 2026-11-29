@@ -15,6 +15,8 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[path = "common/log_tamper.rs"]
+mod log_tamper;
 #[path = "persistence/domains.rs"]
 mod domains;
 #[path = "persistence/execution.rs"]
@@ -459,32 +461,31 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
     execution::capture(&store, &path).await;
     drop(store);
     let db = Connection::open(path.join("sessions.sqlite3")).unwrap();
-    let (intent_seq, intent_bytes): (i64, i64) = db
-        .query_row(
-            "SELECT seq,logical_bytes FROM facts
-             WHERE json_extract(fact_json,'$.type')='model_intent'
-               AND logical_bytes BETWEEN 256 AND 1023 AND fact_frame IS NOT NULL LIMIT 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    let (seq, logical, mut frame, index): (i64, i64, Vec<u8>, String) = db.query_row(
-        "SELECT seq,logical_bytes,fact_frame,fact_json FROM facts
-         WHERE json_extract(fact_json,'$.type')='model_attempt_settled' AND fact_frame IS NOT NULL LIMIT 1",
-        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    ).unwrap();
-    assert!(logical > i64::try_from(frame.len() + index.len()).unwrap());
-    let after = u64::try_from(seq - 1).unwrap();
-    let logical = usize::try_from(logical).unwrap();
     let id = header("model-tools").session_id().clone();
+    let (raw_facts, raw_controls) = log_tamper::load_raw_records(&path, &db, id.as_str());
+    let intent_row = raw_facts
+        .iter()
+        .find(|f| {
+            f.json.contains("\"type\":\"model_intent\"")
+                && (256..=1023).contains(&f.logical_bytes)
+        })
+        .unwrap();
+    let intent_seq = intent_row.seq;
+    let intent_bytes = intent_row.logical_bytes as usize;
+    let settled_pos = raw_facts
+        .iter()
+        .position(|f| f.json.contains("\"type\":\"model_attempt_settled\""))
+        .unwrap();
+    let seq = raw_facts[settled_pos].seq;
+    let logical = raw_facts[settled_pos].logical_bytes as usize;
+    let log_file_len = std::fs::metadata(log_tamper::session_log_path(&path, id.as_str()))
+        .unwrap()
+        .len() as usize;
+    assert!(logical > log_file_len);
+    let after = seq - 1;
     let store = SqliteStore::open(&path).unwrap();
     let intent = store
-        .read_facts(
-            &id,
-            u64::try_from(intent_seq - 1).unwrap(),
-            1,
-            usize::try_from(intent_bytes).unwrap(),
-        )
+        .read_facts(&id, intent_seq - 1, 1, intent_bytes)
         .await
         .unwrap();
     assert!(matches!(
@@ -492,7 +493,7 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
         SessionFactBody::ModelIntent { .. }
     ));
     assert!(matches!(
-        store.read_facts(&id, after, 1, frame.len()).await,
+        store.read_facts(&id, after, 1, log_file_len).await,
         Err(StoreError::ReadRequiresCapacity { minimum_bytes }) if minimum_bytes == logical
     ));
     let page = store.read_facts(&id, after, 1, logical).await.unwrap();
@@ -502,23 +503,34 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
         SessionFactBody::ModelAttemptSettled { .. }
     ));
     drop(store);
-    db.execute(
-        "UPDATE facts SET fact_json=json_set(fact_json,'$.effect_id','incorrect') WHERE seq=?1",
-        [seq],
-    )
-    .unwrap();
+
+    let mut damaged_facts = raw_facts.clone();
+    let mut settled_val: serde_json::Value =
+        serde_json::from_str(&damaged_facts[settled_pos].json).unwrap();
+    settled_val["effect_id"] = serde_json::json!("incorrect");
+    damaged_facts[settled_pos].json = serde_json::to_string(&settled_val).unwrap();
+    log_tamper::rewrite_raw_records(&path, &db, id.as_str(), false, damaged_facts, raw_controls.clone());
     let store = SqliteStore::open(&path).unwrap();
     assert!(matches!(
         store.read_facts(&id, after, 1, logical).await,
         Err(StoreError::Corrupt(_))
     ));
     drop(store);
-    *frame.last_mut().unwrap() ^= 1;
-    db.execute(
-        "UPDATE facts SET fact_json=?1, fact_frame=?2 WHERE seq=?3",
-        rusqlite::params![index, frame, seq],
-    )
-    .unwrap();
+
+    log_tamper::rewrite_raw_records(&path, &db, id.as_str(), true, raw_facts, raw_controls);
+    let log_path = log_tamper::session_log_path(&path, id.as_str());
+    let mut log_bytes = std::fs::read(&log_path).unwrap();
+    let idx = log_tamper::read_index_json(&db, id.as_str());
+    let seg = idx["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["first_fact_seq"].as_u64() == Some(seq))
+        .unwrap();
+    let flip_at =
+        (seg["byte_offset"].as_u64().unwrap() + seg["byte_len"].as_u64().unwrap() - 1) as usize;
+    log_bytes[flip_at] ^= 1;
+    std::fs::write(&log_path, &log_bytes).unwrap();
     let store = SqliteStore::open(&path).unwrap();
     assert!(matches!(
         store.read_facts(&id, after, 1, logical).await,
@@ -655,17 +667,27 @@ async fn retained_writer_corpus() {
                 &db,
                 "SELECT header_json FROM sessions ORDER BY session_id",
             );
-            // Mailbox claims have a physical reference encoding, reconstructed and
-            // digest-checked by SqliteStore::verify above, not SessionFact serde.
-            assert_encoding::<SessionFact>(
-                &db,
-                "SELECT coalesce(fact_frame,fact_json),logical_bytes FROM facts WHERE acceptance_control_seq IS NULL ORDER BY session_id, seq",
-            );
-            assert_encoding::<AgentControlRecord>(
-                &db,
-                "SELECT control_payload,control_bytes FROM agent_controls ORDER BY session_id, seq",
-            );
             drop(db);
+            let fact_validator = jsonschema::validator_for(
+                &serde_json::to_value(
+                    schemars::generate::SchemaSettings::draft07()
+                        .for_serialize()
+                        .into_generator()
+                        .into_root_schema_for::<SessionFact>(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let control_validator = jsonschema::validator_for(
+                &serde_json::to_value(
+                    schemars::generate::SchemaSettings::draft07()
+                        .for_serialize()
+                        .into_generator()
+                        .into_root_schema_for::<AgentControlRecord>(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
             // Cold admission and public queries consume the captured database;
             // no executor, Tool or provider exists in this verification process.
             let store = SqliteStore::open(copy.path()).unwrap();
@@ -716,10 +738,31 @@ async fn retained_writer_corpus() {
                             .unwrap();
                         page.validate().unwrap();
                         let caught_up = page.caught_up();
+                        for fact in &page.facts {
+                            let val = serde_json::to_value(fact).unwrap();
+                            assert!(fact_validator.is_valid(&val));
+                        }
                         facts.extend(page.facts);
                         if caught_up {
                             break;
                         }
+                    }
+                    let mut control_after = 0_u64;
+                    loop {
+                        let cpage = store
+                            .read_controls(session, control_after, 64, 64 * 1024 * 1024)
+                            .await
+                            .unwrap();
+                        cpage.validate().unwrap();
+                        let caught_up = cpage.records.last().map_or(true, |r| r.seq() == cpage.durable_seq);
+                        for ctrl in &cpage.records {
+                            let val = serde_json::to_value(ctrl).unwrap();
+                            assert!(control_validator.is_valid(&val));
+                        }
+                        if caught_up {
+                            break;
+                        }
+                        control_after = cpage.records.last().unwrap().seq();
                     }
                     if entry.file_name() == "model-tools" {
                         let last = facts.last().unwrap();

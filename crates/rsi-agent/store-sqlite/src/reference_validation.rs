@@ -59,7 +59,7 @@ pub(super) fn ensure(owner: &StoreInner, transaction: &Transaction<'_>) -> Resul
     }
     #[cfg(test)]
     owner.reference_audits.fetch_add(1, Ordering::Relaxed);
-    reference_index::validate_all(transaction)?;
+    reference_index::validate_all(&owner.root, transaction)?;
     let stamp = Stamp::read(owner, transaction)?;
     *owner.reference_proof.lock().expect("reference proof") = Some(Proof { stamp });
     Ok(())
@@ -73,7 +73,6 @@ impl SqliteStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
             ensure(&owner, &transaction)?;
-            // This audit changes no rows. End its snapshot without a write commit.
             drop(transaction);
             Ok(())
         })

@@ -381,8 +381,6 @@ pub(super) struct ContextCheckpointProjection {
     pub(super) header_fingerprint: String,
     pub(super) through_seq: i64,
     pub(super) fact_prefix_sha256: String,
-    pub(super) encoded_len: u32,
-    pub(super) uncompressed_len: Option<u32>,
     pub(super) header_encoded_len: i64,
     pub(super) header_json: Option<String>,
     pub(super) durable_seq: i64,
@@ -399,7 +397,6 @@ pub(super) fn decode_context_checkpoint(
         header_encoded_len,
         header_json,
         durable_seq,
-        ..
     } = projection;
     let checkpoint = StoredContextCheckpoint {
         header_fingerprint,
@@ -506,15 +503,6 @@ pub(super) fn sqlite_u64(label: &str, value: u64) -> Result<i64> {
 
 pub(super) fn decode_u64(label: &str, value: i64) -> Result<u64> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{label} is negative")))
-}
-
-pub(super) fn fact_index_kind(body: &SessionFactBody) -> &'static str {
-    match rsi_agent_store_protocol::store_fact_turn_role(body) {
-        Some((StoreFactTurnRole::Acceptance, _)) => "accepted",
-        Some((StoreFactTurnRole::Terminal, _)) => "terminal",
-        Some((StoreFactTurnRole::Event, _)) => "event",
-        None => "command",
-    }
 }
 
 #[test]
