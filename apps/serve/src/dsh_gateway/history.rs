@@ -2846,10 +2846,6 @@ impl SessionHistoryRuntime {
                         continue;
                     }
                     if current_effect.as_ref() != Some(&snap.effect_id) {
-                        if !matches!(snap.status, ModelLiveStatus::Streaming) {
-                            current_effect = None;
-                            continue;
-                        }
                         let mut ready = false;
                         for _ in 0..8 {
                             ready = {
@@ -2864,7 +2860,7 @@ impl SessionHistoryRuntime {
                                         .as_ref()
                                         .is_some_and(|p| p.attempt_id == snap.effect_id.as_str())
                             };
-                            if ready {
+                            if ready || !matches!(snap.status, ModelLiveStatus::Streaming) {
                                 break;
                             }
                             tokio::task::yield_now().await;
