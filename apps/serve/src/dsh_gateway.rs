@@ -130,9 +130,12 @@ impl DshGateway {
         self.boot_assets.is_some()
     }
 
-    #[allow(dead_code)]
     pub fn set_sidecar(&self, bridge: Option<Arc<dyn SidecarPluginBridge>>) {
         self.controllers.set_sidecar(bridge);
+    }
+
+    pub fn set_profile_dir(&self, dir: std::path::PathBuf) {
+        self.controllers.set_profile_dir(dir);
     }
 
     pub fn route_prefixes() -> Vec<String> {
@@ -258,10 +261,10 @@ impl ApplicationHandler for DshGateway {
                 });
             }
 
-            let args_vec = extract_rpc_args(&envelope);
+            let args_val = extract_rpc_args(&envelope);
             return Ok(match self
                 .controllers
-                .dispatch_unary(endpoint, &args_vec, &caller, context.retired)
+                .dispatch_unary(endpoint, &args_val, &caller, context.retired)
                 .await
             {
                 Ok((val, None)) => rpc_ok_json_response(&rpc_id, val),
@@ -337,19 +340,17 @@ fn normalize_gateway_path(path: &str) -> &str {
     path
 }
 
-fn extract_rpc_args(envelope: &Value) -> Vec<Value> {
+fn extract_rpc_args(envelope: &Value) -> Value {
     if let Some(payload) = envelope.get("payload") {
-        if let Some(arr) = payload.get("args").and_then(Value::as_array) {
-            return arr.clone();
+        if let Some(args) = payload.get("args") {
+            return args.clone();
         }
-        if let Some(arr) = payload.as_array() {
-            return arr.clone();
-        }
+        return payload.clone();
     }
-    if let Some(arr) = envelope.get("args").and_then(Value::as_array) {
-        return arr.clone();
+    if let Some(args) = envelope.get("args") {
+        return args.clone();
     }
-    Vec::new()
+    json!({})
 }
 
 fn rpc_ok_json_response(rpc_id: &str, value: Value) -> Response<ApplicationBody> {

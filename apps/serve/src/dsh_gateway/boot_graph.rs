@@ -176,31 +176,38 @@ impl BootAssets {
         packages_dir: &Path,
     ) -> Result<Option<Arc<Self>>, String> {
         let mut retained_leases = Vec::new();
-        let node_modules = if let Some(dir) = explicit_runtime {
-            resolve_node_modules(dir)
+        let roots = if let Some(dir) = explicit_runtime {
+            resolve_node_modules(dir).into_iter().collect()
         } else if let Some(env_dir) = std::env::var_os("RSI_DSH_RUNTIME_DIR") {
-            resolve_node_modules(Path::new(&env_dir))
+            resolve_node_modules(Path::new(&env_dir)).into_iter().collect()
         } else if let Some(assets) = web_assets_dir
             && let Some(found) = resolve_node_modules(&assets.join("dsh"))
         {
-            Some(found)
+            vec![found]
         } else {
             discover_from_package_store(packages_dir, &mut retained_leases)?
         };
-        let Some(node_modules) = node_modules else {
+        if roots.is_empty() {
             return Ok(None);
-        };
-        Self::load_from_node_modules(&node_modules, retained_leases).map(|a| Some(Arc::new(a)))
+        }
+        Self::load_from_node_modules_roots(&roots, retained_leases).map(|a| Some(Arc::new(a)))
     }
 
+    #[allow(dead_code)]
     pub fn load_from_node_modules(
         node_modules: &Path,
         leases: Vec<Arc<rsi_packages::PackageLease>>,
     ) -> Result<Self, String> {
-        let frontend_dist = node_modules
-            .join("@deepseek-ai")
-            .join("dsh-web-frontend")
-            .join("dist");
+        Self::load_from_node_modules_roots(std::slice::from_ref(&node_modules.to_path_buf()), leases)
+    }
+
+    pub fn load_from_node_modules_roots(
+        roots: &[PathBuf],
+        leases: Vec<Arc<rsi_packages::PackageLease>>,
+    ) -> Result<Self, String> {
+        let frontend_pkg = find_package_dir(roots, "@deepseek-ai/dsh-web-frontend")
+            .ok_or_else(|| "missing @deepseek-ai/dsh-web-frontend in DSH runtime roots".to_owned())?;
+        let frontend_dist = frontend_pkg.join("dist");
         let index_path = frontend_dist.join("index.html");
         let raw_index_html = std::fs::read_to_string(&index_path).map_err(|e| {
             format!(
@@ -211,24 +218,19 @@ impl BootAssets {
         let mut static_files = HashMap::new();
         load_static_dir(&frontend_dist, "", &mut static_files)?;
 
-        let release_version = read_package_version(
-            &node_modules
-                .join("@deepseek-ai")
-                .join("dsh-client-modules")
-                .join("package.json"),
-        )
-        .unwrap_or_else(|| "0.2.3-alpha.3".into());
+        let release_version = find_package_dir(roots, "@deepseek-ai/dsh-client-modules")
+            .and_then(|dir| read_package_version(&dir.join("package.json")))
+            .unwrap_or_else(|| "0.2.3-alpha.3".into());
 
-        let roster = compose_web_roster(node_modules)?;
+        let roster = compose_web_roster(roots)?;
         let synced_defaults = default_synced_configs();
         let mut records_by_id = HashMap::new();
         let mut raw_entries = Vec::new();
 
         for spec in roster {
             if spec.package_name == OFFICIAL_BRAND_ID {
-                let official_pkg = node_modules
-                    .join("@deepseek-ai")
-                    .join("dsh-client-ui-brand-official");
+                let official_pkg = find_package_dir(roots, OFFICIAL_BRAND_ID)
+                    .ok_or_else(|| format!("missing {OFFICIAL_BRAND_ID} in DSH runtime roots"))?;
                 let official_record = load_package_client(&official_pkg, OFFICIAL_BRAND_ID, None)?;
                 let mut inject_set = BTreeSet::from([
                     "@deepseek-ai/dsh-client-ui-slots".to_owned(),
@@ -268,10 +270,9 @@ impl BootAssets {
                 );
                 continue;
             }
-            let pkg_dir = package_dir(node_modules, &spec.package_name);
-            if !pkg_dir.join("package.json").is_file() {
+            let Some(pkg_dir) = find_package_dir(roots, &spec.package_name) else {
                 continue;
-            }
+            };
             let Some(mut record) =
                 load_optional_web_client(&pkg_dir, &spec.package_name, spec.isolation)?
             else {
@@ -701,42 +702,54 @@ fn resolve_node_modules(candidate: &Path) -> Option<PathBuf> {
 fn discover_from_package_store(
     packages_dir: &Path,
     leases: &mut Vec<Arc<rsi_packages::PackageLease>>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Vec<PathBuf>, String> {
     if !packages_dir.is_dir() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let Ok(store) = rsi_packages::PackageStore::open(packages_dir) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    if let Ok(lease) = store.acquire("rsi-dsh-runtime-0") {
-        let lease = Arc::new(lease);
-        if let Ok(payload) = lease.payload("runtime")
-            && let Some(nm) = resolve_node_modules(payload.path())
-        {
-            leases.push(lease);
-            return Ok(Some(nm));
-        }
+    let mut names: Vec<String> = store
+        .resolution()
+        .map(|res| {
+            res.packages
+                .keys()
+                .filter(|k| k.starts_with("rsi-dsh-runtime-"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if names.is_empty() && store.acquire("rsi-dsh-runtime-0").is_ok() {
+        names.push("rsi-dsh-runtime-0".into());
     }
-    if let Ok(entries) = std::fs::read_dir(packages_dir.join("names")) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                continue;
-            };
-            if name_str.starts_with("rsi-dsh-runtime-")
-                && let Ok(lease) = store.acquire(name_str)
+    names.sort_by_key(|name| {
+        name.strip_prefix("rsi-dsh-runtime-")
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or(u32::MAX)
+    });
+    let mut roots = Vec::new();
+    for name in names {
+        if let Ok(lease) = store.acquire(&name) {
+            let lease = Arc::new(lease);
+            if let Ok(payload) = lease.payload("runtime")
+                && let Some(nm) = resolve_node_modules(payload.path())
             {
-                let lease = Arc::new(lease);
-                if let Ok(payload) = lease.payload("runtime")
-                    && let Some(nm) = resolve_node_modules(payload.path())
-                {
-                    leases.push(lease);
-                    return Ok(Some(nm));
-                }
+                leases.push(lease);
+                roots.push(nm);
             }
         }
     }
-    Ok(None)
+    Ok(roots)
+}
+
+fn find_package_dir(roots: &[PathBuf], pkg_name: &str) -> Option<PathBuf> {
+    for root in roots {
+        let dir = package_dir(root, pkg_name);
+        if dir.join("package.json").is_file() {
+            return Some(dir);
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug)]
@@ -747,21 +760,16 @@ struct RosterSpec {
     isolation: Option<String>,
 }
 
-fn compose_web_roster(node_modules: &Path) -> Result<Vec<RosterSpec>, String> {
-    let base_patch = node_modules
-        .join("@deepseek-ai")
-        .join("dsh-base")
-        .join("cordis.patch.yml");
-    let web_patch = node_modules
-        .join("@deepseek-ai")
-        .join("dsh-web-app")
-        .join("cordis.patch.yml");
+fn compose_web_roster(roots: &[PathBuf]) -> Result<Vec<RosterSpec>, String> {
     let mut rows: Vec<RosterSpec> = Vec::new();
-    for patch_path in [&base_patch, &web_patch] {
-        if patch_path.is_file() {
-            let content =
-                std::fs::read_to_string(patch_path).map_err(|e| format!("patch read: {e}"))?;
-            apply_patch_text(&content, &mut rows);
+    for pkg in ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] {
+        if let Some(dir) = find_package_dir(roots, pkg) {
+            let patch_path = dir.join("cordis.patch.yml");
+            if patch_path.is_file() {
+                let content =
+                    std::fs::read_to_string(patch_path).map_err(|e| format!("patch read: {e}"))?;
+                apply_patch_text(&content, &mut rows);
+            }
         }
     }
     // Disable remote-connection (owner credentials come from native Host).
@@ -779,10 +787,7 @@ fn compose_web_roster(node_modules: &Path) -> Result<Vec<RosterSpec>, String> {
         "@deepseek-ai/dsh-client-ui-directory-picker-browse",
         "@deepseek-ai/dsh-client-ui-plugin-market",
     ] {
-        if !active.iter().any(|r| r.package_name == extra)
-            && package_dir(node_modules, extra)
-                .join("package.json")
-                .is_file()
+        if !active.iter().any(|r| r.package_name == extra) && find_package_dir(roots, extra).is_some()
         {
             active.push(RosterSpec {
                 id: extra.to_owned(),

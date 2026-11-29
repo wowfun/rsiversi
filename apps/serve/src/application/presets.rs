@@ -14,9 +14,10 @@ use serde_json::{Value, json};
 
 /// A replacement process announces its own connection before it activates plugins.
 #[derive(Debug)]
-pub(super) struct Source(
-    pub(super) tokio::sync::watch::Receiver<std::sync::Weak<rsi_extension::Connection>>,
-);
+pub(super) struct Source {
+    pub(super) receiver: tokio::sync::watch::Receiver<std::sync::Weak<rsi_extension::Connection>>,
+    pub(super) in_process: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 #[async_trait::async_trait]
 impl rsi_agent_composition::ApplicationPresetSource for Source {
@@ -29,8 +30,11 @@ impl rsi_agent_composition::ApplicationPresetSource for Source {
             preset_id: id.clone(),
             reason: reason.into(),
         };
-        let mut peers = self.0.clone();
+        let mut peers = self.receiver.clone();
         let connection = loop {
+            if self.in_process.load(std::sync::atomic::Ordering::Acquire) {
+                return Ok(None);
+            }
             if let Some(connection) = peers.borrow_and_update().upgrade()
                 && !connection.disconnect_token().is_cancelled()
             {

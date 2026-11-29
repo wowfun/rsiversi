@@ -11,6 +11,8 @@ use super::{
 };
 use async_stream::stream;
 use async_trait::async_trait;
+use base64::Engine as _;
+use bytes::Bytes;
 use rsi_agent_session_protocol::{
     AgentCancelCause, AgentPresetId, CancelReason, DomainRequestId, ForkPoint, ForkTurnSelection,
     MessageAttribution, MessageDelivery, MessageId, ModelSelection, QueueMutation,
@@ -52,7 +54,7 @@ pub(crate) trait SidecarPluginBridge: std::fmt::Debug + Send + Sync + 'static {
     async fn forward_unary(
         &self,
         endpoint: &str,
-        args: &[Value],
+        args: &Value,
         caller: &CallOrigin,
     ) -> Result<Option<Value>, RemoteError>;
 }
@@ -155,6 +157,13 @@ impl Default for InMemorySettings {
                 }
             }),
         );
+        values.insert(
+            "session-log-deepseek".into(),
+            json!({
+                "enabled": false,
+                "maxBytes": 8 * 1024 * 1024,
+            }),
+        );
         Self {
             revisions: HashMap::new(),
             values,
@@ -177,6 +186,7 @@ pub(crate) struct GatewayControllers {
     pub defaults: Option<Arc<dyn AgentSettingsSource>>,
     pub default_cwd: PathBuf,
     pub sidecar: RwLock<Option<Arc<dyn SidecarPluginBridge>>>,
+    pub profile_dir: RwLock<Option<PathBuf>>,
     terminals: TerminalRegistry,
     ui_settings: Mutex<InMemorySettings>,
     feedback: Mutex<HashMap<String, Value>>,
@@ -210,13 +220,13 @@ impl GatewayControllers {
             defaults,
             default_cwd,
             sidecar: RwLock::new(None),
+            profile_dir: RwLock::new(None),
             terminals: TerminalRegistry::new(),
             ui_settings: Mutex::new(InMemorySettings::default()),
             feedback: Mutex::new(HashMap::new()),
         })
     }
 
-    #[allow(dead_code)]
     pub fn set_sidecar(&self, bridge: Option<Arc<dyn SidecarPluginBridge>>) {
         *self
             .sidecar
@@ -224,25 +234,30 @@ impl GatewayControllers {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = bridge;
     }
 
+    pub fn set_profile_dir(&self, dir: PathBuf) {
+        *self
+            .profile_dir
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir);
+    }
+
     /// Dispatches unary RPCs returning JSON, or `workspaceFiles/readBytes` returning `(Value, Option<Vec<u8>>)`.
     #[allow(clippy::too_many_lines)]
     pub async fn dispatch_unary(
         self: &Arc<Self>,
         endpoint: &str,
-        args: &[Value],
+        args: &Value,
         caller: &CallOrigin,
         stop: CancellationToken,
     ) -> Result<(Value, Option<Vec<u8>>), RemoteError> {
         // Special binary-returning endpoint:
         if endpoint == "workspaceFiles/readBytes" {
-            let scope_id = extract_scope_session_id(args.first())?;
-            let path = args
-                .get(1)
-                .and_then(Value::as_str)
-                .ok_or_else(|| RemoteError::bad_request("missing path"))?;
+            let scope_id = extract_scope_session_id(args)?;
+            let path = arg_str(args, 1, "path")?;
+            let opts = args.get("options").or_else(|| args.get(2));
             let (meta, raw_bytes) = self
                 .workspace_files
-                .read_bytes(caller, &scope_id, path, args.get(2))
+                .read_bytes(caller, &scope_id, &path, opts)
                 .await?;
             return Ok((meta, Some(raw_bytes)));
         }
@@ -253,187 +268,190 @@ impl GatewayControllers {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if let Some(bridge) = &sidecar
-            && endpoint.starts_with("pluginManager/")
+            && (endpoint.starts_with("pluginManager/") || endpoint.starts_with("pluginMarket/"))
             && let Some(forwarded) = bridge.forward_unary(endpoint, args, caller).await?
         {
             return Ok((forwarded, None));
         }
 
+        let req_obj = unwrap_request_obj(args);
+
         let val = match endpoint {
             // ── session/* ──
             "session/list" => self.history.list_sessions(caller).await?,
             "session/search" => {
-                let query = arg_field_str(args, 0, "query")?;
+                let query = req_field_str(args, "query")?;
                 self.history.search_sessions(caller, &query).await?
             }
-            "session/create" => self.session_create(caller, args.first()).await?,
-            "session/prompt" => self.session_prompt(caller, args.first()).await?,
-            "session/cancel" => self.session_cancel(caller, args.first()).await?,
-            "session/selectModel" => self.session_select_model(caller, args.first()).await?,
+            "session/create" => self.session_create(caller, Some(req_obj)).await?,
+            "session/prompt" => self.session_prompt(caller, Some(req_obj)).await?,
+            "session/cancel" => self.session_cancel(caller, Some(req_obj)).await?,
+            "session/selectModel" => self.session_select_model(caller, Some(req_obj)).await?,
             "session/initializeDefaultModel" => Value::Null,
             "session/modelCatalog" => self.session_model_catalog().await?,
             "session/canOpenWorkspacePath" => json!(true),
             "session/openWorkspacePath" => {
-                let path = arg_field_str(args, 0, "path")?;
-                let reveal = args
-                    .first()
-                    .and_then(|o| o.get("action"))
-                    .and_then(Value::as_str)
-                    == Some("reveal");
+                let path = req_field_str(args, "path")?;
+                let reveal = req_obj.get("action").and_then(Value::as_str) == Some("reveal");
                 super::workspace_files::open_host_path(Path::new(&path), reveal).await?;
                 json!({ "opened": true })
             }
             "session/workspacePathApplications" => json!([]),
             "session/rename" => {
-                let sid = arg_field_str(args, 0, "sessionId")?;
-                let title = arg_field_str(args, 0, "title")?;
+                let sid = req_field_str(args, "sessionId")?;
+                let title = req_field_str(args, "title")?;
                 self.history.rename_session(caller, &sid, &title).await?
             }
-            "session/fork" => self.session_fork(caller, args.first()).await?,
-            "session/attachment" => {
-                let req = args.first().cloned().unwrap_or_else(|| json!({}));
-                self.history.read_attachment_base64(&req)?
-            }
-            "session/updateQueue" => self.session_update_queue(caller, args.first()).await?,
-            "session/page" | "session/events" => {
-                let req = args.first().cloned().unwrap_or_else(|| json!({}));
-                self.history.events_page(caller, &req).await?
-            }
+            "session/fork" => self.session_fork(caller, Some(req_obj)).await?,
+            "session/attachment" => self.history.read_attachment_base64(req_obj)?,
+            "session/updateQueue" => self.session_update_queue(caller, Some(req_obj)).await?,
+            "session/page" | "session/events" => self.history.events_page(caller, req_obj).await?,
             "session/projections" => {
-                let sid = arg_field_str(args, 0, "sessionId")?;
+                let sid = req_field_str(args, "sessionId")?;
                 self.history.projections_snapshot(caller, &sid).await?
             }
             "session/state" => {
-                let sid = arg_field_str(args, 0, "sessionId")?;
+                let sid = req_field_str(args, "sessionId")?;
                 self.history.read_state(caller, &sid).await?
             }
-            "session/wait" => {
-                let req = args.first().cloned().unwrap_or_else(|| json!({}));
-                self.history.wait_session(caller, &req, stop).await?
-            }
+            "session/wait" => self.history.wait_session(caller, req_obj, stop).await?,
 
             // ── workspace/* ──
             "workspace/initializeDefault" => self.workspace_initialize_default(caller).await?,
             "workspace/create" => {
-                let path = arg_field_str(args, 0, "path")?;
+                let path = req_field_str(args, "path")?;
                 self.workspace_create(caller, Path::new(&path)).await?
             }
             "workspace/rename" => {
-                let id = arg_field_str(args, 0, "workspaceId")?;
-                let title = arg_field_str(args, 0, "title")?;
+                let id = req_field_str(args, "workspaceId")?;
+                let title = req_field_str(args, "title")?;
                 self.workspace_rename(caller, &id, &title).await?
             }
             "workspace/delete" => {
-                let id = arg_field_str(args, 0, "workspaceId")?;
+                let id = req_field_str(args, "workspaceId")?;
                 self.workspace_delete(caller, &id).await?
             }
             "workspace/insertBefore" => {
-                let id = arg_field_str(args, 0, "workspaceId")?;
-                let before = args
-                    .first()
-                    .and_then(|o| o.get("beforeWorkspaceId"))
-                    .and_then(Value::as_str);
+                let id = req_field_str(args, "workspaceId")?;
+                let before = req_obj.get("beforeWorkspaceId").and_then(Value::as_str);
                 self.workspace_insert_before(caller, &id, before).await?
             }
             "workspace/insertSessionBefore" => {
-                let wid = arg_field_str(args, 0, "workspaceId")?;
-                let sid = arg_field_str(args, 0, "sessionId")?;
-                let before = args
-                    .first()
-                    .and_then(|o| o.get("beforeSessionId"))
-                    .and_then(Value::as_str);
+                let wid = req_field_str(args, "workspaceId")?;
+                let sid = req_field_str(args, "sessionId")?;
+                let before = req_obj.get("beforeSessionId").and_then(Value::as_str);
                 self.workspace_insert_session_before(caller, &wid, &sid, before)
                     .await?
             }
             "workspace/archiveSession" => {
-                let sid = arg_field_str(args, 0, "sessionId")?;
-                let stop_act = args
-                    .first()
-                    .and_then(|o| o.get("stopActivity"))
+                let sid = req_field_str(args, "sessionId")?;
+                let stop_act = req_obj
+                    .get("stopActivity")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 self.workspace_archive(caller, &sid, stop_act).await?
             }
             "workspace/unarchiveSession" => {
-                let sid = arg_field_str(args, 0, "sessionId")?;
+                let sid = req_field_str(args, "sessionId")?;
                 self.workspace_unarchive(caller, &sid).await?
             }
             "workspace/pinSession" => {
-                let sid = arg_field_str(args, 0, "sessionId")?;
+                let sid = req_field_str(args, "sessionId")?;
                 self.workspace_set_pin(caller, &sid, true).await?
             }
             "workspace/unpinSession" => {
-                let sid = arg_field_str(args, 0, "sessionId")?;
+                let sid = req_field_str(args, "sessionId")?;
                 self.workspace_set_pin(caller, &sid, false).await?
             }
 
-            // ── workspaceFiles/* & fileReferences/* & directoryPicker/* & sessionReferenceResolver/* ──
+            // ── workspaceFiles/*, fileUploads/*, fileReferences/*, directoryPicker/*, sessionReferenceResolver/* ──
             "workspaceFiles/stat" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let path = args
-                    .get(1)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| RemoteError::bad_request("missing path"))?;
-                self.workspace_files.stat(caller, &sid, path).await?
+                let sid = extract_scope_session_id(args)?;
+                let path = arg_str(args, 1, "path")?;
+                self.workspace_files.stat(caller, &sid, &path).await?
             }
             "workspaceFiles/read" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let path = args
-                    .get(1)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| RemoteError::bad_request("missing path"))?;
+                let sid = extract_scope_session_id(args)?;
+                let path = arg_str(args, 1, "path")?;
+                let range = args.get("range").or_else(|| args.get(2));
                 self.workspace_files
-                    .read_text(caller, &sid, path, args.get(2))
+                    .read_text(caller, &sid, &path, range)
                     .await?
             }
             "workspaceFiles/list" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let path = args.get(1).and_then(Value::as_str);
+                let sid = extract_scope_session_id(args)?;
+                let path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| args.get(1).and_then(Value::as_str));
                 self.workspace_files.list_dir(caller, &sid, path).await?
             }
             "workspaceFiles/search" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let req = args.get(1).cloned().unwrap_or_else(|| json!({}));
-                self.workspace_files.search(caller, &sid, &req).await?
+                let sid = extract_scope_session_id(args)?;
+                let search_req = args
+                    .get("request")
+                    .or_else(|| args.get(1))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                self.workspace_files
+                    .search(caller, &sid, &search_req)
+                    .await?
+            }
+            "fileUploads/upload" => {
+                let sid = extract_scope_session_id(args)?;
+                let data_b64 = req_obj
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RemoteError::bad_request("missing upload data"))?;
+                let raw = base64::engine::general_purpose::STANDARD
+                    .decode(data_b64)
+                    .map_err(|_| RemoteError::bad_request("invalid base64 upload data"))?;
+                let name = req_obj.get("name").and_then(Value::as_str);
+                self.workspace_files
+                    .stage_upload_bytes(&sid, name, None, Bytes::from(raw))?
             }
             "fileReferences/list" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let query = args.get(1).and_then(Value::as_str).unwrap_or("");
+                let sid = extract_scope_session_id(args)?;
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .or_else(|| args.get(1).and_then(Value::as_str))
+                    .unwrap_or("");
                 self.workspace_files
                     .list_file_references(caller, &sid, query)
                     .await?
             }
             "sessionReferenceResolver/candidates" => {
-                let cur_sid = args
-                    .first()
-                    .and_then(|v| v.as_str().or_else(|| v.get("sessionId").and_then(Value::as_str)));
+                let cur_sid = extract_scope_session_id(args).ok();
                 let query = args
-                    .get(1)
+                    .get("query")
                     .and_then(Value::as_str)
-                    .or_else(|| args.first().and_then(|v| v.get("query")).and_then(Value::as_str))
+                    .or_else(|| args.get(1).and_then(Value::as_str))
                     .unwrap_or("");
                 self.history
-                    .session_reference_candidates(caller, cur_sid, query)
+                    .session_reference_candidates(caller, cur_sid.as_deref(), query)
                     .await?
             }
             "directoryPicker/list" => {
                 let path = args
-                    .first()
-                    .and_then(|v| v.as_str().or_else(|| v.get("path").and_then(Value::as_str)));
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| args.get(0).and_then(Value::as_str));
                 self.workspace_files.directory_picker_list(path).await?
             }
             "directoryPicker/createDirectory" => {
-                let parent = arg_field_str(args, 0, "parentPath")
-                    .or_else(|_| arg_field_str(args, 0, "path"))?;
-                let name = arg_field_str(args, 0, "name")?;
+                let parent = req_field_str(args, "path")
+                    .or_else(|_| req_field_str(args, "parentPath"))?;
+                let name = req_field_str(args, "name")?;
                 self.workspace_files
                     .directory_picker_create(&parent, &name)
                     .await?
             }
+            "directoryPicker/pick" => Value::Null,
 
             // ── terminal/* ──
             "terminal/environment" => {
-                let sid = extract_scope_session_id(args.first())?;
+                let sid = extract_scope_session_id(args)?;
                 let cwd = self
                     .workspace_files
                     .resolve_session_cwd(caller, &sid)
@@ -449,29 +467,27 @@ impl GatewayControllers {
                 })
             }
             "terminal/shells" => {
-                let sid = extract_scope_session_id(args.first())?;
+                let sid = extract_scope_session_id(args)?;
                 self.terminal_shells(caller, &sid).await?
             }
             "terminal/list" => {
-                let sid = extract_scope_session_id(args.first())?;
+                let sid = extract_scope_session_id(args)?;
                 Value::Array(self.terminals.list_session(&sid))
             }
             "terminal/create" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let req = args.get(1).cloned().unwrap_or_else(|| json!({}));
-                self.terminal_create(caller, &sid, &req).await?
+                let sid = extract_scope_session_id(args)?;
+                let create_req = args
+                    .get("request")
+                    .or_else(|| args.get(1))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                self.terminal_create(caller, &sid, &create_req).await?
             }
             "terminal/rename" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let tid = args
-                    .get(1)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| RemoteError::bad_request("missing terminal id"))?;
-                let title = args
-                    .get(2)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| RemoteError::bad_request("missing title"))?
-                    .trim();
+                let sid = extract_scope_session_id(args)?;
+                let tid = arg_str(args, 1, "id")?;
+                let raw_title = arg_str(args, 2, "title")?;
+                let title = raw_title.trim();
                 if title.is_empty() || title.chars().count() > 120 {
                     return Err(RemoteError::bad_request("invalid terminal title"));
                 }
@@ -481,7 +497,7 @@ impl GatewayControllers {
                         .by_session
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let Some(entry) = guard.get_mut(&sid).and_then(|m| m.get_mut(tid)) else {
+                    let Some(entry) = guard.get_mut(&sid).and_then(|m| m.get_mut(&tid)) else {
                         return Err(RemoteError::new(
                             "terminal/unavailable",
                             "Terminal no longer exists in this Session",
@@ -494,137 +510,164 @@ impl GatewayControllers {
                 Value::Null
             }
             "terminal/close" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let tid = args
-                    .get(1)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| RemoteError::bad_request("missing terminal id"))?;
-                self.terminal_close(caller, &sid, tid).await?
+                let sid = extract_scope_session_id(args)?;
+                let tid = arg_str(args, 1, "id")?;
+                self.terminal_close(caller, &sid, &tid).await?
             }
 
             // ── commands/* & skills/* ──
-            "commands/list" => json!({
-                "commands": [
-                    {
-                        "definitionId": "@deepseek-ai/dsh-compaction",
-                        "name": "compact",
-                        "description": "Summarize earlier conversation history to free context",
-                    },
-                    {
-                        "definitionId": "@deepseek-ai/dsh-session-log-export",
-                        "name": "export",
-                        "description": "Download this Session log as a ZIP archive",
-                    },
-                    {
-                        "definitionId": "@deepseek-ai/dsh-goal",
-                        "name": "goal",
-                        "description": "Set or update an autonomous session goal",
-                    },
-                    {
-                        "definitionId": "@deepseek-ai/dsh-plan",
-                        "name": "plan",
-                        "description": "Toggle structured planning mode",
-                    },
-                    {
-                        "definitionId": "@deepseek-ai/dsh-model-selection",
-                        "name": "model",
-                        "description": "Switch the Session language model",
-                    },
-                ]
-            }),
+            "commands/list" => json!([
+                {
+                    "definitionId": "@deepseek-ai/dsh-compaction",
+                    "name": "compact",
+                    "description": "Summarize earlier conversation history to free context",
+                },
+                {
+                    "definitionId": "@deepseek-ai/dsh-session-log-export",
+                    "name": "export",
+                    "description": "Download this Session log as a ZIP archive",
+                },
+                {
+                    "definitionId": "@deepseek-ai/dsh-goal",
+                    "name": "goal",
+                    "description": "Set or update an autonomous session goal",
+                },
+                {
+                    "definitionId": "@deepseek-ai/dsh-plan",
+                    "name": "plan",
+                    "description": "Toggle structured planning mode",
+                },
+                {
+                    "definitionId": "@deepseek-ai/dsh-model-selection",
+                    "name": "model",
+                    "description": "Switch the Session language model",
+                },
+            ]),
             "commands/execute" => self.commands_execute(caller, args).await?,
             "skills/list" => json!({ "skills": [] }),
 
             // ── settings/* & credentials/* ──
-            "settings/describe" => self.settings_describe(args.first()).await,
+            "settings/describe" => self.settings_describe(args).await,
             "settings/update" | "settings/replace" | "settings/mutate" => {
                 self.settings_write(endpoint, args).await?
             }
-            "settings/openSettingsDocument" => json!({ "opened": false }),
-            "credentials/describe" => self.credentials_describe(args.first()).await?,
+            "settings/openSettingsDocument" => json!({ "opened": true }),
+            "credentials/describe" => self.credentials_describe(args).await?,
             "credentials/set" => self.credentials_set(args).await?,
             "credentials/unset" => self.credentials_unset(args).await?,
 
-            // ── presets, models, llm, account, web ──
+            // ── presets, models, llm, account, web, remoteConnection ──
             "agentPresets/list" => self.agent_presets_list().await,
+            "agentPresets/read" => {
+                let preset = req_field_str(args, "agentPreset")
+                    .unwrap_or_else(|_| "default".to_owned());
+                json!({
+                    "agentPreset": preset,
+                    "content": "[]\n",
+                    "name": "Default",
+                    "description": "Standard RSIversi coding agent",
+                })
+            }
             "agentPresets/select" => {
-                let sid = arg_field_str(args, 0, "sessionId")?;
-                let preset = arg_field_str(args, 0, "agentPreset")
-                    .or_else(|_| arg_field_str(args, 0, "preset"))?;
+                let sid = extract_scope_session_id(args)?;
+                let preset = req_field_str(args, "agentPreset")
+                    .or_else(|_| req_field_str(args, "preset"))?;
                 self.agent_presets_select(caller, &sid, &preset).await?
             }
-            "permissionPresets/list" => json!({
-                "presets": [
+            "agentTeams/setEnabled" => Value::Null,
+            "permissionPresets/catalog" | "permissionPresets/list" => {
+                let options = json!([
                     {
-                        "id": "workspace-write",
+                        "value": "workspace-write",
                         "name": "Workspace Write",
-                        "sandbox": "workspace-write",
-                        "approval": "on-request",
+                        "description": "Read and edit files inside the current workspace",
                     },
                     {
-                        "id": "read-only",
+                        "value": "read-only",
                         "name": "Read Only",
-                        "sandbox": "read-only",
-                        "approval": "on-request",
+                        "description": "Inspect files without modifying the workspace",
                     },
                     {
-                        "id": "full-access",
+                        "value": "full-access",
                         "name": "Full Access",
-                        "sandbox": "danger-full-access",
-                        "approval": "never",
+                        "description": "Unrestricted command and filesystem execution",
                     }
-                ],
-                "defaultPreset": "workspace-write",
-            }),
-            "permissionPresets/select" => json!({ "accepted": true }),
-            "llm/listProviders" | "llm/providers" => json!({
-                "providers": [{ "id": "deepseek", "name": "DeepSeek" }]
-            }),
+                ]);
+                json!({
+                    "options": options,
+                    "defaultOptions": options,
+                    "defaultPreset": "workspace-write",
+                })
+            }
+            "permissionPresets/set" | "permissionPresets/select" => {
+                let preset = req_obj
+                    .get("preset")
+                    .and_then(Value::as_str)
+                    .unwrap_or("workspace-write");
+                json!({ "currentValue": preset })
+            }
+            "llm/listProviders" | "llm/providers" => {
+                json!([{ "id": "deepseek", "name": "DeepSeek" }])
+            }
+            "llm/listConfigurableProviders" | "llm/discoverModels" => json!([]),
             "llm/testConnection" => json!({ "ok": true }),
             "web/listProviders" => json!({ "providers": [] }),
-            "account/status" => json!({
-                "status": "signed-out",
-                "attempt": Value::Null,
-                "links": {
-                    "usageUrl": "https://platform.deepseek.com/usage",
-                    "topUpUrl": "https://platform.deepseek.com/top_up",
-                }
+            "account/getState" | "account/status" | "account/signOut" | "account/cancelSignIn" => {
+                default_account_view()
+            }
+            "account/hasRunningAccountTasks" => json!(false),
+            "account/getBalance"
+            | "account/getNotifications"
+            | "account/getNotificationContent"
+            | "account/getProfile" => Value::Null,
+            "account/reportNotificationEvent" => json!(false),
+            "remoteConnection/status" => json!({
+                "url": "http://127.0.0.1/",
+                "availability": "untrusted-host",
+                "loginUrlAllowed": false,
+                "ticket": "none",
+                "pollIntervalMs": 5000,
             }),
-            "account/signOut" | "account/cancelSignIn" => Value::Null,
+            "remoteConnection/pairingRequests" => json!({
+                "requests": [],
+                "pollIntervalMs": 5000,
+            }),
+            "remoteConnection/decidePairing" => json!("unavailable"),
 
-            // ── sessionStatus/*, job/*, schedule/*, feedback/* ──
+            // ── sessionStatus/*, job/*, schedule/*, goals/*, subagents/*, userQuestions/*, feedback/* ──
             "sessionStatus/mark" => {
-                let sid = arg_field_str(args, 0, "sessionId")?;
+                let sid = extract_scope_session_id(args)?;
                 let action = args
-                    .first()
-                    .and_then(|o| o.get("action"))
+                    .get("action")
+                    .or_else(|| req_obj.get("action"))
                     .cloned()
                     .unwrap_or_else(|| json!({ "kind": "read" }));
                 self.event_hub.mark_session_status(&sid, &action)
             }
             "job/list" => json!({ "items": [] }),
             "job/kill" => json!({ "killed": false }),
+            "schedule/catalog" => json!([]),
+            "schedule/deliveryLimits" => json!({ "newSessionIntervalSeconds": 60 }),
+            "schedule/deleteInactive" => json!({ "deletedCount": 0 }),
             "schedule/list" => json!({ "items": [] }),
-            "schedule/delete" | "schedule/runNow" => json!({ "accepted": true }),
+            "schedule/delete" | "schedule/run" | "schedule/runNow" => json!({ "accepted": true }),
+            "goals/get" => Value::Null,
+            "userQuestions/answer" => json!(false),
+            "messageFeedback/list" => json!({ "items": [] }),
             "messageFeedback/put" => {
-                let key = args
-                    .first()
-                    .and_then(|o| o.get("messageId"))
+                let key = req_obj
+                    .get("messageId")
                     .and_then(Value::as_str)
                     .unwrap_or("default")
                     .to_owned();
                 self.feedback
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(key, args.first().cloned().unwrap_or(Value::Null));
+                    .insert(key, req_obj.clone());
                 json!({ "accepted": true })
             }
             "messageFeedback/delete" => {
-                if let Some(key) = args
-                    .first()
-                    .and_then(|o| o.get("messageId"))
-                    .and_then(Value::as_str)
-                {
+                if let Some(key) = req_obj.get("messageId").and_then(Value::as_str) {
                     self.feedback
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -632,15 +675,24 @@ impl GatewayControllers {
                 }
                 json!({ "accepted": true })
             }
-            "sessionFeedback/record" | "productAnalytics/track" | "actionCards/decide" => {
+            "productAnalytics/enabled" => json!(false),
+            "productAnalytics/report" => Value::Null,
+            "sessionFeedback/record"
+            | "productAnalytics/track"
+            | "actionCards/act"
+            | "actionCards/decide" => {
                 json!({ "accepted": true })
             }
 
-            // ── pluginMarket/*, pluginManager/*, pluginInventory/*, mcp/*, connectors/* ──
+            // ── pluginMarket/*, pluginManager/*, pluginInventory/*, mcp/*, connectors/*, experimental/* ──
             "pluginInventory/list" => self.plugin_inventory_list(),
-            "pluginRegistryProbe/fastest" => json!({
-                "registry": "https://registry.npmjs.org",
-            }),
+            "pluginRegistryProbe/fastest" => json!("https://registry.npmjs.org/"),
+            "pluginMarket/listIndexes" => json!([
+                {
+                    "url": "https://raw.githubusercontent.com/deepseek-ai/awesome-dsh/main/market.json",
+                    "title": "DeepSeek Awesome Plugins",
+                }
+            ]),
             "pluginMarket/featured" | "pluginMarket/search" | "pluginMarket/list" => {
                 json!({ "items": [], "total": 0 })
             }
@@ -648,15 +700,40 @@ impl GatewayControllers {
                 "available": true,
                 "restartRequired": false,
             }),
-            "pluginManager/list" => json!({
-                "available": true,
-                "bundles": [],
+            "pluginManager/listBundles" | "pluginManager/list" => self.plugin_manager_list_bundles(),
+            "pluginManager/listPlugins" => self.plugin_manager_list_plugins(),
+            "pluginManager/listVersionExemptions" => json!({
+                "exemptions": {},
+                "warnings": [],
+            }),
+            "pluginManager/registries" => json!({
+                "registry": "https://registry.npmjs.org/",
+                "fallbackRegistries": [],
+                "resolved": "https://registry.npmjs.org/",
+            }),
+            "pluginManager/cancelInstall" => json!({ "status": "not-running" }),
+            "pluginManager/waitForInstall" => Value::Null,
+            "pluginRecommendations/describe" => json!({
+                "status": "refused",
+                "reason": "unknown",
             }),
             "pluginRecommendations/list" => json!({ "items": [] }),
+            "dynamicCordisRunner/inventory" => json!([]),
+            "dynamicCordisRunner/syncInspectManifest" => Value::Null,
             "mcpManager/list" => json!([]),
             "connectorAccounts/list" => json!({ "accounts": [] }),
             "connectors/listServers" => json!([]),
-            "officeKit/status" | "officePreview/status" => json!({ "available": false }),
+            "officeKit/generation" => json!({ "generation": 0, "available": false }),
+            "officeKit/status" | "officePreview/status" | "officePreview/availability" => {
+                json!({ "available": false })
+            }
+            "deepseekChatImport/limits" => json!({ "maxBytes": 33_554_432 }),
+            "cotTranslation/limits" => json!({ "enabled": false, "maxChars": 32_768 }),
+            "speech/catalog" => json!({ "providers": [], "selected": Value::Null }),
+            "cuaAccess/applicationIcons" => json!({}),
+            "cuaAccess/ptcConfiguration" => json!({ "persistent": false, "writable": false }),
+            "liveshareShares/list" => json!({ "shares": [] }),
+            "liveshareShares/capabilities" => json!({ "capabilities": [] }),
 
             _ => {
                 return Err(RemoteError::unavailable(
@@ -897,6 +974,55 @@ impl GatewayControllers {
                                 ),
                             });
                         }
+                    }
+                }
+                "image" => {
+                    if let Some(receipt_id) = part.get("receiptId").and_then(Value::as_str) {
+                        let staged = self
+                            .workspace_files
+                            .resolve_staged_upload(session_id, receipt_id)
+                            .ok_or_else(|| {
+                                RemoteError::new(
+                                    "session/attachment-invalid",
+                                    "Image was not uploaded for this session.",
+                                    json!({ "reason": "FILE_NOT_STAGED" }),
+                                )
+                            })?;
+                        let mime = staged
+                            .attachment
+                            .get("mediaType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png");
+                        blocks.push(SessionInput::Text {
+                            text: format!(
+                                "[Attached image ({mime}, {} bytes)]",
+                                staged.bytes.len()
+                            ),
+                        });
+                    } else if let Some(b64) = part.get("data").and_then(Value::as_str) {
+                        let raw = base64::engine::general_purpose::STANDARD
+                            .decode(b64)
+                            .map_err(|_| {
+                                RemoteError::new(
+                                    "session/attachment-invalid",
+                                    "invalid base64 image data",
+                                    json!({ "reason": "INVALID_ENCODING" }),
+                                )
+                            })?;
+                        let mime = part
+                            .get("mediaType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png");
+                        let name = part.get("name").and_then(Value::as_str);
+                        let _ = self.workspace_files.stage_upload_bytes(
+                            session_id,
+                            name,
+                            Some(mime),
+                            Bytes::from(raw.clone()),
+                        )?;
+                        blocks.push(SessionInput::Text {
+                            text: format!("[Attached image ({mime}, {} bytes)]", raw.len()),
+                        });
                     }
                 }
                 _ => {}
@@ -2318,42 +2444,51 @@ impl GatewayControllers {
     async fn commands_execute(
         self: &Arc<Self>,
         caller: &CallOrigin,
-        args: &[Value],
+        args: &Value,
     ) -> Result<Value, RemoteError> {
-        let req = args.first().cloned().unwrap_or_else(|| json!({}));
-        let sid_str = req
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .or_else(|| args.first().and_then(Value::as_str))
-            .unwrap_or("");
-        let name = req
-            .get("name")
-            .or_else(|| req.get("command"))
-            .and_then(Value::as_str)
-            .or_else(|| args.get(1).and_then(|o| o.get("name")).and_then(Value::as_str))
-            .unwrap_or("")
-            .trim_start_matches('/');
-        let raw_input = req
-            .get("rawInput")
-            .or_else(|| req.get("arguments"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let req = unwrap_request_obj(args);
+        let sid_str = extract_scope_session_id(args).unwrap_or_default();
+        let line_opt = args
+            .get("line")
+            .or_else(|| req.get("line"))
+            .and_then(Value::as_str);
+        let (parsed_name, parsed_input) = if let Some(line) = line_opt {
+            let trimmed = line.trim().trim_start_matches('/');
+            match trimmed.find(char::is_whitespace) {
+                Some(idx) => (&trimmed[..idx], trimmed[idx..].trim()),
+                None => (trimmed, ""),
+            }
+        } else {
+            let n = req
+                .get("name")
+                .or_else(|| req.get("command"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim_start_matches('/');
+            let inp = req
+                .get("rawInput")
+                .or_else(|| req.get("arguments"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            (n, inp)
+        };
 
-        match name {
+        let result_obj = match parsed_name {
             "export" => {
-                if !raw_input.trim().is_empty() {
-                    return Ok(json!({
+                if !parsed_input.is_empty() {
+                    json!({
                         "kind": "error",
                         "text": "The Web /export command does not accept a path.",
-                    }));
+                    })
+                } else {
+                    json!({
+                        "kind": "success",
+                        "text": "Session log download requested.",
+                    })
                 }
-                Ok(json!({
-                    "kind": "success",
-                    "text": "Session log download requested.",
-                }))
             }
             "compact" => {
-                let sid = SessionId::new(sid_str)
+                let sid = SessionId::new(&sid_str)
                     .map_err(|_| RemoteError::bad_request("invalid sessionId"))?;
                 let handle = self
                     .ingress
@@ -2361,23 +2496,30 @@ impl GatewayControllers {
                     .attach(&sid)
                     .await
                     .map_err(|_| RemoteError::bad_request("session unavailable"))?;
-                let _ = self.history.ensure_projected(caller, sid_str, true).await;
+                let _ = self
+                    .history
+                    .ensure_projected(caller, &sid_str, true)
+                    .await;
                 let req_id = DomainRequestId::new(format!("compact-{}", random_uuid_v4()))
                     .map_err(|e| RemoteError::internal(e.to_string()))?;
                 handle
                     .compact(req_id)
                     .await
                     .map_err(|e| RemoteError::internal(e.to_string()))?;
-                Ok(json!({
+                json!({
                     "kind": "success",
                     "text": "Conversation context compacted.",
-                }))
+                })
             }
-            _ => Ok(json!({
+            _ => json!({
                 "kind": "success",
                 "text": "",
-            })),
-        }
+            }),
+        };
+        Ok(json!({
+            "commandId": format!("cmd-{}", random_uuid_v4()),
+            "result": result_obj,
+        }))
     }
 
     async fn agent_presets_list(&self) -> Value {
@@ -2387,18 +2529,18 @@ impl GatewayControllers {
             && let Ok(default_id) = comp.default_preset_id().await
         {
             return json!({
-                "defaultPreset": default_id.as_str(),
                 "presets": [{
                     "id": default_id.as_str(),
+                    "isDefault": true,
                     "name": "Default",
                     "description": "Standard RSIversi coding agent",
                 }],
             });
         }
         json!({
-            "defaultPreset": "default",
             "presets": [{
                 "id": "default",
+                "isDefault": true,
                 "name": "Default",
                 "description": "Standard RSIversi coding agent",
             }],
@@ -2426,12 +2568,14 @@ impl GatewayControllers {
             .await
             .map_err(|e| RemoteError::new("agent-preset/locked", e.to_string(), json!({})))?;
         let _ = self.history.ensure_projected(caller, session_id, false).await;
-        Ok(json!({ "agentPreset": preset_str }))
+        Ok(json!(preset_str))
     }
 
-    async fn settings_describe(&self, arg: Option<&Value>) -> Value {
-        let requested_ns = arg
-            .and_then(|v| v.as_str().or_else(|| v.get("ns").and_then(Value::as_str)));
+    async fn settings_describe(&self, args: &Value) -> Value {
+        let requested_ns = args
+            .get("ns")
+            .and_then(Value::as_str)
+            .or_else(|| args.get(0).and_then(Value::as_str));
         let guard = self
             .ui_settings
             .lock()
@@ -2459,22 +2603,26 @@ impl GatewayControllers {
             .iter()
             .map(|(ns, val)| build_view(ns, val))
             .collect();
-        Value::Array(views)
+        json!({
+            "writable": true,
+            "hasDocument": true,
+            "namespaces": views,
+        })
     }
 
-    async fn settings_write(&self, _endpoint: &str, args: &[Value]) -> Result<Value, RemoteError> {
-        let first = args.first().cloned().unwrap_or_else(|| json!({}));
-        let ns = first
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| first.get("ns").and_then(Value::as_str).map(str::to_owned))
-            .ok_or_else(|| RemoteError::bad_request("missing settings namespace"))?;
-        let patch = args
-            .get(1)
-            .or_else(|| first.get("value"))
-            .or_else(|| first.get("patch"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+    async fn settings_write(&self, endpoint: &str, args: &Value) -> Result<Value, RemoteError> {
+        let ns = req_field_str(args, "ns")
+            .or_else(|_| arg_str(args, 0, "ns"))?;
+        let patch = if endpoint == "settings/mutate" {
+            args.get("ops").cloned().unwrap_or_else(|| json!([]))
+        } else {
+            args.get("patch")
+                .or_else(|| args.get("section"))
+                .or_else(|| args.get("value"))
+                .or_else(|| args.get(1))
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+        };
 
         let view = {
             let mut guard = self
@@ -2490,7 +2638,30 @@ impl GatewayControllers {
                 .values
                 .entry(ns.clone())
                 .or_insert_with(|| json!({}));
-            if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
+            if endpoint == "settings/replace" {
+                *current = patch;
+            } else if endpoint == "settings/mutate"
+                && let Some(ops) = patch.as_array()
+            {
+                for op in ops {
+                    let kind = op.get("op").and_then(Value::as_str).unwrap_or("");
+                    let path_arr = op.get("path").and_then(Value::as_array);
+                    if let Some(segs) = path_arr
+                        && segs.len() == 1
+                        && let Some(key) = segs[0].as_str()
+                        && let Some(dst) = current.as_object_mut()
+                    {
+                        if kind == "set" {
+                            dst.insert(
+                                key.to_owned(),
+                                op.get("value").cloned().unwrap_or(Value::Null),
+                            );
+                        } else if kind == "unset" {
+                            dst.remove(key);
+                        }
+                    }
+                }
+            } else if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
                 for (k, v) in src {
                     dst.insert(k.clone(), v.clone());
                 }
@@ -2538,9 +2709,11 @@ impl GatewayControllers {
         Ok(view)
     }
 
-    async fn credentials_describe(&self, arg: Option<&Value>) -> Result<Value, RemoteError> {
-        let refs_arr = arg
-            .and_then(|v| v.as_array().or_else(|| v.get("refs").and_then(Value::as_array)))
+    async fn credentials_describe(&self, args: &Value) -> Result<Value, RemoteError> {
+        let refs_arr = args
+            .get("refs")
+            .and_then(Value::as_array)
+            .or_else(|| args.get(0).and_then(Value::as_array))
             .ok_or_else(|| RemoteError::bad_request("invalid payload for credentials.describe"))?;
         if refs_arr.len() > 64 {
             return Err(RemoteError::bad_request("too many credential refs"));
@@ -2560,7 +2733,7 @@ impl GatewayControllers {
             };
             if !is_valid_credential_ref(r) {
                 return Err(RemoteError::bad_request("invalid credential ref syntax"));
-            }
+            };
             let mut configured = false;
             let mut source = None;
             if mem_creds.contains_key(r) {
@@ -2589,7 +2762,7 @@ impl GatewayControllers {
         Ok(Value::Object(out))
     }
 
-    async fn credentials_set(&self, args: &[Value]) -> Result<Value, RemoteError> {
+    async fn credentials_set(&self, args: &Value) -> Result<Value, RemoteError> {
         let (r, val) = extract_cred_set(args)?;
         if !is_valid_credential_ref(&r) || val.is_empty() {
             return Err(RemoteError::bad_request("invalid payload for credentials.set"));
@@ -2608,16 +2781,14 @@ impl GatewayControllers {
         Ok(Value::Null)
     }
 
-    async fn credentials_unset(&self, args: &[Value]) -> Result<Value, RemoteError> {
-        let r = args
-            .first()
-            .and_then(|v| v.as_str().or_else(|| v.get("ref").and_then(Value::as_str)))
-            .ok_or_else(|| RemoteError::bad_request("invalid payload for credentials.unset"))?;
-        if !is_valid_credential_ref(r) {
+    async fn credentials_unset(&self, args: &Value) -> Result<Value, RemoteError> {
+        let r = req_field_str(args, "ref")
+            .or_else(|_| arg_str(args, 0, "ref"))?;
+        if !is_valid_credential_ref(&r) {
             return Err(RemoteError::bad_request("invalid credential ref syntax"));
         }
         if let Some(svc) = self.context.lookup_local::<CredentialsAdminContract>()
-            && let Ok(key) = map_credential_ref(r)
+            && let Ok(key) = map_credential_ref(&r)
         {
             let _ = svc.unset(&key).await;
         }
@@ -2625,13 +2796,16 @@ impl GatewayControllers {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .credentials
-            .remove(r);
+            .remove(&r);
         Ok(Value::Null)
     }
 
     fn plugin_inventory_list(&self) -> Value {
         let Some(boot) = &self.boot_assets else {
-            return json!({ "entries": [] });
+            return json!({
+                "managementAvailable": true,
+                "entries": [],
+            });
         };
         let graph = boot.current_graph();
         let entries: Vec<Value> = graph
@@ -2639,86 +2813,91 @@ impl GatewayControllers {
             .iter()
             .map(|e| {
                 json!({
-                    "id": e.id,
-                    "name": e.id,
+                    "entryId": e.id,
+                    "moduleName": e.id,
                     "enabled": true,
-                    "hasClient": true,
+                    "fiberPhase": "active",
                 })
             })
             .collect();
-        json!({ "entries": entries })
+        json!({
+            "managementAvailable": true,
+            "entries": entries,
+        })
     }
-}
 
-impl StreamOpener for GatewayControllers {
-    #[allow(clippy::too_many_lines)]
-    fn open_stream(
-        &self,
-        endpoint: &str,
-        payload: Value,
-        uplink: mpsc::Receiver<Value>,
-        stop: CancellationToken,
-        caller: CallOrigin,
-    ) -> Result<BoxJsonStream, RemoteError> {
-        if endpoint == "$events" {
-            return self.event_hub.open_events_stream(&payload);
-        }
-        let args = payload
-            .get("args")
+    fn plugin_manager_list_plugins(&self) -> Value {
+        let Some(boot) = &self.boot_assets else {
+            return json!([]);
+        };
+        let graph = boot.current_graph();
+        let entries: Vec<Value> = graph
+            .entries
+            .iter()
+            .map(|e| {
+                json!({
+                    "entryId": e.id,
+                    "moduleName": e.id,
+                    "enabled": true,
+                    "fiberPhase": "active",
+                    "readOnlyReason": "unaddressable",
+                })
+            })
+            .collect();
+        Value::Array(entries)
+    }
+
+    fn plugin_manager_list_bundles(&self) -> Value {
+        let profile_opt = self
+            .profile_dir
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(profile_dir) = profile_opt else {
+            return json!([]);
+        };
+        let Ok(bytes) = std::fs::read(profile_dir.join("package.json")) else {
+            return json!([]);
+        };
+        let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else {
+            return json!([]);
+        };
+        let enabled_set: std::collections::HashSet<&str> = manifest
+            .pointer("/dsh/profile/bundles")
             .and_then(Value::as_array)
-            .cloned()
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-
-        match endpoint {
-            "pluginEvents/follow" => {
-                let graph = self
-                    .boot_assets
-                    .as_ref()
-                    .map(|b| serde_json::to_value(b.current_graph()).unwrap_or_else(|_| json!({})))
-                    .unwrap_or_else(|| json!({ "rev": "0", "release": { "version": "0.2.3-alpha.3" }, "entries": [], "batches": [] }));
-                let mut rx = self.boot_assets.as_ref().map(|b| b.subscribe_graph());
-                Ok(Box::pin(stream! {
-                    yield Ok(json!({
-                        "type": "baseline",
-                        "graph": graph,
-                    }));
-                    if let Some(ref mut r) = rx {
-                        while let Ok(ev) = r.recv().await {
-                            yield Ok(ev);
-                        }
-                    } else {
-                        stop.cancelled().await;
-                    }
-                }))
-            }
-            "remoteAccess/follow" => Ok(Box::pin(stream! {
-                yield Ok(json!({ "type": "baseline", "owner": true }));
-                stop.cancelled().await;
-            })),
-            "sessionStatus/follow" => {
-                let initial = self.event_hub.session_status_baseline();
-                let mut rx = self.event_hub.session_status_tx.subscribe();
-                Ok(Box::pin(stream! {
-                    yield Ok(json!({ "type": "baseline", "items": initial }));
-                    while let Ok(ev) = rx.recv().await {
-                        yield Ok(ev);
-                    }
-                }))
-            }
-            "workspace/follow" => {
-                // Reconstruct Arc<Self> safely from inner fields? Wait: GatewayControllers is held in Arc!
-                // Let's delegate via a lightweight cloneable inner or hold Arc in StreamOpener wrapper!
-                let _ = caller;
-                Err(RemoteError::internal("use GatewayStreamOpener"))
-            }
-            _ => {
-                let _ = (args, uplink);
-                Err(RemoteError::unavailable(
-                    endpoint,
-                    format!("stream endpoint \"{endpoint}\" is not registered"),
-                ))
+        let mut bundles = Vec::new();
+        if let Some(deps) = manifest.get("dependencies").and_then(Value::as_object) {
+            for (name, spec_val) in deps {
+                if name == "@rsiversi/dsh-workbench" {
+                    continue;
+                }
+                let raw_spec = spec_val.as_str().unwrap_or_default();
+                let is_local = raw_spec.starts_with("file:");
+                let mut entry = json!({
+                    "name": name,
+                    "official": false,
+                    "availability": "profile",
+                    "listedByDefault": true,
+                    "enabled": enabled_set.contains(name.as_str()),
+                    "installed": true,
+                    "optional": false,
+                    "removable": true,
+                    "rows": [],
+                    "overrides": [],
+                });
+                if is_local {
+                    entry["source"] = json!(raw_spec);
+                } else if !raw_spec.is_empty() {
+                    entry["version"] = json!(raw_spec);
+                    entry["source"] = json!(format!("{name}@{raw_spec}"));
+                    entry["update"] = json!("registry");
+                }
+                bundles.push(entry);
             }
         }
+        Value::Array(bundles)
     }
 }
 
@@ -2742,9 +2921,9 @@ impl StreamOpener for GatewayStreamOpener {
         }
         let args = payload
             .get("args")
-            .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_else(|| json!({}));
+        let req_obj = unwrap_request_obj(&args);
 
         match endpoint {
             "pluginEvents/follow" => {
@@ -2791,19 +2970,17 @@ impl StreamOpener for GatewayStreamOpener {
                 }))
             }
             "session/follow" => {
-                let req = args.first().cloned().unwrap_or_else(|| json!({}));
-                Ok(ctrl.history.follow_session_stream(caller, req))
+                Ok(ctrl.history.follow_session_stream(caller, req_obj.clone()))
             }
             "session/observeEvent" => {
-                let req = args.first().cloned().unwrap_or_else(|| json!({}));
-                let target_sid = req
+                let target_sid = req_obj
                     .get("address")
                     .and_then(|a| {
                         a.get("sessionId")
                             .or_else(|| a.get("childSessionId"))
                             .and_then(Value::as_str)
                     })
-                    .or_else(|| req.get("sessionId").and_then(Value::as_str))
+                    .or_else(|| req_obj.get("sessionId").and_then(Value::as_str))
                     .ok_or_else(|| RemoteError::bad_request("missing session address"))?
                     .to_owned();
                 let mut rx = ctrl.event_hub.session_event_tx.subscribe();
@@ -2817,7 +2994,7 @@ impl StreamOpener for GatewayStreamOpener {
                 }))
             }
             "session/observeProjections" => {
-                let target_sid = arg_field_str(&args, 0, "sessionId")?;
+                let target_sid = req_field_str(&args, "sessionId")?;
                 let mut rx = ctrl.event_hub.projection_tx.subscribe();
                 Ok(Box::pin(stream! {
                     yield Ok(json!({ "type": "ready" }));
@@ -2833,38 +3010,31 @@ impl StreamOpener for GatewayStreamOpener {
                 }))
             }
             "session/observeState" => {
-                let target_sid = arg_field_str(&args, 0, "sessionId")?;
+                let target_sid = req_field_str(&args, "sessionId")?;
                 Ok(ctrl.history.observe_state_stream(caller, target_sid))
             }
             "workspaceFiles/changes" => {
-                let sid = extract_scope_session_id(args.first())?;
+                let sid = extract_scope_session_id(&args)?;
                 let path = args
-                    .get(1)
+                    .get("path")
                     .and_then(Value::as_str)
+                    .or_else(|| args.get(1).and_then(Value::as_str))
                     .unwrap_or("")
                     .to_owned();
                 Ok(ctrl.workspace_files.watch_changes(caller, sid, path))
             }
             "terminal/watch" => {
-                let sid = extract_scope_session_id(args.first())?;
+                let sid = extract_scope_session_id(&args)?;
                 Ok(ctrl.open_terminal_watch(sid))
             }
             "terminal/retain" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let tid = args
-                    .get(1)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| RemoteError::bad_request("missing terminal id"))?
-                    .to_owned();
+                let sid = extract_scope_session_id(&args)?;
+                let tid = arg_str(&args, 1, "id")?;
                 ctrl.open_terminal_retain(sid, tid, stop)
             }
             "terminal/attach" => {
-                let sid = extract_scope_session_id(args.first())?;
-                let tid = args
-                    .get(1)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| RemoteError::bad_request("missing terminal id"))?
-                    .to_owned();
+                let sid = extract_scope_session_id(&args)?;
+                let tid = arg_str(&args, 1, "id")?;
                 ctrl.open_terminal_attach(caller, sid, tid, uplink, stop)
             }
             "mcpManager/watch" | "connectors/watchServers" | "schedule/watch" => {
@@ -2879,16 +3049,36 @@ impl StreamOpener for GatewayStreamOpener {
             })),
             "account/watch" => Ok(Box::pin(stream! {
                 yield Ok(json!({
-                    "status": "signed-out",
-                    "attempt": Value::Null,
-                    "links": {
-                        "usageUrl": "https://platform.deepseek.com/usage",
-                        "topUpUrl": "https://platform.deepseek.com/top_up",
-                    }
+                    "type": "snapshot",
+                    "state": default_account_view(),
                 }));
                 stop.cancelled().await;
             })),
-            "account/watchExpiry" | "toolResults/watch" | "job/follow" => Ok(Box::pin(stream! {
+            "productAnalytics/watchPolicy" => Ok(Box::pin(stream! {
+                yield Ok(json!(false));
+                stop.cancelled().await;
+            })),
+            "job/list" => Ok(Box::pin(stream! {
+                yield Ok(json!({ "type": "baseline", "items": [] }));
+                stop.cancelled().await;
+            })),
+            "readAloud/follow" => Ok(Box::pin(stream! {
+                yield Ok(json!({ "available": false, "voices": [], "selected": Value::Null }));
+                stop.cancelled().await;
+            })),
+            "speech/follow" => Ok(Box::pin(stream! {
+                yield Ok(json!({ "providers": [], "selected": Value::Null }));
+                stop.cancelled().await;
+            })),
+            "account/watchExpiry"
+            | "toolResults/watch"
+            | "job/follow"
+            | "userQuestions/attachWait"
+            | "frameForwarding/events"
+            | "officePreview/events"
+            | "forgePanel/extensions"
+            | "forgePanel/reviewCount"
+            | "forgePanel/changeRequestStates" => Ok(Box::pin(stream! {
                 if false {
                     yield Ok(Value::Null);
                 }
@@ -2900,6 +3090,17 @@ impl StreamOpener for GatewayStreamOpener {
             )),
         }
     }
+}
+
+fn default_account_view() -> Value {
+    json!({
+        "status": "signed-out",
+        "attempt": Value::Null,
+        "links": {
+            "usageUrl": "https://platform.deepseek.com/usage",
+            "topUpUrl": "https://platform.deepseek.com/top_up",
+        }
+    })
 }
 
 fn pty_phase_state(phase: &PtyPhase) -> &'static str {
@@ -2983,29 +3184,64 @@ async fn wait_optional_watch(
     }
 }
 
-fn extract_scope_session_id(arg: Option<&Value>) -> Result<String, RemoteError> {
-    if let Some(val) = arg {
-        if let Some(s) = val.as_str()
-            && !s.is_empty()
-        {
+fn unwrap_request_obj(args: &Value) -> &Value {
+    if let Some(req) = args.get("request")
+        && req.is_object()
+    {
+        return req;
+    }
+    if let Some(req) = args.get("_request")
+        && req.is_object()
+    {
+        return req;
+    }
+    if let Some(first) = args.get(0) {
+        return first;
+    }
+    args
+}
+
+fn extract_scope_session_id(args: &Value) -> Result<String, RemoteError> {
+    for key in ["workspaceFileScopeId", "agentId", "sessionId", "childSessionId"] {
+        if let Some(s) = args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
             return Ok(s.to_owned());
         }
-        if let Some(s) = val.get("sessionId").and_then(Value::as_str)
-            && !s.is_empty()
-        {
+    }
+    let req = unwrap_request_obj(args);
+    for key in ["workspaceFileScopeId", "agentId", "sessionId", "childSessionId"] {
+        if let Some(s) = req.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
             return Ok(s.to_owned());
         }
+    }
+    if let Some(s) = req.as_str().filter(|s| !s.is_empty()) {
+        return Ok(s.to_owned());
     }
     Err(RemoteError::bad_request("missing sessionId"))
 }
 
-fn arg_field_str(args: &[Value], idx: usize, field: &str) -> Result<String, RemoteError> {
-    args.get(idx)
-        .and_then(|v| v.get(field))
+fn req_field_str(args: &Value, field: &str) -> Result<String, RemoteError> {
+    if let Some(s) = args.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        return Ok(s.to_owned());
+    }
+    let req = unwrap_request_obj(args);
+    if let Some(s) = req.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        return Ok(s.to_owned());
+    }
+    Err(RemoteError::bad_request(format!("missing {field}")))
+}
+
+fn arg_str(args: &Value, positional_idx: usize, field: &str) -> Result<String, RemoteError> {
+    if let Some(s) = args.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        return Ok(s.to_owned());
+    }
+    if let Some(s) = args
+        .get(positional_idx)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| RemoteError::bad_request(format!("missing {field}")))
+    {
+        return Ok(s.to_owned());
+    }
+    req_field_str(args, field)
 }
 
 fn is_valid_credential_ref(name: &str) -> bool {
@@ -3019,13 +3255,18 @@ fn is_valid_credential_ref(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn extract_cred_set(args: &[Value]) -> Result<(String, String), RemoteError> {
-    if let Some(r) = args.first().and_then(Value::as_str)
+fn extract_cred_set(args: &Value) -> Result<(String, String), RemoteError> {
+    if let Some(r) = args.get("ref").and_then(Value::as_str)
+        && let Some(v) = args.get("value").and_then(Value::as_str)
+    {
+        return Ok((r.to_owned(), v.to_owned()));
+    }
+    if let Some(r) = args.get(0).and_then(Value::as_str)
         && let Some(v) = args.get(1).and_then(Value::as_str)
     {
         return Ok((r.to_owned(), v.to_owned()));
     }
-    if let Some(obj) = args.first()
+    if let Some(obj) = args.get(0)
         && let Some(r) = obj.get("ref").and_then(Value::as_str)
         && let Some(v) = obj.get("value").and_then(Value::as_str)
     {

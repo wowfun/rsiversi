@@ -174,12 +174,14 @@ pub(super) struct Source {
     replace_tools_in_presets: Option<BTreeSet<AgentPresetId>>,
     catalogs: Arc<dyn ToolCatalogProvider>,
     endpoint: watch::Receiver<Option<Arc<Endpoint>>>,
+    in_process: Arc<std::sync::atomic::AtomicBool>,
     lifetime: CancellationToken,
 }
 /// Owned by the application supervisor. A failed startup drops the last sender.
 #[derive(Clone, Debug)]
 pub(super) struct Publisher {
     endpoint: watch::Sender<Option<Arc<Endpoint>>>,
+    in_process: Arc<std::sync::atomic::AtomicBool>,
     client: reqwest::Client,
 }
 
@@ -197,6 +199,7 @@ impl Source {
             .build()
             .map_err(failure)?;
         let (sender, endpoint) = watch::channel(None);
+        let in_process = Arc::new(std::sync::atomic::AtomicBool::new(false));
         Ok((
             Self {
                 replaced_preset_tools: (!replaced_preset_tools.is_empty())
@@ -204,10 +207,12 @@ impl Source {
                 replace_tools_in_presets,
                 catalogs,
                 endpoint,
+                in_process: in_process.clone(),
                 lifetime,
             },
             Publisher {
                 endpoint: sender,
+                in_process,
                 client,
             },
         ))
@@ -215,6 +220,15 @@ impl Source {
 }
 
 impl Publisher {
+    pub(super) fn set_in_process(&self, enabled: bool) {
+        self.in_process
+            .store(enabled, std::sync::atomic::Ordering::Release);
+        if enabled {
+            self.endpoint.send_replace(None);
+        } else {
+            self.endpoint.send_modify(|_| {});
+        }
+    }
     pub(super) fn started_tool(
         &self,
         generation: &str,
@@ -235,6 +249,8 @@ impl Publisher {
             .cloned()
     }
     pub(super) fn publish(&self, listener: Listener, key: SecretValue, retired: CancellationToken) {
+        self.in_process
+            .store(false, std::sync::atomic::Ordering::Release);
         self.endpoint.send_replace(Some(Arc::new(Endpoint {
             listener,
             key,
@@ -310,6 +326,9 @@ fn invalid(error: impl std::fmt::Display) -> AgentCompositionError {
 #[async_trait]
 impl RequestToolSource for Source {
     fn replaced_preset_tools(&self, preset: &AgentPresetId) -> Option<Arc<BTreeSet<String>>> {
+        if self.in_process.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
         self.replaced_preset_tools
             .as_ref()
             .filter(|_| {
@@ -327,10 +346,23 @@ impl RequestToolSource for Source {
             return Ok(false);
         }
         let mut endpoints = self.endpoint.clone();
-        tokio::select! { biased;
-            () = self.lifetime.cancelled() => Err(AgentCompositionError::ShuttingDown),
-            result = endpoints.wait_for(|candidate| candidate.as_ref().is_some_and(|peer| !peer.retired.is_cancelled())) =>
-                result.map(|_| true).map_err(|_| invalid("application stopped before its input preparer became ready")),
+        loop {
+            if self.in_process.load(std::sync::atomic::Ordering::Acquire) {
+                return Ok(false);
+            }
+            if endpoints
+                .borrow_and_update()
+                .as_ref()
+                .is_some_and(|peer| !peer.retired.is_cancelled())
+            {
+                return Ok(true);
+            }
+            tokio::select! { biased;
+                () = self.lifetime.cancelled() => return Err(AgentCompositionError::ShuttingDown),
+                result = endpoints.changed() => {
+                    result.map_err(|_| invalid("application stopped before its input preparer became ready"))?;
+                }
+            }
         }
     }
 
@@ -343,6 +375,22 @@ impl RequestToolSource for Source {
     ) -> rsi_agent_composition_protocol::Result<RequestToolCatalog> {
         if header.coordinates().location() != &ExecutionLocation::Local {
             return Err(invalid("application tools require a local workspace"));
+        }
+        if self.in_process.load(std::sync::atomic::Ordering::Acquire) {
+            let runtime = self
+                .catalogs
+                .begin_stage()
+                .map_err(invalid)?
+                .seal()
+                .map_err(invalid)?;
+            return Ok(RequestToolCatalog {
+                generation: "native".into(),
+                registrations: BTreeMap::new(),
+                runtime,
+                instructions: String::new(),
+                middleware: None,
+                callbacks: None,
+            });
         }
         let endpoint = self
             .endpoint

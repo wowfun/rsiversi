@@ -618,8 +618,8 @@ async fn handle_mux_frame(
             let out_tx = out_tx.clone();
             let caller = caller.clone();
             tokio::spawn(async move {
-                let opened = opener.open_stream(&endpoint, payload, uplink_rx, cancel.clone(), caller);
-                match opened {
+                let stream_res = opener.open_stream(&endpoint, payload, uplink_rx, cancel.clone(), caller);
+                match stream_res {
                     Err(err) => {
                         let _ = send_mux_json(
                             &out_tx,

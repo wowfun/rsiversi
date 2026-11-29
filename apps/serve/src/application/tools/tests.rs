@@ -68,6 +68,7 @@ async fn captured_full_access_policy_reaches_prepared_calls() {
     let native_preset = AgentPresetId::new("agent").unwrap();
     let custom = AgentPresetId::new("custom").unwrap();
     let assigned = Arc::new(BTreeSet::from(["schedule_list".to_owned()]));
+    let in_process = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut source = Source {
         replaced_preset_tools: Some(assigned.clone()),
         replace_tools_in_presets: Some(BTreeSet::from([native_preset.clone()])),
@@ -76,8 +77,12 @@ async fn captured_full_access_policy_reaches_prepared_calls() {
             .lookup_local::<ToolCatalogProviderContract>()
             .unwrap(),
         endpoint: current,
+        in_process: in_process.clone(),
         lifetime: CancellationToken::new(),
     };
+    in_process.store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(source.replaced_preset_tools(&native_preset), None);
+    in_process.store(false, std::sync::atomic::Ordering::Release);
     assert_eq!(source.replaced_preset_tools(&custom), None);
     assert_eq!(
         source.replaced_preset_tools(&native_preset).as_ref(),

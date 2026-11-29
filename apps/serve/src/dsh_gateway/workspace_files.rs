@@ -393,28 +393,34 @@ impl WorkspaceFileRuntime {
         }
         let digest = hex::encode(Sha256::digest(&data));
         let receipt_id = random_uuid_v4();
-        let attachment_id = format!("att_{}", &digest[..24]);
+        let attachment_id = digest;
+        let clean_name = name
+            .and_then(|s| s.rsplit(['/', '\\']).next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let (kind, attachment, reply) = if let Some(mime) = media_type {
-            let att = json!({
+            let (width, height) = probe_image_dimensions(&data);
+            let mut att = json!({
                 "attachmentId": attachment_id,
                 "mediaType": mime,
                 "bytes": data.len(),
-                "sha256": digest,
+                "width": width,
+                "height": height,
             });
+            if let Some(n) = clean_name {
+                att["name"] = json!(n);
+            }
             let out = json!({
                 "receiptId": receipt_id,
                 "image": att,
             });
             (StagedUploadKind::Image, att, out)
         } else {
-            let mut att = json!({
+            let att = json!({
                 "attachmentId": attachment_id,
+                "name": clean_name.unwrap_or("attachment"),
                 "bytes": data.len(),
-                "sha256": digest,
             });
-            if let Some(n) = name.filter(|s| !s.is_empty()) {
-                att["name"] = json!(n);
-            }
             let out = json!({
                 "receiptId": receipt_id,
                 "file": att,
@@ -1033,13 +1039,13 @@ fn search_workspace_files(
         depth_a.cmp(&depth_b).then_with(|| a.0.cmp(&b.0))
     });
     let truncated = sorted.len() > MAX_SEARCH_MATCHES;
-    let matches: Vec<Value> = sorted
+    let items: Vec<Value> = sorted
         .into_iter()
         .take(MAX_SEARCH_MATCHES)
         .map(|(path, kind)| json!({ "path": path, "type": kind }))
         .collect();
     Ok(json!({
-        "matches": matches,
+        "matches": items,
         "truncated": truncated,
         "incomplete": incomplete,
     }))
@@ -1513,6 +1519,22 @@ pub async fn serve_open_in_app(
         .header(header::CACHE_CONTROL, "no-store")
         .body(application_body_empty())
         .expect("open-in-app 404")
+}
+
+fn probe_image_dimensions(bytes: &[u8]) -> (u32, u32) {
+    // PNG IHDR: 8-byte signature + 4-byte length + b"IHDR" + u32 width + u32 height
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]).max(1);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]).max(1);
+        return (w, h);
+    }
+    // GIF87a / GIF89a: 6-byte magic + u16 LE width + u16 LE height
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]).max(1) as u32;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]).max(1) as u32;
+        return (w, h);
+    }
+    (64, 64)
 }
 
 #[cfg(test)]

@@ -30,6 +30,7 @@ mod session_interactions;
 mod session_model;
 mod session_page;
 mod session_tree;
+mod sidecar;
 mod tools;
 mod workspaces;
 
@@ -697,15 +698,19 @@ impl PluginFactory for Factory {
         } else {
             None
         };
-        let preset_peer = if config.presets {
+        let (preset_peer, preset_in_process) = if config.presets {
             let (peer, connection) = tokio::sync::watch::channel(std::sync::Weak::new());
+            let in_process = Arc::new(std::sync::atomic::AtomicBool::new(false));
             plan.context()
                 .provide_local::<rsi_agent_composition::ApplicationPresetSourceContract>(
-                    Arc::new(presets::Source(connection)),
+                    Arc::new(presets::Source {
+                        receiver: connection,
+                        in_process: in_process.clone(),
+                    }),
                 )?;
-            Some(peer)
+            (Some(peer), Some(in_process))
         } else {
-            None
+            (None, None)
         };
         let fields = if config.deepseek_request_fields {
             let source = Arc::new(deepseek_fields::Source::default());
@@ -739,34 +744,109 @@ impl PluginFactory for Factory {
             store: plan.local::<rsi_agent_store_protocol::SessionStoreContract>()?,
             routes: first,
         };
-        let task = scope.runtime().execution().clone().spawn(async move {
-            loop {
-                let child = scope.clone().isolate_local_fresh::<ExtensionContract>()?.0;
-                let operation = start_process(child,paths.clone(),profile.clone(),config.process.clone(),
-                    config.importer.clone(),key,sessions.clone());
-                let result = tokio::select! {biased; ()=stop.cancelled()=>return Ok(()), result=operation=>result};
-                sessions.routes.retire();
-                if stop.is_cancelled() {return Ok(());}
-                if let Err(error) = &result { eprintln!("Web application stopped: {error}"); }
-                if !sessions.routes.published() {return result;}
-                let (next_key, next) = preparing(&config.routes, &stop)?;
-                listener.replace(next.clone());
-                sessions.routes = next;
-                key = next_key;
-                tokio::select! {biased; ()=stop.cancelled()=>return Ok(()), ()=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}}
+        let web_assets_dir = match &config.source {
+            Assets::Directory { path } => Some(path.clone()),
+            Assets::Package { .. } => None,
+        };
+        if let Ok(gateway) = crate::dsh_gateway::DshGateway::try_new(
+            &scope,
+            &paths,
+            web_assets_dir.as_deref(),
+            None,
+            lifetime.clone(),
+        ) && gateway.has_boot_assets()
+        {
+            gateway.set_profile_dir(profile.clone());
+            let sidecar = sidecar::CordisPluginSidecar::new(
+                scope.clone(),
+                paths,
+                profile.clone(),
+                config.process,
+                config.importer,
+                config.routes.clone(),
+                gateway.clone(),
+                listener.clone(),
+                sessions,
+                preset_in_process,
+                lifetime.clone(),
+            )?;
+            gateway.set_sidecar(Some(sidecar.clone()));
+            if sidecar::profile_has_enabled_third_party_plugins(&profile) {
+                let boot_sidecar = sidecar.clone();
+                let boot_stop = stop;
+                let _ = scope.runtime().execution().clone().spawn(async move {
+                    tokio::select! {
+                        biased;
+                        () = boot_stop.cancelled() => {}
+                        result = boot_sidecar.ensure_started_and_routed() => {
+                            if let Err(err) = result {
+                                eprintln!("Cordis plugin sidecar startup failed: {err}");
+                            }
+                        }
+                    }
+                });
+            } else {
+                sidecar.set_native_mode(true);
+                let in_proc = Arc::new(
+                    rsi_api_http::ApplicationUpstream::in_process(
+                        gateway,
+                        sidecar::merged_route_prefixes(&config.routes),
+                        lifetime.child_token(),
+                    )
+                    .map_err(failure)?,
+                );
+                listener.replace(in_proc);
             }
-        });
-        plan.defer(
-            "drain application process preparation",
-            Box::new(move || {
-                Box::pin(async move {
-                    lifetime.cancel();
-                    task.await
-                        .map_err(|err| err.to_string())?
-                        .map_err(|err| err.to_string())
-                })
-            }),
-        )?;
+            let shutdown_sidecar = sidecar;
+            plan.defer(
+                "drain on-demand Cordis plugin sidecar",
+                Box::new(move || Box::pin(async move { shutdown_sidecar.shutdown().await })),
+            )?;
+        } else {
+            let task = scope.runtime().execution().clone().spawn(async move {
+                loop {
+                    let child = scope.clone().isolate_local_fresh::<ExtensionContract>()?.0;
+                    let operation = start_process(
+                        child,
+                        paths.clone(),
+                        profile.clone(),
+                        config.process.clone(),
+                        config.importer.clone(),
+                        key,
+                        sessions.clone(),
+                        stop.clone(),
+                        None,
+                    );
+                    let result = tokio::select! {biased; ()=stop.cancelled()=>return Ok(()), result=operation=>result};
+                    sessions.routes.retire();
+                    if stop.is_cancelled() {
+                        return Ok(());
+                    }
+                    if let Err(error) = &result {
+                        eprintln!("Web application stopped: {error}");
+                    }
+                    if !sessions.routes.published() {
+                        return result;
+                    }
+                    let (next_key, next) = preparing(&config.routes, &stop)?;
+                    listener.replace(next.clone());
+                    sessions.routes = next;
+                    key = next_key;
+                    tokio::select! {biased; ()=stop.cancelled()=>return Ok(()), ()=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}}
+                }
+            });
+            plan.defer(
+                "drain application process preparation",
+                Box::new(move || {
+                    Box::pin(async move {
+                        lifetime.cancel();
+                        task.await
+                            .map_err(|err| err.to_string())?
+                            .map_err(|err| err.to_string())
+                    })
+                }),
+            )?;
+        }
         plan.context()
             .provide_local::<ApplicationContract>(Arc::new(Application {
                 source: config.source,
@@ -815,6 +895,10 @@ fn preparing(
     clippy::too_many_lines,
     reason = "One scope owns process startup, import leases, route publication and child cleanup."
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Direct process supervision inputs and readiness channel."
+)]
 async fn start_process(
     scope: rsi_meta::Context,
     paths: HostPaths,
@@ -823,6 +907,8 @@ async fn start_process(
     importer: Option<Importer>,
     key: SecretValue,
     sessions: Sessions,
+    sidecar_stop: tokio_util::sync::CancellationToken,
+    ready_tx: Option<tokio::sync::oneshot::Sender<u16>>,
 ) -> rsi_meta::Result<()> {
     let upstream = sessions.routes.clone();
     let rsi::PackageProcess {
@@ -922,13 +1008,24 @@ async fn start_process(
         if let (Some(source), Some(enabled)) = (fields, enabled) {
             source.publish(port, key, disconnected.clone(), enabled);
         }
-        disconnected.cancelled().await;
+        if let Some(tx) = ready_tx {
+            let _ = tx.send(port);
+        }
+        tokio::select! {
+            biased;
+            () = sidecar_stop.cancelled() => {},
+            () = disconnected.cancelled() => {},
+        }
         upstream.retire();
-        match connection.disconnect_cause() {
-            Some((op, error)) if op != "shutdown" => {
-                Err(failure(format!("application connection ({op}): {error}")))
+        if sidecar_stop.is_cancelled() {
+            Ok(())
+        } else {
+            match connection.disconnect_cause() {
+                Some((op, error)) if op != "shutdown" => {
+                    Err(failure(format!("application connection ({op}): {error}")))
+                }
+                _ => Ok(()),
             }
-            _ => Ok(()),
         }
     }
     .await;

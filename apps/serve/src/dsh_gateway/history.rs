@@ -2669,7 +2669,7 @@ impl SessionHistoryRuntime {
                     if current_effect.as_ref() != Some(&snap.effect_id) {
                         current_effect = Some(snap.effect_id.clone());
                         cursor = ModelEventCursor::default();
-                        let (started_after_seq, turn, step) = {
+                        let (started_after_seq, turn, step_num) = {
                             let g = model_proj
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2687,7 +2687,7 @@ impl SessionHistoryRuntime {
                                 attempt_id: snap.effect_id.as_str().to_owned(),
                                 started_after_seq,
                                 turn,
-                                step,
+                                step: step_num,
                                 next_index: 0,
                                 stream: Vec::new(),
                             });
@@ -2697,7 +2697,7 @@ impl SessionHistoryRuntime {
                                 "attemptId": snap.effect_id.as_str(),
                                 "startedAfterSeq": started_after_seq,
                                 "turn": turn,
-                                "step": step,
+                                "step": step_num,
                             })
                         };
                         let _ = model_rt
