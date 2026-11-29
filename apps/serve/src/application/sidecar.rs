@@ -128,6 +128,7 @@ pub(super) struct CordisPluginSidecar {
     http_client: reqwest::Client,
     active_forwards: AtomicUsize,
     routing_to_sidecar: AtomicBool,
+    initial_preparing: std::sync::Mutex<Option<(SecretValue, Arc<ApplicationUpstream>)>>,
     state: Mutex<Option<ActiveSidecar>>,
 }
 
@@ -147,6 +148,7 @@ impl CordisPluginSidecar {
         public_routes: Arc<ApplicationRoutes>,
         base_sessions: Sessions,
         preset_in_process: Option<Arc<AtomicBool>>,
+        initial_preparing: Option<(SecretValue, Arc<ApplicationUpstream>)>,
         lifetime: CancellationToken,
     ) -> rsi_meta::Result<Arc<Self>> {
         let http_client = reqwest::Client::builder()
@@ -156,6 +158,7 @@ impl CordisPluginSidecar {
             .build()
             .map_err(failure)?;
         let in_process_prefixes = merged_route_prefixes(&configured_routes);
+        let initially_routed = initial_preparing.is_some();
         Ok(Arc::new_cyclic(|weak| Self {
             self_weak: weak.clone(),
             scope,
@@ -172,7 +175,8 @@ impl CordisPluginSidecar {
             lifetime,
             http_client,
             active_forwards: AtomicUsize::new(0),
-            routing_to_sidecar: AtomicBool::new(false),
+            routing_to_sidecar: AtomicBool::new(initially_routed),
+            initial_preparing: std::sync::Mutex::new(initial_preparing),
             state: Mutex::new(None),
         }))
     }
@@ -246,7 +250,16 @@ impl CordisPluginSidecar {
         }
 
         self.set_native_mode(false);
-        let (key, sidecar_upstream) = preparing(&self.configured_routes, &self.lifetime)?;
+        let (key, sidecar_upstream) = if let Some(initial) = self
+            .initial_preparing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            initial
+        } else {
+            preparing(&self.configured_routes, &self.lifetime)?
+        };
         let mut sessions = self.base_sessions.clone();
         sessions.routes = sidecar_upstream.clone();
 
@@ -495,8 +508,15 @@ impl SidecarPluginBridge for CordisPluginSidecar {
             .map_err(|e| RemoteError::internal(format!("invalid sidecar RPC JSON: {e}")))?;
 
         let has_enabled = profile_has_enabled_third_party_plugins(&self.profile);
-        if has_enabled {
-            self.switch_public_to_sidecar(&sidecar_upstream);
+        if has_enabled && !self.routing_to_sidecar.load(Ordering::Acquire) {
+            let switch_this = this.clone();
+            let switch_up = sidecar_upstream.clone();
+            let _ = self.scope.runtime().execution().clone().spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if profile_has_enabled_third_party_plugins(&switch_this.profile) {
+                    switch_this.switch_public_to_sidecar(&switch_up);
+                }
+            });
         }
 
         drop(forward_guard);

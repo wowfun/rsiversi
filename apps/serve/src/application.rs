@@ -757,6 +757,8 @@ impl PluginFactory for Factory {
         ) && gateway.has_boot_assets()
         {
             gateway.set_profile_dir(profile.clone());
+            let has_initial_plugins = sidecar::profile_has_enabled_third_party_plugins(&profile);
+            let initial_preparing = has_initial_plugins.then(|| (key, sessions.routes.clone()));
             let sidecar = sidecar::CordisPluginSidecar::new(
                 scope.clone(),
                 paths,
@@ -768,10 +770,11 @@ impl PluginFactory for Factory {
                 listener.clone(),
                 sessions,
                 preset_in_process,
+                initial_preparing,
                 lifetime.clone(),
             )?;
             gateway.set_sidecar(Some(sidecar.clone()));
-            if sidecar::profile_has_enabled_third_party_plugins(&profile) {
+            if has_initial_plugins {
                 let boot_sidecar = sidecar.clone();
                 let boot_stop = stop;
                 let _ = scope.runtime().execution().clone().spawn(async move {

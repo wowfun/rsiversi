@@ -557,7 +557,7 @@ impl GatewayControllers {
             "credentials/unset" => self.credentials_unset(args).await?,
 
             // ── presets, models, llm, account, web, remoteConnection ──
-            "agentPresets/list" => self.agent_presets_list().await,
+            "agentPresets/list" => self.agent_presets_list(caller).await,
             "agentPresets/read" => {
                 let preset = req_field_str(args, "agentPreset")
                     .unwrap_or_else(|_| "default".to_owned());
@@ -611,7 +611,7 @@ impl GatewayControllers {
             }
             "llm/listConfigurableProviders" | "llm/discoverModels" => json!([]),
             "llm/testConnection" => json!({ "ok": true }),
-            "web/listProviders" => json!({ "providers": [] }),
+            "web/listProviders" => json!({ "search": [], "fetch": [] }),
             "account/getState" | "account/status" | "account/signOut" | "account/cancelSignIn" => {
                 default_account_view()
             }
@@ -2522,7 +2522,52 @@ impl GatewayControllers {
         }))
     }
 
-    async fn agent_presets_list(&self) -> Value {
+    async fn agent_presets_list(&self, caller: &CallOrigin) -> Value {
+        if let Some(dispatch) = self
+            .context
+            .lookup_local::<rsi_api_protocol::ApiDispatchContract>()
+        {
+            let spec = rsi_configuration_api::agent_presets::AgentPresetsOperation::List.spec();
+            if let Ok(invocation) = dispatch.admit(&spec.call(), caller.clone())
+                && let Ok(req_bytes) = dispatch
+                    .input_budget(spec.class)
+                    .encode(&json!({}), spec.maximum_request_bytes)
+                && let Ok(out) = invocation.invoke(req_bytes).await
+                && let rsi_api_protocol::ApiOutput::Reply(msg) = out
+                && let Ok(parsed) = serde_json::from_slice::<Value>(msg.json.as_bytes())
+                && let Some(rows) = parsed.get("presets").and_then(Value::as_array)
+            {
+                let mapped: Vec<Value> = rows
+                    .iter()
+                    .filter_map(|row| {
+                        let id = row.get("id")?.as_str()?;
+                        let is_default = row
+                            .get("is_default")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let mut entry = json!({
+                            "id": id,
+                            "isDefault": is_default,
+                        });
+                        if let Some(name) = row.get("name").and_then(Value::as_str) {
+                            entry["name"] = json!(name);
+                        } else {
+                            entry["name"] = json!(id);
+                        }
+                        if let Some(desc) = row.get("description").and_then(Value::as_str) {
+                            entry["description"] = json!(desc);
+                        }
+                        if let Some(broken) = row.get("broken").and_then(Value::as_str) {
+                            entry["broken"] = json!(broken);
+                        }
+                        Some(entry)
+                    })
+                    .collect();
+                if !mapped.is_empty() {
+                    return json!({ "presets": mapped });
+                }
+            }
+        }
         if let Some(comp) = self
             .context
             .lookup_local::<rsi_agent_composition_protocol::AgentCompositionContract>()
@@ -3037,12 +3082,16 @@ impl StreamOpener for GatewayStreamOpener {
                 let tid = arg_str(&args, 1, "id")?;
                 ctrl.open_terminal_attach(caller, sid, tid, uplink, stop)
             }
-            "mcpManager/watch" | "connectors/watchServers" | "schedule/watch" => {
+            "mcpManager/watch" | "schedule/watch" => {
                 Ok(Box::pin(stream! {
                     yield Ok(json!([]));
                     stop.cancelled().await;
                 }))
             }
+            "connectors/watchServers" => Ok(Box::pin(stream! {
+                yield Ok(json!({ "available": false }));
+                stop.cancelled().await;
+            })),
             "connectorAccounts/watch" => Ok(Box::pin(stream! {
                 yield Ok(json!({ "accounts": [] }));
                 stop.cancelled().await;
@@ -3063,11 +3112,16 @@ impl StreamOpener for GatewayStreamOpener {
                 stop.cancelled().await;
             })),
             "readAloud/follow" => Ok(Box::pin(stream! {
-                yield Ok(json!({ "available": false, "voices": [], "selected": Value::Null }));
+                yield Ok(json!({ "state": "unavailable" }));
                 stop.cancelled().await;
             })),
             "speech/follow" => Ok(Box::pin(stream! {
-                yield Ok(json!({ "providers": [], "selected": Value::Null }));
+                yield Ok(json!({
+                    "providers": [],
+                    "selection": { "mode": "auto", "providerId": "", "language": "auto" },
+                    "maxAudioBytes": 26_214_400,
+                    "maxDurationSeconds": 600,
+                }));
                 stop.cancelled().await;
             })),
             "account/watchExpiry"
