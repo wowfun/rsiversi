@@ -42,7 +42,6 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
-    time::Duration,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -2349,93 +2348,201 @@ impl GatewayControllers {
                 "inputWindow": 64,
             }));
 
-            loop {
-                let read_fut = handle.terminal(PtyRequest::Operate {
-                    operation: PtyOperation::Read {
-                        terminal: native_id.clone(),
-                        attachment: attachment_id.clone(),
-                        stream_epoch,
-                        cursor,
-                    },
-                });
-                tokio::select! {
-                    biased;
-                    () = stop.cancelled() => break,
-                    cmd_opt = uplink.recv() => {
-                        let Some(cmd) = cmd_opt else {
-                            continue;
-                        };
-                        client_cmd_seq += 1;
-                        let cmd_seq = cmd.get("sequence").and_then(Value::as_u64).unwrap_or(client_cmd_seq);
-                        let cmd_type = cmd.get("type").and_then(Value::as_str).unwrap_or("");
-                        match cmd_type {
-                            "write" => {
-                                let data = cmd.get("data").and_then(Value::as_str).unwrap_or("");
-                                input_seq += 1;
-                                let _ = handle.terminal(PtyRequest::Operate {
+            let (frame_tx, mut frame_rx) = mpsc::channel::<Value>(64);
+            let inner_stop = stop.child_token();
+
+            let handle_up = handle.clone();
+            let ctrl_up = ctrl.clone();
+            let sid_up = session_id.clone();
+            let tid_up = tid.clone();
+            let nid_up = native_id.clone();
+            let aid_up = attachment_id.clone();
+            let tx_up = frame_tx.clone();
+            let stop_up = inner_stop.clone();
+            let uplink_task = tokio::spawn(async move {
+                loop {
+                    let cmd_opt = tokio::select! {
+                        biased;
+                        () = stop_up.cancelled() => break,
+                        c = uplink.recv() => c,
+                    };
+                    let Some(cmd) = cmd_opt else {
+                        break;
+                    };
+                    client_cmd_seq += 1;
+                    let cmd_seq = cmd
+                        .get("sequence")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(client_cmd_seq);
+                    let cmd_type = cmd.get("type").and_then(Value::as_str).unwrap_or("");
+                    match cmd_type {
+                        "write" => {
+                            let data = cmd.get("data").and_then(Value::as_str).unwrap_or("");
+                            input_seq += 1;
+                            let _ = handle_up
+                                .terminal(PtyRequest::Operate {
                                     operation: PtyOperation::Input {
-                                        terminal: native_id.clone(),
-                                        attachment: attachment_id.clone(),
+                                        terminal: nid_up.clone(),
+                                        attachment: aid_up.clone(),
                                         epoch: controller_epoch,
                                         sequence: input_seq,
                                         bytes: data.as_bytes().to_vec(),
                                     },
-                                }).await;
-                                yield Ok(json!({ "type": "ack", "sequence": cmd_seq }));
-                            }
-                            "resize" => {
-                                let cols = cmd.get("cols").and_then(Value::as_u64).unwrap_or(80) as u16;
-                                let rows = cmd.get("rows").and_then(Value::as_u64).unwrap_or(24) as u16;
-                                if let Ok(PtyReply::Terminal(t)) = handle.terminal(PtyRequest::Operate {
-                                    operation: PtyOperation::Resize {
-                                        terminal: native_id.clone(),
-                                        attachment: attachment_id.clone(),
-                                        epoch: controller_epoch,
-                                        size: PtySize { rows, columns: cols },
-                                    },
-                                }).await {
-                                    controller_epoch = t.controller_epoch;
-                                    let updated_info = update_terminal_entry_info(&ctrl.terminals, &session_id, &tid, Some((cols, rows)), &t);
-                                    if let Some(info) = updated_info {
-                                        yield Ok(json!({ "type": "state", "info": info, "writable": true }));
-                                    }
-                                }
-                                yield Ok(json!({ "type": "ack", "sequence": cmd_seq }));
-                            }
-                            _ => {
-                                yield Ok(json!({ "type": "ack", "sequence": cmd_seq }));
+                                })
+                                .await;
+                            if tx_up
+                                .send(json!({ "type": "ack", "sequence": cmd_seq }))
+                                .await
+                                .is_err()
+                            {
+                                break;
                             }
                         }
-                    }
-                    read_res = read_fut => {
-                        match read_res {
-                            Ok(PtyReply::Output(page)) => {
-                                stream_epoch = page.stream_epoch;
-                                cursor = page.next_cursor;
-                                if !page.text.is_empty() {
-                                    out_seq += 1;
-                                    append_terminal_screen(&ctrl.terminals, &session_id, &tid, out_seq, &page.text);
-                                    yield Ok(json!({
-                                        "type": "output",
-                                        "sequence": out_seq,
-                                        "data": page.text,
-                                    }));
-                                }
-                                if !matches!(page.terminal.phase, PtyPhase::Running) {
-                                    if let Some(info) = update_terminal_entry_info(&ctrl.terminals, &session_id, &tid, None, &page.terminal) {
-                                        yield Ok(json!({ "type": "state", "info": info, "writable": false }));
-                                    }
-                                    break;
-                                }
-                                if page.text.is_empty() {
-                                    tokio::time::sleep(Duration::from_millis(15)).await;
+                        "resize" => {
+                            let cols = cmd.get("cols").and_then(Value::as_u64).unwrap_or(80) as u16;
+                            let rows = cmd.get("rows").and_then(Value::as_u64).unwrap_or(24) as u16;
+                            if let Ok(PtyReply::Terminal(t)) = handle_up
+                                .terminal(PtyRequest::Operate {
+                                    operation: PtyOperation::Resize {
+                                        terminal: nid_up.clone(),
+                                        attachment: aid_up.clone(),
+                                        epoch: controller_epoch,
+                                        size: PtySize {
+                                            rows,
+                                            columns: cols,
+                                        },
+                                    },
+                                })
+                                .await
+                            {
+                                controller_epoch = t.controller_epoch;
+                                if let Some(info) = update_terminal_entry_info(
+                                    &ctrl_up.terminals,
+                                    &sid_up,
+                                    &tid_up,
+                                    Some((cols, rows)),
+                                    &t,
+                                ) {
+                                    let _ = tx_up
+                                        .send(json!({ "type": "state", "info": info, "writable": true }))
+                                        .await;
                                 }
                             }
-                            _ => break,
+                            if tx_up
+                                .send(json!({ "type": "ack", "sequence": cmd_seq }))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        _ => {
+                            if tx_up
+                                .send(json!({ "type": "ack", "sequence": cmd_seq }))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
                 }
+            });
+
+            let handle_rd = handle;
+            let ctrl_rd = ctrl;
+            let sid_rd = session_id;
+            let tid_rd = tid;
+            let nid_rd = native_id;
+            let aid_rd = attachment_id;
+            let tx_rd = frame_tx;
+            let stop_rd = inner_stop.clone();
+            let reader_task = tokio::spawn(async move {
+                let mut transient_errs = 0_u8;
+                loop {
+                    let read_res = tokio::select! {
+                        biased;
+                        () = stop_rd.cancelled() => break,
+                        res = handle_rd.terminal(PtyRequest::Operate {
+                            operation: PtyOperation::Read {
+                                terminal: nid_rd.clone(),
+                                attachment: aid_rd.clone(),
+                                stream_epoch,
+                                cursor,
+                            },
+                        }) => res,
+                    };
+                    match read_res {
+                        Ok(PtyReply::Output(page)) => {
+                            transient_errs = 0;
+                            stream_epoch = page.stream_epoch;
+                            cursor = page.next_cursor;
+                            if !page.text.is_empty() {
+                                out_seq += 1;
+                                append_terminal_screen(
+                                    &ctrl_rd.terminals,
+                                    &sid_rd,
+                                    &tid_rd,
+                                    out_seq,
+                                    &page.text,
+                                );
+                                if tx_rd
+                                    .send(json!({
+                                        "type": "output",
+                                        "sequence": out_seq,
+                                        "data": page.text,
+                                    }))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            if !matches!(page.terminal.phase, PtyPhase::Running) {
+                                if let Some(info) = update_terminal_entry_info(
+                                    &ctrl_rd.terminals,
+                                    &sid_rd,
+                                    &tid_rd,
+                                    None,
+                                    &page.terminal,
+                                ) {
+                                    let _ = tx_rd
+                                        .send(json!({ "type": "state", "info": info, "writable": false }))
+                                        .await;
+                                }
+                                stop_rd.cancel();
+                                break;
+                            }
+                        }
+                        Ok(_) => break,
+                        Err(_) if transient_errs < 3 => {
+                            transient_errs += 1;
+                            tokio::task::yield_now().await;
+                        }
+                        Err(_) => {
+                            stop_rd.cancel();
+                            break;
+                        }
+                    }
+                }
+            });
+
+            loop {
+                let next_frame = tokio::select! {
+                    biased;
+                    () = stop.cancelled() => None,
+                    f = frame_rx.recv() => f,
+                };
+                let Some(frame) = next_frame else {
+                    break;
+                };
+                yield Ok(frame);
             }
+
+            inner_stop.cancel();
+            uplink_task.abort();
+            reader_task.abort();
+            let _ = tokio::join!(uplink_task, reader_task);
             drop(held);
         }))
     }
