@@ -2115,7 +2115,7 @@ pub(crate) struct SessionHistoryRuntime {
     sessions: RwLock<HashMap<String, Arc<Mutex<ProjectedSession>>>>,
     custom_titles: RwLock<HashMap<String, String>>,
     assistant_streams: RwLock<HashMap<String, Arc<Mutex<LiveAssistantState>>>>,
-    assistant_tx: broadcast::Sender<(String, Value)>,
+    follow_tx: broadcast::Sender<(String, Value)>,
     live_watchers: Mutex<HashSet<String>>,
     lifetime: CancellationToken,
 }
@@ -2133,7 +2133,7 @@ impl SessionHistoryRuntime {
         workspace_files: Arc<WorkspaceFileRuntime>,
         lifetime: CancellationToken,
     ) -> Arc<Self> {
-        let (assistant_tx, _) = broadcast::channel(1024);
+        let (follow_tx, _) = broadcast::channel(2048);
         Arc::new(Self {
             ingress,
             store,
@@ -2146,7 +2146,7 @@ impl SessionHistoryRuntime {
             sessions: RwLock::new(HashMap::new()),
             custom_titles: RwLock::new(HashMap::new()),
             assistant_streams: RwLock::new(HashMap::new()),
-            assistant_tx,
+            follow_tx,
             live_watchers: Mutex::new(HashSet::new()),
             lifetime,
         })
@@ -2493,8 +2493,15 @@ impl SessionHistoryRuntime {
                 .clone()
         };
 
-        self.catch_up_store(&sid, &proj_arc, durable_fact_seq, durable_control_seq)
-            .await?;
+        let already_watching = self
+            .live_watchers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(session_id);
+        if !already_watching {
+            self.catch_up_store(&sid, &proj_arc, durable_fact_seq, durable_control_seq)
+                .await?;
+        }
 
         if start_live_watch {
             let handle = match handle_opt {
@@ -2643,7 +2650,6 @@ impl SessionHistoryRuntime {
 
             let model_handle = handle.clone();
             let model_rt = rt.clone();
-            let model_proj = proj_arc.clone();
             let model_sid = sid_str.clone();
             let model_stop = stop.clone();
             let model_task = tokio::spawn(async move {
@@ -2669,42 +2675,23 @@ impl SessionHistoryRuntime {
                         continue;
                     }
                     if current_effect.as_ref() != Some(&snap.effect_id) {
+                        let is_active = || {
+                            assistant_state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .active
+                                .as_ref()
+                                .is_some_and(|a| a.attempt_id == snap.effect_id.as_str())
+                        };
+                        if !is_active() && matches!(snap.status, ModelLiveStatus::Streaming) {
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
+                        if !is_active() {
+                            continue;
+                        }
                         current_effect = Some(snap.effect_id.clone());
                         cursor = ModelEventCursor::default();
-                        let (started_after_seq, turn, step_num) = {
-                            let g = model_proj
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            (g.cursor(), g.turn.max(1), g.step.max(1))
-                        };
-                        let started_at = now_ms();
-                        converter = StreamChunkConverter::new(started_at);
-                        let start_frame = {
-                            let mut st = assistant_state
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            st.revision += 1;
-                            let rev = st.revision;
-                            st.active = Some(LiveAssistantAttempt {
-                                attempt_id: snap.effect_id.as_str().to_owned(),
-                                started_after_seq,
-                                turn,
-                                step: step_num,
-                                next_index: 0,
-                                stream: Vec::new(),
-                            });
-                            json!({
-                                "type": "start",
-                                "revision": rev,
-                                "attemptId": snap.effect_id.as_str(),
-                                "startedAfterSeq": started_after_seq,
-                                "turn": turn,
-                                "step": step_num,
-                            })
-                        };
-                        let _ = model_rt
-                            .assistant_tx
-                            .send((model_sid.clone(), start_frame));
+                        converter = StreamChunkConverter::new(now_ms());
                     }
 
                     for ev_res in snap.prefix.events_after(&mut cursor) {
@@ -2717,7 +2704,11 @@ impl SessionHistoryRuntime {
                                 let mut st = assistant_state
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                if st.active.is_none() {
+                                if !st
+                                    .active
+                                    .as_ref()
+                                    .is_some_and(|a| a.attempt_id == snap.effect_id.as_str())
+                                {
                                     continue;
                                 }
                                 st.revision += 1;
@@ -2739,29 +2730,14 @@ impl SessionHistoryRuntime {
                                     "chunk": chunk_val,
                                 })
                             };
-                            let _ = model_rt
-                                .assistant_tx
-                                .send((model_sid.clone(), chunk_frame));
+                            let _ = model_rt.follow_tx.send((
+                                model_sid.clone(),
+                                json!({ "type": "assistant-stream", "frame": chunk_frame }),
+                            ));
                         }
                     }
 
                     if !matches!(snap.status, ModelLiveStatus::Streaming) {
-                        let end_frame = {
-                            let mut st = assistant_state
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            st.revision += 1;
-                            let rev = st.revision;
-                            st.active = None;
-                            json!({
-                                "type": "end",
-                                "revision": rev,
-                                "attemptId": snap.effect_id.as_str(),
-                            })
-                        };
-                        let _ = model_rt
-                            .assistant_tx
-                            .send((model_sid.clone(), end_frame));
                         current_effect = None;
                     }
                 }
@@ -2845,7 +2821,39 @@ impl SessionHistoryRuntime {
         proj_arc: &Arc<Mutex<ProjectedSession>>,
         observation: SessionObservation,
     ) {
-        let (new_events, proj_frame, cwd_changed, turn_started, turn_ended, user_msg_time) = {
+        let mut started_conv_effect: Option<String> = None;
+        let mut settled_conv_effect: Option<String> = None;
+        if let SessionObservation::Fact { ref fact, .. } = observation {
+            match fact.body() {
+                SessionFactBody::ModelIntent {
+                    effect_id,
+                    purpose: ModelPurpose::Conversation,
+                    ..
+                } => {
+                    started_conv_effect = Some(effect_id.as_str().to_owned());
+                }
+                SessionFactBody::ModelAttemptSettled {
+                    effect_id,
+                    purpose: ModelEventPurpose::Conversation,
+                    ..
+                } => {
+                    settled_conv_effect = Some(effect_id.as_str().to_owned());
+                }
+                _ => {}
+            }
+        }
+
+        let (
+            new_events,
+            proj_frame,
+            cwd_changed,
+            turn_started,
+            turn_ended,
+            user_msg_time,
+            after_cursor,
+            after_turn,
+            after_step,
+        ) = {
             let mut guard = proj_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2871,7 +2879,8 @@ impl SessionHistoryRuntime {
                     changes.push(json!({ "key": k, "val": v }));
                 }
             }
-            let seq = guard.cursor().max(0);
+            let after_cursor = guard.cursor();
+            let seq = after_cursor.max(0);
             let proj_frame = (!changes.is_empty()).then(|| {
                 json!({
                     "type": "projection",
@@ -2898,6 +2907,9 @@ impl SessionHistoryRuntime {
                 turn_started,
                 turn_ended,
                 user_msg_time,
+                after_cursor,
+                guard.turn.max(1),
+                guard.step.max(1),
             )
         };
 
@@ -2905,10 +2917,108 @@ impl SessionHistoryRuntime {
             self.workspace_files.invalidate_cwd(&old_cwd);
         }
         for ev in new_events {
+            let ev_type = ev
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let ev_seq = ev.get("seq").and_then(Value::as_i64).unwrap_or(0);
             let _ = self
                 .event_hub
                 .session_event_tx
-                .send((session_id.to_owned(), ev));
+                .send((session_id.to_owned(), ev.clone()));
+            let _ = self
+                .follow_tx
+                .send((session_id.to_owned(), json!({ "type": "event", "event": ev })));
+            if let Some(ref eff) = settled_conv_effect
+                && (ev_type == "assistant/message" || ev_type == "assistant/attempt")
+            {
+                let ast_arc = self.assistant_state_for(session_id);
+                let end_frame = {
+                    let mut st = ast_arc
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if st.active.as_ref().is_some_and(|a| a.attempt_id == *eff) {
+                        let active = st.active.take().expect("checked active");
+                        st.revision += 1;
+                        let rev = st.revision;
+                        Some(json!({
+                            "type": "end",
+                            "revision": rev,
+                            "attemptId": active.attempt_id,
+                            "index": active.next_index,
+                            "outcome": {
+                                "kind": "committed",
+                                "eventType": ev_type,
+                                "seq": ev_seq,
+                            }
+                        }))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(frame) = end_frame {
+                    let _ = self.follow_tx.send((
+                        session_id.to_owned(),
+                        json!({ "type": "assistant-stream", "frame": frame }),
+                    ));
+                }
+            }
+        }
+        if let Some(eff) = started_conv_effect {
+            let ast_arc = self.assistant_state_for(session_id);
+            let start_frame = {
+                let mut st = ast_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                st.revision += 1;
+                let rev = st.revision;
+                st.active = Some(LiveAssistantAttempt {
+                    attempt_id: eff.clone(),
+                    started_after_seq: after_cursor,
+                    turn: after_turn,
+                    step: after_step,
+                    next_index: 0,
+                    stream: Vec::new(),
+                });
+                json!({
+                    "type": "start",
+                    "revision": rev,
+                    "attemptId": eff,
+                    "startedAfterSeq": after_cursor,
+                    "turn": after_turn,
+                    "step": after_step,
+                })
+            };
+            let _ = self.follow_tx.send((
+                session_id.to_owned(),
+                json!({ "type": "assistant-stream", "frame": start_frame }),
+            ));
+        }
+        if turn_ended {
+            let ast_arc = self.assistant_state_for(session_id);
+            let abandoned_frame = {
+                let mut st = ast_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                st.active.take().map(|active| {
+                    st.revision += 1;
+                    let rev = st.revision;
+                    json!({
+                        "type": "end",
+                        "revision": rev,
+                        "attemptId": active.attempt_id,
+                        "index": active.next_index,
+                        "outcome": { "kind": "abandoned" },
+                    })
+                })
+            };
+            if let Some(frame) = abandoned_frame {
+                let _ = self.follow_tx.send((
+                    session_id.to_owned(),
+                    json!({ "type": "assistant-stream", "frame": frame }),
+                ));
+            }
         }
         if let Some(frame) = proj_frame {
             let _ = self
@@ -3146,8 +3256,7 @@ impl SessionHistoryRuntime {
                 .unwrap_or(false);
 
             // Subscribe BEFORE reading the snapshot so zero events or stream chunks are missed.
-            let mut event_rx = rt.event_hub.session_event_tx.subscribe();
-            let mut assistant_rx = want_assistant.then(|| rt.assistant_tx.subscribe());
+            let mut follow_rx = rt.follow_tx.subscribe();
 
             let proj_arc = rt.ensure_projected(&caller, &session_id, true).await?;
             let (opening, opening_cursor, opening_rev) = build_follow_opening(
@@ -3167,40 +3276,45 @@ impl SessionHistoryRuntime {
             let mut last_rev = opening_rev;
 
             loop {
-                tokio::select! {
-                    ev_res = event_rx.recv() => {
-                        match ev_res {
-                            Ok((sid, ev)) if sid == session_id => {
-                                if let Some(seq) = ev.get("seq").and_then(Value::as_i64)
+                match follow_rx.recv().await {
+                    Ok((sid, item)) if sid == session_id => {
+                        match item.get("type").and_then(Value::as_str) {
+                            Some("event") => {
+                                if let Some(seq) = item
+                                    .get("event")
+                                    .and_then(|ev| ev.get("seq"))
+                                    .and_then(Value::as_i64)
                                     && seq >= next_seq
                                 {
                                     next_seq = seq + 1;
-                                    yield Ok(json!({ "type": "event", "event": ev }));
+                                    yield Ok(item);
                                 }
                             }
-                            Ok(_) => {}
-                            Err(broadcast::error::RecvError::Lagged(_)) => {
-                                let missed = collect_lagged_events(&proj_arc, next_seq);
-                                for ev in missed {
-                                    if let Some(seq) = ev.get("seq").and_then(Value::as_i64) {
-                                        next_seq = seq + 1;
-                                    }
-                                    yield Ok(json!({ "type": "event", "event": ev }));
+                            Some("assistant-stream") if want_assistant => {
+                                if let Some(rev) = item
+                                    .get("frame")
+                                    .and_then(|f| f.get("revision"))
+                                    .and_then(Value::as_u64)
+                                    && rev > last_rev
+                                {
+                                    last_rev = rev;
+                                    yield Ok(item);
                                 }
                             }
-                            Err(broadcast::error::RecvError::Closed) => break,
+                            _ => {}
                         }
                     }
-                    ast_res = recv_optional_broadcast(&mut assistant_rx) => {
-                        if let Ok((sid, frame)) = ast_res
-                            && sid == session_id
-                            && let Some(rev) = frame.get("revision").and_then(Value::as_u64)
-                            && rev > last_rev
-                        {
-                            last_rev = rev;
-                            yield Ok(json!({ "type": "assistant-stream", "frame": frame }));
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let missed = collect_lagged_events(&proj_arc, next_seq);
+                        for ev in missed {
+                            if let Some(seq) = ev.get("seq").and_then(Value::as_i64) {
+                                next_seq = seq + 1;
+                            }
+                            yield Ok(json!({ "type": "event", "event": ev }));
                         }
                     }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         })
@@ -3793,15 +3907,6 @@ fn spawn_question_waterfall(
             let _ = handle.answer_question(&question.id, answer).await;
         }
     });
-}
-
-async fn recv_optional_broadcast(
-    rx: &mut Option<broadcast::Receiver<(String, Value)>>,
-) -> Result<(String, Value), broadcast::error::RecvError> {
-    match rx {
-        Some(r) => r.recv().await,
-        None => std::future::pending().await,
-    }
 }
 
 fn extract_address_session_id(request: &Value) -> Result<String, RemoteError> {
