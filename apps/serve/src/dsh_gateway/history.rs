@@ -87,6 +87,8 @@ struct PendingQueueEntry {
     rpc_id: Option<String>,
     source_kind: String,
     content: Vec<Value>,
+    emitted_splice: bool,
+    waking_idle: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -178,6 +180,7 @@ pub(crate) struct ProjectedSession {
     turn_outline: Vec<Value>,
     current_turn_prompt: Option<(usize, String)>,
     changes_turn_by_seq: HashMap<usize, (u64, TurnId, String)>,
+    published_proj: HashMap<String, (i64, Value)>,
     updated_at_ms: u64,
 }
 
@@ -240,6 +243,7 @@ impl ProjectedSession {
             turn_outline: Vec::new(),
             current_turn_prompt: None,
             changes_turn_by_seq: HashMap::new(),
+            published_proj: HashMap::new(),
             updated_at_ms: created_at,
         }
     }
@@ -274,8 +278,12 @@ impl ProjectedSession {
     fn projection_values(&self) -> Map<String, Value> {
         let mut next_turn_q = Vec::new();
         let mut next_step_q = Vec::new();
+        let suppress_lone_waking = self.turn_id.is_none() && self.inbox.len() == 1;
         for id in &self.inbox_order {
             if let Some(entry) = self.inbox.get(id) {
+                if suppress_lone_waking && entry.waking_idle {
+                    continue;
+                }
                 let msg = inbox_entry_wire(entry);
                 if entry.target == "next-step" {
                     next_step_q.push(msg);
@@ -510,11 +518,16 @@ impl ProjectedSession {
             return;
         };
         let target = entry.target;
+        let emitted_splice = entry.emitted_splice;
         let start = self
             .inbox_order
             .iter()
             .take_while(|oid| oid.as_str() != id)
-            .filter(|oid| self.inbox.get(*oid).is_some_and(|e| e.target == target))
+            .filter(|oid| {
+                self.inbox
+                    .get(*oid)
+                    .is_some_and(|e| e.target == target && e.emitted_splice)
+            })
             .count();
         self.inbox.remove(id);
         if let Some(succ) = keep_order_slot_for
@@ -524,16 +537,18 @@ impl ProjectedSession {
         } else {
             self.inbox_order.retain(|x| x != id);
         }
-        let mut data = json!({
-            "target": target,
-            "start": start,
-            "removedCount": 1,
-            "inserted": [],
-        });
-        if canceled {
-            data["outcome"] = json!("canceled");
+        if emitted_splice {
+            let mut data = json!({
+                "target": target,
+                "start": start,
+                "removedCount": 1,
+                "inserted": [],
+            });
+            if canceled {
+                data["outcome"] = json!("canceled");
+            }
+            self.push_event("agent/inbox/spliced", time, data, None, None);
         }
-        self.push_event("agent/inbox/spliced", time, data, None, None);
     }
 
     fn apply_control(&mut self, record: &AgentControlRecord) {
@@ -567,6 +582,8 @@ impl ProjectedSession {
                 if !self.inbox_order.iter().any(|x| x == &id) {
                     self.inbox_order.push(id.clone());
                 }
+                let should_splice =
+                    tgt == "next-step" || self.turn_id.is_some() || !self.inbox.is_empty();
                 let entry = PendingQueueEntry {
                     id: id.clone(),
                     wire_id,
@@ -575,26 +592,36 @@ impl ProjectedSession {
                     rpc_id,
                     source_kind,
                     content,
+                    emitted_splice: should_splice,
+                    waking_idle: !should_splice,
                 };
-                let inserted_msg = inbox_entry_wire(&entry);
-                let start = self
-                    .inbox_order
-                    .iter()
-                    .take_while(|oid| oid.as_str() != id)
-                    .filter(|oid| self.inbox.get(*oid).is_some_and(|e| e.target == tgt))
-                    .count();
-                self.inbox.insert(id, entry);
-                self.push_event(
-                    "agent/inbox/spliced",
-                    time,
-                    json!({
-                        "target": tgt,
-                        "start": start,
-                        "inserted": [inserted_msg],
-                    }),
-                    None,
-                    None,
-                );
+                if should_splice {
+                    let inserted_msg = inbox_entry_wire(&entry);
+                    let start = self
+                        .inbox_order
+                        .iter()
+                        .take_while(|oid| oid.as_str() != id)
+                        .filter(|oid| {
+                            self.inbox
+                                .get(*oid)
+                                .is_some_and(|e| e.target == tgt && e.emitted_splice)
+                        })
+                        .count();
+                    self.inbox.insert(id, entry);
+                    self.push_event(
+                        "agent/inbox/spliced",
+                        time,
+                        json!({
+                            "target": tgt,
+                            "start": start,
+                            "inserted": [inserted_msg],
+                        }),
+                        None,
+                        None,
+                    );
+                } else {
+                    self.inbox.insert(id, entry);
+                }
             }
             AgentControlRecordBody::MessageSuccessor {
                 predecessor_id,
@@ -622,14 +649,16 @@ impl ProjectedSession {
                     self.remove_inbox_entry(&id, time, true, None);
                     let mut promoted = existing;
                     promoted.target = "next-turn";
+                    promoted.emitted_splice = true;
+                    promoted.waking_idle = false;
                     let inserted_msg = inbox_entry_wire(&promoted);
                     let start = self
                         .inbox_order
                         .iter()
                         .filter(|oid| {
-                            self.inbox
-                                .get(*oid)
-                                .is_some_and(|e| e.target == "next-turn")
+                            self.inbox.get(*oid).is_some_and(|e| {
+                                e.target == "next-turn" && e.emitted_splice
+                            })
                         })
                         .count();
                     self.inbox_order.push(id.clone());
@@ -3041,8 +3070,13 @@ impl SessionHistoryRuntime {
             let mut guard = proj_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.published_proj.is_empty() {
+                let init_seq = guard.cursor();
+                for (k, v) in guard.projection_values() {
+                    guard.published_proj.insert(k, (init_seq, v));
+                }
+            }
             let before_len = guard.events.len();
-            let before_proj = guard.projection_values();
             let before_cwd = guard.cwd.clone();
             let was_in_turn = guard.turn_id.is_some();
 
@@ -3056,20 +3090,26 @@ impl SessionHistoryRuntime {
             }
 
             let new_events: Vec<Value> = guard.events[before_len..].to_vec();
-            let after_proj = guard.projection_values();
+            let after_cursor = guard.cursor();
             let mut changes = Vec::new();
-            for (k, v) in &after_proj {
-                if before_proj.get(k) != Some(v) {
-                    changes.push(json!({ "key": k, "val": v }));
+            if after_cursor >= 0 {
+                let after_proj = guard.projection_values();
+                for (k, v) in after_proj {
+                    let should_emit = match guard.published_proj.get(&k) {
+                        None => true,
+                        Some((prev_seq, prev_val)) => prev_val != &v && after_cursor > *prev_seq,
+                    };
+                    if should_emit {
+                        guard.published_proj.insert(k.clone(), (after_cursor, v.clone()));
+                        changes.push(json!({ "key": k, "val": v }));
+                    }
                 }
             }
-            let after_cursor = guard.cursor();
-            let seq = after_cursor.max(0);
             let proj_frame = (!changes.is_empty()).then(|| {
                 json!({
                     "type": "projection",
                     "sessionId": session_id,
-                    "seq": seq,
+                    "seq": after_cursor,
                     "changes": changes,
                 })
             });
@@ -4478,9 +4518,53 @@ mod tests {
         let mut projected = ProjectedSession::new(header);
         assert_eq!(projected.cursor(), -1);
 
+        let idle_mid = MessageId::new("msg-idle-1").unwrap();
+        let idle_accepted = AgentControlRecord::new(
+            1,
+            1_700_000_000_005,
+            AgentControlRecordBody::MessageAccepted {
+                message: AgentMessage {
+                    message_id: idle_mid.clone(),
+                    source: AgentMessageSource::Human { attribution: None },
+                    content: vec![AgentMessageContent::Text {
+                        text: "Idle prompt".into(),
+                    }],
+                    options: MessageOptions::default(),
+                },
+                delivery: MessageDelivery::NextTurn,
+                bound_turn_id: None,
+                root_session_id: sid.clone(),
+                target: MessageTarget::NextTurn,
+                wake_required: true,
+            },
+        )
+        .unwrap();
+        projected.apply_control(&idle_accepted);
+        assert_eq!(projected.cursor(), -1);
+        assert_eq!(
+            projected.projection_values()["inbox"],
+            json!({ "next-turn": [], "next-step": [] })
+        );
+        let idle_claimed = AgentControlRecord::new(
+            2,
+            1_700_000_000_006,
+            AgentControlRecordBody::MessageClaimed {
+                message_id: idle_mid,
+                activation_id: ActivationId::new("act-0").unwrap(),
+                turn_id: TurnId::new("turn-0").unwrap(),
+                step_id: StepId::new("step-0").unwrap(),
+                claimed_fact_seq: 1,
+            },
+        )
+        .unwrap();
+        projected.apply_control(&idle_claimed);
+        assert_eq!(projected.cursor(), -1);
+
+        // Simulate active turn so follow-up queue emits durable splice events.
+        projected.turn_id = Some("turn-active".into());
         let mid = MessageId::new("msg-q-1").unwrap();
         let accepted = AgentControlRecord::new(
-            1,
+            3,
             1_700_000_000_010,
             AgentControlRecordBody::MessageAccepted {
                 message: AgentMessage {
@@ -4511,7 +4595,7 @@ mod tests {
         );
 
         let claimed = AgentControlRecord::new(
-            2,
+            4,
             1_700_000_000_020,
             AgentControlRecordBody::MessageClaimed {
                 message_id: mid,
