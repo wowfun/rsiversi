@@ -31,9 +31,9 @@ Windows requires the Microsoft Edge WebView2 Runtime; Linux requires WebKitGTK.
 The headless core does not depend on either runtime.
 
 The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) is independent of
-the Worker transport. Tauri grants only its single product command, to the main
+the application transport. Tauri grants only its single product command, to the main
 window and the loopback Origin chosen for this attachment. Navigation
-admits that root and the two same-Origin sandbox preview bootstrap paths;
+admits that root (`/`), the authenticated workbench document (`/document/`), and the two same-Origin sandbox preview bootstrap paths;
 WebKit applies this navigation gate to child frames too. Tauri capabilities apply to the Origin, not a document path. Preview documents
 have an opaque Origin enforced by their HTTP sandbox CSP, which denies native IPC
 and parent-document access. That mandatory CSP and the opaque-frame channel own preview

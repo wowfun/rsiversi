@@ -5,6 +5,7 @@
 mod application;
 mod arguments;
 mod desktop_port;
+pub(crate) mod dsh_gateway;
 mod local_web;
 pub use local_web::HELP as WEB_HELP;
 pub use local_web::{

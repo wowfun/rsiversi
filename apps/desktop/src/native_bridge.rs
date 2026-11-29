@@ -115,18 +115,24 @@ impl Bridge {
     }
 }
 pub(super) fn admits_root(expected: &Url, actual: &Url) -> bool {
-    admits_navigation(expected, actual) && actual.path() == "/"
+    actual.origin() == expected.origin()
+        && actual.username().is_empty()
+        && actual.password().is_none()
+        && ((actual.path() == "/" && actual.query().is_none())
+            || (actual.path() == "/document/"
+                && matches!(actual.query(), None | Some("brand=original"))))
 }
 
 pub(super) fn admits_navigation(expected: &Url, actual: &Url) -> bool {
-    actual.origin() == expected.origin()
-        && matches!(
-            actual.path(),
-            "/" | "/preview-local.html" | "/preview-online.html"
-        )
-        && actual.query().is_none()
-        && actual.username().is_empty()
-        && actual.password().is_none()
+    admits_root(expected, actual)
+        || (actual.origin() == expected.origin()
+            && matches!(
+                actual.path(),
+                "/preview-local.html" | "/preview-online.html"
+            )
+            && actual.query().is_none()
+            && actual.username().is_empty()
+            && actual.password().is_none())
 }
 
 #[tauri::command]
@@ -205,11 +211,17 @@ mod tests {
     fn exact_origin_and_root_exclude_previews_other_ports_and_credentials() {
         let root = Url::parse("http://127.0.0.1:1234/").unwrap();
         assert!(admits_root(&root, &root.join("#launch=one-use").unwrap()));
+        assert!(admits_root(&root, &root.join("/document/").unwrap()));
+        assert!(admits_root(
+            &root,
+            &root.join("/document/?brand=original").unwrap()
+        ));
         for url in [
             "http://127.0.0.1:1235/",
             "http://localhost:1234/",
             "http://127.0.0.1:1234/preview-local.html",
             "http://127.0.0.1:1234/?x",
+            "http://127.0.0.1:1234/document/?evil=1",
             "http://user@127.0.0.1:1234/",
             "https://127.0.0.1:1234/",
         ] {

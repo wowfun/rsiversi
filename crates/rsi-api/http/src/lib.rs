@@ -10,7 +10,11 @@ pub use bootstrap::{BrowserBootstrap, BrowserOwner, BrowserOwnerContract};
 mod assets;
 mod upstream;
 pub use assets::{AssetType, DocumentPolicy, HttpAsset, HttpAssets, HttpAssetsContract};
-pub use upstream::{ApplicationCallback, ApplicationRoutes, ApplicationUpstream};
+pub use upstream::{
+    ApplicationBody, ApplicationCallback, ApplicationHandler, ApplicationRequestBody,
+    ApplicationRequestContext, ApplicationRoutes, ApplicationUpstream, ApplicationWebSocket,
+    application_body_bytes, application_body_empty, application_body_stream,
+};
 mod bounded_io;
 mod browser_stream;
 #[cfg(any(unix, windows))]

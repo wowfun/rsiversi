@@ -1,20 +1,201 @@
-//! Authenticated streaming routes belonging to an application process.
+//! Authenticated streaming routes belonging to an application process or in-process handler.
 use crate::server::{Body, State};
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
+use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Limited, StreamBody};
-use hyper::body::Incoming;
+use hyper::body::{Frame, Incoming};
 use hyper_util::rt::TokioIo;
 use rsi_api_protocol::{ApiError, AuthenticatedDevice, CallOrigin, Result};
 use rsi_credentials_protocol::SecretValue;
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 use tokio::sync::Semaphore;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 mod client;
 
 const MAX_BODY: usize = 64 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Boxed HTTP response body returned by an [`ApplicationHandler`].
+pub type ApplicationBody = Body;
+
+/// Constructs an empty [`ApplicationBody`].
+#[must_use]
+pub fn application_body_empty() -> ApplicationBody {
+    crate::server::full(Bytes::new())
+}
+
+/// Constructs a finite [`ApplicationBody`] backed by `bytes`.
+#[must_use]
+pub fn application_body_bytes(bytes: Bytes) -> ApplicationBody {
+    crate::server::full(bytes)
+}
+
+/// Constructs a streaming [`ApplicationBody`] from an async chunk stream.
+pub fn application_body_stream<S>(stream: S) -> ApplicationBody
+where
+    S: futures_util::Stream<Item = io::Result<Bytes>> + Send + 'static,
+{
+    StreamBody::new(stream.map(|item| item.map(Frame::data))).boxed_unsync()
+}
+
+/// Admitted request metadata supplied to an in-process [`ApplicationHandler`].
+#[derive(Clone, Debug)]
+pub struct ApplicationRequestContext {
+    /// Opaque 64-character lowercase hex request handle registered on [`ApplicationUpstream`].
+    pub request_id: String,
+    /// Authenticated caller device credential.
+    pub device: AuthenticatedDevice,
+    /// Shared browser-owner principal used for domain operations.
+    pub domain_principal: rsi_api_protocol::DeviceId,
+    /// True when the authenticated device matches the configured browser owner.
+    pub is_owner: bool,
+    /// Canonical public origin configured on the listener, if remote TCP.
+    pub public_origin: Option<String>,
+    /// Accepted TCP socket peer address, if remote TCP.
+    pub peer: Option<SocketAddr>,
+    /// Cancelled when the owning application generation retires.
+    pub retired: CancellationToken,
+    /// Runtime execution handle for bounded background tasks.
+    pub execution: rsi_meta::Execution,
+}
+
+/// Bounded incoming HTTP request body passed to [`ApplicationHandler::handle_http`].
+pub struct ApplicationRequestBody {
+    body: Limited<Incoming>,
+    retired: CancellationToken,
+    revoked: CancellationToken,
+}
+
+impl std::fmt::Debug for ApplicationRequestBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApplicationRequestBody")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ApplicationRequestBody {
+    /// Reads the next body data chunk, cancelling on device revocation or generation retirement.
+    pub async fn next_chunk(&mut self) -> Result<Option<Bytes>> {
+        loop {
+            let frame = tokio::select! {
+                biased;
+                () = self.retired.cancelled() => return Err(ApiError::ShuttingDown),
+                () = self.revoked.cancelled() => return Err(ApiError::Unauthorized),
+                frame = self.body.frame() => frame,
+            };
+            let Some(frame) = frame else {
+                return Ok(None);
+            };
+            let frame = frame.map_err(|_| ApiError::Invalid("invalid application request body".into()))?;
+            if let Ok(data) = frame.into_data()
+                && !data.is_empty()
+            {
+                return Ok(Some(data));
+            }
+        }
+    }
+
+    /// Collects the full request body up to `max_bytes`.
+    pub async fn collect_bytes(mut self, max_bytes: usize) -> Result<Bytes> {
+        let ceiling = max_bytes.min(MAX_BODY);
+        let mut out = BytesMut::new();
+        while let Some(chunk) = self.next_chunk().await? {
+            if out.len().saturating_add(chunk.len()) > ceiling {
+                return Err(ApiError::Capacity);
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out.freeze())
+    }
+}
+
+/// Upgraded server-side WebSocket stream passed to [`ApplicationHandler::handle_websocket`].
+pub struct ApplicationWebSocket(
+    tokio_tungstenite::WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>,
+);
+
+impl std::fmt::Debug for ApplicationWebSocket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApplicationWebSocket")
+            .finish_non_exhaustive()
+    }
+}
+
+impl futures_util::Stream for ApplicationWebSocket {
+    type Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.0).poll_next(cx)
+    }
+}
+
+impl futures_util::Sink<Message> for ApplicationWebSocket {
+    type Error = tokio_tungstenite::tungstenite::Error;
+
+    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+        Pin::new(&mut self.0).poll_ready(cx)
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, item: Message) -> std::result::Result<(), Self::Error> {
+        Pin::new(&mut self.0).start_send(item)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+        Pin::new(&mut self.0).poll_close(cx)
+    }
+}
+
+/// In-process handler for authenticated application HTTP routes and WebSocket upgrades.
+#[async_trait::async_trait]
+pub trait ApplicationHandler: std::fmt::Debug + Send + Sync + 'static {
+    /// Handles a non-upgrade HTTP request under the admitted application slot.
+    async fn handle_http(
+        &self,
+        context: ApplicationRequestContext,
+        parts: http::request::Parts,
+        body: ApplicationRequestBody,
+    ) -> Result<Response<ApplicationBody>>;
+
+    /// Validates a WebSocket upgrade request before sending `101 Switching Protocols`.
+    fn prepare_websocket(
+        &self,
+        _context: &ApplicationRequestContext,
+        _parts: &http::request::Parts,
+    ) -> Result<HeaderMap> {
+        Err(ApiError::Invalid(
+            "unsupported application WebSocket route".into(),
+        ))
+    }
+
+    /// Runs an upgraded WebSocket session until completion, revocation, or retirement.
+    async fn handle_websocket(
+        &self,
+        _context: ApplicationRequestContext,
+        _parts: http::request::Parts,
+        _socket: ApplicationWebSocket,
+    ) {
+    }
+}
+
+#[derive(Clone, Debug)]
+enum EndpointTarget {
+    Loopback(SocketAddr),
+    InProcess(Arc<dyn ApplicationHandler>),
+}
 
 /// Resident listeners select one concrete process per incoming request.
 #[derive(Debug)]
@@ -99,13 +280,13 @@ fn code_cache(headers: &HeaderMap, status: StatusCode) -> Option<ApplicationCach
     Some(ApplicationCache(directives.join(", ").parse().ok()?))
 }
 
-/// Private process listener with explicitly assigned, disjoint route prefixes.
-/// The secret authenticates the native forwarder to the application's listener.
+/// Private process listener or in-process handler with explicitly assigned, disjoint route prefixes.
+/// For loopback listeners, the secret authenticates the native forwarder to the application's listener.
 /// The owner must cancel `retired` before releasing the process or its leases.
 #[derive(Debug)]
 pub struct ApplicationUpstream {
-    endpoint: tokio::sync::watch::Sender<Option<(SocketAddr, Vec<String>)>>,
-    secret: SecretValue,
+    endpoint: tokio::sync::watch::Sender<Option<(EndpointTarget, Vec<String>)>>,
+    secret: Option<SecretValue>,
     prefixes: Vec<String>,
     retired: CancellationToken,
     slots: Arc<Semaphore>,
@@ -189,6 +370,36 @@ impl ApplicationUpstream {
         upstream.publish(address, prefixes)?;
         Ok(upstream)
     }
+    /// Binds prefix ownership directly to an in-process handler with zero loopback hop.
+    pub fn in_process(
+        handler: Arc<dyn ApplicationHandler>,
+        prefixes: Vec<String>,
+        retired: CancellationToken,
+    ) -> Result<Self> {
+        let upstream = Self::preparing_in_process(Vec::new(), retired)?;
+        upstream.publish_in_process(handler, prefixes)?;
+        Ok(upstream)
+    }
+    /// Allows declared application requests to wait while an in-process handler prepares.
+    pub fn preparing_in_process(
+        prefixes: Vec<String>,
+        retired: CancellationToken,
+    ) -> Result<Self> {
+        if prefixes.len() > 64 || prefixes.iter().any(|p| !valid_prefix(p)) {
+            return Err(ApiError::Invalid(
+                "invalid in-process application routes".into(),
+            ));
+        }
+        Ok(Self {
+            endpoint: tokio::sync::watch::channel(None).0,
+            secret: None,
+            prefixes,
+            retired,
+            slots: Arc::new(Semaphore::new(32)),
+            requests: Arc::default(),
+            client: client::DeviceClient::default(),
+        })
+    }
     /// Allows declared application requests to wait while immutable packages prepare.
     pub fn preparing(
         secret: SecretValue,
@@ -209,7 +420,7 @@ impl ApplicationUpstream {
         }
         Ok(Self {
             endpoint: tokio::sync::watch::channel(None).0,
-            secret,
+            secret: Some(secret),
             prefixes,
             retired,
             slots: Arc::new(Semaphore::new(32)),
@@ -353,20 +564,38 @@ impl ApplicationUpstream {
     }
     /// Publishes the actual private endpoint once the application is listening.
     pub fn publish(&self, address: SocketAddr, prefixes: Vec<String>) -> Result<()> {
-        if !address.ip().is_loopback()
+        if self.secret.is_none()
+            || !address.ip().is_loopback()
             || address.port() == 0
-            || prefixes.is_empty()
-            || prefixes.len() > 64
-            || prefixes.iter().any(|p| !valid_prefix(p))
-            || self.prefixes.iter().any(|p| !prefixes.contains(p))
+            || !self.valid_published_prefixes(&prefixes)
         {
             return Err(ApiError::Invalid("invalid application routes".into()));
         }
+        self.publish_target(EndpointTarget::Loopback(address), prefixes)
+    }
+    /// Publishes an in-process handler for the declared route prefixes.
+    pub fn publish_in_process(
+        &self,
+        handler: Arc<dyn ApplicationHandler>,
+        prefixes: Vec<String>,
+    ) -> Result<()> {
+        if !self.valid_published_prefixes(&prefixes) {
+            return Err(ApiError::Invalid("invalid application routes".into()));
+        }
+        self.publish_target(EndpointTarget::InProcess(handler), prefixes)
+    }
+    fn valid_published_prefixes(&self, prefixes: &[String]) -> bool {
+        !prefixes.is_empty()
+            && prefixes.len() <= 64
+            && prefixes.iter().all(|p| valid_prefix(p))
+            && self.prefixes.iter().all(|p| prefixes.contains(p))
+    }
+    fn publish_target(&self, target: EndpointTarget, prefixes: Vec<String>) -> Result<()> {
         if !self.endpoint.send_if_modified(|endpoint| {
             if endpoint.is_some() {
                 return false;
             }
-            *endpoint = Some((address, prefixes));
+            *endpoint = Some((target, prefixes));
             true
         }) {
             return Err(ApiError::Invalid(
@@ -393,19 +622,10 @@ impl ApplicationUpstream {
                     .is_some_and(|tail| tail.starts_with('/'))
         })
     }
-    fn prepare_request(
-        &self,
-        parts: &mut http::request::Parts,
-        state: &State,
-        upgrade: bool,
-        peer: Option<SocketAddr>,
-    ) -> Result<()> {
-        parts.version = http::Version::HTTP_11;
-        strip_hop_headers(&mut parts.headers)?;
-        parts.headers.remove("cookie");
-        parts.headers.remove("authorization");
-        let internal: Vec<_> = parts
-            .headers
+    fn sanitize_headers(headers: &mut HeaderMap) {
+        headers.remove("cookie");
+        headers.remove("authorization");
+        let internal: Vec<_> = headers
             .keys()
             .filter(|name| {
                 name.as_str().starts_with("x-rsi-")
@@ -415,11 +635,23 @@ impl ApplicationUpstream {
             .cloned()
             .collect();
         for name in internal {
-            parts.headers.remove(name);
+            headers.remove(name);
         }
+    }
+    fn prepare_request(
+        &self,
+        parts: &mut http::request::Parts,
+        state: &State,
+        upgrade: bool,
+        peer: Option<SocketAddr>,
+    ) -> Result<()> {
+        parts.version = http::Version::HTTP_11;
+        strip_hop_headers(&mut parts.headers)?;
+        Self::sanitize_headers(&mut parts.headers);
+        let secret = self.secret.as_ref().ok_or(ApiError::Unavailable)?;
         parts.headers.insert(
             "x-rsi-upstream-key",
-            self.secret
+            secret
                 .expose_secret()
                 .parse()
                 .map_err(|_| ApiError::Unavailable)?,
@@ -454,10 +686,11 @@ impl ApplicationUpstream {
         }
         Ok(())
     }
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn forward(
         &self,
         state: &State,
-        mut incoming: Request<Incoming>,
+        incoming: Request<Incoming>,
         delivery: &crate::delivery::Delivery,
         peer: Option<SocketAddr>,
     ) -> Result<Response<Body>> {
@@ -479,8 +712,183 @@ impl ApplicationUpstream {
             .application_device(incoming.headers(), safe_read, upgrade)?;
         let principal = state.browser_principal().await?;
         let is_owner = state.browser_owner.is_some() && device.id == principal;
-        let slot = Arc::new(self.open_browser_callback(&device, Some(principal))?);
+        let slot = Arc::new(self.open_browser_callback(&device, Some(principal.clone()))?);
         delivery.admit(rsi_api_protocol::ApiAdmission::new(slot.clone()));
+        let mut endpoint = self.endpoint.subscribe();
+        let target = tokio::select! {biased;
+            ()=self.retired.cancelled()=>return Err(ApiError::ShuttingDown),
+            ()=device.revoked.cancelled()=>return Err(ApiError::Unauthorized),
+            ready=endpoint.wait_for(Option::is_some)=>ready.map_err(|_|ApiError::Unavailable)?.as_ref().ok_or(ApiError::Unavailable)?.0.clone(),
+        };
+        match target {
+            EndpointTarget::InProcess(handler) => {
+                self.forward_in_process(
+                    state,
+                    incoming,
+                    peer,
+                    upgrade,
+                    safe_read,
+                    device,
+                    principal,
+                    is_owner,
+                    slot,
+                    handler,
+                )
+                .await
+            }
+            EndpointTarget::Loopback(address) => {
+                self.forward_loopback(
+                    state,
+                    incoming,
+                    peer,
+                    upgrade,
+                    safe_read,
+                    device,
+                    is_owner,
+                    slot,
+                    address,
+                )
+                .await
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn forward_in_process(
+        &self,
+        state: &State,
+        mut incoming: Request<Incoming>,
+        peer: Option<SocketAddr>,
+        upgrade: bool,
+        safe_read: bool,
+        device: AuthenticatedDevice,
+        principal: rsi_api_protocol::DeviceId,
+        is_owner: bool,
+        slot: Arc<ApplicationCallback>,
+        handler: Arc<dyn ApplicationHandler>,
+    ) -> Result<Response<Body>> {
+        let public_origin = match &state.access {
+            crate::access::Access::Remote { policy, .. } => Some(policy.origin.clone()),
+            #[cfg(any(unix, windows))]
+            crate::access::Access::Local(_) => None,
+        };
+        let context = ApplicationRequestContext {
+            request_id: slot.id.clone(),
+            device: device.clone(),
+            domain_principal: principal,
+            is_owner,
+            public_origin,
+            peer,
+            retired: self.retired.clone(),
+            execution: state.execution.clone(),
+        };
+        if upgrade {
+            for header in [
+                "upgrade",
+                "connection",
+                "sec-websocket-key",
+                "sec-websocket-version",
+            ] {
+                crate::policy::one(incoming.headers(), header)?;
+            }
+            let mut response =
+                tokio_tungstenite::tungstenite::handshake::server::create_response_with_body(
+                    &incoming,
+                    application_body_empty,
+                )
+                .map_err(|_| ApiError::Invalid("invalid application WebSocket handshake".into()))?;
+            let client_upgrade = hyper::upgrade::on(&mut incoming);
+            let (mut parts, _) = incoming.into_parts();
+            strip_hop_headers(&mut parts.headers)?;
+            Self::sanitize_headers(&mut parts.headers);
+            let extra = handler.prepare_websocket(&context, &parts)?;
+            for (name, value) in &extra {
+                response.headers_mut().insert(name, value.clone());
+            }
+            prepare_response(&mut response, false)?;
+            response
+                .headers_mut()
+                .insert("connection", HeaderValue::from_static("upgrade"));
+            response
+                .headers_mut()
+                .insert("upgrade", HeaderValue::from_static("websocket"));
+            let retired = self.retired.clone();
+            let revoked = device.revoked;
+            drop(state.execution.spawn(async move {
+                let _slot = slot;
+                tokio::select! {
+                    biased;
+                    () = retired.cancelled() => {},
+                    () = revoked.cancelled() => {},
+                    () = async {
+                        if let Ok(upgraded) = client_upgrade.await {
+                            let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+                                .max_message_size(Some(MAX_BODY))
+                                .max_frame_size(Some(16 * 1024 * 1024));
+                            let ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                                TokioIo::new(upgraded),
+                                tokio_tungstenite::tungstenite::protocol::Role::Server,
+                                Some(ws_config),
+                            )
+                            .await;
+                            handler.handle_websocket(context, parts, ApplicationWebSocket(ws)).await;
+                        }
+                    } => {}
+                }
+            }));
+            return Ok(response);
+        }
+        let (mut parts, body) = incoming.into_parts();
+        strip_hop_headers(&mut parts.headers)?;
+        Self::sanitize_headers(&mut parts.headers);
+        let req_body = ApplicationRequestBody {
+            body: Limited::new(body, MAX_BODY),
+            retired: self.retired.clone(),
+            revoked: device.revoked.clone(),
+        };
+        let mut response = tokio::select! {
+            biased;
+            () = self.retired.cancelled() => return Err(ApiError::ShuttingDown),
+            () = device.revoked.cancelled() => return Err(ApiError::Unauthorized),
+            reply = handler.handle_http(context, parts, req_body) => reply?,
+        };
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            return Err(ApiError::Unavailable);
+        }
+        prepare_response(&mut response, safe_read)?;
+        let retired = self.retired.clone();
+        let revoked = device.revoked;
+        Ok(response.map(|mut body| {
+            let stream = async_stream::stream! {
+                let _slot = slot;
+                loop {
+                    let frame = tokio::select! {
+                        biased;
+                        () = retired.cancelled() => { yield Err(io::Error::other("application retired")); break; },
+                        () = revoked.cancelled() => { yield Err(io::Error::other("device revoked")); break; },
+                        frame = body.frame() => frame,
+                    };
+                    let Some(frame) = frame else { break };
+                    yield frame;
+                }
+            };
+            StreamBody::new(stream).boxed_unsync()
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn forward_loopback(
+        &self,
+        state: &State,
+        mut incoming: Request<Incoming>,
+        peer: Option<SocketAddr>,
+        upgrade: bool,
+        safe_read: bool,
+        device: AuthenticatedDevice,
+        is_owner: bool,
+        slot: Arc<ApplicationCallback>,
+        address: SocketAddr,
+    ) -> Result<Response<Body>> {
         let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut incoming));
         let (mut parts, body) = incoming.into_parts();
         self.prepare_request(&mut parts, state, upgrade, peer)?;
@@ -493,12 +901,6 @@ impl ApplicationUpstream {
             "x-rsi-upstream-request",
             slot.id.parse().map_err(|_| ApiError::Unavailable)?,
         );
-        let mut endpoint = self.endpoint.subscribe();
-        let address = tokio::select! {biased;
-            ()=self.retired.cancelled()=>return Err(ApiError::ShuttingDown),
-            ()=device.revoked.cancelled()=>return Err(ApiError::Unauthorized),
-            ready=endpoint.wait_for(Option::is_some)=>ready.map_err(|_|ApiError::Unavailable)?.as_ref().ok_or(ApiError::Unavailable)?.0,
-        };
         parts.uri = http::Uri::builder()
             .scheme("http")
             .authority(address.to_string())
@@ -757,5 +1159,60 @@ mod request_resource_tests {
         let id = background.id().to_owned();
         drop(background);
         assert!(upstream.shared_resource::<u64>(&id, "observer").is_err());
+    }
+
+    #[derive(Debug)]
+    struct EchoHandler;
+
+    #[async_trait::async_trait]
+    impl ApplicationHandler for EchoHandler {
+        async fn handle_http(
+            &self,
+            _context: ApplicationRequestContext,
+            _parts: http::request::Parts,
+            body: ApplicationRequestBody,
+        ) -> Result<Response<ApplicationBody>> {
+            let bytes = body.collect_bytes(1024).await?;
+            Ok(Response::new(application_body_bytes(bytes)))
+        }
+    }
+
+    #[test]
+    fn in_process_upstream_publishes_and_swaps_cleanly_with_loopback_generation() {
+        let device = AuthenticatedDevice {
+            id: rsi_api_protocol::DeviceId::generate().unwrap(),
+            revoked: CancellationToken::new(),
+        };
+        let in_proc = Arc::new(
+            ApplicationUpstream::in_process(
+                Arc::new(EchoHandler),
+                vec!["/api".into(), "/document".into()],
+                CancellationToken::new(),
+            )
+            .unwrap(),
+        );
+        assert!(in_proc.published());
+        assert!(in_proc.owns("/api/session/list"));
+        assert!(in_proc.owns("/document/"));
+        assert!(!in_proc.owns("/api/v2/browser-bootstrap"));
+        let routes = ApplicationRoutes::new(in_proc.clone());
+        let cb = in_proc.open_callback(&device).unwrap();
+        in_proc
+            .retain_resource(cb.id(), "page".into(), Arc::new(42u64))
+            .unwrap();
+        let (_, token) = in_proc.shared_resource::<u64>(cb.id(), "page").unwrap();
+        let sidecar = Arc::new(
+            ApplicationUpstream::new(
+                ([127, 0, 0, 1], 9123).into(),
+                SecretValue::new("f".repeat(64)).unwrap(),
+                vec!["/api".into(), "/document".into()],
+                CancellationToken::new(),
+            )
+            .unwrap(),
+        );
+        routes.replace(sidecar.clone());
+        assert!(token.is_cancelled());
+        assert!(in_proc.caller(cb.id()).is_err());
+        assert!(routes.current().open_callback(&device).is_ok());
     }
 }

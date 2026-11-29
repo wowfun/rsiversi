@@ -7596,11 +7596,18 @@ dependencies = [
 name = "rsi-serve"
 version = "0.0.1"
 dependencies = [
+ "async-stream",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
+ "dirs",
+ "flate2",
  "futures-util",
  "getrandom 0.3.4",
  "hex",
+ "http",
+ "http-body-util",
+ "percent-encoding",
  "reqwest 0.12.28",
  "rsi",
  "rsi-agent-composition",
@@ -7648,6 +7655,7 @@ dependencies = [
  "rsi-web-control",
  "rsi-workspace-default-api",
  "rsi-workspace-protocol",
+ "rsi-workspace-review-api",
  "serde",
  "serde_json",
  "sha2",
@@ -7655,6 +7663,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "url",
 ]
 
 [[package]]

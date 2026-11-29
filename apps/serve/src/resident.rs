@@ -174,6 +174,7 @@ struct Listener {
     source: Option<Assets>,
     requested_port: Option<u16>,
     tickets: Option<Arc<crate::tickets::Tickets>>,
+    gateway_lifetime: Option<CancellationToken>,
 }
 struct ListenerAssets {
     source: Assets,
@@ -194,6 +195,9 @@ impl Listener {
     async fn close(self) -> rsi_meta::Result<()> {
         if let Some(tickets) = &self.tickets {
             tickets.clear();
+        }
+        if let Some(lifetime) = &self.gateway_lifetime {
+            lifetime.cancel();
         }
         let report = self.fiber.dispose().await;
         if report.is_clean() {
@@ -457,11 +461,34 @@ impl Manager {
                 context.runtime().execution().clone(),
             ))
         });
-        let upstream = self
+        let mut gateway_lifetime = None;
+        let mut upstream = self
             .context
             .lookup_local::<super::application::ApplicationContract>()
             .filter(|application| tickets.is_some() && Some(&application.source) == source.as_ref())
             .map(|application| application.upstream.clone());
+        if upstream.is_none() && tickets.is_some() {
+            let lifetime = CancellationToken::new();
+            if let Ok(gateway) = crate::dsh_gateway::DshGateway::try_new(
+                &self.context,
+                &self.paths,
+                directory.as_deref(),
+                None,
+                lifetime.clone(),
+            ) && gateway.has_boot_assets()
+            {
+                if let Ok(in_proc) = rsi_api_http::ApplicationUpstream::in_process(
+                    gateway,
+                    crate::dsh_gateway::DshGateway::route_prefixes(),
+                    lifetime.child_token(),
+                ) {
+                    upstream = Some(Arc::new(rsi_api_http::ApplicationRoutes::new(Arc::new(
+                        in_proc,
+                    ))));
+                    gateway_lifetime = Some(lifetime);
+                }
+            }
+        }
         let fiber = context
             .apply(
                 linked(
@@ -513,6 +540,7 @@ impl Manager {
             source,
             requested_port: port,
             tickets,
+            gateway_lifetime,
         })
     }
     async fn serve(&self, mut stream: Box<dyn LocalStream>, stop: CancellationToken) {

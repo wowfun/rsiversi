@@ -30,6 +30,7 @@ rsi-workspace-protocol = { path = "../../crates/rsi-workspace/protocol" }
 rsi-navigation = { path = "../../crates/rsi/navigation" }
 rsi-navigation-api = { path = "../../crates/rsi/navigation-api" }
 rsi-workspace-default-api = { path = "../../crates/rsi/workspace-default-api" }
+rsi-workspace-review-api = { path = "../../crates/rsi/workspace-review-api" }
 rsi-agent-session-protocol = { path = "../../crates/rsi-agent/session-protocol" }
 rsi-agent-store-protocol = { path = "../../crates/rsi-agent/store-protocol" }
 rsi-agent-turn-protocol = { path = "../../crates/rsi-agent/turn-protocol" }
@@ -42,8 +43,14 @@ reqwest.workspace = true
 tokio-tungstenite.workspace = true
 rsi-execution-protocol = { path = "../../crates/rsi-execution/protocol" }
 rsi-host = { path = "../../crates/rsi-host/core" }
+async-stream.workspace = true
 async-trait.workspace = true
+base64.workspace = true
+dirs.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
+http.workspace = true
+percent-encoding.workspace = true
 rsi-application = { path = "../../crates/rsi/application" }
 rsi-api-http = { path = "../../crates/rsi-api/http" }
 rsi-api-protocol = { path = "../../crates/rsi-api/protocol" }
@@ -61,10 +68,12 @@ getrandom.workspace = true
 hex.workspace = true
 sha2.workspace = true
 rsi-credentials-protocol = { path = "../../crates/rsi-credentials/protocol" }
-tokio = { workspace = true, features = ["sync", "signal", "process", "time"] }
+tokio = { workspace = true, features = ["fs", "sync", "signal", "process", "time"] }
 tokio-util.workspace = true
+url.workspace = true
 
 [dev-dependencies]
+http-body-util.workspace = true
 rsi-tools = { path = "../../crates/rsi-tools/core" }
 rsi-agent-testkit = { path = "../../crates/rsi-agent/testkit" }
 tempfile.workspace = true

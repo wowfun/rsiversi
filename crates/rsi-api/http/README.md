@@ -28,8 +28,9 @@ the declared length does not shorten that ownership.
 
 StaticHttpFactory adds an explicitly required HttpAssets capability to the same
 listener and delivery machinery. The ordinary HttpFactory remains API-only.
-An application may additionally supply a private loopback upstream for a closed
-set of route prefixes. A trusted application can exercise host-user privileges.
+An application may additionally supply either a private loopback upstream or an
+in-process `ApplicationHandler` for a closed set of route prefixes. A trusted
+application can exercise host-user privileges.
 Authenticated browser calls and subscriptions use the principal selected by
 the registered operation. Credential operations use the actual cookie device.
 Ordinary operations and application callbacks use the shared browser owner. Authentication,
@@ -274,8 +275,8 @@ which the document removes before starting the Worker.
 Application processes may own unversioned `/api` resources. Versioned native
 `/api/vN` paths are always dispatched by RSI.
 A preparing application may declare prefixes before publishing its loopback
-endpoint. Waiting requests consume the same per-process capacity and stop
-on device revocation or retirement. The published endpoint must own each
+endpoint or in-process handler. Waiting requests consume the same per-process capacity and stop
+on device revocation or retirement. The published endpoint or handler must own each
 forwarded path.
 An authenticated user may open an application document directly from the
 location bar. The read-only navigation carries Fetch Metadata with site
@@ -283,7 +284,9 @@ location bar. The read-only navigation carries Fetch Metadata with site
 The native listener supplies an opaque request handle alongside the admitted
 device. For TCP requests the private upstream receives the configured public
 origin and the accepted socket peer in `x-rsi-upstream-origin` and
-`x-rsi-upstream-peer`. The listener replaces incoming forwarding metadata
+`x-rsi-upstream-peer`, while an in-process handler receives the same admitted
+request context and WebSocket upgrade capability directly without a loopback
+socket hop. The listener replaces incoming forwarding metadata
 before adding these values. It includes `x-rsi-upstream-owner: 1` when the
 authenticated device is the configured browser owner. Native callbacks can resolve the original credential for Host-owner actions and the shared principal for domain operations. The handle resolves only while the response body or upgraded
 socket is alive. Revocation and process retirement invalidate the handle.
