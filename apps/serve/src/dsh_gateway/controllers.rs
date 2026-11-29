@@ -518,9 +518,9 @@ impl GatewayControllers {
             // ── commands/* & skills/* ──
             "commands/list" => json!([
                 {
-                    "definitionId": "@deepseek-ai/dsh-compaction",
+                    "definitionId": "@deepseek-ai/dsh-command-compact",
                     "name": "compact",
-                    "description": "Summarize earlier conversation history to free context",
+                    "description": "Compact older conversation history",
                 },
                 {
                     "definitionId": "@deepseek-ai/dsh-session-log-export",
@@ -528,19 +528,20 @@ impl GatewayControllers {
                     "description": "Download this Session log as a ZIP archive",
                 },
                 {
-                    "definitionId": "@deepseek-ai/dsh-goal",
+                    "definitionId": "@deepseek-ai/dsh-command-goal",
                     "name": "goal",
-                    "description": "Set or update an autonomous session goal",
+                    "description": "Set or view the goal for a long-running task",
+                    "input": { "hint": "goal description" },
                 },
                 {
-                    "definitionId": "@deepseek-ai/dsh-plan",
+                    "definitionId": "@deepseek-ai/dsh-plan-mode",
                     "name": "plan",
-                    "description": "Toggle structured planning mode",
+                    "description": "Enter or leave plan mode",
                 },
                 {
-                    "definitionId": "@deepseek-ai/dsh-model-selection",
-                    "name": "model",
-                    "description": "Switch the Session language model",
+                    "definitionId": "@deepseek-ai/dsh-permission-presets",
+                    "name": "permission",
+                    "description": "Switch the permission preset (sandbox mode + approval policy)",
                 },
             ]),
             "commands/execute" => self.commands_execute(caller, args).await?,

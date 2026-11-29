@@ -55,7 +55,7 @@ const SUMMARY_KEYS: &[&str] = &[
 struct PendingToolCall {
     id: String,
     name: String,
-    arguments: Value,
+    arguments: String,
     model_effect: String,
     tool_effect: Option<String>,
     call_seq: Option<usize>,
@@ -901,12 +901,10 @@ impl ProjectedSession {
                         }
                         if assembled.finish_kind != "max-tokens" {
                             for (call_id, name, args_str) in assembled.tool_calls {
-                                let parsed_args = serde_json::from_str::<Value>(&args_str)
-                                    .unwrap_or_else(|_| json!({}));
                                 self.pending_calls.push(PendingToolCall {
                                     id: call_id,
                                     name,
-                                    arguments: parsed_args,
+                                    arguments: args_str,
                                     model_effect: effect_id.as_str().to_owned(),
                                     tool_effect: None,
                                     call_seq: None,
@@ -1055,6 +1053,11 @@ impl ProjectedSession {
                     let call_step = self.pending_calls[pos].step;
                     let call_id = self.pending_calls[pos].id.clone();
                     let call_name = self.pending_calls[pos].name.clone();
+                    let args_raw = if self.pending_calls[pos].arguments.is_empty() {
+                        serde_json::to_string(arguments).unwrap_or_else(|_| "{}".into())
+                    } else {
+                        self.pending_calls[pos].arguments.clone()
+                    };
                     let call_seq = self.push_event(
                         "tool/call",
                         time,
@@ -1063,7 +1066,7 @@ impl ProjectedSession {
                             "step": call_step,
                             "callId": call_id,
                             "name": call_name,
-                            "arguments": arguments,
+                            "arguments": args_raw,
                         }),
                         None,
                         None,
@@ -1098,6 +1101,11 @@ impl ProjectedSession {
                     })
                 {
                     let call = self.pending_calls.remove(pos);
+                    let args_raw = if call.arguments.is_empty() {
+                        serde_json::to_string(arguments).unwrap_or_else(|_| "{}".into())
+                    } else {
+                        call.arguments.clone()
+                    };
                     let call_seq = call.call_seq.unwrap_or_else(|| {
                         self.push_event(
                             "tool/call",
@@ -1107,7 +1115,7 @@ impl ProjectedSession {
                                 "step": call.step,
                                 "callId": call.id,
                                 "name": call.name,
-                                "arguments": arguments,
+                                "arguments": args_raw,
                             }),
                             None,
                             None,
@@ -1699,8 +1707,6 @@ impl StreamChunkConverter {
             LanguageEvent::ContentFinished { index } => {
                 if let Some(block) = self.open.remove(index) {
                     let closed = if block.kind == "tool-call" {
-                        let parsed = serde_json::from_str::<Value>(&block.arguments)
-                            .unwrap_or_else(|_| json!({}));
                         self.tool_calls.push((
                             block.id.clone(),
                             block.name.clone(),
@@ -1710,7 +1716,7 @@ impl StreamChunkConverter {
                             "type": "tool-call",
                             "id": block.id,
                             "name": block.name,
-                            "arguments": parsed,
+                            "arguments": block.arguments,
                         })
                     } else {
                         json!({
@@ -1719,20 +1725,10 @@ impl StreamChunkConverter {
                         })
                     };
                     self.closed_blocks.push(closed.clone());
-                    let step_chunk_block = if block.kind == "tool-call" {
-                        json!({
-                            "type": "tool-call",
-                            "id": block.id,
-                            "name": block.name,
-                            "arguments": block.arguments,
-                        })
-                    } else {
-                        closed
-                    };
                     let c = json!({
                         "type": "block-end",
                         "index": index,
-                        "block": step_chunk_block,
+                        "block": closed,
                     });
                     self.push_chunk(time, c.clone());
                     emitted.push((time, c));
@@ -4122,6 +4118,48 @@ mod tests {
         assert_eq!(
             values.get("contextPressure"),
             Some(&json!({ "contextWindow": 128_000 }))
+        );
+    }
+
+    #[test]
+    fn tool_call_blocks_preserve_raw_json_string_arguments_for_dsh_partial_arguments() {
+        let mut conv = StreamChunkConverter::new(1_000);
+        conv.accept(
+            5,
+            &LanguageEvent::ContentStarted {
+                index: 0,
+                content: ContentStart::ToolCall {
+                    id: "call-1".into(),
+                    name: "file_read".into(),
+                    kind: rsi_ai_protocol::ToolCallKind::Function,
+                },
+            },
+        );
+        conv.accept(
+            10,
+            &LanguageEvent::ContentDelta {
+                index: 0,
+                delta: ContentDelta::ToolArguments(r#"{"path":"delivered.txt"}"#.into()),
+            },
+        );
+        conv.accept(12, &LanguageEvent::ContentFinished { index: 0 });
+        let assembled = conv.into_assembled();
+        assert_eq!(
+            assembled.blocks,
+            vec![json!({
+                "type": "tool-call",
+                "id": "call-1",
+                "name": "file_read",
+                "arguments": r#"{"path":"delivered.txt"}"#,
+            })]
+        );
+        assert_eq!(
+            assembled.tool_calls,
+            vec![(
+                "call-1".into(),
+                "file_read".into(),
+                r#"{"path":"delivered.txt"}"#.into(),
+            )]
         );
     }
 }
