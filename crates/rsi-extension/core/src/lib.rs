@@ -7,10 +7,19 @@ pub mod body;
 mod connection;
 mod factory;
 mod wire;
-pub use connection::{Connection, Handler, HandlerRegistration, LaunchResources, RejectRequests};
-pub use factory::{ExtensionContract, ExtensionFactory, Launch};
+pub use connection::{
+    Connection, Handler, HandlerRegistration, LaunchResources, MAXIMUM_QUEUED_FRAMES,
+    RejectRequests,
+};
+pub use factory::{
+    EXTENSION_PROTOCOL_NAME, EXTENSION_PROTOCOL_VERSION, ExtensionContract, ExtensionFactory,
+    Launch, verify_handshake_reply,
+};
 use thiserror::Error;
-pub use wire::{Frame, MAXIMUM_FRAME_BYTES, MAXIMUM_PENDING_REQUESTS, Message, Response};
+pub use wire::{
+    Frame, MAXIMUM_BODY_TRANSFER_REQUESTS, MAXIMUM_FRAME_BYTES, MAXIMUM_PENDING_REQUESTS, Message,
+    Response, is_body_transfer_method,
+};
 
 /// A connection failure never grants callback replay authority.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]

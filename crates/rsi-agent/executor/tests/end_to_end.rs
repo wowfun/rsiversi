@@ -1905,3 +1905,5 @@ fn context_test_profile() -> rsi_ai_protocol::LanguageProfile {
 
 #[path = "end_to_end/execution_authority.rs"]
 mod execution_authority;
+#[path = "end_to_end/two_phase_and_stopping.rs"]
+mod two_phase_and_stopping;

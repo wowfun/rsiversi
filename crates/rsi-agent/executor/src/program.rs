@@ -299,6 +299,15 @@ impl Driver {
             .await?;
         let pending = match pending {
             ToolPreparation::Ready(pending) => pending,
+            ToolPreparation::ShortCircuit(short) => {
+                let fact = self
+                    .execute_short_circuit_tool(claim, composition, fold, short)
+                    .await?;
+                let SessionFactBody::ToolResult { result, .. } = fact.body() else {
+                    return Err(fatal("program short-circuit settlement has no result"));
+                };
+                return Ok((result.clone(), fact));
+            }
             ToolPreparation::Rejected(body) => {
                 let fact = self
                     .publish_durable(claim, fold, vec![*body])

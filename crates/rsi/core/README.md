@@ -993,13 +993,20 @@ explicit policy. Meta's generic default remains thirty seconds. Expiry abandons
 the waiter; native verification owns its handles until it settles, and activation
 failure cannot publish the process service.
 
-Base composition ships a disabled program-runtime leaf. Copy the standard Host
-Profile, configure an absolute Node executable with an explicit complete environment,
-then enable the existing leaf through preview/commit. Runtime changes require an
-explicit Host restart and interrupt existing runs. Applications must select the
-same Host Profile. The public workflow Agent preset includes standard and enables
-the existing Program tool group. Saving configuration never executes Node; an
-explicit ordinary approved Workflow supplies actual execution evidence.
+Base composition ships disabled `node-runtime` (`rsi.node.runtime`) and
+`program-runtime` (`rsi.agent.program.runtime`) leaves, and exposes reviewed
+single-leaf `HostProfileDocument` edits (`ProfileEdit` and `rsi.profile-leaves`)
+across both Unix and Windows using no-follow directory handles and atomic file
+publication. Copy the standard Host Profile, configure an absolute Node executable
+with an explicit allowlisted environment on `node-runtime` (consumed by
+`rsi.plugin.host` and `program-runtime` via `{"shared_node_runtime": true}`) or
+directly on `program-runtime`, then enable the existing leaf through preview/commit.
+Runtime changes require an explicit Host restart (`UpdateMode::RestartRequired`)
+and interrupt existing runs. Applications must select the same Host Profile. The
+public workflow Agent preset includes standard and enables the existing Program
+tool group. Saving configuration never executes Node; activation verifies the
+regular executable, Node `>= 22.18.0`, and matching architecture before publishing
+the runtime contract.
 
 Enabling a Profile leaf prepares its evaluated saved configuration through the
 resolved factory before publication. ProgramRuntimeFactory rejects missing or

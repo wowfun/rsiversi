@@ -50,6 +50,7 @@ fn input<'a>(
         model,
         scope,
         instructions: &[],
+        external_sections: &[],
         tools: &[],
         known_tools: &[],
     }

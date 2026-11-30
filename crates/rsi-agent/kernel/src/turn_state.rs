@@ -175,6 +175,7 @@ fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> 
         SessionFactBody::StepStarted { step_id, .. } => {
             turn.selected_tools = None;
             turn.application = Arc::default();
+            turn.application_registrations = Arc::default();
             turn.tool_source = None;
             if turn.current_step.replace(step_id.clone()).is_some() {
                 return Err(TurnError::Invalid(
@@ -235,8 +236,20 @@ fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> 
                             .map(|row| (row.name.clone(), row.owner.clone()))
                             .collect(),
                     );
+                    turn.application_registrations = Arc::new(
+                        tools
+                            .iter()
+                            .map(|row| {
+                                (
+                                    row.name.clone(),
+                                    (row.owner.clone(), row.registration.clone()),
+                                )
+                            })
+                            .collect(),
+                    );
                 } else {
                     turn.application = Arc::default();
+                    turn.application_registrations = Arc::default();
                 }
             }
         }
@@ -746,6 +759,7 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
         current_step: turn.current_step.clone(),
         selected_tools: turn.selected_tools.clone(),
         application: turn.application.clone(),
+        application_registrations: turn.application_registrations.clone(),
         terminal: turn.terminal.clone(),
         terminal_seq: turn.terminal_seq,
         cancel_requested: turn.cancel_requested,

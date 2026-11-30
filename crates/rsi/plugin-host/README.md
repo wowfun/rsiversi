@@ -1,0 +1,72 @@
+# rsi-plugin-host
+
+Service-level out-of-process plugin host (`rsi.plugin.host` v1) shared by all
+RSIversi entrypoints (`cli`, `tui`, `headless`, `acp`, `web`, `desktop`, `serve`).
+Default activation is off: when no `rsi.plugin.host` leaf is enabled in
+`HostProfileDocument`, zero `node` subprocesses are spawned and zero IPC frames
+are exchanged.
+
+## Principal Isolation
+
+Reverse calls into `ApiDispatch` never reuse a single ambient `Local` or shared
+principal across distinct caller classes. Every reverse call binds one of three
+explicit handles:
+
+1. `RequestScopedHandle`: bound to the invoking request's authentic
+   `CallOrigin` (`Local` or `AuthenticatedDevice`), `browser_owner`, and
+   request/device cancellation token. Only an owner (`Local` or the configured
+   `browser_owner` device) may invoke system configuration, profile-leaf, or
+   credential mutations; ordinary paired devices receive `ApiError::Unauthorized`
+   (HTTP `403`) on configuration/credential writes while retaining access to
+   shared session operations.
+2. `BackgroundOwnerHandle`: non-`Local` `CallOrigin::Device` principal sharing
+   `browser_owner` session visibility for background plugin tasks while
+   unconditionally denying system configuration, profile-leaf, credential,
+   device-admin, and native-addon mutations with `ApiError::Unauthorized`.
+3. `ScopedReaderHandle`: read/stream-only principal carrying an independent
+   revocation `CancellationToken` and explicit `SessionId` allowlist. Mutations
+   and unauthorized sessions are rejected before `ApiDispatch::admit`, and
+   revocation terminates active subscription streams within `< 50ms`.
+
+## Six-Counter Drain State Machine (`DrainCounters`)
+
+Each host generation pins its resolved `Arc<PackageLease>` set and `ExtensionConnection`
+(`rsi.extension.transport` v3) behind six exact counters:
+
+1. `enabled_bundles`
+2. `active_calls`
+3. `active_streams_and_upgrades`
+4. `captured_step_views`
+5. `unresolved_operations`
+6. `pending_view_releases` (bounded to `<= 256`)
+
+Entering `Draining` atomically sets `desired_active = false` inside the state
+lock before checking counters, fencing any new `capture` immediately while
+allowing already-captured `CapturedStepView`s to finish tool execution even if
+package GC runs concurrently. Dropping a `CapturedStepView` decrements
+`captured_step_views` and transitions into `pending_view_releases`, retrying
+idempotent view release at `50ms`, `200ms`, and `1s` intervals under a `5s`
+drain grace ceiling. Only after all six counters reach zero (or the first five
+reach zero and `pending_view_releases` exceeds the `5s` grace ceiling, forcing
+child termination) does the host close its `ExtensionConnection` and drop its
+`Arc<PackageLease>`s.
+
+## Cold Tool Receipts & DeepSeek Request Fields
+
+- Settled external plugin tool invocations and pre-intent `ShortCircuit`
+  outcomes write bounded JSON receipts under
+  `{state}/plugin-receipts/<host_id>/<sha256([session_id, effect_id])>.json`
+  using no-follow directory handles (`rsi_files_native_fs`). `ColdReceiptStore`
+  implements both `ColdToolReceiptSink` and `PluginToolReceiptReader` so
+  `AgentKernel` recovers exact settled outcomes on cold restart even when all
+  plugins are disabled, while lost replies after dispatch surface
+  `ApiError::OutcomeUnknown` without re-executing side effects.
+- `PluginHostFieldSource` implements `DeepSeekFieldSource` over the existing
+  `rsi.extension.transport` v3 connection (`deepseek.fields.prepare` /
+  `deepseek.fields.accept` / `deepseek.fields.abandon`), confirming pending
+  prefixes upon HTTP 2xx headers on both `/responses` and `/chat/completions`.
+- Authenticated HTTP/Webhook/WebSocket ingress under
+  `/plugins-http/<host_id>/<plugin_slug>` enforces per-route access policies
+  (`OwnerOnly`, `AuthenticatedDevice`, `PublicWebhook` with `Cookie` stripping,
+  `16 req/min` per-IP token bucket, and `1 MiB` body cap; `8 MiB` regular body
+  cap; `16` concurrent HTTP requests and `8` WebSocket upgrades per host).

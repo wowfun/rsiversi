@@ -168,6 +168,21 @@ impl serde::Serialize for RequestInputContext<'_> {
 /// Application hooks using the producing request's retained view.
 #[async_trait]
 pub trait RequestCallbacks: fmt::Debug + Send + Sync + 'static {
+    /// Whether external prompt sections merge into native [`crate::PromptAssembler`] instead of replacing it.
+    fn merge_into_prompt_assembler(&self) -> bool {
+        false
+    }
+
+    /// External named prompt sections captured with this request series.
+    fn named_prompt_sections(&self) -> &[crate::NamedPromptSection] {
+        &[]
+    }
+
+    /// Whether [`RequestToolCatalog::middleware`] also gates application-registered tools in this capture.
+    fn middleware_applies_to_application_tools(&self) -> bool {
+        false
+    }
+
     /// Whether this registration permits overlap for these arguments at admission.
     async fn parallel_safe(
         &self,
@@ -235,8 +250,8 @@ impl rsi_meta_contract::LocalContract for RequestToolSourceContract {
 /// Which executor owns this call in the producing request.
 #[derive(Debug)]
 pub enum RequestToolRoute<'a> {
-    /// The application executes its own registered definition.
-    Application,
+    /// The application executes its own registered definition, optionally gated by shared middleware.
+    Application(Option<&'a Arc<dyn rsi_tools_protocol::ToolMiddleware>>),
     /// The preset owns the body and may offer it to this application's middleware.
     Native(Option<&'a Arc<dyn rsi_tools_protocol::ToolMiddleware>>),
 }
@@ -376,6 +391,20 @@ impl AgentCompositionPin {
         self.application.as_deref()?.callbacks.as_deref()
     }
 
+    /// Named external prompt sections captured alongside this request's Tools.
+    #[must_use]
+    pub fn request_named_sections(&self) -> &[crate::NamedPromptSection] {
+        self.request_callbacks()
+            .map_or(&[], RequestCallbacks::named_prompt_sections)
+    }
+
+    /// Whether the captured request callbacks merge named sections into `Assembled` prompt mode.
+    #[must_use]
+    pub fn merges_named_prompt_sections(&self) -> bool {
+        self.request_callbacks()
+            .is_some_and(RequestCallbacks::merge_into_prompt_assembler)
+    }
+
     /// Resolves a captured application's overlap decision immediately before admission.
     pub async fn call_scheduling(
         &self,
@@ -411,7 +440,16 @@ impl AgentCompositionPin {
                 .binary_search_by(|binding| binding.name.as_str().cmp(name))
                 .is_ok()
             {
-                return RequestToolRoute::Application;
+                let middleware = if application
+                    .callbacks
+                    .as_ref()
+                    .is_some_and(|cb| cb.middleware_applies_to_application_tools())
+                {
+                    application.middleware.as_ref()
+                } else {
+                    None
+                };
+                return RequestToolRoute::Application(middleware);
             }
             return RequestToolRoute::Native(application.middleware.as_ref());
         }

@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 use async_trait::async_trait;
 use rsi::{HostLeafEdit, HostProfileId, ProfileCatalog, ProfileEditError};
 use rsi_host::{HostBuilder, HostPaths};
@@ -38,7 +38,25 @@ struct Fixture {
 impl Fixture {
     fn new(source: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         let root = temp.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let root = {
+            use std::ffi::OsString;
+            use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+            let canonical = temp.path().canonicalize().unwrap();
+            let units: Vec<u16> = canonical.as_os_str().encode_wide().collect();
+            if units.starts_with(&[
+                u16::from(b'\\'),
+                u16::from(b'\\'),
+                u16::from(b'?'),
+                u16::from(b'\\'),
+            ]) {
+                std::path::PathBuf::from(OsString::from_wide(&units[4..]))
+            } else {
+                canonical
+            }
+        };
         let catalog = ProfileCatalog::new(
             HostPaths::new(
                 root.join("config"),
@@ -63,6 +81,14 @@ impl Fixture {
                 "1",
                 UpdateMode::Replayable,
                 Arc::new(Validate(observed.clone())),
+            )
+            .unwrap();
+        builder
+            .register_linked(
+                "rsi.node.runtime",
+                "1",
+                UpdateMode::RestartRequired,
+                Arc::new(rsi_agent_program::NodeRuntimeFactory),
             )
             .unwrap();
         builder
@@ -194,10 +220,21 @@ async fn inline_steps_preserve_comments_and_leaf_configuration_is_bounded_before
 
 #[tokio::test]
 async fn workflow_runtime_preview_validates_configuration_by_plugin_identity_not_leaf_name() {
-    let f = Fixture::new(
-        "format=1\n[[steps]]\nkind='plugin'\nid='custom-node'\nplugin='rsi.agent.program.runtime'\nenabled=false\nconfig={node='/usr/bin/node'}\n",
-    );
+    let abs_node = if cfg!(windows) {
+        "C:/node/node.exe"
+    } else {
+        "/usr/bin/node"
+    };
+    let f = Fixture::new(&format!(
+        "format=1\n[[steps]]\nkind='plugin'\nid='shared-node'\nplugin='rsi.node.runtime'\nenabled=false\nconfig={{node='{abs_node}'}}\n[[steps]]\nkind='plugin'\nid='custom-node'\nplugin='rsi.agent.program.runtime'\nenabled=false\nconfig={{node='{abs_node}'}}\n"
+    ));
+    f.edit("shared-node", HostLeafEdit::Enabled(true)).unwrap();
     f.edit("custom-node", HostLeafEdit::Enabled(true)).unwrap();
+    f.edit(
+        "custom-node",
+        HostLeafEdit::Configuration(&json!({"shared_node_runtime": true})),
+    )
+    .unwrap();
     let unconfigured = Fixture::new(
         "format=1\n[[steps]]\nkind='plugin'\nid='custom-node'\nplugin='rsi.agent.program.runtime'\nenabled=false\n",
     );
@@ -208,22 +245,41 @@ async fn workflow_runtime_preview_validates_configuration_by_plugin_identity_not
     ));
     assert_eq!(fs::read(&unconfigured.path).unwrap(), before);
     assert!(unconfigured.observed.lock().unwrap().is_empty());
+    let abs_cmd = if cfg!(windows) {
+        "C:/node/node.cmd"
+    } else {
+        "/usr/bin/node.cmd"
+    };
     for value in [
         json!({"node":"relative-node"}),
-        json!({"node":"/usr/bin/node","environment":[["NODE_OPTIONS","--require secret"]]}),
+        json!({"node":abs_cmd}),
+        json!({"node":abs_node,"environment":[["NODE_OPTIONS","--require secret"]]}),
+        json!({"node":abs_node,"environment":[["SECRET_TOKEN","not-allowlisted"]]}),
     ] {
         assert!(matches!(
             f.edit("custom-node", HostLeafEdit::Configuration(&value)),
             Err(ProfileEditError::ConfigurationBounds)
         ));
+        assert!(matches!(
+            f.edit("shared-node", HostLeafEdit::Configuration(&value)),
+            Err(ProfileEditError::ConfigurationBounds)
+        ));
     }
-    let value = json!({"node":"/usr/bin/node","environment":[]});
+    let allowed_env = if cfg!(windows) {
+        json!([["SystemRoot", "C:\\Windows"]])
+    } else {
+        json!([["PATH", "/usr/bin"]])
+    };
+    let value = json!({"node":abs_node,"environment":allowed_env});
     let original = fs::read(&f.path).unwrap();
     f.edit("custom-node", HostLeafEdit::Configuration(&value))
+        .unwrap();
+    f.edit("shared-node", HostLeafEdit::Configuration(&value))
         .unwrap();
     assert_eq!(
         fs::read(&f.path).unwrap(),
         original,
         "preview does not save or activate Node"
     );
+    f.runtime.shutdown().await;
 }

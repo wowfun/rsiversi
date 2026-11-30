@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod edit;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use edit::{HostLeafEdit, ProfileEdit, ProfileEditError, ProfileEditReceipt};
 
 /// Directory containing user-authored Application Profiles.

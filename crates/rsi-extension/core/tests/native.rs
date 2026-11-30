@@ -226,3 +226,324 @@ async fn run_native(dsh: Option<std::path::PathBuf>) {
     assert!(process.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v3_body_slots_no_deadlock() {
+    use rsi_extension::{
+        Connection, Error, MAXIMUM_BODY_TRANSFER_REQUESTS, MAXIMUM_PENDING_REQUESTS,
+        RequestFailure,
+        body::{Body, fragment},
+        verify_handshake_reply,
+    };
+    use rsi_process::{
+        DuplexControl, DuplexInput, DuplexOutput, DuplexRead, ManagedDuplexProcess, ProcessOutcome,
+        ProcessOutput, ProcessRead,
+    };
+    use std::collections::BTreeMap;
+    use tokio::sync::{Mutex, Semaphore, mpsc};
+
+    assert!(verify_handshake_reply(&json!({"protocol": 3})).is_ok());
+    let v2_err = verify_handshake_reply(&json!({"protocol": 2})).unwrap_err();
+    assert!(v2_err.contains("rsi.extension.transport v3 is required"), "{v2_err}");
+    assert!(v2_err.contains("reinstall"), "{v2_err}");
+
+    #[derive(Debug)]
+    struct EmptyStderr;
+    impl ProcessOutput for EmptyStderr {
+        fn changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+            None
+        }
+        fn read_from(&self, offset: u64) -> rsi_process::Result<ProcessRead> {
+            Ok(ProcessRead {
+                bytes: vec![],
+                oldest_offset: offset,
+                next_offset: offset,
+                lossy: false,
+                full_output: None,
+            })
+        }
+        fn peek_tail(&self, _: usize) -> rsi_process::Result<ProcessRead> {
+            self.read_from(0)
+        }
+    }
+
+    #[derive(Debug)]
+    struct PipeInput(mpsc::Sender<Vec<u8>>);
+    #[async_trait::async_trait]
+    impl DuplexInput for PipeInput {
+        async fn write(&self, bytes: &[u8]) -> rsi_process::Result<usize> {
+            self.0
+                .send(bytes.to_vec())
+                .await
+                .map_err(|_| rsi_process::ProcessError::Io("pipe closed".into()))?;
+            Ok(bytes.len())
+        }
+        async fn close(&self) -> rsi_process::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct PipeOutput(Mutex<mpsc::Receiver<Vec<u8>>>);
+    #[async_trait::async_trait]
+    impl DuplexOutput for PipeOutput {
+        async fn read(&self, maximum: usize) -> rsi_process::Result<DuplexRead> {
+            let mut rx = self.0.lock().await;
+            match rx.recv().await {
+                Some(mut chunk) => {
+                    if chunk.len() > maximum {
+                        chunk.truncate(maximum);
+                    }
+                    Ok(DuplexRead {
+                        bytes: chunk,
+                        eof: false,
+                    })
+                }
+                None => Ok(DuplexRead {
+                    bytes: vec![],
+                    eof: true,
+                }),
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct PipeDuplex {
+        pid: u32,
+        stdin: std::sync::Mutex<Option<Arc<PipeInput>>>,
+        stdout: Arc<PipeOutput>,
+        stderr: Arc<EmptyStderr>,
+    }
+    #[async_trait::async_trait]
+    impl DuplexControl for PipeDuplex {
+        fn pid(&self) -> u32 {
+            self.pid
+        }
+        fn stdin(&self) -> Arc<dyn DuplexInput> {
+            self.stdin
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("stdin active")
+        }
+        fn stdout(&self) -> Arc<dyn DuplexOutput> {
+            self.stdout.clone()
+        }
+        fn stderr(&self) -> Arc<dyn ProcessOutput> {
+            self.stderr.clone()
+        }
+        fn terminate(&self) {
+            self.stdin.lock().unwrap().take();
+        }
+        async fn wait(&self) -> rsi_process::Result<ProcessOutcome> {
+            Ok(ProcessOutcome {
+                exit_code: Some(0),
+                signal: None,
+            })
+        }
+        async fn wait_settlement(&self) -> rsi_process::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct PagedSide {
+        connection: std::sync::OnceLock<Arc<Connection>>,
+        bodies: std::sync::Mutex<BTreeMap<String, Arc<Vec<u8>>>>,
+        pull_slots: Semaphore,
+        entered: std::sync::atomic::AtomicUsize,
+        all_entered: tokio::sync::Notify,
+        release_gate: CancellationToken,
+    }
+    impl PagedSide {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                connection: std::sync::OnceLock::new(),
+                bodies: std::sync::Mutex::new(BTreeMap::new()),
+                pull_slots: Semaphore::new(MAXIMUM_BODY_TRANSFER_REQUESTS),
+                entered: std::sync::atomic::AtomicUsize::new(0),
+                all_entered: tokio::sync::Notify::new(),
+                release_gate: CancellationToken::new(),
+            })
+        }
+    }
+    #[async_trait::async_trait]
+    impl Handler for PagedSide {
+        async fn call(
+            &self,
+            method: &str,
+            payload: serde_json::Value,
+            cancellation: CancellationToken,
+        ) -> rsi_extension::Result<serde_json::Value> {
+            match method {
+                "body.read" => {
+                    let token = payload["token"].as_str().ok_or(Error::Protocol)?;
+                    let offset = usize::try_from(payload["offset"].as_u64().ok_or(Error::Protocol)?)
+                        .map_err(|_| Error::Protocol)?;
+                    let bytes = self
+                        .bodies
+                        .lock()
+                        .unwrap()
+                        .get(token)
+                        .cloned()
+                        .ok_or(Error::Protocol)?;
+                    fragment(&bytes, offset)
+                }
+                "echo-paged" => {
+                    if self
+                        .entered
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        + 1
+                        == MAXIMUM_PENDING_REQUESTS
+                    {
+                        self.all_entered.notify_waiters();
+                    }
+                    // Wait until all 64 business slots on this side are occupied before pulling!
+                    self.release_gate.cancelled().await;
+                    let body: Body =
+                        serde_json::from_value(payload).map_err(|_| Error::Protocol)?;
+                    let connection = self.connection.get().unwrap().clone();
+                    let decoded: serde_json::Value = body
+                        .resolve(2 * 1024 * 1024, |token, offset| {
+                            let connection = connection.clone();
+                            let cancellation = cancellation.clone();
+                            let token = token.to_owned();
+                            async move {
+                                let _permit = self
+                                    .pull_slots
+                                    .acquire()
+                                    .await
+                                    .map_err(|_| Error::Disconnected)?;
+                                connection
+                                    .request(
+                                        "body.read",
+                                        json!({"token": token, "offset": offset}),
+                                        cancellation,
+                                    )
+                                    .await
+                                    .map_err(|err| err.cause().clone())
+                            }
+                        })
+                        .await?;
+                    Ok(json!({ "len": decoded["blob"].as_str().unwrap().len() }))
+                }
+                _ => Err(Error::Remote("unsupported".into())),
+            }
+        }
+    }
+
+    let (h2p_tx, h2p_rx) = mpsc::channel(512);
+    let (p2h_tx, p2h_rx) = mpsc::channel(512);
+    let host_proc = ManagedDuplexProcess::new(Arc::new(PipeDuplex {
+        pid: 1001,
+        stdin: std::sync::Mutex::new(Some(Arc::new(PipeInput(h2p_tx)))),
+        stdout: Arc::new(PipeOutput(Mutex::new(p2h_rx))),
+        stderr: Arc::new(EmptyStderr),
+    }));
+    let peer_proc = ManagedDuplexProcess::new(Arc::new(PipeDuplex {
+        pid: 1002,
+        stdin: std::sync::Mutex::new(Some(Arc::new(PipeInput(p2h_tx)))),
+        stdout: Arc::new(PipeOutput(Mutex::new(h2p_rx))),
+        stderr: Arc::new(EmptyStderr),
+    }));
+
+    let host_side = PagedSide::new();
+    let peer_side = PagedSide::new();
+    let host = Arc::new(
+        Connection::new(host_proc, "v3-deadlock".into(), host_side.clone()).unwrap(),
+    );
+    let peer = Arc::new(
+        Connection::new(peer_proc, "v3-deadlock".into(), peer_side.clone()).unwrap(),
+    );
+    host_side.connection.set(host.clone()).unwrap();
+    peer_side.connection.set(peer.clone()).unwrap();
+
+    // 600 KiB > FRAGMENT_BYTES (512 KiB), so each of the 128 calls pulls 2 fragments!
+    let large_payload = Arc::new(
+        serde_json::to_vec(&json!({ "blob": "a".repeat(600 * 1024) })).unwrap(),
+    );
+    let mut tasks = tokio::task::JoinSet::new();
+    for idx in 0..MAXIMUM_PENDING_REQUESTS {
+        let h_tok = format!("host-body-{idx:02}");
+        host_side
+            .bodies
+            .lock()
+            .unwrap()
+            .insert(h_tok.clone(), large_payload.clone());
+        let host_conn = host.clone();
+        let bytes_len = large_payload.len();
+        tasks.spawn(async move {
+            host_conn
+                .request(
+                    "echo-paged",
+                    serde_json::to_value(Body::Paged {
+                        token: h_tok,
+                        bytes: bytes_len,
+                    })
+                    .unwrap(),
+                    CancellationToken::new(),
+                )
+                .await
+        });
+
+        let p_tok = format!("peer-body-{idx:02}");
+        peer_side
+            .bodies
+            .lock()
+            .unwrap()
+            .insert(p_tok.clone(), large_payload.clone());
+        let peer_conn = peer.clone();
+        tasks.spawn(async move {
+            peer_conn
+                .request(
+                    "echo-paged",
+                    serde_json::to_value(Body::Paged {
+                        token: p_tok,
+                        bytes: bytes_len,
+                    })
+                    .unwrap(),
+                    CancellationToken::new(),
+                )
+                .await
+        });
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while host_side.entered.load(std::sync::atomic::Ordering::SeqCst) < MAXIMUM_PENDING_REQUESTS
+        {
+            host_side.all_entered.notified().await;
+        }
+        while peer_side.entered.load(std::sync::atomic::Ordering::SeqCst) < MAXIMUM_PENDING_REQUESTS
+        {
+            peer_side.all_entered.notified().await;
+        }
+    })
+    .await
+    .expect("64 concurrent business calls per direction admitted");
+
+    // Verify 65th business call is rejected at capacity while all 64 slots are saturated.
+    assert_eq!(
+        host.request("echo-paged", json!({}), CancellationToken::new())
+            .await,
+        Err(RequestFailure::NotDispatched(Error::Capacity))
+    );
+
+    // Release both sides so all 128 saturated business handlers pull 256 body fragments concurrently!
+    host_side.release_gate.cancel();
+    peer_side.release_gate.cancel();
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut completed = 0usize;
+        while let Some(joined) = tasks.join_next().await {
+            let reply = joined.unwrap().expect("paged request succeeded without deadlock");
+            assert_eq!(reply, json!({ "len": 600 * 1024 }));
+            completed += 1;
+        }
+        assert_eq!(completed, 2 * MAXIMUM_PENDING_REQUESTS);
+    })
+    .await
+    .expect("128 bidirectional paged calls settled with zero deadlock");
+
+    let _ = host.shutdown().await;
+    let _ = peer.shutdown().await;
+}

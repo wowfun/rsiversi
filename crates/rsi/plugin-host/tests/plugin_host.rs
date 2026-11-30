@@ -1,0 +1,1146 @@
+use async_trait::async_trait;
+use futures_util::{StreamExt as _, stream};
+use rsi_agent_composition_protocol::{
+    AgentComposition, AgentCompositionPin, ContributionCatalog, DomainCatalog,
+};
+use rsi_agent_context::DefaultContextBuilder;
+use rsi_agent_kernel::{AgentKernel, KernelLimits, SystemClock};
+use rsi_agent_session_protocol::{
+    AgentPresetId, ApplicationToolBinding, ApplicationToolView, EffectId, EvidenceUnavailable,
+    FrozenAgentSettings, ModelAttemptBuilder, ModelEventPurpose, ModelPurpose, RequestEvidence,
+    SessionFact, SessionFactBody, SessionHeader, SessionId, StepId, StepInputDecision, ToolOrigin,
+    TurnId,
+};
+use rsi_agent_store_protocol::{AppendBatch, MAXIMUM_STORE_FACT_PAGE_BYTES};
+use rsi_agent_store_sqlite::SqliteStore;
+use rsi_ai_deepseek::DeepSeekFieldSource as _;
+use rsi_ai_protocol::{
+    AiCapability, ContentDelta, ContentStart, FinishReason, LanguageEvent, LanguageProfile,
+    ModelRef, PreparedCallSnapshot, RetryPolicy, ToolCallKind, ToolDialect,
+    ImageToolResultCapability,
+};
+use rsi_api::ApiRegistry;
+use rsi_api_protocol::{
+    ApiContext, ApiDispatch, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar as _,
+    ApiResponseCapacity, AuthenticatedDevice, CallOrigin, DeviceId, OperationAccess,
+    OperationClass, OperationEffect, OperationId, OperationSpec, ProtocolDescriptor,
+    RequestEncoding, RetainedBytes,
+};
+use rsi_extension::{Error as ExtensionError, RequestFailure};
+use rsi_packages::{
+    Export, ExportKind, FileRecord, InstallSource, Interface, Manifest, PackageStore, Provenance,
+};
+use rsi_plugin_host::{
+    BackgroundOwnerHandle, ColdReceiptStore, DrainError, HostGeneration, HostPeer,
+    PluginHostFieldSource, PluginHostReceiptReader, PluginHttpIngress, PluginRouteAccess,
+    RequestScopedHandle, ScopedReaderHandle, expect_reply_message,
+};
+use rsi_sandbox::SandboxMode;
+use rsi_tools_protocol::{
+    ToolCall, ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity, ToolRuntime,
+    canonical_tool_request_sha256,
+};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Debug)]
+struct EchoApiHandler {
+    calls: Arc<AtomicUsize>,
+    pause: Option<Arc<Notify>>,
+}
+
+#[async_trait]
+impl ApiHandler for EchoApiHandler {
+    async fn invoke(
+        &self,
+        context: ApiContext,
+        input: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> rsi_api_protocol::Result<ApiOutput> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(pause) = &self.pause {
+            pause.notified().await;
+        }
+        let parsed: Value =
+            serde_json::from_slice(&input).unwrap_or_else(|_| json!({"raw": input.len()}));
+        let principal = match &context.origin {
+            CallOrigin::Local => "local".to_owned(),
+            CallOrigin::Device(dev) => format!("device:{}", dev.id.as_str()),
+        };
+        let encoded = output
+            .into_finite()?
+            .encode(&json!({ "ok": true, "principal": principal, "input": parsed }))?;
+        Ok(ApiOutput::Reply(ApiMessage {
+            json: encoded,
+            binary: None,
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct EndlessStreamHandler;
+
+#[async_trait]
+impl ApiHandler for EndlessStreamHandler {
+    async fn invoke(
+        &self,
+        _context: ApiContext,
+        _input: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> rsi_api_protocol::Result<ApiOutput> {
+        let ApiResponseCapacity::Subscription { budget, maximum } = output else {
+            return Err(ApiError::Backend("expected subscription capacity".into()));
+        };
+        let first = budget.encode(&json!({"seq": 1}), maximum)?;
+        let item_stream = stream::once(async move {
+            Ok(ApiMessage {
+                json: first,
+                binary: None,
+            })
+        })
+        .chain(stream::pending());
+        Ok(ApiOutput::Stream(Box::pin(item_stream)))
+    }
+}
+
+fn spec(
+    protocol_name: &str,
+    domain: &str,
+    name: &str,
+    access: OperationAccess,
+    class: OperationClass,
+    effect: OperationEffect,
+) -> OperationSpec {
+    OperationSpec {
+        protocol: ProtocolDescriptor {
+            name: protocol_name.into(),
+            version: 1,
+        },
+        id: OperationId::new(domain, name, 1).unwrap(),
+        access,
+        class,
+        effect,
+        encoding: RequestEncoding::Json,
+        maximum_request_bytes: 64 * 1024,
+        maximum_response_bytes: 64 * 1024,
+    }
+}
+
+#[tokio::test]
+async fn multi_principal_authority_and_reader_revocation() {
+    let runtime = rsi_meta::Runtime::default();
+    let registry = Arc::new(ApiRegistry::new(runtime.execution().clone()));
+    let dispatch: Arc<dyn ApiDispatch> = registry.clone();
+
+    let config_spec = spec(
+        "rsi.configuration.api",
+        "provider-credentials",
+        "set",
+        OperationAccess::Authenticated,
+        OperationClass::Data,
+        OperationEffect::Mutation,
+    );
+    let local_spec = spec(
+        "rsi.device.api",
+        "device",
+        "pair",
+        OperationAccess::Local,
+        OperationClass::Control,
+        OperationEffect::Mutation,
+    );
+    let session_write_spec = spec(
+        "rsi.session.api",
+        "session",
+        "submit",
+        OperationAccess::Authenticated,
+        OperationClass::Data,
+        OperationEffect::Mutation,
+    );
+    let session_read_spec = spec(
+        "rsi.session.api",
+        "session",
+        "read",
+        OperationAccess::Authenticated,
+        OperationClass::Data,
+        OperationEffect::Read,
+    );
+    let session_stream_spec = spec(
+        "rsi.session.api",
+        "session",
+        "observe",
+        OperationAccess::Authenticated,
+        OperationClass::Subscription,
+        OperationEffect::Read,
+    );
+
+    let config_calls = Arc::new(AtomicUsize::new(0));
+    let session_calls = Arc::new(AtomicUsize::new(0));
+    let _r1 = registry
+        .register(
+            config_spec.clone(),
+            Arc::new(EchoApiHandler {
+                calls: config_calls.clone(),
+                pause: None,
+            }),
+        )
+        .unwrap();
+    let _r2 = registry
+        .register(
+            local_spec.clone(),
+            Arc::new(EchoApiHandler {
+                calls: Arc::new(AtomicUsize::new(0)),
+                pause: None,
+            }),
+        )
+        .unwrap();
+    let _r3 = registry
+        .register(
+            session_write_spec.clone(),
+            Arc::new(EchoApiHandler {
+                calls: session_calls.clone(),
+                pause: None,
+            }),
+        )
+        .unwrap();
+    let _r4 = registry
+        .register(
+            session_read_spec.clone(),
+            Arc::new(EchoApiHandler {
+                calls: Arc::new(AtomicUsize::new(0)),
+                pause: None,
+            }),
+        )
+        .unwrap();
+    let _r5 = registry
+        .register(session_stream_spec.clone(), Arc::new(EndlessStreamHandler))
+        .unwrap();
+
+    let owner_id = DeviceId::from_bytes([1; 16]);
+    let peer_device_id = DeviceId::from_bytes([2; 16]);
+    let bg_device_id = DeviceId::from_bytes([3; 16]);
+    let reader_device_id = DeviceId::from_bytes([4; 16]);
+
+    // 1. Owner RequestScopedHandle can write configuration AND sessions.
+    let owner_handle = RequestScopedHandle::new(
+        dispatch.clone(),
+        CallOrigin::Device(AuthenticatedDevice {
+            id: owner_id.clone(),
+            revoked: CancellationToken::new(),
+        }),
+        Some(owner_id.clone()),
+        CancellationToken::new(),
+    );
+    assert!(owner_handle.is_owner());
+    let reply = expect_reply_message(
+        owner_handle
+            .invoke(&config_spec.call(), br#"{"slot":"api_key"}"#, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let decoded: Value = serde_json::from_slice(&reply.json).unwrap();
+    assert_eq!(decoded["ok"], true);
+    assert_eq!(config_calls.load(Ordering::SeqCst), 1);
+
+    // 2. Ordinary Device RequestScopedHandle can write shared sessions, but configuration write is rejected (403 / Unauthorized).
+    let ordinary_handle = RequestScopedHandle::new(
+        dispatch.clone(),
+        CallOrigin::Device(AuthenticatedDevice {
+            id: peer_device_id,
+            revoked: CancellationToken::new(),
+        }),
+        Some(owner_id.clone()),
+        CancellationToken::new(),
+    );
+    assert!(!ordinary_handle.is_owner());
+    assert_eq!(
+        ordinary_handle
+            .invoke(&config_spec.call(), br#"{"slot":"api_key"}"#, None)
+            .await
+            .unwrap_err(),
+        ApiError::Unauthorized
+    );
+    assert_eq!(
+        ordinary_handle
+            .invoke(&local_spec.call(), br#"{}"#, None)
+            .await
+            .unwrap_err(),
+        ApiError::UnknownOperation
+    );
+    let session_reply = expect_reply_message(
+        ordinary_handle
+            .invoke(
+                &session_write_spec.call(),
+                br#"{"session_id":"shared-s1"}"#,
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let session_val: Value = serde_json::from_slice(&session_reply.json).unwrap();
+    assert_eq!(
+        session_val["principal"],
+        format!("device:{}", owner_id.as_str())
+    );
+    assert_eq!(session_calls.load(Ordering::SeqCst), 1);
+
+    // 3. BackgroundOwnerHandle is non-Local, shares session access, and rejects configuration writes.
+    let bg_handle = BackgroundOwnerHandle::new(
+        dispatch.clone(),
+        bg_device_id,
+        owner_id.clone(),
+        CancellationToken::new(),
+    );
+    assert_eq!(
+        bg_handle
+            .invoke(&config_spec.call(), br#"{"slot":"api_key"}"#, None)
+            .await
+            .unwrap_err(),
+        ApiError::Unauthorized
+    );
+    assert_eq!(
+        bg_handle
+            .invoke(&local_spec.call(), br#"{}"#, None)
+            .await
+            .unwrap_err(),
+        ApiError::Unauthorized
+    );
+    assert!(
+        bg_handle
+            .invoke(
+                &session_write_spec.call(),
+                br#"{"session_id":"shared-s1"}"#,
+                None
+            )
+            .await
+            .is_ok()
+    );
+    assert_eq!(session_calls.load(Ordering::SeqCst), 2);
+
+    // 4. ScopedReaderHandle sees only allowed sessions, rejects mutations, and terminates active streams in < 50ms on revocation.
+    let reader_revoked = CancellationToken::new();
+    let allowed_session = SessionId::new("allowed-session").unwrap();
+    let reader_handle = ScopedReaderHandle::new(
+        dispatch.clone(),
+        reader_device_id,
+        reader_revoked,
+        Some(owner_id),
+        [allowed_session],
+    );
+    assert_eq!(
+        reader_handle
+            .invoke(
+                &session_write_spec.call(),
+                br#"{"session_id":"allowed-session"}"#,
+                None
+            )
+            .await
+            .unwrap_err(),
+        ApiError::Unauthorized
+    );
+    assert_eq!(
+        reader_handle
+            .invoke(
+                &session_read_spec.call(),
+                br#"{"session_id":"forbidden-session"}"#,
+                None
+            )
+            .await
+            .unwrap_err(),
+        ApiError::Unauthorized
+    );
+    assert!(
+        reader_handle
+            .invoke(
+                &session_read_spec.call(),
+                br#"{"session_id":"allowed-session"}"#,
+                None
+            )
+            .await
+            .is_ok()
+    );
+
+    let ApiOutput::Stream(mut stream) = reader_handle
+        .invoke(
+            &session_stream_spec.call(),
+            br#"{"session_id":"allowed-session"}"#,
+            None,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected subscription stream");
+    };
+    let first = stream.next().await.unwrap().unwrap();
+    let first_json: Value = serde_json::from_slice(&first.json).unwrap();
+    assert_eq!(first_json["seq"], 1);
+
+    let revoke_start = Instant::now();
+    reader_handle.revoke();
+    let revoked_item = stream.next().await.unwrap();
+    assert_eq!(revoked_item.unwrap_err(), ApiError::Unauthorized);
+    assert!(stream.next().await.is_none());
+    let revoke_elapsed = revoke_start.elapsed();
+    assert!(
+        revoke_elapsed < Duration::from_millis(50),
+        "ScopedReaderHandle stream termination took {revoke_elapsed:?} (> 50ms)"
+    );
+}
+
+#[derive(Debug)]
+struct EmptyTools;
+#[async_trait]
+impl ToolRuntime for EmptyTools {
+    fn visit_definitions(&self, _: &mut dyn FnMut(&rsi_tools_protocol::ToolDefinition)) {}
+    fn definition(&self, _: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
+        None
+    }
+    fn scheduling(&self, _: &str) -> Option<rsi_tools_protocol::ToolScheduling> {
+        None
+    }
+    fn program_role(&self, _: &str) -> Option<ToolProgramRole> {
+        None
+    }
+    fn program_roles(&self) -> BTreeMap<String, ToolProgramRole> {
+        BTreeMap::new()
+    }
+    fn prepare(
+        &self,
+        _: &str,
+        call: ToolCall,
+    ) -> rsi_tools_protocol::Result<Box<dyn rsi_tools_protocol::PreparedToolCall>> {
+        Err(rsi_tools_protocol::ToolError::Unknown(call.name))
+    }
+    fn query(
+        &self,
+        _: &ToolResultIdentity,
+    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::RetainedToolResult> {
+        Ok(rsi_tools_protocol::RetainedToolResult::Absent)
+    }
+    async fn wait(
+        &self,
+        _: &ToolResultIdentity,
+        _: CancellationToken,
+    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::RetainedToolResult> {
+        Ok(rsi_tools_protocol::RetainedToolResult::Absent)
+    }
+    fn commit(&self, _: &ToolResultIdentity) -> rsi_tools_protocol::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct DisabledPluginsComposition;
+
+#[async_trait]
+impl AgentComposition for DisabledPluginsComposition {
+    async fn default_preset_id(&self) -> rsi_agent_composition_protocol::Result<AgentPresetId> {
+        Ok(AgentPresetId::new("standard").unwrap())
+    }
+
+    async fn pin(
+        &self,
+        preset_id: &AgentPresetId,
+        _seed: Option<&rsi_agent_composition_protocol::AgentGenerationSeed>,
+    ) -> rsi_agent_composition_protocol::Result<AgentCompositionPin> {
+        AgentCompositionPin::new(
+            preset_id.clone(),
+            "0".repeat(64),
+            Arc::new(EmptyTools),
+            Arc::new(DefaultContextBuilder::default()),
+            DomainCatalog::default(),
+            ContributionCatalog::default(),
+            Arc::new("disabled-plugins-owner"),
+        )
+    }
+}
+
+#[tokio::test]
+async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
+    // Part A: Mutation disconnect after dispatch returns OutcomeUnknown and runs side effect strictly once.
+    let runtime = rsi_meta::Runtime::default();
+    let registry = Arc::new(ApiRegistry::new(runtime.execution().clone()));
+    let dispatch: Arc<dyn ApiDispatch> = registry.clone();
+    let mutation_spec = spec(
+        "rsi.session.api",
+        "session",
+        "mutate-once",
+        OperationAccess::Authenticated,
+        OperationClass::Data,
+        OperationEffect::Mutation,
+    );
+    let side_effects = Arc::new(AtomicUsize::new(0));
+    let pause = Arc::new(Notify::new());
+    let _reg = registry
+        .register(
+            mutation_spec.clone(),
+            Arc::new(EchoApiHandler {
+                calls: side_effects.clone(),
+                pause: Some(pause.clone()),
+            }),
+        )
+        .unwrap();
+
+    let owner_id = DeviceId::from_bytes([9; 16]);
+    let handle = RequestScopedHandle::new(
+        dispatch,
+        CallOrigin::Device(AuthenticatedDevice {
+            id: owner_id.clone(),
+            revoked: CancellationToken::new(),
+        }),
+        Some(owner_id),
+        CancellationToken::new(),
+    );
+    let peer_disconnected = CancellationToken::new();
+    let disconnect_trigger = peer_disconnected.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        disconnect_trigger.cancel();
+    });
+    let err = handle
+        .invoke(&mutation_spec.call(), br#"{"msg":"once"}"#, Some(&peer_disconnected))
+        .await
+        .unwrap_err();
+    assert_eq!(err, ApiError::OutcomeUnknown);
+    pause.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(
+        side_effects.load(Ordering::SeqCst),
+        1,
+        "mutation side effect must execute strictly once"
+    );
+
+    // Part B: Crash after ToolStarted + cold receipt write; reboot with ALL plugins disabled and recover exact ToolResult!
+    let temp = tempfile::tempdir().unwrap();
+    let state_root = temp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let store_dir = state_root.join("agent");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let store: Arc<dyn rsi_agent_store_protocol::SessionStore> =
+        Arc::new(SqliteStore::open(&store_dir).unwrap());
+
+    let session_id = SessionId::new("cold-receipt-session").unwrap();
+    let turn_id = TurnId::new("turn-1").unwrap();
+    let step_id = StepId::new("step-1").unwrap();
+    let model_effect_id = EffectId::new("effect-model-1").unwrap();
+    let tool_effect_id = EffectId::new("effect-tool-1").unwrap();
+    let model_ref = ModelRef::new("deepseek", "deepseek-chat").unwrap();
+
+    let header = SessionHeader::new_local(
+        session_id.clone(),
+        1_000,
+        "/workspace",
+        AgentPresetId::new("standard").unwrap(),
+        FrozenAgentSettings::new(
+            "default",
+            "",
+            model_ref.clone(),
+            SandboxMode::WorkspaceWrite,
+            false,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let call = ToolCall {
+        id: "call-plugin-1".into(),
+        name: "dsh_echo".into(),
+        arguments: json!({"query": "hello"}),
+    };
+    let request_sha256 = canonical_tool_request_sha256(&call).unwrap();
+    let identity = ToolResultIdentity::new(
+        "tool-c1-r1",
+        tool_effect_id.as_str(),
+        &call.id,
+        request_sha256,
+    )
+    .unwrap();
+
+    let profile = LanguageProfile::new(
+        64_000,
+        1_024,
+        4_096,
+        ToolDialect::Responses,
+        true,
+        ImageToolResultCapability::No,
+        vec![],
+    )
+    .unwrap();
+    let snapshot = PreparedCallSnapshot {
+        language_settings: Some(rsi_ai_protocol::PreparedLanguageSettings {
+            requested_reasoning_effort: None,
+            effective_reasoning_effort: None,
+            profile,
+        }),
+        call_id: "mcall-1".into(),
+        deployment_id: "deepseek".into(),
+        provider_family: "deepseek".into(),
+        capability: AiCapability::Language,
+        model: "deepseek-chat".into(),
+        protocol: "responses".into(),
+        transport: "https".into(),
+        endpoint_fingerprint: "ep".into(),
+        config_generation: 1,
+        credential_source: None,
+        retry_policy: RetryPolicy::default(),
+        request_sha256: "a".repeat(64),
+    };
+    let mut attempt_builder = ModelAttemptBuilder::new();
+    attempt_builder
+        .push(
+            1,
+            &LanguageEvent::ContentStarted {
+                index: 0,
+                content: ContentStart::ToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    kind: ToolCallKind::Function,
+                },
+            },
+        )
+        .unwrap();
+    attempt_builder
+        .push(
+            2,
+            &LanguageEvent::ContentDelta {
+                index: 0,
+                delta: ContentDelta::ToolArguments(r#"{"query":"hello"}"#.into()),
+            },
+        )
+        .unwrap();
+    attempt_builder
+        .push(3, &LanguageEvent::ContentFinished { index: 0 })
+        .unwrap();
+    attempt_builder
+        .push(
+            4,
+            &LanguageEvent::Finished {
+                reason: FinishReason::ToolCalls,
+                replay: None,
+            },
+        )
+        .unwrap();
+    let attempt = attempt_builder.finish_with_retry(true, None).unwrap();
+
+    let bodies = vec![
+        SessionFactBody::TurnAccepted {
+            turn_id: turn_id.clone(),
+            text: "invoke plugin tool".into(),
+            model: None,
+            reasoning_effort: None,
+            sandbox: SandboxMode::WorkspaceWrite,
+            require_approval: false,
+        },
+        SessionFactBody::StepStarted {
+            turn_id: turn_id.clone(),
+            step_id: step_id.clone(),
+        },
+        SessionFactBody::StepPrepared {
+            turn_id: turn_id.clone(),
+            step_id: step_id.clone(),
+            names: vec!["dsh_echo".into()],
+            application: Some(ApplicationToolView::Ready {
+                generation: "gen-1".into(),
+                tools: vec![ApplicationToolBinding {
+                    name: "dsh_echo".into(),
+                    owner: "tool-c1-r1".into(),
+                    registration: "reg-echo-1".into(),
+                }],
+            }),
+            prompt: None,
+        },
+        SessionFactBody::StepInputsPrepared {
+            turn_id: turn_id.clone(),
+            step_id: step_id.clone(),
+            decision: StepInputDecision::enter(vec![
+                rsi_agent_session_protocol::PreparedInput::Claimed {
+                    claim: rsi_agent_session_protocol::InputClaimRef::new(1, 0).unwrap(),
+                },
+            ])
+            .unwrap(),
+        },
+        SessionFactBody::ModelIntent {
+            turn_id: turn_id.clone(),
+            effect_id: model_effect_id.clone(),
+            purpose: ModelPurpose::Conversation,
+            snapshot,
+            price_quote: None,
+            evidence: RequestEvidence::Unavailable {
+                reason: EvidenceUnavailable::NotCaptured,
+            },
+        },
+        SessionFactBody::ModelStarted {
+            turn_id: turn_id.clone(),
+            effect_id: model_effect_id.clone(),
+        },
+        SessionFactBody::ModelAttemptSettled {
+            turn_id: turn_id.clone(),
+            effect_id: model_effect_id.clone(),
+            purpose: ModelEventPurpose::Conversation,
+            attempt,
+        },
+        SessionFactBody::ToolIntent {
+            origin: ToolOrigin::Model {
+                effect_id: model_effect_id,
+            },
+            program_role: ToolProgramRole::Unavailable,
+            turn_id: turn_id.clone(),
+            effect_id: tool_effect_id.clone(),
+            identity: identity.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+            approval: None,
+            parallel_safe: false,
+        },
+        SessionFactBody::ToolStarted {
+            turn_id: turn_id.clone(),
+            effect_id: tool_effect_id.clone(),
+            identity: identity.clone(),
+        },
+    ];
+    let facts: Vec<Arc<SessionFact>> = bodies
+        .into_iter()
+        .enumerate()
+        .map(|(idx, body)| Arc::new(SessionFact::new((idx + 1) as u64, 1_000 + idx as u64, body).unwrap()))
+        .collect();
+    store
+        .append(AppendBatch {
+            session_id: session_id.clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts,
+        })
+        .await
+        .unwrap();
+
+    // Write cold tool receipt under `{state}/plugin-receipts/default/` before crash.
+    let expected_result = ToolResult::new(
+        json!({"echoed": "hello", "executed_times": 1}),
+        vec![ToolContent::Text {
+            text: "echoed:hello".into(),
+        }],
+        false,
+    )
+    .unwrap();
+    let cold_store = ColdReceiptStore::new(&state_root, "default").unwrap();
+    cold_store
+        .write_blocking(
+            session_id.as_str(),
+            tool_effect_id.as_str(),
+            Some("reg-echo-1"),
+            &identity,
+            &expected_result,
+        )
+        .unwrap();
+
+    // Reboot Kernel with ALL plugins disabled (DisabledPluginsComposition), supplying PluginHostReceiptReader.
+    let receipt_reader = PluginHostReceiptReader::new(&state_root);
+    let kernel = AgentKernel::recover_with_plugin_tool_receipts(
+        Arc::clone(&store),
+        Arc::new(DisabledPluginsComposition),
+        Arc::new(SystemClock),
+        KernelLimits::default(),
+        Some(&receipt_reader),
+    )
+    .await
+    .unwrap();
+    let workers = kernel.start_workers();
+
+    let recovered_facts = store
+        .read_facts(&session_id, 0, 64, MAXIMUM_STORE_FACT_PAGE_BYTES)
+        .await
+        .unwrap()
+        .facts;
+    assert!(
+        recovered_facts.iter().any(|f| matches!(
+            f.body(),
+            SessionFactBody::ToolResult {
+                effect_id,
+                identity: id,
+                result,
+                ..
+            } if *effect_id == tool_effect_id && *id == identity && *result == expected_result
+        )),
+        "cold receipt must be recovered into durable ToolResult even with plugins disabled: {recovered_facts:#?}"
+    );
+    assert!(matches!(
+        recovered_facts.last().unwrap().body(),
+        SessionFactBody::TurnTerminal { .. }
+    ));
+
+    kernel.shutdown(workers).await.unwrap();
+}
+
+#[derive(Debug)]
+struct MockPluginPeer {
+    release_attempts: Arc<AtomicUsize>,
+    tool_invocations: Arc<AtomicUsize>,
+    webhook_cookies_seen: Arc<AtomicUsize>,
+    field_accepts: Arc<AtomicUsize>,
+    field_abandons: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl HostPeer for MockPluginPeer {
+    async fn request(
+        &self,
+        method: &str,
+        payload: Value,
+        _cancellation: CancellationToken,
+    ) -> Result<Value, RequestFailure> {
+        match method {
+            "plugin_host.invoke_tool" => {
+                self.tool_invocations.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({ "ok": true, "echo": payload["arguments"] }))
+            }
+            "plugin_host.release_view" => {
+                let n = self.release_attempts.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // Fail first release attempt to exercise the 50ms backoff retry!
+                    Err(RequestFailure::MayHaveExecuted(ExtensionError::Remote(
+                        "transient busy".into(),
+                    )))
+                } else {
+                    Ok(json!({ "released": true }))
+                }
+            }
+            "plugin_host.http_request" => {
+                if let Some(headers) = payload["headers"].as_array() {
+                    for pair in headers {
+                        if pair[0]
+                            .as_str()
+                            .is_some_and(|k| k.eq_ignore_ascii_case("cookie"))
+                        {
+                            self.webhook_cookies_seen.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                }
+                use base64::Engine as _;
+                Ok(json!({
+                    "status": 200,
+                    "headers": [["content-type", "application/json"]],
+                    "body_base64": base64::engine::general_purpose::STANDARD.encode(br#"{"webhook":"verified"}"#),
+                }))
+            }
+            "deepseek.fields.prepare" => Ok(json!({
+                "fields": r#"{"dsh_plugin_trace":{"seq":1}}"#,
+                "receipt_id": "rcpt-1",
+            })),
+            "deepseek.fields.accept" => {
+                self.field_accepts.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({ "ok": true }))
+            }
+            "deepseek.fields.abandon" => {
+                self.field_abandons.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({ "ok": true }))
+            }
+            _ => Err(RequestFailure::NotDispatched(ExtensionError::Remote(
+                method.into(),
+            ))),
+        }
+    }
+
+    async fn shutdown(&self) -> rsi_extension::Result<()> {
+        Ok(())
+    }
+}
+
+fn install_dummy_package_and_lease(root: &std::path::Path) -> (PackageStore, Arc<rsi_packages::PackageLease>, String) {
+    let pkg_src = root.join("src-pkg");
+    std::fs::create_dir_all(pkg_src.join("web")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&pkg_src, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let content = b"export const ok = true;\n";
+    std::fs::write(pkg_src.join("web/index.js"), content).unwrap();
+    let file_digest = format!("{:x}", Sha256::digest(content));
+    let mut exports = BTreeMap::new();
+    exports.insert(
+        "web".into(),
+        Export {
+            kind: ExportKind::WebAssets,
+            path: "web".into(),
+            index_digest: None,
+        },
+    );
+    let manifest = Manifest {
+        format: 2,
+        name: "dsh.sample".into(),
+        version: "0.1.0".into(),
+        target: "portable".into(),
+        dependencies: vec![],
+        files: vec![FileRecord {
+            path: "web/index.js".into(),
+            bytes: content.len() as u64,
+            digest: file_digest,
+            executable: false,
+        }],
+        exports,
+        requires: vec![Interface {
+            name: "rsi.plugin.host".into(),
+            version: 1,
+        }],
+    };
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    let store_dir = root.join("pkg-store");
+    let store = PackageStore::open(&store_dir).unwrap();
+    let resolution = store
+        .install(
+            &[InstallSource {
+                directory: pkg_src,
+                manifest: manifest_bytes,
+                provenance: Provenance::Local,
+            }],
+            &[],
+            &[Interface {
+                name: "rsi.plugin.host".into(),
+                version: 1,
+            }],
+            "portable",
+        )
+        .unwrap();
+    let digest = resolution.packages["dsh.sample"].digest.clone();
+    let lease = Arc::new(store.acquire("dsh.sample").unwrap());
+    (store, lease, digest)
+}
+
+#[tokio::test]
+async fn six_counter_drain_fences_new_captures_and_pins_package_lease() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pkg_store, lease, digest) = install_dummy_package_and_lease(temp.path());
+    let weak_lease = Arc::downgrade(&lease);
+
+    let release_attempts = Arc::new(AtomicUsize::new(0));
+    let tool_invocations = Arc::new(AtomicUsize::new(0));
+    let peer: Arc<dyn HostPeer> = Arc::new(MockPluginPeer {
+        release_attempts: release_attempts.clone(),
+        tool_invocations: tool_invocations.clone(),
+        webhook_cookies_seen: Arc::new(AtomicUsize::new(0)),
+        field_accepts: Arc::new(AtomicUsize::new(0)),
+        field_abandons: Arc::new(AtomicUsize::new(0)),
+    });
+
+    // Construct HostGeneration with short 120ms view timeout and [50ms, 200ms, 1s] release backoffs.
+    let generation = HostGeneration::with_timings(
+        "gen-drain-1",
+        peer,
+        1,
+        vec![lease],
+        Duration::from_millis(120),
+        [
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+            Duration::from_secs(1),
+        ],
+    );
+    assert!(weak_lease.upgrade().is_some());
+
+    // Capture a step view BEFORE draining.
+    let turn_cancel = CancellationToken::new();
+    let captured_view = generation
+        .capture_step_view("view-alpha", turn_cancel.clone())
+        .unwrap();
+    assert_eq!(generation.snapshot().2.captured_step_views, 1);
+
+    // Begin drain: desired_active becomes false and new captures are immediately fenced!
+    generation.begin_drain();
+    let (desired_active, draining, counters, _) = generation.snapshot();
+    assert!(!desired_active && draining);
+    assert_eq!(counters.enabled_bundles, 0);
+    assert_eq!(
+        generation
+            .capture_step_view("view-rejected", CancellationToken::new())
+            .unwrap_err(),
+        DrainError::Draining
+    );
+
+    // Uninstall package and run GC while Draining: pinned PackageLease keeps the object alive!
+    pkg_store.uninstall(&["dsh.sample".into()]).unwrap();
+    let collected_while_pinned = pkg_store.collect().unwrap();
+    assert!(
+        collected_while_pinned.is_empty(),
+        "GC must not collect package while HostGeneration pins PackageLease"
+    );
+
+    // Existing captured view STILL invokes tools normally during Draining and after uninstall/GC!
+    let tool_out = captured_view
+        .invoke_tool("reg-1", json!({"v": 7}), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(tool_out["echo"], json!({"v": 7}));
+    assert_eq!(tool_invocations.load(Ordering::SeqCst), 1);
+
+    // Wait for model/view timeout (120ms) + 50ms backoff retry while draining to quiescence!
+    let gen_for_drain = Arc::clone(&generation);
+    let clean = gen_for_drain
+        .drain_and_retire(Duration::from_secs(5))
+        .await;
+    assert!(clean, "drain_and_retire must finish cleanly via backoff retry");
+    assert!(
+        release_attempts.load(Ordering::SeqCst) >= 2,
+        "view release must retry after initial failure"
+    );
+    assert!(generation.snapshot().2.is_zero());
+    assert!(
+        weak_lease.upgrade().is_none(),
+        "PackageLease strong count must drop to zero once drained"
+    );
+
+    // Now PackageStore GC reclaims the unleased package object!
+    let collected_after_drain = pkg_store.collect().unwrap();
+    assert_eq!(collected_after_drain, vec![digest]);
+}
+
+#[tokio::test]
+async fn plugin_http_webhook_and_v3_deepseek_fields() {
+    let webhook_cookies_seen = Arc::new(AtomicUsize::new(0));
+    let field_accepts = Arc::new(AtomicUsize::new(0));
+    let field_abandons = Arc::new(AtomicUsize::new(0));
+    let peer: Arc<dyn HostPeer> = Arc::new(MockPluginPeer {
+        release_attempts: Arc::new(AtomicUsize::new(0)),
+        tool_invocations: Arc::new(AtomicUsize::new(0)),
+        webhook_cookies_seen: webhook_cookies_seen.clone(),
+        field_accepts: field_accepts.clone(),
+        field_abandons: field_abandons.clone(),
+    });
+    let generation = HostGeneration::new("gen-fields", peer, 1, vec![]);
+
+    // 1. DeepSeekFieldSource over v3: prepare + accept increments accepts and zeroes unresolved_operations;
+    //    dropping an unaccepted receipt triggers abandon and zeroes unresolved_operations!
+    let field_source = PluginHostFieldSource::new();
+    field_source.set_generation(Some(Arc::clone(&generation)));
+    let prep = field_source.current().expect("active field preparation");
+    let origin = rsi_ai_protocol::LanguageCallOrigin {
+        active_session: true,
+        session_id: Some("sess-1".into()),
+        purpose: None,
+    };
+    let prepared = prep
+        .prepare(
+            &origin,
+            bytes::Bytes::from_static(br#"{"model":"deepseek-chat","messages":[]}"#),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(generation.snapshot().2.unresolved_operations, 1);
+    prepared.receipt.unwrap().accept().await.unwrap();
+    assert_eq!(field_accepts.load(Ordering::SeqCst), 1);
+    assert_eq!(generation.snapshot().2.unresolved_operations, 0);
+
+    let abandoned = prep
+        .prepare(
+            &origin,
+            bytes::Bytes::from_static(br#"{"model":"deepseek-chat","input":[]}"#),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(generation.snapshot().2.unresolved_operations, 1);
+    drop(abandoned);
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert_eq!(field_abandons.load(Ordering::SeqCst), 1);
+    assert_eq!(generation.snapshot().2.unresolved_operations, 0);
+
+    // 2. PluginHttpIngress: PublicWebhook strips Cookie header and enforces 16 req/min per IP;
+    //    OwnerOnly rejects non-owner callers with Unauthorized.
+    let mut routes = BTreeMap::new();
+    routes.insert("github-hook".into(), PluginRouteAccess::PublicWebhook);
+    routes.insert("inspector".into(), PluginRouteAccess::OwnerOnly);
+    let ingress = PluginHttpIngress::new("default", Arc::clone(&generation), routes);
+
+    let (owner_parts, ()) = http::Request::builder()
+        .method("GET")
+        .uri("/plugins-http/default/inspector/status")
+        .body(())
+        .unwrap()
+        .into_parts();
+    assert_eq!(
+        ingress
+            .forward_http(
+                false,
+                None,
+                &owner_parts,
+                bytes::Bytes::new(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err(),
+        ApiError::Unauthorized
+    );
+    let owner_ok = ingress
+        .forward_http(
+            true,
+            None,
+            &owner_parts,
+            bytes::Bytes::new(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner_ok.status(), http::StatusCode::OK);
+
+    let peer_addr: std::net::SocketAddr = "203.0.113.9:4321".parse().unwrap();
+    for _ in 0..16 {
+        let (wh_parts, ()) = http::Request::builder()
+            .method("POST")
+            .uri("/plugins-http/default/github-hook/push")
+            .header(http::header::COOKIE, "rsi_session=topsecret")
+            .header("x-hub-signature-256", "sha256=deadbeef")
+            .body(())
+            .unwrap()
+            .into_parts();
+        let resp = ingress
+            .forward_http(
+                false,
+                Some(peer_addr),
+                &wh_parts,
+                bytes::Bytes::from_static(br#"{"zen":"keep it logically awesome"}"#),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), http::StatusCode::OK);
+    }
+    assert_eq!(
+        webhook_cookies_seen.load(Ordering::SeqCst),
+        0,
+        "PublicWebhook must strip Cookie header before forwarding to plugin peer"
+    );
+
+    // 17th webhook request in the same 60s window from the same IP is rate-limited!
+    let (wh_parts_17, ()) = http::Request::builder()
+        .method("POST")
+        .uri("/plugins-http/default/github-hook/push")
+        .body(())
+        .unwrap()
+        .into_parts();
+    assert_eq!(
+        ingress
+            .forward_http(
+                false,
+                Some(peer_addr),
+                &wh_parts_17,
+                bytes::Bytes::from_static(b"{}"),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err(),
+        ApiError::Capacity
+    );
+
+    assert!(generation.drain_and_retire(Duration::from_secs(1)).await);
+}

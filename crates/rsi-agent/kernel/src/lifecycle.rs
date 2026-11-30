@@ -104,6 +104,26 @@ impl AgentKernel {
             clock,
             ValidatedKernelLimits::new(limits)?,
             None,
+            None,
+        )
+        .await
+    }
+
+    /// Recovers with an explicit cold plugin tool-receipt reader, even when all plugins are disabled.
+    pub async fn recover_with_plugin_tool_receipts(
+        store: Arc<dyn SessionStore>,
+        composition: Arc<dyn AgentComposition>,
+        clock: Arc<dyn Clock>,
+        limits: KernelLimits,
+        plugin_receipts: Option<&dyn PluginToolReceiptReader>,
+    ) -> Result<Self> {
+        Self::recover_with_validated_limits(
+            store,
+            composition,
+            clock,
+            ValidatedKernelLimits::new(limits)?,
+            None,
+            plugin_receipts,
         )
         .await
     }
@@ -114,6 +134,7 @@ impl AgentKernel {
         clock: Arc<dyn Clock>,
         limits: ValidatedKernelLimits,
         event_context: Option<rsi_meta::Context>,
+        plugin_receipts: Option<&dyn PluginToolReceiptReader>,
     ) -> Result<Self> {
         let limits = limits.0;
         let mut after = None;
@@ -124,7 +145,8 @@ impl AgentKernel {
             let has_more = page.has_more;
             let next_after = page.sessions.last().cloned();
             for session_id in page.sessions {
-                repair_unfinished_session(&store, clock.as_ref(), &session_id).await?;
+                repair_unfinished_session(&store, clock.as_ref(), &session_id, plugin_receipts)
+                    .await?;
             }
             if !has_more {
                 break;

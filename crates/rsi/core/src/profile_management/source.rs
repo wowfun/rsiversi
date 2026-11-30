@@ -3,6 +3,7 @@ use crate::{HostLeafEdit, HostProfileId, ProfileCatalog, ProfileEditError, Stand
 use rsi_api_protocol::ApiError;
 use rsi_meta_profile::{ProfileControlContract, ProfileHealth, ProfileInstanceState, SnapshotNode};
 use sha2::{Digest as _, Sha256};
+#[cfg(unix)]
 use std::os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _};
 
 #[derive(Debug)]
@@ -18,18 +19,38 @@ impl Source {
             .paths()
             .config()
             .join(crate::HOST_PROFILE_DIRECTORY);
-        let file = match rsi_files_native_fs::open_absolute_directory_no_follow(&path) {
-            Ok(file) => file.into_std_file(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(Failure::Source),
-        };
-        let metadata = file.metadata().map_err(|_| Failure::Source)?;
-        let mut digest = Sha256::new();
-        digest.update(b"rsi.profile-leaves.root.v1\0");
-        digest.update(metadata.dev().to_le_bytes());
-        digest.update(metadata.ino().to_le_bytes());
-        digest.update(path.as_os_str().as_bytes());
-        Ok(Some(hex::encode(digest.finalize())))
+        #[cfg(unix)]
+        {
+            let file = match rsi_files_native_fs::open_absolute_directory_no_follow(&path) {
+                Ok(file) => file.into_std_file(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(Failure::Source),
+            };
+            let metadata = file.metadata().map_err(|_| Failure::Source)?;
+            let mut digest = Sha256::new();
+            digest.update(b"rsi.profile-leaves.root.v1\0");
+            digest.update(metadata.dev().to_le_bytes());
+            digest.update(metadata.ino().to_le_bytes());
+            digest.update(path.as_os_str().as_bytes());
+            return Ok(Some(hex::encode(digest.finalize())));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt as _;
+            let directory = match rsi_files_native_fs::open_absolute_directory_no_follow(&path) {
+                Ok(directory) => directory,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(Failure::Source),
+            };
+            let identity = directory.version().map_err(|_| Failure::Source)?.identity;
+            let mut digest = Sha256::new();
+            digest.update(b"rsi.profile-leaves.root.v1\0");
+            digest.update(identity);
+            for unit in path.as_os_str().encode_wide() {
+                digest.update(unit.to_le_bytes());
+            }
+            return Ok(Some(hex::encode(digest.finalize())));
+        }
     }
     fn require_root(&self, root: &str) -> Result<(), Failure> {
         if self.root()?.as_deref() != Some(root) {
@@ -38,7 +59,9 @@ impl Source {
         Ok(())
     }
     fn host(&self) -> Result<Arc<rsi_host::Host>, Failure> {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut composition = self.composition.clone();
+        #[cfg(unix)]
         if let Some(staging) = composition.native_staging() {
             composition = composition
                 .with_native_staging(staging)

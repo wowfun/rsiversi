@@ -323,12 +323,26 @@ struct PendingToolEffect {
     prepared: Box<dyn PreparedToolCall>,
 }
 
+struct ShortCircuitToolEffect {
+    origin: rsi_agent_session_protocol::ToolOrigin,
+    program_role: rsi_tools_protocol::ToolProgramRole,
+    effect_id: EffectId,
+    identity: ToolResultIdentity,
+    name: String,
+    arguments: Value,
+    approval: Option<rsi_approval_protocol::ApprovalOutcome>,
+    parallel_safe: bool,
+    result: ToolResult,
+    cold_receipt: Option<Arc<dyn rsi_tools_protocol::ColdToolReceiptSink>>,
+}
+
 #[expect(
     clippy::large_enum_variant,
     reason = "This transient decision moves preparation directly into its existing owner without another per-call allocation."
 )]
 enum ToolPreparation {
     Ready(PendingToolEffect),
+    ShortCircuit(ShortCircuitToolEffect),
     Rejected(Box<SessionFactBody>),
 }
 

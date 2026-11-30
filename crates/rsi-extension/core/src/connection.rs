@@ -1,7 +1,13 @@
 use crate::{
-    Error, Frame, MAXIMUM_PENDING_REQUESTS, Message, RequestFailure, Response, Result,
-    wire::{Decoder, MAXIMUM_ID},
+    Error, Frame, MAXIMUM_BODY_TRANSFER_REQUESTS, MAXIMUM_PENDING_REQUESTS, Message,
+    RequestFailure, Response, Result,
+    wire::{Decoder, MAXIMUM_ID, is_body_transfer_method},
 };
+
+/// Deterministic FIFO writer bound: 3 frames (outbound request + cancel, inbound reply)
+/// across (64 business + 16 body-transfer + 1 ping + 1 close) = 82 slots -> 246 frames.
+pub const MAXIMUM_QUEUED_FRAMES: usize =
+    3 * (MAXIMUM_PENDING_REQUESTS + MAXIMUM_BODY_TRANSFER_REQUESTS + 2);
 use async_trait::async_trait;
 use rsi_process::{MAXIMUM_DUPLEX_CHUNK_BYTES, ManagedDuplexProcess};
 use serde_json::Value;
@@ -49,31 +55,63 @@ struct State {
     next: u64,
     last_incoming: u64,
     pending: BTreeMap<u64, Pending>,
+    pending_counts: [usize; 4],
     incoming: BTreeMap<u64, (Class, CancellationToken)>,
+    incoming_counts: [usize; 4],
     failure: Option<(&'static str, Error)>,
     watchdog: bool,
     closing: bool,
     handlers: BTreeMap<String, (Arc<dyn Handler>, CancellationToken)>,
 }
+impl State {
+    fn insert_pending(&mut self, id: u64, pending: Pending) {
+        self.pending_counts[pending.class as usize] += 1;
+        self.pending.insert(id, pending);
+    }
+    fn remove_pending(&mut self, id: u64) {
+        if let Some(removed) = self.pending.remove(&id) {
+            self.pending_counts[removed.class as usize] -= 1;
+        }
+    }
+    fn clear_pending(&mut self) -> BTreeMap<u64, Pending> {
+        self.pending_counts = [0; 4];
+        std::mem::take(&mut self.pending)
+    }
+    fn insert_incoming(&mut self, id: u64, class: Class, token: CancellationToken) {
+        self.incoming_counts[class as usize] += 1;
+        self.incoming.insert(id, (class, token));
+    }
+    fn remove_incoming(&mut self, id: u64) {
+        if let Some((class, _)) = self.incoming.remove(&id) {
+            self.incoming_counts[class as usize] -= 1;
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
 enum Class {
-    Business,
-    Ping,
-    Close,
+    Business = 0,
+    BodyTransfer = 1,
+    Ping = 2,
+    Close = 3,
 }
 impl Class {
     fn of(method: &str) -> Self {
         match method {
             "extension.ping" => Self::Ping,
             "extension.close" => Self::Close,
+            method if is_body_transfer_method(method) => Self::BodyTransfer,
             _ => Self::Business,
         }
     }
+    fn is_caller_callable(self) -> bool {
+        matches!(self, Self::Business | Self::BodyTransfer)
+    }
     fn capacity(self) -> usize {
-        if self == Self::Business {
-            MAXIMUM_PENDING_REQUESTS
-        } else {
-            1
+        match self {
+            Self::Business => MAXIMUM_PENDING_REQUESTS,
+            Self::BodyTransfer => MAXIMUM_BODY_TRANSFER_REQUESTS,
+            Self::Ping | Self::Close => 1,
         }
     }
 }
@@ -133,7 +171,7 @@ impl Shared {
         self.fail_locked(&mut state, operation, error);
     }
     fn fail_locked(&self, state: &mut State, operation: &'static str, error: Error) {
-        let pending = std::mem::take(&mut state.pending);
+        let pending = state.clear_pending();
         for sender in pending.into_values().filter_map(|pending| pending.sender) {
             let _ = sender.send(Err(error.clone()));
         }
@@ -253,7 +291,7 @@ impl Connection {
             },
         }
         .validate()?;
-        if Class::of(method) != Class::Business {
+        if !Class::of(method).is_caller_callable() {
             return Err(Error::Protocol);
         }
         let mut state = self.shared.state.lock().expect("extension state");
@@ -340,11 +378,10 @@ impl Connection {
             message: Message::Cancel { id: 1 },
         }
         .validate()?;
-        // Each direction has 64 business + ping + close slots. Each outbound
-        // slot owns at most request + cancel; each inbound slot one reply: 3 * 66 = 198.
-        // Pending.writes and Completion retain slots until queued writes settle;
-        // changing those lifetimes or frame classes requires revisiting this bound.
-        let (writer, receive) = mpsc::channel(3 * (MAXIMUM_PENDING_REQUESTS + 2));
+        // Each direction has 64 business + 16 body-transfer + ping + close = 82 slots.
+        // Each outbound slot owns at most request + cancel; each inbound slot one reply:
+        // 3 * 82 = 246 frames, preserving single-FIFO ordering with zero priority reordering.
+        let (writer, receive) = mpsc::channel(MAXIMUM_QUEUED_FRAMES);
         let shared = Arc::new(Shared {
             generation,
             process,
@@ -369,7 +406,7 @@ impl Connection {
         payload: Value,
         cancellation: CancellationToken,
     ) -> std::result::Result<Value, RequestFailure> {
-        if Class::of(method) != Class::Business {
+        if !Class::of(method).is_caller_callable() {
             return Err(RequestFailure::NotDispatched(Error::Protocol));
         }
         self.request_inner(method, payload, cancellation).await
@@ -393,13 +430,7 @@ impl Connection {
             if state.closing && class != Class::Close {
                 return Err(RequestFailure::NotDispatched(Error::Disconnected));
             }
-            if state
-                .pending
-                .values()
-                .filter(|pending| pending.class == class)
-                .count()
-                >= class.capacity()
-                || state.next == MAXIMUM_ID
+            if state.pending_counts[class as usize] >= class.capacity() || state.next == MAXIMUM_ID
             {
                 return Err(RequestFailure::NotDispatched(Error::Capacity));
             }
@@ -412,7 +443,7 @@ impl Connection {
                 })
                 .map_err(RequestFailure::NotDispatched)?;
             state.next = id;
-            state.pending.insert(
+            state.insert_pending(
                 id,
                 Pending {
                     class,
@@ -491,8 +522,7 @@ async fn write_loop(shared: Arc<Shared>, mut receive: mpsc::Receiver<Queued>) {
                     .state
                     .lock()
                     .expect("extension state")
-                    .incoming
-                    .remove(&id);
+                    .remove_incoming(id);
             }
             tokio::time::timeout(Duration::from_secs(30), async {
                 for chunk in queued.bytes.chunks(MAXIMUM_DUPLEX_CHUNK_BYTES) {
@@ -524,7 +554,7 @@ async fn write_loop(shared: Arc<Shared>, mut receive: mpsc::Receiver<Queued>) {
                         shared.deadlines.notify_one();
                     }
                     if pending.writes == 0 && pending.replied {
-                        state.pending.remove(&id);
+                        state.remove_pending(id);
                     }
                 }
             }
@@ -579,7 +609,7 @@ fn dispatch(shared: &Arc<Shared>, handler: Arc<dyn Handler>, message: Message) -
                 let _ = sender.send(result);
             }
             if pending.writes == 0 {
-                state.pending.remove(&id);
+                state.remove_pending(id);
             }
             shared.deadlines.notify_one();
         }
@@ -601,18 +631,12 @@ fn dispatch(shared: &Arc<Shared>, handler: Arc<dyn Handler>, message: Message) -
                 return Err(Error::Protocol);
             }
             let class = Class::of(&method);
-            if state
-                .incoming
-                .values()
-                .filter(|(entry, _)| *entry == class)
-                .count()
-                >= class.capacity()
-            {
+            if state.incoming_counts[class as usize] >= class.capacity() {
                 return Err(Error::Capacity);
             }
             let cancellation = shared.stop.child_token();
             state.last_incoming = id;
-            state.incoming.insert(id, (class, cancellation.clone()));
+            state.insert_incoming(id, class, cancellation.clone());
             let active = shared.clone();
             let (handler, registered) = state
                 .handlers

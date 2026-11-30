@@ -22,9 +22,15 @@ pub fn product_protocols() -> Vec<rsi_api_protocol::ProtocolDescriptor> {
             version: 2,
         },
         rsi_api_protocol::ProtocolDescriptor {
+            name: rsi_extension::EXTENSION_PROTOCOL_NAME.into(),
+            version: u16::try_from(rsi_extension::EXTENSION_PROTOCOL_VERSION)
+                .expect("extension protocol version fits u16"),
+        },
+        rsi_api_protocol::ProtocolDescriptor {
             name: "rsi.extension.agent".into(),
             version: 10,
         },
+        rsi_plugin_host::wire_contract(),
         rsi_api_protocol::connection_protocol(),
         rsi_api_device_api::protocol_descriptor(),
         rsi_acp_api::protocol_descriptor(),

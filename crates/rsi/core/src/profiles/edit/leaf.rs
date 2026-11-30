@@ -27,10 +27,7 @@ impl ProfileCatalog {
             id.as_str() == STANDARD_HOST_PROFILE,
         )?;
         let path = self.host_path(id);
-        let directory = open_absolute_directory_no_follow(
-            path.parent().ok_or(ProfileEditError::InvalidSource)?,
-        )?
-        .into_std_file();
+        let directory = open_edit_directory(path.parent().ok_or(ProfileEditError::InvalidSource)?)?;
         Ok(read_root(&directory, &path)?.0)
     }
     /// Reviews one strict leaf override in the selected writable root.
@@ -52,10 +49,7 @@ impl ProfileCatalog {
             return Err(ProfileEditError::NotLeaf);
         }
         let path = self.host_path(id);
-        let directory = open_absolute_directory_no_follow(
-            path.parent().ok_or(ProfileEditError::InvalidSource)?,
-        )?
-        .into_std_file();
+        let directory = open_edit_directory(path.parent().ok_or(ProfileEditError::InvalidSource)?)?;
         let original = read_root(&directory, &path)?.0;
         let mut override_step = Table::new();
         override_step.insert("kind", toml_edit::value("patch"));
@@ -113,6 +107,16 @@ impl ProfileCatalog {
             find(previous.nodes(), instance, None).ok_or(ProfileEditError::NotLeaf)?;
         let plugin = leaf.plugin().ok_or(ProfileEditError::NotLeaf)?.clone();
         if plugin.as_str() == rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID
+            && let HostLeafEdit::Configuration(value) = change
+        {
+            let source: rsi_agent_program::ProgramRuntimeSource =
+                serde_json::from_value(value.clone())
+                    .map_err(|_| ProfileEditError::ConfigurationBounds)?;
+            source
+                .validate()
+                .map_err(|_| ProfileEditError::ConfigurationBounds)?;
+        }
+        if plugin.as_str() == rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID
             && let HostLeafEdit::Configuration(value) = change
         {
             let configuration: rsi_agent_program::ProgramConfiguration =

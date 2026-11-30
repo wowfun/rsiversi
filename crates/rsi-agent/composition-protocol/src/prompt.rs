@@ -2,11 +2,26 @@
 
 use crate::ContributionResult;
 use async_trait::async_trait;
-use rsi_agent_session_protocol::{ModelSelection, SessionHeader, StepInstruction};
+use rsi_agent_session_protocol::{
+    ContributionId, ModelSelection, SessionHeader, StepInstruction,
+};
 use rsi_meta::LocalContract;
 use rsi_meta_scope::{ScopeKey, ScopeRoot};
 use std::fmt;
 use tokio_util::sync::CancellationToken;
+
+/// One external named system-prompt section merged into [`PromptAssembler`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedPromptSection {
+    /// Attribution producer recorded in `StepPrepared.prompt.attributed_digests`.
+    pub producer: ContributionId,
+    /// Unique section name used for `PromptAssembler` sorting and collision checks.
+    pub name: String,
+    /// Finite presentation order.
+    pub order: f64,
+    /// Bounded UTF-8 section text.
+    pub text: String,
+}
 
 /// Immutable values borrowed from one admitted request series.
 #[derive(Debug)]
@@ -21,6 +36,8 @@ pub struct PromptInput<'a> {
     pub scope: Option<&'a ScopeKey>,
     /// Ordered guidance from the existing native `BeforeStep` contributors.
     pub instructions: &'a [StepInstruction],
+    /// Ordered external named sections captured from the plugin host for this request series.
+    pub external_sections: &'a [NamedPromptSection],
     /// Already admitted names; the Tool owner retains schemas and execution authority.
     pub tools: &'a [String],
     /// Names before `BeforeStep` restrictions, used to validate configured ordering.

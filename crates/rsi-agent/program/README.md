@@ -5,6 +5,19 @@ Sandbox authority. Node is an ordinary confined Process, not a security VM. The
 runtime receives a complete child environment; it does not inherit credentials or
 Node startup hooks. Application business logic remains in its owning Rust modules.
 
+`rsi.node.runtime` (`NodeRuntimeFactory` / `NodeRuntimeContract`, `UpdateMode::RestartRequired`)
+is the single shared Node binary and environment owner consumed by both
+`ProgramRuntimeFactory` (via `{"shared_node_runtime": true}` or direct
+`ProgramConfiguration`) and `rsi-plugin-host`. Static preparation requires an
+absolute native `node` binary path (never `.cmd` or `.bat`) and an explicit
+environment allowlist (`SystemRoot`, `WINDIR`, `COMSPEC`, `PATHEXT`, `TEMP`, `TMP`,
+`USERPROFILE`, `LOCALAPPDATA`, `APPDATA` case-insensitively on Windows; `HOME`,
+`TMPDIR`, `PATH`, `LANG`, `LC_ALL`, `SSL_CERT_FILE`, `SSL_CERT_DIR` on Unix;
+rejecting `NODE_*`, `LD_*`, `DYLD_*`, `=`, `\0`, and duplicate keys) without
+executing Node during `prepare`. Activation canonicalizes the regular executable
+file and probes `process.versions.node >= 22.18.0` and matching `process.arch`
+under a clean environment before publishing `NodeRuntimeContract`.
+
 One shared engine serves foreground program Tools and detached workflow owners.
 Preparation freezes the script (64 KiB), RPC handler and exact confinement plan.
 Foreground preparation retains the Tool cancellation token through the start latch;

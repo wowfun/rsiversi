@@ -607,7 +607,9 @@ reclassify a completed canonical deletion.
 
 Workflow readiness/history/detail and Goal snapshots hold cancellable read ownership.
 Goal arm/retain-for-settlement and initial-round reservation hold hard ownership:
-they can create live continuation authority or commit work.
+they can create live continuation authority or commit work. `NODE_RUNTIME_PLUGIN_ID`
+(`rsi.node.runtime`) names the shared Node runtime plugin alongside
+`PROGRAM_RUNTIME_PLUGIN_ID` (`rsi.agent.program.runtime`).
 
 A caller-bound directory subscription precedes its first catalog read. It invalidates that read on Kernel publication or admitted Session retirement, draft membership changes, or a change in visibility. Each new read uses current authority. Standard providers expose process-local visibility generations. A change to any grant can wake the shared observer. A provider without a generation requires periodic reconciliation.
 

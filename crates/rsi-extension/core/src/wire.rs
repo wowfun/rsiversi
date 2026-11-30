@@ -5,9 +5,27 @@ use serde_json::Value;
 /// Largest encoded frame, excluding its newline delimiter.
 pub const MAXIMUM_FRAME_BYTES: usize = 1024 * 1024;
 /// Maximum business requests in each direction, including cancelled requests.
-/// Ping and close each have one independent reserved slot.
+/// Body-transfer fragment pulls, ping, and close each have independent reserved capacity.
 pub const MAXIMUM_PENDING_REQUESTS: usize = 64;
+/// Dedicated per-direction slot pool reserved for already-admitted body fragment pulls.
+pub const MAXIMUM_BODY_TRANSFER_REQUESTS: usize = 16;
 pub(crate) const MAXIMUM_ID: u64 = (1_u64 << 53) - 1;
+
+/// Returns whether `method` belongs to the dedicated body-transfer fragment-pull slot pool.
+pub fn is_body_transfer_method(method: &str) -> bool {
+    matches!(
+        method,
+        "body.read"
+            | "plugin.body.read"
+            | "agent.request-body.read"
+            | "agent.operation-body.read"
+            | "agent.fork.read"
+            | "agent.step-decision.read"
+            | "agent.history.read"
+            | "application.language.read"
+            | "application.submit.read"
+    )
+}
 
 /// One exact process-generation frame.
 #[derive(Clone, Debug, Serialize, Deserialize)]

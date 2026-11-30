@@ -23,7 +23,17 @@ mod tests {
     #[test]
     fn finished_writer_does_not_leave_a_lock_on_an_inherited_file_description() {
         let temporary = tempfile::tempdir().unwrap();
-        let open = || File::open(temporary.path()).unwrap();
+        let path = temporary.path().join("writer.lock");
+        let open = || {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).truncate(false).read(true).write(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                options.share_mode(0x0000_0001 | 0x0000_0002);
+            }
+            options.open(&path).unwrap()
+        };
         let acquire = || WriterLock::acquire(open());
         let lock = acquire().unwrap();
         // dup and fork both retain the same open file description. Keep it live

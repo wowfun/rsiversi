@@ -21,6 +21,10 @@ only the request's resulting text. Rendering moves unchanged text into its resul
 it does not clone the accepted presentation for literal or variable-free sections.
 
 Sections sort by finite order then UTF-16 code-unit name order, matching DSH.
+External `NamedPromptSection` entries supplied on `PromptInput` merge into the
+same ordered section table, rejecting non-finite orders, duplicate section names
+within the same scope, individual sections exceeding 256 KiB, or total assembled
+prompt bytes exceeding 1 MiB.
 Contexts sort stably by finite order. Variables use `[a-z][a-z0-9_]*`; strict
 `{{name}}` interpolation rejects malformed, unknown or unresolved values, preserves
 a lone unclosed opener, and never rescans substituted values. Literal sections opt

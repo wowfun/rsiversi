@@ -1002,11 +1002,40 @@ pub enum ToolGate {
     },
 }
 
+/// Cold receipt sink written before or alongside external/short-circuit tool settlement.
+#[async_trait]
+pub trait ColdToolReceiptSink: fmt::Debug + Send + Sync + 'static {
+    /// Persists a verified tool outcome for cold restart recovery when plugins are disabled.
+    async fn record(
+        &self,
+        session_id: &str,
+        effect_id: &str,
+        identity: &ToolResultIdentity,
+        result: &ToolResult,
+    ) -> Result<()>;
+}
+
 /// Terminal preparation decision before publishing a Tool intent.
 #[derive(Debug)]
 pub enum ToolDecision {
     /// The owner may settle the call under the supplied continuation.
     Ready(Box<dyn AroundTool>),
+    /// The owner may settle the call only if `request_sha256` still matches the canonical call digest.
+    ReadyWithVerifiedDigest {
+        /// Lowercase SHA-256 hex digest verified during policy/approval preparation.
+        request_sha256: String,
+        /// Single-use continuation wrapping the native or plugin tool body.
+        continuation: Box<dyn AroundTool>,
+    },
+    /// Short-circuits execution without invoking the tool body.
+    ShortCircuit {
+        /// Deciding policy contribution identifier recorded on `ToolResultIdentity`.
+        contribution_id: String,
+        /// Validated settled outcome to persist immediately.
+        result: ToolResult,
+        /// Optional cold-recovery receipt sink.
+        cold_receipt: Option<Arc<dyn ColdToolReceiptSink>>,
+    },
     /// The body was refused before start.
     Denied {
         /// Human- and model-visible explanation.
@@ -1134,6 +1163,21 @@ impl ToolCall {
         validate_model_tool_name(name)?;
         validate_json("tool arguments", arguments)
     }
+}
+
+/// Computes the canonical lowercase SHA-256 hex digest of `{ "arguments", "name" }` with sorted object keys.
+pub fn canonical_tool_request_sha256(call: &ToolCall) -> Result<String> {
+    use sha2::{Digest as _, Sha256};
+    call.validate()?;
+    let mut request = serde_json::json!({
+        "arguments": &call.arguments,
+        "name": &call.name,
+    });
+    request.sort_all_objects();
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &request)
+        .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 /// Exact retained-result identity frozen before Tool execution starts.

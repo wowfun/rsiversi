@@ -328,13 +328,22 @@ existing bounded Fact page contract. No callback runs while a registry,
 submission or lifecycle lock is held. Execution owns cancellation and a bounded
 stage deadline, and records the failing producer and stage in its diagnostic.
 
-Tool policies return only Abstain, RequireApproval or a bounded Deny reason.
-Deny settles the individual call without invoking its body. The executor's
+Tool policies return Abstain, RequireApproval, ShortCircuit or a bounded Deny
+reason, evaluated in Stage 1 before any `ToolIntent`/`ToolStarted` with priority
+`Deny` > `RequireApproval` > `ShortCircuit` > `Proceed` across frozen native
+preset policies followed by external `PluginHost` middleware. Deny settles the
+individual call without invoking its body or emitting `ToolStarted`. Approval
+binds `(session_id, call_id, name, request_sha256)` and rejects any argument
+digest mismatch before start. ShortCircuit marks `ToolResultIdentity::with_short_circuit`,
+writes its optional cold receipt, and settles `ToolIntent` + `ToolStarted` +
+`ToolResult` without invoking the body. The executor's
 [refusal contract](../executor/README.md) defines caller continuation and ordered
 PostTool delivery of both results and rejections.
-Deny takes precedence, and no policy can relax resolved Turn approval or
-Sandbox requirements. Policies inspect the exact prepared Tool call and the
-same pinned domain snapshot; they do not produce state mutations.
+No policy can relax resolved Turn approval or Sandbox requirements. Policies
+inspect the exact prepared Tool call and the same pinned domain snapshot; they
+do not produce state mutations. External `RequestToolCatalog` captures may also
+contribute `NamedPromptSection` entries merged into native `PromptAssembler` when
+`merge_into_prompt_assembler` is selected.
 
 ## Command contributions
 

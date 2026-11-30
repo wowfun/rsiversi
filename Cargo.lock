@@ -4698,6 +4698,7 @@ dependencies = [
  "rsi-navigation-api",
  "rsi-packages",
  "rsi-persistence-testkit",
+ "rsi-plugin-host",
  "rsi-process",
  "rsi-process-local",
  "rsi-pty",
@@ -6626,6 +6627,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "rsi-api-contract-build",
  "rsi-meta",
  "rsi-process",
  "rsi-process-local",
@@ -7325,6 +7327,52 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "rsi-plugin-host"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "http",
+ "hyper",
+ "hyper-util",
+ "rsi-agent-composition-protocol",
+ "rsi-agent-context",
+ "rsi-agent-kernel",
+ "rsi-agent-program",
+ "rsi-agent-session-protocol",
+ "rsi-agent-store-protocol",
+ "rsi-agent-store-sqlite",
+ "rsi-agent-testkit",
+ "rsi-agent-turn-protocol",
+ "rsi-ai-deepseek",
+ "rsi-ai-protocol",
+ "rsi-ai-transport",
+ "rsi-api",
+ "rsi-api-contract-build",
+ "rsi-api-http",
+ "rsi-api-protocol",
+ "rsi-extension",
+ "rsi-files-native-fs",
+ "rsi-meta",
+ "rsi-packages",
+ "rsi-sandbox",
+ "rsi-storage",
+ "rsi-storage-sqlite",
+ "rsi-tools-protocol",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
 ]
 
 [[package]]

@@ -5,8 +5,10 @@ cancellation token. Cancelling that attachment token does not stop the peer.
 The connection retains its first terminal error and the operation that detected
 it. A background application can report this cause when its process disappears.
 
-After the version-2 handshake, the factory requires `extension.ping` to return
-`null` every five seconds, within three seconds of the ping being written. A stalled or failed peer is
+After the version-3 (`rsi.extension.transport` v3) handshake (`{"protocol": 3}`,
+rejecting legacy v2 peers before publication with a reinstall diagnostic), the
+factory requires `extension.ping` to return `null` every five seconds, within
+three seconds of the ping being written. A stalled or failed peer is
 terminated and all pending operations fail; no callback is replayed. This is
 liveness detection, not CPU or memory confinement. Graceful teardown uses the
 protocol before native termination, including on Windows.
@@ -15,14 +17,18 @@ An extension connection owns one ManagedDuplexProcess. Its independent reader
 and writer allow replies and callbacks while other requests await user input.
 The protocol is newline-delimited UTF-8 JSON, at most 1 MiB before the newline.
 Each frame contains the exact generation and a request, reply or cancellation.
-Request IDs increase independently in each direction; both sides allow at most
-64 outstanding business requests plus one ping and one close in each direction.
-Control capacity cannot be borrowed by business traffic. All frames share one
-FIFO and monotonically allocated IDs; there is no priority reordering. The queue
-holds at most 198 frames plus one active write: one request and at most one
-cancellation per outbound slot, and one reply per inbound slot. Outbound slots
-remain occupied until both the reply and their queued writes settle; inbound
-slots remain occupied until their reply leaves the queue. IDs are safe JSON integers.
+Request IDs increase independently in each direction; both sides partition
+per-direction capacity into at most 64 outstanding business requests, 16
+dedicated body-transfer fragment-pull requests (reserved for already-admitted
+paged body reads so 64 concurrent paged business calls never deadlock pulling
+their bodies), one ping, and one close (82 slots per direction), tracked in O(1)
+per-class counters. Control and body-transfer capacity cannot be borrowed by
+ordinary business traffic. All frames share one FIFO and monotonically allocated
+IDs; there is no priority reordering. The queue holds at most 246 frames plus
+one active write: one request and at most one cancellation per outbound slot,
+and one reply per inbound slot. Outbound slots remain occupied until both the
+reply and their queued writes settle; inbound slots remain occupied until their
+reply leaves the queue. IDs are safe JSON integers.
 Unknown fields, malformed frames, unknown replies, duplicate incoming IDs,
 overflow and unexpected EOF close the entire connection. Calls are never replayed.
 

@@ -186,6 +186,42 @@ impl ValidatedKernelLimits {
     }
 }
 
+/// Exact durable tool identity queried during cold crash recovery.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PluginToolReceiptQuery {
+    /// Session owning the unfinished Turn.
+    pub session_id: SessionId,
+    /// Unfinished Turn identity.
+    pub turn_id: TurnId,
+    /// Started Tool effect identity.
+    pub effect_id: EffectId,
+    /// Model-visible Tool name.
+    pub name: String,
+    /// Exact frozen Tool result identity, including `request_sha256` and optional short-circuit ID.
+    pub identity: rsi_tools_protocol::ToolResultIdentity,
+    /// Captured `(owner, registration)` when the call targeted a request-captured plugin tool.
+    pub application_registration: Option<(String, String)>,
+}
+
+/// Cold receipt reader consulted before interrupting unfinished started Tool effects.
+#[async_trait]
+pub trait PluginToolReceiptReader: fmt::Debug + Send + Sync + 'static {
+    /// Looks up a verified durable receipt for one started Tool effect, even when all plugins are disabled.
+    async fn read_receipt(
+        &self,
+        query: &PluginToolReceiptQuery,
+    ) -> Result<Option<rsi_tools_protocol::ToolResult>>;
+}
+
+/// Optional Local contract supplying [`PluginToolReceiptReader`] to [`KernelFactory`].
+#[derive(Debug)]
+pub struct PluginToolReceiptReaderContract;
+
+impl rsi_meta::LocalContract for PluginToolReceiptReaderContract {
+    const KEY: &'static str = "rsi.agent.plugin-tool-receipts";
+    type Service = dyn PluginToolReceiptReader;
+}
+
 /// Millisecond source injected into deterministic tests.
 pub trait Clock: fmt::Debug + Send + Sync + 'static {
     /// Returns a nonzero Unix millisecond timestamp.
@@ -697,6 +733,7 @@ struct TurnControl {
     region: Option<Arc<RegionEffect>>,
     selected_tools: Option<Arc<[String]>>,
     application: Arc<BTreeMap<String, String>>,
+    application_registrations: Arc<BTreeMap<String, (String, String)>>,
 
     accepted_at_ms: u64,
     accepted_seq: u64,
@@ -810,6 +847,7 @@ impl TurnControl {
             region: None,
             selected_tools: None,
             application: Arc::default(),
+            application_registrations: Arc::default(),
 
             accepted_at_ms,
             accepted_seq,
@@ -1085,7 +1123,7 @@ pub enum KernelError {
 pub type Result<T> = std::result::Result<T, KernelError>;
 
 /// Ordinary Kernel factory requiring exact Agent Store and composition supplies.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct KernelFactory;
 
 #[async_trait]
@@ -1113,12 +1151,16 @@ impl PluginFactory for KernelFactory {
     #[allow(clippy::too_many_lines)] // The generation publishes its related services with one fail-closed worker shutdown path.
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let limits = plan.take_state::<ValidatedKernelLimits>()?;
+        let plugin_receipts = plan
+            .context()
+            .lookup_local::<PluginToolReceiptReaderContract>();
         let kernel = AgentKernel::recover_with_validated_limits(
             plan.local::<SessionStoreContract>()?,
             plan.local::<AgentCompositionContract>()?,
             Arc::new(SystemClock),
             limits,
             Some(plan.context().clone()),
+            plugin_receipts.as_deref(),
         )
         .await
         .map_err(|error| MetaError::Activation(error.to_string()))?;

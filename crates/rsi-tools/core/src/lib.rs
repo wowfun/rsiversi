@@ -15,7 +15,6 @@ use rsi_tools_protocol::{
     ToolResult, ToolResultIdentity, ToolRuntime, ToolStart,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, Weak};
@@ -1057,15 +1056,7 @@ fn retained_failure(error: &ToolError) -> RetainedToolFailure {
 }
 
 fn canonical_request_sha256(call: &ToolCall) -> Result<String> {
-    let mut request = serde_json::json!({
-        "arguments": call.arguments,
-        "name": call.name,
-    });
-    request.sort_all_objects();
-    let mut hash = Sha256::new();
-    serde_json::to_writer(&mut hash, &request)
-        .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-    Ok(hex::encode(hash.finalize()))
+    rsi_tools_protocol::canonical_tool_request_sha256(call)
 }
 
 /// Ordinary factory for one process-wide Tool catalog provider.

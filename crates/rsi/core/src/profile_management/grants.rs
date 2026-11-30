@@ -9,6 +9,7 @@ impl Manager {
             .expect("execution visibility grants")
             .visibility_revision
     }
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn admit_ssh_stdio(
         &self,
         origin: &CallOrigin,

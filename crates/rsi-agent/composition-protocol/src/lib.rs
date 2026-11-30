@@ -15,8 +15,8 @@ use thiserror::Error;
 mod manifest;
 mod prompt;
 pub use prompt::{
-    AgentPromptScope, AgentPromptScopeContract, PreparedPrompt, PromptAssembler,
-    PromptAssemblerContract, PromptInput,
+    AgentPromptScope, AgentPromptScopeContract, NamedPromptSection, PreparedPrompt,
+    PromptAssembler, PromptAssemblerContract, PromptInput,
 };
 mod report;
 mod request_tools;
@@ -349,9 +349,9 @@ impl AgentCompositionPin {
         self
     }
 
-    /// The captured application owns mixed preparation, including unavailable captures.
+    /// Returns the native prompt assembler unless a legacy non-merging application capture owns the prompt.
     pub fn prompt_assembler(&self) -> Option<(&dyn PromptAssembler, &rsi_meta_scope::ScopeKey)> {
-        if self.application.is_some() {
+        if self.application.is_some() && !self.merges_named_prompt_sections() {
             return None;
         }
         self.prompt

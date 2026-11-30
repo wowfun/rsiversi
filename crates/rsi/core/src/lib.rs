@@ -114,7 +114,7 @@ pub use native_addons::{
 };
 mod execution_access;
 mod output_read;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod profile_management;
 mod profile_owner;
 mod profiles;
@@ -124,7 +124,7 @@ mod settings;
 mod spill;
 #[cfg(target_os = "linux")]
 mod ssh_targets;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod writer_lock;
 
 pub use agent_preset::{
@@ -148,7 +148,7 @@ pub use profiles::{
     HostProfileDocument, HostProfileId, MAXIMUM_PROFILE_DOCUMENT_BYTES, ProfileCatalog,
     ProfileCatalogError, ProfileRow, ProfileSource,
 };
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use profiles::{HostLeafEdit, ProfileEdit, ProfileEditError, ProfileEditReceipt};
 pub use rsi_agent_presets::{AgentPresetSource, AgentPresetTrust};
 pub use rsi_apply_patch::maybe_run_apply_patch_helper;
@@ -219,7 +219,7 @@ fn startup_diagnostic(status: &rsi_host::ProfileStatus) -> String {
             rows.push(format!("{id}=not observed"));
         }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if status
         .target()
         .iter()

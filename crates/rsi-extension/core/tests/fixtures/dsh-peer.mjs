@@ -3,7 +3,7 @@ import {pathToFileURL} from 'node:url';
 const {Peer} = await import(pathToFileURL(process.argv[3]).href);
 const {resolveBody} = await import(pathToFileURL(process.argv[4]).href);
 const peer = new Peer({input:process.stdin,output:process.stdout,generation:process.argv[2],handler:async(method,payload,signal)=>{
-  if (method === 'extension.hello') return {protocol:2};
+  if (method === 'extension.hello') return {protocol:3};
   if (method === 'extension.ping') { await peer.request('ping',null); return null; }
   if (method === 'extension.close') return null;
   if (method === 'hold') { await peer.request('entered',null); return new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true})); }

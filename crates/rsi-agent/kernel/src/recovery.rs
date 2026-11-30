@@ -5,6 +5,7 @@ pub(super) async fn repair_unfinished_session(
     store: &Arc<dyn SessionStore>,
     clock: &dyn Clock,
     session_id: &SessionId,
+    plugin_receipts: Option<&dyn PluginToolReceiptReader>,
 ) -> Result<()> {
     store.validate_session(session_id).await?;
     let header = store.header(session_id).await?;
@@ -33,17 +34,68 @@ pub(super) async fn repair_unfinished_session(
             .get(&turn_id)
             .expect("turn replay updates acceptance order and control state together");
         let mut final_seq = durable_seq;
-        let mut repair = Vec::with_capacity(2);
+        let mut repair = Vec::with_capacity(3);
+        let mut recovered_tools = BTreeSet::new();
+        if let Some(reader) = plugin_receipts {
+            for (effect_id, effect) in &turn.effects {
+                let ActiveEffect::Tool {
+                    started: true,
+                    name,
+                    identity,
+                    origin,
+                    ..
+                } = effect
+                else {
+                    continue;
+                };
+                let query = PluginToolReceiptQuery {
+                    session_id: session_id.clone(),
+                    turn_id: turn_id.clone(),
+                    effect_id: effect_id.clone(),
+                    name: name.clone(),
+                    identity: identity.clone(),
+                    application_registration: turn.application_registrations.get(name).cloned(),
+                };
+                if let Some(mut result) = reader.read_receipt(&query).await? {
+                    if !matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. }) {
+                        result.additional_contexts.clear();
+                    }
+                    result
+                        .validate()
+                        .map_err(|error| KernelError::Invariant(error.to_string()))?;
+                    final_seq = final_seq.checked_add(1).ok_or_else(|| {
+                        KernelError::Invariant("recovery Fact sequence exhausted".into())
+                    })?;
+                    repair.push(SessionFact::new(
+                        final_seq,
+                        timestamp,
+                        SessionFactBody::ToolResult {
+                            turn_id: turn_id.clone(),
+                            effect_id: effect_id.clone(),
+                            identity: identity.clone(),
+                            result,
+                            conclusion: None,
+                        },
+                    )?);
+                    recovered_tools.insert(effect_id.clone());
+                }
+            }
+        }
         let outcome = if turn.cancel_requested {
             TurnOutcome::Cancelled
         } else {
-            let effect = turn.effects.values().find_map(|effect| match effect {
-                ActiveEffect::Model { started: true, .. } => Some(EffectKind::Model),
-                ActiveEffect::Image { started: true, .. } => Some(EffectKind::Image),
-                ActiveEffect::Tool { started: true, .. } => Some(EffectKind::Tool),
-                ActiveEffect::Model { started: false, .. }
-                | ActiveEffect::Image { started: false, .. }
-                | ActiveEffect::Tool { started: false, .. } => None,
+            let effect = turn.effects.iter().find_map(|(id, effect)| {
+                if recovered_tools.contains(id) {
+                    return None;
+                }
+                match effect {
+                    ActiveEffect::Model { started: true, .. } => Some(EffectKind::Model),
+                    ActiveEffect::Image { started: true, .. } => Some(EffectKind::Image),
+                    ActiveEffect::Tool { started: true, .. } => Some(EffectKind::Tool),
+                    ActiveEffect::Model { started: false, .. }
+                    | ActiveEffect::Image { started: false, .. }
+                    | ActiveEffect::Tool { started: false, .. } => None,
+                }
             });
             TurnOutcome::Interrupted {
                 effect,

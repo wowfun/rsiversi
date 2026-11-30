@@ -414,14 +414,61 @@ impl PromptRegistry {
             }
         }
         let mut sections = defaults(input);
-        for (name, section) in self
+        let native_sections = self
             .layers
             .effective_named(input.scope, |layer| &layer.sections)
-            .map_err(|error| invalid(error.to_string()))?
-        {
+            .map_err(|error| invalid(error.to_string()))?;
+        let mut explicit_names = std::collections::BTreeSet::new();
+        for instruction in input.instructions {
+            if !explicit_names.insert(instruction.producer.to_string()) {
+                return Err(invalid(format!(
+                    "duplicate prompt section {}",
+                    instruction.producer
+                )));
+            }
+        }
+        for (name, section) in native_sections {
+            if !explicit_names.insert(name.clone()) {
+                return Err(invalid(format!("duplicate prompt section {name}")));
+            }
             if let Some(index) = sections
                 .iter()
                 .position(|previous| previous.declaration.name.as_str() == name)
+            {
+                sections[index] = section;
+            } else {
+                sections.push(section);
+            }
+        }
+        for external in input.external_sections {
+            if !external.order.is_finite() {
+                return Err(invalid("external prompt section order must be finite"));
+            }
+            if external.text.len()
+                > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES
+            {
+                return Err(invalid("prompt section exceeds 256 KiB"));
+            }
+            let section_name = ContributionId::new(&external.name)
+                .map_err(|error| invalid(error.to_string()))?;
+            if !explicit_names.insert(external.name.clone()) {
+                return Err(invalid(format!(
+                    "duplicate prompt section {}",
+                    external.name
+                )));
+            }
+            let section = PromptSection {
+                declaration: TextDeclaration {
+                    name: section_name,
+                    order: external.order,
+                    text: PromptText::Literal(external.text.as_str().into()),
+                    interpolate: false,
+                },
+                complete: false,
+            };
+            if let Some(index) = sections
+                .iter()
+                .position(|previous| previous.declaration.name.as_str() == external.name)
             {
                 sections[index] = section;
             } else {
@@ -594,10 +641,20 @@ fn defaults(input: &PromptInput<'_>) -> Vec<PromptSection> {
 /// Rejects unresolved interpolation and invalid durable producer identities or text.
 pub fn render(assembly: PromptAssembly) -> ContributionResult<PreparedPrompt> {
     let mut sections = Vec::new();
+    let mut total_bytes = 0_usize;
     for mut section in assembly.presentation.sections {
         let text = render::interpolate(&mut section, &assembly.presentation.variables)?;
         if text.is_empty() {
             continue;
+        }
+        if text.len() > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES {
+            return Err(invalid("prompt section exceeds 256 KiB"));
+        }
+        total_bytes = total_bytes
+            .checked_add(text.len())
+            .ok_or_else(|| invalid("assembled prompt byte count overflow"))?;
+        if total_bytes > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_BYTES {
+            return Err(invalid("assembled prompt exceeds 1 MiB"));
         }
         sections.push(StepInstruction {
             producer: ContributionId::new(section.name)

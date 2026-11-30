@@ -18,6 +18,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-util.workspace = true
 
+[build-dependencies]
+rsi-api-contract-build = { path = "../../rsi-api/contract-build" }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 rsi-process-local = { path = "../../rsi-process/local" }

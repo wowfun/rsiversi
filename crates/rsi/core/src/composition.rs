@@ -355,7 +355,7 @@ fn standard_agent_addon(
         "rsi.browser.tools",
         Arc::new(rsi_browser::SessionBrowserToolsFactory),
     )?;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     register(
         "rsi.profile-leaves.tools",
         Arc::new(crate::profile_management::ToolsFactory),
@@ -1407,7 +1407,7 @@ impl StandardComposition {
         #[cfg(unix)]
         let reserved = Arc::new(std::sync::OnceLock::new());
         let inspector = Arc::new(crate::inspector::InspectorFactory::default());
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         crate::profile_management::register(
             &mut builder,
             self.clone(),
@@ -1509,6 +1509,17 @@ impl StandardComposition {
             [
                 rsi_meta_profile::ProfileStep::Node(rsi_meta_profile::ProfileNode::Plugin(
                     ProfileEntry::new(
+                        "node-runtime",
+                        rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID,
+                        Value::Null,
+                    ),
+                )),
+                rsi_meta_profile::ProfileStep::Patch(rsi_meta_profile::ProfilePatch::SetEnabled {
+                    target: "node-runtime".into(),
+                    enabled: false,
+                }),
+                rsi_meta_profile::ProfileStep::Node(rsi_meta_profile::ProfileNode::Plugin(
+                    ProfileEntry::new(
                         "program-runtime",
                         rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID,
                         Value::Null,
@@ -1522,6 +1533,20 @@ impl StandardComposition {
                     ProfileEntry::new("workflow-readiness", "rsi.workflow.readiness", Value::Null),
                 )),
             ],
+        ))?;
+        register(
+            &mut builder,
+            rsi_plugin_host::PLUGIN_HOST_ID,
+            UpdateMode::RestartRequired,
+            rsi_plugin_host::PluginHostFactory::new(paths.state()),
+        )?;
+        builder.register_fragment(ProfileFragment::new(
+            "rsi.standard.plugin-host",
+            [ProfileEntry::new(
+                "rsi-plugin-host",
+                rsi_plugin_host::PLUGIN_HOST_ID,
+                Value::Null,
+            )],
         ))?;
         let agent = SessionAgentConfig::new(paths.state().join("agent"))
             .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?
@@ -1786,6 +1811,12 @@ fn register_factories(
         APPROVAL_BROKER_FACTORY,
         UpdateMode::RestartRequired,
         rsi_service_host::ApprovalBrokerFactory,
+    )?;
+    register(
+        builder,
+        rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID,
+        UpdateMode::RestartRequired,
+        rsi_agent_program::NodeRuntimeFactory,
     )?;
     register(
         builder,
@@ -2164,7 +2195,9 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionContinuationsContract>()?;
     builder.register_local_contract::<rsi_goal::GoalControllerContract>()?;
     builder.register_local_contract::<rsi_agent_schedule::ScheduleControllerContract>()?;
+    builder.register_local_contract::<rsi_agent_program::NodeRuntimeContract>()?;
     builder.register_local_contract::<rsi_agent_program::ProgramRuntimeContract>()?;
+    builder.register_local_contract::<rsi_agent_kernel::PluginToolReceiptReaderContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionCommandsContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionProjectionsContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionResourcesContract>()?;

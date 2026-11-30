@@ -7,6 +7,8 @@ use std::fmt;
 
 /// Builtin preset requiring the opt-in Workflow runtime.
 pub const WORKFLOW_PRESET_ID: &str = "workflow";
+/// Shared Node binary and environment runtime factory identity in standard Host composition.
+pub const NODE_RUNTIME_PLUGIN_ID: &str = "rsi.node.runtime";
 /// Program runtime factory identity in standard Host composition.
 pub const PROGRAM_RUNTIME_PLUGIN_ID: &str = "rsi.agent.program.runtime";
 /// Program Tool contribution identity in standard Agent composition.

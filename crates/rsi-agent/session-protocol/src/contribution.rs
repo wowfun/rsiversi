@@ -61,6 +61,58 @@ impl StepPrompt {
         }
     }
 
+    /// Constructs an assembled prompt with explicit per-contributor SHA-256 digests.
+    #[must_use]
+    pub fn assembled_with_digests(
+        sections: Vec<StepInstruction>,
+        attributed_digests: std::collections::BTreeMap<ContributionId, String>,
+    ) -> Self {
+        Self::Assembled {
+            sections,
+            attributed_digests,
+        }
+    }
+
+    /// Constructs an assembled prompt and computes SHA-256 attribution digests per contributor.
+    #[must_use]
+    pub fn assembled_attributed(
+        sections: Vec<StepInstruction>,
+        external_producers: &[(String, ContributionId)],
+    ) -> Self {
+        use sha2::{Digest as _, Sha256};
+        let mut hashers: std::collections::BTreeMap<ContributionId, Sha256> =
+            std::collections::BTreeMap::new();
+        let default_owner =
+            ContributionId::new("rsi.prompt-assembly").expect("static contribution id");
+        for section in &sections {
+            let owner = external_producers
+                .iter()
+                .find_map(|(name, producer)| {
+                    (name == section.producer.as_str()).then(|| producer.clone())
+                })
+                .unwrap_or_else(|| {
+                    if matches!(section.producer.as_str(), "rsi.header" | "rsi.delegation") {
+                        default_owner.clone()
+                    } else {
+                        section.producer.clone()
+                    }
+                });
+            let hasher = hashers.entry(owner).or_default();
+            hasher.update((section.producer.as_str().len() as u64).to_le_bytes());
+            hasher.update(section.producer.as_str().as_bytes());
+            hasher.update((section.text.len() as u64).to_le_bytes());
+            hasher.update(section.text.as_bytes());
+        }
+        let attributed_digests = hashers
+            .into_iter()
+            .map(|(owner, hasher)| (owner, format!("{:x}", hasher.finalize())))
+            .collect();
+        Self::Assembled {
+            sections,
+            attributed_digests,
+        }
+    }
+
     /// Borrows the resolved sections without discarding their ownership tag.
     pub fn sections(&self) -> &[StepInstruction] {
         match self {

@@ -331,7 +331,7 @@ fn agent_compiler(
             ),
             (
                 "standard_host_profile_edits".to_owned(),
-                Value::Bool(cfg!(unix)),
+                Value::Bool(cfg!(any(unix, windows))),
             ),
             (
                 "standard_coding_tools".to_owned(),

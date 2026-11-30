@@ -25,6 +25,7 @@ struct Batch<'a> {
 
 enum Outcome {
     Rejected(Box<SessionFactBody>),
+    ShortCircuit(Box<ShortCircuitToolEffect>),
     Returned(Arc<SessionFact>, ToolResult),
     Retained(Arc<SessionFact>),
     Failed,
@@ -77,6 +78,11 @@ impl OrderedResults {
                     .publish_durable(batch.claim, fold, vec![*body])
                     .await
                     .map(|receipt| self.published.extend(receipt.into_facts())),
+                Outcome::ShortCircuit(short) => batch
+                    .driver
+                    .execute_short_circuit_tool(batch.claim, batch.composition, fold, *short)
+                    .await
+                    .map(|fact| self.published.push(fact)),
                 Outcome::Returned(intent, result) => batch
                     .driver
                     .publish_tool_result(batch.claim, batch.composition, fold, intent, result)
@@ -244,6 +250,11 @@ impl Batch<'_> {
                     for (index, outcome) in wave.drain(..) {
                         match outcome {
                             Ok(ToolPreparation::Ready(effect)) => pending.push((index, effect)),
+                            Ok(ToolPreparation::ShortCircuit(short)) => {
+                                results
+                                    .ready
+                                    .insert(index, (Outcome::ShortCircuit(Box::new(short)), 0));
+                            }
                             Ok(ToolPreparation::Rejected(body)) => {
                                 results.ready.insert(index, (Outcome::Rejected(body), 0));
                             }

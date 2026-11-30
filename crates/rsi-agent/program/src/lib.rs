@@ -4,6 +4,13 @@
 mod control;
 mod error;
 pub use error::ProgramError;
+mod node_runtime;
+pub use node_runtime::{
+    MINIMUM_NODE_VERSION, NODE_RUNTIME_PLUGIN_ID, NodeRuntime, NodeRuntimeContract,
+    NodeRuntimeFactory, ProgramRuntimeSource, VerifiedNodeBinary, expected_node_arch,
+    is_allowed_node_environment_variable, parse_node_version,
+    validate_node_environment_for_platform,
+};
 mod runtime;
 mod tool;
 mod workflow;
@@ -31,7 +38,7 @@ const OWNER_RETIREMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_
 
 const PRODUCER: &str = "rsi.agent.program";
 /// Frozen native process configuration. Environment is explicit and complete.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramConfiguration {
     /// Absolute Node executable; validated before any Job admission.
@@ -44,24 +51,15 @@ impl ProgramConfiguration {
     /// Validates static native configuration without starting or probing Node.
     ///
     /// # Errors
-    /// Returns a diagnostic for a relative Node path or invalid/injecting environment.
+    /// Returns a diagnostic for a relative/batch Node path or invalid/injecting environment.
     pub fn validate(&self) -> Result<(), String> {
         if !self.node.is_absolute() {
             return Err("Node executable must be absolute".into());
         }
-        let mut names = std::collections::BTreeSet::new();
-        for (name, _) in &self.environment {
-            if name.is_empty()
-                || name.contains(['=', '\0'])
-                || !names.insert(name)
-                || name.starts_with("NODE_")
-                || name.starts_with("LD_")
-                || name.starts_with("DYLD_")
-            {
-                return Err("invalid or injecting program environment variable".into());
-            }
+        if node_runtime::has_batch_extension(&self.node) {
+            return Err("Node executable must be a native binary, not a batch script".into());
         }
-        Ok(())
+        node_runtime::validate_node_environment_for_platform(&self.environment, cfg!(windows))
     }
 }
 /// Process-local preparation service shared by foreground and detached owners.
@@ -277,21 +275,27 @@ pub struct ProgramRuntimeFactory;
 #[async_trait]
 impl PluginFactory for ProgramRuntimeFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let configuration: ProgramConfiguration = serde_json::from_value(desired.clone())
+        let source: ProgramRuntimeSource = serde_json::from_value(desired.clone())
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        configuration.validate().map_err(MetaError::InvalidInput)?;
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
-            configuration,
-            serde_json::to_vec(desired)
-                .map_err(|error| MetaError::InvalidInput(error.to_string()))?
-                .len(),
-        )
-        .requiring_local::<JobsContract>()
-        .requiring_local::<DuplexProcessContract>())
+        source.validate().map_err(MetaError::InvalidInput)?;
+        let encoded_bytes = serde_json::to_vec(desired)
+            .map_err(|error| MetaError::InvalidInput(error.to_string()))?
+            .len();
+        let mut prepared = PreparedActivation::with_state(desired.clone(), source.clone(), encoded_bytes)
+            .requiring_local::<JobsContract>()
+            .requiring_local::<DuplexProcessContract>();
+        if matches!(source, ProgramRuntimeSource::Shared { .. }) {
+            prepared = prepared.requiring_local::<NodeRuntimeContract>();
+        }
+        Ok(prepared)
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let configuration = plan.take_state::<ProgramConfiguration>()?;
+        let configuration = match plan.take_state::<ProgramRuntimeSource>()? {
+            ProgramRuntimeSource::Direct(configuration) => configuration,
+            ProgramRuntimeSource::Shared { .. } => {
+                plan.local::<NodeRuntimeContract>()?.configuration().clone()
+            }
+        };
         let jobs = plan.local::<JobsContract>()?;
         let tasks = tokio_util::task::TaskTracker::new();
         let producer = jobs

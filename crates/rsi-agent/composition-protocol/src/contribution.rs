@@ -235,12 +235,17 @@ pub struct ToolPolicyRequest<'a> {
 }
 
 /// Monotone policy result; no callback can relax existing constraints.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ToolPolicyDecision {
     /// Preserve current constraints.
     Abstain,
     /// Add an approval requirement.
     RequireApproval,
+    /// Short-circuit execution after any required approval, recording this contribution's ID.
+    ShortCircuit {
+        /// Validated settled Tool outcome published without starting the Tool body.
+        result: rsi_tools_protocol::ToolResult,
+    },
     /// Reject the prepared call before any Tool intent or start.
     Deny {
         /// Persisted bounded, nonempty diagnostic.

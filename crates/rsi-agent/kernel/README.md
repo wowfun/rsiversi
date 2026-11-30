@@ -75,8 +75,13 @@ composition. Both inbox-only clear and Session stop reconcile lost commit
 acknowledgements from their exact canonical records, without retargeting later
 input.
 
-Cold recovery uses the session Facts. A committed Tool result survives restart.
-A started call without a committed result leaves its effect uncertain on the
+Cold recovery uses the session Facts and an optional read-only
+`PluginToolReceiptReader` scanning bounded `{state}/plugin-receipts/` files when
+configured. A committed Tool result survives restart; a started external or
+short-circuited model-origin Tool with an exact verified cold receipt appends
+its `ToolResult` before the interrupted `StepEnded` and `TurnTerminal` without
+starting any plugin process or re-executing the Tool. A started call without a
+committed result or matching cold receipt leaves its effect uncertain on the
 interrupted Turn. Recovery never repeats the call. Cancellation retains its
 recorded outcome.
 Startup enumerates the open-Turn index once per selected Session. The same

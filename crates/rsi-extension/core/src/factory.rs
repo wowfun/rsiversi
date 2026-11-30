@@ -9,6 +9,31 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+/// Canonical wire contract name owned by `crates/rsi-extension/core/wire-contract.json`.
+pub const EXTENSION_PROTOCOL_NAME: &str = env!("RSI_WIRE_NAME");
+/// Required `extension.hello` protocol version (`3`).
+pub const EXTENSION_PROTOCOL_VERSION: u32 = 3;
+
+/// Validates an `extension.hello` reply against `rsi.extension.transport` v3.
+///
+/// # Errors
+/// Returns an explicit reinstall/upgrade diagnostic when the peer speaks legacy v2 or another protocol.
+pub fn verify_handshake_reply(reply: &serde_json::Value) -> Result<(), String> {
+    debug_assert_eq!(EXTENSION_PROTOCOL_NAME, "rsi.extension.transport");
+    debug_assert_eq!(env!("RSI_WIRE_VERSION"), "3");
+    if reply == &serde_json::json!({"protocol": EXTENSION_PROTOCOL_VERSION}) {
+        return Ok(());
+    }
+    if let Some(version) = reply.get("protocol").and_then(serde_json::Value::as_u64) {
+        return Err(format!(
+            "incompatible extension transport protocol v{version}; {EXTENSION_PROTOCOL_NAME} v{EXTENSION_PROTOCOL_VERSION} is required — reinstall or upgrade the extension package"
+        ));
+    }
+    Err(format!(
+        "extension handshake mismatch: {EXTENSION_PROTOCOL_NAME} v{EXTENSION_PROTOCOL_VERSION} is required"
+    ))
+}
+
 /// Fully explicit trusted process launch. Secrets must not be stored in Profiles.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -151,16 +176,14 @@ impl ExtensionFactory {
             Duration::from_secs(10),
             connection.request(
                 "extension.hello",
-                serde_json::json!({"protocol":2}),
+                serde_json::json!({"protocol": EXTENSION_PROTOCOL_VERSION}),
                 CancellationToken::new(),
             ),
         )
         .await
         .map_err(meta)?
         .map_err(meta)?;
-        if hello != serde_json::json!({"protocol":2}) {
-            return Err(meta("extension handshake mismatch"));
-        }
+        verify_handshake_reply(&hello).map_err(meta)?;
         connection.start_watchdog();
         plan.context()
             .provide_local::<ExtensionContract>(connection)?;

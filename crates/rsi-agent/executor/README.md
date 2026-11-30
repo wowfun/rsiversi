@@ -29,12 +29,17 @@ continuing with the previous pin.
 
 Native prompt assembly follows ordinary BeforeStep callbacks and their Tool
 intersection, but precedes final input preparation. It includes Header/persona once,
-records `StepPrompt::Assembled`, and contributes runtime context to the same complete
+merges native and opted-in external `NamedPromptSection` entries, records
+`StepPrompt::Assembled` together with per-contributor SHA-256 `attributed_digests`
+(at most 64 entries), and contributes runtime context to the same complete
 batch used to compute positional input references. The atomic publication retains
 the existing domain/rejection receipt contract. An earlier rejection skips assembly.
-The configured application's capture/preparer instead retains `AppendToHeader` and
-its original callback ordering. Presentation order is separately validated against
-admitted Tools and passed to Context request options; it grants no execution authority.
+Legacy application captures without `merge_into_prompt_assembler` retain
+`AppendToHeader` and their original callback ordering. Presentation order is
+separately validated against admitted Tools and passed to Context request options;
+it grants no execution authority. `turn-stopping` runs under the bounded stage
+deadline before `TurnCompleted`, claiming any newly steered messages into the same
+Turn and reconciling lost IPC replies via read-only outcome lookup without replay.
 
 BeforeStep contributors edit captured input in registration order. The retained
 application prepares their result together with newly contributed context.

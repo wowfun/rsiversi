@@ -22,6 +22,7 @@ dirs.workspace = true
 rsi-installation = { path = "../installation" }
 rsi-host-control = { path = "../host-control" }
 rsi-packages = { path = "../packages" }
+rsi-plugin-host = { path = "../plugin-host" }
 rsi-automation = { path = "../automation" }
 rsi-automation-api = { path = "../automation-api" }
 rsi-browser = { path = "../browser" }
