@@ -33,6 +33,12 @@ transport buffers. It contains no platform runtime, network stack, authenticatio
 store or domain implementation.
 
 The browser stream DTOs define the bounded WebSocket preface and response head.
+`mux` additionally defines the closed `/api/v2/mux` subprotocol preface
+(`rsi-mux-v1.{device}.{epoch}`), the 13-byte binary frame header
+(`[1B kind][4B mux_id][4B json_len][4B bin_len][json][bin]`), pre-dispatch
+`AbortPending`, `CloseStream`, and pull-credit frames, preserving exact raw UTF-8
+JSON bytes without intermediate re-encoding. `StreamingUploadContract` defines the
+domain-neutral chunked upload seam consumed by `POST /api/v2/media/publish-file`.
 Transport admission, authentication and pull-credit semantics belong to the
 [HTTP adapter](../http/README.md); the protocol library supplies only their
 closed representation and canonical identity decoding.

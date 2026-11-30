@@ -17,6 +17,8 @@ pub use upstream::{
 };
 mod bounded_io;
 mod browser_stream;
+mod mux_stream;
+mod streaming_upload;
 #[cfg(any(unix, windows))]
 mod local;
 #[cfg(any(unix, windows))]

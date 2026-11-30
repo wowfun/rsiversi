@@ -31,7 +31,7 @@ impl ApiInvocation for Invocation {
         ApiAdmission::new(self.owner.quota.clone())
     }
     fn invoke(self: Box<Self>, input: RetainedBytes) -> BoxFuture<'static, Result<ApiOutput>> {
-        if let CallOrigin::Device(device) = &self.owner.origin
+        if let CallOrigin::Device(device) = self.owner.origin()
             && device.revoked.is_cancelled()
         {
             return Box::pin(async { Err(ApiError::Unauthorized) });
@@ -70,12 +70,12 @@ impl Invocation {
     async fn run(self, input: RetainedBytes, mut sender: oneshot::Sender<Result<ApiOutput>>) {
         let Self { owner, output, .. } = self;
         let entry = owner.entry.clone();
-        let revoked = match &owner.origin {
+        let revoked = match owner.origin() {
             CallOrigin::Local => CancellationToken::new(),
             CallOrigin::Device(device) => device.revoked.clone(),
         };
         let context = ApiContext {
-            origin: owner.origin.clone(),
+            origin: owner.origin().clone(),
             credential_id: owner.credential_id.clone(),
             retiring: entry.retiring.clone(),
         };

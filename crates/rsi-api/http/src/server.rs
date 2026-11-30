@@ -52,6 +52,9 @@ pub(crate) struct State {
     pub upstream: Option<Arc<crate::ApplicationRoutes>>,
     pub bootstrap: Option<Arc<dyn crate::BrowserBootstrap>>,
     pub browser_owner: Option<Arc<dyn crate::BrowserOwner>>,
+    pub fallback_browser_principal: rsi_api_protocol::DeviceId,
+    pub streaming_upload: Option<Arc<dyn rsi_api_protocol::StreamingUploadHandler>>,
+    pub upload_quotas: Arc<crate::streaming_upload::UploadQuotas>,
     pub asset_deliveries: Arc<Semaphore>,
     pub diagnostics: crate::HttpDiagnostics,
     pub dispatch: Arc<dyn ApiDispatch>,
@@ -83,6 +86,12 @@ impl std::fmt::Debug for HttpServer {
 impl HttpServer {
     pub(crate) fn set_browser_owner(&mut self, owner: Option<Arc<dyn crate::BrowserOwner>>) {
         self.state.browser_owner = owner;
+    }
+    pub(crate) fn set_streaming_upload(
+        &mut self,
+        handler: Option<Arc<dyn rsi_api_protocol::StreamingUploadHandler>>,
+    ) {
+        self.state.streaming_upload = handler;
     }
     /// Validates policy and TLS assets before binding its configured listening address.
     pub async fn bind(
@@ -132,6 +141,7 @@ impl HttpServer {
         tls: Option<TlsAcceptor>,
         services: HttpServices,
     ) -> Self {
+        let fallback_browser_principal = State::default_browser_principal(&services.endpoint);
         Self {
             listener,
             state: State {
@@ -139,6 +149,9 @@ impl HttpServer {
                 upstream: None,
                 bootstrap: None,
                 browser_owner: None,
+                fallback_browser_principal,
+                streaming_upload: None,
+                upload_quotas: Arc::default(),
                 asset_deliveries: Arc::new(Semaphore::new(8)),
                 diagnostics: crate::HttpDiagnostics::default(),
                 dispatch: services.dispatch,
@@ -167,6 +180,16 @@ impl HttpServer {
     #[must_use]
     pub fn with_assets(mut self, assets: Arc<dyn crate::HttpAssets>) -> Self {
         self.state.assets = Some(assets);
+        self
+    }
+
+    /// Enables streaming verbatim file publication on `POST /api/v2/media/publish-file`.
+    #[must_use]
+    pub fn with_streaming_upload(
+        mut self,
+        handler: Arc<dyn rsi_api_protocol::StreamingUploadHandler>,
+    ) -> Self {
+        self.state.streaming_upload = Some(handler);
         self
     }
 
@@ -259,6 +282,11 @@ impl Drop for CancelOnDrop {
     }
 }
 
+enum PendingUpgrade {
+    BrowserStream(crate::browser_stream::Pending),
+    Mux(crate::mux_stream::PendingMux),
+}
+
 pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     socket: T,
     state: Arc<State>,
@@ -276,7 +304,8 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
     let activity = crate::delivery::Activity::new(state.unclassified.clone(), idle_permit);
     activity.track_flush(&flush);
     let requests = activity.clone();
-    let upgraded = Arc::new(std::sync::Mutex::new(None));
+    let upgraded: Arc<std::sync::Mutex<Option<PendingUpgrade>>> =
+        Arc::new(std::sync::Mutex::new(None));
     let pending = upgraded.clone();
     let owner = state.clone();
     let service = service_fn(move |request| {
@@ -290,18 +319,28 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
                     .upstream
                     .as_ref()
                     .is_some_and(|u| u.current().owns(request.uri().path()));
-                let mut response =
-                    if !application_route && crate::browser_stream::is_upgrade(&request) {
-                        match crate::browser_stream::prepare(&state, request, &delivery).await {
-                            Ok((response, socket)) => {
-                                *pending.lock().expect("upgrade slot poisoned") = Some(socket);
-                                state.decorate(response, http::Version::HTTP_11)
-                            }
-                            Err(error) => state.decorate(failure(error), http::Version::HTTP_11),
+                let mut response = if !application_route && crate::mux_stream::is_mux_path(&request)
+                {
+                    match crate::mux_stream::prepare_h1(&state, request, &delivery).await {
+                        Ok((response, socket)) => {
+                            *pending.lock().expect("upgrade slot poisoned") =
+                                Some(PendingUpgrade::Mux(socket));
+                            state.decorate(response, http::Version::HTTP_11)
                         }
-                    } else {
-                        state.response(request, &delivery, peer).await
-                    };
+                        Err(error) => state.decorate(failure(error), http::Version::HTTP_11),
+                    }
+                } else if !application_route && crate::browser_stream::is_upgrade(&request) {
+                    match crate::browser_stream::prepare(&state, request, &delivery).await {
+                        Ok((response, socket)) => {
+                            *pending.lock().expect("upgrade slot poisoned") =
+                                Some(PendingUpgrade::BrowserStream(socket));
+                            state.decorate(response, http::Version::HTTP_11)
+                        }
+                        Err(error) => state.decorate(failure(error), http::Version::HTTP_11),
+                    }
+                } else {
+                    state.response(request, &delivery, peer).await
+                };
                 if response.status() == StatusCode::SWITCHING_PROTOCOLS {
                     flush.retain_until_close(delivery);
                     response
@@ -353,8 +392,10 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
         }
     }
     let pending = upgraded.lock().expect("upgrade slot poisoned").take();
-    if let Some(pending) = pending {
-        pending.run(owner, stop).await;
+    match pending {
+        Some(PendingUpgrade::BrowserStream(pending)) => pending.run(owner, stop).await,
+        Some(PendingUpgrade::Mux(pending)) => pending.run(owner, stop).await,
+        None => {}
     }
 }
 
@@ -375,19 +416,43 @@ async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let activity = crate::delivery::Activity::new(state.unclassified.clone(), idle_permit);
     activity.track_flush(&flush);
     let requests = activity.clone();
+    let stop_for_streams = stop.clone();
     let service = service_fn(move |request: Request<Incoming>| {
         let state = state.clone();
+        let stop_stream = stop_for_streams.clone();
         let delivery = Delivery::for_stream(&requests, flush.clone());
         async move {
             let response = if let Some(delivery) = delivery {
-                let response = state.response(request, &delivery, Some(peer)).await;
-                delivery.begin_body(
-                    response
-                        .headers()
-                        .get(http::header::CONTENT_TYPE)
-                        .is_some_and(|value| value == "text/event-stream"),
-                );
-                response.map(|body| delivery.body(body))
+                let application_route = state
+                    .upstream
+                    .as_ref()
+                    .is_some_and(|u| u.current().owns(request.uri().path()));
+                if !application_route && crate::mux_stream::is_mux_path(&request) {
+                    match crate::mux_stream::prepare_h2(
+                        &state,
+                        request,
+                        delivery.clone(),
+                        stop_stream,
+                    )
+                    .await
+                    {
+                        Ok(response) => state.decorate(response, http::Version::HTTP_2),
+                        Err(error) => {
+                            let response = state.decorate(failure(error), http::Version::HTTP_2);
+                            delivery.begin_body(false);
+                            response.map(|body| delivery.body(body))
+                        }
+                    }
+                } else {
+                    let response = state.response(request, &delivery, Some(peer)).await;
+                    delivery.begin_body(
+                        response
+                            .headers()
+                            .get(http::header::CONTENT_TYPE)
+                            .is_some_and(|value| value == "text/event-stream"),
+                    );
+                    response.map(|body| delivery.body(body))
+                }
             } else {
                 state.decorate(failure(ApiError::Capacity), http::Version::HTTP_2)
             };
@@ -396,6 +461,7 @@ async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     });
     let mut builder = http2::Builder::new(tasks.clone());
     builder
+        .enable_connect_protocol()
         .timer(TokioTimer::new())
         .adaptive_window(false)
         .initial_connection_window_size(64 * 1024)
@@ -538,6 +604,9 @@ impl State {
         ) {
             return self.access.cookie(path, &parts.headers, &body);
         }
+        if path == rsi_api_protocol::MEDIA_PUBLISH_FILE_PATH {
+            return crate::streaming_upload::handle(self, &parts.headers, body, connection).await;
+        }
         let caller = self.access.authenticate(&parts.headers)?;
         let operation = operation(path)?;
         if operation != rsi_api_protocol::describe_operation().call()
@@ -545,8 +614,7 @@ impl State {
         {
             return Err(ApiError::ShuttingDown);
         }
-        if one(&parts.headers, "x-rsi-wire-version")?
-            != Some(rsi_api_protocol::API_WIRE_VERSION.to_string().as_str())
+        if one(&parts.headers, "x-rsi-wire-version")? != Some(rsi_api_protocol::API_WIRE_VERSION_STR)
         {
             return Err(ApiError::Unavailable);
         }

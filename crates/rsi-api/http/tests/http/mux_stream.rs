@@ -1,0 +1,841 @@
+use super::*;
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use rsi_api_protocol::{
+    ApiDispatch as _, FiniteResponseCapacity, MUX_PATH, StreamingUploadHandler,
+    StreamingUploadMetadata, StreamingUploadSink,
+    mux::{
+        MUX_STREAM_INITIAL_CREDITS, MuxBeginHeader, MuxCallHeader, MuxCreditHeader, MuxFrameKind,
+        MuxPreface, decode_mux_frame, encode_mux_frame,
+    },
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{
+        ClientConfig, RootCertStore,
+        pki_types::{CertificateDer, ServerName, pem::PemObject},
+    },
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{Message, client::IntoClientRequest, protocol::Role},
+};
+
+const THIRD_TOKEN: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const FOURTH_TOKEN: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+#[derive(Debug, Default)]
+struct MultiAuth {
+    revoked: [CancellationToken; 4],
+}
+
+impl DeviceAuthentication for MultiAuth {
+    fn authenticate(&self, token: &SecretValue) -> Result<AuthenticatedDevice> {
+        let (idx, id_byte) = match token.expose_secret() {
+            TOKEN => (0, 1),
+            SECOND_TOKEN => (1, 2),
+            THIRD_TOKEN => (2, 3),
+            FOURTH_TOKEN => (3, 4),
+            _ => return Err(ApiError::Unauthorized),
+        };
+        if self.revoked[idx].is_cancelled() {
+            return Err(ApiError::Unauthorized);
+        }
+        Ok(AuthenticatedDevice {
+            id: DeviceId::from_bytes([id_byte; 16]),
+            revoked: self.revoked[idx].clone(),
+        })
+    }
+}
+
+fn tls_client_config(alpn: Vec<Vec<u8>>) -> Arc<ClientConfig> {
+    let mut roots = RootCertStore::empty();
+    let pem = include_bytes!("../../../../../fixtures/rsi-api/tls/server-cert.pem");
+    for cert in CertificateDer::pem_slice_iter(pem) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+    let mut cfg = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = alpn;
+    Arc::new(cfg)
+}
+
+fn mux_ws_request(origin: &str, address: std::net::SocketAddr, epoch: &HostEpoch) -> http::Request<()> {
+    let scheme = if origin.starts_with("https://") {
+        "wss"
+    } else {
+        "ws"
+    };
+    let mut req = format!("{scheme}://{address}{MUX_PATH}")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert("origin", origin.parse().unwrap());
+    req.headers_mut()
+        .insert("sec-fetch-site", "same-origin".parse().unwrap());
+    req.headers_mut()
+        .insert("cookie", browser_cookie(origin, TOKEN).parse().unwrap());
+    req.headers_mut().insert(
+        "sec-websocket-protocol",
+        MuxPreface {
+            device: DeviceId::from_bytes([1; 16]),
+            epoch: epoch.clone(),
+        }
+        .encode()
+        .parse()
+        .unwrap(),
+    );
+    req
+}
+
+#[derive(Debug)]
+struct ExactControlEcho;
+#[async_trait]
+impl ApiHandler for ExactControlEcho {
+    async fn invoke(
+        &self,
+        _: ApiContext,
+        input: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> Result<ApiOutput> {
+        let capacity = output.into_finite()?;
+        Ok(ApiOutput::Reply(ApiMessage {
+            json: capacity.copy(input.as_bytes())?,
+            binary: None,
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct BusyDataRead;
+#[async_trait]
+impl ApiHandler for BusyDataRead {
+    async fn invoke(
+        &self,
+        _: ApiContext,
+        _: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> Result<ApiOutput> {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let capacity = output.into_finite()?;
+        let mut payload = vec![b'a'; 32 * 1024];
+        payload[0] = b'"';
+        payload[32 * 1024 - 1] = b'"';
+        Ok(ApiOutput::Reply(ApiMessage {
+            json: capacity.copy(&payload)?,
+            binary: None,
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct FastFirehose(Arc<AtomicUsize>);
+struct FirehoseDrop(Arc<AtomicUsize>);
+impl Drop for FirehoseDrop {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+#[async_trait]
+impl ApiHandler for FastFirehose {
+    async fn invoke(
+        &self,
+        _: ApiContext,
+        _: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> Result<ApiOutput> {
+        let ApiResponseCapacity::Subscription { budget, .. } = output else {
+            panic!("subscription");
+        };
+        let dropped = FirehoseDrop(self.0.clone());
+        Ok(ApiOutput::Stream(Box::pin(futures_util::stream::unfold(
+            (0_u64, budget, dropped),
+            |(seq, budget, dropped)| async move {
+                let json_str = format!(
+                    r#"{{"seq":{seq},"u64_max":18446744073709551615,"dec":0.10000000000000000001}}"#
+                );
+                let json = budget.copy(json_str.as_bytes()).unwrap();
+                Some((
+                    Ok(ApiMessage { json, binary: None }),
+                    (seq + 1, budget, dropped),
+                ))
+            },
+        ))))
+    }
+}
+
+#[derive(Debug)]
+struct GatedMutation {
+    entered: Arc<Semaphore>,
+    release: Arc<Semaphore>,
+    executions: Arc<AtomicUsize>,
+}
+#[async_trait]
+impl ApiHandler for GatedMutation {
+    async fn invoke(
+        &self,
+        _: ApiContext,
+        _: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> Result<ApiOutput> {
+        self.executions.fetch_add(1, Ordering::SeqCst);
+        self.entered.add_permits(1);
+        self.release.acquire().await.unwrap().forget();
+        Ok(ApiOutput::Reply(ApiMessage {
+            json: output.into_finite()?.copy(b"{\"ok\":true}")?,
+            binary: None,
+        }))
+    }
+}
+
+fn percentile_ms(samples: &mut [f64], p: f64) -> f64 {
+    samples.sort_by(f64::total_cmp);
+    let idx = ((samples.len() as f64 * p).ceil() as usize)
+        .saturating_sub(1)
+        .min(samples.len() - 1);
+    samples[idx]
+}
+
+async fn verify_mux_latency_and_semantics<S>(
+    mut socket: WebSocketStream<S>,
+    control_path: &str,
+    data_path: &str,
+    stream_path: &str,
+    mutate_path: &str,
+    stream_dropped: &AtomicUsize,
+    mut_entered: &Semaphore,
+    mut_release: &Semaphore,
+    mut_executions: &AtomicUsize,
+    p95_ceiling_ms: f64,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    // 1. Open firehose subscription (mux_id = 1): verify exact u64::MAX + decimal JSON bytes & 8-credit window.
+    let open_stream = encode_mux_frame(
+        MuxFrameKind::OpenCall,
+        1,
+        &serde_json::to_vec(&MuxCallHeader {
+            path: stream_path.to_owned(),
+        })
+        .unwrap(),
+        b"{}",
+    )
+    .unwrap();
+    socket.send(Message::Binary(open_stream.into())).await.unwrap();
+
+    let mut ready_seen = false;
+    let mut items_received = 0_u32;
+    while items_received < MUX_STREAM_INITIAL_CREDITS {
+        let Message::Binary(raw) = socket.next().await.unwrap().unwrap() else {
+            panic!("expected binary mux frame");
+        };
+        let frame = decode_mux_frame(&raw).unwrap();
+        assert_eq!(frame.mux_id, 1);
+        match frame.kind {
+            MuxFrameKind::StreamReady => ready_seen = true,
+            MuxFrameKind::StreamItem => {
+                let text = std::str::from_utf8(frame.json).unwrap();
+                assert!(text.contains("18446744073709551615"), "{text}");
+                assert!(text.contains("0.10000000000000000001"), "{text}");
+                items_received += 1;
+            }
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+    assert!(ready_seen);
+    // 9th item must wait for credit (slow consumer does NOT stall control calls!).
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), socket.next())
+            .await
+            .is_err(),
+        "stream must pause after 8 initial pull credits"
+    );
+
+    // 2. Measure Control round-trip latency under concurrent Data reads + stalled/credited stream.
+    let mut samples_ms = Vec::with_capacity(20);
+    for round in 0..20_u32 {
+        // Grant 2 stream credits and fire 4 concurrent Data reads alongside 1 Control call.
+        let grant = encode_mux_frame(
+            MuxFrameKind::GrantCredit,
+            1,
+            &serde_json::to_vec(&MuxCreditHeader { credits: 2 }).unwrap(),
+            b"",
+        )
+        .unwrap();
+        socket.feed(Message::Binary(grant.into())).await.unwrap();
+        for d in 0..4_u32 {
+            let data_id = 1000 + round * 10 + d;
+            let data_call = encode_mux_frame(
+                MuxFrameKind::OpenCall,
+                data_id,
+                &serde_json::to_vec(&MuxCallHeader {
+                    path: data_path.to_owned(),
+                })
+                .unwrap(),
+                b"{}",
+            )
+            .unwrap();
+            socket.feed(Message::Binary(data_call.into())).await.unwrap();
+        }
+        let ctrl_id = 50_000 + round;
+        let ctrl_payload = br#"{"cancel_probe":18446744073709551615}"#;
+        let ctrl_call = encode_mux_frame(
+            MuxFrameKind::OpenCall,
+            ctrl_id,
+            &serde_json::to_vec(&MuxCallHeader {
+                path: control_path.to_owned(),
+            })
+            .unwrap(),
+            ctrl_payload,
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        socket.send(Message::Binary(ctrl_call.into())).await.unwrap();
+
+        let mut got_ctrl = false;
+        let mut got_data = 0;
+        let mut got_items = 0;
+        while !got_ctrl || got_data < 4 || got_items < 2 {
+            let Message::Binary(raw) = socket.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            let frame = decode_mux_frame(&raw).unwrap();
+            if frame.mux_id == ctrl_id {
+                assert_eq!(frame.kind, MuxFrameKind::ReplyOk);
+                assert_eq!(frame.json, ctrl_payload);
+                samples_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+                got_ctrl = true;
+            } else if frame.mux_id == 1 && frame.kind == MuxFrameKind::StreamItem {
+                got_items += 1;
+            } else if frame.kind == MuxFrameKind::ReplyOk {
+                got_data += 1;
+            }
+        }
+    }
+    let p95 = percentile_ms(&mut samples_ms, 0.95);
+    assert!(
+        p95 <= p95_ceiling_ms,
+        "Control latency p95={p95:.2}ms exceeded {p95_ceiling_ms}ms"
+    );
+
+    // 3. Pre-dispatch AbortPending releases slot without running mutation.
+    let begin = encode_mux_frame(
+        MuxFrameKind::BeginCall,
+        70_001,
+        &serde_json::to_vec(&MuxBeginHeader {
+            path: mutate_path.to_owned(),
+            content_length: Some(10),
+        })
+        .unwrap(),
+        b"{\"a\":",
+    )
+    .unwrap();
+    socket.send(Message::Binary(begin.into())).await.unwrap();
+    let abort = encode_mux_frame(MuxFrameKind::AbortPending, 70_001, b"", b"").unwrap();
+    socket.send(Message::Binary(abort.into())).await.unwrap();
+    let Message::Binary(aborted_raw) = socket.next().await.unwrap().unwrap() else {
+        panic!("expected PendingAborted");
+    };
+    let aborted = decode_mux_frame(&aborted_raw).unwrap();
+    assert_eq!(aborted.kind, MuxFrameKind::PendingAborted);
+    assert_eq!(aborted.mux_id, 70_001);
+    assert_eq!(mut_executions.load(Ordering::SeqCst), 0);
+
+    // 4. Post-dispatch AbortPending on Mutation detaches waiter while mutation runs exactly once.
+    let open_mut = encode_mux_frame(
+        MuxFrameKind::OpenCall,
+        70_002,
+        &serde_json::to_vec(&MuxCallHeader {
+            path: mutate_path.to_owned(),
+        })
+        .unwrap(),
+        b"{}",
+    )
+    .unwrap();
+    socket.send(Message::Binary(open_mut.into())).await.unwrap();
+    mut_entered.acquire().await.unwrap().forget();
+    let abort_dispatched = encode_mux_frame(MuxFrameKind::AbortPending, 70_002, b"", b"").unwrap();
+    socket
+        .send(Message::Binary(abort_dispatched.into()))
+        .await
+        .unwrap();
+    mut_release.add_permits(1);
+    assert_eq!(mut_executions.load(Ordering::SeqCst), 1);
+
+    // 5. CloseStream cancels active subscription cleanly.
+    let close_stream = encode_mux_frame(MuxFrameKind::CloseStream, 1, b"", b"").unwrap();
+    socket
+        .send(Message::Binary(close_stream.into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while stream_dropped.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let _ = socket.close(None).await;
+}
+
+#[tokio::test]
+async fn mux_tls_quotas_and_control_latency() {
+    // Part A: Verify 16 concurrent 128 KiB Control calls across 4 devices fit the 2 MiB budget, 17th rejects.
+    {
+        let execution = Execution::native(tokio::runtime::Handle::current());
+        let registry = Arc::new(ApiRegistry::new(execution.clone()));
+        let gate = Arc::new(GatedMutation {
+            entered: Arc::new(Semaphore::new(0)),
+            release: Arc::new(Semaphore::new(0)),
+            executions: Arc::new(AtomicUsize::new(0)),
+        });
+        let mut ctrl_spec = spec("ctrl128k", OperationClass::Control, OperationEffect::Read);
+        ctrl_spec.maximum_request_bytes = 128 * 1024;
+        ctrl_spec.maximum_response_bytes = 128 * 1024;
+        let reg = registry.register(ctrl_spec.clone(), gate.clone()).unwrap();
+        let mut payload = vec![b'x'; 128 * 1024];
+        payload[0] = b'"';
+        payload[128 * 1024 - 1] = b'"';
+
+        let mut admitted_waiters = Vec::new();
+        for dev_idx in 1..=4_u8 {
+            let origin = rsi_api_protocol::CallOrigin::Device(AuthenticatedDevice {
+                id: DeviceId::from_bytes([dev_idx; 16]),
+                revoked: CancellationToken::new(),
+            });
+            for _ in 0..4 {
+                let inv = registry.admit(&ctrl_spec.call(), origin.clone()).unwrap();
+                let input = inv.input_budget().copy(&payload).unwrap();
+                admitted_waiters.push(inv.invoke(input));
+            }
+            // 5th on same device rejected (per-device Control limit = 4).
+            assert!(matches!(
+                registry.admit(&ctrl_spec.call(), origin),
+                Err(ApiError::Capacity)
+            ));
+        }
+        assert_eq!(admitted_waiters.len(), 16);
+        // 17th global Control call rejected (Host Control limit = 16, matching 2 MiB pool).
+        assert!(matches!(
+            registry.admit(&ctrl_spec.call(), rsi_api_protocol::CallOrigin::Local),
+            Err(ApiError::Capacity)
+        ));
+        gate.release.add_permits(16);
+        for waiter in admitted_waiters {
+            assert!(waiter.await.is_ok());
+        }
+        reg.close().await;
+        registry.close().await;
+    }
+
+    // Part B: Loopback ws:// and Production TLS wss:// (both HTTP/1.1 ALPN and HTTP/2 Extended CONNECT).
+    for tls in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("{}://{address}", if tls { "https" } else { "http" });
+        let execution = Execution::native(tokio::runtime::Handle::current());
+        let registry = Arc::new(ApiRegistry::new(execution.clone()));
+        let epoch = HostEpoch::from_bytes([7; 16]);
+        let connection = rsi_api::ConnectionApi::register(
+            registry.clone(),
+            registry.as_ref(),
+            EndpointId::from_bytes([6; 16]),
+            epoch.clone(),
+        )
+        .unwrap();
+
+        let mut ctrl_spec = spec("cancel_probe", OperationClass::Control, OperationEffect::Read);
+        ctrl_spec.maximum_request_bytes = 128 * 1024;
+        ctrl_spec.maximum_response_bytes = 128 * 1024;
+        let data_spec = OperationSpec {
+            maximum_response_bytes: 64 * 1024,
+            ..spec("busy_read", OperationClass::Data, OperationEffect::Read)
+        };
+        let stream_spec = OperationSpec {
+            maximum_response_bytes: 4096,
+            ..spec("firehose", OperationClass::Subscription, OperationEffect::Read)
+        };
+        let mutate_spec = spec("once_mut", OperationClass::Data, OperationEffect::Mutation);
+
+        let stream_dropped = Arc::new(AtomicUsize::new(0));
+        let mut_entered = Arc::new(Semaphore::new(0));
+        let mut_release = Arc::new(Semaphore::new(0));
+        let mut_executions = Arc::new(AtomicUsize::new(0));
+
+        let r1 = registry
+            .register(ctrl_spec.clone(), Arc::new(ExactControlEcho))
+            .unwrap();
+        let r2 = registry
+            .register(data_spec.clone(), Arc::new(BusyDataRead))
+            .unwrap();
+        let r3 = registry
+            .register(
+                stream_spec.clone(),
+                Arc::new(FastFirehose(stream_dropped.clone())),
+            )
+            .unwrap();
+        let r4 = registry
+            .register(
+                mutate_spec.clone(),
+                Arc::new(GatedMutation {
+                    entered: mut_entered.clone(),
+                    release: mut_release.clone(),
+                    executions: mut_executions.clone(),
+                }),
+            )
+            .unwrap();
+
+        let server = HttpServer::from_listener(
+            execution,
+            listener,
+            HttpConfig {
+                bind: address,
+                public_origin: origin.clone(),
+                tls: tls.then(tls_files),
+                allow_loopback_http: !tls,
+            },
+            HttpServices {
+                dispatch: registry.clone(),
+                authentication: Arc::new(MultiAuth::default()),
+                endpoint: EndpointId::from_bytes([6; 16]),
+                epoch: epoch.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        let stop = CancellationToken::new();
+        let server_task = tokio::spawn(server.serve(stop.clone()));
+
+        let ctrl_path = ctrl_spec.call().to_path();
+        let data_path = data_spec.call().to_path();
+        let stream_path = stream_spec.call().to_path();
+        let mutate_path = mutate_spec.call().to_path();
+
+        if !tls {
+            let (ws, resp) = tokio_tungstenite::client_async(
+                mux_ws_request(&origin, address, &epoch),
+                TcpStream::connect(address).await.unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), 101);
+            verify_mux_latency_and_semantics(
+                ws,
+                &ctrl_path,
+                &data_path,
+                &stream_path,
+                &mutate_path,
+                &stream_dropped,
+                &mut_entered,
+                &mut_release,
+                &mut_executions,
+                50.0,
+            )
+            .await;
+        } else {
+            // 1) TLS HTTP/1.1 ALPN wss:// upgrade
+            let connector_h1 = TlsConnector::from(tls_client_config(vec![b"http/1.1".to_vec()]));
+            let tcp = TcpStream::connect(address).await.unwrap();
+            let server_name = ServerName::try_from("127.0.0.1").unwrap();
+            let tls_stream = connector_h1.connect(server_name.clone(), tcp).await.unwrap();
+            let (ws_h1, resp_h1) = tokio_tungstenite::client_async(
+                mux_ws_request(&origin, address, &epoch),
+                tls_stream,
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp_h1.status(), 101);
+            verify_mux_latency_and_semantics(
+                ws_h1,
+                &ctrl_path,
+                &data_path,
+                &stream_path,
+                &mutate_path,
+                &stream_dropped,
+                &mut_entered,
+                &mut_release,
+                &mut_executions,
+                100.0,
+            )
+            .await;
+
+            // Reset counters for H2 Extended CONNECT leg
+            stream_dropped.store(0, Ordering::SeqCst);
+            mut_executions.store(0, Ordering::SeqCst);
+
+            // 2) TLS HTTP/2 Extended CONNECT (RFC 8441 `:protocol = websocket`)
+            let connector_h2 = TlsConnector::from(tls_client_config(vec![b"h2".to_vec()]));
+            let tcp_h2 = TcpStream::connect(address).await.unwrap();
+            let tls_h2 = connector_h2.connect(server_name, tcp_h2).await.unwrap();
+            assert_eq!(tls_h2.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+            let (mut sender, conn) = hyper::client::conn::http2::Builder::new(
+                hyper_util::rt::TokioExecutor::new(),
+            )
+            .handshake(hyper_util::rt::TokioIo::new(tls_h2))
+            .await
+            .unwrap();
+            let conn_task = tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            let preface = MuxPreface {
+                device: DeviceId::from_bytes([1; 16]),
+                epoch: epoch.clone(),
+            }
+            .encode();
+            let mut connect_req = http::Request::builder()
+                .method(http::Method::CONNECT)
+                .uri(format!("{origin}{MUX_PATH}"))
+                .header("origin", &origin)
+                .header("sec-fetch-site", "same-origin")
+                .header("cookie", browser_cookie(&origin, TOKEN))
+                .header("sec-websocket-protocol", &preface)
+                .body(http_body_util::Empty::<Bytes>::new())
+                .unwrap();
+            connect_req
+                .extensions_mut()
+                .insert(hyper::ext::Protocol::from_static("websocket"));
+            let mut resp_h2 = sender.send_request(connect_req).await.unwrap();
+            assert_eq!(resp_h2.status(), 200);
+            assert_eq!(resp_h2.headers()["sec-websocket-protocol"], preface);
+            let upgraded = hyper::upgrade::on(&mut resp_h2).await.unwrap();
+            let ws_h2 = WebSocketStream::from_raw_socket(
+                hyper_util::rt::TokioIo::new(upgraded),
+                Role::Client,
+                None,
+            )
+            .await;
+            verify_mux_latency_and_semantics(
+                ws_h2,
+                &ctrl_path,
+                &data_path,
+                &stream_path,
+                &mutate_path,
+                &stream_dropped,
+                &mut_entered,
+                &mut_release,
+                &mut_executions,
+                100.0,
+            )
+            .await;
+            conn_task.abort();
+        }
+
+        stop.cancel();
+        server_task.await.unwrap().unwrap();
+        r1.close().await;
+        r2.close().await;
+        r3.close().await;
+        r4.close().await;
+        connection.close().await;
+        registry.close().await;
+    }
+}
+
+#[derive(Debug)]
+struct GatedUploadHandler {
+    active: Arc<AtomicUsize>,
+    dropped_uncommitted: Arc<AtomicUsize>,
+    hold: Arc<Semaphore>,
+}
+
+#[derive(Debug)]
+struct GatedUploadSink {
+    bytes: u64,
+    output: FiniteResponseCapacity,
+    active: Arc<AtomicUsize>,
+    dropped_uncommitted: Arc<AtomicUsize>,
+    hold: Arc<Semaphore>,
+    committed: bool,
+}
+
+impl Drop for GatedUploadSink {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        if !self.committed {
+            self.dropped_uncommitted.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[async_trait]
+impl StreamingUploadSink for GatedUploadSink {
+    async fn write_chunk(&mut self, chunk: &[u8]) -> Result<()> {
+        assert!(chunk.len() <= 64 * 1024);
+        self.bytes += chunk.len() as u64;
+        self.hold.acquire().await.unwrap().forget();
+        Ok(())
+    }
+    async fn finish(mut self: Box<Self>) -> Result<RetainedBytes> {
+        self.committed = true;
+        let bytes = self.bytes;
+        let output = std::mem::replace(
+            &mut self.output,
+            FiniteResponseCapacity::Measured {
+                budget: rsi_api_protocol::ByteBudget::default(),
+                maximum: 0,
+            },
+        );
+        output.encode(&serde_json::json!({ "bytes": bytes }))
+    }
+}
+
+#[async_trait]
+impl StreamingUploadHandler for GatedUploadHandler {
+    async fn begin(
+        &self,
+        _: ApiContext,
+        _: StreamingUploadMetadata,
+        output: FiniteResponseCapacity,
+    ) -> Result<Box<dyn StreamingUploadSink>> {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(GatedUploadSink {
+            bytes: 0,
+            output,
+            active: self.active.clone(),
+            dropped_uncommitted: self.dropped_uncommitted.clone(),
+            hold: self.hold.clone(),
+            committed: false,
+        }))
+    }
+}
+
+#[tokio::test]
+async fn streaming_upload_http_quotas_and_32mib_ceiling() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let execution = Execution::native(tokio::runtime::Handle::current());
+    let registry = Arc::new(ApiRegistry::new(execution.clone()));
+    let epoch = HostEpoch::from_bytes([8; 16]);
+    let connection = rsi_api::ConnectionApi::register(
+        registry.clone(),
+        registry.as_ref(),
+        EndpointId::from_bytes([5; 16]),
+        epoch.clone(),
+    )
+    .unwrap();
+    let active = Arc::new(AtomicUsize::new(0));
+    let dropped_uncommitted = Arc::new(AtomicUsize::new(0));
+    let hold = Arc::new(Semaphore::new(0));
+    let server = HttpServer::from_listener(
+        execution,
+        listener,
+        HttpConfig {
+            bind: address,
+            public_origin: origin.clone(),
+            tls: None,
+            allow_loopback_http: true,
+        },
+        HttpServices {
+            dispatch: registry.clone(),
+            authentication: Arc::new(MultiAuth::default()),
+            endpoint: EndpointId::from_bytes([5; 16]),
+            epoch: epoch.clone(),
+        },
+    )
+    .await
+    .unwrap()
+    .with_streaming_upload(Arc::new(GatedUploadHandler {
+        active: active.clone(),
+        dropped_uncommitted: dropped_uncommitted.clone(),
+        hold: hold.clone(),
+    }));
+    let stop = CancellationToken::new();
+    let server_task = tokio::spawn(server.serve(stop.clone()));
+    let url = format!("{origin}/api/v2/media/publish-file");
+
+    // 1) Declared Content-Length > 32 MiB rejects immediately with 400 Invalid.
+    let mut raw_gt_32m = TcpStream::connect(address).await.unwrap();
+    raw_gt_32m
+        .write_all(
+            format!(
+                "POST /api/v2/media/publish-file HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nX-Rsi-Csrf: 1\r\nCookie: {}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nX-Rsi-Upload-Name: big.bin\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                browser_cookie(&origin, TOKEN),
+                epoch.as_str(),
+                32 * 1024 * 1024 + 1
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut resp_buf = vec![0; 512];
+    let n = raw_gt_32m.read(&mut resp_buf).await.unwrap();
+    let text = String::from_utf8_lossy(&resp_buf[..n]);
+    assert!(text.starts_with("HTTP/1.1 400 "), "{text}");
+
+    // 2) Per-credential-device limit = 2: open 2 in-flight uploads on TOKEN, 3rd gets 429 Capacity!
+    let mut held_uploads = Vec::new();
+    for _ in 0..2 {
+        let mut s = TcpStream::connect(address).await.unwrap();
+        s.write_all(
+            format!(
+                "POST /api/v2/media/publish-file HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nX-Rsi-Csrf: 1\r\nCookie: {}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nX-Rsi-Upload-Name: test.bin\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\nabcd",
+                browser_cookie(&origin, TOKEN),
+                epoch.as_str(),
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        held_uploads.push(s);
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while active.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let third = Harness::client()
+        .post(&url)
+        .header("origin", &origin)
+        .header("x-rsi-csrf", "1")
+        .header("cookie", browser_cookie(&origin, TOKEN))
+        .header("x-rsi-wire-version", "2")
+        .header("x-rsi-host-epoch", epoch.as_str())
+        .header("x-rsi-upload-name", "third.bin")
+        .header("content-type", "application/octet-stream")
+        .body("hello")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(third.status(), 429);
+
+    // Aborting in-flight uploads cleans up uncommitted sinks and frees device quota.
+    drop(held_uploads);
+    hold.add_permits(16);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while dropped_uncommitted.load(Ordering::SeqCst) < 2 || active.load(Ordering::SeqCst) != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let ok_resp = Harness::client()
+        .post(&url)
+        .header("origin", &origin)
+        .header("x-rsi-csrf", "1")
+        .header("cookie", browser_cookie(&origin, TOKEN))
+        .header("x-rsi-wire-version", "2")
+        .header("x-rsi-host-epoch", epoch.as_str())
+        .header("x-rsi-upload-name", "hello%20world.txt")
+        .header("content-type", "application/octet-stream")
+        .body(vec![b'z'; 100 * 1024])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), 200);
+    let json: serde_json::Value = serde_json::from_slice(&ok_resp.bytes().await.unwrap()).unwrap();
+    assert_eq!(json["bytes"], 100 * 1024);
+
+    stop.cancel();
+    server_task.await.unwrap().unwrap();
+    connection.close().await;
+    registry.close().await;
+}

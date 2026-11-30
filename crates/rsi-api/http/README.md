@@ -204,7 +204,26 @@ disconnect, revocation, retirement and listener shutdown cancel the read and
 release them. There is no reconnect or replay. The handshake/input deadline is
 15 seconds, writes retain the existing bounded-write deadline, and idle admitted
 subscriptions have no read deadline. TLS browser traffic continues to require
-HTTP/2 and does not use this loopback-only transport.
+HTTP/2 for single-stream subscriptions and does not use the legacy `rsi-stream-v1`
+loopback-only transport.
+
+`/api/v2/mux` upgrades an authenticated browser WebSocket over both loopback HTTP/1.1
+(`ws://`) and production TLS (`wss://`, via HTTP/1.1 ALPN upgrade or HTTP/2 Extended
+CONNECT) using the closed `rsi-mux-v1` subprotocol. It enforces exact Host/Origin,
+same-origin Fetch Metadata when present, the HttpOnly (`Secure` under TLS) device
+cookie, and HostEpoch fencing, and preserves `ApiContext { origin, credential_id, retiring }`
+through `admit_with_browser_owner`. Each multiplexed socket admits at most 4 Control,
+8 Data, and 12 Subscription operations concurrently, maintains an 8-item pull-credit
+window per subscription, drains Control frames at priority before Data/Subscription
+frames, coalesces ready Data/Subscription frames within 64 KiB / 2 ms, cancels
+incomplete pre-dispatch calls on `AbortPending` while reporting post-dispatch lost
+mutations as `OutcomeUnknown`, and carries raw UTF-8 JSON and binary slices verbatim.
+
+When `StreamingUploadContract` is supplied, `POST /api/v2/media/publish-file` accepts
+authenticated `application/octet-stream` uploads (`X-Rsi-Csrf: 1` for cookie callers,
+`X-Rsi-Upload-Name`, optional `X-Rsi-Session-Id`) streamed in 64 KiB chunks with a
+32 MiB ceiling, 60-second chunk progress deadline, and concurrent active stream limits
+of 8 per Host and 2 per `credential_origin()` device.
 
 `connection/describe/1`, `connection/operations/1` and `connection/operation/1` are ordinary registered read
 operations owned by the independent API connection plugin. The HTTP listener

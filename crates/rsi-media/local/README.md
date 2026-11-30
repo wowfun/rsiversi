@@ -26,6 +26,14 @@ performs no I/O. It does not promise access from another execution environment.
 This read-only namespace does not require the private-writer DACL or exclusive
 namespace pin used by the image publisher below, and never changes permissions.
 
+`LocalAttachmentWriterFactory` (`LocalAttachmentWriter`) publishes verbatim files
+into that same `files/<first two digest characters>/<digest>/<portable filename>`
+namespace via private `.staging/` temporary files in 64 KiB chunks while computing
+SHA-256 incrementally, enforcing a 32 MiB per-file limit and a 2 GiB / 4,096-digest
+store limit, cleaning orphaned `.staging/` files under an exclusive lock at startup
+and immediately unlinking incomplete files on drop or cancellation, then fsyncing
+and atomically hard-linking completed files into place to return `FileRef`.
+
 Factory preparation preserves malformed configuration as `MetaError::InvalidInput`
 and reports unavailable native capability as `MetaError::Activation`, the Meta
 category for plugin preparation and activation failure.

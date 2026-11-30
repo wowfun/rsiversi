@@ -23,22 +23,27 @@ pub(crate) enum Access {
     #[cfg(any(unix, windows))]
     Local(LocalCompatibilityKey),
 }
+#[derive(Clone)]
 pub(crate) struct Caller {
     pub origin: CallOrigin,
     pub revoked: CancellationToken,
 }
 impl crate::server::State {
-    pub(super) async fn browser_principal(&self) -> Result<DeviceId> {
+    pub(super) fn default_browser_principal(endpoint: &rsi_api_protocol::EndpointId) -> DeviceId {
         use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"rsi.http.browser-owner\0");
+        hash.update(endpoint.as_str().as_bytes());
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&hash.finalize()[..16]);
+        DeviceId::from_bytes(bytes)
+    }
+
+    pub(super) async fn browser_principal(&self) -> Result<DeviceId> {
         if let Some(owner) = &self.browser_owner {
             owner.owner_id().await
         } else {
-            let mut hash = Sha256::new();
-            hash.update(b"rsi.http.browser-owner\0");
-            hash.update(self.endpoint.as_str().as_bytes());
-            let mut bytes = [0; 16];
-            bytes.copy_from_slice(&hash.finalize()[..16]);
-            Ok(DeviceId::from_bytes(bytes))
+            Ok(self.fallback_browser_principal.clone())
         }
     }
 }
@@ -159,9 +164,20 @@ impl Access {
         headers: &http::HeaderMap,
         expected: &DeviceId,
     ) -> Result<Caller> {
+        let (policy, _) = self.remote()?;
+        if policy.secure {
+            return Err(ApiError::Unauthorized);
+        }
+        self.authenticate_mux_socket(headers, expected)
+    }
+
+    pub fn authenticate_mux_socket(
+        &self,
+        headers: &http::HeaderMap,
+        expected: &DeviceId,
+    ) -> Result<Caller> {
         let (policy, authentication) = self.remote()?;
-        if policy.secure
-            || one(headers, "origin")? != Some(policy.origin.as_str())
+        if one(headers, "origin")? != Some(policy.origin.as_str())
             || one(headers, "authorization")?.is_some()
         {
             return Err(ApiError::Unauthorized);

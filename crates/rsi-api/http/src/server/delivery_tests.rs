@@ -68,7 +68,7 @@ async fn request_with_connection(
     )));
     let connection = if close { "Connection: close\r\n" } else { "" };
     let request = format!(
-        "POST /api/v2/rsi-api-protocol/5/{path}/1/read HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\n{connection}Content-Length: {}\r\n\r\n{body}",
+        "POST /api/v2/rsi-api-protocol/6/{path}/1/read HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\n{connection}Content-Length: {}\r\n\r\n{body}",
         state.epoch.as_str(),
         body.len()
     );
@@ -129,11 +129,15 @@ async fn verify() {
             Arc::new(LargeReply),
         )
         .unwrap();
+    let fallback_browser_principal = State::default_browser_principal(&endpoint);
     let state = Arc::new(State {
         assets: None,
         upstream: None,
         bootstrap: None,
         browser_owner: None,
+        fallback_browser_principal,
+        streaming_upload: None,
+        upload_quotas: Arc::default(),
         asset_deliveries: Arc::new(Semaphore::new(8)),
         diagnostics: crate::HttpDiagnostics::default(),
         dispatch: registry.clone(),
@@ -149,7 +153,7 @@ async fn verify() {
     });
     let mut tasks = Vec::new();
     let mut peers = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..8 {
         let mut peer = request(&state, "test/large", "{}", &mut tasks).await;
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {
@@ -193,7 +197,7 @@ async fn verify() {
     for idx in 0..10 {
         let close_hdr = if idx == 9 { "Connection: close\r\n" } else { "" };
         let req = format!(
-            "POST /api/v2/rsi-api-protocol/5/connection/operations/1/read HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\n{close_hdr}Content-Length: 2\r\n\r\n{{}}",
+            "POST /api/v2/rsi-api-protocol/6/connection/operations/1/read HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\n{close_hdr}Content-Length: 2\r\n\r\n{{}}",
             state.epoch.as_str()
         );
         peer.write_all(req.as_bytes()).await.unwrap();

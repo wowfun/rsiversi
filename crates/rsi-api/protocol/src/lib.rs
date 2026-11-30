@@ -11,10 +11,12 @@ mod call;
 mod client;
 mod identity;
 mod json;
+pub mod mux;
 pub mod portable;
 mod schema;
 mod service;
 mod stream;
+mod upload;
 pub use authentication::*;
 pub use budget::{
     ByteAccumulator, ByteAdmission, ByteBudget, ByteReceiver, ByteReservation, RetainedBytes,
@@ -27,6 +29,7 @@ pub use json::{call_json, json_handler};
 pub use schema::{ProtocolDescriptor, connection_protocol};
 pub use service::*;
 pub use stream::supervised_stream;
+pub use upload::*;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

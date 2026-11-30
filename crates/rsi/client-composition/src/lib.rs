@@ -20,6 +20,7 @@ pub fn domain_clients(platform: &str) -> rsi_host::Result<(HostBuilder, Vec<Prof
     builder.register_local_contract::<rsi_settings_protocol::SettingsAccessContract>()?;
     builder.register_local_contract::<rsi_media_protocol::MediaContract>()?;
     builder.register_local_contract::<rsi_media_protocol::MediaReadContract>()?;
+    builder.register_local_contract::<rsi_media_protocol::FilePublishContract>()?;
     builder.register_local_contract::<rsi_directory_picker_api::ClientContract>()?;
     builder.register_local_contract::<rsi_workspace_default_api::ClientContract>()?;
     let factories: [(&str, Arc<dyn PluginFactory>); 10] = [

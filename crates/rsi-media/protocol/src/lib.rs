@@ -11,7 +11,11 @@ use std::fmt;
 use thiserror::Error;
 
 mod files;
-pub use files::{FileRead, FileReadContract, FileRef};
+pub use files::{
+    FilePublish, FilePublishContract, FilePublishOptions, FilePublishSink, FileRead,
+    FileReadContract, FileRef, MAXIMUM_FILE_ATTACHMENT_BYTES, MAXIMUM_FILE_ATTACHMENT_OBJECTS,
+    MAXIMUM_FILE_ATTACHMENT_STORE_BYTES,
+};
 
 /// Maximum accepted source image bytes.
 pub const MAXIMUM_IMAGE_INPUT_BYTES: usize = 256 * 1024 * 1024;

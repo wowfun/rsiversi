@@ -22,17 +22,21 @@ collection are outside the current contract.
 Verbatim file attachments have a separate `FileRef`: the SHA-256 of the exact
 bytes, a portable leaf filename, and the exact length. They do not pass through
 image codecs. `FileRead` verifies a published object with bounded working memory
-and resolves its local read path without loading its contents. An uploader owns
-publication; successful verification does not copy or republish the object.
-The [local reader](local/README.md) consumes an explicit immutable file namespace.
+and resolves its local read path without loading its contents. `FilePublish`
+publishes verbatim files into `{data}/attachments/files/<shard>/<sha256>/<name>`
+via private `.staging/` temporary files with a 32 MiB per-file ceiling and a
+2 GiB / 4,096-object namespace cap; successful verification does not copy or republish the object.
+The [local reader and writer](local/README.md) consume an explicit immutable file namespace.
 The same profile mount can supply already normalized image objects. Media
 reads preserve the publisher's exact encoded bytes and identity across Session
 admission, provider preparation and recovery.
 File references do not grant filesystem access or select a filesystem root.
 
-The ordinary Media API endpoint and client plugins expose independent import
-and canonical-reference reads. Remote upload is bounded to a 64 MiB frame,
-including import options; the canonical image bound remains 32 MiB.
+The ordinary Media API endpoint and client plugins expose independent import,
+canonical-reference reads, and verbatim file publication (`media/publish-file/1`
+plus streaming HTTP `POST /api/v2/media/publish-file`). Remote image upload is bounded to a 64 MiB frame,
+including import options; the canonical image bound remains 32 MiB, and verbatim
+file publication is bounded to 32 MiB per file.
 `media/import/2` carries a two-byte big-endian options length, up to 1024 bytes
 of JSON `ImageImportOptions`, followed by the source bytes. Reads remain version 1.
 

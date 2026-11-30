@@ -15,15 +15,20 @@ pub use plugin::{MediaApiFactory, MediaClientFactory};
 use async_trait::async_trait;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistration,
-    ApiResponseCapacity, ByteBudget, RetainedBytes,
+    ApiResponseCapacity, ByteBudget, FiniteResponseCapacity, RetainedBytes, StreamingUploadHandler,
+    StreamingUploadMetadata, StreamingUploadSink,
 };
-use rsi_media_protocol::{MAXIMUM_IMAGE_DESCRIPTOR_BYTES, Media, MediaRef};
+use rsi_media_protocol::{
+    FilePublish, FilePublishOptions, FilePublishSink, MAXIMUM_IMAGE_DESCRIPTOR_BYTES, Media,
+    MediaError, MediaRef,
+};
 use std::sync::Arc;
 use wire::map_failure;
 
 #[derive(Debug)]
 struct Handler {
     media: Arc<dyn Media>,
+    files: Option<Arc<dyn FilePublish>>,
     operation: Operation,
     scratch: ByteBudget,
 }
@@ -83,6 +88,29 @@ impl ApiHandler for Handler {
                     )),
                 }
             }
+            Operation::PublishFile => {
+                let (source, options) = wire::parse_publish_file(&input.into_bytes())?;
+                let Some(ref publisher) = self.files else {
+                    return Err(ApiError::Domain(
+                        capacity
+                            .encode(&map_failure(MediaError::Unsupported(
+                                "verbatim file publisher unavailable".into(),
+                            ))?)
+                            .map_err(encoding_failed)?,
+                    ));
+                };
+                match publisher.publish_bytes(options, &source).await {
+                    Ok(reference) => Ok(ApiOutput::Reply(ApiMessage {
+                        json: capacity.encode(&reference).map_err(encoding_failed)?,
+                        binary: None,
+                    })),
+                    Err(error) => Err(ApiError::Domain(
+                        capacity
+                            .encode(&map_failure(error)?)
+                            .map_err(encoding_failed)?,
+                    )),
+                }
+            }
         }
     }
 }
@@ -90,7 +118,64 @@ fn encoding_failed(_: ApiError) -> ApiError {
     ApiError::Backend("Media result encoding failed".into())
 }
 
-/// Owns the independent import and read operation registrations.
+fn map_streaming_error(error: MediaError) -> ApiError {
+    match error {
+        MediaError::Api(api) => api,
+        MediaError::InvalidInput(msg) => ApiError::Invalid(msg),
+        MediaError::AdmissionFull(_) => ApiError::Capacity,
+        MediaError::Unsupported(_) => ApiError::Unavailable,
+        MediaError::Io(msg) | MediaError::Corrupt(msg) | MediaError::Codec(msg) => {
+            ApiError::Backend(msg)
+        }
+        MediaError::NotFound(_) => ApiError::Unavailable,
+    }
+}
+
+#[derive(Debug)]
+struct HttpFileUploadHandler {
+    files: Arc<dyn FilePublish>,
+}
+
+#[derive(Debug)]
+struct HttpFileUploadSink {
+    sink: Box<dyn FilePublishSink>,
+    output: FiniteResponseCapacity,
+}
+
+#[async_trait]
+impl StreamingUploadSink for HttpFileUploadSink {
+    async fn write_chunk(&mut self, chunk: &[u8]) -> rsi_api_protocol::Result<()> {
+        self.sink.write_chunk(chunk).await.map_err(map_streaming_error)
+    }
+
+    async fn finish(self: Box<Self>) -> rsi_api_protocol::Result<RetainedBytes> {
+        let reference = self.sink.finish().await.map_err(map_streaming_error)?;
+        self.output.encode(&reference).map_err(encoding_failed)
+    }
+}
+
+#[async_trait]
+impl StreamingUploadHandler for HttpFileUploadHandler {
+    async fn begin(
+        &self,
+        _: ApiContext,
+        metadata: StreamingUploadMetadata,
+        output: FiniteResponseCapacity,
+    ) -> rsi_api_protocol::Result<Box<dyn StreamingUploadSink>> {
+        let options = FilePublishOptions {
+            name: metadata.file_name,
+            session_id: metadata.session_id,
+        };
+        let sink = self
+            .files
+            .begin_publish(options, metadata.content_length)
+            .await
+            .map_err(map_streaming_error)?;
+        Ok(Box::new(HttpFileUploadSink { sink, output }))
+    }
+}
+
+/// Owns the independent import, read, and verbatim file publication operation registrations.
 #[derive(Debug)]
 pub struct MediaApi {
     registrations: Vec<ApiRegistration>,
@@ -101,13 +186,23 @@ impl MediaApi {
         registrar: &dyn ApiRegistrar,
         media: Arc<dyn Media>,
     ) -> rsi_api_protocol::Result<Self> {
+        Self::register_with_files(registrar, media, None)
+    }
+
+    /// Registers domain-owned Media operations along with an optional verbatim file publisher.
+    pub fn register_with_files(
+        registrar: &dyn ApiRegistrar,
+        media: Arc<dyn Media>,
+        files: Option<Arc<dyn FilePublish>>,
+    ) -> rsi_api_protocol::Result<Self> {
         let scratch = ByteBudget::default();
         let mut registrations = Vec::new();
-        for (operation, media) in Operation::ALL.into_iter().zip([media.clone(), media]) {
+        for operation in Operation::ALL {
             registrations.push(registrar.register(
                 operation.spec(),
                 Arc::new(Handler {
-                    media,
+                    media: media.clone(),
+                    files: files.clone(),
                     operation,
                     scratch: scratch.clone(),
                 }),
@@ -115,7 +210,14 @@ impl MediaApi {
         }
         Ok(Self { registrations })
     }
-    /// Retires both operations and waits for admitted publication work to settle.
+
+    /// Constructs the chunked HTTP upload adapter for `POST /api/v2/media/publish-file`.
+    #[must_use]
+    pub fn streaming_upload_handler(files: Arc<dyn FilePublish>) -> Arc<dyn StreamingUploadHandler> {
+        Arc::new(HttpFileUploadHandler { files })
+    }
+
+    /// Retires all Media operations and waits for admitted publication work to settle.
     pub async fn close(self) {
         futures_util::future::join_all(self.registrations.into_iter().map(ApiRegistration::close))
             .await;

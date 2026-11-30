@@ -34,12 +34,16 @@ impl LocalHttpService {
         if description.wire_version != rsi_api_protocol::API_WIRE_VERSION {
             return Err(ApiError::Unavailable);
         }
+        let fallback_browser_principal = State::default_browser_principal(&description.endpoint_id);
         Ok(Self {
             state: Arc::new(State {
                 assets: None,
                 upstream: None,
                 bootstrap: None,
                 browser_owner: None,
+                fallback_browser_principal,
+                streaming_upload: None,
+                upload_quotas: Arc::default(),
                 asset_deliveries: Arc::new(Semaphore::new(8)),
                 diagnostics: crate::HttpDiagnostics::default(),
                 dispatch,

@@ -92,6 +92,13 @@ impl ApiClient for Connection {
                 Ok(reply)
             };
         }
+        if operation.id.name() == "publish-file" {
+            return if matches!(self.corruption, Corruption::LostImportReply) {
+                Err(ApiError::OutcomeUnknown)
+            } else {
+                Ok(reply)
+            };
+        }
         let ApiOutput::Reply(mut message) = reply else {
             panic!("finite Media reply")
         };
@@ -408,4 +415,165 @@ async fn reply_loss_does_not_replay_and_bad_read_metadata_or_bytes_never_escape(
         MediaError::NotFound(unknown.id)
     );
     assert!(server.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn publish_file_quotas_and_cleanup() {
+    use rsi_media_local::{
+        LocalAttachmentReader, LocalAttachmentWriter, LocalAttachmentWriterConfig,
+    };
+    use rsi_media_protocol::{FilePublish as _, FilePublishOptions, FileRead as _};
+
+    let temp = tempfile::tempdir().unwrap();
+    let att_root = temp.path().join("attachments");
+
+    // Seed an orphaned crash file inside `.staging/` before any writer opens it.
+    let staging_dir = att_root.join(".staging");
+    std::fs::create_dir_all(&staging_dir).unwrap();
+    let orphan = staging_dir.join(".upload.999999.0.tmp");
+    std::fs::write(&orphan, b"crashed staging residue").unwrap();
+    assert!(orphan.exists());
+
+    // Open writer with tight deterministic store caps (256 KiB / 2 distinct objects).
+    let writer = Arc::new(
+        LocalAttachmentWriter::open_with_limits(LocalAttachmentWriterConfig {
+            root: att_root.clone(),
+            maximum_store_bytes: Some(256 * 1024),
+            maximum_objects: Some(2),
+        })
+        .await
+        .unwrap(),
+    );
+    let reader = LocalAttachmentReader::open(att_root.clone()).await.unwrap();
+
+    // Startup sweep must have removed the orphaned `.tmp` file under exclusive lock.
+    assert!(!orphan.exists(), "startup sweep must remove orphaned staging file");
+
+    // 1. Mid-stream abort/drop leaves zero `.tmp` residue and zero reserved bytes.
+    {
+        let mut aborted_sink = writer
+            .begin_publish(
+                FilePublishOptions {
+                    name: "partial.bin".into(),
+                    session_id: Some("sess-1".into()),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        aborted_sink.write_chunk(&vec![0xab; 64 * 1024]).await.unwrap();
+        drop(aborted_sink);
+    }
+    let tmp_count = std::fs::read_dir(&staging_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "tmp"))
+        .count();
+    assert_eq!(tmp_count, 0, "aborted sink must unlink its staging file");
+
+    // 2. Wire MediaApi + MediaClient with FilePublish and verify >32 MiB rejection + CAS deduplication + quotas.
+    let media_root = temp.path().join("media");
+    let srv = server(&media_root).await;
+    let media_svc = srv.root().lookup_local::<MediaContract>().unwrap();
+    let rt = Runtime::default();
+    rt.root()
+        .apply(linked("api", Arc::new(rsi_api::ApiFactory)), Value::Null)
+        .await
+        .unwrap();
+    let registrar = rt.root().lookup_local::<ApiRegistrarContract>().unwrap();
+    let dispatch = rt.root().lookup_local::<ApiDispatchContract>().unwrap();
+    let api = MediaApi::register_with_files(registrar.as_ref(), media_svc, Some(writer.clone()))
+        .unwrap();
+    let client = MediaClient::new(Arc::new(Connection::new(dispatch, Corruption::None)));
+
+    // Single file > 32 MiB declared length rejects as InvalidInput.
+    assert!(matches!(
+        writer
+            .begin_publish(
+                FilePublishOptions {
+                    name: "too_large.bin".into(),
+                    session_id: None,
+                },
+                Some(rsi_media_protocol::MAXIMUM_FILE_ATTACHMENT_BYTES + 1),
+            )
+            .await,
+        Err(MediaError::InvalidInput(_))
+    ));
+
+    // Publish object #1 (150 KiB across multiple 64 KiB chunks) via MediaClient (`media/publish-file/1`).
+    let payload_one = vec![1_u8; 150 * 1024];
+    let ref_one = client
+        .publish_bytes(
+            FilePublishOptions {
+                name: "report.pdf".into(),
+                session_id: Some("sess-1".into()),
+            },
+            &payload_one,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ref_one.bytes(), payload_one.len() as u64);
+    assert_eq!(ref_one.name(), "report.pdf");
+    reader.verify(&ref_one).await.unwrap();
+
+    // Exceeding 256 KiB store cap (150 KiB + 120 KiB > 256 KiB) rejects with AdmissionFull (`Capacity`).
+    let too_big_for_store = vec![2_u8; 120 * 1024];
+    assert!(matches!(
+        client
+            .publish_bytes(
+                FilePublishOptions {
+                    name: "overflow.bin".into(),
+                    session_id: None,
+                },
+                &too_big_for_store,
+            )
+            .await,
+        Err(MediaError::AdmissionFull(_))
+    ));
+
+    // Publish object #2 (50 KiB -> total 200 KiB <= 256 KiB, objects = 2).
+    let payload_two = vec![3_u8; 50 * 1024];
+    let ref_two = client
+        .publish_bytes(
+            FilePublishOptions {
+                name: "notes.txt".into(),
+                session_id: None,
+            },
+            &payload_two,
+        )
+        .await
+        .unwrap();
+    reader.verify(&ref_two).await.unwrap();
+
+    // Re-publishing identical bytes under a new filename alias succeeds idempotently without consuming a 3rd object slot!
+    let ref_one_alias = client
+        .publish_bytes(
+            FilePublishOptions {
+                name: "report-copy.pdf".into(),
+                session_id: None,
+            },
+            &payload_one,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ref_one_alias.id(), ref_one.id());
+    reader.verify(&ref_one_alias).await.unwrap();
+
+    // Distinct 3rd object rejects against the 2-object ceiling (`AdmissionFull`).
+    assert!(matches!(
+        client
+            .publish_bytes(
+                FilePublishOptions {
+                    name: "third.txt".into(),
+                    session_id: None,
+                },
+                b"distinct third digest",
+            )
+            .await,
+        Err(MediaError::AdmissionFull(_))
+    ));
+
+    api.close().await;
+    assert!(rt.shutdown().await.is_clean());
+    assert!(srv.shutdown().await.is_clean());
 }

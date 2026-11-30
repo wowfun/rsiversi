@@ -34,7 +34,7 @@ async fn single_key_discovery_remains_available_when_data_is_full() {
         rsi_api_protocol::HostEpoch::from_bytes([2; 16]),
     )
     .unwrap();
-    let held: Vec<_> = (0..16)
+    let held: Vec<_> = (0..32)
         .map(|_| registry.admit(&data.call(), CallOrigin::Local).unwrap())
         .collect();
     assert!(matches!(
@@ -260,7 +260,7 @@ async fn policy_changes_do_not_change_call_identity_or_require_dummy_admission()
     host.access = rsi_api_protocol::OperationAccess::Local;
     let registration = registry.register(host.clone(), Gate::new()).unwrap();
     let mut held = Vec::new();
-    for _ in 0..16 {
+    for _ in 0..32 {
         held.push(registry.admit(&client.call(), CallOrigin::Local).unwrap());
     }
     assert!(matches!(
@@ -393,7 +393,7 @@ async fn mutation_starts_before_waiter_poll_and_retirement_drains_it() {
 async fn delivery_admission_lasts_to_last_clone_without_delaying_registration_retirement() {
     let registry = registry();
     let gate = Gate::new();
-    gate.release.add_permits(4);
+    gate.release.add_permits(8);
     let operation = spec("delivery", OperationClass::Data, OperationEffect::Read);
     let registration = registry.register(operation.clone(), gate.clone()).unwrap();
     let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
@@ -401,7 +401,7 @@ async fn delivery_admission_lasts_to_last_clone_without_delaying_registration_re
         revoked: tokio_util::sync::CancellationToken::new(),
     });
     let mut deliveries = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..8 {
         let invocation = registry.admit(&operation.call(), origin.clone()).unwrap();
         deliveries.push(invocation.retain_admission());
         let input = invocation.input_budget().copy(b"null").unwrap();
@@ -448,8 +448,8 @@ async fn device_finite_quotas_and_shared_subscription_slots_preserve_independent
     let gate = Gate::new();
     for (class, global, device) in [
         (OperationClass::Control, 16, 4),
-        (OperationClass::Data, 16, 4),
-        (OperationClass::Subscription, 64, 64),
+        (OperationClass::Data, 32, 8),
+        (OperationClass::Subscription, 64, 16),
     ] {
         let operation = spec("quota", class, OperationEffect::Read);
         let registration = registry.register(operation.clone(), gate.clone()).unwrap();
@@ -469,13 +469,6 @@ async fn device_finite_quotas_and_shared_subscription_slots_preserve_independent
             id: DeviceId::parse("b".repeat(32)).unwrap(),
             revoked: tokio_util::sync::CancellationToken::new(),
         });
-        if class == OperationClass::Subscription {
-            assert!(matches!(
-                registry.admit(&operation.call(), other.clone()),
-                Err(ApiError::Capacity)
-            ));
-            admitted.pop();
-        }
         admitted.push(registry.admit(&operation.call(), other).unwrap());
         for _ in admitted.len()..global {
             admitted.push(
@@ -522,17 +515,17 @@ async fn disconnected_mutations_retain_device_admission_until_actual_completion(
         id: DeviceId::parse("a".repeat(32)).unwrap(),
         revoked: tokio_util::sync::CancellationToken::new(),
     });
-    for _ in 0..4 {
+    for _ in 0..8 {
         drop(start(&registry, &operation, origin.clone()));
     }
-    gate.entered.acquire_many(4).await.unwrap().forget();
+    gate.entered.acquire_many(8).await.unwrap().forget();
     assert!(matches!(
         registry.admit(&operation.call(), origin.clone()),
         Err(ApiError::Capacity)
     ));
-    gate.release.add_permits(4);
+    gate.release.add_permits(8);
     registration.close().await;
-    assert_eq!(gate.completed.load(Ordering::SeqCst), 4);
+    assert_eq!(gate.completed.load(Ordering::SeqCst), 8);
     let replacement = registry.register(operation.clone(), gate).unwrap();
     for _ in 0..8 {
         drop(registry.admit(&operation.call(), origin.clone()).unwrap());

@@ -2,9 +2,14 @@
 
 The [Media contract](../protocol/README.md) owns the shared domain types and semantics.
 
-Ordinary endpoint and client plugins expose `media/import/2` and `media/read/1`.
+Ordinary endpoint and client plugins expose `media/import/2`, `media/read/1`,
+and `media/publish-file/1` (plus `StreamingUploadContract` for chunked HTTP
+`POST /api/v2/media/publish-file` when `FilePublishContract` is present).
 Import accepts the bounded options-and-source frame defined by the [family contract](../README.md), at most 64 MiB in total; the Media service
 owns raster decoding, canonicalization, digest calculation and publication.
+`media/publish-file/1` accepts a bounded options-and-verbatim-file frame (at most
+32 MiB file bytes plus 1 KiB options) or streams 64 KiB chunks directly through
+`FilePublish`, returning the published `FileRef`.
 The client reserves the exact frame length on the Data lane before copying the
 source into the outgoing frame. The frame keeps that reservation through dispatch.
 Read accepts an exact canonical `MediaRef` and returns that metadata plus the

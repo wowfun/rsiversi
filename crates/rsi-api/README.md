@@ -55,11 +55,11 @@ mutation becomes an executor-owned job when its admitted invocation is called,
 even if its response future is never polled. A request still being received has
 not started mutation work and must be cancelled when its registration retires.
 
-Global admission has independent limits of 16 controls, 16 data calls and 64
-subscriptions. Each authenticated device can occupy four control and four data
-slots. Subscriptions share available Host slots across callers. Releasing a
-subscription makes its slot available to any authorized caller. All callers
-obey the global limits. Device counters exist only during finite calls. The registry holds at most 2,048 operation registrations,
+Global admission has independent limits of 16 controls, 32 data calls and 64
+subscriptions. Each authenticated device can occupy four control, eight data and
+sixteen subscription slots. Releasing a subscription makes its slot available to
+any authorized caller. All callers obey the global limits. Device counters exist
+only while calls or subscriptions are active. The registry holds at most 2,048 operation registrations,
 including retired registrations that still own work. There is no waiting queue.
 Input and output each have separate retention pools: 2 MiB for controls and
 64 MiB for each data/subscription lane. Finite

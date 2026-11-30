@@ -1828,6 +1828,12 @@ fn register_runtime_factories(
     )?;
     register(
         builder,
+        "rsi.media.attachments.writer",
+        UpdateMode::RestartRequired,
+        rsi_media_local::LocalAttachmentWriterFactory,
+    )?;
+    register(
+        builder,
         MEDIA_FACTORY,
         UpdateMode::Replayable,
         rsi_media::MediaFactory,
@@ -2109,6 +2115,7 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<MediaContract>()?;
     builder.register_local_contract::<MediaReadContract>()?;
     builder.register_local_contract::<rsi_media_protocol::FileReadContract>()?;
+    builder.register_local_contract::<rsi_media_protocol::FilePublishContract>()?;
     builder.register_local_contract::<rsi_media_protocol::PublishedImagesContract>()?;
     builder.register_local_contract::<ApprovalContract>()?;
     builder.register_local_contract::<ApprovalAnswerersContract>()?;
@@ -2214,6 +2221,11 @@ fn base_fragment(
         ProfileEntry::new(
             "rsi-media-attachments",
             "rsi.media.attachments.local",
+            json!({ "root": paths.data().join("attachments") }),
+        ),
+        ProfileEntry::new(
+            "rsi-media-attachments-writer",
+            "rsi.media.attachments.writer",
             json!({ "root": paths.data().join("attachments") }),
         ),
         ProfileEntry::new("rsi-media", MEDIA_FACTORY, Value::Null),

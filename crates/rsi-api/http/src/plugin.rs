@@ -153,6 +153,10 @@ async fn activate(
     .map_err(|error| MetaError::Activation(error.to_string()))?;
     let mut server = server;
     server.set_browser_owner(plan.context().lookup_local::<crate::BrowserOwnerContract>());
+    server.set_streaming_upload(
+        plan.context()
+            .lookup_local::<rsi_api_protocol::StreamingUploadContract>(),
+    );
     let server = if let Some(assets) = assets {
         server.with_assets(assets)
     } else {

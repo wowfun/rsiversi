@@ -79,6 +79,40 @@ fn reserved_name(name: &str) -> bool {
         )
 }
 
+/// Maximum verbatim file attachment bytes accepted for publication (`32 MiB`).
+pub const MAXIMUM_FILE_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum aggregate bytes retained across `{data}/attachments/files/` (`2 GiB`).
+pub const MAXIMUM_FILE_ATTACHMENT_STORE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Maximum distinct SHA-256 file objects retained in `{data}/attachments/files/` (`4,096`).
+pub const MAXIMUM_FILE_ATTACHMENT_OBJECTS: usize = 4_096;
+
+/// Metadata supplied when publishing a verbatim file attachment.
+#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilePublishOptions {
+    /// Portable leaf filename for display and storage.
+    pub name: String,
+    /// Optional target Session identifier for caller diagnostics/scoping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+impl FilePublishOptions {
+    /// Validates options and ensures `name` satisfies [`FileRef`] portable leaf rules.
+    pub fn validate(&self) -> Result<()> {
+        let dummy = MediaId::new("0".repeat(64)).expect("valid zero digest");
+        FileRef::new(dummy, &self.name, 0)?;
+        if let Some(ref sid) = self.session_id
+            && (sid.is_empty() || sid.len() > 128 || sid.chars().any(char::is_control))
+        {
+            return Err(MediaError::InvalidInput(
+                "invalid file publish session_id".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Read-only access to already published immutable file attachments.
 #[async_trait]
 pub trait FileRead: fmt::Debug + Send + Sync + 'static {
@@ -88,10 +122,49 @@ pub trait FileRead: fmt::Debug + Send + Sync + 'static {
     fn local_path(&self, reference: &FileRef) -> Option<PathBuf>;
 }
 
+/// Incremental chunk sink for streaming verbatim file publication; drop unlinks staging state.
+#[async_trait]
+pub trait FilePublishSink: fmt::Debug + Send + 'static {
+    /// Writes up to 64 KiB of file bytes and updates the incremental SHA-256 state.
+    async fn write_chunk(&mut self, chunk: &[u8]) -> Result<()>;
+    /// Syncs, atomically links the immutable object into `files/`, and returns [`FileRef`].
+    async fn finish(self: Box<Self>) -> Result<FileRef>;
+}
+
+/// Publisher for immutable verbatim file attachments in `{data}/attachments/files/`.
+#[async_trait]
+pub trait FilePublish: fmt::Debug + Send + Sync + 'static {
+    /// Opens a bounded streaming staging sink for one verbatim file upload.
+    async fn begin_publish(
+        &self,
+        options: FilePublishOptions,
+        declared_bytes: Option<u64>,
+    ) -> Result<Box<dyn FilePublishSink>>;
+
+    /// Convenience helper that streams an in-memory slice in 64 KiB chunks.
+    async fn publish_bytes(&self, options: FilePublishOptions, bytes: &[u8]) -> Result<FileRef> {
+        let mut sink = self
+            .begin_publish(options, Some(bytes.len() as u64))
+            .await?;
+        for chunk in bytes.chunks(64 * 1024) {
+            sink.write_chunk(chunk).await?;
+        }
+        sink.finish().await
+    }
+}
+
 /// Nominal Local contract for verbatim file attachment reads.
 #[derive(Debug)]
 pub struct FileReadContract;
 impl LocalContract for FileReadContract {
     const KEY: &'static str = "rsi.media.files.read";
     type Service = dyn FileRead;
+}
+
+/// Nominal Local contract for verbatim file attachment publication.
+#[derive(Debug)]
+pub struct FilePublishContract;
+impl LocalContract for FilePublishContract {
+    const KEY: &'static str = "rsi.media.files.publish";
+    type Service = dyn FilePublish;
 }

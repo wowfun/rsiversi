@@ -3,7 +3,8 @@ use rsi_api_protocol::{
     RequestEncoding, RetainedBytes,
 };
 use rsi_media_protocol::{
-    MAXIMUM_IMAGE_DESCRIPTOR_BYTES, MediaError, MediaId, MediaRef, StoredMedia,
+    FilePublishOptions, MAXIMUM_FILE_ATTACHMENT_BYTES, MAXIMUM_IMAGE_DESCRIPTOR_BYTES, MediaError,
+    MediaId, MediaRef, StoredMedia,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -15,18 +16,21 @@ pub enum Operation {
     Import,
     /// Read operation.
     Read,
+    /// Verbatim file publication operation.
+    PublishFile,
 }
 impl Operation {
     /// All operation identities owned by this protocol.
-    pub const ALL: [Self; 2] = [Self::Import, Self::Read];
+    pub const ALL: [Self; 3] = [Self::Import, Self::Read, Self::PublishFile];
     /// Local request and response policy for this operation.
     ///
     /// # Panics
     /// Panics if a built-in operation identity is invalid.
     pub fn spec(self) -> OperationSpec {
-        let (name, effect, encoding, input, output) = match self {
+        let (name, version, effect, encoding, input, output) = match self {
             Self::Import => (
                 "import",
+                2,
                 OperationEffect::Mutation,
                 RequestEncoding::Binary,
                 64 * 1024 * 1024,
@@ -34,22 +38,26 @@ impl Operation {
             ),
             Self::Read => (
                 "read",
+                1,
                 OperationEffect::Read,
                 RequestEncoding::Json,
                 1024,
                 usize::try_from(MAXIMUM_IMAGE_DESCRIPTOR_BYTES).expect("canonical image bound")
                     + 1024,
             ),
+            Self::PublishFile => (
+                "publish-file",
+                1,
+                OperationEffect::Mutation,
+                RequestEncoding::Binary,
+                usize::try_from(MAXIMUM_FILE_ATTACHMENT_BYTES).expect("verbatim file bound") + 1024,
+                1024,
+            ),
         };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
             access: rsi_api_protocol::OperationAccess::Authenticated,
-            id: OperationId::new(
-                "media",
-                name,
-                if matches!(self, Self::Import) { 2 } else { 1 },
-            )
-            .expect("constant operation"),
+            id: OperationId::new("media", name, version).expect("constant operation"),
             class: OperationClass::Data,
             effect,
             encoding,
@@ -107,6 +115,62 @@ pub(crate) fn parse_import(
         serde_json::from_slice(&frame[2..length + 2]).map_err(|_| invalid())?;
     options.validate().map_err(|_| invalid())?;
     Ok((frame.slice(length + 2..), options))
+}
+
+pub(crate) fn publish_file_frame(
+    budget: &ByteBudget,
+    source: &[u8],
+    options: &FilePublishOptions,
+) -> rsi_media_protocol::Result<RetainedBytes> {
+    options.validate()?;
+    let max_file = usize::try_from(MAXIMUM_FILE_ATTACHMENT_BYTES).expect("32 MiB");
+    if source.len() > max_file {
+        return Err(MediaError::InvalidInput(
+            "verbatim file exceeds 32 MiB maximum".into(),
+        ));
+    }
+    let header = serde_json::to_vec(options)
+        .map_err(|_| MediaError::InvalidInput("invalid file publish options".into()))?;
+    if header.is_empty() || header.len() > 1022 {
+        return Err(MediaError::InvalidInput(
+            "file publish options exceed 1 KiB".into(),
+        ));
+    }
+    let length = 2 + header.len() + source.len();
+    let reservation = budget.reserve(length).map_err(MediaError::Api)?;
+    let mut frame = Vec::with_capacity(length);
+    frame.extend_from_slice(
+        &u16::try_from(header.len())
+            .expect("bounded file publish options")
+            .to_be_bytes(),
+    );
+    frame.extend_from_slice(&header);
+    frame.extend_from_slice(source);
+    reservation.retain_vec(frame).map_err(MediaError::Api)
+}
+
+pub(crate) fn parse_publish_file(
+    frame: &bytes::Bytes,
+) -> rsi_api_protocol::Result<(bytes::Bytes, FilePublishOptions)> {
+    let invalid = || ApiError::Invalid("invalid Media publish-file frame".into());
+    let prefix: [u8; 2] = frame
+        .get(..2)
+        .ok_or_else(invalid)?
+        .try_into()
+        .map_err(|_| invalid())?;
+    let length = usize::from(u16::from_be_bytes(prefix));
+    let max_file = usize::try_from(MAXIMUM_FILE_ATTACHMENT_BYTES).expect("32 MiB");
+    if length == 0 || length > 1022 || frame.len() < length + 2 {
+        return Err(invalid());
+    }
+    let payload = frame.slice(length + 2..);
+    if payload.len() > max_file {
+        return Err(invalid());
+    }
+    let options: FilePublishOptions =
+        serde_json::from_slice(&frame[2..length + 2]).map_err(|_| invalid())?;
+    options.validate().map_err(|_| invalid())?;
+    Ok((payload, options))
 }
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]

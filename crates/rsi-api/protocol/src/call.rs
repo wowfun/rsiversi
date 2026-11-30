@@ -10,8 +10,15 @@ macro_rules! wire_version {
     ($version:literal) => {
         /// API carrier revision.
         pub const API_WIRE_VERSION: u16 = $version;
+        /// Canonical string spelling of [`API_WIRE_VERSION`] for zero-allocation header checks.
+        pub const API_WIRE_VERSION_STR: &str = stringify!($version);
         /// Canonical API route prefix.
         pub const API_PATH_PREFIX: &str = concat!("/api/v", stringify!($version));
+        /// Multiplexed WebSocket API route.
+        pub const MUX_PATH: &str = concat!("/api/v", stringify!($version), "/mux");
+        /// Streaming verbatim file attachment publication route.
+        pub const MEDIA_PUBLISH_FILE_PATH: &str =
+            concat!("/api/v", stringify!($version), "/media/publish-file");
         /// Browser session bootstrap route.
         pub const BROWSER_BOOTSTRAP_PATH: &str =
             concat!("/api/v", stringify!($version), "/browser-bootstrap");

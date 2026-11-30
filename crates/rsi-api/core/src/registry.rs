@@ -14,8 +14,8 @@ use std::sync::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-const GLOBAL_CALLS: [usize; 3] = [16, 16, 64];
-const DEVICE_FINITE_CALLS: usize = 4;
+const GLOBAL_CALLS: [usize; 3] = [16, 32, 64];
+const DEVICE_CALLS: [usize; 3] = [4, 8, 16];
 
 /// One registry generation with explicit task execution and bounded resource lanes.
 #[derive(Clone, Debug)]
@@ -36,7 +36,7 @@ struct State {
     closed: bool,
     operations: BTreeMap<OperationId, Arc<Entry>>,
     calls: [usize; 3],
-    devices: BTreeMap<DeviceId, [usize; 2]>,
+    devices: BTreeMap<DeviceId, [usize; 3]>,
 }
 
 #[derive(Debug)]
@@ -71,11 +71,11 @@ impl ApiRegistry {
             state.closed = true;
             let entries: Vec<_> = state.operations.values().cloned().collect();
             for entry in &entries {
-                entry.retired.store(true, Ordering::Release);
+                entry.retired.store(true, Ordering::SeqCst);
             }
             state
                 .operations
-                .retain(|_, entry| entry.active.load(Ordering::Acquire) != 0);
+                .retain(|_, entry| entry.active.load(Ordering::SeqCst) != 0);
             entries
         };
         for entry in &entries {
@@ -213,27 +213,23 @@ impl ApiDispatch for ApiRegistry {
             {
                 credential_id = Some(std::mem::replace(&mut device.id, owner));
             }
-            if entry.spec.class != OperationClass::Subscription
-                && let CallOrigin::Device(device) = &origin
-            {
+            if let CallOrigin::Device(device) = &origin {
                 if state
                     .devices
                     .get(&device.id)
-                    .is_some_and(|calls| calls[lane] >= DEVICE_FINITE_CALLS)
+                    .is_some_and(|calls| calls[lane] >= DEVICE_CALLS[lane])
                 {
                     return Err(ApiError::Capacity);
                 }
                 state.devices.entry(device.id.clone()).or_default()[lane] += 1;
             }
             state.calls[lane] += 1;
-            entry.active.fetch_add(1, Ordering::AcqRel);
+            entry.active.fetch_add(1, Ordering::SeqCst);
             (entry, lane)
         };
         // Failure below drops the call owner, including its per-device admission.
         let owner = CallOwner {
-            shared: self.state.clone(),
             entry: entry.clone(),
-            origin: origin.clone(),
             credential_id,
             quota: Arc::new(QuotaOwner {
                 shared: self.state.clone(),
@@ -298,8 +294,8 @@ impl RegistrationControl for Registration {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.entry.retired.store(true, Ordering::Release);
-            if self.entry.active.load(Ordering::Acquire) == 0 {
+            self.entry.retired.store(true, Ordering::SeqCst);
+            if self.entry.active.load(Ordering::SeqCst) == 0 {
                 remove_entry(&mut state, &self.entry);
             }
         }
@@ -316,7 +312,7 @@ impl Entry {
             let changed = self.drained.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.active.load(Ordering::Acquire) == 0 {
+            if self.active.load(Ordering::SeqCst) == 0 {
                 return;
             }
             changed.await;
@@ -327,27 +323,28 @@ impl Entry {
 /// Owns domain work and one share of its device/global admission.
 #[derive(Debug)]
 pub(crate) struct CallOwner {
-    shared: Arc<Shared>,
     pub entry: Arc<Entry>,
-    pub origin: CallOrigin,
     pub credential_id: Option<rsi_api_protocol::DeviceId>,
     pub quota: Arc<QuotaOwner>,
 }
+impl CallOwner {
+    pub(crate) fn origin(&self) -> &CallOrigin {
+        &self.quota.origin
+    }
+}
 impl Drop for CallOwner {
     fn drop(&mut self) {
-        let last = {
-            let mut state = self
-                .shared
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let last = self.entry.active.fetch_sub(1, Ordering::AcqRel) == 1;
-            if last && self.entry.retired.load(Ordering::Acquire) {
+        let last = self.entry.active.fetch_sub(1, Ordering::SeqCst) == 1;
+        if last {
+            if self.entry.retired.load(Ordering::SeqCst) {
+                let mut state = self
+                    .quota
+                    .shared
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 remove_entry(&mut state, &self.entry);
             }
-            last
-        };
-        if last {
             self.entry.drained.notify_waiters();
         }
     }
@@ -357,7 +354,7 @@ impl Drop for CallOwner {
 #[derive(Debug)]
 pub(crate) struct QuotaOwner {
     shared: Arc<Shared>,
-    origin: CallOrigin,
+    pub(crate) origin: CallOrigin,
     class: OperationClass,
 }
 impl Drop for QuotaOwner {
@@ -369,15 +366,13 @@ impl Drop for QuotaOwner {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let lane = self.class.lane();
         state.calls[lane] -= 1;
-        if self.class != OperationClass::Subscription
-            && let CallOrigin::Device(device) = &self.origin
-        {
+        if let CallOrigin::Device(device) = &self.origin {
             let calls = state
                 .devices
                 .get_mut(&device.id)
                 .expect("active device owns its counter");
             calls[lane] -= 1;
-            if *calls == [0; 2] {
+            if *calls == [0; 3] {
                 state.devices.remove(&device.id);
             }
         }

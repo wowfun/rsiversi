@@ -1,7 +1,9 @@
 # rsi
 
-The standard Host mounts `rsi.media.attachments.local` at `{data}/attachments`
+The standard Host mounts `rsi.media.attachments.local` and
+`rsi.media.attachments.writer` at `{data}/attachments`
 so verbatim file attachments published into `{data}/attachments/files/<shard>/<sha256>/<name>`
+via `FilePublishContract` (`media/publish-file/1` and `POST /api/v2/media/publish-file`)
 are verified through `FileReadContract`. An explicit Profile can override its
 `root` to point at another uploader's immutable file and normalized image namespace.
 

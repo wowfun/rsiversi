@@ -23,9 +23,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(unix, windows))]
+mod file_writer;
+#[cfg(any(unix, windows))]
 mod files;
 #[cfg(any(unix, windows))]
 mod native;
+#[cfg(any(unix, windows))]
+pub use file_writer::{
+    LocalAttachmentWriter, LocalAttachmentWriterConfig, LocalAttachmentWriterFactory,
+};
 #[cfg(any(unix, windows))]
 pub use files::{LocalAttachmentReader, LocalAttachmentReaderFactory};
 #[cfg(windows)]
