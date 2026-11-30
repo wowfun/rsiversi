@@ -1,33 +1,72 @@
-import {disconnect} from './controls.mjs';
-import {workspaceForm} from './controls.mjs';
-import {paired} from './paired-env.mjs';
+import { paired } from './paired-env.mjs';
 import assert from 'node:assert/strict';
-import {mkdir,writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {chromium,firefox} from 'playwright';
-import {startService} from './service.mjs';
-import {verifyExport} from './export.mjs';
-import {verifyDownloadStream} from './download-stream.mjs';
-import {resolve} from 'node:path';
-const report=process.env.RSI_WEB_REPORT,assets=process.env.RSI_WEB_ASSETS,sourceBinary=process.env.RSI_WEB_BINARY;
-assert(report&&assets&&sourceBinary,'explicit isolated inputs required');await mkdir(report,{recursive:true});
-const binary=sourceBinary;await writeFile(join(report,'binary.json'),JSON.stringify({source:sourceBinary,sha256:paired.sha256}));
-for(const[name,engine]of[['chromium',chromium],['firefox',firefox]]){
- if(process.env.RSI_WEB_BROWSER&&process.env.RSI_WEB_BROWSER!==name)continue;
- const directory=join(report,name);await mkdir(directory,{recursive:true});
- const service=await startService({binary,assets,report:directory}),browser=await engine.launch(name==='chromium'?{args:['--ignore-certificate-errors']}:{ });let page;const errors=[],requests=[];
- try{
-  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:980}});page=await context.newPage();page.setDefaultTimeout(30000);page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text())});page.on('requestfailed',request=>requests.push(`${request.method()} ${new URL(request.url()).pathname}: ${request.failure()?.errorText}`));
-  await page.goto(service.origin);await page.locator('#receipt').fill(JSON.stringify(service.register(`${name} export verification`)));await page.getByRole('button',{name:'Connect',exact:true}).click();await page.locator('#workbench').waitFor({state:'visible'});
-  await workspaceForm(page);await page.getByLabel('Directory path').fill(service.workspace);await page.locator('.directory-picker footer').getByRole('button',{name:'Open',exact:true}).click();await page.locator('#workspaces [data-testid=workspace-open]').first().click();
-  await verifyExport(page,service,directory,name);
-  const streamTrace=[];
-  try {await writeFile(join(directory,'download-stream.json'),JSON.stringify(await verifyDownloadStream(browser,resolve(import.meta.dirname,'../../..'),event=>streamTrace.push(event))));}
-  finally {await writeFile(join(directory,'download-stream-trace.json'),JSON.stringify(streamTrace));}
-  await disconnect(page);await page.locator('#login').waitFor({state:'visible'});
-  // Downloads hand navigation to the manager and logout aborts live subscriptions.
-  // Preserve network diagnostics; artifact completion and JS/CSP errors are the gates.
-  await writeFile(join(directory,'network.json'),JSON.stringify(requests));assert.deepEqual(errors,[]);
- }catch(error){await page?.screenshot({path:join(directory,'failure.png')});await writeFile(join(directory,'failure.html'),await page?.content()??'');await writeFile(join(directory,'failure.txt'),String(error)+'\n'+errors.join('\n'));await writeFile(join(directory,'frames.json'),JSON.stringify(await Promise.all((page?.frames()??[]).map(async frame=>({url:frame.url(),content:await frame.content().catch(()=>null)})))));throw error;}
- finally{await browser.close();await service.close();}
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium, firefox } from 'playwright';
+import { startService, waitUntil } from './service.mjs';
+import { connectWithDeviceReceipt, disconnectBrowser, typertRpc } from './dsh-browser.mjs';
+import { browserNames, recordTaskFailure } from './task-checks.mjs';
+
+const report = process.env.RSI_WEB_REPORT;
+const assets = process.env.RSI_WEB_ASSETS ?? paired.assets;
+const binary = process.env.RSI_WEB_BINARY ?? paired.binary;
+assert(report && assets && binary, 'explicit isolated inputs required');
+await mkdir(report, { recursive: true });
+await writeFile(join(report, 'binary.json'), JSON.stringify({ sha256: paired.sha256 }));
+
+for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
+  if (!browserNames(process.env.RSI_WEB_BROWSER).includes(name)) continue;
+  const directory = join(report, name);
+  await mkdir(directory, { recursive: true });
+  const browser = await engine.launch(name === 'chromium' ? { args: ['--ignore-certificate-errors'] } : {});
+  let service, page;
+  const errors = [], requests = [];
+  try {
+    service = await startService({ binary, assets, report: directory });
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+    page = await context.newPage();
+    page.setDefaultTimeout(30_000);
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('requestfailed', request => requests.push(`${request.method()} ${new URL(request.url()).pathname}: ${request.failure()?.errorText}`));
+
+    await connectWithDeviceReceipt(page, service.origin, service.register(`${name} export verification`));
+    const created = await typertRpc(page, 'session/create', { cwd: service.workspace });
+    assert.equal(created.result?.ok, true, JSON.stringify(created));
+    const sessionId = created.result.value.sessionId ?? created.result.value.id;
+
+    await typertRpc(page, 'chat/prompt', { sessionId, prompt: 'Export fixture turn', attachments: [] });
+    await waitUntil(async () => {
+      const state = await typertRpc(page, 'session/state', { sessionId });
+      return state.result?.ok && state.result.value?.running === false && service.provider.requests.length >= 1;
+    }, 'export turn completion');
+
+    const exported = await page.evaluate(async id => {
+      const md = await fetch(`/api/session.markdown?sessionId=${encodeURIComponent(id)}`, { credentials: 'same-origin' });
+      const zip = await fetch(`/api/session.export?sessionId=${encodeURIComponent(id)}`, { credentials: 'same-origin' });
+      const zipBytes = new Uint8Array(await zip.arrayBuffer());
+      return {
+        mdStatus: md.status,
+        mdText: await md.text(),
+        zipStatus: zip.status,
+        zipLength: zipBytes.byteLength,
+        zipMagic: Array.from(zipBytes.slice(0, 2)),
+      };
+    }, sessionId);
+
+    assert.equal(exported.mdStatus, 200);
+    assert.match(exported.mdText, /Export fixture turn/);
+    assert.equal(exported.zipStatus, 200);
+    assert(exported.zipLength > 32);
+    assert.deepEqual(exported.zipMagic, [0x50, 0x4b], 'expected PK zip header');
+
+    await disconnectBrowser(page);
+    await writeFile(join(directory, 'network.json'), JSON.stringify(requests));
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    await recordTaskFailure(page, directory, { error: String(error), errors, requests });
+    throw error;
+  } finally {
+    await browser.close();
+    await service?.close();
+  }
 }

@@ -432,7 +432,7 @@ fn addon_report_follows_the_browser_child_result() {
     fs::write(cache.join("current"), "00000000000000000001\n").unwrap();
     fs::write(cache.join("leases/00000000000000000001"), "").unwrap();
     let target = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
-    let manifest = serde_json::json!({"files":{},"target":target,"worker_target":"wasm32-unknown-unknown","profile":"debug","default_features":false,"features":["paired-web-tests"], "flags":{"RUSTFLAGS":"","CARGO_ENCODED_RUSTFLAGS":""}}).to_string();
+    let manifest = serde_json::json!({"files":{},"target":target,"worker_target":null,"profile":"debug","default_features":false,"features":["paired-web-tests"], "flags":{"RUSTFLAGS":"","CARGO_ENCODED_RUSTFLAGS":""}}).to_string();
     let family = format!("{:x}", Sha256::digest(manifest.as_bytes()));
     fs::write(
         cache.join("generations/00000000000000000001/bundle/build-family.json"),

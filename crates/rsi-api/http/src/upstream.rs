@@ -225,6 +225,11 @@ impl ApplicationRoutes {
         drop(current);
         previous.retire();
     }
+
+    /// Retires the current process at shutdown; later requests fail closed.
+    pub fn retire(&self) {
+        self.current().retire();
+    }
 }
 /// Cache policy admitted by the application forwarder.
 #[derive(Clone)]
@@ -542,7 +547,9 @@ impl ApplicationUpstream {
     pub fn open_callback(&self, device: &AuthenticatedDevice) -> Result<ApplicationCallback> {
         self.open_browser_callback(device, None, false)
     }
-    fn open_browser_callback(
+    /// Retains a browser device and optional shared domain principal; with
+    /// `count_http`, the callback counts toward [`Self::active_http_requests`].
+    pub fn open_browser_callback(
         &self,
         device: &AuthenticatedDevice,
         domain_id: Option<rsi_api_protocol::DeviceId>,

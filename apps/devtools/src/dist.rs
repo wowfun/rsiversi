@@ -155,9 +155,9 @@ fn describe(options: &Options) {
     diagnostic!(
         "Includes: native rsi{}, SSH helper: {}",
         if options.kind == Kind::Desktop {
-            ", Web assets/Worker and Desktop"
+            ", Web assets and Desktop"
         } else if options.kind.web() {
-            ", Web assets/Worker"
+            ", Web assets"
         } else {
             " (TUI, CLI, Headless, ACP, HTTP API and management)"
         },

@@ -84,7 +84,7 @@ test('SSH helper is an independent Linux package with its own required interface
   } finally { await cleanup(root); }
 });
 
-test('Web requires the exact zero-WASM launcher Host interfaces', async () => {
+test('Web requires the exact zero-WASM launcher Host interfaces and packages a verified workbench payload tree', async () => {
   const required = await webRequirements();
   assert.deepEqual(
     required.map(item => item.name),
@@ -93,6 +93,35 @@ test('Web requires the exact zero-WASM launcher Host interfaces', async () => {
   for (const item of required) {
     assert.equal(typeof item.version, 'number');
     assert.ok(item.version >= 1);
+  }
+  const root = await mkdtemp(join(tmpdir(), 'rsi-package-'));
+  try {
+    const incomplete = join(root, 'incomplete');
+    await mkdir(incomplete);
+    await writeFile(join(incomplete, 'rsi-build.json'), '{}');
+    await writeFile(join(incomplete, 'index.html'), '<!doctype html>');
+    await assert.rejects(
+      assemble('web', join(root, 'bad-out'), incomplete),
+      /missing workbench runtime assets/,
+    );
+
+    const complete = join(root, 'complete');
+    await mkdir(join(complete, 'dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist'), {recursive: true});
+    await writeFile(join(complete, 'rsi-build.json'), '{}');
+    await writeFile(join(complete, 'index.html'), '<!doctype html>');
+    await writeFile(
+      join(complete, 'dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html'),
+      '<!doctype html><title>Workbench</title>',
+    );
+    const manifest = await assemble('web', join(root, 'web-out'), complete);
+    assert.deepEqual(manifest.exports.web, {kind: 'web_assets', path: 'assets'});
+    assert.equal(manifest.exports.workbench?.kind, 'payload_tree');
+    assert.equal(manifest.exports.workbench?.path, 'workbench.tree');
+    assert.match(manifest.exports.workbench?.index_digest ?? '', /^[a-f0-9]{64}$/);
+    assert.ok(manifest.files.some(file => file.path === 'workbench.tree'));
+    assert.ok(!manifest.files.some(file => file.path.startsWith('assets/dsh')));
+  } finally {
+    await cleanup(root);
   }
 });
 

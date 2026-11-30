@@ -86,7 +86,17 @@ impl PluginFactory for HttpFactory {
 
 /// Ordinary HTTP listener requiring an independently owned static asset provider.
 #[derive(Clone, Debug, Default)]
-pub struct StaticHttpFactory;
+pub struct StaticHttpFactory {
+    upstream: Option<Arc<crate::ApplicationRoutes>>,
+}
+impl StaticHttpFactory {
+    /// Forwards authenticated application paths on this configured listener.
+    #[must_use]
+    pub fn with_application_upstream(mut self, upstream: Arc<crate::ApplicationRoutes>) -> Self {
+        self.upstream = Some(upstream);
+        self
+    }
+}
 #[async_trait]
 impl PluginFactory for StaticHttpFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
@@ -96,7 +106,7 @@ impl PluginFactory for StaticHttpFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let assets = plan.local::<crate::HttpAssetsContract>()?;
-        activate(plan, Some(assets), None, None, None).await
+        activate(plan, Some(assets), None, None, self.upstream.clone()).await
     }
 }
 async fn activate(

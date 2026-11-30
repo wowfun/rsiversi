@@ -268,7 +268,14 @@ export async function startService({ binary, assets, report, configure, registra
     await writeFile(join(config, "rsi.toml"), "format = 1\n[service]\nkind = 'catalog'\nid = 'fixture'\n");
     await writeFile(join(config, "settings.json"), JSON.stringify({ "rsi.agent": { default_model: { deployment: "fixture", model: "fixture-model" } } }));
     await writeFile(join(host, "host.profile.toml"), `format = 1\n[[steps]]\nkind = "plugin"\nid = "provider"\nplugin = "rsi.ai.provider.openai-compatible"\n[steps.config]\ndeployment = "fixture"\nendpoint = "${provider.origin}"\npath = "/v1/chat/completions"\nallow_image_input = true\ncredential = { owner = "rsi.ai.provider.openai-compatible", slot = "default" }\n[steps.config.language_models.fixture-model]\ncontext_window_tokens = 128000\ndefault_output_reserve_tokens = 4096\nmax_output_reserve_tokens = 16384\n[steps.config.reasoning_efforts.fixture-model]\nsupported = ["low", "high"]\ndefault = "low"\n`);
-    const assetStep = embedded ? `[[steps]]\nkind = "plugin"\nid = "assets"\nplugin = "rsi.web.assets"\nconfig = { directory = ${JSON.stringify(assets)} }\n` : "";
+    let assetConfig = `directory = ${JSON.stringify(assets)}`;
+    if (embedded) {
+      const receipt = await readFile(join(assets, "rsi-build.json"), "utf8").then(JSON.parse, () => null);
+      if (receipt?.document?.files) {
+        assetConfig += `, files = ${JSON.stringify(Object.keys(receipt.document.files))}`;
+      }
+    }
+    const assetStep = embedded ? `[[steps]]\nkind = "plugin"\nid = "assets"\nplugin = "rsi.web.assets"\nconfig = { ${assetConfig} }\n` : "";
     const servePlugin = embedded ? "fixture.browser.serve" : "rsi.application.serve";
     await writeFile(join(application, "application.profile.toml"), `format = 1\n[[steps]]\nkind = "plugin"\nid = "service"\nplugin = "rsi.application.service"\nconfig = { host_profile = "fixture" }\n${assetStep}[[steps]]\nkind = "plugin"\nid = "http"\nplugin = "${servePlugin}"\n`);
     await configure?.({ config, workspace, run, provider });

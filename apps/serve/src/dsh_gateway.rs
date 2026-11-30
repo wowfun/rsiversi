@@ -21,18 +21,52 @@ use rsi_api_http::{
     ApplicationWebSocket, application_body_bytes, application_body_empty,
 };
 use rsi_api_protocol::ApiDispatchContract;
+use rsi_execution::ExecutionResolverContract;
 use rsi_host::HostPaths;
 use rsi_meta::Context;
 use rsi_navigation::NavigationContract;
 use rsi_session_protocol::{AgentSettingsContract, SessionIngressContract};
 use rsi_workspace_protocol::WorkspaceIngressContract;
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Weak},
+};
 use tokio_util::sync::CancellationToken;
 use workspace_files::WorkspaceFileRuntime;
 
 const MAX_JSON_RPC_BYTES: usize = 8 * 1024 * 1024;
 const MAX_UPLOAD_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+/// Preserves the authenticated device, revocation lifetime, shared browser principal, and owner flag.
+#[derive(Clone, Debug)]
+pub(crate) struct GatewayCaller {
+    pub actual_device: rsi_api_protocol::AuthenticatedDevice,
+    pub domain_principal: rsi_api_protocol::DeviceId,
+    pub is_owner: bool,
+    pub retired: CancellationToken,
+}
+
+impl GatewayCaller {
+    pub fn from_context(context: &ApplicationRequestContext) -> Self {
+        Self {
+            actual_device: context.device.clone(),
+            domain_principal: context.domain_principal.clone(),
+            is_owner: context.is_owner,
+            retired: context.retired.clone(),
+        }
+    }
+
+    pub fn actual_origin(&self) -> rsi_api_protocol::CallOrigin {
+        rsi_api_protocol::CallOrigin::Device(self.actual_device.clone())
+    }
+
+    pub fn domain_origin(&self) -> rsi_api_protocol::CallOrigin {
+        let mut device = self.actual_device.clone();
+        device.id = self.domain_principal.clone();
+        rsi_api_protocol::CallOrigin::Device(device)
+    }
+}
 
 /// Zero-hop native Rust DSH `0.2.3-alpha.3` workbench & Typert RPC gateway.
 #[derive(Debug)]
@@ -46,12 +80,13 @@ pub(crate) struct DshGateway {
 }
 
 impl DshGateway {
-    /// Builds an in-process `DshGateway` from the resident Host context and optional Web assets directory.
+    /// Builds an in-process `DshGateway` from the resident Host context and explicit workbench sources.
     pub fn try_new(
         context: &Context,
         paths: &HostPaths,
         web_assets_dir: Option<&Path>,
-        explicit_dsh_runtime: Option<&Path>,
+        explicit_dsh_roots: &[PathBuf],
+        retained_leases: Vec<Arc<rsi_packages::PackageLease>>,
         lifetime: CancellationToken,
     ) -> Result<Arc<Self>, String> {
         let ingress = context
@@ -72,12 +107,12 @@ impl DshGateway {
         let dispatch = context
             .lookup_local::<ApiDispatchContract>()
             .ok_or_else(|| "missing ApiDispatchContract".to_owned())?;
+        let execution_resolver = context.lookup_local::<ExecutionResolverContract>();
         let models = context.lookup_local::<LanguageModelsContract>();
         let defaults = context.lookup_local::<AgentSettingsContract>();
 
-        let packages_dir = paths.data().join("packages");
         let boot_assets =
-            BootAssets::discover_and_load(explicit_dsh_runtime, web_assets_dir, &packages_dir)?;
+            BootAssets::load_from_sources(explicit_dsh_roots, web_assets_dir, retained_leases)?;
 
         let host_home = dirs::home_dir()
             .or_else(|| std::env::current_dir().ok())
@@ -89,12 +124,19 @@ impl DshGateway {
             .unwrap_or_else(|()| paths.state().to_path_buf());
 
         let event_hub = EventHub::new(host_home.clone());
-        let workspace_files = WorkspaceFileRuntime::new(host_home, ingress.clone());
+        let workspace_files = WorkspaceFileRuntime::new(
+            context.clone(),
+            paths.data().join("attachments"),
+            host_home,
+            ingress.clone(),
+            execution_resolver,
+        );
         let history = SessionHistoryRuntime::new(
             ingress.clone(),
             store,
             projections,
             workspaces.clone(),
+            navigation.clone(),
             defaults.clone(),
             dispatch,
             event_hub.clone(),
@@ -103,6 +145,7 @@ impl DshGateway {
         );
         let controllers = GatewayControllers::new(
             context.clone(),
+            paths.config().join("settings.json"),
             boot_assets.clone(),
             event_hub.clone(),
             workspace_files.clone(),
@@ -130,7 +173,7 @@ impl DshGateway {
         self.boot_assets.is_some()
     }
 
-    pub fn set_sidecar(&self, bridge: Option<Arc<dyn SidecarPluginBridge>>) {
+    pub fn set_sidecar(&self, bridge: Option<Weak<dyn SidecarPluginBridge>>) {
         self.controllers.set_sidecar(bridge);
     }
 
@@ -165,7 +208,8 @@ impl ApplicationHandler for DshGateway {
         let raw_path = uri.path();
         let query = uri.query();
         let normalized_path = normalize_gateway_path(raw_path);
-        let caller = domain_caller_from_context(&context);
+        let caller = GatewayCaller::from_context(&context);
+        let domain_caller = caller.domain_origin();
 
         // 1. Named HTTP routes under `/api/*` and `/open-in-app/*`
         if normalized_path == "/api/file" {
@@ -180,20 +224,27 @@ impl ApplicationHandler for DshGateway {
             };
             return Ok(self
                 .workspace_files
-                .handle_upload_http(&method, query, &headers, bytes));
+                .handle_upload_http(&method, query, &headers, bytes)
+                .await);
         }
         if normalized_path == "/api/changes.summary" && method == Method::GET {
-            return Ok(self.history.serve_changes_summary(&caller, query).await);
+            return Ok(self.history.serve_changes_summary(&domain_caller, query).await);
         }
         if normalized_path == "/api/changes.diff" && method == Method::GET {
-            return Ok(self.history.serve_changes_diff(&caller, query).await);
+            return Ok(self.history.serve_changes_diff(&domain_caller, query).await);
         }
         if (normalized_path == "/api/changes.open" || normalized_path == "/api/present.open")
             && (method == Method::GET || method == Method::POST)
         {
             return Ok(self
                 .history
-                .serve_present_or_changes_open(&caller, &method, normalized_path, query)
+                .serve_present_or_changes_open(
+                    &domain_caller,
+                    caller.is_owner,
+                    &method,
+                    normalized_path,
+                    query,
+                )
                 .await);
         }
         if normalized_path == "/api/present.host" && method == Method::GET {
@@ -204,7 +255,7 @@ impl ApplicationHandler for DshGateway {
         {
             return Ok(self
                 .history
-                .serve_session_markdown(&caller, &method, query)
+                .serve_session_markdown(&domain_caller, &method, query)
                 .await);
         }
         if normalized_path == "/api/session.export"
@@ -212,10 +263,16 @@ impl ApplicationHandler for DshGateway {
         {
             return Ok(self
                 .history
-                .serve_session_export_zip(&caller, &method, query)
+                .serve_session_export_zip(&domain_caller, &method, query)
                 .await);
         }
         if normalized_path.starts_with("/open-in-app/") {
+            if method == Method::POST && !caller.is_owner {
+                return Ok(plain_error(
+                    StatusCode::FORBIDDEN,
+                    "Host desktop open requires owner device.",
+                ));
+            }
             let bytes = body
                 .collect_bytes(64 * 1024)
                 .await
@@ -314,19 +371,11 @@ impl ApplicationHandler for DshGateway {
     ) {
         let normalized = normalize_gateway_path(parts.uri.path());
         if normalized == "/api/remote.mux" {
-            let caller = domain_caller_from_context(&context);
+            let caller = GatewayCaller::from_context(&context);
             let opener: Arc<dyn mux::StreamOpener> = self.opener.clone();
             serve_remote_mux(socket, opener, caller, context.retired).await;
         }
     }
-}
-
-fn domain_caller_from_context(
-    context: &ApplicationRequestContext,
-) -> rsi_api_protocol::CallOrigin {
-    let mut device = context.device.clone();
-    device.id = context.domain_principal.clone();
-    rsi_api_protocol::CallOrigin::Device(device)
 }
 
 fn normalize_gateway_path(path: &str) -> &str {
@@ -562,7 +611,7 @@ mod tests {
                     "eventId": event_id,
                     "outcome": {
                         "kind": "result",
-                        "value": { "approved": true },
+                        "value": "allowed-once",
                     }
                 }
             }))
@@ -570,7 +619,7 @@ mod tests {
         assert_eq!(ack, Value::Null);
 
         let resolved = ask_task.await.unwrap().expect("waterfall reply");
-        assert_eq!(resolved["approved"], true);
+        assert_eq!(resolved, Value::String("allowed-once".into()));
     }
 
     #[tokio::test]
@@ -631,12 +680,12 @@ mod tests {
         )
         .unwrap();
 
-        let boot = BootAssets::discover_and_load(
-            Some(dir.path()),
+        let boot = BootAssets::load_from_sources(
+            &[dir.path().to_path_buf()],
             None,
-            &dir.path().join("packages"),
+            Vec::new(),
         )
-        .expect("discover_and_load ok")
+        .expect("load_from_sources ok")
         .expect("boot assets loaded");
 
         let graph = boot.current_graph();
@@ -681,10 +730,10 @@ mod tests {
 
         let real_dsh = Path::new("/home/kevinhp/.cache/dsh023a3-release");
         if real_dsh.is_dir() {
-            let real_boot = BootAssets::discover_and_load(
-                Some(real_dsh),
+            let real_boot = BootAssets::load_from_sources(
+                &[real_dsh.to_path_buf()],
                 None,
-                &dir.path().join("packages"),
+                Vec::new(),
             )
             .expect("real DSH 0.2.3-alpha.3 load ok")
             .expect("real DSH boot assets");

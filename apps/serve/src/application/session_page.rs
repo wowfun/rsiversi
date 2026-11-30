@@ -73,6 +73,9 @@ pub(super) fn catalog_item(
         "blank":blank,"running":running});
     if let Some(origin) = header.fork_origin() {
         item["parent"] = json!(origin.parent.session_id());
+        item["subagent"] = json!(true);
+    } else if let Some(history) = header.history_origin() {
+        item["parent"] = json!(history.parent_session_id);
     }
     item
 }
@@ -331,6 +334,9 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(catalog_item(&fork, 4, 0, false)["blank"], false);
+        let fork_item = catalog_item(&fork, 4, 0, false);
+        assert_eq!(fork_item["blank"], false);
+        assert_eq!(fork_item["parent"], "held-context");
+        assert!(fork_item.get("subagent").is_none());
     }
 }

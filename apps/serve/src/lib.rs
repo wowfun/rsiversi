@@ -191,6 +191,64 @@ impl PluginFactory for ServeFactory {
         let mut launch_link = None;
         let mut opener = None;
         let mut local_listener = None;
+        let upstream = if self.web_assets {
+            if let Some(application) = context.lookup_local::<application::ApplicationContract>() {
+                Some(application.upstream.clone())
+            } else {
+                let assets_dir = plan
+                    .local::<rsi_web_assets::WebAssetControlContract>()?
+                    .directory()
+                    .map_err(|error| self.failure(error))?;
+                let requires_workbench =
+                    resident::bundle_requires_application_document(&assets_dir);
+                let paths = rsi::standard_paths().map_err(|error| self.failure(error))?;
+                let lifetime = CancellationToken::new();
+                match dsh_gateway::DshGateway::try_new(
+                    &context,
+                    &paths,
+                    Some(&assets_dir),
+                    &[],
+                    Vec::new(),
+                    lifetime.clone(),
+                ) {
+                    Ok(gateway) if gateway.has_boot_assets() => {
+                        let in_proc = rsi_api_http::ApplicationUpstream::in_process(
+                            gateway,
+                            dsh_gateway::DshGateway::route_prefixes(),
+                            lifetime.child_token(),
+                        )
+                        .map_err(|error| self.failure(error))?;
+                        let routes =
+                            Arc::new(rsi_api_http::ApplicationRoutes::new(Arc::new(in_proc)));
+                        let retiring_routes = routes.clone();
+                        plan.defer(
+                            "retire Serve DSH gateway",
+                            Box::new(move || {
+                                Box::pin(async move {
+                                    lifetime.cancel();
+                                    retiring_routes.retire();
+                                    Ok(())
+                                })
+                            }),
+                        )?;
+                        Some(routes)
+                    }
+                    Ok(_) if requires_workbench => {
+                        return Err(self.failure(
+                            "Web bundle requires verified workbench runtime assets; rebuild or reinstall the web package",
+                        ));
+                    }
+                    Err(error) if requires_workbench => {
+                        return Err(self.failure(format!(
+                            "Web workbench runtime failed to initialize: {error}"
+                        )));
+                    }
+                    Ok(_) | Err(_) => None,
+                }
+            }
+        } else {
+            None
+        };
         let factory: Arc<dyn PluginFactory> = if let Some(web) = &self.local_web {
             let options = web.options().map_err(|error| self.failure(error))?;
             let device = plan
@@ -215,12 +273,19 @@ impl PluginFactory for ServeFactory {
             if options.open {
                 opener = web.environment.opener.clone();
             }
-            let factory = rsi_api_http::LocalBrowserHttpFactory::new(ticket);
+            let mut factory = rsi_api_http::LocalBrowserHttpFactory::new(ticket);
+            if let Some(upstream) = &upstream {
+                factory = factory.with_application_upstream(upstream.clone());
+            }
             let factory = Arc::new(factory);
             local_listener = Some(factory.clone());
             factory
         } else if self.web_assets {
-            Arc::new(rsi_api_http::StaticHttpFactory)
+            let mut factory = rsi_api_http::StaticHttpFactory::default();
+            if let Some(upstream) = &upstream {
+                factory = factory.with_application_upstream(upstream.clone());
+            }
+            Arc::new(factory)
         } else {
             Arc::new(HttpFactory)
         };

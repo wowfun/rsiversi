@@ -142,9 +142,33 @@ struct PluginRecord {
     fallback_source: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
+struct CachedBody {
+    raw: Bytes,
+    gzip: std::sync::OnceLock<Option<Bytes>>,
+}
+
+impl CachedBody {
+    fn new(raw: Bytes) -> Self {
+        Self {
+            raw,
+            gzip: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn gzip_if_smaller(&self, compressible: bool) -> Option<Bytes> {
+        if !compressible {
+            return None;
+        }
+        self.gzip
+            .get_or_init(|| compress_gzip_if_smaller(&self.raw))
+            .clone()
+    }
+}
+
+#[derive(Debug)]
 struct StaticFile {
-    bytes: Bytes,
+    body: CachedBody,
     content_type: &'static str,
     immutable: bool,
     etag: String,
@@ -162,7 +186,7 @@ pub(crate) struct BootAssets {
     raw_index_html: String,
     static_files: HashMap<String, StaticFile>,
     plugin_records: HashMap<String, PluginRecord>,
-    combo_responses: HashMap<String, (&'static str, Bytes)>,
+    combo_responses: HashMap<String, (&'static str, CachedBody)>,
     combo_recipes: HashMap<String, Vec<String>>,
     state: RwLock<MutableGraphState>,
     graph_events: broadcast::Sender<Value>,
@@ -170,35 +194,29 @@ pub(crate) struct BootAssets {
 }
 
 impl BootAssets {
-    pub fn discover_and_load(
-        explicit_runtime: Option<&Path>,
+    pub fn load_from_sources(
+        explicit_roots: &[PathBuf],
         web_assets_dir: Option<&Path>,
-        packages_dir: &Path,
+        retained_leases: Vec<Arc<rsi_packages::PackageLease>>,
     ) -> Result<Option<Arc<Self>>, String> {
-        let mut retained_leases = Vec::new();
-        let roots = if let Some(dir) = explicit_runtime {
-            resolve_node_modules(dir).into_iter().collect()
-        } else if let Some(env_dir) = std::env::var_os("RSI_DSH_RUNTIME_DIR") {
-            resolve_node_modules(Path::new(&env_dir)).into_iter().collect()
+        let roots: Vec<PathBuf> = if !explicit_roots.is_empty() {
+            explicit_roots
+                .iter()
+                .filter_map(|dir| resolve_node_modules(dir))
+                .collect()
         } else if let Some(assets) = web_assets_dir
             && let Some(found) = resolve_node_modules(&assets.join("dsh"))
         {
             vec![found]
+        } else if let Some(env_dir) = std::env::var_os("RSI_DSH_RUNTIME_DIR") {
+            resolve_node_modules(Path::new(&env_dir)).into_iter().collect()
         } else {
-            discover_from_package_store(packages_dir, &mut retained_leases)?
+            Vec::new()
         };
         if roots.is_empty() {
             return Ok(None);
         }
         Self::load_from_node_modules_roots(&roots, retained_leases).map(|a| Some(Arc::new(a)))
-    }
-
-    #[allow(dead_code)]
-    pub fn load_from_node_modules(
-        node_modules: &Path,
-        leases: Vec<Arc<rsi_packages::PackageLease>>,
-    ) -> Result<Self, String> {
-        Self::load_from_node_modules_roots(std::slice::from_ref(&node_modules.to_path_buf()), leases)
     }
 
     pub fn load_from_node_modules_roots(
@@ -289,21 +307,21 @@ impl BootAssets {
         }
 
         let ordered_entries = order_by_module_graph(&raw_entries)?;
-        let bootstrap_records: Vec<PluginRecord> = ordered_entries
+        let bootstrap_records: Vec<&PluginRecord> = ordered_entries
             .iter()
             .filter(|e| e.id == CLIENT_MODULES_ID)
-            .filter_map(|e| records_by_id.get(&e.id).cloned())
+            .filter_map(|e| records_by_id.get(&e.id))
             .collect();
         if bootstrap_records.is_empty() {
             return Err("DSH web composition missing @deepseek-ai/dsh-client-modules".into());
         }
-        let app_records: Vec<PluginRecord> = ordered_entries
+        let app_records: Vec<&PluginRecord> = ordered_entries
             .iter()
             .filter(|e| {
                 e.id != CLIENT_MODULES_ID
                     && !matches!(e.isolation.as_deref(), Some("script" | "scriptandstyle"))
             })
-            .filter_map(|e| records_by_id.get(&e.id).cloned())
+            .filter_map(|e| records_by_id.get(&e.id))
             .collect();
 
         let mut batches = Vec::new();
@@ -331,12 +349,12 @@ impl BootAssets {
         for record in records_by_id.values() {
             let ids = vec![record.entry.id.clone()];
             let url = combo_url(&ids, &record.entry.rev, false);
-            if !combo_responses.contains_key(&url) {
+            let map_url = combo_url(&ids, &record.entry.rev, true);
+            combo_recipes.entry(map_url).or_insert_with(|| ids.clone());
+            if record.entry.isolation.is_some() && !combo_responses.contains_key(&url) {
                 let map_search = combo_search(&ids, &record.entry.rev, true);
-                let body = build_combo_script(std::slice::from_ref(record), &map_search);
-                combo_responses.insert(url, ("text/javascript; charset=utf-8", body));
-                let map_url = combo_url(&ids, &record.entry.rev, true);
-                combo_recipes.insert(map_url, ids);
+                let body = build_combo_script(&[record], &map_search);
+                combo_responses.insert(url, ("text/javascript; charset=utf-8", CachedBody::new(body)));
             }
         }
 
@@ -528,15 +546,27 @@ impl BootAssets {
             Some(q) if !q.is_empty() => format!("{path}?{q}"),
             _ => path.to_owned(),
         };
-        if let Some((content_type, bytes)) = self.combo_responses.get(&resource_url) {
-            return build_bytes_response(
+        if let Some((content_type, cached)) = self.combo_responses.get(&resource_url) {
+            return build_cached_response(
                 method,
                 StatusCode::OK,
                 content_type,
                 IMMUTABLE_CACHE,
                 None,
                 None,
-                bytes.clone(),
+                cached,
+                req_headers,
+            );
+        }
+        if let Some(single_body) = self.build_direct_single_combo(&resource_url) {
+            return build_bytes_response(
+                method,
+                StatusCode::OK,
+                "text/javascript; charset=utf-8",
+                IMMUTABLE_CACHE,
+                None,
+                None,
+                single_body,
                 req_headers,
             );
         }
@@ -566,6 +596,17 @@ impl BootAssets {
             );
         }
         empty_status(StatusCode::NOT_FOUND)
+    }
+
+    fn build_direct_single_combo(&self, resource_url: &str) -> Option<Bytes> {
+        let map_url = resource_url.replacen("/client.js&rev=", "/client.js.map&rev=", 1);
+        let ids = self.combo_recipes.get(&map_url)?;
+        if ids.len() != 1 {
+            return None;
+        }
+        let record = self.plugin_records.get(&ids[0])?;
+        let map_search = combo_search(ids, &record.entry.rev, true);
+        Some(build_combo_script(&[record], &map_search))
     }
 
     fn serve_chunk(
@@ -697,49 +738,6 @@ fn resolve_node_modules(candidate: &Path) -> Option<PathBuf> {
         return Some(candidate.to_path_buf());
     }
     None
-}
-
-fn discover_from_package_store(
-    packages_dir: &Path,
-    leases: &mut Vec<Arc<rsi_packages::PackageLease>>,
-) -> Result<Vec<PathBuf>, String> {
-    if !packages_dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let Ok(store) = rsi_packages::PackageStore::open(packages_dir) else {
-        return Ok(Vec::new());
-    };
-    let mut names: Vec<String> = store
-        .resolution()
-        .map(|res| {
-            res.packages
-                .keys()
-                .filter(|k| k.starts_with("rsi-dsh-runtime-"))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    if names.is_empty() && store.acquire("rsi-dsh-runtime-0").is_ok() {
-        names.push("rsi-dsh-runtime-0".into());
-    }
-    names.sort_by_key(|name| {
-        name.strip_prefix("rsi-dsh-runtime-")
-            .and_then(|n| n.parse::<u32>().ok())
-            .unwrap_or(u32::MAX)
-    });
-    let mut roots = Vec::new();
-    for name in names {
-        if let Ok(lease) = store.acquire(&name) {
-            let lease = Arc::new(lease);
-            if let Ok(payload) = lease.payload("runtime")
-                && let Some(nm) = resolve_node_modules(payload.path())
-            {
-                leases.push(lease);
-                roots.push(nm);
-            }
-        }
-    }
-    Ok(roots)
 }
 
 fn find_package_dir(roots: &[PathBuf], pkg_name: &str) -> Option<PathBuf> {
@@ -1110,15 +1108,28 @@ fn order_by_module_graph(entries: &[WebBootEntry]) -> Result<Vec<WebBootEntry>, 
     Ok(ordered)
 }
 
-fn partition_combo_records(records: &[PluginRecord]) -> Result<Vec<Vec<PluginRecord>>, String> {
+fn combo_map_reference_len(ids_len_sum: usize, count: usize, rev_len: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    // "plugins/$combo??" (16) + sum(id.len() + "/client.js.map".len() [14]) + commas (count - 1) + "&rev=" (5) + rev_len
+    16 + ids_len_sum + count * 14 + (count - 1) + 5 + rev_len
+}
+
+fn partition_combo_records<'a>(
+    records: &[&'a PluginRecord],
+) -> Result<Vec<Vec<&'a PluginRecord>>, String> {
     let mut groups = Vec::new();
-    let mut current: Vec<PluginRecord> = Vec::new();
-    for record in records {
-        let mut candidate_ids: Vec<String> = current.iter().map(|r| r.entry.id.clone()).collect();
-        candidate_ids.push(record.entry.id.clone());
-        if combo_reference(&candidate_ids, COMBO_REV_PLACEHOLDER, true).len() <= MAX_COMBO_URL_BYTES
+    let mut current: Vec<&'a PluginRecord> = Vec::new();
+    let mut ids_len_sum = 0usize;
+    for &record in records {
+        let next_sum = ids_len_sum + record.entry.id.len();
+        let next_count = current.len() + 1;
+        if combo_map_reference_len(next_sum, next_count, COMBO_REV_PLACEHOLDER.len())
+            <= MAX_COMBO_URL_BYTES
         {
-            current.push(record.clone());
+            ids_len_sum = next_sum;
+            current.push(record);
             continue;
         }
         if current.is_empty() {
@@ -1128,14 +1139,16 @@ fn partition_combo_records(records: &[PluginRecord]) -> Result<Vec<Vec<PluginRec
             ));
         }
         groups.push(std::mem::take(&mut current));
-        let single = vec![record.entry.id.clone()];
-        if combo_reference(&single, COMBO_REV_PLACEHOLDER, true).len() > MAX_COMBO_URL_BYTES {
+        ids_len_sum = record.entry.id.len();
+        if combo_map_reference_len(ids_len_sum, 1, COMBO_REV_PLACEHOLDER.len())
+            > MAX_COMBO_URL_BYTES
+        {
             return Err(format!(
                 "client-modules: {} exceeds combo URL limit",
                 record.entry.id
             ));
         }
-        current.push(record.clone());
+        current.push(record);
     }
     if !current.is_empty() {
         groups.push(current);
@@ -1145,8 +1158,8 @@ fn partition_combo_records(records: &[PluginRecord]) -> Result<Vec<Vec<PluginRec
 
 fn register_combo_batch(
     phase: &'static str,
-    records: &[PluginRecord],
-    combo_responses: &mut HashMap<String, (&'static str, Bytes)>,
+    records: &[&PluginRecord],
+    combo_responses: &mut HashMap<String, (&'static str, CachedBody)>,
     combo_recipes: &mut HashMap<String, Vec<String>>,
 ) -> WebBootBatch {
     let mut parts_owned = Vec::with_capacity(records.len() * 2);
@@ -1161,7 +1174,10 @@ fn register_combo_batch(
     let map_url = combo_url(&entries, &rev, true);
     let map_search = combo_search(&entries, &rev, true);
     let body = build_combo_script(records, &map_search);
-    combo_responses.insert(url.clone(), ("text/javascript; charset=utf-8", body));
+    combo_responses.insert(
+        url.clone(),
+        ("text/javascript; charset=utf-8", CachedBody::new(body)),
+    );
     combo_recipes.insert(map_url, entries.clone());
     WebBootBatch {
         phase,
@@ -1171,7 +1187,7 @@ fn register_combo_batch(
     }
 }
 
-fn build_combo_script(records: &[PluginRecord], source_map_ref: &str) -> Bytes {
+fn build_combo_script(records: &[&PluginRecord], source_map_ref: &str) -> Bytes {
     let total_len: usize = records
         .iter()
         .map(|r| r.prepared_source.len() + 2)
@@ -1656,7 +1672,7 @@ fn load_static_dir(
             out.insert(
                 route.clone(),
                 StaticFile {
-                    bytes,
+                    body: CachedBody::new(bytes),
                     content_type: static_media_type(&path),
                     immutable: route.starts_with("/assets/"),
                     etag,
@@ -1689,15 +1705,56 @@ fn serve_static_asset(
             .body(application_body_empty())
             .expect("304 static response");
     }
-    build_bytes_response(
+    build_cached_response(
         method,
         StatusCode::OK,
         file.content_type,
         cache,
         Some(&file.etag),
         None,
-        file.bytes.clone(),
+        &file.body,
         req_headers,
+    )
+}
+
+fn compress_gzip_if_smaller(raw: &Bytes) -> Option<Bytes> {
+    let mut encoder = GzEncoder::new(Vec::with_capacity(raw.len() / 2), Compression::fast());
+    if encoder.write_all(raw).is_ok()
+        && let Ok(compressed) = encoder.finish()
+        && compressed.len() < raw.len()
+    {
+        Some(Bytes::from(compressed))
+    } else {
+        None
+    }
+}
+
+fn build_cached_response(
+    method: &Method,
+    status: StatusCode,
+    content_type: &str,
+    cache_control: &str,
+    etag: Option<&str>,
+    csp: Option<&str>,
+    cached: &CachedBody,
+    req_headers: &HeaderMap,
+) -> Response<ApplicationBody> {
+    let compressible = is_compressible_type(content_type) && cached.raw.len() >= 1024;
+    let final_bytes = if compressible && accepts_gzip(req_headers) {
+        cached.gzip_if_smaller(true)
+    } else {
+        None
+    };
+    finish_bytes_response(
+        method,
+        status,
+        content_type,
+        cache_control,
+        etag,
+        csp,
+        compressible,
+        final_bytes,
+        cached.raw.clone(),
     )
 }
 
@@ -1712,20 +1769,39 @@ fn build_bytes_response(
     req_headers: &HeaderMap,
 ) -> Response<ApplicationBody> {
     let compressible = is_compressible_type(content_type) && body.len() >= 1024;
-    let use_gzip = compressible && accepts_gzip(req_headers);
-    let final_bytes = if use_gzip {
-        let mut encoder = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::fast());
-        if encoder.write_all(&body).is_ok()
-            && let Ok(compressed) = encoder.finish()
-            && compressed.len() < body.len()
-        {
-            Some(Bytes::from(compressed))
-        } else {
-            None
-        }
+    let final_bytes = if compressible && accepts_gzip(req_headers) {
+        compress_gzip_if_smaller(&body)
     } else {
         None
     };
+    finish_bytes_response(
+        method,
+        status,
+        content_type,
+        cache_control,
+        etag,
+        csp,
+        compressible,
+        final_bytes,
+        body,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Direct HTTP response header and body assembly shared by cached and dynamic assets"
+)]
+fn finish_bytes_response(
+    method: &Method,
+    status: StatusCode,
+    content_type: &str,
+    cache_control: &str,
+    etag: Option<&str>,
+    csp: Option<&str>,
+    compressible: bool,
+    gzip_bytes: Option<Bytes>,
+    raw_body: Bytes,
+) -> Response<ApplicationBody> {
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
@@ -1740,18 +1816,19 @@ fn build_bytes_response(
     if let Some(csp) = csp {
         builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
     }
-    let payload = if let Some(gz) = final_bytes {
+    let payload = if let Some(gz) = gzip_bytes {
         builder = builder.header(header::CONTENT_ENCODING, "gzip");
         gz
     } else {
-        body
+        raw_body
     };
     builder = builder.header(header::CONTENT_LENGTH, payload.len().to_string());
     let body_out = if method == Method::HEAD {
         application_body_empty()
     } else {
         application_body_bytes(payload)
-    };
+    }
+    ;
     builder.body(body_out).expect("valid HTTP response")
 }
 

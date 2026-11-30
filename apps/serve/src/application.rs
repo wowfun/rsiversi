@@ -47,6 +47,19 @@ impl LocalContract for ApplicationContract {
 }
 #[derive(Debug)]
 pub(crate) struct Factory(pub HostPaths);
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum DshRuntimeSelection {
+    Enabled(bool),
+    Directory { path: PathBuf },
+}
+
+impl DshRuntimeSelection {
+    fn is_enabled(&self) -> bool {
+        !matches!(self, Self::Enabled(false))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[expect(
@@ -58,6 +71,8 @@ struct Config {
     profile: String,
     process: ConfigValue,
     importer: Option<Importer>,
+    #[serde(default)]
+    dsh_runtime: Option<DshRuntimeSelection>,
     #[serde(default)]
     host_desktop: bool,
     #[serde(default)]
@@ -293,7 +308,7 @@ struct Sessions {
     defaults: Option<Arc<dyn rsi_session_protocol::AgentSettingsSource>>,
     context: rsi_meta::Context,
     tools: Option<Arc<tools::Publisher>>,
-    preset_peer: Option<tokio::sync::watch::Sender<std::sync::Weak<rsi_extension::Connection>>>,
+    preset_peer: Option<tokio::sync::watch::Sender<presets::PresetSourceState>>,
     ingress: Arc<dyn rsi_session_protocol::SessionIngress>,
     projections: Arc<dyn rsi_agent_turn_protocol::SessionProjections>,
     workspaces: Arc<dyn rsi_workspace_protocol::WorkspaceIngress>,
@@ -336,7 +351,7 @@ impl Sessions {
         fields_enabled: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> rsi_meta::Result<Vec<rsi_extension::HandlerRegistration>> {
         if let Some(peer) = &self.preset_peer {
-            peer.send_replace(Arc::downgrade(connection));
+            peer.send_replace(presets::PresetSourceState::Ready(Arc::downgrade(connection)));
         }
         let sessions: Arc<dyn rsi_extension::Handler> = Arc::new(BoundSessions {
             fields_enabled,
@@ -698,19 +713,18 @@ impl PluginFactory for Factory {
         } else {
             None
         };
-        let (preset_peer, preset_in_process) = if config.presets {
-            let (peer, connection) = tokio::sync::watch::channel(std::sync::Weak::new());
-            let in_process = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let preset_peer = if config.presets {
+            let (peer, connection) =
+                tokio::sync::watch::channel(presets::PresetSourceState::Preparing);
             plan.context()
                 .provide_local::<rsi_agent_composition::ApplicationPresetSourceContract>(
                     Arc::new(presets::Source {
                         receiver: connection,
-                        in_process: in_process.clone(),
                     }),
                 )?;
-            (Some(peer), Some(in_process))
+            Some(peer)
         } else {
-            (None, None)
+            None
         };
         let fields = if config.deepseek_request_fields {
             let source = Arc::new(deepseek_fields::Source::default());
@@ -744,18 +758,81 @@ impl PluginFactory for Factory {
             store: plan.local::<rsi_agent_store_protocol::SessionStoreContract>()?,
             routes: first,
         };
-        let web_assets_dir = match &config.source {
-            Assets::Directory { path } => Some(path.clone()),
-            Assets::Package { .. } => None,
-        };
-        if let Ok(gateway) = crate::dsh_gateway::DshGateway::try_new(
-            &scope,
-            &paths,
-            web_assets_dir.as_deref(),
-            None,
-            lifetime.clone(),
-        ) && gateway.has_boot_assets()
-        {
+        if let Some(dsh_sel) = config.dsh_runtime.as_ref().filter(|sel| sel.is_enabled()) {
+            let mut explicit_roots = Vec::new();
+            let mut retained_leases = Vec::new();
+            let web_assets_dir = match &config.source {
+                Assets::Directory { path } => Some(path.clone()),
+                Assets::Package { package, .. } => {
+                    let store_dir = paths.data().join("packages");
+                    let package = package.clone();
+                    let lease = tokio::task::spawn_blocking(move || {
+                        rsi_packages::PackageStore::open(&store_dir)
+                            .and_then(|s| s.acquire(&package).map(Arc::new))
+                    })
+                    .await
+                    .map_err(failure)?
+                    .map_err(failure)?;
+                    if let Ok(wb) = lease.payload("workbench") {
+                        explicit_roots.push(wb.path().to_path_buf());
+                        retained_leases.push(lease);
+                    }
+                    None
+                }
+            };
+            match dsh_sel {
+                DshRuntimeSelection::Directory { path } => {
+                    explicit_roots.push(path.clone());
+                }
+                DshRuntimeSelection::Enabled(true) => {
+                    let pkg_proc = rsi::resolve_package_process(
+                        paths.data().join("packages"),
+                        config.process.clone(),
+                    )
+                    .await?;
+                    if let Ok(direct) = pkg_proc.resolved.package.payload("runtime") {
+                        explicit_roots.push(direct.path().to_path_buf());
+                    }
+                    let mut runtime_deps: Vec<_> = pkg_proc
+                        .resolved
+                        .package
+                        .manifest()
+                        .dependencies
+                        .iter()
+                        .map(|d| d.name.clone())
+                        .collect();
+                    runtime_deps.sort_by_key(|name| {
+                        name.strip_prefix("rsi-dsh-runtime-")
+                            .and_then(|n| n.parse::<u32>().ok())
+                            .unwrap_or(u32::MAX)
+                    });
+                    for dep_name in runtime_deps {
+                        if let Ok(payload) = pkg_proc
+                            .resolved
+                            .package
+                            .dependency_payload(&dep_name, "runtime")
+                        {
+                            explicit_roots.push(payload.path().to_path_buf());
+                        }
+                    }
+                    retained_leases.push(pkg_proc.resolved.package.clone());
+                }
+                DshRuntimeSelection::Enabled(false) => {}
+            }
+            let gateway = crate::dsh_gateway::DshGateway::try_new(
+                &scope,
+                &paths,
+                web_assets_dir.as_deref(),
+                &explicit_roots,
+                retained_leases,
+                lifetime.clone(),
+            )
+            .map_err(failure)?;
+            if !gateway.has_boot_assets() {
+                return Err(failure(
+                    "configured DSH web application is missing verified DSH runtime boot assets",
+                ));
+            }
             gateway.set_profile_dir(profile.clone());
             let has_initial_plugins = sidecar::profile_has_enabled_third_party_plugins(&profile);
             let initial_preparing = has_initial_plugins.then(|| (key, sessions.routes.clone()));
@@ -769,11 +846,10 @@ impl PluginFactory for Factory {
                 gateway.clone(),
                 listener.clone(),
                 sessions,
-                preset_in_process,
                 initial_preparing,
                 lifetime.clone(),
             )?;
-            gateway.set_sidecar(Some(sidecar.clone()));
+            gateway.set_sidecar(Some(Arc::downgrade(&sidecar) as _));
             if has_initial_plugins {
                 let boot_sidecar = sidecar.clone();
                 let boot_stop = stop;
@@ -789,7 +865,7 @@ impl PluginFactory for Factory {
                     }
                 });
             } else {
-                sidecar.set_native_mode(true);
+                sidecar.set_native_mode();
                 let in_proc = Arc::new(
                     rsi_api_http::ApplicationUpstream::in_process(
                         gateway,
@@ -809,6 +885,7 @@ impl PluginFactory for Factory {
             let task = scope.runtime().execution().clone().spawn(async move {
                 loop {
                     let child = scope.clone().isolate_local_fresh::<ExtensionContract>()?.0;
+                    let public_upstream = sessions.routes.clone();
                     let operation = start_process(
                         child,
                         paths.clone(),
@@ -816,6 +893,7 @@ impl PluginFactory for Factory {
                         config.process.clone(),
                         config.importer.clone(),
                         key,
+                        public_upstream,
                         sessions.clone(),
                         stop.clone(),
                         None,
@@ -894,6 +972,17 @@ fn preparing(
     Ok((key, Arc::new(upstream)))
 }
 
+struct RetireUpstreamsOnDrop {
+    public_upstream: Arc<rsi_api_http::ApplicationUpstream>,
+    callback_upstream: Arc<rsi_api_http::ApplicationUpstream>,
+}
+impl Drop for RetireUpstreamsOnDrop {
+    fn drop(&mut self) {
+        self.public_upstream.retire();
+        self.callback_upstream.retire();
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "One scope owns process startup, import leases, route publication and child cleanup."
@@ -909,11 +998,15 @@ async fn start_process(
     process: ConfigValue,
     importer: Option<Importer>,
     key: SecretValue,
+    public_upstream: Arc<rsi_api_http::ApplicationUpstream>,
     sessions: Sessions,
     sidecar_stop: tokio_util::sync::CancellationToken,
     ready_tx: Option<tokio::sync::oneshot::Sender<u16>>,
 ) -> rsi_meta::Result<()> {
-    let upstream = sessions.routes.clone();
+    let _retire_guard = RetireUpstreamsOnDrop {
+        public_upstream: public_upstream.clone(),
+        callback_upstream: sessions.routes.clone(),
+    };
     let rsi::PackageProcess {
         launch,
         resolved,
@@ -1003,7 +1096,7 @@ async fn start_process(
         .map_err(failure)?;
         let port = ready.port;
         ready.publish(
-            &upstream,
+            &public_upstream,
             tools.as_deref(),
             key.clone(),
             disconnected.clone(),
@@ -1019,7 +1112,7 @@ async fn start_process(
             () = sidecar_stop.cancelled() => {},
             () = disconnected.cancelled() => {},
         }
-        upstream.retire();
+        public_upstream.retire();
         if sidecar_stop.is_cancelled() {
             Ok(())
         } else {

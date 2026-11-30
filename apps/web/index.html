@@ -6,9 +6,43 @@
   <meta name="color-scheme" content="light dark">
   <title>RSIversi</title>
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="stylesheet" href="/launcher.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <p role="status">Opening RSIversi…</p>
+  <main>
+    <header>
+      <img src="/logo.svg" alt="">
+      <h1>RSIversi</h1>
+    </header>
+    <p id="status" role="status">Opening RSIversi…</p>
+    <p id="error" role="alert" hidden></p>
+    <div id="session-recovery" class="actions" hidden>
+      <div class="button-row">
+        <button id="continue-session" type="button" class="primary">Continue with existing session</button>
+      </div>
+    </div>
+    <section id="login-panel" aria-labelledby="login-heading" hidden>
+      <p id="login-heading">
+        Sign in with a browser device registration receipt from
+        <code>rsi run devices -- register browser</code>.
+      </p>
+      <form id="login-form">
+        <label for="receipt">Device registration receipt or token</label>
+        <textarea
+          id="receipt"
+          name="receipt"
+          rows="4"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder='{"device_id":"...","token":"..."}'
+        ></textarea>
+        <div class="button-row">
+          <button id="connect-button" type="submit" class="primary">Connect browser</button>
+          <button id="reconnect-button" type="button">Reconnect saved session</button>
+        </div>
+      </form>
+    </section>
+  </main>
 </body>
 </html>

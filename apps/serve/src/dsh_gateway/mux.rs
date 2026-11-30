@@ -88,8 +88,32 @@ struct PendingWaterfall {
     responder: Option<oneshot::Sender<WaterfallOutcome>>,
 }
 
+const MAX_EVENT_CLIENT_QUEUE: usize = 256;
+const MAX_ACTIVE_STREAMS_PER_SOCKET: usize = 128;
+const MAX_STREAM_UPLINK_ITEMS: usize = 256;
+
 struct ConnectedEventClient {
-    tx: mpsc::UnboundedSender<Value>,
+    tx: mpsc::Sender<Value>,
+    lagged: CancellationToken,
+}
+
+fn evict_client_locked(guard: &mut EventHubInner, client_id: &str) {
+    if let Some(removed) = guard.clients.remove(client_id) {
+        removed.lagged.cancel();
+    }
+    let mut ready_next = Vec::new();
+    for (id, wf) in &mut guard.waterfalls {
+        if wf.delivered_to.remove(client_id) && wf.delivered_to.is_empty() {
+            ready_next.push(id.clone());
+        }
+    }
+    for id in ready_next {
+        if let Some(mut wf) = guard.waterfalls.remove(&id)
+            && let Some(responder) = wf.responder.take()
+        {
+            let _ = responder.send(WaterfallOutcome::Next);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -153,12 +177,18 @@ impl EventHub {
             "event": event,
             "args": args,
         });
-        let guard = self
+        let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for client in guard.clients.values() {
-            let _ = client.tx.send(wire.clone());
+        let mut lagged_ids = Vec::new();
+        for (cid, client) in &guard.clients {
+            if client.tx.try_send(wire.clone()).is_err() {
+                lagged_ids.push(cid.clone());
+            }
+        }
+        for cid in lagged_ids {
+            evict_client_locked(&mut guard, &cid);
         }
     }
 
@@ -205,10 +235,16 @@ impl EventHub {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut delivered_to = HashSet::new();
+            let mut lagged_ids = Vec::new();
             for (cid, client) in &guard.clients {
-                if client.tx.send(frame.clone()).is_ok() {
+                if client.tx.try_send(frame.clone()).is_ok() {
                     delivered_to.insert(cid.clone());
+                } else {
+                    lagged_ids.push(cid.clone());
                 }
+            }
+            for cid in lagged_ids {
+                evict_client_locked(&mut guard, &cid);
             }
             guard.waterfalls.insert(
                 event_id.clone(),
@@ -347,20 +383,36 @@ impl EventHub {
             ));
         }
         let client_id = random_uuid_v4();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(MAX_EVENT_CLIENT_QUEUE);
+        let lagged = CancellationToken::new();
         {
             let mut guard = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut overflowed = false;
             for wf in guard.waterfalls.values_mut() {
-                if tx.send(wf.frame.clone()).is_ok() {
+                if tx.try_send(wf.frame.clone()).is_ok() {
                     wf.delivered_to.insert(client_id.clone());
+                } else {
+                    overflowed = true;
+                    break;
                 }
             }
-            guard
-                .clients
-                .insert(client_id.clone(), ConnectedEventClient { tx });
+            if overflowed {
+                lagged.cancel();
+            } else {
+                guard.clients.insert(
+                    client_id.clone(),
+                    ConnectedEventClient {
+                        tx,
+                        lagged: lagged.clone(),
+                    },
+                );
+            }
+            if overflowed {
+                evict_client_locked(&mut guard, &client_id);
+            }
         }
 
         let hub = Arc::clone(self);
@@ -380,20 +432,7 @@ impl EventHub {
                     .inner
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.clients.remove(&self.client_id);
-                let mut ready_next = Vec::new();
-                for (id, wf) in &mut guard.waterfalls {
-                    if wf.delivered_to.remove(&self.client_id) && wf.delivered_to.is_empty() {
-                        ready_next.push(id.clone());
-                    }
-                }
-                for id in ready_next {
-                    if let Some(mut wf) = guard.waterfalls.remove(&id)
-                        && let Some(responder) = wf.responder.take()
-                    {
-                        let _ = responder.send(WaterfallOutcome::Next);
-                    }
-                }
+                evict_client_locked(&mut guard, &self.client_id);
             }
         }
         let drop_guard = ClientDropGuard { hub, client_id };
@@ -401,7 +440,15 @@ impl EventHub {
         Ok(Box::pin(stream! {
             let _guard = drop_guard;
             yield Ok(ready_frame);
-            while let Some(frame) = rx.recv().await {
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    () = lagged.cancelled() => None,
+                    item = rx.recv() => item,
+                };
+                let Some(frame) = next else {
+                    break;
+                };
                 yield Ok(frame);
             }
         }))
@@ -467,6 +514,7 @@ enum ClientMuxFrame {
 struct ActiveStreamControl {
     cancel: CancellationToken,
     uplink_tx: Option<mpsc::Sender<Value>>,
+    ended: bool,
 }
 
 pub(crate) trait StreamOpener: Send + Sync + 'static {
@@ -476,16 +524,18 @@ pub(crate) trait StreamOpener: Send + Sync + 'static {
         payload: Value,
         uplink: mpsc::Receiver<Value>,
         stop: CancellationToken,
-        caller: rsi_api_protocol::CallOrigin,
+        caller: &super::GatewayCaller,
     ) -> Result<BoxJsonStream, RemoteError>;
 }
 
 pub(crate) async fn serve_remote_mux(
     mut socket: ApplicationWebSocket,
     opener: Arc<dyn StreamOpener>,
-    caller: rsi_api_protocol::CallOrigin,
+    caller: super::GatewayCaller,
     retired: CancellationToken,
 ) {
+    let socket_stop = CancellationToken::new();
+    let _socket_drop_guard = socket_stop.clone().drop_guard();
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(256);
     let streams: Arc<Mutex<HashMap<String, ActiveStreamControl>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -502,6 +552,13 @@ pub(crate) async fn serve_remote_mux(
                 let _ = socket.send(Message::Close(Some(CloseFrame {
                     code: CloseCode::Away,
                     reason: "peer left".into(),
+                }))).await;
+                break;
+            }
+            () = caller.actual_device.revoked.cancelled() => {
+                let _ = socket.send(Message::Close(Some(CloseFrame {
+                    code: CloseCode::Policy,
+                    reason: "device revoked".into(),
                 }))).await;
                 break;
             }
@@ -543,7 +600,7 @@ pub(crate) async fn serve_remote_mux(
                             &opener,
                             &out_tx,
                             &caller,
-                            &retired,
+                            &socket_stop,
                         ).await {
                             let _ = socket.send(Message::Close(Some(CloseFrame {
                                 code: CloseCode::Policy,
@@ -597,8 +654,8 @@ async fn handle_mux_frame(
     streams: &Arc<Mutex<HashMap<String, ActiveStreamControl>>>,
     opener: &Arc<dyn StreamOpener>,
     out_tx: &mpsc::Sender<Message>,
-    caller: &rsi_api_protocol::CallOrigin,
-    retired: &CancellationToken,
+    caller: &super::GatewayCaller,
+    socket_stop: &CancellationToken,
 ) -> bool {
     match frame {
         ClientMuxFrame::Open {
@@ -606,32 +663,54 @@ async fn handle_mux_frame(
             endpoint,
             payload,
         } => {
-            if stream_id.is_empty() || endpoint.is_empty() {
+            if stream_id.is_empty()
+                || stream_id.len() > 256
+                || endpoint.is_empty()
+                || endpoint.len() > 256
+            {
                 return false;
             }
-            let cancel = retired.child_token();
-            let (uplink_tx, uplink_rx) = mpsc::channel(64);
-            {
+            let cancel = socket_stop.child_token();
+            let (uplink_tx, uplink_rx) = mpsc::channel(MAX_STREAM_UPLINK_ITEMS);
+            let over_capacity = {
                 let mut guard = streams
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if guard.contains_key(&stream_id) {
                     return false;
                 }
-                guard.insert(
-                    stream_id.clone(),
-                    ActiveStreamControl {
-                        cancel: cancel.clone(),
-                        uplink_tx: Some(uplink_tx),
-                    },
-                );
+                if guard.len() >= MAX_ACTIVE_STREAMS_PER_SOCKET {
+                    true
+                } else {
+                    guard.insert(
+                        stream_id.clone(),
+                        ActiveStreamControl {
+                            cancel: cancel.clone(),
+                            uplink_tx: Some(uplink_tx),
+                            ended: false,
+                        },
+                    );
+                    false
+                }
+            };
+            if over_capacity {
+                let _ = send_mux_json(
+                    out_tx,
+                    &json!({
+                        "type": "error",
+                        "streamId": stream_id,
+                        "error": RemoteError::new("gateway/capacity", "Too many concurrent streams on connection", Value::Null),
+                    }),
+                )
+                .await;
+                return true;
             }
             let opener = Arc::clone(opener);
             let streams = Arc::clone(streams);
             let out_tx = out_tx.clone();
             let caller = caller.clone();
             tokio::spawn(async move {
-                let stream_res = opener.open_stream(&endpoint, payload, uplink_rx, cancel.clone(), caller);
+                let stream_res = opener.open_stream(&endpoint, payload, uplink_rx, cancel.clone(), &caller);
                 match stream_res {
                     Err(err) => {
                         let _ = send_mux_json(
@@ -707,13 +786,56 @@ async fn handle_mux_frame(
             true
         }
         ClientMuxFrame::Item { stream_id, value } => {
-            let sender = streams
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&stream_id)
-                .and_then(|c| c.uplink_tx.clone());
-            if let Some(tx) = sender {
-                let _ = tx.send(value).await;
+            let outcome = {
+                let mut guard = streams
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(ctrl) = guard.get_mut(&stream_id) else {
+                    return true;
+                };
+                if ctrl.ended {
+                    let removed = guard.remove(&stream_id);
+                    Err((
+                        removed,
+                        RemoteError::new(
+                            "gateway/protocol",
+                            "Uplink frame received after uplink-end",
+                            Value::Null,
+                        ),
+                    ))
+                } else if let Some(tx) = &ctrl.uplink_tx {
+                    match tx.try_send(value) {
+                        Ok(()) => Ok(()),
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            let removed = guard.remove(&stream_id);
+                            Err((
+                                removed,
+                                RemoteError::new(
+                                    "gateway/uplink-overflow",
+                                    "Stream uplink inbox exceeded limit",
+                                    Value::Null,
+                                ),
+                            ))
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => Ok(()),
+                    }
+                } else {
+                    Ok(())
+                }
+            };
+            if let Err((removed, err)) = outcome {
+                if let Some(ctrl) = removed {
+                    ctrl.cancel.cancel();
+                }
+                let _ = send_mux_json(
+                    out_tx,
+                    &json!({
+                        "type": "error",
+                        "streamId": stream_id,
+                        "error": err,
+                    }),
+                )
+                .await;
             }
             true
         }
@@ -723,6 +845,7 @@ async fn handle_mux_frame(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get_mut(&stream_id)
             {
+                ctrl.ended = true;
                 ctrl.uplink_tx.take();
             }
             true

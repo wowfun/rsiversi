@@ -43,7 +43,7 @@ At most eight native requests run concurrently; excess requests fail with a busy
 diagnostic before admission, including export chunks.
 Dialog and clipboard plugins grant no document-accessible plugin commands.
 
-Native export consumes the Worker’s existing bounded export events. Rust owns
+Native export consumes bounded export chunks from the workbench bridge. Rust owns
 the save dialog and destination; JavaScript never supplies an output path.
 The shared [atomic sink](../../crates/rsi/session-export/README.md) verifies
 offsets, byte count, SHA-256 and stream completion before replacement. Only one
@@ -56,9 +56,8 @@ destroying its owning window; a late selection is ignored and cannot start a wri
 A close requested before the document registers its listener is retained and
 delivered when its authenticated bridge Hello arrives, under the original
 watchdog deadline.
-Window-manager close, Host listener loss, and the document’s Close action flush drafts, disconnect
-the Worker, then acknowledge native close. Failed draft persistence cancels the
-close attempt and leaves the window available for recovery. A failed document can acknowledge once cleanup settles; an unresponsive
+Window-manager close, Host listener loss, and the document’s Close action settle
+active workbench requests, then acknowledge native close. A failed document can acknowledge once cleanup settles; an unresponsive
 document reports a timeout and drains native work before exit.
 Clipboard authority is write-only, with a 64 KiB UTF-8 bound.
 

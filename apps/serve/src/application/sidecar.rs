@@ -1,11 +1,11 @@
 //! On-demand `0 -> 1 -> 0` `node` supervision for third-party Cordis bundles (`CordisPluginSidecar`).
-use super::{Importer, Sessions, failure, preparing, start_process};
+use super::{Importer, Sessions, failure, preparing, presets::PresetSourceState, start_process};
 use crate::dsh_gateway::{
-    DshGateway, controllers::SidecarPluginBridge, mux::RemoteError, mux::random_uuid_v4,
+    DshGateway, GatewayCaller, controllers::SidecarPluginBridge, mux::RemoteError,
+    mux::random_uuid_v4,
 };
 use async_trait::async_trait;
 use rsi_api_http::{ApplicationRoutes, ApplicationUpstream};
-use rsi_api_protocol::{AuthenticatedDevice, CallOrigin};
 use rsi_credentials_protocol::SecretValue;
 use rsi_extension::ExtensionContract;
 use rsi_host::HostPaths;
@@ -16,11 +16,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 const WORKBENCH_INTERNAL_BUNDLE: &str = "@rsiversi/dsh-workbench";
@@ -74,6 +74,11 @@ fn requires_sidecar_wakeup(endpoint: &str) -> bool {
     )
 }
 
+/// Returns `true` when `endpoint` is a privileged plugin or market administration RPC.
+fn requires_owner_authority(endpoint: &str) -> bool {
+    endpoint.starts_with("pluginManager/") || endpoint.starts_with("pluginMarket/")
+}
+
 pub(super) fn merged_route_prefixes(configured: &[String]) -> Vec<String> {
     let mut all = BTreeSet::new();
     for route in configured {
@@ -85,21 +90,63 @@ pub(super) fn merged_route_prefixes(configured: &[String]) -> Vec<String> {
     all.into_iter().collect()
 }
 
-struct ActiveSidecar {
-    port: u16,
-    key: SecretValue,
-    upstream: Arc<ApplicationUpstream>,
-    stop: CancellationToken,
-    exited: CancellationToken,
-    task: rsi_meta::Task<rsi_meta::Result<()>>,
+#[derive(Clone)]
+enum StartOutcome {
+    Pending,
+    Ready(Arc<ReadyGen>),
+    Failed(Arc<str>),
 }
 
-impl std::fmt::Debug for ActiveSidecar {
+struct PreparingGen {
+    gen_id: u64,
+    public_upstream: Arc<ApplicationUpstream>,
+    callback_upstream: Arc<ApplicationUpstream>,
+    stop: CancellationToken,
+    outcome_rx: watch::Receiver<StartOutcome>,
+    driver_task: Mutex<Option<rsi_meta::Task<()>>>,
+}
+
+impl std::fmt::Debug for PreparingGen {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActiveSidecar")
+        f.debug_struct("PreparingGen")
+            .field("gen_id", &self.gen_id)
+            .finish_non_exhaustive()
+    }
+}
+
+struct ReadyGen {
+    gen_id: u64,
+    port: u16,
+    key: SecretValue,
+    public_upstream: Arc<ApplicationUpstream>,
+    callback_upstream: Arc<ApplicationUpstream>,
+    stop: CancellationToken,
+    exited: CancellationToken,
+    task: Mutex<Option<rsi_meta::Task<rsi_meta::Result<()>>>>,
+}
+
+impl std::fmt::Debug for ReadyGen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadyGen")
+            .field("gen_id", &self.gen_id)
             .field("port", &self.port)
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Debug)]
+enum SupervisorState {
+    Native,
+    Preparing(Arc<PreparingGen>),
+    Ready(Arc<ReadyGen>),
+    Draining(Arc<ReadyGen>),
+    ShuttingDown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublicRouteTarget {
+    InProcess,
+    Sidecar(u64),
 }
 
 struct ForwardGuard<'a>(&'a AtomicUsize);
@@ -123,13 +170,13 @@ pub(super) struct CordisPluginSidecar {
     gateway: Arc<DshGateway>,
     public_routes: Arc<ApplicationRoutes>,
     base_sessions: Sessions,
-    preset_in_process: Option<Arc<AtomicBool>>,
     lifetime: CancellationToken,
     http_client: reqwest::Client,
     active_forwards: AtomicUsize,
-    routing_to_sidecar: AtomicBool,
+    next_gen: AtomicU64,
+    public_target: std::sync::Mutex<PublicRouteTarget>,
     initial_preparing: std::sync::Mutex<Option<(SecretValue, Arc<ApplicationUpstream>)>>,
-    state: Mutex<Option<ActiveSidecar>>,
+    state: Mutex<SupervisorState>,
 }
 
 impl CordisPluginSidecar {
@@ -147,7 +194,6 @@ impl CordisPluginSidecar {
         gateway: Arc<DshGateway>,
         public_routes: Arc<ApplicationRoutes>,
         base_sessions: Sessions,
-        preset_in_process: Option<Arc<AtomicBool>>,
         initial_preparing: Option<(SecretValue, Arc<ApplicationUpstream>)>,
         lifetime: CancellationToken,
     ) -> rsi_meta::Result<Arc<Self>> {
@@ -158,7 +204,11 @@ impl CordisPluginSidecar {
             .build()
             .map_err(failure)?;
         let in_process_prefixes = merged_route_prefixes(&configured_routes);
-        let initially_routed = initial_preparing.is_some();
+        let initial_target = if initial_preparing.is_some() {
+            PublicRouteTarget::Sidecar(1)
+        } else {
+            PublicRouteTarget::InProcess
+        };
         Ok(Arc::new_cyclic(|weak| Self {
             self_weak: weak.clone(),
             scope,
@@ -171,30 +221,59 @@ impl CordisPluginSidecar {
             gateway,
             public_routes,
             base_sessions,
-            preset_in_process,
             lifetime,
             http_client,
             active_forwards: AtomicUsize::new(0),
-            routing_to_sidecar: AtomicBool::new(initially_routed),
+            next_gen: AtomicU64::new(1),
+            public_target: std::sync::Mutex::new(initial_target),
             initial_preparing: std::sync::Mutex::new(initial_preparing),
-            state: Mutex::new(None),
+            state: Mutex::new(SupervisorState::Native),
         }))
     }
 
-    pub(super) fn set_native_mode(&self, in_process: bool) {
+    pub(super) fn set_native_mode(&self) {
         if let Some(tools) = &self.base_sessions.tools {
-            tools.set_in_process(in_process);
-        }
-        if let Some(flag) = &self.preset_in_process {
-            flag.store(in_process, Ordering::Release);
+            tools.set_native();
         }
         if let Some(peer) = &self.base_sessions.preset_peer {
-            if in_process {
-                peer.send_replace(Weak::new());
-            } else {
-                peer.send_modify(|_| {});
-            }
+            peer.send_replace(PresetSourceState::Native);
         }
+        if let Some(fields) = &self.base_sessions.fields {
+            fields.clear();
+        }
+    }
+
+    fn set_preparing_mode(&self) {
+        if let Some(tools) = &self.base_sessions.tools {
+            tools.set_preparing();
+        }
+        if let Some(peer) = &self.base_sessions.preset_peer {
+            peer.send_replace(PresetSourceState::Preparing);
+        }
+    }
+
+    fn set_failed_mode(&self, reason: Arc<str>) {
+        if let Some(tools) = &self.base_sessions.tools {
+            tools.set_failed(reason.clone());
+        }
+        if let Some(peer) = &self.base_sessions.preset_peer {
+            peer.send_replace(PresetSourceState::Failed(reason));
+        }
+        if let Some(fields) = &self.base_sessions.fields {
+            fields.clear();
+        }
+    }
+
+    fn has_private_work(&self) -> bool {
+        self.base_sessions
+            .tools
+            .as_ref()
+            .is_some_and(|t| t.has_active_work())
+            || self
+                .base_sessions
+                .fields
+                .as_ref()
+                .is_some_and(|f| f.has_active_work())
     }
 
     fn fresh_in_process_upstream(&self) -> rsi_meta::Result<Arc<ApplicationUpstream>> {
@@ -207,139 +286,249 @@ impl CordisPluginSidecar {
         .map_err(failure)
     }
 
-    fn switch_public_to_in_process(&self) -> rsi_meta::Result<()> {
-        let next = self.fresh_in_process_upstream()?;
-        self.routing_to_sidecar.store(false, Ordering::Release);
-        self.set_native_mode(true);
-        self.public_routes.replace(next);
+    fn route_public_to_in_process(&self) -> rsi_meta::Result<()> {
+        let mut target = self
+            .public_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *target != PublicRouteTarget::InProcess {
+            let next = self.fresh_in_process_upstream()?;
+            *target = PublicRouteTarget::InProcess;
+            self.public_routes.replace(next);
+        }
         Ok(())
     }
 
-    fn switch_public_to_sidecar(&self, upstream: &Arc<ApplicationUpstream>) {
-        if !self.routing_to_sidecar.swap(true, Ordering::AcqRel) {
+    fn route_public_to_sidecar(&self, gen_id: u64, upstream: &Arc<ApplicationUpstream>) {
+        let mut target = self
+            .public_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *target != PublicRouteTarget::Sidecar(gen_id) {
+            *target = PublicRouteTarget::Sidecar(gen_id);
             self.public_routes.replace(upstream.clone());
         }
     }
 
     pub(super) async fn ensure_started_and_routed(self: &Arc<Self>) -> rsi_meta::Result<()> {
-        let (_, _, upstream) = self.ensure_started().await?;
-        self.switch_public_to_sidecar(&upstream);
+        let ready = self.ensure_started(None).await?;
+        self.route_public_to_sidecar(ready.gen_id, &ready.public_upstream);
         Ok(())
     }
 
     async fn ensure_started(
         self: &Arc<Self>,
-    ) -> rsi_meta::Result<(u16, SecretValue, Arc<ApplicationUpstream>)> {
-        let mut guard = self.state.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            if !existing.stop.is_cancelled() && !existing.exited.is_cancelled() {
-                return Ok((
-                    existing.port,
-                    existing.key.clone(),
-                    existing.upstream.clone(),
-                ));
+        prepared_public: Option<(u64, SecretValue, Arc<ApplicationUpstream>)>,
+    ) -> rsi_meta::Result<Arc<ReadyGen>> {
+        let mut outcome_rx = loop {
+            let mut guard = self.state.lock().await;
+            if self.lifetime.is_cancelled() {
+                return Err(failure("application is shutting down"));
             }
-            if let Some(stale) = guard.take() {
-                stale.stop.cancel();
-                let _ = stale.task.await;
-            }
-        }
-
-        if self.lifetime.is_cancelled() {
-            return Err(failure("application is shutting down"));
-        }
-
-        self.set_native_mode(false);
-        let (key, sidecar_upstream) = if let Some(initial) = self
-            .initial_preparing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            initial
-        } else {
-            preparing(&self.configured_routes, &self.lifetime)?
-        };
-        let mut sessions = self.base_sessions.clone();
-        sessions.routes = sidecar_upstream.clone();
-
-        let child_scope = self
-            .scope
-            .clone()
-            .isolate_local_fresh::<ExtensionContract>()?
-            .0;
-        let stop = self.lifetime.child_token();
-        let exited = CancellationToken::new();
-        let exited_notify = exited.clone();
-        let (ready_tx, ready_rx) = oneshot::channel();
-
-        let paths = self.paths.clone();
-        let profile = self.profile.clone();
-        let process = self.process.clone();
-        let importer = self.importer.clone();
-        let launch_key = key.clone();
-        let launch_stop = stop.clone();
-
-        let task = self
-            .scope
-            .runtime()
-            .execution()
-            .clone()
-            .spawn(async move {
-                let outcome = start_process(
-                    child_scope,
-                    paths,
-                    profile,
-                    process,
-                    importer,
-                    launch_key,
-                    sessions,
-                    launch_stop,
-                    Some(ready_tx),
-                )
-                .await;
-                exited_notify.cancel();
-                outcome
-            });
-
-        let port = match ready_rx.await {
-            Ok(port) => port,
-            Err(_) => {
-                stop.cancel();
-                let join_res = task.await.map_err(|e| failure(e.to_string()))?;
-                if !profile_has_enabled_third_party_plugins(&self.profile) {
-                    self.set_native_mode(true);
+            match &*guard {
+                SupervisorState::ShuttingDown => {
+                    return Err(failure("application is shutting down"));
                 }
-                return match join_res {
-                    Err(err) => Err(err),
-                    Ok(()) => Err(failure(
-                        "Cordis plugin sidecar exited before publishing readiness",
-                    )),
-                };
+                SupervisorState::Ready(ready)
+                    if !ready.stop.is_cancelled() && !ready.exited.is_cancelled() =>
+                {
+                    return Ok(ready.clone());
+                }
+                SupervisorState::Preparing(prep) => {
+                    break prep.outcome_rx.clone();
+                }
+                SupervisorState::Draining(draining) => {
+                    let prev_task = draining.task.lock().await.take();
+                    let stop = draining.stop.clone();
+                    let pub_up = draining.public_upstream.clone();
+                    let cb_up = draining.callback_upstream.clone();
+                    *guard = SupervisorState::Native;
+                    drop(guard);
+                    stop.cancel();
+                    pub_up.retire();
+                    cb_up.retire();
+                    if let Some(t) = prev_task {
+                        let _ = t.await;
+                    }
+                    continue;
+                }
+                SupervisorState::Ready(stale) => {
+                    let prev_task = stale.task.lock().await.take();
+                    let stop = stale.stop.clone();
+                    let pub_up = stale.public_upstream.clone();
+                    let cb_up = stale.callback_upstream.clone();
+                    *guard = SupervisorState::Native;
+                    drop(guard);
+                    stop.cancel();
+                    pub_up.retire();
+                    cb_up.retire();
+                    if let Some(t) = prev_task {
+                        let _ = t.await;
+                    }
+                    continue;
+                }
+                SupervisorState::Native => {}
             }
+
+            let (gen_id, key, public_upstream) = if let Some(supplied) = prepared_public {
+                supplied
+            } else if let Some((init_key, init_up)) = self
+                .initial_preparing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                let id = self.next_gen.fetch_add(1, Ordering::Relaxed);
+                (id, init_key, init_up)
+            } else {
+                let id = self.next_gen.fetch_add(1, Ordering::Relaxed);
+                let (k, up) = preparing(&self.configured_routes, &self.lifetime)?;
+                (id, k, up)
+            };
+
+            let (_, callback_upstream) = preparing(&self.configured_routes, &self.lifetime)?;
+            let mut sessions = self.base_sessions.clone();
+            sessions.routes = callback_upstream.clone();
+
+            self.set_preparing_mode();
+            let child_scope = self
+                .scope
+                .clone()
+                .isolate_local_fresh::<ExtensionContract>()?
+                .0;
+            let stop = self.lifetime.child_token();
+            let exited = CancellationToken::new();
+            let exited_notify = exited.clone();
+            let (ready_tx, ready_rx) = oneshot::channel();
+            let (outcome_tx, outcome_rx) = watch::channel(StartOutcome::Pending);
+
+            let paths = self.paths.clone();
+            let profile = self.profile.clone();
+            let process = self.process.clone();
+            let importer = self.importer.clone();
+            let launch_key = key.clone();
+            let launch_pub = public_upstream.clone();
+            let launch_stop = stop.clone();
+
+            let proc_task = self
+                .scope
+                .runtime()
+                .execution()
+                .clone()
+                .spawn(async move {
+                    let outcome = start_process(
+                        child_scope,
+                        paths,
+                        profile,
+                        process,
+                        importer,
+                        launch_key,
+                        launch_pub,
+                        sessions,
+                        launch_stop,
+                        Some(ready_tx),
+                    )
+                    .await;
+                    exited_notify.cancel();
+                    outcome
+                });
+
+            let prep = Arc::new(PreparingGen {
+                gen_id,
+                public_upstream: public_upstream.clone(),
+                callback_upstream: callback_upstream.clone(),
+                stop: stop.clone(),
+                outcome_rx: outcome_rx.clone(),
+                driver_task: Mutex::new(None),
+            });
+            *guard = SupervisorState::Preparing(prep.clone());
+
+            let supervisor = self.clone();
+            let driver = self.scope.runtime().execution().clone().spawn(async move {
+                match ready_rx.await {
+                    Ok(port) => {
+                        let ready_gen = Arc::new(ReadyGen {
+                            gen_id,
+                            port,
+                            key,
+                            public_upstream: public_upstream.clone(),
+                            callback_upstream: callback_upstream.clone(),
+                            stop: stop.clone(),
+                            exited: exited.clone(),
+                            task: Mutex::new(Some(proc_task)),
+                        });
+                        let mut state_guard = supervisor.state.lock().await;
+                        if matches!(&*state_guard, SupervisorState::ShuttingDown)
+                            || supervisor.lifetime.is_cancelled()
+                        {
+                            drop(state_guard);
+                            stop.cancel();
+                            public_upstream.retire();
+                            callback_upstream.retire();
+                            if let Some(t) = ready_gen.task.lock().await.take() {
+                                let _ = t.await;
+                            }
+                            let _ = outcome_tx.send(StartOutcome::Failed(
+                                "application is shutting down".into(),
+                            ));
+                            return;
+                        }
+                        *state_guard = SupervisorState::Ready(ready_gen.clone());
+                        drop(state_guard);
+                        let _ = outcome_tx.send(StartOutcome::Ready(ready_gen.clone()));
+                        supervisor.spawn_sidecar_monitor(ready_gen);
+                    }
+                    Err(_) => {
+                        stop.cancel();
+                        public_upstream.retire();
+                        callback_upstream.retire();
+                        let reason: Arc<str> = match proc_task.await {
+                            Ok(Err(err)) => err.to_string().into(),
+                            Ok(Ok(())) => {
+                                "Cordis plugin sidecar exited before publishing readiness".into()
+                            }
+                            Err(join_err) => join_err.to_string().into(),
+                        };
+                        let mut state_guard = supervisor.state.lock().await;
+                        if matches!(&*state_guard, SupervisorState::Preparing(p) if p.gen_id == gen_id)
+                        {
+                            *state_guard = SupervisorState::Native;
+                        }
+                        let shutting_down = matches!(&*state_guard, SupervisorState::ShuttingDown)
+                            || supervisor.lifetime.is_cancelled();
+                        drop(state_guard);
+
+                        if !shutting_down {
+                            if profile_has_enabled_third_party_plugins(&supervisor.profile) {
+                                supervisor.set_failed_mode(reason.clone());
+                            } else {
+                                supervisor.set_native_mode();
+                                let _ = supervisor.route_public_to_in_process();
+                            }
+                        }
+                        let _ = outcome_tx.send(StartOutcome::Failed(reason));
+                    }
+                }
+            });
+            *prep.driver_task.lock().await = Some(driver);
+            break outcome_rx;
         };
 
-        let active = ActiveSidecar {
-            port,
-            key: key.clone(),
-            upstream: sidecar_upstream.clone(),
-            stop: stop.clone(),
-            exited: exited.clone(),
-            task,
-        };
-        *guard = Some(active);
-        drop(guard);
-
-        self.spawn_sidecar_monitor(stop, exited, sidecar_upstream.clone());
-        Ok((port, key, sidecar_upstream))
+        loop {
+            let current = outcome_rx.borrow_and_update().clone();
+            match current {
+                StartOutcome::Ready(ready) => return Ok(ready),
+                StartOutcome::Failed(reason) => return Err(failure(reason)),
+                StartOutcome::Pending => {}
+            }
+            outcome_rx
+                .changed()
+                .await
+                .map_err(|_| failure("Cordis plugin sidecar startup driver stopped"))?;
+        }
     }
 
-    fn spawn_sidecar_monitor(
-        self: &Arc<Self>,
-        stop: CancellationToken,
-        exited: CancellationToken,
-        sidecar_upstream: Arc<ApplicationUpstream>,
-    ) {
+    fn spawn_sidecar_monitor(self: &Arc<Self>, ready: Arc<ReadyGen>) {
         let this = self.clone();
         let _ = self.scope.runtime().execution().clone().spawn(async move {
             let mut idle_ticks = 0_u8;
@@ -347,18 +536,31 @@ impl CordisPluginSidecar {
                 tokio::select! {
                     biased;
                     () = this.lifetime.cancelled() => return,
-                    () = stop.cancelled() => return,
-                    () = exited.cancelled() => {
-                        if this.lifetime.is_cancelled() || stop.is_cancelled() {
+                    () = ready.stop.cancelled() => return,
+                    () = ready.exited.cancelled() => {
+                        if this.lifetime.is_cancelled() || ready.stop.is_cancelled() {
                             return;
                         }
                         if profile_has_enabled_third_party_plugins(&this.profile) {
+                            let next_gen = this.next_gen.fetch_add(1, Ordering::Relaxed);
+                            let prepared = preparing(&this.configured_routes, &this.lifetime).ok().map(|(k, up)| {
+                                this.route_public_to_sidecar(next_gen, &up);
+                                this.set_preparing_mode();
+                                (next_gen, k, up)
+                            });
                             tokio::select! {
                                 biased;
-                                () = this.lifetime.cancelled() => return,
+                                () = this.lifetime.cancelled() => {
+                                    if let Some((_, _, up)) = prepared {
+                                        up.retire();
+                                    }
+                                    return;
+                                }
                                 () = tokio::time::sleep(Duration::from_secs(1)) => {}
                             }
-                            let _ = this.ensure_started_and_routed().await;
+                            if let Ok(restarted) = this.ensure_started(prepared).await {
+                                this.route_public_to_sidecar(restarted.gen_id, &restarted.public_upstream);
+                            }
                         } else {
                             let _ = this.reconcile_if_idle().await;
                         }
@@ -368,7 +570,7 @@ impl CordisPluginSidecar {
                 }
 
                 if this.active_forwards.load(Ordering::Acquire) == 0
-                    && sidecar_upstream.active_http_requests() == 0
+                    && ready.public_upstream.active_http_requests() == 0
                     && !profile_has_enabled_third_party_plugins(&this.profile)
                 {
                     idle_ticks = idle_ticks.saturating_add(1);
@@ -382,58 +584,109 @@ impl CordisPluginSidecar {
         });
     }
 
-    /// If zero third-party bundles are enabled and zero unary/HTTP requests are in flight,
-    /// swaps routes back to `InProcess` `DshGateway` and reaps the `node` sidecar (`1 -> 0`).
+    /// If zero third-party bundles are enabled, stops new sidecar intake immediately, drains any
+    /// in-flight public HTTP or private model-tool/field work, swaps routes back to `InProcess`
+    /// `DshGateway`, and reaps the `node` sidecar (`1 -> 0`).
     pub(super) async fn reconcile_if_idle(&self) -> bool {
-        if self.active_forwards.load(Ordering::Acquire) != 0
-            || profile_has_enabled_third_party_plugins(&self.profile)
-        {
+        if profile_has_enabled_third_party_plugins(&self.profile) {
             return false;
         }
-        let mut guard = self.state.lock().await;
-        if self.active_forwards.load(Ordering::Acquire) != 0
-            || profile_has_enabled_third_party_plugins(&self.profile)
-            || guard
-                .as_ref()
-                .is_some_and(|active| active.upstream.active_http_requests() != 0)
-        {
-            return false;
-        }
-        let Some(active) = guard.take() else {
-            if self.routing_to_sidecar.load(Ordering::Acquire) {
-                let _ = self.switch_public_to_in_process();
-            } else {
-                self.set_native_mode(true);
+        // Stop new Agent Turn / Preset / DeepSeek-field intake from entering the retiring sidecar.
+        self.set_native_mode();
+
+        if self.active_forwards.load(Ordering::Acquire) == 0 {
+            let can_switch_public = {
+                let guard = self.state.lock().await;
+                match &*guard {
+                    SupervisorState::Ready(r) | SupervisorState::Draining(r) => {
+                        r.public_upstream.active_http_requests() == 0
+                    }
+                    SupervisorState::Native => true,
+                    SupervisorState::Preparing(_) | SupervisorState::ShuttingDown => false,
+                }
+            };
+            if can_switch_public {
+                let _ = self.route_public_to_in_process();
             }
-            return true;
-        };
-        let _ = self.switch_public_to_in_process();
-        active.stop.cancel();
-        active.upstream.retire();
-        let _ = active.task.await;
-        true
+        }
+
+        if self.active_forwards.load(Ordering::Acquire) != 0 || self.has_private_work() {
+            let mut guard = self.state.lock().await;
+            if let SupervisorState::Ready(ready) = &*guard {
+                *guard = SupervisorState::Draining(ready.clone());
+            }
+            return false;
+        }
+
+        let mut guard = self.state.lock().await;
+        if profile_has_enabled_third_party_plugins(&self.profile)
+            || self.active_forwards.load(Ordering::Acquire) != 0
+            || self.has_private_work()
+        {
+            return false;
+        }
+
+        match &*guard {
+            SupervisorState::Ready(active) | SupervisorState::Draining(active) => {
+                if active.public_upstream.active_http_requests() != 0 {
+                    return false;
+                }
+                let active = active.clone();
+                *guard = SupervisorState::Native;
+                drop(guard);
+                let _ = self.route_public_to_in_process();
+                active.stop.cancel();
+                active.public_upstream.retire();
+                active.callback_upstream.retire();
+                if let Some(task) = active.task.lock().await.take() {
+                    let _ = task.await;
+                }
+                true
+            }
+            SupervisorState::Native => {
+                let _ = self.route_public_to_in_process();
+                true
+            }
+            SupervisorState::Preparing(_) | SupervisorState::ShuttingDown => false,
+        }
     }
 
     pub(super) async fn shutdown(&self) -> Result<(), String> {
         self.lifetime.cancel();
-        let active = self.state.lock().await.take();
-        if let Some(active) = active {
-            active.stop.cancel();
-            active.upstream.retire();
-            active
-                .task
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
+        self.gateway.set_sidecar(None);
+        self.public_routes.retire();
+        let prev = std::mem::replace(&mut *self.state.lock().await, SupervisorState::ShuttingDown);
+        match prev {
+            SupervisorState::Preparing(prep) => {
+                prep.stop.cancel();
+                prep.public_upstream.retire();
+                prep.callback_upstream.retire();
+                let driver = prep.driver_task.lock().await.take();
+                if let Some(d) = driver {
+                    d.await.map_err(|e| e.to_string())?;
+                }
+            }
+            SupervisorState::Ready(active) | SupervisorState::Draining(active) => {
+                active.stop.cancel();
+                active.public_upstream.retire();
+                active.callback_upstream.retire();
+                if let Some(task) = active.task.lock().await.take() {
+                    task.await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            SupervisorState::Native | SupervisorState::ShuttingDown => {}
         }
         Ok(())
     }
 
     async fn is_running(&self) -> bool {
         let guard = self.state.lock().await;
-        guard
-            .as_ref()
-            .is_some_and(|s| !s.stop.is_cancelled() && !s.exited.is_cancelled())
+        matches!(
+            &*guard,
+            SupervisorState::Ready(s) if !s.stop.is_cancelled() && !s.exited.is_cancelled()
+        )
     }
 }
 
@@ -443,8 +696,16 @@ impl SidecarPluginBridge for CordisPluginSidecar {
         &self,
         endpoint: &str,
         args: &Value,
-        caller: &CallOrigin,
+        caller: &GatewayCaller,
     ) -> Result<Option<Value>, RemoteError> {
+        if requires_owner_authority(endpoint) && !caller.is_owner {
+            return Err(RemoteError::new(
+                "remote-access/denied",
+                "Plugin administration requires Host owner authority",
+                Value::Null,
+            ));
+        }
+
         if !self.is_running().await && !requires_sidecar_wakeup(endpoint) {
             return Ok(None);
         }
@@ -456,25 +717,18 @@ impl SidecarPluginBridge for CordisPluginSidecar {
         self.active_forwards.fetch_add(1, Ordering::AcqRel);
         let forward_guard = ForwardGuard(&self.active_forwards);
 
-        let (port, key, sidecar_upstream) = this
-            .ensure_started()
+        let ready = this
+            .ensure_started(None)
             .await
             .map_err(|e| RemoteError::internal(e.to_string()))?;
 
-        let device_id = match caller {
-            CallOrigin::Device(dev) => dev.id.clone(),
-            _ => self
-                .base_sessions
-                .owner
-                .owner_id()
-                .await
-                .map_err(|e| RemoteError::internal(e.to_string()))?,
-        };
-        let callback = sidecar_upstream
-            .open_callback(&AuthenticatedDevice {
-                id: device_id,
-                revoked: self.lifetime.child_token(),
-            })
+        let callback = ready
+            .callback_upstream
+            .open_browser_callback(
+                &caller.actual_device,
+                Some(caller.domain_principal.clone()),
+                true,
+            )
             .map_err(|e| RemoteError::internal(e.to_string()))?;
 
         let normalized_args = if args.is_object() {
@@ -485,13 +739,16 @@ impl SidecarPluginBridge for CordisPluginSidecar {
         let body_bytes = encode_sidecar_rpc_request(endpoint, &normalized_args)
             .map_err(|e| RemoteError::bad_request(format!("encode RPC request: {e}")))?;
 
-        let response = self
+        let mut req_builder = self
             .http_client
-            .post(format!("http://127.0.0.1:{port}/api/{endpoint}"))
-            .header("x-rsi-upstream-key", key.expose_secret())
-            .header("x-rsi-upstream-owner", "1")
+            .post(format!("http://127.0.0.1:{}/api/{endpoint}", ready.port))
+            .header("x-rsi-upstream-key", ready.key.expose_secret())
             .header("x-rsi-upstream-request", callback.id())
-            .header("content-type", "application/json")
+            .header("content-type", "application/json");
+        if caller.is_owner {
+            req_builder = req_builder.header("x-rsi-upstream-owner", "1");
+        }
+        let response = req_builder
             .body(body_bytes)
             .send()
             .await
@@ -515,13 +772,14 @@ impl SidecarPluginBridge for CordisPluginSidecar {
             .map_err(|e| RemoteError::internal(format!("invalid sidecar RPC JSON: {e}")))?;
 
         let has_enabled = profile_has_enabled_third_party_plugins(&self.profile);
-        if has_enabled && !self.routing_to_sidecar.load(Ordering::Acquire) {
+        if has_enabled {
             let switch_this = this.clone();
-            let switch_up = sidecar_upstream.clone();
+            let switch_gen = ready.gen_id;
+            let switch_up = ready.public_upstream.clone();
             let _ = self.scope.runtime().execution().clone().spawn(async move {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 if profile_has_enabled_third_party_plugins(&switch_this.profile) {
-                    switch_this.switch_public_to_sidecar(&switch_up);
+                    switch_this.route_public_to_sidecar(switch_gen, &switch_up);
                 }
             });
         }
@@ -577,7 +835,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(!profile_has_enabled_third_party_plugins(dir.path()));
 
-        // Internal workbench bundle alone -> 0 enabled third-party plugins (`0` node.exe)
         std::fs::write(
             dir.path().join("package.json"),
             serde_json::to_vec(&json!({
@@ -591,7 +848,6 @@ mod tests {
         .unwrap();
         assert!(!profile_has_enabled_third_party_plugins(dir.path()));
 
-        // Enabling `dsh-cost-meter` -> `true` (`0 -> 1` node.exe)
         std::fs::write(
             dir.path().join("package.json"),
             serde_json::to_vec(&json!({
@@ -609,7 +865,6 @@ mod tests {
         .unwrap();
         assert!(profile_has_enabled_third_party_plugins(dir.path()));
 
-        // Disabling `dsh-cost-meter` -> `false` (`1 -> 0` node.exe)
         std::fs::write(
             dir.path().join("package.json"),
             serde_json::to_vec(&json!({
@@ -625,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn readonly_plugin_inventory_queries_do_not_wake_sidecar() {
+    fn readonly_plugin_inventory_queries_do_not_wake_sidecar_and_require_owner() {
         assert!(!requires_sidecar_wakeup("pluginManager/listBundles"));
         assert!(!requires_sidecar_wakeup("pluginManager/listPlugins"));
         assert!(!requires_sidecar_wakeup("pluginManager/registries"));
@@ -635,6 +890,10 @@ mod tests {
         assert!(requires_sidecar_wakeup("pluginManager/setBundleEnabled"));
         assert!(requires_sidecar_wakeup("pluginManager/removeBundle"));
         assert!(requires_sidecar_wakeup("pluginMarket/search"));
+
+        assert!(requires_owner_authority("pluginManager/installBundle"));
+        assert!(requires_owner_authority("pluginMarket/setIndexes"));
+        assert!(!requires_owner_authority("session/prompt"));
     }
 
     #[test]

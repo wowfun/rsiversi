@@ -1,0 +1,11 @@
+{
+  "upstream_repository": "https://github.com/deepseek-ai/deepseek-harness",
+  "upstream_commit": "841f76d3c51966375ebed9b25512ebce4ac02079",
+  "release_version": "0.2.3-alpha.3",
+  "file_count": 392,
+  "uncompressed_bytes": 37868017,
+  "compressed_bytes": 11920659,
+  "index_digest": "60e38778aef3c2240afa021875ca3729bbaa3557386c67353c19e0952b58ac58",
+  "tree_sha256": "1abf2473a1f0672b202a6c6aff9a7dbfb0593f73e0dd229e72692147d213f767",
+  "archive_sha256": "ded88e9704bf52206db92b38656c08452c18c3cbe28f115e947cbd1c48468289"
+}

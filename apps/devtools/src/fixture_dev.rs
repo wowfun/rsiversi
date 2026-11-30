@@ -436,7 +436,7 @@ async fn start_development(
         logged(build, &dev.log, signals).await?;
         std::os::unix::fs::symlink(dev.directory.join("publication/bundle/rsi"), &dev.binary)
             .map_err(problem)?;
-        dev.write("development.json", serde_json::to_vec_pretty(&json!({"mode":"development-source-overlay", "native_worker":"paired", "document":"mutable-vite-source", "rust_worker_changes":"rebuild and restart"})).map_err(problem)?)?;
+        dev.write("development.json", serde_json::to_vec_pretty(&json!({"mode":"development-static-launcher", "native_gateway":"in-process", "document":"static-launcher"})).map_err(problem)?)?;
     } else {
         let mut build = tokio::process::Command::new("cargo");
         build

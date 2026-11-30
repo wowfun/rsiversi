@@ -465,28 +465,60 @@ impl Manager {
         let mut upstream = self
             .context
             .lookup_local::<super::application::ApplicationContract>()
-            .filter(|application| tickets.is_some() && Some(&application.source) == source.as_ref())
+            .filter(|application| Some(&application.source) == source.as_ref())
             .map(|application| application.upstream.clone());
-        if upstream.is_none() && tickets.is_some() {
+        if upstream.is_none() && source.is_some() {
+            let requires_workbench = directory
+                .as_deref()
+                .is_some_and(bundle_requires_application_document);
+            let mut explicit_roots = Vec::new();
+            let mut workbench_leases = Vec::new();
+            if let Some(lease) = &package {
+                match lease.payload("workbench") {
+                    Ok(payload) => {
+                        explicit_roots.push(payload.path().to_path_buf());
+                        workbench_leases.push(lease.clone());
+                    }
+                    Err(error) if requires_workbench => {
+                        return Err(failure(format!(
+                            "Web package is missing its verified workbench payload: {error}"
+                        )));
+                    }
+                    Err(_) => {}
+                }
+            }
             let lifetime = CancellationToken::new();
-            if let Ok(gateway) = crate::dsh_gateway::DshGateway::try_new(
+            match crate::dsh_gateway::DshGateway::try_new(
                 &self.context,
                 &self.paths,
                 directory.as_deref(),
-                None,
+                &explicit_roots,
+                workbench_leases,
                 lifetime.clone(),
-            ) && gateway.has_boot_assets()
-            {
-                if let Ok(in_proc) = rsi_api_http::ApplicationUpstream::in_process(
-                    gateway,
-                    crate::dsh_gateway::DshGateway::route_prefixes(),
-                    lifetime.child_token(),
-                ) {
+            ) {
+                Ok(gateway) if gateway.has_boot_assets() => {
+                    let in_proc = rsi_api_http::ApplicationUpstream::in_process(
+                        gateway,
+                        crate::dsh_gateway::DshGateway::route_prefixes(),
+                        lifetime.child_token(),
+                    )
+                    .map_err(failure)?;
                     upstream = Some(Arc::new(rsi_api_http::ApplicationRoutes::new(Arc::new(
                         in_proc,
                     ))));
                     gateway_lifetime = Some(lifetime);
                 }
+                Ok(_) if requires_workbench => {
+                    return Err(failure(
+                        "Web bundle requires verified workbench runtime assets; rebuild or reinstall the web package",
+                    ));
+                }
+                Err(error) if requires_workbench => {
+                    return Err(failure(format!(
+                        "Web workbench runtime failed to initialize: {error}"
+                    )));
+                }
+                Ok(_) | Err(_) => {}
             }
         }
         let fiber = context
@@ -708,7 +740,11 @@ impl PluginFactory for ListenerFactory {
             }
             None => (
                 if self.directory.is_some() {
-                    Arc::new(rsi_api_http::StaticHttpFactory)
+                    let mut factory = rsi_api_http::StaticHttpFactory::default();
+                    if let Some(upstream) = &self.upstream {
+                        factory = factory.with_application_upstream(upstream.clone());
+                    }
+                    Arc::new(factory)
                 } else {
                     Arc::new(rsi_api_http::HttpFactory)
                 },
@@ -718,6 +754,20 @@ impl PluginFactory for ListenerFactory {
         apply(&context, "rsi.web.http", factory, config).await
     }
 }
+pub(super) fn bundle_requires_application_document(directory: &std::path::Path) -> bool {
+    let Ok(bytes) = std::fs::read(directory.join("rsi-build.json")) else {
+        return false;
+    };
+    let Ok(receipt) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    receipt
+        .get("bootstrap")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(serde_json::Map::is_empty)
+        && receipt.get("document").is_some_and(|doc| !doc.is_null())
+}
+
 pub(super) async fn apply(
     context: &Context,
     id: &str,

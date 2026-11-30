@@ -168,20 +168,29 @@ async fn response_bytes(
     Ok(bytes)
 }
 
+const MAXIMUM_CAPTURED_VIEWS: usize = 256;
+
+#[derive(Clone, Debug)]
+enum ToolSourceState {
+    Preparing,
+    Native,
+    Ready(Arc<Endpoint>),
+    Failed(Arc<str>),
+}
+
 #[derive(Debug)]
 pub(super) struct Source {
     replaced_preset_tools: Option<Arc<BTreeSet<String>>>,
     replace_tools_in_presets: Option<BTreeSet<AgentPresetId>>,
     catalogs: Arc<dyn ToolCatalogProvider>,
-    endpoint: watch::Receiver<Option<Arc<Endpoint>>>,
-    in_process: Arc<std::sync::atomic::AtomicBool>,
+    state: watch::Receiver<ToolSourceState>,
     lifetime: CancellationToken,
 }
 /// Owned by the application supervisor. A failed startup drops the last sender.
 #[derive(Clone, Debug)]
 pub(super) struct Publisher {
-    endpoint: watch::Sender<Option<Arc<Endpoint>>>,
-    in_process: Arc<std::sync::atomic::AtomicBool>,
+    state: watch::Sender<ToolSourceState>,
+    draining: Arc<std::sync::Mutex<Vec<std::sync::Weak<Endpoint>>>>,
     client: reqwest::Client,
 }
 
@@ -198,65 +207,113 @@ impl Source {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(failure)?;
-        let (sender, endpoint) = watch::channel(None);
-        let in_process = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (sender, state) = watch::channel(ToolSourceState::Preparing);
         Ok((
             Self {
                 replaced_preset_tools: (!replaced_preset_tools.is_empty())
                     .then(|| Arc::new(replaced_preset_tools)),
                 replace_tools_in_presets,
                 catalogs,
-                endpoint,
-                in_process: in_process.clone(),
+                state,
                 lifetime,
             },
             Publisher {
-                endpoint: sender,
-                in_process,
+                state: sender,
+                draining: Arc::default(),
                 client,
             },
         ))
     }
 }
 
+impl Endpoint {
+    fn has_active_work(&self) -> bool {
+        !self.retired.is_cancelled()
+            && (self.views.available_permits() < MAXIMUM_CAPTURED_VIEWS
+                || !self.started.lock().expect("application tool calls").is_empty())
+    }
+}
+
 impl Publisher {
-    pub(super) fn set_in_process(&self, enabled: bool) {
-        self.in_process
-            .store(enabled, std::sync::atomic::Ordering::Release);
-        if enabled {
-            self.endpoint.send_replace(None);
-        } else {
-            self.endpoint.send_modify(|_| {});
+    pub(super) fn set_native(&self) {
+        let previous = self.state.send_replace(ToolSourceState::Native);
+        if let ToolSourceState::Ready(endpoint) = previous
+            && endpoint.has_active_work()
+        {
+            let mut draining = self.draining.lock().expect("draining tool endpoints");
+            draining.retain(|weak| weak.upgrade().is_some_and(|ep| ep.has_active_work()));
+            draining.push(Arc::downgrade(&endpoint));
         }
     }
+
+    pub(super) fn set_preparing(&self) {
+        let previous = self.state.send_replace(ToolSourceState::Preparing);
+        if let ToolSourceState::Ready(endpoint) = previous
+            && endpoint.has_active_work()
+        {
+            let mut draining = self.draining.lock().expect("draining tool endpoints");
+            draining.retain(|weak| weak.upgrade().is_some_and(|ep| ep.has_active_work()));
+            draining.push(Arc::downgrade(&endpoint));
+        }
+    }
+
+    pub(super) fn set_failed(&self, reason: Arc<str>) {
+        self.state.send_replace(ToolSourceState::Failed(reason));
+    }
+
+    pub(super) fn has_active_work(&self) -> bool {
+        if let ToolSourceState::Ready(endpoint) = &*self.state.borrow()
+            && endpoint.has_active_work()
+        {
+            return true;
+        }
+        let mut draining = self.draining.lock().expect("draining tool endpoints");
+        draining.retain(|weak| weak.upgrade().is_some_and(|ep| ep.has_active_work()));
+        !draining.is_empty()
+    }
+
     pub(super) fn started_tool(
         &self,
         generation: &str,
         session: &SessionId,
         effect: &EffectId,
     ) -> Option<Arc<AgentCallerAuthority>> {
-        let current = self.endpoint.borrow();
-        let endpoint = current.as_ref()?;
-        if endpoint.listener.generation != generation || endpoint.retired.is_cancelled() {
-            return None;
+        let lookup = |endpoint: &Endpoint| -> Option<Arc<AgentCallerAuthority>> {
+            if endpoint.listener.generation != generation || endpoint.retired.is_cancelled() {
+                return None;
+            }
+            endpoint
+                .started
+                .lock()
+                .expect("application tool calls")
+                .iter()
+                .find(|call| call.session_id() == session && call.tool_effect_id() == Some(effect))
+                .cloned()
+        };
+        if let ToolSourceState::Ready(endpoint) = &*self.state.borrow()
+            && let Some(found) = lookup(endpoint)
+        {
+            return Some(found);
         }
-        endpoint
-            .started
-            .lock()
-            .expect("application tool calls")
-            .iter()
-            .find(|call| call.session_id() == session && call.tool_effect_id() == Some(effect))
-            .cloned()
+        let mut draining = self.draining.lock().expect("draining tool endpoints");
+        draining.retain(|weak| weak.upgrade().is_some_and(|ep| !ep.retired.is_cancelled()));
+        for weak in draining.iter() {
+            if let Some(endpoint) = weak.upgrade()
+                && let Some(found) = lookup(&endpoint)
+            {
+                return Some(found);
+            }
+        }
+        None
     }
+
     pub(super) fn publish(&self, listener: Listener, key: SecretValue, retired: CancellationToken) {
-        self.in_process
-            .store(false, std::sync::atomic::Ordering::Release);
-        self.endpoint.send_replace(Some(Arc::new(Endpoint {
+        self.state.send_replace(ToolSourceState::Ready(Arc::new(Endpoint {
             listener,
             key,
             retired,
             client: self.client.clone(),
-            views: Arc::new(Semaphore::new(256)),
+            views: Arc::new(Semaphore::new(MAXIMUM_CAPTURED_VIEWS)),
             started: Default::default(),
         })));
     }
@@ -326,7 +383,7 @@ fn invalid(error: impl std::fmt::Display) -> AgentCompositionError {
 #[async_trait]
 impl RequestToolSource for Source {
     fn replaced_preset_tools(&self, preset: &AgentPresetId) -> Option<Arc<BTreeSet<String>>> {
-        if self.in_process.load(std::sync::atomic::Ordering::Acquire) {
+        if matches!(&*self.state.borrow(), ToolSourceState::Native) {
             return None;
         }
         self.replaced_preset_tools
@@ -345,21 +402,18 @@ impl RequestToolSource for Source {
         if header.coordinates().location() != &ExecutionLocation::Local {
             return Ok(false);
         }
-        let mut endpoints = self.endpoint.clone();
+        let mut states = self.state.clone();
         loop {
-            if self.in_process.load(std::sync::atomic::Ordering::Acquire) {
-                return Ok(false);
-            }
-            if endpoints
-                .borrow_and_update()
-                .as_ref()
-                .is_some_and(|peer| !peer.retired.is_cancelled())
-            {
-                return Ok(true);
+            let current = states.borrow_and_update().clone();
+            match current {
+                ToolSourceState::Native => return Ok(false),
+                ToolSourceState::Ready(peer) if !peer.retired.is_cancelled() => return Ok(true),
+                ToolSourceState::Failed(reason) => return Err(invalid(reason)),
+                ToolSourceState::Preparing | ToolSourceState::Ready(_) => {}
             }
             tokio::select! { biased;
                 () = self.lifetime.cancelled() => return Err(AgentCompositionError::ShuttingDown),
-                result = endpoints.changed() => {
+                result = states.changed() => {
                     result.map_err(|_| invalid("application stopped before its input preparer became ready"))?;
                 }
             }
@@ -376,29 +430,14 @@ impl RequestToolSource for Source {
         if header.coordinates().location() != &ExecutionLocation::Local {
             return Err(invalid("application tools require a local workspace"));
         }
-        if self.in_process.load(std::sync::atomic::Ordering::Acquire) {
-            let runtime = self
-                .catalogs
-                .begin_stage()
-                .map_err(invalid)?
-                .seal()
-                .map_err(invalid)?;
-            return Ok(RequestToolCatalog {
-                generation: "native".into(),
-                registrations: BTreeMap::new(),
-                runtime,
-                instructions: String::new(),
-                middleware: None,
-                callbacks: None,
-            });
-        }
-        let endpoint = self
-            .endpoint
-            .borrow()
-            .as_ref()
-            .filter(|e| !e.retired.is_cancelled())
-            .cloned()
-            .ok_or_else(|| invalid("application tools are preparing"))?;
+        let endpoint = match self.state.borrow().clone() {
+            ToolSourceState::Native => return Ok(RequestToolCatalog::empty("native")),
+            ToolSourceState::Failed(reason) => return Err(invalid(reason)),
+            ToolSourceState::Ready(ep) if !ep.retired.is_cancelled() => ep,
+            ToolSourceState::Preparing | ToolSourceState::Ready(_) => {
+                return Err(invalid("application tools are preparing"));
+            }
+        };
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(invalid)?;
         let release_permit = endpoint

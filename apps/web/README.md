@@ -1,9 +1,10 @@
 # Web document bundle
 
 The Web package supplies the shared zero-WASM RSIversi browser and Desktop
-launcher bundle, authenticating browser launch tickets against the native
-[Serve gateway](../serve/README.md) and transitioning directly into the
-in-process `/document/` workbench over `/api` and `/api/remote.mux`.
+launcher and workbench bundle, authenticating either local launch tickets or
+configured Serve device receipts against the native [Serve gateway](../serve/README.md)
+and transitioning directly into the in-process `/document/` workbench over
+`/api` and `/api/remote.mux`.
 The [runtime contract](docs/runtime.md) owns bundle assembly, launch-ticket
 bootstrap and Desktop bridge integration. [Presentation](docs/presentation.md)
 owns layout, interaction and the graphical brand; [renderer hosting](docs/renderers.md)

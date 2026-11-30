@@ -1456,7 +1456,6 @@ fn gui_jobs_exercise_document_types_and_native_failure_boundaries() {
     for seam in [
         "fixtures/rsi/desktop-admission/Cargo.toml",
         "--foreign-bundle",
-        "--ack-timeout",
         "--close-timeout",
         "--save-failure",
         "--restart",
@@ -1532,14 +1531,12 @@ fn paired_web_consumers_have_independent_failure_domains() {
             .find(|step| step["id"].as_str() == Some(id))
             .unwrap()
     };
-    for fixture in ["settings-drafts.mjs", "restore-tabs.mjs"] {
-        assert!(
-            step("web_product")["run"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("node {fixture}"))
-        );
-    }
+    assert!(
+        step("web_product")["run"]
+            .as_str()
+            .unwrap()
+            .contains("npm test")
+    );
     let harness = step("web_harness");
     assert_eq!(
         harness["working-directory"].as_str(),
@@ -1594,20 +1591,9 @@ fn paired_web_consumers_have_independent_failure_domains() {
         );
     }
     let product = step("web_product")["run"].as_str().unwrap();
-    for probe in [
-        "navigation-order.mjs",
-        "device-storage.mjs",
-        "workspace-navigation.mjs",
-        "workspace-model-settings.mjs",
-        "starting-transcript.mjs",
-        "composer-controls.mjs",
-        "composer-initialization.mjs",
-    ] {
-        assert!(
-            product.contains(&format!("node {probe}")),
-            "missing deterministic product probe {probe}"
-        );
-    }
+    assert!(product.contains("npm test"));
+    assert!(!product.contains("workbench-reference"));
+    assert!(!product.contains("provenance.test.mjs"));
     let probes = step("web_integrations")["run"].as_str().unwrap();
     assert!(probes.contains("cargo run --locked -p rsi-app-tools -- fixture-dist addon-workbench"));
     assert!(probes.contains("--ignored --exact --list"));

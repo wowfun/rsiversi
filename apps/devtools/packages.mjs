@@ -147,6 +147,53 @@ export async function webRequirements() {
   return [...requirements.values()].sort((a,b) => a.name.localeCompare(b.name));
 }
 
+async function inspectPayloadTree(treePath) {
+  const bytes = await readFile(treePath);
+  if (bytes.length < 12 || bytes.subarray(0, 8).toString('ascii') !== 'RSITREE1')
+    throw new Error('Invalid Web workbench payload tree magic');
+  const headerLen = bytes.readUInt32LE(8);
+  const indexEnd = 12 + headerLen;
+  if (indexEnd > bytes.length) throw new Error('Invalid Web workbench payload tree header');
+  const header = JSON.parse(bytes.subarray(12, indexEnd).toString('utf8'));
+  if (header?.format !== 1 || !Array.isArray(header.files) || header.files.length < 1)
+    throw new Error('Invalid Web workbench payload tree entries');
+  let expected = indexEnd;
+  for (const file of header.files) {
+    if (!fields(file, ['path', 'bytes', 'digest', 'executable']) || !portable(file.path) || !digest(file.digest))
+      throw new Error(`Invalid Web workbench payload entry: ${file?.path}`);
+    expected += file.bytes;
+  }
+  if (expected !== bytes.length) throw new Error('Web workbench payload tree length mismatch');
+  return hash(bytes.subarray(0, indexEnd));
+}
+
+async function packDirectoryPayloadTree(dirPath) {
+  const files = [], chunks = [];
+  async function walk(relPrefix, current) {
+    const entries = (await readdir(current, {withFileTypes: true})).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) throw new Error('Web workbench directory cannot contain symlinks');
+      const full = join(current, entry.name);
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) await walk(rel, full);
+      else if (entry.isFile()) {
+        if (!portable(rel)) throw new Error(`Invalid Web workbench path: ${rel}`);
+        const data = await readFile(full);
+        files.push({path: rel, bytes: data.length, digest: hash(data), executable: false});
+        chunks.push(data);
+      }
+    }
+  }
+  await walk('', dirPath);
+  if (!files.length) throw new Error('Web workbench directory is empty');
+  const headerBytes = Buffer.from(JSON.stringify({format: 1, files}), 'utf8');
+  const prefix = Buffer.alloc(12);
+  prefix.write('RSITREE1', 0, 'ascii');
+  prefix.writeUInt32LE(headerBytes.length, 8);
+  const indexBuf = Buffer.concat([prefix, headerBytes]);
+  return {treeBytes: Buffer.concat([indexBuf, ...chunks]), indexDigest: hash(indexBuf)};
+}
+
 export async function assemble(kind, output, input, uninstaller) {
   if (!['core','web','desktop','ssh-helper'].includes(kind) || !isAbsolute(output) || !isAbsolute(input))
     throw new Error('assemble requires core|web|desktop|ssh-helper and absolute output/input paths');
@@ -159,12 +206,29 @@ export async function assemble(kind, output, input, uninstaller) {
   const manifest = {format:2,name:kind,version,target:kind === 'web' ? 'portable' : target,
     dependencies:[],files:[],exports:{},requires:[]};
   const copies = [];
+  let generatedWorkbench = null;
   if (kind === 'web') {
     if (!(await lstat(input)).isDirectory()) throw new Error('Web input must be a directory');
     const names = (await readdir(input)).sort();
     if (names.length > 4096 || !names.includes('rsi-build.json')) throw new Error('Invalid Web bundle');
-    for (const name of names) copies.push([join(input,name), `assets/${name}`, false]);
+    let workbenchIndexDigest = null;
+    for (const name of names) {
+      if (name === 'dsh') continue;
+      if (name === 'workbench.tree') {
+        workbenchIndexDigest = await inspectPayloadTree(join(input, name));
+        copies.push([join(input, name), 'workbench.tree', false]);
+        continue;
+      }
+      copies.push([join(input,name), `assets/${name}`, false]);
+    }
+    if (!workbenchIndexDigest) {
+      if (!names.includes('dsh') || !(await lstat(join(input, 'dsh'))).isDirectory())
+        throw new Error('Invalid Web bundle: missing workbench runtime assets');
+      generatedWorkbench = await packDirectoryPayloadTree(join(input, 'dsh'));
+      workbenchIndexDigest = generatedWorkbench.indexDigest;
+    }
     manifest.exports.web = {kind:'web_assets',path:'assets'};
+    manifest.exports.workbench = {kind:'payload_tree',path:'workbench.tree',index_digest:workbenchIndexDigest};
     manifest.requires = await webRequirements();
   } else {
     const filename = `${kind === 'core' ? 'rsi' : `rsi-${kind}`}${process.platform === 'win32' ? '.exe' : ''}`;
@@ -192,10 +256,19 @@ export async function assemble(kind, output, input, uninstaller) {
     if (total > maximumStoreBytes) throw new Error('Package exceeds capacity');
     manifest.files.push({path,...content,executable});
   }
+  if (generatedWorkbench) {
+    const wbBytes = generatedWorkbench.treeBytes.length;
+    total += wbBytes;
+    if (wbBytes > maximumFileBytes || total > maximumStoreBytes) throw new Error('Package exceeds capacity');
+    manifest.files.push({path:'workbench.tree',bytes:wbBytes,digest:hash(generatedWorkbench.treeBytes),executable:false});
+  }
   await mkdir(output); // Never reuse an existing publication.
   for (const [source,path,executable] of copies) {
     await mkdir(dirname(join(output,path)),{recursive:true});
     await copyPayload(source,join(output,path),executable);
+  }
+  if (generatedWorkbench) {
+    await writeFile(join(output,'workbench.tree'),generatedWorkbench.treeBytes,{flag:'wx',mode:0o600});
   }
   // Recheck copied bytes: a producer changing its output during assembly fails.
   await verifyFiles(output,manifest);

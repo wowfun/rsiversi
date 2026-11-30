@@ -179,7 +179,7 @@ test("recovery and tasks retain leased binary identity without copying it when b
     await writeFile(preload,`import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
       const launch=cp.spawn;cp.spawn=(binary,args,options)=>launch(binary,args[0]==='fixture-lease'?['-e',"process.stdout.write('ready\\\\n');process.stdin.resume();"]:args,options);syncBuiltinESMExports();`);
     await writeFile(join(directory, 'rsi-build.json'), JSON.stringify({format:1,family_sha256:family}));
-    for (const probe of ["recovery", "tasks"]) {
+    for (const probe of ["export-verify", "terminal-verify"]) {
       const report = join(directory, probe);
       const result = spawnSync(process.execPath, ['--import',pathToFileURL(preload).href,join(import.meta.dirname, `${probe}.mjs`)], {
         env: { ...process.env, NODE_OPTIONS:'', RSI_PAIRED_BUNDLE:'', RSI_APP_TOOLS_BINARY:process.execPath, RSI_WEB_BINARY: binary, RSI_WEB_ASSETS: directory,
@@ -300,19 +300,26 @@ test('Windows forced termination records its outcome without masking a bad readi
 });
 
 
-test('manual receipt connection enables only explicitly selected development HTTP', async () => {
-  const {connectWorkbench} = await import('./browser-fixture.mjs');
-  for (const developmentHttp of [false, true]) {
-    const actions = [];
-    const page = {
-      goto: async origin => actions.push(['goto',origin]),
-      locator: selector => ({fill: async value => actions.push(['fill',selector,value]), waitFor: async () => actions.push(['visible',selector])}),
-      getByLabel: label => ({check: async () => actions.push(['check',label])}),
-      getByRole: (_role, {name}) => ({click: async () => actions.push(['click',name])}),
-    };
-    await connectWorkbench(page, {developmentHttp, origin:'fixture', register: () => ({id:'device'})}, 'fixture');
-    assert.deepEqual(actions.map(row=>row[0]), developmentHttp ? ['goto','fill','check','click','visible'] : ['goto','fill','click','visible']);
-  }
+test('manual receipt connection submits JSON receipt and verifies HttpOnly session cookie', async () => {
+  const {connectWithDeviceReceipt} = await import('./dsh-browser.mjs');
+  const actions = [];
+  const page = {
+    goto: async origin => actions.push(['goto', origin]),
+    locator: selector => ({
+      waitFor: async () => actions.push(['visible', selector]),
+      fill: async value => actions.push(['fill', selector, value]),
+      click: async () => actions.push(['click', selector]),
+    }),
+    waitForURL: async predicate => {
+      assert.equal(predicate(new URL('https://127.0.0.1:8443/document/')), true);
+      actions.push(['url', '/document/']);
+    },
+    url: () => 'https://127.0.0.1:8443/document/',
+    waitForFunction: async () => actions.push(['mounted']),
+    evaluate: async () => '',
+  };
+  await connectWithDeviceReceipt(page, 'https://127.0.0.1:8443', { id: 'device', token: 'secret' });
+  assert.deepEqual(actions.map(row => row[0]), ['goto', 'visible', 'fill', 'click', 'url', 'mounted']);
 });
 
 test('live Fact admission stops metadata scanning before materializing oversized history', async () => {

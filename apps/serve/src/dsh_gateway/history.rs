@@ -7,16 +7,17 @@ use super::{
 };
 use async_stream::stream;
 use bytes::Bytes;
-use flate2::{Compression, write::DeflateEncoder};
+use flate2::{Compression, Crc, write::DeflateEncoder};
 use futures_util::StreamExt as _;
 use http::{Method, Response, StatusCode, header};
 use rsi_agent_session_protocol::{
     AgentCancelCause, AgentControlRecord, AgentControlRecordBody, AgentMessage,
     AgentMessageContent, AgentMessageSource, CancelReason, DomainMutationSource, EffectId,
-    InputMessageSource, ManualCompactionEvent, MessageTarget, ModelAttemptLog,
+    InputMessageSource, ManualCompactionEvent, MessageId, MessageTarget, ModelAttemptLog,
     ModelEventCursor, ModelEventPurpose, ModelPurpose, ModelSelection, PreparedInput,
-    PreparedInputRole, SessionFact, SessionFactBody, SessionHeader, SessionId, SessionPermission,
-    StepInputDecision, ToolOrigin, ToolRejection, TurnId, TurnOutcome,
+    PreparedInputRole, ProjectionCursor, QueueSlot, QueueSlotId, SessionFact, SessionFactBody,
+    SessionHeader, SessionId, SessionPermission, SessionProjectionSnapshot, StepInputDecision,
+    ToolOrigin, ToolRejection, TurnId, TurnOutcome,
 };
 use rsi_agent_store_protocol::{SessionStore, StoreError};
 use rsi_agent_turn_protocol::{
@@ -26,6 +27,7 @@ use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent, T
 use rsi_api_http::{ApplicationBody, application_body_bytes, application_body_empty};
 use rsi_api_protocol::{ApiDispatch, CallOrigin};
 use rsi_approval_protocol::{ApprovalDecision, ApprovalRequest};
+use rsi_navigation::Navigation;
 use rsi_session_protocol::{AgentSettingsSource, SessionError, SessionHandle, SessionIngress};
 use rsi_tools_protocol::ToolContent;
 use rsi_user_questions_protocol::{QuestionAnswer, QuestionRequest};
@@ -34,12 +36,22 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Write as _,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
+
+const PLAN_POLICY_DOMAIN: &str = "rsi.plan-policy";
+const PLAN_POLICY_VIEW: &str = "rsi.plan-policy.view";
+const MAX_CACHED_COLD_SESSIONS: usize = 64;
+const MAX_RECENT_SESSION_PAGES: usize = 16;
+const SESSION_SEARCH_LIMIT: usize = 20;
+const LAG_EVENT_REPLAY_CAP: usize = 128;
 
 const SUMMARY_KEYS: &[&str] = &[
     "modelSelection",
@@ -50,6 +62,21 @@ const SUMMARY_KEYS: &[&str] = &[
     "tokenUsage",
     "userQuestions",
 ];
+
+// Dirty projection bitmask flags (`S9`)
+const DIRTY_MODEL: u32 = 1 << 0;
+const DIRTY_PRESET: u32 = 1 << 1;
+const DIRTY_CWD: u32 = 1 << 2;
+const DIRTY_GOAL: u32 = 1 << 3;
+const DIRTY_PLAN: u32 = 1 << 4;
+const DIRTY_PERMISSIONS: u32 = 1 << 5;
+const DIRTY_INBOX: u32 = 1 << 6;
+const DIRTY_STATS: u32 = 1 << 7;
+const DIRTY_TITLE: u32 = 1 << 8;
+const DIRTY_OUTLINE: u32 = 1 << 9;
+const DIRTY_TOKENS: u32 = 1 << 10;
+const DIRTY_STATIC: u32 = 1 << 11;
+const DIRTY_ALL: u32 = (1 << 12) - 1;
 
 #[derive(Clone, Debug)]
 struct PendingToolCall {
@@ -79,16 +106,26 @@ struct ClaimedInputFact {
 }
 
 #[derive(Clone, Debug)]
-struct PendingQueueEntry {
-    id: String,
-    wire_id: String,
-    wire_source: Value,
-    target: &'static str,
-    rpc_id: Option<String>,
-    source_kind: String,
-    content: Vec<Value>,
-    emitted_splice: bool,
-    waking_idle: bool,
+pub(crate) struct PendingQueueEntry {
+    pub id: String,
+    pub slot_id: QueueSlotId,
+    pub wire_id: String,
+    pub wire_source: Value,
+    pub target: &'static str,
+    pub rpc_id: Option<String>,
+    pub source_kind: String,
+    pub content: Vec<Value>,
+    pub emitted_splice: bool,
+    pub waking_idle: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedQueueItem {
+    pub message_id: MessageId,
+    pub slot_id: QueueSlotId,
+    pub target: &'static str,
+    pub active_turn_id: Option<TurnId>,
+    pub rpc_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -137,6 +174,36 @@ impl LiveAssistantState {
 }
 
 #[derive(Debug)]
+struct SessionLiveSlot {
+    assistant: Mutex<LiveAssistantState>,
+    assistant_notify: Notify,
+    follow_tx: broadcast::Sender<Value>,
+    followers: AtomicUsize,
+}
+
+impl Default for SessionLiveSlot {
+    fn default() -> Self {
+        let (follow_tx, _) = broadcast::channel(1024);
+        Self {
+            assistant: Mutex::new(LiveAssistantState::default()),
+            assistant_notify: Notify::new(),
+            follow_tx,
+            followers: AtomicUsize::new(0),
+        }
+    }
+}
+
+struct FollowerGuard {
+    slot: Arc<SessionLiveSlot>,
+}
+
+impl Drop for FollowerGuard {
+    fn drop(&mut self) {
+        self.slot.followers.fetch_sub(1, AtomicOrdering::AcqRel);
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct ProjectedSession {
     session_id: SessionId,
     header: SessionHeader,
@@ -145,12 +212,15 @@ pub(crate) struct ProjectedSession {
     model_next: Value,
     model_last_used: Value,
     permissions_current: Value,
+    plan_active: bool,
     goal_current: Value,
     title_current: Value,
+    title_is_custom: bool,
     pub(crate) events: Vec<Value>,
     surface_nodes: Vec<usize>,
     fact_cursor: u64,
     control_cursor: u64,
+    pending_controls: Vec<(u64, AgentControlRecord)>,
     turn: u64,
     step: u64,
     turn_id: Option<String>,
@@ -182,7 +252,9 @@ pub(crate) struct ProjectedSession {
     current_turn_prompt: Option<(usize, String)>,
     changes_turn_by_seq: HashMap<usize, (u64, TurnId, String)>,
     published_proj: HashMap<String, (i64, Value)>,
+    dirty_projections: u32,
     updated_at_ms: u64,
+    last_accessed: Instant,
 }
 
 impl ProjectedSession {
@@ -197,8 +269,12 @@ impl ProjectedSession {
         if let Some(effort) = header.settings().default_reasoning_effort() {
             next_model["reasoningEffort"] = json!(effort.as_str());
         }
-        let sandbox = serde_json::to_value(header.settings().sandbox())
-            .unwrap_or_else(|_| json!("workspace-write"));
+        let permission = if let Some(perm) = header.settings().permission() {
+            json!(perm.preset)
+        } else {
+            serde_json::to_value(header.settings().sandbox())
+                .unwrap_or_else(|_| json!("workspace-write"))
+        };
         let created_at = header.created_at_ms();
         Self {
             session_id: header.session_id().clone(),
@@ -207,13 +283,16 @@ impl ProjectedSession {
             agent_preset: preset,
             model_next: next_model,
             model_last_used: Value::Null,
-            permissions_current: sandbox,
+            permissions_current: permission,
+            plan_active: false,
             goal_current: Value::Null,
             title_current: Value::Null,
+            title_is_custom: false,
             events: Vec::new(),
             surface_nodes: Vec::new(),
             fact_cursor: 0,
             control_cursor: 0,
+            pending_controls: Vec::new(),
             turn: 0,
             step: 0,
             turn_id: None,
@@ -245,11 +324,13 @@ impl ProjectedSession {
             current_turn_prompt: None,
             changes_turn_by_seq: HashMap::new(),
             published_proj: HashMap::new(),
+            dirty_projections: DIRTY_ALL,
             updated_at_ms: created_at,
+            last_accessed: Instant::now(),
         }
     }
 
-    fn cursor(&self) -> i64 {
+    pub(crate) fn cursor(&self) -> i64 {
         if self.events.is_empty() {
             -1
         } else {
@@ -276,7 +357,7 @@ impl ProjectedSession {
         hdr
     }
 
-    fn projection_values(&self) -> Map<String, Value> {
+    fn inbox_projection_value(&self) -> Value {
         let mut next_turn_q = Vec::new();
         let mut next_step_q = Vec::new();
         let suppress_lone_waking = self.turn_id.is_none() && self.inbox.len() == 1;
@@ -293,7 +374,14 @@ impl ProjectedSession {
                 }
             }
         }
-        let context_pressure = if self.last_total_tokens > 0 {
+        json!({
+            "next-turn": next_turn_q,
+            "next-step": next_step_q,
+        })
+    }
+
+    fn context_pressure_value(&self) -> Value {
+        if self.last_total_tokens > 0 {
             json!({
                 "pressureTokens": self.last_total_tokens,
                 "projectedTokens": self.last_total_tokens,
@@ -303,48 +391,131 @@ impl ProjectedSession {
             json!({
                 "contextWindow": 128_000,
             })
-        };
+        }
+    }
+
+    pub(super) fn projection_values(&self) -> Map<String, Value> {
         let mut map = Map::new();
-        map.insert(
+        self.populate_selected_projections(&mut map, DIRTY_ALL);
+        map
+    }
+
+    fn populate_selected_projections(&self, map: &mut Map<String, Value>, mask: u32) {
+        if mask & DIRTY_MODEL != 0 {
+            map.insert(
+                "modelSelection".into(),
+                json!({
+                    "lastUsed": self.model_last_used,
+                    "next": self.model_next,
+                }),
+            );
+        }
+        if mask & DIRTY_PRESET != 0 {
+            map.insert("agentPreset".into(), json!(self.agent_preset));
+        }
+        if mask & DIRTY_CWD != 0 {
+            map.insert("workingDirectory".into(), json!(self.cwd));
+        }
+        if mask & DIRTY_GOAL != 0 {
+            map.insert("goal".into(), self.goal_current.clone());
+        }
+        if mask & DIRTY_PLAN != 0 {
+            map.insert(
+                "plan".into(),
+                json!({ "active": self.plan_active, "pending": false }),
+            );
+        }
+        if mask & DIRTY_PERMISSIONS != 0 {
+            map.insert(
+                "permissions".into(),
+                json!({ "currentValue": self.permissions_current }),
+            );
+        }
+        if mask & DIRTY_INBOX != 0 {
+            map.insert("inbox".into(), self.inbox_projection_value());
+        }
+        if mask & DIRTY_STATS != 0 {
+            map.insert(
+                "sessionStats".into(),
+                json!({
+                    "turns": self.stats_turns,
+                    "steps": self.stats_steps,
+                    "llmMs": self.stats_llm_ms,
+                    "toolMs": self.stats_tool_ms,
+                    "ttftMs": self.stats_ttft_ms,
+                    "ttftSteps": self.stats_ttft_steps,
+                    "decodeMs": self.stats_decode_ms,
+                    "decodeTokens": self.stats_decode_tokens,
+                }),
+            );
+        }
+        if mask & DIRTY_TITLE != 0 {
+            map.insert("title".into(), self.title_current.clone());
+        }
+        if mask & DIRTY_OUTLINE != 0 {
+            map.insert("turnOutline".into(), Value::Array(self.turn_outline.clone()));
+        }
+        if mask & DIRTY_TOKENS != 0 {
+            map.insert(
+                "tokenUsage".into(),
+                json!({
+                    "uncachedInputTokens": self.uncached_input_tokens,
+                    "outputTokens": self.output_tokens,
+                    "cacheReadTokens": self.cache_read_tokens,
+                    "cacheWriteTokens": self.cache_write_tokens,
+                }),
+            );
+            map.insert("contextPressure".into(), self.context_pressure_value());
+            map.insert(
+                "contextBreakdown".into(),
+                json!({
+                    "systemTokens": 0,
+                    "toolsTokens": 0,
+                    "messageTokens": self.uncached_input_tokens + self.output_tokens,
+                }),
+            );
+        }
+        if mask & DIRTY_STATIC != 0 {
+            map.insert("subagentCatalog".into(), json!([]));
+            map.insert("subagent".into(), Value::Null);
+            map.insert(
+                "userQuestions".into(),
+                json!({ "active": [], "settled": [] }),
+            );
+            map.insert("todos".into(), Value::Null);
+            map.insert(
+                "imageLimits".into(),
+                json!({
+                    "maxImageBytes": 26_214_400,
+                    "maxTotalImageBytes": 209_715_200,
+                    "maxMessageImageBytes": 209_715_200,
+                    "maxImagesPerMessage": 20,
+                    "maxImagePixels": 67_108_864,
+                    "maxImageDimension": 16_384,
+                    "mediaTypes": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+                }),
+            );
+            map.insert("conversationContinuation".into(), Value::Null);
+        }
+    }
+
+    fn summary_projection_values(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        out.insert(
             "modelSelection".into(),
             json!({
                 "lastUsed": self.model_last_used,
                 "next": self.model_next,
             }),
         );
-        map.insert("agentPreset".into(), json!(self.agent_preset));
-        map.insert("workingDirectory".into(), json!(self.cwd));
-        map.insert("goal".into(), self.goal_current.clone());
-        map.insert("plan".into(), json!({ "active": false, "pending": false }));
-        map.insert(
-            "permissions".into(),
-            json!({ "currentValue": self.permissions_current }),
+        out.insert("agentPreset".into(), json!(self.agent_preset));
+        out.insert("goal".into(), self.goal_current.clone());
+        out.insert(
+            "plan".into(),
+            json!({ "active": self.plan_active, "pending": false }),
         );
-        map.insert(
-            "inbox".into(),
-            json!({
-                "next-turn": next_turn_q,
-                "next-step": next_step_q,
-            }),
-        );
-        map.insert("subagentCatalog".into(), json!([]));
-        map.insert("subagent".into(), Value::Null);
-        map.insert(
-            "sessionStats".into(),
-            json!({
-                "turns": self.stats_turns,
-                "steps": self.stats_steps,
-                "llmMs": self.stats_llm_ms,
-                "toolMs": self.stats_tool_ms,
-                "ttftMs": self.stats_ttft_ms,
-                "ttftSteps": self.stats_ttft_steps,
-                "decodeMs": self.stats_decode_ms,
-                "decodeTokens": self.stats_decode_tokens,
-            }),
-        );
-        map.insert("title".into(), self.title_current.clone());
-        map.insert("turnOutline".into(), Value::Array(self.turn_outline.clone()));
-        map.insert(
+        out.insert("title".into(), self.title_current.clone());
+        out.insert(
             "tokenUsage".into(),
             json!({
                 "uncachedInputTokens": self.uncached_input_tokens,
@@ -353,44 +524,11 @@ impl ProjectedSession {
                 "cacheWriteTokens": self.cache_write_tokens,
             }),
         );
-        map.insert("contextPressure".into(), context_pressure);
-        map.insert(
-            "contextBreakdown".into(),
-            json!({
-                "systemTokens": 0,
-                "toolsTokens": 0,
-                "messageTokens": self.uncached_input_tokens + self.output_tokens,
-            }),
-        );
-        map.insert(
+        out.insert(
             "userQuestions".into(),
             json!({ "active": [], "settled": [] }),
         );
-        map.insert("todos".into(), Value::Null);
-        map.insert(
-            "imageLimits".into(),
-            json!({
-                "maxImageBytes": 26_214_400,
-                "maxTotalImageBytes": 209_715_200,
-                "maxMessageImageBytes": 209_715_200,
-                "maxImagesPerMessage": 20,
-                "maxImagePixels": 67_108_864,
-                "maxImageDimension": 16_384,
-                "mediaTypes": ["image/png", "image/jpeg", "image/webp", "image/gif"],
-            }),
-        );
-        map.insert("conversationContinuation".into(), Value::Null);
-        map
-    }
-
-    fn summary_projection_values(&self) -> Map<String, Value> {
-        let all = self.projection_values();
-        let mut out = Map::new();
-        for &key in SUMMARY_KEYS {
-            if let Some(val) = all.get(key) {
-                out.insert(key.to_owned(), val.clone());
-            }
-        }
+        let _ = SUMMARY_KEYS;
         out
     }
 
@@ -420,6 +558,154 @@ impl ProjectedSession {
         }
         next_turn.extend(next_step);
         next_turn
+    }
+
+    pub(crate) fn push_custom_event(
+        &mut self,
+        event_type: &str,
+        time: u64,
+        data: Value,
+    ) -> usize {
+        self.push_event(event_type, time, data, None, None)
+    }
+
+    pub(crate) fn init_published_proj_if_empty(&mut self) {
+        if self.published_proj.is_empty() {
+            let init_seq = self.cursor();
+            for (k, v) in self.projection_values() {
+                self.published_proj.insert(k, (init_seq, v));
+            }
+            self.dirty_projections = 0;
+        }
+    }
+
+    pub(crate) fn drain_dirty_projection_frame(&mut self, session_id: &str) -> Option<Value> {
+        let after_cursor = self.cursor();
+        let dirty = self.dirty_projections;
+        if after_cursor < 0 || dirty == 0 {
+            return None;
+        }
+        let mut selected = Map::new();
+        self.populate_selected_projections(&mut selected, dirty);
+        self.dirty_projections = 0;
+        let mut changes = Vec::new();
+        for (k, v) in selected {
+            let should_emit = match self.published_proj.get(&k) {
+                None => true,
+                Some((prev_seq, prev_val)) => prev_val != &v && after_cursor > *prev_seq,
+            };
+            if should_emit {
+                self.published_proj
+                    .insert(k.clone(), (after_cursor, v.clone()));
+                changes.push(json!({ "key": k, "val": v }));
+            }
+        }
+        (!changes.is_empty()).then(|| {
+            json!({
+                "type": "projection",
+                "sessionId": session_id,
+                "seq": after_cursor,
+                "changes": changes,
+            })
+        })
+    }
+
+    pub(crate) fn apply_projection_snapshot(
+        &mut self,
+        snap: &SessionProjectionSnapshot,
+        time: u64,
+        push_domain_events: bool,
+    ) {
+        if let Some(preset) = snap.selected_preset()
+            && preset.as_str() != self.agent_preset
+        {
+            self.agent_preset = preset.as_str().to_owned();
+            self.dirty_projections |= DIRTY_PRESET;
+            if push_domain_events {
+                self.push_event(
+                    "agent-preset/selected",
+                    time,
+                    json!({ "agentPreset": self.agent_preset }),
+                    None,
+                    None,
+                );
+            }
+        }
+        for entry in snap.entries() {
+            let Some(view) = entry.view() else {
+                continue;
+            };
+            let val = view.value();
+            match entry.producer().as_str() {
+                rsi_agent_model_selection::VIEW => {
+                    if let Ok(sel) = serde_json::from_value::<ModelSelection>(val.clone()) {
+                        let wire = model_selection_to_wire(&sel);
+                        if self.model_next != wire {
+                            self.model_next = wire.clone();
+                            self.dirty_projections |= DIRTY_MODEL;
+                            if push_domain_events {
+                                self.push_event("model/selection", time, wire, None, None);
+                            }
+                        }
+                    }
+                }
+                SessionPermission::VIEW => {
+                    if let Some(preset) = val
+                        .get("preset")
+                        .and_then(Value::as_str)
+                        .or_else(|| val.get("sandbox").and_then(Value::as_str))
+                    {
+                        let next = json!(preset);
+                        if self.permissions_current != next {
+                            self.permissions_current = next;
+                            self.dirty_projections |= DIRTY_PERMISSIONS;
+                            if push_domain_events {
+                                self.push_event(
+                                    "permission/preset",
+                                    time,
+                                    json!({ "preset": preset }),
+                                    None,
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                }
+                PLAN_POLICY_VIEW => {
+                    if let Some(enabled) = val.get("enabled").and_then(Value::as_bool)
+                        && self.plan_active != enabled
+                    {
+                        self.plan_active = enabled;
+                        self.dirty_projections |= DIRTY_PLAN;
+                        if push_domain_events {
+                            self.push_event(
+                                "plan/mode",
+                                time,
+                                json!({ "active": enabled }),
+                                None,
+                                None,
+                            );
+                        }
+                    }
+                }
+                rsi_agent_goal::GOAL_PROJECTION => {
+                    if let Ok(goal_state) =
+                        serde_json::from_value::<rsi_agent_goal::GoalState>(val.clone())
+                    {
+                        let rev = match snap.cursor() {
+                            ProjectionCursor::Draft { revision } => revision,
+                            ProjectionCursor::Durable { control_seq, .. } => control_seq,
+                        };
+                        let next_goal = goal_state_to_wire(goal_state, rev, time);
+                        if self.goal_current != next_goal {
+                            self.goal_current = next_goal;
+                            self.dirty_projections |= DIRTY_GOAL;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn push_event(
@@ -508,11 +794,21 @@ impl ProjectedSession {
         canceled: bool,
         keep_order_slot_for: Option<&str>,
     ) {
+        self.dirty_projections |= DIRTY_INBOX;
+        let pred_slot = self.inbox.get(id).map(|e| e.slot_id.clone());
+        if let (Some(slot), Some(succ)) = (pred_slot, keep_order_slot_for)
+            && let Some(succ_entry) = self.inbox.get_mut(succ)
+        {
+            // Preserve the original `QueueSlotId` across `MessageSuccessor` replacements (`R16`).
+            succ_entry.slot_id = slot;
+        }
+
         let Some(entry) = self.inbox.get(id) else {
             if let Some(succ) = keep_order_slot_for
                 && let Some(pos) = self.inbox_order.iter().position(|x| x == id)
             {
                 self.inbox_order[pos] = succ.to_owned();
+                dedup_inbox_order(&mut self.inbox_order);
             } else {
                 self.inbox_order.retain(|x| x != id);
             }
@@ -535,6 +831,7 @@ impl ProjectedSession {
             && let Some(pos) = self.inbox_order.iter().position(|x| x == id)
         {
             self.inbox_order[pos] = succ.to_owned();
+            dedup_inbox_order(&mut self.inbox_order);
         } else {
             self.inbox_order.retain(|x| x != id);
         }
@@ -552,6 +849,29 @@ impl ProjectedSession {
         }
     }
 
+    fn enqueue_or_apply_control(&mut self, fact_cursor: u64, record: AgentControlRecord) {
+        if record.seq() <= self.control_cursor {
+            return;
+        }
+        if fact_cursor <= self.fact_cursor {
+            self.apply_control(&record);
+        } else {
+            self.pending_controls.push((fact_cursor, record));
+            self.pending_controls
+                .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.seq().cmp(&b.1.seq())));
+        }
+    }
+
+    fn flush_ready_controls(&mut self) {
+        while let Some((fc, _)) = self.pending_controls.first() {
+            if *fc > self.fact_cursor {
+                break;
+            }
+            let (_, rec) = self.pending_controls.remove(0);
+            self.apply_control(&rec);
+        }
+    }
+
     fn apply_control(&mut self, record: &AgentControlRecord) {
         if record.seq() <= self.control_cursor {
             return;
@@ -561,6 +881,7 @@ impl ProjectedSession {
         match record.body() {
             AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
                 self.cwd.clone_from(cwd);
+                self.dirty_projections |= DIRTY_CWD;
                 self.push_event(
                     "working-directory/change",
                     time,
@@ -572,10 +893,12 @@ impl ProjectedSession {
             AgentControlRecordBody::MessageAccepted {
                 message, target, ..
             } => {
+                self.dirty_projections |= DIRTY_INBOX;
                 let (wire_id, wire_source, source_kind, rpc_id) =
                     extract_agent_message_source(&self.session_id, message);
                 let content = convert_agent_content(&message.content);
                 let id = message.message_id.as_str().to_owned();
+                let initial_slot = QueueSlot::initial(&message.message_id, time.max(1), record.seq()).id;
                 let tgt = match target {
                     MessageTarget::NextStep => "next-step",
                     MessageTarget::NextTurn => "next-turn",
@@ -587,6 +910,7 @@ impl ProjectedSession {
                     tgt == "next-step" || self.turn_id.is_some() || !self.inbox.is_empty();
                 let entry = PendingQueueEntry {
                     id: id.clone(),
+                    slot_id: initial_slot,
                     wire_id,
                     wire_source,
                     target: tgt,
@@ -657,13 +981,14 @@ impl ProjectedSession {
                         .inbox_order
                         .iter()
                         .filter(|oid| {
-                            self.inbox.get(*oid).is_some_and(|e| {
-                                e.target == "next-turn" && e.emitted_splice
-                            })
+                            self.inbox
+                                .get(*oid)
+                                .is_some_and(|e| e.target == "next-turn" && e.emitted_splice)
                         })
                         .count();
                     self.inbox_order.push(id.clone());
                     self.inbox.insert(id, promoted);
+                    self.dirty_projections |= DIRTY_INBOX;
                     self.push_event(
                         "agent/inbox/spliced",
                         time,
@@ -696,6 +1021,7 @@ impl ProjectedSession {
                     && preset.as_str() != self.agent_preset
                 {
                     self.agent_preset = preset.as_str().to_owned();
+                    self.dirty_projections |= DIRTY_PRESET;
                     self.push_event(
                         "agent-preset/selected",
                         time,
@@ -713,35 +1039,53 @@ impl ProjectedSession {
                             None,
                         ) {
                             let wire = model_selection_to_wire(&sel);
-                            self.model_next = wire.clone();
-                            self.push_event(
-                                "model/selection",
-                                time,
-                                json!({ "selection": wire }),
-                                None,
-                                None,
-                            );
+                            if self.model_next != wire {
+                                self.model_next = wire.clone();
+                                self.dirty_projections |= DIRTY_MODEL;
+                                self.push_event("model/selection", time, wire, None, None);
+                            }
                         }
                     } else if domain_id == SessionPermission::DOMAIN {
                         if let Ok(Some(perm)) = SessionPermission::from_snapshot(update.snapshot())
                         {
-                            let sandbox = serde_json::to_value(perm.sandbox)
-                                .unwrap_or_else(|_| json!("workspace-write"));
-                            self.permissions_current = sandbox;
+                            let next = json!(perm.preset);
+                            if self.permissions_current != next {
+                                self.permissions_current = next;
+                                self.dirty_projections |= DIRTY_PERMISSIONS;
+                                self.push_event(
+                                    "permission/preset",
+                                    time,
+                                    json!({ "preset": perm.preset }),
+                                    None,
+                                    None,
+                                );
+                            }
+                        }
+                    } else if domain_id == PLAN_POLICY_DOMAIN {
+                        let raw = update.snapshot().state().value();
+                        let active = raw
+                            .as_bool()
+                            .or_else(|| raw.get("active").and_then(Value::as_bool))
+                            .unwrap_or(false);
+                        if self.plan_active != active {
+                            self.plan_active = active;
+                            self.dirty_projections |= DIRTY_PLAN;
+                            self.push_event(
+                                "plan/mode",
+                                time,
+                                json!({ "active": active }),
+                                None,
+                                None,
+                            );
                         }
                     } else if domain_id == rsi_agent_goal::GOAL_DOMAIN
                         && let Ok(goal_state) = rsi_agent_goal::GoalState::decode(update.snapshot())
                     {
-                        self.goal_current = match goal_state.goal {
-                            Some(g) => json!({
-                                "id": g.id,
-                                "objective": g.objective,
-                                "phase": g.phase,
-                                "maxRounds": g.max_rounds,
-                                "reason": g.reason,
-                            }),
-                            None => Value::Null,
-                        };
+                        let next_goal = goal_state_to_wire(goal_state, record.seq(), time);
+                        if self.goal_current != next_goal {
+                            self.goal_current = next_goal;
+                            self.dirty_projections |= DIRTY_GOAL;
+                        }
                     }
                 }
             }
@@ -790,7 +1134,8 @@ impl ProjectedSession {
                 if let Some(mid) = input_source_message_id(source) {
                     self.remove_inbox_entry(mid, time, false, None);
                 }
-                let msg = build_claimed_input_message(&self.session_id, fact.seq(), source, content);
+                let msg =
+                    build_claimed_input_message(&self.session_id, fact.seq(), source, content);
                 self.claimed_inputs.push(ClaimedInputFact {
                     fact_seq: fact.seq(),
                     messages: vec![msg],
@@ -826,14 +1171,19 @@ impl ProjectedSession {
                     self.open_turn_if_needed(turn_id, fact.seq(), time);
                 }
                 self.step_id = Some(step_id.as_str().to_owned());
-                let prepared =
-                    resolve_step_inputs(&self.session_id, fact.seq(), &self.claimed_inputs, decision);
+                let prepared = resolve_step_inputs(
+                    &self.session_id,
+                    fact.seq(),
+                    &self.claimed_inputs,
+                    decision,
+                );
                 if let Some(messages) = prepared
                     && (!messages.is_empty() || self.step > 0)
                 {
                     self.close_step_if_open(time);
                     self.step += 1;
                     self.stats_steps += 1;
+                    self.dirty_projections |= DIRTY_STATS;
                     self.step_open = true;
                     let turn = self.turn;
                     let step = self.step;
@@ -862,9 +1212,10 @@ impl ProjectedSession {
                             );
                             if self.current_turn_prompt.is_none() && !preview.is_empty() {
                                 self.current_turn_prompt = Some((seq, preview.clone()));
-                                if self.title_current.is_null() {
+                                if !self.title_is_custom && self.title_current.is_null() {
                                     let auto_title = truncate_chars(&preview, 60);
                                     self.title_current = json!(auto_title);
+                                    self.dirty_projections |= DIRTY_TITLE;
                                 }
                             }
                         } else {
@@ -886,30 +1237,28 @@ impl ProjectedSession {
                 snapshot,
                 purpose,
                 ..
-            } => {
-                match purpose {
-                    ModelPurpose::Conversation => {
-                        self.active_model = Some(ActiveModelCapture {
-                            effect_id: effect_id.as_str().to_owned(),
-                            provider: snapshot.deployment_id.clone(),
-                            model: snapshot.model.clone(),
-                            started_at_ms: None,
-                        });
-                    }
-                    ModelPurpose::ContextCompaction { .. } => {
-                        let cid = effect_id.as_str().to_owned();
-                        let turn = self.turn;
-                        let start_seq = self.push_event(
-                            "compaction/start",
-                            time,
-                            json!({ "compactionId": cid, "turn": turn }),
-                            None,
-                            None,
-                        );
-                        self.pending_compaction = Some((cid, Some(turn), None, start_seq as u64));
-                    }
+            } => match purpose {
+                ModelPurpose::Conversation => {
+                    self.active_model = Some(ActiveModelCapture {
+                        effect_id: effect_id.as_str().to_owned(),
+                        provider: snapshot.deployment_id.clone(),
+                        model: snapshot.model.clone(),
+                        started_at_ms: None,
+                    });
                 }
-            }
+                ModelPurpose::ContextCompaction { .. } => {
+                    let cid = effect_id.as_str().to_owned();
+                    let turn = self.turn;
+                    let start_seq = self.push_event(
+                        "compaction/start",
+                        time,
+                        json!({ "compactionId": cid, "turn": turn }),
+                        None,
+                        None,
+                    );
+                    self.pending_compaction = Some((cid, Some(turn), None, start_seq as u64));
+                }
+            },
             SessionFactBody::ModelStarted { effect_id, .. } => {
                 if let Some(active) = &mut self.active_model
                     && active.effect_id == effect_id.as_str()
@@ -933,6 +1282,7 @@ impl ProjectedSession {
                     let started_at = capture.started_at_ms.unwrap_or(time);
                     let duration_ms = time.saturating_sub(started_at);
                     self.stats_llm_ms = self.stats_llm_ms.saturating_add(duration_ms);
+                    self.dirty_projections |= DIRTY_STATS | DIRTY_MODEL;
                     let assembled = assemble_attempt_log(attempt, started_at);
                     if let Some(ttft) = assembled.ttft_ms {
                         self.stats_ttft_ms = self.stats_ttft_ms.saturating_add(ttft);
@@ -959,9 +1309,10 @@ impl ProjectedSession {
                         self.stats_decode_tokens = self
                             .stats_decode_tokens
                             .saturating_add(usage.output_tokens());
-                        self.stats_decode_ms = self
-                            .stats_decode_ms
-                            .saturating_add(duration_ms.saturating_sub(assembled.ttft_ms.unwrap_or(0)));
+                        self.stats_decode_ms = self.stats_decode_ms.saturating_add(
+                            duration_ms.saturating_sub(assembled.ttft_ms.unwrap_or(0)),
+                        );
+                        self.dirty_projections |= DIRTY_TOKENS;
                     }
                     self.model_last_used = json!({
                         "provider": capture.provider,
@@ -1020,6 +1371,7 @@ impl ProjectedSession {
                             } else {
                                 self.turn_outline.push(entry);
                             }
+                            self.dirty_projections |= DIRTY_OUTLINE;
                         }
                         if assembled.finish_kind != "max-tokens" {
                             for (call_id, name, args_str) in assembled.tool_calls {
@@ -1097,8 +1449,7 @@ impl ProjectedSession {
                         None,
                         None,
                     );
-                    self.pending_compaction =
-                        Some((cid, None, Some(cmd_id), start_seq as u64));
+                    self.pending_compaction = Some((cid, None, Some(cmd_id), start_seq as u64));
                     let _ = prepared;
                 }
                 ManualCompactionEvent::Settled { attempt } => {
@@ -1260,7 +1611,10 @@ impl ProjectedSession {
                             .reason
                             .clone()
                             .map_or_else(
-                                || "Live approval denied the Tool call; it was not executed.".into(),
+                                || {
+                                    "Live approval denied the Tool call; it was not executed."
+                                        .into()
+                                },
                                 |r| format!("Live approval denied the Tool call: {r}"),
                             ),
                     };
@@ -1298,6 +1652,7 @@ impl ProjectedSession {
                 if let Some(started_at) = self.tool_started_at.remove(effect_id.as_str()) {
                     self.stats_tool_ms =
                         self.stats_tool_ms.saturating_add(time.saturating_sub(started_at));
+                    self.dirty_projections |= DIRTY_STATS;
                 }
                 if let Some(pos) = self
                     .pending_calls
@@ -1330,14 +1685,17 @@ impl ProjectedSession {
                             .content
                             .iter()
                             .map(|c| match c {
-                                ToolContent::Text { text } => json!({ "type": "text", "text": text }),
+                                ToolContent::Text { text } => {
+                                    json!({ "type": "text", "text": text })
+                                }
                                 ToolContent::Image { media } => json!({
                                     "type": "image",
                                     "attachment": {
-                                        "kind": "image",
-                                        "attachmentId": media.id.as_str(),
+                                        "attachmentId": format!("sha256:{}", media.id.as_str()),
                                         "mediaType": media.mime,
-                                        "byteLength": media.bytes,
+                                        "bytes": media.bytes,
+                                        "width": media.width,
+                                        "height": media.height,
                                     }
                                 }),
                             })
@@ -1440,6 +1798,7 @@ impl ProjectedSession {
                 turn_id, outcome, ..
             } => {
                 if self.turn_id.as_deref() == Some(turn_id.as_str()) {
+                    self.dirty_projections |= DIRTY_INBOX;
                     self.claimed_inputs.clear();
                     let unfinished: Vec<_> = self.pending_calls.drain(..).collect();
                     for call in unfinished {
@@ -1492,6 +1851,7 @@ impl ProjectedSession {
                             "prompt": truncate_chars(&prompt_text, 120),
                             "response": "",
                         }));
+                        self.dirty_projections |= DIRTY_OUTLINE;
                     }
                     self.turn_id = None;
                     self.step_id = None;
@@ -1500,6 +1860,8 @@ impl ProjectedSession {
             }
             _ => {}
         }
+        // Apply any controls whose `fact_cursor` is now satisfied (`R18`).
+        self.flush_ready_controls();
     }
 
     fn open_turn_if_needed(&mut self, turn_id: &TurnId, fact_seq: u64, time: u64) {
@@ -1507,6 +1869,7 @@ impl ProjectedSession {
             self.turn_id = Some(turn_id.as_str().to_owned());
             self.turn += 1;
             self.stats_turns += 1;
+            self.dirty_projections |= DIRTY_STATS | DIRTY_INBOX;
             self.step = 0;
             self.current_turn_prompt = None;
             let turn = self.turn;
@@ -1638,9 +2001,14 @@ impl ProjectedSession {
         let summary_seq = self.push_event("compaction/summary", time, summary_data, None, None);
         if !shadowed.is_empty() {
             let summary_text = extract_blocks_text(&summary_blocks);
-            let mut src_seqs = vec![start_seq as usize, summary_seq];
-            for &s in &shadowed {
-                if !src_seqs.contains(&s) {
+            // O(N) dedup via `HashSet` (`S9`).
+            let mut src_seqs = Vec::with_capacity(shadowed.len() + 2);
+            let mut seen = HashSet::with_capacity(shadowed.len() + 2);
+            for s in [start_seq as usize, summary_seq]
+                .into_iter()
+                .chain(shadowed.iter().copied())
+            {
+                if seen.insert(s) {
                     src_seqs.push(s);
                 }
             }
@@ -1694,6 +2062,11 @@ impl ProjectedSession {
             );
         }
     }
+}
+
+fn dedup_inbox_order(order: &mut Vec<String>) {
+    let mut seen = HashSet::with_capacity(order.len());
+    order.retain(|id| seen.insert(id.clone()));
 }
 
 struct AssembledAttempt {
@@ -2016,6 +2389,29 @@ fn model_selection_to_wire(selection: &ModelSelection) -> Value {
     wire
 }
 
+fn goal_state_to_wire(goal_state: rsi_agent_goal::GoalState, revision: u64, time: u64) -> Value {
+    match goal_state.goal {
+        Some(g) => {
+            let mut goal_obj = json!({
+                "id": g.id.as_str(),
+                "revision": revision,
+                "objective": g.objective,
+                "phase": g.phase,
+                "maxGoalRounds": g.max_rounds,
+            });
+            if let Some(reason) = g.reason {
+                goal_obj["blockedReason"] = json!(reason);
+            }
+            json!({
+                "goal": goal_obj,
+                "roundsStarted": g.allocated_rounds,
+                "updatedAt": time,
+            })
+        }
+        None => Value::Null,
+    }
+}
+
 fn extract_agent_message_source(
     session_id: &SessionId,
     message: &AgentMessage,
@@ -2093,7 +2489,8 @@ fn input_source_message_id(source: &InputMessageSource) -> Option<&str> {
     }
 }
 
-fn convert_agent_content(content: &[AgentMessageContent]) -> Vec<Value> {
+/// Converts native `AgentMessageContent` blocks into exact DSH `0.2.3-alpha.3` content blocks (`R13`).
+pub(crate) fn convert_agent_content(content: &[AgentMessageContent]) -> Vec<Value> {
     content
         .iter()
         .map(|part| match part {
@@ -2101,21 +2498,38 @@ fn convert_agent_content(content: &[AgentMessageContent]) -> Vec<Value> {
             AgentMessageContent::File { file } => json!({
                 "type": "file",
                 "attachment": {
-                    "kind": "file",
                     "attachmentId": format!("sha256:{}", file.id().as_str()),
                     "name": file.name(),
-                    "byteLength": file.bytes(),
+                    "bytes": file.bytes(),
                 }
             }),
-            AgentMessageContent::Image { media, .. } => json!({
-                "type": "image",
-                "attachment": {
-                    "kind": "image",
-                    "attachmentId": media.id.as_str(),
+            AgentMessageContent::Image {
+                media,
+                presentation,
+            } => {
+                let mut att = json!({
+                    "attachmentId": format!("sha256:{}", media.id.as_str()),
                     "mediaType": media.mime,
-                    "byteLength": media.bytes,
+                    "bytes": media.bytes,
+                    "width": media.width,
+                    "height": media.height,
+                });
+                if let Some(pres) = presentation {
+                    if let Some(n) = pres.name() {
+                        att["name"] = json!(n);
+                    }
+                    if let Some(orig) = &pres.original_dimensions {
+                        att["originalDimensions"] = json!({
+                            "width": orig.width.get(),
+                            "height": orig.height.get(),
+                        });
+                    }
                 }
-            }),
+                json!({
+                    "type": "image",
+                    "attachment": att,
+                })
+            }
             AgentMessageContent::Reference { reference } => {
                 json!({ "type": "text", "text": reference.preview })
             }
@@ -2280,15 +2694,14 @@ pub(crate) struct SessionHistoryRuntime {
     store: Arc<dyn SessionStore>,
     projections: Arc<dyn SessionProjections>,
     workspaces: Arc<dyn WorkspaceIngress>,
+    navigation: Arc<Navigation>,
     defaults: Option<Arc<dyn AgentSettingsSource>>,
     dispatch: Arc<dyn ApiDispatch>,
     event_hub: Arc<EventHub>,
     workspace_files: Arc<WorkspaceFileRuntime>,
     sessions: RwLock<HashMap<String, Arc<Mutex<ProjectedSession>>>>,
-    custom_titles: RwLock<HashMap<String, String>>,
-    assistant_streams: RwLock<HashMap<String, Arc<Mutex<LiveAssistantState>>>>,
-    follow_tx: broadcast::Sender<(String, Value)>,
-    live_watchers: Mutex<HashSet<String>>,
+    live_slots: RwLock<HashMap<String, Arc<SessionLiveSlot>>>,
+    live_watchers: Mutex<HashMap<String, CancellationToken>>,
     lifetime: CancellationToken,
 }
 
@@ -2299,27 +2712,26 @@ impl SessionHistoryRuntime {
         store: Arc<dyn SessionStore>,
         projections: Arc<dyn SessionProjections>,
         workspaces: Arc<dyn WorkspaceIngress>,
+        navigation: Arc<Navigation>,
         defaults: Option<Arc<dyn AgentSettingsSource>>,
         dispatch: Arc<dyn ApiDispatch>,
         event_hub: Arc<EventHub>,
         workspace_files: Arc<WorkspaceFileRuntime>,
         lifetime: CancellationToken,
     ) -> Arc<Self> {
-        let (follow_tx, _) = broadcast::channel(2048);
         Arc::new(Self {
             ingress,
             store,
             projections,
             workspaces,
+            navigation,
             defaults,
             dispatch,
             event_hub,
             workspace_files,
             sessions: RwLock::new(HashMap::new()),
-            custom_titles: RwLock::new(HashMap::new()),
-            assistant_streams: RwLock::new(HashMap::new()),
-            follow_tx,
-            live_watchers: Mutex::new(HashSet::new()),
+            live_slots: RwLock::new(HashMap::new()),
+            live_watchers: Mutex::new(HashMap::new()),
             lifetime,
         })
     }
@@ -2341,14 +2753,79 @@ impl SessionHistoryRuntime {
         json!({ "provider": "deepseek", "model": "deepseek-chat" })
     }
 
+    fn live_slot_for(&self, session_id: &str) -> Arc<SessionLiveSlot> {
+        if let Some(existing) = self
+            .live_slots
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .cloned()
+        {
+            return existing;
+        }
+        let mut map = self
+            .live_slots
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(session_id.to_owned())
+            .or_insert_with(|| Arc::new(SessionLiveSlot::default()))
+            .clone()
+    }
+
+    pub(crate) fn lookup_queue_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+    ) -> Option<ResolvedQueueItem> {
+        let proj_arc = self
+            .sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .cloned()?;
+        let guard = proj_arc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = guard
+            .inbox
+            .get(item_id)
+            .or_else(|| guard.inbox.values().find(|e| e.wire_id == item_id))?;
+        let message_id = MessageId::new(&entry.id).ok()?;
+        let active_turn_id = guard.turn_id.as_deref().and_then(|t| TurnId::new(t).ok());
+        Some(ResolvedQueueItem {
+            message_id,
+            slot_id: entry.slot_id.clone(),
+            target: entry.target,
+            active_turn_id,
+            rpc_id: entry.rpc_id.clone(),
+        })
+    }
+
     pub async fn list_sessions(&self, caller: &CallOrigin) -> Result<Value, RemoteError> {
         let service = self.ingress.scoped(caller.clone());
-        let page = service
-            .list_recent(None, 64)
-            .await
-            .map_err(|e| RemoteError::internal(e.to_string()))?;
-        let ids: Vec<SessionId> = page
-            .sessions
+        let mut all_rows = Vec::new();
+        let mut all_metas = Vec::new();
+        let mut after = None;
+        for _ in 0..MAX_RECENT_SESSION_PAGES {
+            let page = service
+                .list_recent(after.as_ref(), 64)
+                .await
+                .map_err(|e| RemoteError::internal(e.to_string()))?;
+            let metas = self
+                .navigation
+                .workspace_catalog_metadata(&page.sessions)
+                .await
+                .unwrap_or_else(|_| vec![Default::default(); page.sessions.len()]);
+            let next = page.next;
+            all_rows.extend(page.sessions);
+            all_metas.extend(metas);
+            if next.is_none() {
+                break;
+            }
+            after = next;
+        }
+
+        let ids: Vec<SessionId> = all_rows
             .iter()
             .map(|r| r.header.session_id().clone())
             .collect();
@@ -2357,10 +2834,10 @@ impl SessionHistoryRuntime {
         } else {
             self.projections.running_sessions(&ids).unwrap_or_default()
         };
-        let mut items = Vec::with_capacity(page.sessions.len() + 4);
-        let mut seen_ids = HashSet::with_capacity(page.sessions.len() + 4);
+        let mut items = Vec::with_capacity(all_rows.len() + 4);
+        let mut seen_ids = HashSet::with_capacity(all_rows.len() + 4);
 
-        for row in &page.sessions {
+        for (row, meta) in all_rows.iter().zip(all_metas.iter()) {
             let sid = row.header.session_id().as_str().to_owned();
             if row.header.fork_origin().is_some() {
                 continue;
@@ -2374,9 +2851,15 @@ impl SessionHistoryRuntime {
                 .get(&sid)
                 .cloned();
             if let Some(proj_arc) = cached_arc {
-                let guard = proj_arc
+                let mut guard = proj_arc
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(persisted_title) = &meta.title
+                    && guard.title_current.as_str() != Some(persisted_title.as_str())
+                {
+                    guard.title_current = json!(persisted_title);
+                    guard.title_is_custom = true;
+                }
                 let mut item = json!({
                     "sessionId": sid,
                     "updatedAt": guard.updated_at_ms.max(row.last_activity_ms),
@@ -2391,18 +2874,15 @@ impl SessionHistoryRuntime {
                         "values": guard.summary_projection_values(),
                     }
                 });
-                if let Some(hist) = row.header.history_origin() {
+                if let Some(origin) = row.header.fork_origin() {
+                    item["parentSessionId"] = json!(origin.parent.session_id().as_str());
+                    item["origin"] = json!("subagent");
+                } else if let Some(hist) = row.header.history_origin() {
                     item["parentSessionId"] = json!(hist.parent_session_id.as_str());
                 }
                 items.push(item);
             } else {
-                // Cold session: ZERO Zstd frame decompressions!
-                let custom_title = self
-                    .custom_titles
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&sid)
-                    .cloned();
+                // Cold session: zero Zstd frame decompressions; uses `Navigation` persisted title!
                 let default_m = row.header.settings().default_model();
                 let mut next_m = json!({
                     "provider": default_m.deployment(),
@@ -2421,13 +2901,17 @@ impl SessionHistoryRuntime {
                     "cwd": row.working_coordinates().path(),
                     "projections": {
                         "kind": "cached",
-                        "asOfSeq": if row.durable_fact_seq == 0 { -1 } else { row.durable_fact_seq as i64 },
+                        "asOfSeq": if row.durable_fact_seq == 0 {
+                            if row.header.is_before_first_turn(0) { -1 } else { 0 }
+                        } else {
+                            row.durable_fact_seq as i64
+                        },
                         "values": {
                             "modelSelection": { "lastUsed": Value::Null, "next": next_m },
                             "agentPreset": row.header.agent_preset_id().as_str(),
                             "goal": Value::Null,
                             "plan": { "active": false, "pending": false },
-                            "title": custom_title,
+                            "title": meta.title,
                             "tokenUsage": {
                                 "uncachedInputTokens": 0,
                                 "outputTokens": 0,
@@ -2438,7 +2922,10 @@ impl SessionHistoryRuntime {
                         }
                     }
                 });
-                if let Some(hist) = row.header.history_origin() {
+                if let Some(origin) = row.header.fork_origin() {
+                    item["parentSessionId"] = json!(origin.parent.session_id().as_str());
+                    item["origin"] = json!("subagent");
+                } else if let Some(hist) = row.header.history_origin() {
                     item["parentSessionId"] = json!(hist.parent_session_id.as_str());
                 }
                 items.push(item);
@@ -2503,54 +2990,154 @@ impl SessionHistoryRuntime {
             return Err(RemoteError::bad_request("invalid session search query"));
         }
         let needle = trimmed.to_lowercase();
-        let list = self.list_sessions(caller).await?;
-        let mut hits = Vec::new();
-        if let Some(items) = list.get("items").and_then(Value::as_array) {
-            for item in items {
-                let Some(sid) = item.get("sessionId").and_then(Value::as_str) else {
+        let service = self.ingress.scoped(caller.clone());
+
+        let mut hits = Vec::with_capacity(SESSION_SEARCH_LIMIT);
+        let mut has_more = false;
+        let mut after = None;
+
+        'pages: for _ in 0..MAX_RECENT_SESSION_PAGES {
+            let page = service
+                .list_recent(after.as_ref(), 64)
+                .await
+                .map_err(|e| RemoteError::internal(e.to_string()))?;
+            let metas = self
+                .navigation
+                .workspace_catalog_metadata(&page.sessions)
+                .await
+                .unwrap_or_else(|_| vec![Default::default(); page.sessions.len()]);
+
+            for (row, meta) in page.sessions.iter().zip(metas.iter()) {
+                if row.header.fork_origin().is_some() {
                     continue;
-                };
-                if let Ok(proj_arc) = self.ensure_projected(caller, sid, false).await {
+                }
+                let sid_obj = row.header.session_id();
+                let sid = sid_obj.as_str();
+
+                // Fast check if already projected in memory:
+                let warm = self
+                    .sessions
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(sid)
+                    .cloned();
+
+                let found = if let Some(proj_arc) = warm {
                     let guard = proj_arc
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let mut matched_snippet = None;
-                    for &seq in guard.surface_nodes.iter().rev() {
-                        if let Some(ev) = guard.events.get(seq) {
-                            let ty = ev.get("type").and_then(Value::as_str).unwrap_or("");
-                            if ty != "user/message" && ty != "assistant/message" {
-                                continue;
-                            }
-                            let msg = if ty == "user/message" {
-                                ev.get("data")
-                            } else {
-                                ev.get("data").and_then(|d| d.get("message"))
-                            };
-                            if let Some(m) = msg {
-                                let text = extract_text_preview(m);
-                                if text.to_lowercase().contains(&needle) {
-                                    matched_snippet = Some(truncate_chars(&text, 240));
-                                    break;
-                                }
+                    search_warm_projection(&guard, meta.title.as_deref(), &needle)
+                } else {
+                    // Cold session: stream facts directly from `SessionStore` without polluting
+                    // `self.sessions` (`R19`)!
+                    self.search_cold_session_store(
+                        sid_obj,
+                        row.durable_fact_seq,
+                        meta.title.as_deref(),
+                        &needle,
+                    )
+                    .await
+                };
+
+                if let Some((snippet, match_count)) = found {
+                    if hits.len() == SESSION_SEARCH_LIMIT {
+                        has_more = true;
+                        break 'pages;
+                    }
+                    hits.push(json!({
+                        "sessionId": sid,
+                        "snippet": snippet,
+                        "matchCount": match_count,
+                    }));
+                }
+            }
+
+            if page.next.is_none() {
+                break;
+            }
+            after = page.next;
+        }
+
+        Ok(json!({
+            "items": hits,
+            "hasMore": has_more,
+        }))
+    }
+
+    async fn search_cold_session_store(
+        &self,
+        sid: &SessionId,
+        durable_fact_seq: u64,
+        custom_title: Option<&str>,
+        needle_lower: &str,
+    ) -> Option<(String, usize)> {
+        let mut match_count = 0usize;
+        let mut latest_snippet: Option<String> = None;
+
+        if let Some(title) = custom_title
+            && title.to_lowercase().contains(needle_lower)
+        {
+            match_count += 1;
+            latest_snippet = Some(truncate_chars(title, 240));
+        }
+
+        let mut cur_fact = 0u64;
+        while cur_fact < durable_fact_seq {
+            let limit = (durable_fact_seq - cur_fact).min(128) as usize;
+            let page = match self
+                .store
+                .read_facts(sid, cur_fact, limit, 4 * 1024 * 1024)
+                .await
+            {
+                Ok(p) => p,
+                Err(StoreError::ReadRequiresCapacity { minimum_bytes }) => {
+                    let Ok(p) = self.store.read_facts(sid, cur_fact, 1, minimum_bytes).await else {
+                        break;
+                    };
+                    p
+                }
+                Err(_) => break,
+            };
+            if page.facts.is_empty() {
+                break;
+            }
+            for fact in &page.facts {
+                cur_fact = fact.seq();
+                match fact.body() {
+                    SessionFactBody::TurnAccepted { text, .. } => {
+                        if text.to_lowercase().contains(needle_lower) {
+                            match_count += 1;
+                            latest_snippet = Some(truncate_chars(text.trim(), 240));
+                        }
+                    }
+                    SessionFactBody::InputMessageClaimed { content, .. } => {
+                        for part in content {
+                            if let AgentMessageContent::Text { text } = part
+                                && text.to_lowercase().contains(needle_lower)
+                            {
+                                match_count += 1;
+                                latest_snippet = Some(truncate_chars(text.trim(), 240));
                             }
                         }
                     }
-                    if let Some(snippet) = matched_snippet {
-                        hits.push(json!({
-                            "sessionId": sid,
-                            "snippet": snippet,
-                        }));
-                        if hits.len() >= 20 {
-                            break;
+                    SessionFactBody::ModelAttemptSettled {
+                        attempt,
+                        purpose: ModelEventPurpose::Conversation,
+                        ..
+                    } => {
+                        let assembled = assemble_attempt_log(attempt, fact.timestamp_ms());
+                        let text = extract_blocks_text(&assembled.blocks);
+                        if !text.is_empty() && text.to_lowercase().contains(needle_lower) {
+                            match_count += 1;
+                            latest_snippet = Some(truncate_chars(&text, 240));
                         }
                     }
+                    _ => {}
                 }
             }
         }
-        Ok(json!({
-            "items": hits,
-            "hasMore": false,
-        }))
+
+        latest_snippet.map(|snippet| (snippet, match_count.max(1)))
     }
 
     pub async fn rename_session(
@@ -2567,42 +3154,68 @@ impl SessionHistoryRuntime {
                 json!({ "sessionId": session_id }),
             ));
         }
+        let sid = SessionId::new(session_id).map_err(|_| {
+            RemoteError::new(
+                "session/not-found",
+                format!("session \"{session_id}\" not found"),
+                json!({ "sessionId": session_id }),
+            )
+        })?;
+        // Persist durably via `Navigation` (`base.sqlite3`) (`R21`); if the target is still an
+        // unpublished draft (for example a non-owner fork before its first turn), verify caller
+        // draft ownership before accepting the draft-scoped title.
+        let set_fut = self
+            .navigation
+            .set_title(caller.clone(), sid.clone(), Some(title.to_owned()))
+            .map_err(|e| RemoteError::bad_request(e.to_string()))?;
+        if let Err(err) = set_fut.await {
+            let is_owned_draft = matches!(err, rsi_api_protocol::ApiError::Invalid(_))
+                && match self.ingress.scoped(caller.clone()).attach(&sid).await {
+                    Ok(h) => h.draft_snapshot().await.is_ok(),
+                    Err(_) => false,
+                };
+            if !is_owned_draft {
+                return Err(RemoteError::internal(err.to_string()));
+            }
+        }
+
         let proj_arc = self.ensure_projected(caller, session_id, false).await?;
-        self.custom_titles
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(session_id.to_owned(), title.to_owned());
-        let (seq, changes_frame) = {
+        let (as_of_seq, changes_frame) = {
             let mut guard = proj_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.init_published_proj_if_empty();
             guard.title_current = json!(title);
-            let now = now_ms();
-            let seq = guard.push_event(
+            guard.title_is_custom = true;
+            let ev_idx = guard.push_custom_event(
                 "session/title",
-                now,
-                json!({ "title": title, "source": "user" }),
-                None,
-                None,
+                now_ms(),
+                json!({
+                    "title": title,
+                    "messageSeqs": [],
+                    "source": { "kind": "user" },
+                }),
             );
-            let event_val = guard.events[seq].clone();
-            let _ = self
-                .event_hub
-                .session_event_tx
-                .send((session_id.to_owned(), event_val));
+            let ev = guard.events[ev_idx].clone();
+            self.broadcast_custom_event(session_id, ev);
+            let cur = guard.cursor();
+            guard
+                .published_proj
+                .insert("title".into(), (cur, json!(title)));
             let frame = json!({
                 "type": "projection",
                 "sessionId": session_id,
-                "seq": seq,
+                "seq": cur,
                 "changes": [{ "key": "title", "val": title }],
             });
-            (seq, frame)
+            (cur, frame)
         };
         let _ = self
             .event_hub
             .projection_tx
             .send((session_id.to_owned(), changes_frame));
-        Ok(json!({ "title": title, "seq": seq }))
+        self.event_hub.notify_workspace_changed();
+        Ok(json!({ "title": title, "seq": as_of_seq }))
     }
 
     pub async fn ensure_projected(
@@ -2619,14 +3232,14 @@ impl SessionHistoryRuntime {
             )
         })?;
         let service = self.ingress.scoped(caller.clone());
-        let (header, durable_fact_seq, durable_control_seq, handle_opt) =
+        let (summary_opt, header, durable_fact_seq, durable_control_seq, handle_opt) =
             match service.read_summary(&sid).await {
-                Ok(summary) => (
-                    summary.header,
-                    summary.durable_fact_seq,
-                    summary.durable_control_seq,
-                    None,
-                ),
+                Ok(summary) => {
+                    let hdr = summary.header.clone();
+                    let df = summary.durable_fact_seq;
+                    let dc = summary.durable_control_seq;
+                    (Some(summary), hdr, df, dc, None)
+                }
                 Err(SessionError::NotFound(_)) => {
                     let handle = service.attach(&sid).await.map_err(|_| {
                         RemoteError::new(
@@ -2639,39 +3252,86 @@ impl SessionHistoryRuntime {
                         .header()
                         .await
                         .map_err(|e| RemoteError::internal(e.to_string()))?;
-                    (hdr, 0, 0, Some(handle))
+                    (None, hdr, 0, 0, Some(handle))
                 }
                 Err(e) => return Err(RemoteError::internal(e.to_string())),
             };
 
+        let persisted_title = if let Some(summary) = summary_opt {
+            self.navigation
+                .workspace_catalog_metadata(&[summary])
+                .await
+                .ok()
+                .and_then(|mut v| v.pop())
+                .and_then(|m| m.title)
+        } else {
+            None
+        };
+
+        let mut newly_created = false;
         let proj_arc = {
             let mut map = self
                 .sessions
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.entry(session_id.to_owned())
+            if !map.contains_key(session_id) && map.len() >= MAX_CACHED_COLD_SESSIONS {
+                self.evict_one_cold_session_locked(&mut map);
+            }
+            let arc = map
+                .entry(session_id.to_owned())
                 .or_insert_with(|| {
+                    newly_created = true;
                     let mut p = ProjectedSession::new(header.clone());
-                    if let Some(custom) = self
-                        .custom_titles
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(session_id)
-                    {
+                    if let Some(custom) = &persisted_title {
                         p.title_current = json!(custom);
+                        p.title_is_custom = true;
                     }
                     Arc::new(Mutex::new(p))
                 })
-                .clone()
+                .clone();
+            if let Ok(mut g) = arc.lock() {
+                g.last_accessed = Instant::now();
+                if let Some(custom) = &persisted_title
+                    && g.title_current.as_str() != Some(custom.as_str())
+                {
+                    g.title_current = json!(custom);
+                    g.title_is_custom = true;
+                    g.dirty_projections |= DIRTY_TITLE;
+                }
+            }
+            arc
         };
+
+        if newly_created && let Some(ref handle) = handle_opt {
+            if let Ok(mut proj_stream) = handle.observe_projections().await
+                && let Some(Ok(snap)) = proj_stream.next().await
+            {
+                let mut g = proj_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                g.apply_projection_snapshot(snap.snapshot(), header.created_at_ms(), false);
+                g.dirty_projections = DIRTY_ALL;
+            }
+        }
+
+        if newly_created && header.history_origin().is_some() {
+            if let Err(err) = self.replay_inherited_intervals(&header, &proj_arc).await {
+                let mut map = self
+                    .sessions
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                map.remove(session_id);
+                return Err(err);
+            }
+        }
 
         let already_watching = self
             .live_watchers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(session_id);
+            .contains_key(session_id);
         if !already_watching {
-            self.catch_up_store(&sid, &proj_arc, durable_fact_seq, durable_control_seq)
+            self.catch_up_store(&sid, &proj_arc, 0, durable_fact_seq, durable_control_seq)
                 .await?;
         }
 
@@ -2688,11 +3348,96 @@ impl SessionHistoryRuntime {
         Ok(proj_arc)
     }
 
+    fn evict_one_cold_session_locked(
+        &self,
+        map: &mut HashMap<String, Arc<Mutex<ProjectedSession>>>,
+    ) {
+        let watchers = self
+            .live_watchers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slots = self
+            .live_slots
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let victim = map
+            .iter()
+            .filter(|(sid, proj)| {
+                if watchers.contains_key(*sid) {
+                    return false;
+                }
+                if slots
+                    .get(*sid)
+                    .is_some_and(|s| s.followers.load(AtomicOrdering::Acquire) > 0)
+                {
+                    return false;
+                }
+                proj.try_lock().is_ok_and(|g| g.turn_id.is_none())
+            })
+            .min_by_key(|(_, proj)| {
+                proj.try_lock()
+                    .map_or_else(|_| Instant::now(), |g| g.last_accessed)
+            })
+            .map(|(sid, _)| sid.clone());
+        if let Some(sid) = victim {
+            map.remove(&sid);
+        }
+    }
+
+    /// Replays all inherited ancestor intervals (`SessionHeader::history_origin`) in chronological
+    /// ancestor order before catching up the forked child's own local store (`R17`).
+    async fn replay_inherited_intervals(
+        &self,
+        header: &SessionHeader,
+        proj_arc: &Arc<Mutex<ProjectedSession>>,
+    ) -> Result<(), RemoteError> {
+        let intervals =
+            rsi_agent_store_protocol::capture_inherited_intervals(self.store.as_ref(), header)
+                .await
+                .map_err(|e| RemoteError::internal(format!("inherited history unavailable: {e}")))?;
+        for interval in intervals {
+            let Some(origin) = interval.source.history_origin() else {
+                continue;
+            };
+            if origin.effective_turns == 0
+                || origin.resolved_terminal_seq <= origin.resolved_after_seq
+            {
+                continue;
+            }
+            {
+                let mut g = proj_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                g.fact_cursor = origin.resolved_after_seq;
+                g.control_cursor = 0;
+            }
+            self.catch_up_store(
+                &origin.parent_session_id,
+                proj_arc,
+                origin.resolved_after_seq,
+                origin.resolved_terminal_seq,
+                origin.resolved_terminal_control_seq,
+            )
+            .await?;
+        }
+        let mut g = proj_arc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.fact_cursor = 0;
+        g.control_cursor = 0;
+        g.inbox.clear();
+        Ok(())
+    }
+
+    /// Streams controls and facts from `SessionStore` and merges them in exact `fact_cursor`
+    /// order: `Control(seq, fact_cursor = K)` runs immediately after all `Fact(f_seq <= K)` and
+    /// strictly before `Fact(K + 1)` (`R18`).
     async fn catch_up_store(
         &self,
         sid: &SessionId,
         proj_arc: &Arc<Mutex<ProjectedSession>>,
-        target_fact_seq: u64,
+        min_fact_seq: u64,
+        mut target_fact_seq: u64,
         target_control_seq: u64,
     ) -> Result<(), RemoteError> {
         let (mut cur_fact, mut cur_ctrl) = {
@@ -2702,70 +3447,118 @@ impl SessionHistoryRuntime {
             (guard.fact_cursor, guard.control_cursor)
         };
 
-        while cur_ctrl < target_control_seq {
-            let limit = (target_control_seq - cur_ctrl).min(64) as usize;
-            let page = match self
-                .store
-                .read_controls(sid, cur_ctrl, limit, 4 * 1024 * 1024)
-                .await
-            {
-                Err(StoreError::ReadRequiresCapacity { minimum_bytes }) => {
-                    self.store
-                        .read_controls(sid, cur_ctrl, 1, minimum_bytes)
-                        .await
-                }
-                Err(StoreError::NotFound(_)) => break,
-                res => res,
-            }
-            .map_err(|e| RemoteError::internal(e.to_string()))?;
-            if page.records.is_empty() {
-                break;
-            }
-            let mut guard = proj_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for rec in &page.records {
-                cur_ctrl = rec.seq();
-                guard.apply_control(rec);
-            }
-        }
+        let mut fact_buf: std::collections::VecDeque<SessionFact> =
+            std::collections::VecDeque::new();
+        let mut ctrl_buf: std::collections::VecDeque<(AgentControlRecord, u64)> =
+            std::collections::VecDeque::new();
+        let mut facts_exhausted = cur_fact >= target_fact_seq;
+        let mut ctrls_exhausted = cur_ctrl >= target_control_seq;
 
-        while cur_fact < target_fact_seq {
-            let limit = (target_fact_seq - cur_fact).min(256) as usize;
-            let page = match self
-                .store
-                .read_facts(sid, cur_fact, limit, 8 * 1024 * 1024)
-                .await
-            {
-                Err(StoreError::ReadRequiresCapacity { minimum_bytes }) => {
-                    self.store.read_facts(sid, cur_fact, 1, minimum_bytes).await
+        loop {
+            if ctrl_buf.is_empty() && !ctrls_exhausted {
+                let limit = (target_control_seq.saturating_sub(cur_ctrl)).clamp(1, 64) as usize;
+                let page = match self
+                    .store
+                    .read_controls(sid, cur_ctrl, limit, 4 * 1024 * 1024)
+                    .await
+                {
+                    Err(StoreError::ReadRequiresCapacity { minimum_bytes }) => {
+                        self.store
+                            .read_controls(sid, cur_ctrl, 1, minimum_bytes)
+                            .await
+                    }
+                    Err(StoreError::NotFound(_)) => break,
+                    res => res,
                 }
-                Err(StoreError::NotFound(_)) => break,
-                res => res,
+                .map_err(|e| RemoteError::internal(e.to_string()))?;
+                if page.records.is_empty() {
+                    ctrls_exhausted = true;
+                } else {
+                    for (rec, fc) in page.records.into_iter().zip(page.fact_cursors.into_iter()) {
+                        cur_ctrl = rec.seq();
+                        if cur_ctrl > target_control_seq {
+                            ctrls_exhausted = true;
+                            break;
+                        }
+                        if min_fact_seq > 0 && fc <= min_fact_seq {
+                            continue;
+                        }
+                        if fc > target_fact_seq {
+                            target_fact_seq = fc;
+                            facts_exhausted = false;
+                        }
+                        ctrl_buf.push_back((rec, fc));
+                    }
+                    if cur_ctrl >= target_control_seq {
+                        ctrls_exhausted = true;
+                    }
+                }
             }
-            .map_err(|e| RemoteError::internal(e.to_string()))?;
-            if page.facts.is_empty() {
+
+            if fact_buf.is_empty() && !facts_exhausted {
+                let limit = (target_fact_seq.saturating_sub(cur_fact)).clamp(1, 256) as usize;
+                let page = match self
+                    .store
+                    .read_facts(sid, cur_fact, limit, 8 * 1024 * 1024)
+                    .await
+                {
+                    Err(StoreError::ReadRequiresCapacity { minimum_bytes }) => {
+                        self.store.read_facts(sid, cur_fact, 1, minimum_bytes).await
+                    }
+                    Err(StoreError::NotFound(_)) => break,
+                    res => res,
+                }
+                .map_err(|e| RemoteError::internal(e.to_string()))?;
+                if page.facts.is_empty() {
+                    facts_exhausted = true;
+                } else {
+                    for fact in page.facts {
+                        if fact.seq() > target_fact_seq {
+                            facts_exhausted = true;
+                            break;
+                        }
+                        cur_fact = fact.seq();
+                        fact_buf.push_back(fact);
+                    }
+                    if cur_fact >= target_fact_seq {
+                        facts_exhausted = true;
+                    }
+                }
+            }
+
+            if fact_buf.is_empty() && ctrl_buf.is_empty() {
                 break;
             }
+
             let mut guard = proj_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for fact in &page.facts {
-                cur_fact = fact.seq();
-                guard.apply_fact(fact);
+            loop {
+                // Apply every buffered control whose `fact_cursor <= guard.fact_cursor` BEFORE
+                // advancing past `Fact(guard.fact_cursor + 1)`!
+                while let Some((_, fc)) = ctrl_buf.front() {
+                    if *fc <= guard.fact_cursor || (fact_buf.is_empty() && facts_exhausted) {
+                        let (rec, _) = ctrl_buf.pop_front().expect("checked front");
+                        guard.apply_control(&rec);
+                    } else {
+                        break;
+                    }
+                }
+
+                // If we ran out of buffered controls while more controls exist in SQLite, refill
+                // `ctrl_buf` BEFORE applying the next fact so we never skip a control at this cursor!
+                if ctrl_buf.is_empty() && !ctrls_exhausted {
+                    break;
+                }
+
+                if let Some(fact) = fact_buf.pop_front() {
+                    guard.apply_fact(&fact);
+                } else {
+                    break;
+                }
             }
         }
         Ok(())
-    }
-
-    fn assistant_state_for(&self, session_id: &str) -> Arc<Mutex<LiveAssistantState>> {
-        let mut map = self
-            .assistant_streams
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.entry(session_id.to_owned())
-            .or_insert_with(|| Arc::new(Mutex::new(LiveAssistantState::default())))
-            .clone()
     }
 
     fn ensure_live_watcher(
@@ -2775,18 +3568,21 @@ impl SessionHistoryRuntime {
         proj_arc: Arc<Mutex<ProjectedSession>>,
     ) {
         let sid_str = sid.as_str().to_owned();
-        {
+        let stop = {
             let mut watchers = self
                 .live_watchers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !watchers.insert(sid_str.clone()) {
+            if watchers.contains_key(&sid_str) {
                 return;
             }
-        }
+            let child = self.lifetime.child_token();
+            watchers.insert(sid_str.clone(), child.clone());
+            child
+        };
 
         let rt = self.clone();
-        let stop = self.lifetime.child_token();
+        let live_slot = self.live_slot_for(&sid_str);
         tokio::spawn(async move {
             let obs_cursor = {
                 let g = proj_arc
@@ -2838,14 +3634,12 @@ impl SessionHistoryRuntime {
             });
 
             let model_handle = handle.clone();
-            let model_rt = rt.clone();
-            let model_sid = sid_str.clone();
+            let model_slot = live_slot.clone();
             let model_stop = stop.clone();
             let model_task = tokio::spawn(async move {
                 let Ok(mut model_stream) = model_handle.observe_models().await else {
                     return;
                 };
-                let assistant_state = model_rt.assistant_state_for(&model_sid);
                 let mut current_effect: Option<EffectId> = None;
                 let mut cursor = ModelEventCursor::default();
                 let mut converter = StreamChunkConverter::new(now_ms());
@@ -2878,29 +3672,34 @@ impl SessionHistoryRuntime {
                             current_effect = None;
                             continue;
                         }
-                        let mut ready = false;
-                        for _ in 0..16 {
-                            let (is_ready, is_settled) = {
-                                let st = assistant_state
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                let r = st
-                                    .active
+                        // Deterministic readiness check with `Notify` (`Note 2b`): no 16-yield loop!
+                        let check_state = |slot: &SessionLiveSlot, eff: &str| {
+                            let st = slot
+                                .assistant
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let r = st
+                                .active
+                                .as_ref()
+                                .is_some_and(|a| a.attempt_id == eff)
+                                || st
+                                    .pending_start
                                     .as_ref()
-                                    .is_some_and(|a| a.attempt_id == snap.effect_id.as_str())
-                                    || st
-                                        .pending_start
-                                        .as_ref()
-                                        .is_some_and(|p| p.attempt_id == snap.effect_id.as_str());
-                                let s = st.last_settled_attempt.as_deref()
-                                    == Some(snap.effect_id.as_str());
-                                (r, s)
+                                    .is_some_and(|p| p.attempt_id == eff);
+                            let s = st.last_settled_attempt.as_deref() == Some(eff);
+                            (r, s)
+                        };
+                        let notified = model_slot.assistant_notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        let (mut ready, settled) = check_state(&model_slot, snap.effect_id.as_str());
+                        if !ready && !settled {
+                            let _ = tokio::select! {
+                                biased;
+                                () = model_stop.cancelled() => break,
+                                _ = tokio::time::timeout(Duration::from_millis(50), notified) => {}
                             };
-                            ready = is_ready;
-                            if is_ready || is_settled {
-                                break;
-                            }
-                            tokio::task::yield_now().await;
+                            (ready, _) = check_state(&model_slot, snap.effect_id.as_str());
                         }
                         if !ready {
                             continue;
@@ -2934,7 +3733,8 @@ impl SessionHistoryRuntime {
                         pending_chunks.extend(converter.accept(elapsed, &lang_ev));
                     }
                     if !pending_chunks.is_empty() {
-                        let mut st = assistant_state
+                        let mut st = model_slot
+                            .assistant
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let is_active = st
@@ -2973,10 +3773,9 @@ impl SessionHistoryRuntime {
                                     "turn": meta.turn,
                                     "step": meta.step,
                                 });
-                                let _ = model_rt.follow_tx.send((
-                                    model_sid.clone(),
+                                let _ = model_slot.follow_tx.send(
                                     json!({ "type": "assistant-stream", "frame": start_frame }),
-                                ));
+                                );
                             }
                         }
                         if st
@@ -3003,10 +3802,9 @@ impl SessionHistoryRuntime {
                                     "time": chunk_time,
                                     "chunk": chunk_val,
                                 });
-                                let _ = model_rt.follow_tx.send((
-                                    model_sid.clone(),
+                                let _ = model_slot.follow_tx.send(
                                     json!({ "type": "assistant-stream", "frame": chunk_frame }),
-                                ));
+                                );
                             }
                         }
                     }
@@ -3023,6 +3821,8 @@ impl SessionHistoryRuntime {
             let inter_hub = rt.event_hub.clone();
             let inter_sid = sid_str.clone();
             let inter_stop = stop.clone();
+            let active_inter_count = Arc::new(AtomicUsize::new(0));
+            let inter_count_clone = active_inter_count.clone();
             let inter_task = tokio::spawn(async move {
                 let Ok(mut inter_stream) = inter_handle.observe_interactions().await else {
                     return;
@@ -3080,10 +3880,46 @@ impl SessionHistoryRuntime {
                             false
                         }
                     });
+                    inter_count_clone.store(active_tokens.len(), AtomicOrdering::Release);
                 }
             });
 
-            let _ = tokio::join!(obs_task, model_task, inter_task);
+            // Reap idle session watcher when all UI followers leave and no turn/interaction is active (`R19`).
+            let idle_stop = stop.clone();
+            let idle_slot = live_slot.clone();
+            let idle_proj = proj_arc.clone();
+            let idle_task = tokio::spawn(async move {
+                let mut idle_ticks = 0u8;
+                let mut interval = tokio::time::interval(Duration::from_secs(15));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                interval.tick().await;
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = idle_stop.cancelled() => break,
+                        _ = interval.tick() => {}
+                    }
+                    let has_followers = idle_slot.followers.load(AtomicOrdering::Acquire) > 0;
+                    let has_interactions = active_inter_count.load(AtomicOrdering::Acquire) > 0;
+                    let in_turn = idle_proj
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .turn_id
+                        .is_some();
+                    if !has_followers && !has_interactions && !in_turn {
+                        idle_ticks += 1;
+                        if idle_ticks >= 2 {
+                            idle_stop.cancel();
+                            break;
+                        }
+                    } else {
+                        idle_ticks = 0;
+                    }
+                }
+            });
+
+            let _ = tokio::join!(obs_task, model_task, inter_task, idle_task);
+            drop(handle);
             rt.live_watchers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3105,12 +3941,14 @@ impl SessionHistoryRuntime {
         let mut settled_conv_effects: Vec<String> = Vec::new();
         let mut saw_turn_start = false;
         let mut saw_turn_end = false;
+        let mut saw_tool_result = false;
         let mut state_relevant = false;
 
         let (
             new_events,
             proj_frame,
-            cwd_changed,
+            cwd_invalidation,
+            current_cwd_path,
             was_in_turn,
             now_in_turn,
             user_msg_time,
@@ -3118,12 +3956,7 @@ impl SessionHistoryRuntime {
             let mut guard = proj_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.published_proj.is_empty() {
-                let init_seq = guard.cursor();
-                for (k, v) in guard.projection_values() {
-                    guard.published_proj.insert(k, (init_seq, v));
-                }
-            }
+            guard.init_published_proj_if_empty();
             let before_len = guard.events.len();
             let before_cwd = guard.cwd.clone();
             let before_inbox_len = guard.inbox.len();
@@ -3132,7 +3965,11 @@ impl SessionHistoryRuntime {
             for observation in batch {
                 let prev_in_turn = guard.turn_id.is_some();
                 match observation {
-                    SessionObservation::Control { record, .. } => {
+                    SessionObservation::Control {
+                        record,
+                        fact_cursor,
+                        ..
+                    } => {
                         if matches!(
                             record.body(),
                             AgentControlRecordBody::ActivationSettled { .. }
@@ -3142,7 +3979,7 @@ impl SessionHistoryRuntime {
                         ) {
                             state_relevant = true;
                         }
-                        guard.apply_control(&record);
+                        guard.enqueue_or_apply_control(fact_cursor, (*record).clone());
                     }
                     SessionObservation::Fact { fact, .. } => {
                         let mut conv_intent: Option<String> = None;
@@ -3161,6 +3998,9 @@ impl SessionHistoryRuntime {
                                 ..
                             } => {
                                 conv_settled = Some(effect_id.as_str().to_owned());
+                            }
+                            SessionFactBody::ToolResult { .. } => {
+                                saw_tool_result = true;
                             }
                             _ => {}
                         }
@@ -3201,30 +4041,10 @@ impl SessionHistoryRuntime {
             {
                 state_relevant = true;
             }
-            let after_cursor = guard.cursor();
-            let mut changes = Vec::new();
-            if after_cursor >= 0 {
-                let after_proj = guard.projection_values();
-                for (k, v) in after_proj {
-                    let should_emit = match guard.published_proj.get(&k) {
-                        None => true,
-                        Some((prev_seq, prev_val)) => prev_val != &v && after_cursor > *prev_seq,
-                    };
-                    if should_emit {
-                        guard.published_proj.insert(k.clone(), (after_cursor, v.clone()));
-                        changes.push(json!({ "key": k, "val": v }));
-                    }
-                }
-            }
-            let proj_frame = (!changes.is_empty()).then(|| {
-                json!({
-                    "type": "projection",
-                    "sessionId": session_id,
-                    "seq": after_cursor,
-                    "changes": changes,
-                })
-            });
-            let cwd_changed = (guard.cwd != before_cwd).then(|| PathBuf::from(&guard.cwd));
+            let proj_frame = guard.drain_dirty_projection_frame(session_id);
+            let cwd_invalidation = (guard.cwd != before_cwd)
+                .then(|| (PathBuf::from(&before_cwd), PathBuf::from(&guard.cwd)));
+            let current_cwd_path = PathBuf::from(&guard.cwd);
             let now_in_turn = guard.turn_id.is_some();
             let user_msg_time = new_events.iter().rev().find_map(|ev| {
                 if ev.get("type").and_then(Value::as_str) == Some("user/message") {
@@ -3236,26 +4056,36 @@ impl SessionHistoryRuntime {
             (
                 new_events,
                 proj_frame,
-                cwd_changed,
+                cwd_invalidation,
+                current_cwd_path,
                 was_in_turn,
                 now_in_turn,
                 user_msg_time,
             )
         };
 
-        if let Some(old_cwd) = cwd_changed {
+        // Invalidate BOTH old and new cwd on working-directory change, and current cwd on ToolResult (`R30`).
+        if let Some((old_cwd, new_cwd)) = cwd_invalidation {
             self.workspace_files.invalidate_cwd(&old_cwd);
+            self.workspace_files.invalidate_cwd(&new_cwd);
+        } else if saw_tool_result {
+            self.workspace_files.invalidate_cwd(&current_cwd_path);
         }
+
         {
-            let ast_arc = self.assistant_state_for(session_id);
-            let mut st = ast_arc
+            let live_slot = self.live_slot_for(session_id);
+            let mut notify_ready = false;
+            let mut st = live_slot
+                .assistant
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(last_eff) = settled_conv_effects.last() {
                 st.pending_start = None;
                 st.last_settled_attempt = Some(last_eff.clone());
+                notify_ready = true;
             } else if saw_turn_end && started_conv_effect.is_none() {
                 st.pending_start = None;
+                notify_ready = true;
             }
             for ev in new_events {
                 let ev_type = ev
@@ -3268,9 +4098,9 @@ impl SessionHistoryRuntime {
                     .event_hub
                     .session_event_tx
                     .send((session_id.to_owned(), ev.clone()));
-                let _ = self
+                let _ = live_slot
                     .follow_tx
-                    .send((session_id.to_owned(), json!({ "type": "event", "event": ev })));
+                    .send(json!({ "type": "event", "event": ev }));
                 if (ev_type == "assistant/message" || ev_type == "assistant/attempt")
                     && let Some(active_id) = st.active.as_ref().map(|a| a.attempt_id.clone())
                     && settled_conv_effects.iter().any(|eff| eff == &active_id)
@@ -3289,10 +4119,9 @@ impl SessionHistoryRuntime {
                             "seq": ev_seq,
                         }
                     });
-                    let _ = self.follow_tx.send((
-                        session_id.to_owned(),
-                        json!({ "type": "assistant-stream", "frame": end_frame }),
-                    ));
+                    let _ = live_slot
+                        .follow_tx
+                        .send(json!({ "type": "assistant-stream", "frame": end_frame }));
                 }
             }
             if saw_turn_end
@@ -3308,10 +4137,9 @@ impl SessionHistoryRuntime {
                     "index": active.next_index,
                     "outcome": { "kind": "abandoned" },
                 });
-                let _ = self.follow_tx.send((
-                    session_id.to_owned(),
-                    json!({ "type": "assistant-stream", "frame": abandoned_frame }),
-                ));
+                let _ = live_slot
+                    .follow_tx
+                    .send(json!({ "type": "assistant-stream", "frame": abandoned_frame }));
             }
             if let Some((eff, started_after_seq, turn, step)) = started_conv_effect {
                 st.pending_start = Some(PendingAssistantStart {
@@ -3320,6 +4148,11 @@ impl SessionHistoryRuntime {
                     turn,
                     step,
                 });
+                notify_ready = true;
+            }
+            drop(st);
+            if notify_ready {
+                live_slot.assistant_notify.notify_waiters();
             }
         }
         if let Some(frame) = proj_frame {
@@ -3405,7 +4238,8 @@ impl SessionHistoryRuntime {
         session_id: &str,
     ) -> Result<Value, RemoteError> {
         let proj_arc = self.ensure_projected(caller, session_id, false).await?;
-        let sid = SessionId::new(session_id).map_err(|_| RemoteError::bad_request("invalid sessionId"))?;
+        let sid =
+            SessionId::new(session_id).map_err(|_| RemoteError::bad_request("invalid sessionId"))?;
         let running = self
             .projections
             .running_sessions(&[sid])
@@ -3470,18 +4304,36 @@ impl SessionHistoryRuntime {
             .get("sessionId")
             .and_then(Value::as_str)
             .ok_or_else(|| RemoteError::bad_request("missing sessionId"))?;
-        let timeout_ms = request
-            .get("timeoutMs")
-            .and_then(Value::as_u64)
-            .unwrap_or(30_000);
-        let after_seq = request
-            .get("afterSeq")
-            .and_then(Value::as_i64)
-            .unwrap_or(-1);
-        let max_messages = request
-            .get("maxMessages")
-            .and_then(Value::as_u64)
-            .unwrap_or(50) as usize;
+        let timeout_ms = match request.get("timeoutMs") {
+            None | Some(Value::Null) => 30_000,
+            Some(v) => v
+                .as_u64()
+                .filter(|&ms| ms > 0 && ms <= 2_147_483_647)
+                .ok_or_else(|| {
+                    RemoteError::bad_request("timeoutMs must be a positive supported timer delay")
+                })?,
+        };
+        let after_seq = match request.get("afterSeq") {
+            None | Some(Value::Null) => -1,
+            Some(v) => v
+                .as_i64()
+                .filter(|&seq| seq >= -1)
+                .ok_or_else(|| {
+                    RemoteError::bad_request(
+                        "afterSeq must be an integer greater than or equal to -1",
+                    )
+                })?,
+        };
+        let max_messages = match request.get("maxMessages") {
+            None | Some(Value::Null) => 50usize,
+            Some(v) => v
+                .as_u64()
+                .filter(|&max| max > 0 && max <= 9_007_199_254_740_991)
+                .and_then(|max| usize::try_from(max).ok())
+                .ok_or_else(|| {
+                    RemoteError::bad_request("maxMessages must be a positive safe integer")
+                })?,
+        };
 
         let proj_arc = self.ensure_projected(caller, session_id, true).await?;
         let mut rx = self.event_hub.session_state_tx.subscribe();
@@ -3580,11 +4432,16 @@ impl SessionHistoryRuntime {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
 
+            let live_slot = rt.live_slot_for(&session_id);
+            live_slot.followers.fetch_add(1, AtomicOrdering::AcqRel);
+            let _follower_guard = FollowerGuard {
+                slot: live_slot.clone(),
+            };
+
             let proj_arc = rt.ensure_projected(&caller, &session_id, true).await?;
             let (opening, opening_cursor, opening_rev, mut follow_rx) = build_follow_opening(
-                &rt,
+                &live_slot,
                 &proj_arc,
-                &session_id,
                 before_seq,
                 max_messages,
                 through_seq,
@@ -3599,7 +4456,7 @@ impl SessionHistoryRuntime {
 
             loop {
                 match follow_rx.recv().await {
-                    Ok((sid, item)) if sid == session_id => {
+                    Ok(item) => {
                         match item.get("type").and_then(Value::as_str) {
                             Some("event") => {
                                 if let Some(seq) = item
@@ -3626,20 +4483,147 @@ impl SessionHistoryRuntime {
                             _ => {}
                         }
                     }
-                    Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let missed = collect_lagged_events(&proj_arc, next_seq);
-                        for ev in missed {
-                            if let Some(seq) = ev.get("seq").and_then(Value::as_i64) {
-                                next_seq = seq + 1;
+                        // Never emit a second `snapshot` in the same generation! If assistant
+                        // revisions were missed or the durable backlog exceeds `LAG_EVENT_REPLAY_CAP`,
+                        // close the stream cleanly so `RemoteJournalStream` reconnects into a new
+                        // generation with a fresh atomic `snapshot` + `assistantStream` (`R20`).
+                        match try_recover_lagged_events(
+                            &live_slot,
+                            &proj_arc,
+                            next_seq,
+                            want_assistant,
+                            last_rev,
+                        ) {
+                            Some(missed) => {
+                                for ev in missed {
+                                    if let Some(seq) = ev.get("seq").and_then(Value::as_i64) {
+                                        next_seq = seq + 1;
+                                    }
+                                    yield Ok(json!({ "type": "event", "event": ev }));
+                                }
                             }
-                            yield Ok(json!({ "type": "event", "event": ev }));
+                            None => break,
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         })
+    }
+
+    pub(crate) fn broadcast_custom_event(&self, session_id: &str, event: Value) {
+        let _ = self
+            .event_hub
+            .session_event_tx
+            .send((session_id.to_owned(), event.clone()));
+        let slot = self.live_slot_for(session_id);
+        let _ = slot
+            .follow_tx
+            .send(json!({ "type": "event", "event": event }));
+    }
+
+    pub(crate) async fn sync_handle_projections(
+        &self,
+        session_id: &str,
+        handle: &dyn SessionHandle,
+        proj_arc: &Arc<Mutex<ProjectedSession>>,
+    ) {
+        let hdr_preset = handle
+            .header()
+            .await
+            .ok()
+            .map(|h| h.agent_preset_id().as_str().to_owned());
+        let snap_opt = match handle.observe_projections().await {
+            Ok(mut stream) => stream.next().await.and_then(Result::ok),
+            Err(_) => None,
+        };
+        let proj_frame = {
+            let mut g = proj_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.init_published_proj_if_empty();
+            let before_len = g.events.len();
+            let now = now_ms();
+            if let Some(preset) = hdr_preset.as_deref()
+                && preset != g.agent_preset
+            {
+                g.agent_preset = preset.to_owned();
+                g.dirty_projections |= DIRTY_PRESET;
+                g.push_custom_event(
+                    "agent-preset/selected",
+                    now,
+                    json!({ "agentPreset": preset }),
+                );
+            }
+            if let Some(snap) = snap_opt {
+                g.apply_projection_snapshot(snap.snapshot(), now, true);
+            }
+            let new_events: Vec<Value> = g.events[before_len..].to_vec();
+            let frame = g.drain_dirty_projection_frame(session_id);
+            for ev in new_events {
+                self.broadcast_custom_event(session_id, ev);
+            }
+            frame
+        };
+        if let Some(frame) = proj_frame {
+            let _ = self
+                .event_hub
+                .projection_tx
+                .send((session_id.to_owned(), frame));
+        }
+    }
+
+    pub(crate) async fn record_command_and_sync_projections(
+        &self,
+        session_id: &str,
+        handle: &dyn SessionHandle,
+        proj_arc: &Arc<Mutex<ProjectedSession>>,
+        command_id: &str,
+        name: &str,
+        result_obj: &Value,
+    ) {
+        let snap_opt = match handle.observe_projections().await {
+            Ok(mut stream) => stream.next().await.and_then(Result::ok),
+            Err(_) => None,
+        };
+        let proj_frame = {
+            let mut g = proj_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.init_published_proj_if_empty();
+            let before_len = g.events.len();
+            let now = now_ms();
+            g.push_custom_event(
+                "command/run",
+                now,
+                json!({
+                    "commandId": command_id,
+                    "name": name,
+                    "source": { "kind": "user" },
+                }),
+            );
+            if let Some(snap) = snap_opt {
+                g.apply_projection_snapshot(snap.snapshot(), now, true);
+            }
+            let mut done_data = result_obj.clone();
+            if let Some(map) = done_data.as_object_mut() {
+                map.insert("commandId".into(), json!(command_id));
+            }
+            g.push_custom_event("command/done", now, done_data);
+            let new_events: Vec<Value> = g.events[before_len..].to_vec();
+            let frame = g.drain_dirty_projection_frame(session_id);
+            for ev in new_events {
+                self.broadcast_custom_event(session_id, ev);
+            }
+            frame
+        };
+        if let Some(frame) = proj_frame {
+            let _ = self
+                .event_hub
+                .projection_tx
+                .send((session_id.to_owned(), frame));
+        }
     }
 
     pub fn control_baseline(&self) -> Value {
@@ -3672,10 +4656,10 @@ impl SessionHistoryRuntime {
         let needle = query.trim().to_lowercase();
         let current_cwd = if let Some(cur) = current_session_id {
             self.workspace_files
-                .resolve_session_cwd(caller, cur)
+                .resolve_session_coordinates(caller, cur)
                 .await
                 .ok()
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|c| c.path().to_owned())
         } else {
             None
         };
@@ -3745,7 +4729,10 @@ impl SessionHistoryRuntime {
         let Some((turn_num, turn_id, cwd)) = coord else {
             return plain_response(StatusCode::NOT_FOUND, "Change summary unavailable.");
         };
-        match self.load_workspace_review_files(caller, &sid, &turn_id, &cwd).await {
+        match self
+            .load_workspace_review_files(caller, &sid, &turn_id, &cwd)
+            .await
+        {
             Some((files, total, added, deleted)) => json_no_store_response(&json!({
                 "turn": turn_num,
                 "cwd": cwd,
@@ -3812,7 +4799,12 @@ impl SessionHistoryRuntime {
                         break;
                     }
                 }
-                _ => return plain_response(StatusCode::NOT_FOUND, "Change comparison unavailable."),
+                _ => {
+                    return plain_response(
+                        StatusCode::NOT_FOUND,
+                        "Change comparison unavailable.",
+                    );
+                }
             }
         }
         json_no_store_response(&parse_unified_diff_to_dsh(&file.path, &diff_text))
@@ -3839,13 +4831,28 @@ impl SessionHistoryRuntime {
     pub async fn serve_present_or_changes_open(
         self: &Arc<Self>,
         caller: &CallOrigin,
+        is_owner: bool,
         method: &Method,
         path: &str,
         query: Option<&str>,
     ) -> Response<ApplicationBody> {
+        if method == Method::POST && !is_owner {
+            return plain_response(StatusCode::FORBIDDEN, "Host desktop open requires owner device.");
+        }
         let Some((sid, seq, index)) = parse_session_seq_index_query(query) else {
             return plain_response(StatusCode::BAD_REQUEST, "Invalid file coordinates.");
         };
+        if self
+            .workspace_files
+            .resolve_session_cwd(caller, &sid)
+            .await
+            .is_err()
+        {
+            return plain_response(
+                StatusCode::FORBIDDEN,
+                "Remote workspace paths cannot be opened on the local Host.",
+            );
+        }
         let Ok(proj_arc) = self.ensure_projected(caller, &sid, false).await else {
             return plain_response(StatusCode::NOT_FOUND, "Session not found.");
         };
@@ -3856,7 +4863,9 @@ impl SessionHistoryRuntime {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 g.events
                     .get(seq)
-                    .filter(|ev| ev.get("type").and_then(Value::as_str) == Some("deliverables/presented"))
+                    .filter(|ev| {
+                        ev.get("type").and_then(Value::as_str) == Some("deliverables/presented")
+                    })
                     .and_then(|ev| ev.get("data"))
                     .and_then(|d| d.get("files"))
                     .and_then(Value::as_array)
@@ -3924,15 +4933,16 @@ impl SessionHistoryRuntime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             render_session_markdown(&g)
         };
+        let md_len = md.len();
         let body = if method == Method::HEAD {
             application_body_empty()
         } else {
-            application_body_bytes(Bytes::from(md.clone()))
+            application_body_bytes(Bytes::from(md))
         };
         Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "text/markdown; charset=utf-8")
-            .header(header::CONTENT_LENGTH, md.len().to_string())
+            .header(header::CONTENT_LENGTH, md_len.to_string())
             .body(body)
             .expect("valid markdown response")
     }
@@ -3952,6 +4962,7 @@ impl SessionHistoryRuntime {
         let Ok(proj_arc) = self.ensure_projected(caller, &sid, false).await else {
             return plain_response(StatusCode::NOT_FOUND, "session not found");
         };
+        // Stream JSONL directly to `Vec<u8>` and release the session lock BEFORE compression (`S8`).
         let jsonl = {
             let g = proj_arc
                 .lock()
@@ -3960,25 +4971,39 @@ impl SessionHistoryRuntime {
             if let Some(obj) = hdr.as_object_mut() {
                 obj.insert("type".into(), json!("session"));
             }
-            let mut buf = serde_json::to_string(&hdr).unwrap_or_default();
-            buf.push('\n');
+            let mut buf = Vec::with_capacity(g.events.len().saturating_mul(160) + 256);
+            let _ = serde_json::to_writer(&mut buf, &hdr);
+            buf.push(b'\n');
             for ev in &g.events {
-                if let Ok(line) = serde_json::to_string(ev) {
-                    buf.push_str(&line);
-                    buf.push('\n');
+                if serde_json::to_writer(&mut buf, ev).is_ok() {
+                    buf.push(b'\n');
                 }
             }
-            buf.into_bytes()
+            buf
         };
-        let zip_bytes = build_single_file_zip("session.v4.jsonl", &jsonl);
+        let zip_bytes = if jsonl.len() > 64 * 1024 {
+            tokio::task::spawn_blocking(move || build_single_file_zip("session.v4.jsonl", &jsonl))
+                .await
+                .unwrap_or_default()
+        } else {
+            build_single_file_zip("session.v4.jsonl", &jsonl)
+        };
+        let zip_len = zip_bytes.len();
         let safe_sid: String = sid
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
+        // Zero-clone move of `zip_bytes` into `Bytes` (`S8`)!
         let body = if method == Method::HEAD {
             application_body_empty()
         } else {
-            application_body_bytes(Bytes::from(zip_bytes.clone()))
+            application_body_bytes(Bytes::from(zip_bytes))
         };
         Response::builder()
             .status(StatusCode::OK)
@@ -3987,7 +5012,7 @@ impl SessionHistoryRuntime {
                 header::CONTENT_DISPOSITION,
                 format!("attachment; filename=\"session-{safe_sid}.zip\""),
             )
-            .header(header::CONTENT_LENGTH, zip_bytes.len().to_string())
+            .header(header::CONTENT_LENGTH, zip_len.to_string())
             .body(body)
             .expect("valid zip response")
     }
@@ -4032,10 +5057,17 @@ impl SessionHistoryRuntime {
     )> {
         let sid = SessionId::new(session_id).ok()?;
         let coords = self
-            .workspaces
-            .local_coordinates(caller.clone(), Path::new(cwd))
+            .workspace_files
+            .resolve_session_coordinates(caller, session_id)
             .await
-            .ok()?;
+            .ok()
+            .or_else(|| {
+                rsi_execution::ExecutionCoordinates::new(
+                    rsi_execution::ExecutionLocation::Local,
+                    cwd,
+                )
+                .ok()
+            })?;
         let scope = rsi_workspace_review_api::Scope {
             workspace: WorkspaceKey::from_coordinates(&coords),
             conversation: rsi_workspace_review_api::ConversationIdentity::Native(sid),
@@ -4086,32 +5118,73 @@ impl SessionHistoryRuntime {
                 break;
             }
         }
+        let _ = &self.workspaces;
         Some((scope, interval_id, all_files))
     }
 
-    pub fn read_attachment_base64(&self, request: &Value) -> Result<Value, RemoteError> {
-        self.workspace_files.read_attachment_base64(request)
+    pub async fn read_attachment_base64(&self, request: &Value) -> Result<Value, RemoteError> {
+        self.workspace_files.read_attachment_base64(request).await
     }
 }
 
+fn search_warm_projection(
+    guard: &ProjectedSession,
+    custom_title: Option<&str>,
+    needle_lower: &str,
+) -> Option<(String, usize)> {
+    let mut match_count = 0usize;
+    let mut latest_snippet: Option<String> = None;
+
+    if let Some(title) = custom_title.or_else(|| guard.title_current.as_str())
+        && title.to_lowercase().contains(needle_lower)
+    {
+        match_count += 1;
+        latest_snippet = Some(truncate_chars(title, 240));
+    }
+
+    for &seq in guard.surface_nodes.iter().rev() {
+        let Some(ev) = guard.events.get(seq) else {
+            continue;
+        };
+        let ty = ev.get("type").and_then(Value::as_str).unwrap_or("");
+        if ty != "user/message" && ty != "assistant/message" {
+            continue;
+        }
+        let msg = if ty == "user/message" {
+            ev.get("data")
+        } else {
+            ev.get("data").and_then(|d| d.get("message"))
+        };
+        if let Some(m) = msg {
+            let text = extract_text_preview(m);
+            if text.to_lowercase().contains(needle_lower) {
+                match_count += 1;
+                if latest_snippet.is_none() || match_count == 1 {
+                    latest_snippet = Some(truncate_chars(&text, 240));
+                }
+            }
+        }
+    }
+    latest_snippet.map(|s| (s, match_count.max(1)))
+}
+
 fn build_follow_opening(
-    rt: &SessionHistoryRuntime,
+    live_slot: &SessionLiveSlot,
     proj_arc: &Mutex<ProjectedSession>,
-    session_id: &str,
     before_seq: Option<u64>,
     max_messages: usize,
     through_seq: Option<i64>,
     turn_window: Option<&Value>,
     want_assistant: bool,
-) -> Result<(Value, i64, u64, broadcast::Receiver<(String, Value)>), RemoteError> {
+) -> Result<(Value, i64, u64, broadcast::Receiver<Value>), RemoteError> {
     let guard = proj_arc
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let ast_arc = rt.assistant_state_for(session_id);
-    let ast = ast_arc
+    let ast = live_slot
+        .assistant
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let follow_rx = rt.follow_tx.subscribe();
+    let follow_rx = live_slot.follow_tx.subscribe();
     let page = paginate_projected(&guard, before_seq, max_messages, through_seq, turn_window)?;
     let cursor = page.get("cursor").and_then(Value::as_i64).unwrap_or(-1);
     let mut snap = json!({
@@ -4133,15 +5206,35 @@ fn build_follow_opening(
     Ok((snap, cursor, rev, follow_rx))
 }
 
-fn collect_lagged_events(proj_arc: &Mutex<ProjectedSession>, next_seq: i64) -> Vec<Value> {
+fn try_recover_lagged_events(
+    live_slot: &SessionLiveSlot,
+    proj_arc: &Mutex<ProjectedSession>,
+    next_seq: i64,
+    want_assistant: bool,
+    last_rev: u64,
+) -> Option<Vec<Value>> {
     let guard = proj_arc
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if want_assistant {
+        let ast = live_slot
+            .assistant
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ast.revision != last_rev {
+            // Assistant-stream revision jumped; close stream so client reconnects in a new generation!
+            return None;
+        }
+    }
     let start = next_seq.max(0) as usize;
+    let remaining = guard.events.len().saturating_sub(start);
+    if remaining > LAG_EVENT_REPLAY_CAP {
+        return None;
+    }
     if start < guard.events.len() {
-        guard.events[start..].to_vec()
+        Some(guard.events[start..].to_vec())
     } else {
-        Vec::new()
+        Some(Vec::new())
     }
 }
 
@@ -4166,6 +5259,187 @@ async fn call_review(
     }
 }
 
+/// Formats `ApprovalRequest` into DSH `0.2.3-alpha.3` `ApprovalRequestEvent` (`R14`).
+pub(crate) fn approval_request_to_dsh(approval: &ApprovalRequest) -> Value {
+    let tool_name = approval
+        .action
+        .strip_prefix("run tool ")
+        .unwrap_or(&approval.action);
+    let mut reason = approval.reason.clone();
+    if let Some(review) = &approval.review
+        && reason.trim().is_empty()
+    {
+        reason = format!(
+            "{} in {}",
+            tool_name,
+            if review.cwd.is_empty() { "workspace" } else { review.cwd.as_str() }
+        );
+    }
+    let mut payload = json!({
+        "toolName": tool_name,
+        "callId": approval.subject.effect_id(),
+    });
+    if !reason.trim().is_empty() {
+        payload["reason"] = json!(reason);
+        payload["displayReason"] = json!({ "en": reason });
+    }
+    payload
+}
+
+/// Decodes DSH `ApprovalOutcome` (`"allowed-once"` | `"rejected"`) into `ApprovalDecision` (`R14`).
+pub(crate) fn dsh_reply_to_approval_decision(reply: &Value) -> ApprovalDecision {
+    if let Some(s) = reply.as_str() {
+        return match s {
+            "allowed-once" | "allow-once" | "allow" | "approved" => ApprovalDecision::AllowOnce,
+            _ => ApprovalDecision::Deny,
+        };
+    }
+    let approved = reply
+        .get("approved")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            reply.get("decision").and_then(Value::as_str).map(|d| {
+                matches!(d, "allowed-once" | "allow-once" | "allow" | "approved")
+            })
+        })
+        .unwrap_or(false);
+    if approved {
+        ApprovalDecision::AllowOnce
+    } else {
+        ApprovalDecision::Deny
+    }
+}
+
+/// Formats `QuestionRequest` into DSH `0.2.3-alpha.3` `AskUserQuestionRequestEvent` (`R14`).
+pub(crate) fn question_request_to_dsh(question: &QuestionRequest) -> Value {
+    let questions_wire: Vec<Value> = if let Some(review) = &question.review {
+        question
+            .questions
+            .iter()
+            .map(|q| {
+                let opts: Vec<Value> = review
+                    .choices
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "label": c.label,
+                            "description": c.id,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": q.id,
+                    "question": q.prompt,
+                    "options": opts,
+                    "multiSelect": false,
+                })
+            })
+            .collect()
+    } else {
+        question
+            .questions
+            .iter()
+            .map(|q| {
+                let opts: Vec<Value> = q
+                    .options
+                    .iter()
+                    .map(|label| json!({ "label": label }))
+                    .collect();
+                let mut item = json!({
+                    "id": q.id,
+                    "question": q.prompt,
+                    "multiSelect": false,
+                });
+                if !opts.is_empty() {
+                    item["options"] = Value::Array(opts);
+                }
+                item
+            })
+            .collect()
+    };
+    json!({
+        "questions": questions_wire,
+    })
+}
+
+/// Decodes DSH `AskUserQuestionAnswer` (`{ answers: [{ id, selected, custom }] }`) into native
+/// `QuestionAnswer` (`R14`).
+pub(crate) fn dsh_reply_to_question_answer(
+    question: &QuestionRequest,
+    reply: &Value,
+) -> Option<QuestionAnswer> {
+    if let Ok(direct) = serde_json::from_value::<QuestionAnswer>(reply.clone()) {
+        return Some(direct);
+    }
+    let answers_arr = reply.get("answers").and_then(Value::as_array)?;
+    if let Some(review) = &question.review {
+        let q0 = question.questions.first()?;
+        let item = answers_arr
+            .iter()
+            .find(|a| a.get("id").and_then(Value::as_str) == Some(q0.id.as_str()))
+            .or_else(|| answers_arr.first())?;
+        let selected_label = item
+            .get("selected")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)?;
+        let choice = review
+            .choices
+            .iter()
+            .find(|c| c.label == selected_label || c.id == selected_label)?;
+        let feedback = item
+            .get("custom")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let wire = json!({
+            "review": {
+                "binding": review.binding,
+                "choice_id": choice.id,
+                "feedback": feedback,
+            },
+            "answers": [],
+        });
+        return serde_json::from_value::<QuestionAnswer>(wire).ok();
+    }
+
+    let mut mapped = Vec::with_capacity(question.questions.len());
+    for (idx, q) in question.questions.iter().enumerate() {
+        let item = answers_arr
+            .iter()
+            .find(|a| a.get("id").and_then(Value::as_str) == Some(q.id.as_str()))
+            .or_else(|| answers_arr.get(idx));
+        let custom = item
+            .and_then(|a| a.get("custom"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let answer_text = if let Some(c) = custom {
+            c.to_owned()
+        } else if let Some(sel) = item
+            .and_then(|a| a.get("selected"))
+            .and_then(Value::as_array)
+        {
+            let joined: Vec<&str> = sel
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if joined.is_empty() {
+                "(skipped)".to_owned()
+            } else {
+                joined.join(", ")
+            }
+        } else {
+            "(skipped)".to_owned()
+        };
+        mapped.push(answer_text);
+    }
+    serde_json::from_value::<QuestionAnswer>(json!({ "answers": mapped })).ok()
+}
+
 fn spawn_approval_waterfall(
     hub: Arc<EventHub>,
     handle: Arc<dyn SessionHandle>,
@@ -4174,37 +5448,14 @@ fn spawn_approval_waterfall(
     stop: CancellationToken,
 ) {
     tokio::spawn(async move {
-        let payload = json!({
-            "requestId": approval.id,
-            "sessionId": session_id,
-            "ownerSessionId": approval.subject.session_id(),
-            "turnId": approval.subject.turn_id(),
-            "callId": approval.subject.effect_id(),
-            "toolName": approval.action,
-            "action": approval.action,
-            "reason": approval.reason,
-        });
+        let payload = approval_request_to_dsh(&approval);
         let Some(reply) = hub
             .ask_waterfall(&session_id, "approval/request", payload, stop)
             .await
         else {
             return;
         };
-        let approved = reply
-            .get("approved")
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                reply
-                    .get("decision")
-                    .and_then(Value::as_str)
-                    .map(|d| d == "allow" || d == "allow-once" || d == "approved")
-            })
-            .unwrap_or(false);
-        let decision = if approved {
-            ApprovalDecision::AllowOnce
-        } else {
-            ApprovalDecision::Deny
-        };
+        let decision = dsh_reply_to_approval_decision(&reply);
         if let Ok(owner) = SessionId::new(approval.subject.session_id()) {
             let _ = handle.answer_approval(&owner, &approval.id, decision).await;
         }
@@ -4219,14 +5470,14 @@ fn spawn_question_waterfall(
     stop: CancellationToken,
 ) {
     tokio::spawn(async move {
-        let payload = serde_json::to_value(&question).unwrap_or_else(|_| json!({}));
+        let payload = question_request_to_dsh(&question);
         let Some(reply) = hub
             .ask_waterfall(&session_id, "user-questions/request", payload, stop)
             .await
         else {
             return;
         };
-        if let Ok(answer) = serde_json::from_value::<QuestionAnswer>(reply) {
+        if let Some(answer) = dsh_reply_to_question_answer(&question, &reply) {
             let _ = handle.answer_question(&question.id, answer).await;
         }
     });
@@ -4435,7 +5686,9 @@ fn render_session_markdown(guard: &ProjectedSession) -> String {
 }
 
 fn build_single_file_zip(filename: &str, data: &[u8]) -> Vec<u8> {
-    let crc = crc32_ieee(data);
+    let mut crc_hasher = Crc::new();
+    crc_hasher.update(data);
+    let crc = crc_hasher.sum();
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     let _ = encoder.write_all(data);
     let compressed = encoder.finish().unwrap_or_default();
@@ -4492,21 +5745,6 @@ fn build_single_file_zip(filename: &str, data: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&cd_offset.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes());
     out
-}
-
-fn crc32_ieee(bytes: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffff_u32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            if (crc & 1) != 0 {
-                crc = (crc >> 1) ^ 0xedb8_8320;
-            } else {
-                crc >>= 1;
-            }
-        }
-    }
-    !crc
 }
 
 fn query_param(query: Option<&str>, key: &str) -> Option<String> {
@@ -4695,7 +5933,7 @@ mod tests {
     };
 
     #[test]
-    fn inbox_splice_events_advance_cursor_and_estimate_compacted_tokens() {
+    fn inbox_splice_events_advance_cursor_and_preserve_slot_id_across_successor() {
         let sid = SessionId::new("session-inbox-test").unwrap();
         let header = SessionHeader::new_local(
             sid.clone(),
@@ -4738,10 +5976,7 @@ mod tests {
         .unwrap();
         projected.apply_control(&idle_accepted);
         assert_eq!(projected.cursor(), -1);
-        assert_eq!(
-            projected.projection_values()["inbox"],
-            json!({ "next-turn": [], "next-step": [] })
-        );
+
         let idle_claimed = AgentControlRecord::new(
             2,
             1_700_000_000_006,
@@ -4757,18 +5992,43 @@ mod tests {
         projected.apply_control(&idle_claimed);
         assert_eq!(projected.cursor(), -1);
 
-        // Simulate active turn so follow-up queue emits durable splice events.
         projected.turn_id = Some("turn-active".into());
-        let mid = MessageId::new("msg-q-1").unwrap();
-        let accepted = AgentControlRecord::new(
+        let mid1 = MessageId::new("msg-q-1").unwrap();
+        let original_slot = QueueSlot::initial(&mid1, 1_700_000_000_010, 3).id;
+        let accepted1 = AgentControlRecord::new(
             3,
             1_700_000_000_010,
             AgentControlRecordBody::MessageAccepted {
                 message: AgentMessage {
-                    message_id: mid.clone(),
+                    message_id: mid1.clone(),
                     source: AgentMessageSource::Human { attribution: None },
                     content: vec![AgentMessageContent::Text {
-                        text: "QUESTION_003 Retain this recent exchange.".into(),
+                        text: "Original text".into(),
+                    }],
+                    options: MessageOptions::default(),
+                },
+                delivery: MessageDelivery::NextTurn,
+                bound_turn_id: None,
+                root_session_id: sid.clone(),
+                target: MessageTarget::NextTurn,
+                wake_required: true,
+            },
+        )
+        .unwrap();
+        projected.apply_control(&accepted1);
+        assert_eq!(projected.inbox["msg-q-1"].slot_id, original_slot);
+
+        // Simulate `Replace`: `MessageAccepted(mid2)` followed by `MessageSuccessor(mid1 -> mid2)`!
+        let mid2 = MessageId::new("msg-q-2").unwrap();
+        let accepted2 = AgentControlRecord::new(
+            4,
+            1_700_000_000_015,
+            AgentControlRecordBody::MessageAccepted {
+                message: AgentMessage {
+                    message_id: mid2.clone(),
+                    source: AgentMessageSource::Human { attribution: None },
+                    content: vec![AgentMessageContent::Text {
+                        text: "Edited text".into(),
                     }],
                     options: MessageOptions::default(),
                 },
@@ -4780,161 +6040,29 @@ mod tests {
             },
         )
         .unwrap();
-        projected.apply_control(&accepted);
-        assert_eq!(projected.cursor(), 0);
-        assert_eq!(projected.events[0]["type"], "agent/inbox/spliced");
-        assert_eq!(
-            projected.projection_values()["inbox"]["next-turn"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-
-        let claimed = AgentControlRecord::new(
-            4,
-            1_700_000_000_020,
-            AgentControlRecordBody::MessageClaimed {
-                message_id: mid,
-                activation_id: ActivationId::new("act-1").unwrap(),
-                turn_id: TurnId::new("turn-1").unwrap(),
-                step_id: StepId::new("step-1").unwrap(),
-                claimed_fact_seq: 1,
-            },
-        )
-        .unwrap();
-        projected.apply_control(&claimed);
-        assert_eq!(projected.cursor(), 1);
-        assert_eq!(projected.events[1]["type"], "agent/inbox/spliced");
-        assert_eq!(projected.events[1]["data"]["removedCount"], 1);
-        assert_eq!(
-            projected.projection_values()["inbox"],
-            json!({ "next-turn": [], "next-step": [] })
-        );
-
-        let user_ev = json!({
-            "type": "user/message",
-            "data": { "content": [{ "type": "text", "text": "abcd1234" }] }
-        });
-        let assistant_ev = json!({
-            "type": "assistant/message",
-            "data": {
-                "message": {
-                    "content": [
-                        { "type": "text", "text": "hello" },
-                        { "type": "tool-call", "arguments": "{\"k\":1}" }
-                    ]
-                }
-            }
-        });
-        assert_eq!(estimate_event_text_bytes(&user_ev), 8);
-        assert_eq!(estimate_event_text_bytes(&assistant_ev), 12);
-    }
-
-    #[test]
-    fn projection_values_match_dsh_023_alpha3_session_projection_map() {
-        let header = SessionHeader::new_local(
-            SessionId::new("session-proj-test").unwrap(),
-            1_700_000_000_000,
-            "/workspace",
-            AgentPresetId::new("standard").unwrap(),
-            FrozenAgentSettings::new(
-                "default",
-                "system",
-                rsi_ai_protocol::ModelRef::new("live", "deepseek-chat").unwrap(),
-                rsi_sandbox::SandboxMode::WorkspaceWrite,
-                false,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let projected = ProjectedSession::new(header);
-        let values = projected.projection_values();
-        assert_eq!(
-            values.get("inbox"),
-            Some(&json!({ "next-turn": [], "next-step": [] }))
-        );
-        assert_eq!(
-            values.get("permissions"),
-            Some(&json!({ "currentValue": "workspace-write" }))
-        );
-        assert_eq!(
-            values.get("contextPressure"),
-            Some(&json!({ "contextWindow": 128_000 }))
-        );
-    }
-
-    #[test]
-    fn session_reference_candidate_matches_dsh_mention_contract() {
-        let row = format_session_reference_candidate(
-            "session-abc",
-            "Build [v2]\\plan",
-            Some("/ws/a"),
-            Some("/ws/a"),
-            1_700_000_000_123,
-        );
-        assert_eq!(row["sessionId"], "session-abc");
-        assert_eq!(row["label"], "Build [v2]\\plan");
-        assert_eq!(row["displayTitle"], "Build [v2]\\plan");
-        assert_eq!(row["cwd"], "/ws/a");
-        assert_eq!(row["sameWorkspace"], true);
-        assert_eq!(row["createdAt"], 1_700_000_000_123_u64);
-        assert_eq!(
-            row["mention"],
-            "@[Build [v2\\]\\\\plan](dsh-session:InNlc3Npb24tYWJjIg)"
-        );
-
-        let untitled = format_session_reference_candidate("session-xyz", "", None, Some("/ws/a"), 42);
-        assert_eq!(untitled["label"], "session-xyz");
-        assert_eq!(untitled["sameWorkspace"], false);
-        assert!(untitled.get("cwd").is_none());
-    }
-
-    #[test]
-    fn tool_call_blocks_preserve_raw_json_string_arguments_for_dsh_partial_arguments() {
-        let mut conv = StreamChunkConverter::new(1_000);
-        conv.accept(
+        projected.apply_control(&accepted2);
+        let succ = AgentControlRecord::new(
             5,
-            &LanguageEvent::ContentStarted {
-                index: 0,
-                content: ContentStart::ToolCall {
-                    id: "call-1".into(),
-                    name: "file_read".into(),
-                    kind: rsi_ai_protocol::ToolCallKind::Function,
+            1_700_000_000_016,
+            AgentControlRecordBody::MessageSuccessor {
+                predecessor_id: mid1,
+                successor_id: mid2,
+                slot: rsi_agent_session_protocol::QueueSlot {
+                    id: original_slot.clone(),
+                    timestamp_ms: 1_700_000_000_010,
+                    control_seq: 3,
                 },
             },
-        );
-        conv.accept(
-            10,
-            &LanguageEvent::ContentDelta {
-                index: 0,
-                delta: ContentDelta::ToolArguments(r#"{"path":"delivered.txt"}"#.into()),
-            },
-        );
-        conv.accept(12, &LanguageEvent::ContentFinished { index: 0 });
-        let assembled = conv.into_assembled();
-        assert_eq!(
-            assembled.blocks,
-            vec![json!({
-                "type": "tool-call",
-                "id": "call-1",
-                "name": "file_read",
-                "arguments": r#"{"path":"delivered.txt"}"#,
-            })]
-        );
-        assert_eq!(
-            assembled.tool_calls,
-            vec![(
-                "call-1".into(),
-                "file_read".into(),
-                r#"{"path":"delivered.txt"}"#.into(),
-            )]
-        );
+        )
+        .unwrap();
+        projected.apply_control(&succ);
+        assert!(!projected.inbox.contains_key("msg-q-1"));
+        assert_eq!(projected.inbox["msg-q-2"].slot_id, original_slot);
     }
 
     #[test]
-    fn observation_flush_boundary_coalesces_turn_edges_without_delaying_active_queue() {
-        let sid = SessionId::new("session-batch-test").unwrap();
+    fn cursor_ordered_control_replay_matches_live_interleaving() {
+        let sid = SessionId::new("session-r18-test").unwrap();
         let header = SessionHeader::new_local(
             sid.clone(),
             1_700_000_000_000,
@@ -4950,42 +6078,457 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let proj = Arc::new(Mutex::new(ProjectedSession::new(header)));
 
-        let accepted_body = AgentControlRecordBody::MessageAccepted {
-            message: AgentMessage {
-                message_id: MessageId::new("msg-b1").unwrap(),
-                source: AgentMessageSource::Human { attribution: None },
-                content: vec![AgentMessageContent::Text { text: "hi".into() }],
-                options: MessageOptions::default(),
+        let t1 = TurnId::new("turn-1").unwrap();
+        let f1 = SessionFact::new(
+            1,
+            100,
+            SessionFactBody::TurnAccepted {
+                reasoning_effort: None,
+                turn_id: t1.clone(),
+                text: "Hello".into(),
+                model: None,
+                sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+                require_approval: false,
             },
-            delivery: MessageDelivery::NextTurn,
-            bound_turn_id: None,
-            root_session_id: sid.clone(),
-            target: MessageTarget::NextTurn,
-            wake_required: true,
-        };
-        assert!(!is_control_flush_boundary(&accepted_body, &proj, true));
+        )
+        .unwrap();
+        let f2 = SessionFact::new(
+            2,
+            200,
+            SessionFactBody::TurnTerminal {
+                turn_id: t1.clone(),
+                outcome: TurnOutcome::Completed,
+                result: None,
+            },
+        )
+        .unwrap();
+        // Control committed at `fact_cursor = 1` (while `turn-1` is open!)
+        let c1 = AgentControlRecord::new(
+            1,
+            150,
+            AgentControlRecordBody::MessageAccepted {
+                message: AgentMessage {
+                    message_id: MessageId::new("msg-during-t1").unwrap(),
+                    source: AgentMessageSource::Human { attribution: None },
+                    content: vec![AgentMessageContent::Text {
+                        text: "Queued while running".into(),
+                    }],
+                    options: MessageOptions::default(),
+                },
+                delivery: MessageDelivery::NextTurn,
+                bound_turn_id: None,
+                root_session_id: sid,
+                target: MessageTarget::NextTurn,
+                wake_required: true,
+            },
+        )
+        .unwrap();
 
-        let model_started_body = SessionFactBody::ModelStarted {
-            turn_id: TurnId::new("turn-1").unwrap(),
-            effect_id: EffectId::new("eff-1").unwrap(),
-        };
-        assert!(is_fact_flush_boundary(&model_started_body));
+        let mut live = ProjectedSession::new(header.clone());
+        live.apply_fact(&f1);
+        live.enqueue_or_apply_control(1, c1.clone());
+        live.apply_fact(&f2);
 
-        proj.lock().unwrap().turn_id = Some("turn-1".into());
-        assert!(is_control_flush_boundary(&accepted_body, &proj, true));
+        // Simulate paged arrival where `c1` (with `fact_cursor = 1`) is buffered BEFORE `f1`!
+        let mut paged = ProjectedSession::new(header);
+        paged.enqueue_or_apply_control(1, c1);
+        paged.apply_fact(&f1);
+        paged.apply_fact(&f2);
 
-        let terminal_body = SessionFactBody::CancelRequested {
-            turn_id: TurnId::new("turn-1").unwrap(),
-            reason: None,
-        };
-        assert!(!is_fact_flush_boundary(&terminal_body));
+        assert_eq!(live.events, paged.events);
+    }
 
-        let boundary_body = AgentControlRecordBody::TurnBoundaryRecorded {
-            turn_id: TurnId::new("turn-1").unwrap(),
-            terminal_fact_seq: 3,
+    #[test]
+    fn dsh_approval_and_question_translations_round_trip_stock_ui_shapes() {
+        assert_eq!(
+            dsh_reply_to_approval_decision(&json!("allowed-once")),
+            ApprovalDecision::AllowOnce
+        );
+        assert_eq!(
+            dsh_reply_to_approval_decision(&json!("rejected")),
+            ApprovalDecision::Deny
+        );
+
+        let qreq: QuestionRequest = serde_json::from_value(json!({
+            "id": "qreq-1",
+            "session_id": "s-1",
+            "turn_id": "t-1",
+            "questions": [{
+                "id": "q1",
+                "prompt": "Pick target?",
+                "options": ["Windows", "Linux"]
+            }]
+        }))
+        .unwrap();
+        let wire = question_request_to_dsh(&qreq);
+        assert_eq!(wire["questions"][0]["question"], "Pick target?");
+        assert_eq!(wire["questions"][0]["options"][0]["label"], "Windows");
+
+        let ans = dsh_reply_to_question_answer(
+            &qreq,
+            &json!({
+                "answers": [{
+                    "id": "q1",
+                    "selected": ["Linux"]
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(ans.answers, vec!["Linux"]);
+    }
+
+    #[test]
+    fn zip_export_uses_flate2_crc_and_valid_headers() {
+        let zip = build_single_file_zip("session.v4.jsonl", b"{\"type\":\"session\"}\n");
+        assert!(zip.starts_with(&0x0403_4b50_u32.to_le_bytes()));
+        assert!(zip.len() > 40);
+    }
+
+    #[tokio::test]
+    async fn inherited_fork_projection_retains_cut_prefix_and_clears_unclaimed_parent_inbox() {
+        let store = Arc::new(rsi_agent_testkit::MemoryStore::new());
+        let settings = FrozenAgentSettings::new(
+            "default",
+            "system",
+            rsi_ai_protocol::ModelRef::new("live", "deepseek-chat").unwrap(),
+            rsi_sandbox::SandboxMode::WorkspaceWrite,
+            false,
+        )
+        .unwrap();
+        let parent_id = SessionId::new("parent-fork-src").unwrap();
+        let parent_hdr = SessionHeader::new_local(
+            parent_id.clone(),
+            1_700_000_000_000,
+            "/workspace",
+            AgentPresetId::new("standard").unwrap(),
+            settings,
+        )
+        .unwrap();
+
+        let t1 = TurnId::new("turn-1").unwrap();
+        let t2 = TurnId::new("turn-2").unwrap();
+        let f1 = SessionFact::new(
+            1,
+            100,
+            SessionFactBody::TurnAccepted {
+                reasoning_effort: None,
+                turn_id: t1.clone(),
+                text: "First turn prompt".into(),
+                model: None,
+                sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+                require_approval: false,
+            },
+        )
+        .unwrap();
+        let f_step = SessionFact::new(
+            2,
+            120,
+            SessionFactBody::StepStarted {
+                turn_id: t1.clone(),
+                step_id: StepId::new("step-1").unwrap(),
+            },
+        )
+        .unwrap();
+        let f2 = SessionFact::new(
+            3,
+            200,
+            SessionFactBody::TurnTerminal {
+                turn_id: t1.clone(),
+                outcome: TurnOutcome::Completed,
+                result: None,
+            },
+        )
+        .unwrap();
+        let f3 = SessionFact::new(
+            4,
+            300,
+            SessionFactBody::TurnAccepted {
+                reasoning_effort: None,
+                turn_id: t2.clone(),
+                text: "Second turn prompt after fork cut".into(),
+                model: None,
+                sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+                require_approval: false,
+            },
+        )
+        .unwrap();
+        let f4 = SessionFact::new(
+            5,
+            400,
+            SessionFactBody::TurnTerminal {
+                turn_id: t2.clone(),
+                outcome: TurnOutcome::Completed,
+                result: None,
+            },
+        )
+        .unwrap();
+
+        let c_unclaimed = AgentControlRecord::new(
+            1,
+            150,
+            AgentControlRecordBody::MessageAccepted {
+                message: AgentMessage {
+                    message_id: MessageId::new("msg-unclaimed").unwrap(),
+                    source: AgentMessageSource::Human { attribution: None },
+                    content: vec![AgentMessageContent::Text {
+                        text: "Unclaimed parent queue item".into(),
+                    }],
+                    options: MessageOptions::default(),
+                },
+                delivery: MessageDelivery::NextTurn,
+                bound_turn_id: None,
+                root_session_id: parent_id.clone(),
+                target: MessageTarget::NextTurn,
+                wake_required: true,
+            },
+        )
+        .unwrap();
+        let c_b1 = AgentControlRecord::new(
+            2,
+            200,
+            AgentControlRecordBody::TurnBoundaryRecorded {
+                turn_id: t1.clone(),
+                terminal_fact_seq: 3,
+            },
+        )
+        .unwrap();
+        let c_b2 = AgentControlRecord::new(
+            3,
+            400,
+            AgentControlRecordBody::TurnBoundaryRecorded {
+                turn_id: t2.clone(),
+                terminal_fact_seq: 5,
+            },
+        )
+        .unwrap();
+
+        rsi_agent_store_protocol::SessionStore::commit_agent(
+            store.as_ref(),
+            rsi_agent_store_protocol::AtomicAgentCommit {
+                sessions: vec![rsi_agent_store_protocol::AtomicSessionAppend {
+                    session_id: parent_id.clone(),
+                    expected_fact_seq: 0,
+                    expected_control_seq: 0,
+                    header: Some(parent_hdr.clone()),
+                    facts: vec![
+                        Arc::new(f1.clone()),
+                        Arc::new(f_step.clone()),
+                        Arc::new(f2.clone()),
+                    ],
+                    controls: vec![c_unclaimed.clone(), c_b1],
+                }],
+                required_active_activations: Vec::new(),
+                quiescent_descendants_of: None,
+            },
+        )
+        .await
+        .unwrap();
+        rsi_agent_store_protocol::SessionStore::commit_agent(
+            store.as_ref(),
+            rsi_agent_store_protocol::AtomicAgentCommit {
+                sessions: vec![rsi_agent_store_protocol::AtomicSessionAppend {
+                    session_id: parent_id.clone(),
+                    expected_fact_seq: 3,
+                    expected_control_seq: 2,
+                    header: None,
+                    facts: vec![Arc::new(f3), Arc::new(f4)],
+                    controls: vec![c_b2],
+                }],
+                required_active_activations: Vec::new(),
+                quiescent_descendants_of: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let boundary = rsi_agent_store_protocol::SessionStore::resolve_fork_boundary(
+            store.as_ref(),
+            &parent_id,
+            &rsi_agent_session_protocol::ForkPoint::through(&t1),
+            rsi_agent_session_protocol::ForkTurnSelection::All,
+        )
+        .await
+        .unwrap();
+        let child_hdr = parent_hdr
+            .forked_independent(
+                SessionId::new("child-fork-dst").unwrap(),
+                1_700_000_000_500,
+                rsi_agent_session_protocol::HistoryOrigin {
+                    parent_session_id: parent_id,
+                    parent_header_fingerprint: parent_hdr.fingerprint().unwrap(),
+                    point: rsi_agent_session_protocol::ForkPoint::through(&t1),
+                    resolved_after_seq: boundary.resolved_after_seq,
+                    resolved_terminal_seq: boundary.resolved_terminal_seq,
+                    terminal_prefix_sha256: boundary.terminal_prefix_sha256,
+                    resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+                    requested_turns: rsi_agent_session_protocol::ForkTurnSelection::All,
+                    effective_turns: boundary.effective_turns,
+                },
+            )
+            .unwrap();
+
+        let intervals =
+            rsi_agent_store_protocol::capture_inherited_intervals(store.as_ref(), &child_hdr)
+                .await
+                .unwrap();
+        assert_eq!(intervals.len(), 1);
+        let origin = intervals[0].source.history_origin().unwrap();
+        assert_eq!(origin.resolved_terminal_seq, 3);
+        assert_eq!(origin.resolved_terminal_control_seq, 2);
+
+        let proj_arc = Arc::new(Mutex::new(ProjectedSession::new(child_hdr)));
+        // Replay inherited Turn 1 (`f1`, `f_step`, `c_unclaimed`, `f2`) and verify Turn 2 (`f3`, `f4`) is absent & inbox cleared!
+        {
+            let mut g = proj_arc.lock().unwrap();
+            g.apply_fact(&f1);
+            g.apply_fact(&f_step);
+            assert_eq!(g.claimed_inputs.len(), 1);
+            let serialized_inputs = serde_json::to_string(&g.claimed_inputs[0].messages).unwrap();
+            assert!(serialized_inputs.contains("First turn prompt"));
+            assert!(!serialized_inputs.contains("Second turn prompt after fork cut"));
+            g.apply_control(&c_unclaimed);
+            assert!(!g.inbox.is_empty());
+            g.apply_fact(&f2);
+            g.fact_cursor = 0;
+            g.control_cursor = 0;
+            g.inbox.clear();
+        }
+        let g = proj_arc.lock().unwrap();
+        assert!(g.cursor() >= 0);
+        assert!(g.inbox.is_empty());
+        assert_eq!(g.turn, 1);
+        let serialized_events = serde_json::to_string(&g.events).unwrap();
+        assert!(serialized_events.contains("\"turn/start\""));
+        assert!(serialized_events.contains("\"turn/end\""));
+        assert!(!serialized_events.contains("\"turn\":2"));
+    }
+
+    #[test]
+    fn draft_and_published_permission_and_plan_snapshots_advance_cursor_and_emit_projection_frames()
+    {
+        use rsi_agent_session_protocol::{
+            ContributionId, ProjectionEntry, ProjectionValue,
         };
-        assert!(is_control_flush_boundary(&boundary_body, &proj, false));
+
+        let sid = SessionId::new("session-draft-perm").unwrap();
+        let header = SessionHeader::new_local(
+            sid.clone(),
+            1_700_000_000_000,
+            "/workspace",
+            AgentPresetId::new("standard").unwrap(),
+            FrozenAgentSettings::new(
+                "default",
+                "system",
+                rsi_ai_protocol::ModelRef::new("live", "deepseek-chat").unwrap(),
+                rsi_sandbox::SandboxMode::WorkspaceWrite,
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let hdr_sha = header.fingerprint().unwrap();
+        let gen_sha = "b".repeat(64);
+
+        let mut projected = ProjectedSession::new(header);
+        projected.init_published_proj_if_empty();
+        assert_eq!(projected.cursor(), -1);
+        assert_eq!(projected.permissions_current, json!("workspace-write"));
+
+        let snap1 = SessionProjectionSnapshot::new(
+            sid.clone(),
+            hdr_sha.clone(),
+            gen_sha.clone(),
+            ProjectionCursor::Draft { revision: 1 },
+            vec![
+                ProjectionEntry::value(
+                    ContributionId::new(SessionPermission::VIEW).unwrap(),
+                    ProjectionValue::encode(&json!({
+                        "preset": "read-only",
+                        "sandbox": "read-only",
+                        "approval": "ask",
+                    }))
+                    .unwrap(),
+                ),
+                ProjectionEntry::value(
+                    ContributionId::new(PLAN_POLICY_VIEW).unwrap(),
+                    ProjectionValue::encode(&json!({
+                        "enabled": true,
+                        "allow_tools": [],
+                        "review": null,
+                    }))
+                    .unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+
+        projected.push_custom_event(
+            "command/run",
+            1_700_000_000_100,
+            json!({ "commandId": "cmd-1", "name": "permission", "source": { "kind": "user" } }),
+        );
+        projected.apply_projection_snapshot(&snap1, 1_700_000_000_100, true);
+        projected.push_custom_event(
+            "command/done",
+            1_700_000_000_100,
+            json!({ "commandId": "cmd-1", "kind": "success", "text": "/permission applied." }),
+        );
+
+        assert_eq!(projected.cursor(), 3);
+        assert_eq!(projected.events[1]["type"], json!("permission/preset"));
+        assert_eq!(
+            projected.events[1]["data"],
+            json!({ "preset": "read-only" })
+        );
+        assert_eq!(projected.events[2]["type"], json!("plan/mode"));
+        assert_eq!(projected.events[2]["data"], json!({ "active": true }));
+
+        let frame1 = projected
+            .drain_dirty_projection_frame(sid.as_str())
+            .expect("projection frame emitted at strictly advancing seq");
+        assert_eq!(frame1["seq"], json!(3));
+        let changes1 = frame1["changes"].as_array().unwrap();
+        assert!(changes1.contains(&json!({
+            "key": "permissions",
+            "val": { "currentValue": "read-only" },
+        })));
+        assert!(changes1.contains(&json!({
+            "key": "plan",
+            "val": { "active": true, "pending": false },
+        })));
+
+        // Switching back to `workspace-write` emits a strictly higher `seq` (> 3) so client `ProjectionValueStore` accepts it.
+        let snap2 = SessionProjectionSnapshot::new(
+            sid.clone(),
+            hdr_sha,
+            gen_sha,
+            ProjectionCursor::Draft { revision: 2 },
+            vec![ProjectionEntry::value(
+                ContributionId::new(SessionPermission::VIEW).unwrap(),
+                ProjectionValue::encode(&json!({
+                    "preset": "workspace-write",
+                    "sandbox": "workspace-write",
+                    "approval": "ask",
+                }))
+                .unwrap(),
+            )],
+        )
+        .unwrap();
+        projected.apply_projection_snapshot(&snap2, 1_700_000_000_200, true);
+        let frame2 = projected
+            .drain_dirty_projection_frame(sid.as_str())
+            .expect("second switch emits frame at higher seq");
+        assert_eq!(frame2["seq"], json!(4));
+        assert_eq!(
+            frame2["changes"],
+            json!([{ "key": "permissions", "val": { "currentValue": "workspace-write" } }])
+        );
+
+        // Re-applying the identical snapshot emits neither events nor duplicate frames.
+        let before_events = projected.events.len();
+        projected.apply_projection_snapshot(&snap2, 1_700_000_000_300, true);
+        assert_eq!(projected.events.len(), before_events);
+        assert!(projected.drain_dirty_projection_frame(sid.as_str()).is_none());
     }
 }

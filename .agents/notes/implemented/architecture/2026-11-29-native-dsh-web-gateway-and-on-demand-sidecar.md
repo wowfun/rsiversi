@@ -17,19 +17,27 @@ adding a loopback HTTP and IPC proxy hop to every live conversation turn.
 
 Converge Web and Desktop onto one native Rust gateway in
 [`apps/serve`](../../../../apps/serve/README.md) serving a zero-WASM,
-zero-IndexedDB-draft static DeepSeek Harness browser bundle built by
-[`apps/web`](../../../../apps/web/README.md). Retire the browser WebAssembly
-Worker (`apps/web-worker`), shared browser GUI crate (`crates/rsi/gui`) and
-WASM transport client (`crates/rsi-api/browser-client`), while keeping native
-TUI presentation intact in [`apps/terminal`](../../../../apps/terminal/README.md)
-over [`rsi-ui`](../../../../crates/rsi/ui/README.md) and
+zero-IndexedDB-draft static DeepSeek Harness browser launcher and verified
+`workbench` payload tree built by [`apps/web`](../../../../apps/web/README.md).
+Retire the browser WebAssembly Worker (`apps/web-worker`), shared browser GUI
+crate (`crates/rsi/gui`) and WASM transport client (`crates/rsi-api/browser-client`),
+while keeping native TUI presentation intact in
+[`apps/terminal`](../../../../apps/terminal/README.md) over
+[`rsi-ui`](../../../../crates/rsi/ui/README.md) and
 [`rsi-workbench-ui`](../../../../crates/rsi/workbench-ui/README.md).
 
 `rsi-serve` natively serves the document, `window.__DSH_BOOT__` module graph,
 prebuilt client bundles, `/api` unary Connection RPCs, `/api/remote.mux`
 WebSocket streams, `$events` notifications/waterfalls, workspace file search,
 inline `@file` reference candidates (`fileReferences/list`), attachments and
-workspace-change diffs directly from `rsi.exe`. When no third-party Cordis
+workspace-change diffs directly from `rsi.exe` on both loopback ticket listeners
+(`rsi web` / `rsi desktop`) and configured authenticated Serve listeners
+(`rsi serve --assets`). Listener readiness requires verified workbench boot
+assets unless an explicit custom `rsi.web.application` owns `/document`; custom
+applications execute their configured process unless `dsh_runtime` explicitly
+opts into the hybrid DSH gateway. Native HTTP, WebSocket and sidecar forwarding
+preserve the caller's actual authenticated device and revocation lifetime
+separately from the shared Session principal. When no third-party Cordis
 bundle is enabled and no Marketplace staging operation is running, zero
 `node` processes exist.
 

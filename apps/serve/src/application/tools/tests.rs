@@ -64,11 +64,10 @@ async fn captured_full_access_policy_reaches_prepared_calls() {
         .await
         .unwrap();
     let (socket, endpoint) = endpoint().await;
-    let (_sender, current) = watch::channel(Some(endpoint));
+    let (sender, current) = watch::channel(ToolSourceState::Ready(endpoint.clone()));
     let native_preset = AgentPresetId::new("agent").unwrap();
     let custom = AgentPresetId::new("custom").unwrap();
     let assigned = Arc::new(BTreeSet::from(["schedule_list".to_owned()]));
-    let in_process = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut source = Source {
         replaced_preset_tools: Some(assigned.clone()),
         replace_tools_in_presets: Some(BTreeSet::from([native_preset.clone()])),
@@ -76,13 +75,12 @@ async fn captured_full_access_policy_reaches_prepared_calls() {
             .root()
             .lookup_local::<ToolCatalogProviderContract>()
             .unwrap(),
-        endpoint: current,
-        in_process: in_process.clone(),
+        state: current,
         lifetime: CancellationToken::new(),
     };
-    in_process.store(true, std::sync::atomic::Ordering::Release);
+    let _ = sender.send_replace(ToolSourceState::Native);
     assert_eq!(source.replaced_preset_tools(&native_preset), None);
-    in_process.store(false, std::sync::atomic::Ordering::Release);
+    let _ = sender.send_replace(ToolSourceState::Ready(endpoint));
     assert_eq!(source.replaced_preset_tools(&custom), None);
     assert_eq!(
         source.replaced_preset_tools(&native_preset).as_ref(),
@@ -631,7 +629,10 @@ async fn idle_pooled_listener_connection_expires_before_server_keepalive_closes_
         SecretValue::new("fixture-key").unwrap(),
         CancellationToken::new(),
     );
-    let endpoint = source.endpoint.borrow().as_ref().unwrap().clone();
+    let endpoint = match &*source.state.borrow() {
+        ToolSourceState::Ready(ep) => ep.clone(),
+        other => panic!("expected Ready endpoint, got {other:?}"),
+    };
     let view = captured_view(endpoint);
     let prepare_req = json!({"view":"capture"});
     let start_req = json!({"effect":"concurrent-1"});

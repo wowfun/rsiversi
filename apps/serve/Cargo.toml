@@ -41,7 +41,10 @@ rsi-agent-goal = { path = "../../crates/rsi-agent/goal" }
 rsi-tools-protocol = { path = "../../crates/rsi-tools/protocol" }
 reqwest.workspace = true
 tokio-tungstenite.workspace = true
+rsi-execution = { path = "../../crates/rsi-execution/core" }
 rsi-execution-protocol = { path = "../../crates/rsi-execution/protocol" }
+rsi-files-protocol = { path = "../../crates/rsi-files/protocol" }
+rsi-media-protocol = { path = "../../crates/rsi-media/protocol" }
 rsi-host = { path = "../../crates/rsi-host/core" }
 async-stream.workspace = true
 async-trait.workspace = true

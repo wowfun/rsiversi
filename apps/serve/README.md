@@ -100,9 +100,16 @@ Serve natively hosts the DeepSeek Harness browser workbench, `window.__DSH_BOOT_
 module graph, `/api` Connection RPCs, `/api/remote.mux` Typert stream multiplexing,
 `$events` notifications and waterfalls, workspace file views/search, inline
 `fileReferences/list` completions, attachments and workspace-change diffs directly
-inside `rsi.exe`. When zero third-party Cordis bundles are enabled in the managed
-profile and no Marketplace staging operation is active, Serve runs with zero
-`node` child processes.
+inside `rsi.exe` using the verified `workbench` payload bundled with the selected
+Web assets. If the selected Web source has neither an explicit custom
+`rsi.web.application` owning `/document` nor verified workbench boot assets,
+listener activation fails before issuing launch tickets or reporting ready. Native
+HTTP, WebSocket and sidecar-forwarded routes preserve the caller's actual
+authenticated device and revocation lifetime alongside the shared Session
+principal: owner, configuration, credential and plugin administration require
+actual-device authority, and credentials remain solely in the Credentials owner.
+When zero third-party Cordis bundles are enabled in the managed profile and no
+Marketplace staging operation is active, Serve runs with zero `node` child processes.
 
 Opening an application with enabled third-party Cordis bundles (or invoking a
 Marketplace package staging/install operation) lazily activates the supervised
@@ -116,7 +123,10 @@ expire the document handoff.
 A Service Profile can select an application process with
 `rsi.web.application`. Its configuration names a `source` (the same Web
 asset selection as the browser), a private `profile` name, and a `process`
-using the installed package process descriptor. One supervised process owns
+using the installed package process descriptor. Unless `dsh_runtime` is
+explicitly configured on `rsi.web.application` to opt into the hybrid native DSH
+gateway and on-demand Cordis sidecar, Serve activates the configured `process`
+directly without inspecting unrelated installed packages. One supervised process owns
 the application's routes across local browser attachments. At activation the
 optional `host_desktop` setting supplies the operating-system home as
 `RSI_HOST_HOME` and the inherited SSH launch indicators `SSH_TTY` and
@@ -656,8 +666,9 @@ opens the browser in the caller's desktop environment and returns. Omitting
 `rsi web stop` first. Stop retires only that browser listener. Serve and Desktop
 instead retain a control connection; disconnect retires their own listener.
 Serve is API-only by default. `rsi serve --assets ABSOLUTE_DIRECTORY` additionally
-serves an internally verified Web bundle from that same authenticated listener.
-Its explicit HTTP Origin and TLS policy remain unchanged.
+serves an internally verified Web launcher and workbench bundle from that same
+authenticated listener using device-receipt and cookie authentication (`POST /api/v2/login`),
+without enabling loopback launch tickets. Its explicit HTTP Origin and TLS policy remain unchanged.
 
 An Application Profile may configure `rsi.application.web` with
 `assets = { kind = "package", package = "NAME", export = "EXPORT" }` (or an
@@ -706,7 +717,7 @@ connection-owned listener. Its exact frontend Origin is validated before HTTP
 activation; forwarded headers never select that authority. The caller's ordinary
 Process/Sandbox children supervise Vite, including bounded control frames,
 readiness deadlines, exit and descendant cleanup. The verified bundle supplies
-Worker/WASM assets; frontend source changes use Vite's document reload.
+the launcher and workbench assets; frontend source changes use Vite's document reload.
 This listener does not replace the persistent browser listener.
 
 After a source package is admitted, `Refresh` re-resolves that package for all

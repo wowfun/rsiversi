@@ -117,6 +117,7 @@ impl Bundle {
 }
 #[derive(Debug, Default)]
 struct State {
+    directory: Option<PathBuf>,
     current: Option<Arc<Bundle>>,
     retiring: Option<Weak<Bundle>>,
     candidate: Option<(u64, Arc<Bundle>)>,
@@ -165,6 +166,7 @@ impl WebAssetControl {
             return Err(AssetError::Closed);
         }
         self.changed.send_replace(bundle.revision.clone());
+        state.directory = Some(config.directory.clone());
         state.current = Some(bundle);
         drop(state);
         if let Some(stamp) = initial_stamp {
@@ -194,6 +196,21 @@ impl WebAssetControl {
             })
             .await
             .map_err(|_| AssetError::Invalid("bundle reader stopped".into()))?
+    }
+    /// Current verified asset directory, or Closed after retirement.
+    ///
+    /// # Panics
+    /// Panics if the asset state mutex was poisoned by an earlier panic.
+    pub fn directory(&self) -> AssetResult<PathBuf> {
+        if self.stop.is_cancelled() {
+            return Err(AssetError::Closed);
+        }
+        self.state
+            .lock()
+            .expect("Web assets poisoned")
+            .directory
+            .clone()
+            .ok_or(AssetError::Closed)
     }
     /// Current exact bundle digest, or Closed after retirement.
     ///

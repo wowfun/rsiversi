@@ -82,10 +82,10 @@ impl Capture {
             || receipt["family_sha256"] != family
             || receipt["kind"] != "web"
             || receipt["mode"] != "published"
-            || manifest["worker_target"] != "wasm32-unknown-unknown"
+            || !manifest["worker_target"].is_null()
         {
             return Err(
-                "current publication must be a published Web bundle matching the cached capture and wasm32 worker; rebuild web first".into(),
+                "current publication must be a published Web bundle matching the cached capture; rebuild web first".into(),
             );
         }
         let source = cache.join("build/web/source");
@@ -265,7 +265,7 @@ mod tests {
         assert!(!report.exists());
     }
     #[test]
-    fn capture_requires_published_web_identity_and_worker_before_report_creation() {
+    fn capture_requires_published_web_identity_before_report_creation() {
         let root = tempfile::tempdir().unwrap();
         let cache = root.path();
         let bundle = cache.join("web/generations/00000000000000000001/bundle");
@@ -275,16 +275,11 @@ mod tests {
         fs::write(cache.join("web/current"), "00000000000000000001\n").unwrap();
         fs::write(cache.join("web/leases/00000000000000000001"), "").unwrap();
         for (kind, mode, worker, valid) in [
-            ("web", "published", Some("wasm32-unknown-unknown"), true),
-            ("tui", "published", Some("wasm32-unknown-unknown"), false),
-            (
-                "desktop",
-                "published",
-                Some("wasm32-unknown-unknown"),
-                false,
-            ),
-            ("web", "dev", Some("wasm32-unknown-unknown"), false),
-            ("web", "published", None, false),
+            ("web", "published", None, true),
+            ("tui", "published", None, false),
+            ("desktop", "published", None, false),
+            ("web", "dev", None, false),
+            ("web", "published", Some("wasm32-unknown-unknown"), false),
             ("web", "published", Some("x86_64-unknown-linux-gnu"), false),
         ] {
             let manifest =

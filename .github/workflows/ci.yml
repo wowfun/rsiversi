@@ -327,7 +327,7 @@ jobs:
       - name: Exercise the product Web application over TLS and HTTP/2
         id: web_product
         if: ${{ !cancelled() && steps.bindings.outcome == 'success' && steps.browsers.outcome == 'success' && steps.web_native.outcome == 'success' && steps.web_build.outcome == 'success' && steps.web_harness.outcome == 'success' }}
-        timeout-minutes: 30
+        timeout-minutes: 20
         working-directory: fixtures/rsi/web-product
         env:
           RSI_WEB_REPORT: ${{ runner.temp }}/rsi-web-evidence
@@ -338,36 +338,6 @@ jobs:
           RSI_PAIRED_BUNDLE=$(cd "$GITHUB_WORKSPACE" && cargo run --quiet --locked -p rsi-app-tools -- fixture-path web)
           export RSI_PAIRED_BUNDLE
           npm test
-          RSI_WEB_REPORT="$RUNNER_TEMP/rsi-web-evidence/alignment" node ui-alignment.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/dock-panels" node dock-panels.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/dock-durability" node dock-durability.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/navigation-order" node navigation-order.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/device-storage" node device-storage.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/review-lifecycle" node review-lifecycle.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/history-picker" node history-picker.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/workspace-navigation" node workspace-navigation.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/workspace-model-settings" node workspace-model-settings.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/provider-binding" node provider-binding.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/starting-transcript" node starting-transcript.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/process-transcript" node process-transcript.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/composer-controls" node composer-controls.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/composer-initialization" node composer-initialization.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/command-visibility" node command-visibility.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/draft-recovery-review" node draft-recovery-review.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/recovery-followup" node recovery-followup.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/markdown" node markdown.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/review-regressions" node presentation-invariants.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/review-composer" node review-composer.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/responsiveness" node responsiveness.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/settings-drafts" node settings-drafts.mjs
-          RSI_REPORT_DIR="$RUNNER_TEMP/rsi-web-evidence/restore-tabs" node restore-tabs.mjs
-          RSI_WEB_REPORT="$RUNNER_TEMP/rsi-web-evidence/workbench" node workbench.mjs
-          cd ../../..
-          node fixtures/rsi/workbench-reference/settings-goldens.mjs --report "$RUNNER_TEMP/rsi-web-evidence/settings-goldens"
-          git clone --filter=blob:none --no-checkout https://github.com/deepseek-ai/deepseek-harness "$RUNNER_TEMP/rsi-workbench-reference"
-          git -C "$RUNNER_TEMP/rsi-workbench-reference" checkout --detach 22ddee3792402c3e70ec5f86a63c3e3e895a2f60
-          RSI_DSH_REFERENCE="$RUNNER_TEMP/rsi-workbench-reference" node --test apps/web/tests/provenance.test.mjs
-          RSI_DSH_REFERENCE="$RUNNER_TEMP/rsi-workbench-reference" node fixtures/rsi/workbench-reference/verify.mjs --report "$RUNNER_TEMP/rsi-web-evidence/workbench-reference"
 
       - name: Exercise canonical Workflow Dock and Node cleanup
         id: web_workflow
@@ -1413,7 +1383,6 @@ jobs:
         run: |
           dbus-run-session -- xvfb-run -a -s "-screen 0 2560x1440x24" python3 fixtures/rsi/desktop-product/verify.py --binary "$RUNNER_TEMP/rsi-desktop-dist/bundle/rsi-desktop" --driver /usr/bin/WebKitWebDriver --assets "$RUNNER_TEMP/rsi-desktop-dist/bundle/assets" --report "$RUNNER_TEMP/rsi-desktop-evidence" --window-close --restart --save-failure --refresh-during-click --tasks --foreign-bundle "$RUNNER_TEMP/rsi-desktop-foreign/bundle" --file-previews --export
           RSI_TEST_NODE="$(command -v node)" dbus-run-session -- xvfb-run -a -s "-screen 0 2560x1440x24" python3 fixtures/rsi/desktop-product/verify.py --binary "$RUNNER_TEMP/rsi-desktop-dist/bundle/rsi-desktop" --driver /usr/bin/WebKitWebDriver --assets "$RUNNER_TEMP/rsi-desktop-dist/bundle/assets" --report "$RUNNER_TEMP/rsi-desktop-workflow-evidence" --workflows
-          dbus-run-session -- xvfb-run -a /usr/bin/python3 fixtures/rsi/desktop-product/csp_engine.py --responses "$RUNNER_TEMP/rsi-desktop-evidence/preview-responses.json" --report "$RUNNER_TEMP/rsi-desktop-evidence/csp-engine.json"
       - name: Exercise WebKitGTK external, Profile, history and language surfaces
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.sandbox.outcome == 'success' }}
         timeout-minutes: 15
@@ -1429,10 +1398,6 @@ jobs:
             dbus-run-session -- xvfb-run -a -s "-screen 0 2560x1440x24" python3 fixtures/rsi/desktop-product/verify.py --binary "$RUNNER_TEMP/rsi-desktop-dist/bundle/rsi-desktop" --driver /usr/bin/WebKitWebDriver --assets "$RUNNER_TEMP/rsi-desktop-dist/bundle/assets" --report "$RUNNER_TEMP/rsi-desk-$mode" "${mode_args[@]}" || status=1
           done
           exit "$status"
-      - name: Exercise missing frame acknowledgement
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 5
-        run: dbus-run-session -- xvfb-run -a -s "-screen 0 2560x1440x24" python3 fixtures/rsi/desktop-product/verify.py --binary "$RUNNER_TEMP/rsi-desktop-dist/bundle/rsi-desktop" --driver /usr/bin/WebKitWebDriver --assets "$RUNNER_TEMP/rsi-desktop-dist/bundle/assets" --report "$RUNNER_TEMP/rsi-desktop-ack-evidence" --ack-timeout
       - name: Exercise actual WebKitGTK session terminals
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.sandbox.outcome == 'success' }}
         timeout-minutes: 5

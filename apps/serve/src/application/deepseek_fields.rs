@@ -17,7 +17,17 @@ use tokio_tungstenite::{
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Default)]
-pub(super) struct Source(RwLock<Option<Arc<Endpoint>>>);
+pub(super) struct Source {
+    endpoint: RwLock<Option<Arc<Endpoint>>>,
+    active: Arc< std::sync::atomic::AtomicUsize >,
+}
+
+struct ActiveFieldGuard(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for ActiveFieldGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Debug)]
 struct Endpoint {
@@ -25,6 +35,7 @@ struct Endpoint {
     key: SecretValue,
     retired: CancellationToken,
     enabled: Arc<AtomicBool>,
+    active: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Source {
@@ -35,18 +46,27 @@ impl Source {
         retired: CancellationToken,
         enabled: Arc<AtomicBool>,
     ) {
-        *self.0.write().expect("field endpoint lock") = Some(Arc::new(Endpoint {
+        *self.endpoint.write().expect("field endpoint lock") = Some(Arc::new(Endpoint {
             port,
             key,
             retired,
             enabled,
+            active: self.active.clone(),
         }));
+    }
+
+    pub(super) fn clear(&self) {
+        *self.endpoint.write().expect("field endpoint lock") = None;
+    }
+
+    pub(super) fn has_active_work(&self) -> bool {
+        self.active.load(Ordering::Acquire) > 0
     }
 }
 
 impl DeepSeekFieldSource for Source {
     fn current(&self) -> Option<Arc<dyn FieldPreparation>> {
-        let endpoint = self.0.read().expect("field endpoint lock");
+        let endpoint = self.endpoint.read().expect("field endpoint lock");
         let endpoint = endpoint.as_ref()?;
         (endpoint.enabled.load(Ordering::Acquire) && !endpoint.retired.is_cancelled())
             .then(|| endpoint.clone() as _)
@@ -70,6 +90,8 @@ impl FieldPreparation for Endpoint {
         body: Bytes,
         stop: &CancellationToken,
     ) -> Result<PreparedFields, TransportError> {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        let guard = ActiveFieldGuard(self.active.clone());
         let exchange = async {
             let mut request = format!("ws://127.0.0.1:{}/rsi-model-fields", self.port)
                 .into_client_request()
@@ -103,7 +125,7 @@ impl FieldPreparation for Endpoint {
                 return Err(disconnected());
             };
             let receipt = (fields.as_ref() != b"{}").then(|| {
-                Box::new(Receipt(socket, self.retired.clone())) as Box<dyn AcceptedFields>
+                Box::new(Receipt(socket, self.retired.clone(), guard)) as Box<dyn AcceptedFields>
             });
             Ok(PreparedFields { fields, receipt })
         };
@@ -115,7 +137,7 @@ impl FieldPreparation for Endpoint {
     }
 }
 
-struct Receipt(Socket, CancellationToken);
+struct Receipt(Socket, CancellationToken, ActiveFieldGuard);
 impl std::fmt::Debug for Receipt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Application field receipt")
