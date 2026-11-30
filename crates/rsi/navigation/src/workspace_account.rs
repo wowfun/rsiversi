@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 
 /// Account and partition metadata for an already authorized Session header.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct WorkspaceCatalogMetadata {
     /// Current registration and committed position, when explicitly enrolled.
     pub account: Option<(WorkspaceId, usize)>,
@@ -17,6 +17,8 @@ pub struct WorkspaceCatalogMetadata {
     pub pinned: bool,
     /// Latest partition change used for archive and pin ordering.
     pub partition_revision: Option<u64>,
+    /// Persisted Session title, when one was set.
+    pub title: Option<String>,
 }
 
 /// Outcome of a shared Workspace Session account move.
@@ -202,6 +204,7 @@ impl Navigation {
                     archived: metadata.is_some_and(|row| row.archived),
                     pinned: metadata.is_some_and(|row| row.pinned),
                     partition_revision: metadata.and_then(|row| row.partition_revision),
+                    title: metadata.and_then(|row| row.metadata.title.clone()),
                 }
             })
             .collect();

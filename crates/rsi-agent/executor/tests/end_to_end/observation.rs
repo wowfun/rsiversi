@@ -368,15 +368,28 @@ async fn executor_fences_first_tool_until_concurrent_baseline_settles() {
         .submit_fresh(&turns, "observed-tool-session", "run echo")
         .await;
     observer.entered.notified().await;
-    // Wait until the first model stream has started and emitted its ToolStarted marker.
+    // Wait until the first model stream has committed its durable ToolStarted fact.
     tokio::time::timeout(Duration::from_secs(2), async {
-        while starts.load(Ordering::Acquire) == 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        loop {
+            let page = stack
+                .store
+                .read_facts(&submitted.session_id, 0, 64, 65_536)
+                .await
+                .unwrap();
+            if page.facts.iter().any(|fact| {
+                matches!(
+                    fact.body(),
+                    rsi_agent_session_protocol::SessionFactBody::ToolStarted { .. }
+                )
+            }) {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
-    tokio::time::sleep(Duration::from_millis(25)).await;
+    tokio::task::yield_now().await;
     assert_eq!(
         calls.load(Ordering::Acquire),
         0,

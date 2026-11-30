@@ -360,10 +360,11 @@ Running requires both an open durable Turn and a sampled current owner.
 The [summary read](../session-protocol/README.md) authorizes the Header returned
 by the Store's single metadata snapshot before returning its activity and cuts.
 
-A new queue replacement transfers its owned content through normal input admission
-and back into the unchanged request before Kernel submission. Validation does not
-clone the full replacement payload; committed retries still resolve their receipt
-before reading media or workspace state.
+A new queue replacement validates and verifies its replacement content in place
+under normal Session input admission, including aggregate image media bounds,
+before Kernel submission. Validation neither clones the replacement payload nor
+converts it through an intermediate wire representation; committed retries still
+resolve their receipt before reading media or workspace state.
 
 Terminal creation resolves one execution lease for the authenticated caller,
 verifies the durable workspace through that lease, and freezes the terminal

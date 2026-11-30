@@ -206,11 +206,13 @@ impl Term {
             return Ok(());
         }
         state.parser.process(&bytes);
-        let text: Arc<str> = String::from_utf8(bytes)
-            .map_err(|_| PtyError::Io("filtered terminal output is not UTF-8".into()))?
-            .into();
-        for follower in state.followers.values_mut() {
-            follower.push(text.clone())?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| PtyError::Io("filtered terminal output is not UTF-8".into()))?;
+        if !state.followers.is_empty() {
+            let text: Arc<str> = text.into();
+            for follower in state.followers.values_mut() {
+                follower.push(text.clone())?;
+            }
         }
         drop(state);
         self.changed.notify_waiters();

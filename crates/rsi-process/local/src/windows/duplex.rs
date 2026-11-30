@@ -139,7 +139,7 @@ impl Service {
             .stderr
             .take()
             .expect("successful piped spawn retains stderr");
-        let (input, messages) = Input::new(child.stderr.reservation.clone());
+        let (input, messages) = Input::new(child.stderr.reservation().clone());
         let (chunks, receiver) = mpsc::channel::<Chunk>(32);
         let error = Arc::new(Mutex::new(None));
         let output = Arc::new(Output {
@@ -150,7 +150,7 @@ impl Service {
             }),
             slot: Arc::new(Semaphore::new(1)),
             error: error.clone(),
-            _capture: child.stderr.reservation.clone(),
+            _capture: child.stderr.reservation().clone(),
         });
         let input_task = tokio::spawn(write_input(stdin, messages, child.stop.clone()));
         let stop = child.stop.clone();

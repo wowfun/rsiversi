@@ -665,7 +665,10 @@ impl UnixAssetStaging {
                     if let Err(error) =
                         rustix::fs::fchmod(&directory, Mode::RUSR | Mode::WUSR | Mode::XUSR)
                     {
-                        let _ignored = remove_asset_tree_at_unix(&parent, name.as_ref());
+                        let _ignored = rsi_files_native_fs::remove_child_tree_no_follow(
+                            &parent,
+                            name.as_ref(),
+                        );
                         return Err(asset_errno("set preset staging mode", &path, error));
                     }
                     return Ok(Self {
@@ -772,42 +775,9 @@ impl UnixAssetStaging {
 impl Drop for UnixAssetStaging {
     fn drop(&mut self) {
         if !self.published {
-            let _ignored = remove_asset_tree_at_unix(&self.parent, self.name.as_ref());
+            let _ignored =
+                rsi_files_native_fs::remove_child_tree_no_follow(&self.parent, self.name.as_ref());
         }
-    }
-}
-
-#[cfg(unix)]
-fn remove_asset_tree_at_unix(parent: &File, name: &std::ffi::OsStr) -> std::io::Result<()> {
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt as _;
-
-    let stat = match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => stat,
-        Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    if FileType::from_raw_mode(stat.st_mode).is_dir() {
-        let directory = rustix::fs::openat(
-            parent,
-            name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map(File::from)
-        .map_err(std::io::Error::from)?;
-        for entry in rustix::fs::Dir::read_from(&directory).map_err(std::io::Error::from)? {
-            let entry = entry.map_err(std::io::Error::from)?;
-            let bytes = entry.file_name().to_bytes();
-            if matches!(bytes, b"." | b"..") {
-                continue;
-            }
-            remove_asset_tree_at_unix(&directory, OsStr::from_bytes(bytes))?;
-        }
-        rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(Into::into)
-    } else {
-        rustix::fs::unlinkat(parent, name, AtFlags::empty()).map_err(Into::into)
     }
 }
 
@@ -2240,6 +2210,11 @@ fn base_fragment(
             "rsi-media-local",
             MEDIA_LOCAL_FACTORY,
             json!({ "root": paths.data().join("media") }),
+        ),
+        ProfileEntry::new(
+            "rsi-media-attachments",
+            "rsi.media.attachments.local",
+            json!({ "root": paths.data().join("attachments") }),
         ),
         ProfileEntry::new("rsi-media", MEDIA_FACTORY, Value::Null),
         ProfileEntry::new("rsi-approval", APPROVAL_FACTORY, Value::Null),

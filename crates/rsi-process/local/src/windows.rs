@@ -1,11 +1,11 @@
 //! Windows pipe ownership; generic request validation stays with Process.
 use super::ProcessLocalConfig;
 use rsi_process::{
-    ManagedProcess, ProcessControl, ProcessError, ProcessOutcome, ProcessOutput, ProcessRead,
-    ProcessSpec, Result,
+    ManagedProcess, ProcessControl, ProcessError, ProcessOutcome, ProcessOutput, ProcessSpec,
+    Result,
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::{Arc, Mutex, Weak},
     time::Duration,
@@ -142,15 +142,15 @@ impl Service {
         let sink = capture_stdout
             .then(|| spec.capture.as_ref().or(self.default_capture.as_ref()))
             .flatten();
-        let stdout = Arc::new(Tail::with_capture(
-            if capture_stdout {
-                spec.stdout_max_bytes
-            } else {
-                0
-            },
-            reservation.clone(),
-            sink.and_then(|sink| sink.capture()),
-        ));
+        let stdout = Arc::new(if capture_stdout {
+            Tail::with_capture(
+                spec.stdout_max_bytes,
+                reservation.clone(),
+                sink.and_then(|sink| sink.capture()),
+            )
+        } else {
+            Tail::disabled(reservation.clone())
+        });
         let stderr = Arc::new(Tail::with_capture(
             spec.stderr_max_bytes,
             reservation,
@@ -390,109 +390,16 @@ impl ProcessControl for Child {
         }
     }
 }
-#[derive(Debug)]
-struct Tail {
-    changes: rsi_process::OutputChanges,
-    capture: Option<Arc<dyn rsi_spill::SpillCapture>>,
-    maximum: usize,
-    data: Mutex<(VecDeque<u8>, u64)>,
-    reservation: Arc<OwnedSemaphorePermit>,
-}
-impl Tail {
-    fn with_capture(
-        maximum: usize,
-        reservation: Arc<OwnedSemaphorePermit>,
-        capture: Option<Arc<dyn rsi_spill::SpillCapture>>,
-    ) -> Self {
-        Self {
-            capture,
-            maximum,
-            data: Mutex::new((VecDeque::with_capacity(maximum), 0)),
-            changes: Default::default(),
-            reservation,
-        }
-    }
-    fn push(&self, bytes: &[u8]) {
-        if let Some(capture) = &self.capture {
-            capture.push(bytes);
-        }
-        let mut data = self.data.lock().expect("Windows process tail");
-        data.1 = data.1.saturating_add(bytes.len() as u64);
-        let remove = data
-            .0
-            .len()
-            .saturating_add(bytes.len())
-            .saturating_sub(self.maximum)
-            .min(data.0.len());
-        data.0.drain(..remove);
-        data.0.extend(
-            bytes
-                .iter()
-                .skip(bytes.len().saturating_sub(self.maximum))
-                .copied(),
-        );
-        drop(data);
-        self.changes.notify();
-    }
-}
-impl ProcessOutput for Tail {
-    fn changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
-        Some(self.changes.subscribe())
-    }
+type Tail = super::tail::Tail<OwnedSemaphorePermit>;
 
-    fn read_from(&self, offset: u64) -> Result<ProcessRead> {
-        let data = self.data.lock().expect("Windows process tail");
-        let oldest = data.1 - data.0.len() as u64;
-        if offset > data.1 {
-            return Err(ProcessError::InvalidInput(
-                "output offset exceeds stream".into(),
-            ));
-        }
-        Ok(ProcessRead {
-            bytes: data
-                .0
-                .iter()
-                .skip(
-                    usize::try_from(offset.saturating_sub(oldest))
-                        .expect("offset lies within the bounded retained tail"),
-                )
-                .copied()
-                .collect(),
-            oldest_offset: oldest,
-            next_offset: data.1,
-            lossy: offset < oldest,
-            full_output: self
-                .capture
-                .as_ref()
-                .and_then(|capture| capture.reference()),
-        })
-    }
-    fn peek_tail(&self, maximum: usize) -> Result<ProcessRead> {
-        if !(1..=32768).contains(&maximum) {
-            return Err(ProcessError::InvalidInput("tail peek exceeds bound".into()));
-        }
-        let data = self.data.lock().expect("Windows process tail");
-        let start = data.0.len().saturating_sub(maximum);
-        Ok(ProcessRead {
-            bytes: data.0.iter().skip(start).copied().collect(),
-            oldest_offset: data.1 - (data.0.len() - start) as u64,
-            next_offset: data.1,
-            lossy: data.1 > (data.0.len() - start) as u64,
-            full_output: self
-                .capture
-                .as_ref()
-                .and_then(|capture| capture.reference()),
-        })
-    }
-}
 async fn drain(mut stream: impl AsyncRead + Unpin, tail: Arc<Tail>) -> Result<()> {
-    let mut buffer = vec![0; tail.maximum.min(65536)];
+    let mut buffer = vec![0; tail.maximum().min(65536)];
     loop {
         let read = stream.read(&mut buffer).await.map_err(io_error)?;
         if read == 0 {
             return Ok(());
         }
-        tail.push(&buffer[..read]);
+        tail.push(&buffer[..read])?;
     }
 }
 async fn settle_job(job: &native::Job) -> Result<()> {

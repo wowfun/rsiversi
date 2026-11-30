@@ -1146,3 +1146,21 @@ async fn failed_close_retains_unsettled_terminal_ownership() {
         );
     }
 }
+
+#[tokio::test]
+async fn unattended_terminal_skips_follower_delivery_and_snapshots_on_later_attach() {
+    let (scope, term, _) = fixture();
+    term.detach("writer", None).unwrap();
+    assert!(lock(&term.inner).followers.is_empty());
+    term.feed("hello 界\r\n".as_bytes()).unwrap();
+    term.feed(&[0xff]).unwrap();
+    let attached = term.attach().unwrap();
+    let page = term.read(&attached.id, 1, 0).await.unwrap();
+    let mut restored = vt100::Parser::new(24, 80, 0);
+    restored.process(page.text.as_bytes());
+    assert!(restored.screen().contents().contains("hello 界"));
+    term.feed(b"live-after").unwrap();
+    let live = term.read(&attached.id, 1, page.next_cursor).await.unwrap();
+    assert_eq!(live.text, "live-after");
+    scope.retire().await.unwrap();
+}

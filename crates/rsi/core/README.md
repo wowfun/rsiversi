@@ -1,9 +1,9 @@
 # rsi
 
-The linked catalog includes the optional `rsi.media.attachments.local` factory. An
-explicit Profile can install it and point its `root` at
-an uploader's immutable file and normalized image namespace. Standard composition has no uploader-
-specific root or runtime logic.
+The standard Host mounts `rsi.media.attachments.local` at `{data}/attachments`
+so verbatim file attachments published into `{data}/attachments/files/<shard>/<sha256>/<name>`
+are verified through `FileReadContract`. An explicit Profile can override its
+`root` to point at another uploader's immutable file and normalized image namespace.
 
 The standard Agent preset includes the ordinary
 [context-input command](../../rsi-agent/context-input/README.md). Application

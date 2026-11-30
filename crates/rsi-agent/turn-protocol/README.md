@@ -177,12 +177,14 @@ identity rather than a missing Session.
 `ExecutionObserver` is an optional, explicitly composed effect-interval observer.
 It receives the exact claim execution lease separately from durable coordinates.
 The observer may use that revocable lease for bounded source capture; it cannot
-substitute a new provider or gain claim mutation authority. It asynchronously
-admits an interval bound to the exact claim, then Executor awaits
-its `begin` before entering any effect owner, including Job preparation and
+substitute a new provider or gain claim mutation authority. It synchronously admits an interval bound to the exact claim before Executor
+enters any effect owner, then spawns `begin` under the initial 30-second
+deadline concurrently with Job preparation, model/image calls and no-tool Turn
 finalization. After the first durable Tool start or rejection, the claim driver
-offers its interval one `first_tool` notification before dispatch. A recovered
-outstanding Tool also supplies this notification before settlement. The callback
+awaits `begin` and offers its interval one `first_tool` notification before
+dispatch. A recovered outstanding Tool also awaits `begin` and supplies this
+notification before settlement; if a claim finishes with no Tool work while
+`begin` is still running, Executor cancels and awaits `begin` before `end`. The callback
 has a cancellation token and a 30-second deadline; it has no authority to admit
 or fail a Tool. A claim with only model work never sends the notification.
 `end` receives both the baseline completion result and the separate

@@ -1419,62 +1419,84 @@ impl LocalSessionHandle {
         Ok(selected)
     }
 
-    async fn prepare_input_content(
+    fn map_session_input(blocks: ValidatedSessionInput) -> Vec<AgentMessageContent> {
+        blocks
+            .into_iter()
+            .map(|block| match block {
+                SessionInput::Text { text } => AgentMessageContent::Text { text },
+                SessionInput::File { file } => AgentMessageContent::File { file },
+                SessionInput::Image {
+                    media,
+                    presentation,
+                } => AgentMessageContent::Image {
+                    media,
+                    presentation,
+                },
+                SessionInput::Reference { reference } => {
+                    AgentMessageContent::Reference { reference }
+                }
+            })
+            .collect()
+    }
+
+    async fn verify_message_content(
         &self,
-        blocks: ValidatedSessionInput,
+        content: &[AgentMessageContent],
         header: &SessionHeader,
     ) -> Result<(
-        Vec<AgentMessageContent>,
         Option<rsi_execution::ExecutionLease>,
         Vec<rsi_agent_store_protocol::PreparedCasObject>,
     )> {
+        let mut media_bytes: usize = 0;
+        for block in content {
+            if let AgentMessageContent::Image { media, .. } = block {
+                let bytes = usize::try_from(media.bytes)
+                    .map_err(|_| SessionError::Invalid("Session media input is too large".into()))?;
+                media_bytes = media_bytes
+                    .checked_add(bytes)
+                    .filter(|&total| total <= rsi_session_protocol::MAXIMUM_SESSION_INPUT_MEDIA_BYTES)
+                    .ok_or_else(|| {
+                        SessionError::Invalid("Session media input exceeds its byte limit".into())
+                    })?;
+            }
+        }
         let execution = self.prepare_workspace(header).await?;
-        let mut content = Vec::with_capacity(blocks.len());
         let mut publications = Vec::new();
-        for block in blocks {
-            content.push(match block {
-                SessionInput::Text { text } => AgentMessageContent::Text { text },
-                SessionInput::File { file } => {
+        for block in content {
+            match block {
+                AgentMessageContent::Text { .. } => {}
+                AgentMessageContent::File { file } => {
                     self.files
                         .as_ref()
                         .and_then(|lookup| lookup())
                         .ok_or_else(|| {
                             SessionError::Backend("File attachment reader is unavailable".into())
                         })?
-                        .verify(&file)
+                        .verify(file)
                         .await
                         .map_err(|error| map_media_error(&error))?;
-                    AgentMessageContent::File { file }
                 }
-                SessionInput::Image {
-                    media,
-                    presentation,
-                } => {
+                AgentMessageContent::Image { media, .. } => {
                     self.media
-                        .read(&media)
+                        .read(media)
                         .await
                         .map_err(|error| map_media_error(&error))?;
-                    AgentMessageContent::Image {
-                        media,
-                        presentation,
-                    }
                 }
-                SessionInput::Reference { reference } => {
+                AgentMessageContent::Reference { reference } => {
                     publications.push(
                         self.reference_owner()?
                             .verify(
                                 header.clone(),
-                                (*reference).clone(),
+                                (**reference).clone(),
                                 self.projection_stopped.clone(),
                             )
                             .await
                             .map_err(map_reference_error)?,
                     );
-                    AgentMessageContent::Reference { reference }
                 }
-            });
+            }
         }
-        Ok((content, execution, publications))
+        Ok((execution, publications))
     }
 
     async fn prepare_message(
@@ -1486,8 +1508,8 @@ impl LocalSessionHandle {
         Option<rsi_execution::ExecutionLease>,
         Vec<rsi_agent_store_protocol::PreparedCasObject>,
     )> {
-        let (content, execution, publications) =
-            self.prepare_input_content(request.content, header).await?;
+        let content = Self::map_session_input(request.content);
+        let (execution, publications) = self.verify_message_content(&content, header).await?;
         let message = AgentMessage {
             message_id: request.message_id,
             source: match request.origin {
@@ -2330,29 +2352,10 @@ impl SessionHandle for LocalSessionHandle {
             match &mut request.mutation {
                 QueueMutation::Replace { content, .. } => {
                     let header = self.header_snapshot().await?;
-                    let input = std::mem::take(content)
-                        .into_iter()
-                        .map(|block| match block {
-                            AgentMessageContent::Text { text } => SessionInput::Text { text },
-                            AgentMessageContent::File { file } => SessionInput::File { file },
-                            AgentMessageContent::Image {
-                                media,
-                                presentation,
-                            } => SessionInput::Image {
-                                media,
-                                presentation,
-                            },
-                            AgentMessageContent::Reference { reference } => {
-                                SessionInput::Reference { reference }
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    let prepared = self
-                        .prepare_input_content(input.try_into()?, &header)
-                        .await?;
-                    *content = prepared.0;
-                    execution = prepared.1;
-                    _publications = prepared.2;
+                    let (lease, publications) =
+                        self.verify_message_content(content, &header).await?;
+                    execution = lease;
+                    _publications = publications;
                 }
                 QueueMutation::ConvertToSteer { .. } => {
                     execution = self

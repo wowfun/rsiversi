@@ -170,6 +170,21 @@ async fn request_guidance_is_bounded_replaced_and_removed_without_changing_the_p
         .with_request_catalog(captured("first".into()), &header)
         .unwrap();
     assert!(base.request_instruction().is_none());
+    let empty_native = base
+        .clone()
+        .with_request_catalog(
+            rsi_agent_composition_protocol::RequestToolCatalog::empty("native"),
+            &header,
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&base.tools(), &empty_native.tools()));
+    assert_eq!(
+        empty_native.request_tool_view(),
+        Some(&rsi_agent_session_protocol::ApplicationToolView::Ready {
+            generation: "native".into(),
+            tools: Vec::new(),
+        })
+    );
     assert_eq!(first.request_instruction().unwrap().text, "first");
     assert_eq!(
         first.request_instruction().unwrap().producer.as_str(),

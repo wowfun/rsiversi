@@ -1062,9 +1062,10 @@ fn canonical_request_sha256(call: &ToolCall) -> Result<String> {
         "name": call.name,
     });
     request.sort_all_objects();
-    let bytes =
-        serde_json::to_vec(&request).map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-    Ok(hex::encode(Sha256::digest(bytes)))
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &request)
+        .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
+    Ok(hex::encode(hash.finalize()))
 }
 
 /// Ordinary factory for one process-wide Tool catalog provider.

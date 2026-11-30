@@ -391,6 +391,59 @@ impl Directory {
     }
 }
 
+/// Recursively removes one single-component child relative to a retained parent handle without
+/// following links. Missing root entries return `Ok(())`.
+pub fn remove_child_tree_no_follow(
+    parent: impl std::os::fd::AsFd,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    let path = Path::new(name);
+    single_name(path)?;
+    if name.as_encoded_bytes().contains(&0) || name.as_encoded_bytes().contains(&b'/') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "operation requires one component",
+        ));
+    }
+    remove_child_tree_inner(parent.as_fd(), name)
+}
+
+fn remove_child_tree_inner(
+    parent: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    use std::os::fd::AsFd as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let stat = match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if FileType::from_raw_mode(stat.st_mode).is_dir() {
+        let directory = rustix::fs::openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map(File::from)
+        .map_err(std::io::Error::from)?;
+        for entry in rustix::fs::Dir::read_from(&directory).map_err(std::io::Error::from)? {
+            let entry = entry.map_err(std::io::Error::from)?;
+            let bytes = entry.file_name().to_bytes();
+            if matches!(bytes, b"." | b"..") {
+                continue;
+            }
+            remove_child_tree_inner(directory.as_fd(), std::ffi::OsStr::from_bytes(bytes))?;
+        }
+        rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(Into::into)
+    } else {
+        rustix::fs::unlinkat(parent, name, AtFlags::empty()).map_err(Into::into)
+    }
+}
+
 #[cfg(test)]
 mod durability_tests {
     use super::*;
@@ -451,5 +504,40 @@ mod durability_tests {
             observed,
             ["new/inner", "new", "."].map(std::path::PathBuf::from)
         );
+    }
+
+    #[test]
+    fn remove_child_tree_no_follow_unlinks_links_without_touching_targets() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let kept_file = outside.join("kept.txt");
+        std::fs::write(&kept_file, b"keep").unwrap();
+
+        let stage = root.join("stage");
+        std::fs::create_dir_all(stage.join("nested")).unwrap();
+        std::fs::write(stage.join("nested/file.txt"), b"temp").unwrap();
+        std::os::unix::fs::symlink(&outside, stage.join("dir_link")).unwrap();
+        std::os::unix::fs::symlink(&kept_file, stage.join("file_link")).unwrap();
+
+        let parent = open_absolute_directory_no_follow(&root).unwrap();
+        assert_eq!(
+            remove_child_tree_no_follow(&parent, std::ffi::OsStr::new(".."))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            remove_child_tree_no_follow(&parent, std::ffi::OsStr::new("stage/nested"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+
+        remove_child_tree_no_follow(&parent, std::ffi::OsStr::new("stage")).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(std::fs::read(&kept_file).unwrap(), b"keep");
+        remove_child_tree_no_follow(&parent, std::ffi::OsStr::new("stage")).unwrap();
     }
 }

@@ -35,6 +35,11 @@ release a child's namespace pin before removing its permanent guard.
 Explicit link removal opens the link itself through the retained parent and
 checks its exact long-name spelling on Windows before marking it for deletion. It
 verifies its reparse/link type before unlinking; it never opens the target.
+On Unix, `remove_child_tree_no_follow` recursively removes a validated
+single-component child relative to a borrowed parent descriptor without
+following links: directories are opened with `O_NOFOLLOW`, traversed and
+emptied before `unlinkat`, links and regular files are unlinked directly without
+opening their targets, and an absent root child returns `Ok(())`.
 
 `Directory`, `DirectoryEntries` and `DirectoryEntry` own the native handles and
 enumeration lifetime. No public signature or dereference exposes cap-std's

@@ -12,9 +12,10 @@ Comparison paths are sorted once at capture. Exact Diff lookup uses that orderin
 before the one-entry patch cache, without rescanning the whole comparison.
 
 Captures enumerate tracked and nonignored untracked paths below the selected Git
-workspace through the original claim execution lease. Git repository root detection
-is cached per Session workspace coordinates so non-Git directories spawn no repeated
-`git` subprocesses across subsequent turns. Turn-start baseline capture runs
+workspace through the original claim execution lease. Local captures probe the
+workspace and its ancestors for a `.git` entry before spawning `git`, so non-Git
+directories incur no `git` subprocess while a subsequent `git init` takes effect
+immediately; remote providers invoke `git` through the execution lease. Turn-start baseline capture runs
 asynchronously in the background without blocking model request dispatch; the
 executor awaits baseline settlement only before the first tool execution (`first_tool`),
 and drops unfinished baselines without publishing a review when a turn finishes

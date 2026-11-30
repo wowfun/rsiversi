@@ -805,6 +805,51 @@ impl Navigation {
         })
     }
 
+    /// Persists a single Session's title while preserving archive and pin state.
+    pub fn set_title(
+        self: &Arc<Self>,
+        origin: CallOrigin,
+        session: SessionId,
+        title: Option<String>,
+    ) -> Result<BoxFuture<'static, Result<SessionMetadata>>> {
+        let probe = SessionMetadata {
+            title: title.clone(),
+            archived: false,
+            pinned: false,
+        };
+        probe.validate()?;
+        let normalized_title = title.and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        self.run_mutation(move |owner| {
+            Box::pin(async move {
+                let _permit = owner
+                    .writer
+                    .acquire()
+                    .await
+                    .map_err(|_| ApiError::ShuttingDown)?;
+                let Some(header) = owner.metadata_header(&session).await? else {
+                    return Err(ApiError::Invalid("Session is not available".into()));
+                };
+                let _admission = owner.admit_metadata(&header, &origin)?;
+                let document = owner.document();
+                let mut metadata = document
+                    .records
+                    .get(&session)
+                    .map(|row| row.metadata.clone())
+                    .unwrap_or_default();
+                if metadata.title != normalized_title {
+                    metadata.title = normalized_title;
+                    metadata.validate()?;
+                    drop(document);
+                    owner.write_metadata(&session, &metadata).await?;
+                }
+                Ok(metadata)
+            })
+        })
+    }
+
     /// Inspects or updates a single Session's archive membership.
     pub fn archive_intent(
         self: &Arc<Self>,

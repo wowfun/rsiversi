@@ -30,6 +30,79 @@ pub struct RequestToolCatalog {
     pub middleware: Option<Arc<dyn rsi_tools_protocol::ToolMiddleware>>,
 }
 
+impl RequestToolCatalog {
+    /// Returns a ready empty capture without allocating a supplemental tool stage.
+    #[must_use]
+    pub fn empty(generation: impl Into<String>) -> Self {
+        static EMPTY_RUNTIME: std::sync::LazyLock<Arc<dyn ToolRuntime>> =
+            std::sync::LazyLock::new(|| Arc::new(EmptyToolRuntime));
+        Self {
+            generation: generation.into(),
+            registrations: BTreeMap::new(),
+            runtime: Arc::clone(&EMPTY_RUNTIME),
+            instructions: String::new(),
+            callbacks: None,
+            middleware: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct EmptyToolRuntime;
+
+#[async_trait]
+impl ToolRuntime for EmptyToolRuntime {
+    fn visit_definitions(&self, _visitor: &mut dyn FnMut(&ToolDefinition)) {}
+
+    fn definition(&self, _name: &str) -> Option<ToolDefinition> {
+        None
+    }
+
+    fn registration_owner(&self, _name: &str) -> Option<&str> {
+        None
+    }
+
+    fn scheduling(&self, _name: &str) -> Option<rsi_tools_protocol::ToolScheduling> {
+        None
+    }
+
+    fn program_role(&self, _name: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
+        None
+    }
+
+    fn program_roles(&self) -> BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
+        BTreeMap::new()
+    }
+
+    fn output_declarations(&self) -> BTreeMap<String, rsi_tools_protocol::ToolOutputDeclaration> {
+        BTreeMap::new()
+    }
+
+    fn prepare(
+        &self,
+        _id: &str,
+        call: ToolCall,
+    ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
+        Err(rsi_tools_protocol::ToolError::Unknown(call.name))
+    }
+
+    fn query(&self, _id: &ToolResultIdentity) -> rsi_tools_protocol::Result<RetainedToolResult> {
+        Ok(RetainedToolResult::Absent)
+    }
+
+    async fn wait(
+        &self,
+        _id: &ToolResultIdentity,
+        _stop: CancellationToken,
+    ) -> rsi_tools_protocol::Result<RetainedToolResult> {
+        Ok(RetainedToolResult::Absent)
+    }
+
+    fn commit(&self, _id: &ToolResultIdentity) -> rsi_tools_protocol::Result<()> {
+        Err(rsi_tools_protocol::ToolError::InvalidInput("absent".into()))
+    }
+}
+
 /// Borrowed native input cut for a single provider request series.
 #[derive(Debug)]
 pub struct RequestInputContext<'a> {
@@ -242,14 +315,18 @@ impl AgentCompositionPin {
         };
         view.validate(&names)
             .map_err(|e| AgentCompositionError::InvalidInput(e.to_string()))?;
-        self.tools = Arc::new(RequestTools {
-            preset: self.tools,
-            additional: catalog.runtime,
-            names: names.into_iter().collect(),
-            owners,
-        });
-        self.tool_weight = Arc::default();
-        self.tool_definition_weight()?;
+        if !names.is_empty() {
+            self.tools = Arc::new(RequestTools {
+                preset: self.tools,
+                additional: catalog.runtime,
+                names: names.into_iter().collect(),
+                owners,
+            });
+            self.tool_weight = Arc::default();
+            self.tool_definition_weight()?;
+        } else {
+            self.tool_definition_weight()?;
+        }
         self.application = Some(Arc::new(RequestPreparation {
             view,
             instruction,

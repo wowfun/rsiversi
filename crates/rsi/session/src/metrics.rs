@@ -280,11 +280,15 @@ impl MetricsCache {
 fn check_charge(scan: &mut Scan) -> Result<()> {
     let tree = scan.tree.as_ref().map_or(0, |tree| {
         std::mem::size_of_val(tree)
-            + tree.members.capacity()
-                * std::mem::size_of::<rsi_session_protocol::TreeMetricsMember>()
-            + serde_json::to_vec(tree)
-                .map_or(usize::MAX / 4, |bytes| bytes.len())
-                .saturating_mul(2)
+            .saturating_add(
+                tree.members
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<rsi_session_protocol::TreeMetricsMember>()),
+            )
+            .saturating_add(
+                rsi_api_protocol::measure_json(tree, 128 * 1024)
+                    .map_or(256 * 1024 + 1, |bytes| bytes.saturating_mul(2)),
+            )
     });
     if std::mem::size_of::<Scan>()
         .saturating_add(scan.reducer.retained_bytes())
@@ -613,5 +617,54 @@ mod tests {
         drop(futures);
         drop(held);
         assert_eq!(cache.workers.available_permits(), 4);
+    }
+
+    #[test]
+    fn check_charge_measures_tree_json_without_materializing_and_evicts_over_budget() {
+        let root_id = SessionId::new("root-session").unwrap();
+        let mut ok_scan = Scan {
+            tree: Some(rsi_session_protocol::TreeMetricsRead {
+                session_id: root_id.clone(),
+                membership_control_seq: 1,
+                members: vec![rsi_session_protocol::TreeMetricsMember {
+                    session_id: SessionId::new("member-1").unwrap(),
+                    watermark: Some(1),
+                    through_seq: 1,
+                    complete: true,
+                }],
+                membership_complete: true,
+                complete: true,
+                totals: Default::default(),
+            }),
+            ..Scan::default()
+        };
+        check_charge(&mut ok_scan).unwrap();
+        assert!(ok_scan.tree.is_some());
+
+        let mut huge_members = Vec::with_capacity(2048);
+        for index in 0..2048 {
+            huge_members.push(rsi_session_protocol::TreeMetricsMember {
+                session_id: SessionId::new(format!("member-{index:04}-padding-0123456789")).unwrap(),
+                watermark: Some(index as u64),
+                through_seq: 0,
+                complete: true,
+            });
+        }
+        let mut over_scan = Scan {
+            tree: Some(rsi_session_protocol::TreeMetricsRead {
+                session_id: root_id,
+                membership_control_seq: 1,
+                members: huge_members,
+                membership_complete: true,
+                complete: true,
+                totals: Default::default(),
+            }),
+            ..Scan::default()
+        };
+        assert!(matches!(
+            check_charge(&mut over_scan),
+            Err(SessionError::Capacity)
+        ));
+        assert!(over_scan.tree.is_none());
     }
 }
