@@ -41,12 +41,12 @@ fn complete_prompt_replaces_header_and_survives_checkpoint() {
             step_id: step.clone(),
             names: vec![],
             application: None,
-            prompt: Some(rsi_agent_session_protocol::StepPrompt::Assembled {
-                sections: vec![rsi_agent_session_protocol::StepInstruction {
+            prompt: Some(rsi_agent_session_protocol::StepPrompt::assembled(vec![
+                rsi_agent_session_protocol::StepInstruction {
                     producer: rsi_agent_session_protocol::ContributionId::new("complete").unwrap(),
                     text: "Only the resolved complete prompt".into(),
-                }],
-            }),
+                },
+            ])),
         },
     ]);
     let mut fold = ContextFold::with_limits(
@@ -80,7 +80,7 @@ fn complete_prompt_replaces_header_and_survives_checkpoint() {
     }
     for (prompt, expected) in [
         (None, Some("Only the resolved complete prompt")),
-        (Some(StepPrompt::Assembled { sections: vec![] }), None),
+        (Some(StepPrompt::assembled(vec![])), None),
         (None, None),
         (
             Some(StepPrompt::AppendToHeader { sections: vec![] }),

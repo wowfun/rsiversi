@@ -13,15 +13,24 @@ use std::fmt;
 
 mod client;
 mod display_read;
+mod ignore_rules;
 mod local;
 mod plugin;
 mod resources;
 mod server;
 mod wire;
+mod workspace_query;
 pub use client::SessionFilesClient;
 pub use plugin::{SessionFilesApiFactory, SessionFilesClientFactory};
 pub use server::SessionFilesApi;
 pub use wire::FilesOperation;
+pub use workspace_query::{
+    MAXIMUM_CACHED_REFERENCE_ROOTS, MAXIMUM_REFERENCE_COMPLETIONS, MAXIMUM_REFERENCE_QUERY_BYTES,
+    MAXIMUM_SEARCH_MATCHES, MAXIMUM_SEARCH_PREVIEW_BYTES, MAXIMUM_SEARCH_QUERY_BYTES,
+    MAXIMUM_SEARCH_SCAN_BYTES, MAXIMUM_SEARCH_SCAN_FILES, MAXIMUM_TREE_PAGE_ENTRIES,
+    REFERENCE_CACHE_TTL, ReferenceCompletion, ReferenceCompletionPage, SearchMatch, SearchOptions,
+    SearchPage, TreeEntry, TreeOptions, TreePage,
+};
 
 /// Read-domain failures preserve independent transport/authentication errors.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -88,6 +97,16 @@ pub trait SessionFiles: fmt::Debug + Send + Sync + 'static {
     ) -> Result<DirectoryPage>;
     /// Release a token early; absent tokens are already released.
     async fn release(&self, target: SessionTarget, token: FileToken) -> Result<()>;
+    /// Read a bounded, gitignore-filtered workspace directory page.
+    async fn tree(&self, target: SessionTarget, options: TreeOptions) -> Result<TreePage>;
+    /// Stream workspace text files for bounded line/column matches.
+    async fn search(&self, target: SessionTarget, options: SearchOptions) -> Result<SearchPage>;
+    /// Complete fuzzy `@file` / `@dir` candidates under live Session and execution authority.
+    async fn complete_reference(
+        &self,
+        target: SessionTarget,
+        query: String,
+    ) -> Result<ReferenceCompletionPage>;
 }
 /// Nominal Local capability consumed by application UI plugins.
 #[derive(Debug)]

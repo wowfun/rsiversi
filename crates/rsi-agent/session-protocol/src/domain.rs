@@ -273,6 +273,11 @@ pub enum DomainMutationSource {
         /// Kernel-bound originating Turn, including Hook and Tool contributions.
         turn_id: crate::TurnId,
     },
+    /// Authenticated plugin-owned CAS record append, allowed while idle or active.
+    PluginRecords {
+        /// Registered producer owning the appended slice.
+        producer: crate::PluginProducerId,
+    },
 }
 
 impl DomainMutationSource {
@@ -282,6 +287,11 @@ impl DomainMutationSource {
             self,
             Self::Baseline | Self::Generation { turn_id: None, .. }
         )
+    }
+
+    /// Built-in multi-producer `rsi.plugin-records` append.
+    pub const fn is_plugin_records(&self) -> bool {
+        matches!(self, Self::PluginRecords { .. })
     }
 
     /// A generation selection with changed states and explicit removals.
@@ -314,7 +324,8 @@ impl DomainMutationSource {
             Self::Baseline
             | Self::Turn { .. }
             | Self::Generation { .. }
-            | Self::Recovery { .. } => Ok(()),
+            | Self::Recovery { .. }
+            | Self::PluginRecords { .. } => Ok(()),
             Self::Command { invocation } | Self::Continuation { invocation, .. } => {
                 if let Self::Continuation {
                     owner,
@@ -604,6 +615,14 @@ impl DomainStateCommit {
                 "continuation commit must replace exactly its owning domain".into(),
             ));
         }
+        if matches!(&source, DomainMutationSource::PluginRecords { .. })
+            && (updates.len() != 1
+                || updates[0].snapshot().identity() != &crate::PluginRecords::domain_identity())
+        {
+            return Err(SessionError::Invalid(
+                "plugin-records commit must replace exactly rsi.plugin-records".into(),
+            ));
+        }
         if updates
             .windows(2)
             .any(|pair| pair[0].snapshot.identity.id() >= pair[1].snapshot.identity.id())
@@ -624,7 +643,10 @@ impl DomainStateCommit {
                 ));
             }
             if (baseline && update.expected_revision.get() != 0)
-                || (!baseline && !source.is_generation() && update.expected_revision.get() == 0)
+                || (!baseline
+                    && !source.is_generation()
+                    && !source.is_plugin_records()
+                    && update.expected_revision.get() == 0)
             {
                 return Err(SessionError::Invalid(
                     "only a baseline or generation may introduce an absent domain".into(),

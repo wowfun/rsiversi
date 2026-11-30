@@ -169,4 +169,39 @@ impl SessionFiles for SessionFilesClient {
         self.call(FilesOperation::Release, target, wire::Release { token })
             .await
     }
+    async fn tree(
+        &self,
+        target: SessionTarget,
+        options: crate::TreeOptions,
+    ) -> Result<crate::TreePage> {
+        let expected = options.clone();
+        let page: crate::TreePage = self.call(FilesOperation::Tree, target, options).await?;
+        page.validate_for(&expected).map_err(|_| malformed())?;
+        Ok(page)
+    }
+    async fn search(
+        &self,
+        target: SessionTarget,
+        options: crate::SearchOptions,
+    ) -> Result<crate::SearchPage> {
+        let expected = options.clone();
+        let page: crate::SearchPage = self.call(FilesOperation::Search, target, options).await?;
+        page.validate_for(&expected).map_err(|_| malformed())?;
+        Ok(page)
+    }
+    async fn complete_reference(
+        &self,
+        target: SessionTarget,
+        query: String,
+    ) -> Result<crate::ReferenceCompletionPage> {
+        let page: crate::ReferenceCompletionPage = self
+            .call(
+                FilesOperation::CompleteReference,
+                target,
+                wire::CompleteReference { query },
+            )
+            .await?;
+        page.validate().map_err(|_| malformed())?;
+        Ok(page)
+    }
 }

@@ -1144,6 +1144,8 @@ pub struct ToolResultIdentity {
     invocation_id: String,
     call_id: String,
     request_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    short_circuit_contribution: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for ToolResultIdentity {
@@ -1158,16 +1160,24 @@ impl<'de> Deserialize<'de> for ToolResultIdentity {
             invocation_id: String,
             call_id: String,
             request_sha256: String,
+            #[serde(default)]
+            short_circuit_contribution: Option<String>,
         }
 
         let wire = WireIdentity::deserialize(deserializer)?;
-        Self::new(
+        let identity = Self::new(
             wire.owner_id,
             wire.invocation_id,
             wire.call_id,
             wire.request_sha256,
         )
-        .map_err(serde::de::Error::custom)
+        .map_err(serde::de::Error::custom)?;
+        match wire.short_circuit_contribution {
+            Some(contribution) => identity
+                .with_short_circuit(contribution)
+                .map_err(serde::de::Error::custom),
+            None => Ok(identity),
+        }
     }
 }
 
@@ -1184,6 +1194,7 @@ impl ToolResultIdentity {
             invocation_id: invocation_id.into(),
             call_id: call_id.into(),
             request_sha256: request_sha256.into(),
+            short_circuit_contribution: None,
         };
         validate_identifier("tool result owner", &identity.owner_id)?;
         validate_identifier("tool invocation", &identity.invocation_id)?;
@@ -1199,6 +1210,19 @@ impl ToolResultIdentity {
             ));
         }
         Ok(identity)
+    }
+
+    /// Marks this identity as short-circuited by a pre-intent policy hook contribution.
+    pub fn with_short_circuit(mut self, contribution_id: impl Into<String>) -> Result<Self> {
+        let contribution_id = contribution_id.into();
+        validate_identifier("short-circuit contribution", &contribution_id)?;
+        self.short_circuit_contribution = Some(contribution_id);
+        Ok(self)
+    }
+
+    /// Returns the deciding pre-intent policy hook contribution when short-circuited.
+    pub fn short_circuit_contribution(&self) -> Option<&str> {
+        self.short_circuit_contribution.as_deref()
     }
 
     /// Returns the exact Tool registration generation.

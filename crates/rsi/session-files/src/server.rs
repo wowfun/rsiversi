@@ -2,7 +2,11 @@ use crate::display_read::{DisplayHandler, DisplayKind};
 use crate::wire::{self, FilesOperation, Input, Reply, Request};
 use crate::{
     SessionFilesError,
-    resources::{FileOwners, FilesView},
+    resources::{FileOwners, FilesView, execution_error},
+    workspace_query::{
+        ReferenceCacheKey, ReferenceIndexCache, execute_complete_reference, execute_search,
+        execute_tree,
+    },
 };
 use rsi_api_protocol::{
     ApiError, ApiHandler, ApiRegistrar, ApiRegistration, CallOrigin, json_handler,
@@ -21,6 +25,7 @@ pub(super) struct Services {
     reads: Arc<dyn SessionReads>,
     resolver: Arc<dyn ExecutionResolver>,
     owners: Arc<FileOwners>,
+    reference_cache: Arc<ReferenceIndexCache>,
     caller: FilesCaller,
     pub(super) scratch: Arc<tokio::sync::Semaphore>,
 }
@@ -161,7 +166,84 @@ where
 #[derive(Debug)]
 pub struct SessionFilesApi {
     owners: Arc<FileOwners>,
+    reference_cache: Arc<ReferenceIndexCache>,
     registrations: Vec<ApiRegistration>,
+}
+fn finite_workspace_query<I, O, F, Fut>(services: Services, call: F) -> Arc<dyn ApiHandler>
+where
+    I: Input + Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
+    O: Serialize + Send + 'static,
+    F: Fn(
+            Arc<dyn rsi_files_protocol::Files>,
+            FilesBinding,
+            ReferenceCacheKey,
+            Arc<ReferenceIndexCache>,
+            I,
+            CancellationToken,
+        ) -> Fut
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+    Fut: Future<Output = rsi_files_protocol::Result<O>> + Send + 'static,
+{
+    json_handler(move |context, request: Request<I>| {
+        let services = services.clone();
+        let call = call.clone();
+        async move {
+            let scratch = services
+                .scratch
+                .clone()
+                .acquire_many_owned(u32::try_from(SCRATCH_BYTES).expect("bounded Files scratch"))
+                .await
+                .map_err(|_| ApiError::ShuttingDown)?;
+            let operation = async {
+                request.input.validate()?;
+                // Always verify live SessionReadLease and fresh ExecutionLease (including SSH Use)
+                // BEFORE consulting any cache or performing filesystem I/O.
+                let (lease, execution, binding) =
+                    services.access(&context.origin, &request.target).await?;
+                let cache_key = ReferenceCacheKey {
+                    location: execution.binding().location().clone(),
+                    provider_generation: execution.binding().provider_generation(),
+                    canonical_root: lease.header().canonical_cwd().to_owned(),
+                };
+                let files = execution.files().map_err(|e| execution_error(&e))?;
+                let cancellation = context.retiring.child_token();
+                let _on_drop = cancellation.clone().drop_guard();
+                let result = tokio::select! {
+                    biased;
+                    () = lease.retiring().cancelled() => Err(FilesError::Cancelled),
+                    result = call(
+                        files,
+                        binding,
+                        cache_key,
+                        services.reference_cache.clone(),
+                        request.input.clone(),
+                        cancellation,
+                    ) => result,
+                }?;
+                Ok::<_, SessionFilesError>(Reply {
+                    request,
+                    body: result,
+                })
+            };
+            let revoked = match &context.origin {
+                CallOrigin::Device(device) => device.revoked.clone(),
+                CallOrigin::Local => CancellationToken::new(),
+            };
+            tokio::select! {
+                biased;
+                () = revoked.cancelled() => Err(ApiError::Unauthorized),
+                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
+                value = operation => match value {
+                    Ok(value) => Ok(Ok(Admitted { value, _scratch: scratch })),
+                    Err(SessionFilesError::Files(error)) => Ok(Err(error)),
+                    Err(SessionFilesError::Api(error)) => Err(error),
+                },
+            }
+        }
+    })
 }
 impl SessionFilesApi {
     /// Register authenticated finite operations against exact owned dependencies.
@@ -174,12 +256,14 @@ impl SessionFilesApi {
             reads,
             resolver,
             owners: Arc::new(FileOwners::default()),
+            reference_cache: Arc::new(ReferenceIndexCache::default()),
             caller: FilesCaller::default(),
             scratch: Arc::new(tokio::sync::Semaphore::new(
                 rsi_api_protocol::MAXIMUM_API_BYTES,
             )),
         };
         let owners = services.owners.clone();
+        let reference_cache = services.reference_cache.clone();
         let handlers = [
             (
                 FilesOperation::Open,
@@ -241,6 +325,41 @@ impl SessionFilesApi {
                 ),
             ),
             (
+                FilesOperation::Tree,
+                finite_workspace_query(
+                    services.clone(),
+                    |files, binding, _key, _cache, input: crate::TreeOptions, cancellation| async move {
+                        execute_tree(files.as_ref(), binding, input, cancellation).await
+                    },
+                ),
+            ),
+            (
+                FilesOperation::Search,
+                finite_workspace_query(
+                    services.clone(),
+                    |files, binding, _key, _cache, input: crate::SearchOptions, cancellation| async move {
+                        execute_search(files.as_ref(), binding, input, cancellation).await
+                    },
+                ),
+            ),
+            (
+                FilesOperation::CompleteReference,
+                finite_workspace_query(
+                    services.clone(),
+                    |files, binding, key, cache, input: wire::CompleteReference, cancellation| async move {
+                        execute_complete_reference(
+                            cache.as_ref(),
+                            key,
+                            files.as_ref(),
+                            binding,
+                            input.query,
+                            cancellation,
+                        )
+                        .await
+                    },
+                ),
+            ),
+            (
                 FilesOperation::Image,
                 Arc::new(DisplayHandler(services.clone(), DisplayKind::Image))
                     as Arc<dyn ApiHandler>,
@@ -258,6 +377,7 @@ impl SessionFilesApi {
         }
         Ok(Self {
             owners,
+            reference_cache,
             registrations,
         })
     }
@@ -266,5 +386,6 @@ impl SessionFilesApi {
         futures_util::future::join_all(self.registrations.into_iter().map(ApiRegistration::close))
             .await;
         self.owners.clear();
+        self.reference_cache.clear();
     }
 }

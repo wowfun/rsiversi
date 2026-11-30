@@ -186,9 +186,11 @@ fn label_right(path: &Path, current: &Security) -> io::Result<bool> {
 }
 pub(super) fn write_sid(path: &Path, temporary: bool) -> io::Result<String> {
     let mut hash = Sha256::new();
-    if temporary {
-        hash.update(b"temp\0");
-    }
+    hash.update(if temporary {
+        b"rsi-temp\0".as_slice()
+    } else {
+        b"rsi-workspace\0".as_slice()
+    });
     hash.update(
         path.to_str()
             .ok_or_else(|| io::Error::other("Windows ACL path is not Unicode"))?

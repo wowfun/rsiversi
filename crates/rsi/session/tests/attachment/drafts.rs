@@ -338,7 +338,10 @@ async fn full_device_reclaims_only_unused_shared_preparations() {
         .unwrap()
         .unwrap();
     let changed = create("changed".into()).await.unwrap();
-    let selected = changed
+    let selected = service
+        .attach(&SessionId::new("changed").unwrap())
+        .await
+        .unwrap()
         .select_preset(rsi_session_protocol::SelectDraftPreset {
             expected_revision: 0,
             preset_id: AgentPresetId::new("selected").unwrap(),

@@ -5,7 +5,8 @@ Low-integrity tokens and ACL grants. These children retain host networking.
 Activation creates no workspace grants or
 probe processes. Native API failures occur at preparation and keep their API,
 Win32 error and path; a failed preparation never yields an unconfined child.
-Workspace grants use the DSH per-workspace SID derivation and remain standing.
+Workspace and temporary grants use RSIversi's domain-separated capability SID
+derivation (`rsi-workspace` and `rsi-temp`), and workspace grants remain standing.
 An exact grant, ambient-delete deny and Low label skip tree propagation.
 Workspace read/merge/write is serialized by a per-path OS file lock, interoperating
 with the DSH ACL lock location and range. Exclusively owned private directories

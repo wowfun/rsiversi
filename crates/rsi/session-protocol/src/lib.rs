@@ -709,6 +709,24 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
     ) -> Result<rsi_agent_session_protocol::MessageFeedbackOutcome> {
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
     }
+    /// Reads the multi-producer `rsi.plugin-records` snapshot for this Session.
+    async fn plugin_records(&self) -> Result<rsi_agent_session_protocol::PluginRecordsView> {
+        Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
+    }
+    /// Reads and verifies one immutable CAS segment of `rsi.plugin-records`.
+    async fn read_plugin_record_segment(
+        &self,
+        _request: rsi_agent_session_protocol::PluginRecordSegmentRequest,
+    ) -> Result<rsi_agent_session_protocol::PluginRecordSegmentPage> {
+        Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
+    }
+    /// Appends CAS-backed records and/or checkpoint to `rsi.plugin-records` while idle or active.
+    async fn append_plugin_records(
+        &self,
+        _request: rsi_agent_session_protocol::AppendPluginRecordsRequest,
+    ) -> Result<rsi_agent_session_protocol::PluginRecordsAppendOutcome> {
+        Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
+    }
     /// Queries the paid boundary without dispatching a command.
     async fn compact_status(
         &self,

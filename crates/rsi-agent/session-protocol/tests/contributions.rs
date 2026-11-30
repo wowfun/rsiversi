@@ -9,6 +9,7 @@ use serde_json::json;
 #[test]
 fn assembled_prompt_retains_all_existing_default_budgets() {
     use rsi_agent_session_protocol::{
+        MAXIMUM_ASSEMBLED_PROMPT_BYTES, MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES,
         MAXIMUM_DELEGATION_PERSONA_BYTES, MAXIMUM_STEP_INSTRUCTION_BYTES,
         MAXIMUM_SYSTEM_PROMPT_BYTES, StepInstruction, StepPrompt,
     };
@@ -23,13 +24,7 @@ fn assembled_prompt_retains_all_existing_default_budgets() {
             text: " ".repeat(bytes),
         });
     }
-    assert!(
-        StepPrompt::Assembled {
-            sections: sections.clone()
-        }
-        .validate()
-        .is_ok()
-    );
+    assert!(StepPrompt::assembled(sections.clone()).validate().is_ok());
     assert!(
         StepPrompt::AppendToHeader {
             sections: sections.clone()
@@ -37,9 +32,26 @@ fn assembled_prompt_retains_all_existing_default_budgets() {
         .validate()
         .is_err()
     );
-    sections[0].text.push('x');
+
+    let full_sections: Vec<_> = (0..4)
+        .map(|idx| StepInstruction {
+            producer: ContributionId::new(format!("sec-{idx}")).unwrap(),
+            text: "a".repeat(MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES),
+        })
+        .collect();
+    assert_eq!(
+        full_sections.iter().map(|s| s.text.len()).sum::<usize>(),
+        MAXIMUM_ASSEMBLED_PROMPT_BYTES
+    );
+    assert!(StepPrompt::assembled(full_sections.clone()).validate().is_ok());
+
+    let mut over_total = full_sections;
+    over_total.push(StepInstruction {
+        producer: ContributionId::new("overflow").unwrap(),
+        text: "x".into(),
+    });
     assert!(
-        StepPrompt::Assembled { sections }
+        StepPrompt::assembled(over_total)
             .validate()
             .unwrap_err()
             .to_string()
@@ -66,9 +78,9 @@ fn step_instruction_omission_and_explicit_clear_have_distinct_wire_meanings() {
     let clear = SessionFact::new(
         3,
         42,
-        body(Some(rsi_agent_session_protocol::StepPrompt::Assembled {
-            sections: vec![],
-        })),
+        body(Some(rsi_agent_session_protocol::StepPrompt::assembled(
+            vec![],
+        ))),
     )
     .unwrap();
     let wire = serde_json::to_value(&clear).unwrap();

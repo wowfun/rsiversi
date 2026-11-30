@@ -1,4 +1,4 @@
-//! DSH's dual write-restriction list, Low integrity and child-object default DACL.
+//! Dual write-restriction list, Low integrity and child-object default DACL.
 use super::native::{Local, check, information, sid, status};
 use std::{
     io,

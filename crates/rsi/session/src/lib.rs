@@ -2041,6 +2041,69 @@ impl SessionHandle for LocalSessionHandle {
             .await
             .map_err(map_turn_error)
     }
+    async fn plugin_records(&self) -> Result<rsi_agent_session_protocol::PluginRecordsView> {
+        let _operation = self.admit()?;
+        self.read_until_retired(async {
+            self.reconcile_fresh_read().await?;
+            if matches!(&*self.state.lock().await, HandleState::Fresh(_)) {
+                return Ok(rsi_agent_session_protocol::PluginRecordsView {
+                    revision: rsi_agent_session_protocol::DomainRevision::new(0),
+                    durable_fact_seq: 0,
+                    state: rsi_agent_session_protocol::PluginRecords::default(),
+                });
+            }
+            self.turns
+                .plugin_records(self.session_id())
+                .await
+                .map_err(map_turn_error)
+        })
+        .await
+    }
+    async fn read_plugin_record_segment(
+        &self,
+        request: rsi_agent_session_protocol::PluginRecordSegmentRequest,
+    ) -> Result<rsi_agent_session_protocol::PluginRecordSegmentPage> {
+        let _operation = self.admit()?;
+        self.read_until_retired(async {
+            self.reconcile_fresh_read().await?;
+            if matches!(&*self.state.lock().await, HandleState::Fresh(_)) {
+                return Err(SessionError::NotFound("plugin-records producer".into()));
+            }
+            self.turns
+                .read_plugin_record_segment(self.session_id(), request)
+                .await
+                .map_err(map_turn_error)
+        })
+        .await
+    }
+    async fn append_plugin_records(
+        &self,
+        request: rsi_agent_session_protocol::AppendPluginRecordsRequest,
+    ) -> Result<rsi_agent_session_protocol::PluginRecordsAppendOutcome> {
+        request
+            .validate()
+            .map_err(|error| SessionError::Invalid(error.to_string()))?;
+        let _operation = self.admit_mutation()?;
+        let _activity = self.begin_activity()?;
+        self.reconcile_fresh_read().await?;
+        {
+            let mut state = self.state.lock().await;
+            if let HandleState::Fresh(draft) = &*state {
+                let _ = self
+                    .commands
+                    .publish_baseline(draft.freeze())
+                    .await
+                    .map_err(map_turn_error)?;
+                self.finish_fresh(&mut state, true).await?;
+            } else {
+                state.header()?;
+            }
+        }
+        self.turns
+            .append_plugin_records(self.session_id(), request)
+            .await
+            .map_err(map_turn_error)
+    }
     async fn compact_status(
         &self,
         command: rsi_agent_session_protocol::DomainRequestId,

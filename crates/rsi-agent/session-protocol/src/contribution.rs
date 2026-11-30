@@ -9,6 +9,10 @@ use std::borrow::Cow;
 
 /// Maximum combined UTF-8 bytes of a Step's current system instructions.
 pub const MAXIMUM_STEP_INSTRUCTION_BYTES: usize = 64 * 1024;
+/// Maximum UTF-8 bytes in any single assembled system prompt section.
+pub const MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES: usize = 256 * 1024;
+/// Maximum combined UTF-8 bytes across all assembled system prompt sections.
+pub const MAXIMUM_ASSEMBLED_PROMPT_BYTES: usize = 1024 * 1024;
 
 /// One producer's current Step guidance, separate from historical input messages.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -28,6 +32,9 @@ pub enum StepPrompt {
     Assembled {
         /// Ordered resolved sections; empty clears the system prompt.
         sections: Vec<StepInstruction>,
+        /// SHA-256 digests of attributed prompt contributions (at most 64 entries).
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        attributed_digests: std::collections::BTreeMap<ContributionId, String>,
     },
     /// Guidance appended to the immutable Header and delegation persona.
     AppendToHeader {
@@ -45,10 +52,31 @@ impl Default for StepPrompt {
 }
 
 impl StepPrompt {
+    /// Constructs an assembled prompt with empty attribution map.
+    #[must_use]
+    pub fn assembled(sections: Vec<StepInstruction>) -> Self {
+        Self::Assembled {
+            sections,
+            attributed_digests: std::collections::BTreeMap::new(),
+        }
+    }
+
     /// Borrows the resolved sections without discarding their ownership tag.
     pub fn sections(&self) -> &[StepInstruction] {
         match self {
-            Self::Assembled { sections } | Self::AppendToHeader { sections } => sections,
+            Self::Assembled { sections, .. } | Self::AppendToHeader { sections } => sections,
+        }
+    }
+
+    /// Borrows attributed contribution SHA-256 digests when in [`Self::Assembled`] mode.
+    pub const fn attributed_digests(
+        &self,
+    ) -> Option<&std::collections::BTreeMap<ContributionId, String>> {
+        match self {
+            Self::Assembled {
+                attributed_digests, ..
+            } => Some(attributed_digests),
+            Self::AppendToHeader { .. } => None,
         }
     }
 
@@ -56,15 +84,27 @@ impl StepPrompt {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::AppendToHeader { sections } => validate_step_instructions(sections),
-            Self::Assembled { sections } => validate_sections(
+            Self::Assembled {
                 sections,
-                66,
-                super::MAXIMUM_SYSTEM_PROMPT_BYTES
-                    + super::MAXIMUM_DELEGATION_PERSONA_BYTES
-                    + MAXIMUM_STEP_INSTRUCTION_BYTES,
-                false,
-                "System prompt",
-            ),
+                attributed_digests,
+            } => {
+                if attributed_digests.len() > 64 {
+                    return Err(SessionError::Invalid(
+                        "too many attributed prompt digests".into(),
+                    ));
+                }
+                for digest in attributed_digests.values() {
+                    super::validate_sha256("attributed prompt digest", digest)?;
+                }
+                validate_sections(
+                    sections,
+                    66,
+                    MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES,
+                    MAXIMUM_ASSEMBLED_PROMPT_BYTES,
+                    false,
+                    "System prompt",
+                )
+            }
         }
     }
 }
@@ -78,6 +118,7 @@ pub fn validate_step_instructions(sections: &[StepInstruction]) -> Result<()> {
         sections,
         64,
         MAXIMUM_STEP_INSTRUCTION_BYTES,
+        MAXIMUM_STEP_INSTRUCTION_BYTES,
         true,
         "Step instructions",
     )
@@ -86,6 +127,7 @@ pub fn validate_step_instructions(sections: &[StepInstruction]) -> Result<()> {
 fn validate_sections(
     sections: &[StepInstruction],
     maximum_sections: usize,
+    maximum_section_bytes: usize,
     maximum_bytes: usize,
     reject_blank: bool,
     label: &str,
@@ -96,7 +138,7 @@ fn validate_sections(
         return Err(SessionError::Invalid(format!("too many {label} sections")));
     }
     for section in sections {
-        validate_safe_text(label, &section.text, maximum_bytes, false)?;
+        validate_safe_text(label, &section.text, maximum_section_bytes, false)?;
         if (reject_blank && section.text.trim().is_empty()) || !producers.insert(&section.producer)
         {
             return Err(SessionError::Invalid(format!(

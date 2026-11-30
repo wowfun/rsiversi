@@ -557,7 +557,7 @@ impl Driver {
                     scope: Some(scope), instructions: prompt.sections(),
                     tools: selected.as_deref().unwrap_or(&offered), known_tools: &known_tools,
                 }, run.token.clone()).await?;
-                let prompt = rsi_agent_session_protocol::StepPrompt::Assembled { sections: prepared.sections };
+                let prompt = rsi_agent_session_protocol::StepPrompt::assembled(prepared.sections);
                 prompt.validate().map_err(|error| rsi_agent_composition_protocol::ContributionError::Invalid(error.to_string()))?;
                 let mut ordered_names: Vec<_> = prepared.tool_order.iter().map(String::as_str).collect();
                 ordered_names.sort_unstable();

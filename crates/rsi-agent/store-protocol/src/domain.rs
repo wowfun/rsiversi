@@ -273,6 +273,7 @@ pub fn domain_heads_after(
     validate_domain_heads(heads.iter())?;
     let baseline = commit.source().is_initial();
     let generation = commit.source().is_generation();
+    let plugin_records = commit.source().is_plugin_records();
     if let DomainMutationSource::Command { invocation }
     | DomainMutationSource::Continuation { invocation, .. } = commit.source()
         && invocation.expected_revision
@@ -321,6 +322,12 @@ pub fn domain_heads_after(
             {
                 return Err(StoreError::Invalid(
                     "ordinary mutation changed domain codec or canonical order".into(),
+                ));
+            }
+        } else if plugin_records {
+            if update.revision().get() != 1 {
+                return Err(StoreError::Invalid(
+                    "introduced plugin-records revision must start at one".into(),
                 ));
             }
         } else if !baseline && !generation {

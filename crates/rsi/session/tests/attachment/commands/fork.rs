@@ -166,7 +166,7 @@ async fn manual_draft_retries_rebinds_captured_state_and_publishes_only_with_inp
     let mut conflict = request.clone();
     conflict.fork.as_mut().unwrap().turns = rsi_agent_session_protocol::ForkTurnSelection::None;
     assert!(fixture.service.create(conflict).await.is_err());
-    let (revision, changed) = draft
+    let (revision, changed) = retry
         .select_agent_preset(AgentPresetId::new("other").unwrap())
         .await
         .unwrap();

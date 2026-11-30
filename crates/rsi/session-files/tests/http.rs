@@ -872,3 +872,119 @@ async fn file_tokens_are_principal_bound_and_cleanup_needs_no_new_use_grant() {
     other_transport.close().await;
     harness.close().await;
 }
+
+#[tokio::test]
+async fn tree_search_and_reference_completion_recheck_live_grants_before_cache_hits() {
+    use rsi_session_files::{SearchOptions, TreeOptions};
+    use std::path::Path;
+
+    let _serial = SERIAL.lock().await;
+    let harness = Harness::start().await;
+    let root = Path::new(harness.reads.header.canonical_cwd());
+    std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    std::fs::write(root.join("ignored.log"), "needle in ignored file\n").unwrap();
+    std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+    std::fs::write(root.join("node_modules/pkg/index.js"), "needle in node_modules\n").unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/app.rs"),
+        "fn first() {}\nconst MSG: &str = \"你好 needle world\";\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/config.toml"), "key = 1\n").unwrap();
+    std::fs::create_dir_all(root.join(".hidden")).unwrap();
+    std::fs::write(root.join(".hidden/config.toml"), "needle in hidden\n").unwrap();
+    std::os::unix::fs::symlink(root.join("src/app.rs"), root.join("src/symlink.rs")).unwrap();
+
+    // 1. files/tree/1 filters gitignored, hidden, symlinks and node_modules, and rechecks Use on continuation.
+    let page1 = harness
+        .client
+        .tree(
+            harness.target(),
+            TreeOptions {
+                path: RelativePath::default(),
+                offset: 0,
+                maximum: 1,
+                include_hidden: false,
+                respect_gitignore: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page1.total, 3); // "file", "src", "sub"
+    assert_eq!(page1.entries.len(), 1);
+    assert_eq!(page1.entries[0].name, "file");
+
+    harness.resolver.allowed.store(false, Ordering::SeqCst);
+    assert_eq!(
+        harness
+            .client
+            .tree(
+                harness.target(),
+                TreeOptions {
+                    path: RelativePath::default(),
+                    offset: 1,
+                    maximum: 10,
+                    include_hidden: false,
+                    respect_gitignore: true,
+                },
+            )
+            .await,
+        Err(SessionFilesError::Api(ApiError::Unauthorized))
+    );
+    harness.resolver.allowed.store(true, Ordering::SeqCst);
+
+    // 2. files/search/1 skips binary `file`, symlink `src/symlink.rs`, gitignored `ignored.log`, and `node_modules`.
+    let search = harness
+        .client
+        .search(
+            harness.target(),
+            SearchOptions {
+                query: "NEEDLE".into(),
+                path_prefix: RelativePath::default(),
+                case_sensitive: false,
+                include_hidden: false,
+                respect_gitignore: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(search.matches.len(), 1);
+    assert_eq!(search.matches[0].display_path, "src/app.rs");
+    assert_eq!(search.matches[0].line, 2);
+    assert_eq!(search.matches[0].column, 23);
+
+    // 3. files/complete-reference/1 down-ranks hidden paths and rechecks Use + Session BEFORE any cache hit.
+    let completions = harness
+        .client
+        .complete_reference(harness.target(), "config".into())
+        .await
+        .unwrap();
+    assert_eq!(completions.items.len(), 2);
+    assert_eq!(completions.items[0].display_path, "src/config.toml");
+    assert_eq!(completions.items[1].display_path, ".hidden/config.toml");
+
+    // Warm cache is live (< 2s TTL), yet revoking target Use must reject BEFORE hitting cache!
+    harness.resolver.allowed.store(false, Ordering::SeqCst);
+    assert_eq!(
+        harness
+            .client
+            .complete_reference(harness.target(), "config".into())
+            .await,
+        Err(SessionFilesError::Api(ApiError::Unauthorized))
+    );
+    harness.resolver.allowed.store(true, Ordering::SeqCst);
+
+    // Withdrawing Session visibility must also reject BEFORE hitting cache!
+    harness.reads.available.store(false, Ordering::SeqCst);
+    assert_eq!(
+        harness
+            .client
+            .complete_reference(harness.target(), "config".into())
+            .await,
+        Err(SessionFilesError::Files(FilesError::Unavailable))
+    );
+    harness.reads.available.store(true, Ordering::SeqCst);
+
+    harness.close().await;
+}

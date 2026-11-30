@@ -937,6 +937,29 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
     ) -> Result<rsi_agent_session_protocol::MessageFeedbackOutcome> {
         Err(TurnError::ExecutionUnavailable)
     }
+    /// Reads the current `rsi.plugin-records` snapshot for a published Session.
+    async fn plugin_records(
+        &self,
+        _session: &SessionId,
+    ) -> Result<rsi_agent_session_protocol::PluginRecordsView> {
+        Err(TurnError::ExecutionUnavailable)
+    }
+    /// Reads and verifies one immutable CAS segment of `rsi.plugin-records`.
+    async fn read_plugin_record_segment(
+        &self,
+        _session: &SessionId,
+        _request: rsi_agent_session_protocol::PluginRecordSegmentRequest,
+    ) -> Result<rsi_agent_session_protocol::PluginRecordSegmentPage> {
+        Err(TurnError::ExecutionUnavailable)
+    }
+    /// Appends CAS-backed records and/or checkpoint to `rsi.plugin-records` while idle or active.
+    async fn append_plugin_records(
+        &self,
+        _session: &SessionId,
+        _request: rsi_agent_session_protocol::AppendPluginRecordsRequest,
+    ) -> Result<rsi_agent_session_protocol::PluginRecordsAppendOutcome> {
+        Err(TurnError::ExecutionUnavailable)
+    }
     /// Atomically competes with ordinary prompt admission for an idle session.
     async fn reserve_manual_compaction(
         &self,

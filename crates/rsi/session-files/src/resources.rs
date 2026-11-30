@@ -166,7 +166,7 @@ pub(super) struct FilesView {
     target: SessionTarget,
     principal: Option<DeviceId>,
 }
-fn execution_error(error: &rsi_process::ProcessError) -> FilesError {
+pub(super) fn execution_error(error: &rsi_process::ProcessError) -> FilesError {
     match error {
         rsi_process::ProcessError::Capacity => FilesError::Capacity,
         rsi_process::ProcessError::OutcomeUnknown => FilesError::OutcomeUnknown,

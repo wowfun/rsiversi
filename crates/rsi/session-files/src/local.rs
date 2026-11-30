@@ -27,6 +27,9 @@ pub(crate) fn client(
         FilesOperation::Release,
         FilesOperation::Image,
         FilesOperation::Document,
+        FilesOperation::Tree,
+        FilesOperation::Search,
+        FilesOperation::CompleteReference,
     ]
     .map(|op| op.spec().key())
     .to_vec();

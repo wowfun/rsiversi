@@ -351,12 +351,12 @@ mod tests {
                     step_id: step.clone(),
                     names: tools.clone(),
                     application: None,
-                    prompt: Some(rsi_agent_session_protocol::StepPrompt::Assembled {
-                        sections: vec![StepInstruction {
+                    prompt: Some(rsi_agent_session_protocol::StepPrompt::assembled(vec![
+                        StepInstruction {
                             producer: producer.clone(),
                             text: "changed guidance".into(),
-                        }],
-                    }),
+                        },
+                    ])),
                 },
             )
             .unwrap(),

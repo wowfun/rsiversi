@@ -104,7 +104,10 @@ It is not a model argument or a Portable capability.
 
 The caller supplies one bounded invocation identity when preparing a call.
 Durable orchestrators use their own effect identity; the Tool layer does not
-guess session or turn structure from a model-produced call ID.
+guess session or turn structure from a model-produced call ID. A `ToolResultIdentity`
+may also carry an optional `short_circuit_contribution` identifier when a
+pre-intent policy hook short-circuits native execution, binding `ToolIntent`,
+`ToolStarted`, `ToolResult`, and cold-recovery receipts to that deciding hook.
 Every definition also carries process-local scheduling metadata. `exclusive`
 is the default; only a Tool whose owner explicitly marks `parallel_safe` may
 overlap adjacent calls from one model response. This metadata is not serialized

@@ -84,3 +84,21 @@ standard-product integration.
 Version-2 Files operations include the opened object's executable flag. Metadata
 and bytes retain one source version; clients cannot supply a different mode while
 continuing an existing token.
+
+Version-1 workspace query operations (`files/tree`, `files/search` and
+`files/complete-reference`) execute as authenticated Data/Read calls under the
+same Session read lease and fresh `ExecutionLease` check:
+
+- `files/tree` returns bounded, deterministic directory pages (`<= 256` entries)
+  confined to the Session workspace, applying workspace `.gitignore`, `.ignore`,
+  `.git/info/exclude` and default build-directory exclusions without reading host
+  paths outside the workspace. Every page continuation re-verifies the caller's
+  Session and execution target grants.
+- `files/search` streams workspace text files up to `64 MiB` and `20,000` files,
+  skipping symlinks and binary or non-UTF-8 content, and returns at most `200`
+  exact line/column match snippets.
+- `files/complete-reference` returns at most `20` fuzzy `@file` and `@dir`
+  completions with hidden paths down-ranked. Its bounded directory index cache
+  retains at most `16` roots for `2s`, keyed strictly by
+  `(ExecutionLocation, provider_generation, canonical_cwd)`, and checks live
+  Session and SSH `Use` permissions before consulting any cached entry.

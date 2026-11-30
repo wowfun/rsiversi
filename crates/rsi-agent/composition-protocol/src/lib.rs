@@ -60,7 +60,7 @@ pub use domain::{
     DomainBaseline, DomainBinding, DomainCatalog, DomainCatalogBuilder, DomainDefinition,
     DomainError, DomainForkPolicy, DomainHandle, DomainReferencePolicy, DomainRegistrar,
     DomainRegistrarContract, DomainRegistration, ValidatedDomainProposal,
-    session_permission_domain,
+    plugin_records_domain, session_permission_domain,
 };
 pub use projection::{SessionProjection, SessionProjectionAdapter, SessionProjectionContext};
 pub use resource::{SessionResourceAdapter, SessionResourceReader};

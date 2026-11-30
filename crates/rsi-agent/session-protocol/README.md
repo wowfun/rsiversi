@@ -85,7 +85,9 @@ omitted claims do not become entered context. Their text is a snapshot, includin
 an explicit cleared marker; provenance is not Tool or policy authority.
 
 `StepPrepared.prompt` is an optional tagged `StepPrompt` replacement. `Assembled`
-contains the complete resolved system sections; `AppendToHeader` appends its sections
+contains the complete resolved system sections (`<= 256 KiB` per section,
+`<= 1 MiB` total) and up to 64 `attributed_digests` mapping contributing
+identities to their SHA-256 section digests; `AppendToHeader` appends its sections
 after Header/persona. Omission retains the current Step's tagged value. Empty assembled
 sections clear the full system prompt; empty appended sections retain Header/persona.
 Step start/end resets the value to empty append mode. Tool selection and application
@@ -202,6 +204,19 @@ The Store understands these reference semantics without an installed extension.
 The current composition owns code selection; journal data can be adopted by a
 replacement only after its semantic adapter validates it. Old envelope versions
 and artifact-binding fields are unsupported.
+
+`PluginRecords` (`rsi.plugin-records` version 1) is the built-in multi-producer
+CAS envelope for plugin-owned Session records that have no native RSIversi owner.
+One Session admits at most 16 `PluginProducerId` entries, at most 16 MiB of
+immutable Agent-CAS segments per producer (64 MiB total across the Session), and
+an optional recovery `checkpoint` of at most 16 KiB per producer. Every record
+carries its monotone native `fact_anchor: u64` (`<=` the committing Fact tail).
+All CAS segment digests and explicit `SessionId` edges project into
+`ReferenceCollector` for Store GC and `session/purge`. Appends use
+`DomainMutationSource::PluginRecords` and succeed whether the Session is idle or
+running a Turn. Forking retains records with `fact_anchor <= fork_cut` offline
+without starting external plugin processes, while still accepting an online
+producer's `ForkTransform` replacement when registered.
 
 `MAXIMUM_LIVE_TURNS` bounds concurrent nonterminal Turns in one Session. Kernel
 admission and durable timing projections share this cardinality limit.

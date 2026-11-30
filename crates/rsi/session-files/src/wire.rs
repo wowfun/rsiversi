@@ -26,22 +26,31 @@ pub enum FilesOperation {
     Image,
     /// Read a UTF-8 document inside the Session workspace.
     Document,
+    /// Page filtered workspace directory entries.
+    Tree,
+    /// Stream workspace text files for bounded matches.
+    Search,
+    /// Fuzzy-complete `@file` and `@dir` workspace references.
+    CompleteReference,
 }
 impl FilesOperation {
     /// Registered authentication, cancellation and wire-budget policy.
     #[allow(clippy::missing_panics_doc)] // All operation identifiers are compile-time constants.
     pub fn spec(self) -> OperationSpec {
-        let name = match self {
-            Self::Open => "open",
-            Self::Read => "read",
-            Self::List => "list",
-            Self::Release => "release",
-            Self::Image => "image",
-            Self::Document => "document",
+        let (name, version) = match self {
+            Self::Open => ("open", 2),
+            Self::Read => ("read", 2),
+            Self::List => ("list", 2),
+            Self::Release => ("release", 2),
+            Self::Image => ("image", 2),
+            Self::Document => ("document", 2),
+            Self::Tree => ("tree", 1),
+            Self::Search => ("search", 1),
+            Self::CompleteReference => ("complete-reference", 1),
         };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
-            id: OperationId::new("files", name, 2).expect("constant Files operation"),
+            id: OperationId::new("files", name, version).expect("constant Files operation"),
             access: OperationAccess::Authenticated,
             class: OperationClass::Data,
             effect: OperationEffect::Read,
@@ -50,6 +59,7 @@ impl FilesOperation {
             maximum_response_bytes: match self {
                 Self::Image => rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES + 1024,
                 Self::Document => crate::MAXIMUM_DOCUMENT_BYTES + 1024,
+                Self::CompleteReference => 64 * 1024,
                 _ => MAXIMUM_RESPONSE_BYTES,
             },
         }
@@ -128,6 +138,29 @@ pub(super) struct Release {
 }
 impl Input for Release {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
+        Ok(())
+    }
+}
+impl Input for crate::TreeOptions {
+    fn validate(&self) -> rsi_files_protocol::Result<()> {
+        Self::validate(self)
+    }
+}
+impl Input for crate::SearchOptions {
+    fn validate(&self) -> rsi_files_protocol::Result<()> {
+        Self::validate(self)
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompleteReference {
+    pub query: String,
+}
+impl Input for CompleteReference {
+    fn validate(&self) -> rsi_files_protocol::Result<()> {
+        if self.query.len() > crate::MAXIMUM_REFERENCE_QUERY_BYTES || self.query.contains('\0') {
+            return Err(FilesError::Invalid);
+        }
         Ok(())
     }
 }

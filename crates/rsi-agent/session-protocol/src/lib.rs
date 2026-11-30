@@ -80,6 +80,7 @@ pub use compaction::{
     ContextCompactionPlan, MAXIMUM_COMPACTION_PLAN_BYTES, ModelEventPurpose, ModelPurpose,
 };
 pub use contribution::{
+    MAXIMUM_ASSEMBLED_PROMPT_BYTES, MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES,
     MAXIMUM_STEP_INSTRUCTION_BYTES, StepInstruction, StepPrompt, ToolRejection,
     validate_step_instructions,
 };
@@ -98,6 +99,17 @@ mod extension;
 pub use extension::{
     EXTENSION_JOURNAL_DOMAIN, EXTENSION_JOURNAL_VERSION, EXTENSION_SEGMENT_TARGET_BYTES,
     ExtensionJournal, ExtensionSegment, MAXIMUM_EXTENSION_JOURNAL_BYTES,
+};
+mod plugin_records;
+pub use plugin_records::{
+    AppendPluginRecordsRequest, MAXIMUM_APPEND_PLUGIN_RECORDS, MAXIMUM_PLUGIN_CHECKPOINT_BYTES,
+    MAXIMUM_PLUGIN_PRODUCERS, MAXIMUM_PLUGIN_RECORD_SEGMENTS, MAXIMUM_PLUGIN_SEGMENT_RECORDS,
+    MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES, MAXIMUM_PRODUCER_PLUGIN_RECORDS,
+    MAXIMUM_SESSION_PLUGIN_RECORD_BYTES, MAXIMUM_SINGLE_PLUGIN_RECORD_BYTES,
+    PLUGIN_RECORD_SEGMENT_TARGET_BYTES, PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION,
+    PluginRecord, PluginRecordSegment, PluginRecordSegmentPage, PluginRecordSegmentRequest,
+    PluginRecords, PluginRecordsAppendOutcome, PluginRecordsView, ProducerPluginRecords,
+    decode_plugin_record_segment, encode_plugin_record_segment,
 };
 mod projection;
 mod reference;
@@ -130,7 +142,7 @@ pub use resource::{
 };
 
 /// Exact durable format accepted by this pre-release implementation.
-pub const SESSION_FORMAT_VERSION: u32 = 49;
+pub const SESSION_FORMAT_VERSION: u32 = 50;
 /// Maximum bytes in one session, turn, effect, profile, or error-code identity.
 pub const MAXIMUM_AGENT_IDENTIFIER_BYTES: usize = 256;
 /// Maximum bytes in one Agent preset directory-segment identity.
@@ -227,6 +239,7 @@ string_identity!(ActivationId, "activation");
 string_identity!(StepId, "step");
 string_identity!(DomainRequestId, "domain request");
 string_identity!(ContributionId, "contribution");
+string_identity!(PluginProducerId, "plugin producer");
 
 /// Stable path from an Agent-tree root to one descendant.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]

@@ -542,6 +542,21 @@ fn handle_operations(
                 owner.change_message_feedback(change).await
             }
         ),
+        add!(PluginRecords, |owner, (): ()| async move {
+            owner.plugin_records().await
+        }),
+        add!(
+            PluginRecordSegment,
+            |owner, request: rsi_agent_session_protocol::PluginRecordSegmentRequest| async move {
+                owner.read_plugin_record_segment(request).await
+            }
+        ),
+        add!(
+            AppendPluginRecords,
+            |owner, request: rsi_agent_session_protocol::AppendPluginRecordsRequest| async move {
+                owner.append_plugin_records(request).await
+            }
+        ),
         add!(
             CompactStatus,
             |owner, command: DomainRequestId| async move { owner.compact_status(command).await }

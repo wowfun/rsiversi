@@ -38,6 +38,9 @@ impl Remote {
                 FilesOperation::Read,
                 FilesOperation::List,
                 FilesOperation::Release,
+                FilesOperation::Tree,
+                FilesOperation::Search,
+                FilesOperation::CompleteReference,
             ]
             .map(FilesOperation::spec)
             .into(),

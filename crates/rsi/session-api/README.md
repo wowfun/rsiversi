@@ -30,7 +30,11 @@ clients have no access to the Host-wide catalog or its mutation.
 The attached Session exposes `message-feedback` for reading one answer and
 `change-message-feedback` for a version-checked replacement or removal. Both
 return the canonical head, including on a version conflict.
-The interface carries Session format 41, typed Spill references and
+The attached Session also exposes `plugin-records` v1, `plugin-record-segment` v1
+and `append-plugin-records` v1 for bounded multi-producer CAS plugin records
+(`rsi.plugin-records`), supporting idle appends without an active Turn, fork
+prefix retention, and automatic CAS reference cleanup on `purge` v2.
+The interface carries Session format 50, typed Spill references and
 request tool inspection through the attached Session evidence operation.
 `purge` v2 and `purge-status` v2 report independent Store, Navigation and Spill
 cleanup outcomes. `observe` v10 controls carry the committing append's Fact

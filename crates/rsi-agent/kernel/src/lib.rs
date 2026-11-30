@@ -987,6 +987,7 @@ mod structured;
 use notifications::{SessionWatch, SessionWatchHub};
 mod completion_reply;
 mod observation;
+mod plugin_records;
 mod queue_mutation;
 mod recovery;
 mod store_reads;

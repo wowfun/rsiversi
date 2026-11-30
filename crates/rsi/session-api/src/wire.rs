@@ -67,6 +67,9 @@ pub enum Operation {
     SelectModel,
     MessageFeedback,
     ChangeMessageFeedback,
+    PluginRecords,
+    PluginRecordSegment,
+    AppendPluginRecords,
     Compact,
     CompactStatus,
     CommandStatus,
@@ -113,7 +116,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 73] = [
+    pub const ALL: [Self; 76] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -144,6 +147,9 @@ impl Operation {
         Self::SelectModel,
         Self::MessageFeedback,
         Self::ChangeMessageFeedback,
+        Self::PluginRecords,
+        Self::PluginRecordSegment,
+        Self::AppendPluginRecords,
         Self::Compact,
         Self::CompactStatus,
         Self::CommandStatus,
@@ -236,6 +242,17 @@ impl Operation {
             Self::ChangeMessageFeedback => {
                 ("change-message-feedback", Data, Mutation, 65536, 65536)
             }
+            Self::PluginRecords => ("plugin-records", Data, Read, 8192, 512 * 1024),
+            Self::PluginRecordSegment => {
+                ("plugin-record-segment", Data, Read, 8192, 4 * 1024 * 1024)
+            }
+            Self::AppendPluginRecords => (
+                "append-plugin-records",
+                Data,
+                Mutation,
+                4 * 1024 * 1024,
+                512 * 1024,
+            ),
             Self::CompactStatus => ("compact-status", Data, Read, 8192, 8192),
             Self::Compact => ("compact", Data, Mutation, 8192, 8192),
             Self::ExecuteCommand => ("execute-command", Data, Mutation, 128 * 1024, 8192),

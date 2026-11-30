@@ -16,3 +16,9 @@ strings, not JavaScript numbers. A requested comparison whose scratch has been r
 `Expired`. A running tool can expose a pending review. A completed capture
 appears in the list while its captured changes are available, with any known omissions.
 Reads confer no execution, rollback, staging or restore authority.
+
+Clients parse paged Unified Diff text with `StreamingDiffParser`, retaining only
+the expected byte cursor, active hunk coordinates and at most one incomplete line
+buffer capped at 256 KiB across 64 KiB pages. A single line exceeding 256 KiB
+without a newline transitions the hunk to `LineTooLong` truncation without
+growing the buffer further, resuming normal line framing after the next newline.

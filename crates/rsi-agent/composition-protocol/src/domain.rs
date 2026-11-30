@@ -3,7 +3,7 @@
 use rsi_agent_session_protocol::{
     DomainIdentity, DomainMutationSource, DomainRevision, DomainSnapshot, DomainStateCommit,
     DomainStateUpdate, DomainStateValue, MAXIMUM_DOMAIN_BASELINE_BYTES, MAXIMUM_SESSION_DOMAINS,
-    ReferenceCollector, SessionPermission,
+    PLUGIN_RECORDS_DOMAIN, PluginRecords, ReferenceCollector, SessionPermission,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, fmt, marker::PhantomData, sync::Arc};
@@ -47,6 +47,18 @@ pub enum DomainError {
 }
 
 type Result<T> = std::result::Result<T, DomainError>;
+
+/// Built-in codec for `rsi.plugin-records` so reference maintenance and fork inheritance
+/// remain operational even when external plugin hosts are offline or disabled.
+pub fn plugin_records_domain() -> Result<DomainDefinition<PluginRecords>> {
+    DomainDefinition::new(
+        PluginRecords::domain_identity(),
+        &PluginRecords::default(),
+        PluginRecords::validate,
+        DomainReferencePolicy::Visit(PluginRecords::references),
+    )
+    .map(|definition| definition.with_fork_policy(DomainForkPolicy::Inherit))
+}
 
 /// Codec shared by the permission editor and previously selected execution policy.
 pub fn session_permission_domain() -> Result<DomainDefinition<Option<SessionPermission>>> {
@@ -305,6 +317,17 @@ impl DomainCatalogBuilder {
         }
         Ok(())
     }
+    /// Keeps existing `rsi.plugin-records` state valid across preset changes and offline forks.
+    pub fn retain_plugin_records(&mut self, states: &[DomainSnapshot]) -> Result<()> {
+        if !self.definitions.contains_key(PLUGIN_RECORDS_DOMAIN)
+            && states
+                .iter()
+                .any(|state| state.identity().id() == PLUGIN_RECORDS_DOMAIN)
+        {
+            self.register(plugin_records_domain()?.registration())?;
+        }
+        Ok(())
+    }
     /// Creates one unique empty generation.
     pub fn new() -> Self {
         Self::default()
@@ -439,20 +462,37 @@ impl DomainCatalog {
     /// Returns `Unsupported` for missing versions or `InvalidState` for invalid payloads.
     pub fn validate_snapshot(&self, snapshot: &DomainSnapshot) -> Result<()> {
         let identity = snapshot.identity();
-        let entry = self
+        if let Some(entry) = self
             .inner
             .definitions
             .get(identity.id())
             .filter(|entry| entry.codec.identity() == identity)
-            .ok_or_else(|| DomainError::Unsupported(identity.clone()))?;
-        let references = entry.codec.references(snapshot.state())?;
-        if &references != snapshot.references() {
-            return Err(invalid(
-                identity,
-                "canonical references differ from the owning definition",
-            ));
+        {
+            let references = entry.codec.references(snapshot.state())?;
+            if &references != snapshot.references() {
+                return Err(invalid(
+                    identity,
+                    "canonical references differ from the owning definition",
+                ));
+            }
+            return Ok(());
         }
-        Ok(())
+        if identity == &PluginRecords::domain_identity() {
+            let decoded = PluginRecords::from_snapshot(snapshot)
+                .map_err(|error| invalid(identity, &error.to_string()))?;
+            let mut references = ReferenceCollector::default();
+            decoded
+                .references(&mut references)
+                .map_err(|error| invalid(identity, &error))?;
+            if &references != snapshot.references() {
+                return Err(invalid(
+                    identity,
+                    "canonical references differ from built-in plugin-records definition",
+                ));
+            }
+            return Ok(());
+        }
+        Err(DomainError::Unsupported(identity.clone()))
     }
 
     /// Validates a complete set of borrowed snapshots without importing defaults for missing state.
@@ -661,31 +701,67 @@ impl DomainBaseline {
                 return Err(DomainError::Duplicate(snapshot.identity().id().into()));
             }
             self.catalog.validate_snapshot(snapshot)?;
-            let index = snapshots
+            match snapshots
                 .binary_search_by(|current| current.identity().id().cmp(snapshot.identity().id()))
-                .map_err(|_| DomainError::Unsupported(snapshot.identity().clone()))?;
-            if self.catalog.inner.definitions[snapshot.identity().id()]
-                .codec
-                .fork_policy()
-                == DomainForkPolicy::Inherit
             {
-                snapshots[index] = snapshot.clone();
+                Ok(index) => {
+                    if self
+                        .catalog
+                        .inner
+                        .definitions
+                        .get(snapshot.identity().id())
+                        .is_none_or(|def| def.codec.fork_policy() == DomainForkPolicy::Inherit)
+                    {
+                        snapshots[index] = snapshot.clone();
+                    }
+                }
+                Err(insert_at) if snapshot.identity() == &PluginRecords::domain_identity() => {
+                    snapshots.insert(insert_at, snapshot.clone());
+                }
+                Err(_) => return Err(DomainError::Unsupported(snapshot.identity().clone())),
             }
         }
         let required: std::collections::BTreeSet<_> = inherited
             .iter()
             .filter(|snapshot| {
-                self.catalog.inner.definitions[snapshot.identity().id()]
-                    .codec
-                    .fork_policy()
-                    == DomainForkPolicy::Transform
+                self.catalog
+                    .inner
+                    .definitions
+                    .get(snapshot.identity().id())
+                    .is_some_and(|def| def.codec.fork_policy() == DomainForkPolicy::Transform)
             })
             .map(|snapshot| snapshot.identity().id())
             .collect();
-        if transformed.len() != required.len()
-            || transformed
-                .iter()
-                .any(|proposal| !required.contains(proposal.snapshot().identity().id()))
+        let transformed_for_catalog: Vec<_> = transformed
+            .iter()
+            .filter(|proposal| {
+                proposal.snapshot().identity() != &PluginRecords::domain_identity()
+                    || self.catalog.contains(PLUGIN_RECORDS_DOMAIN)
+            })
+            .cloned()
+            .collect();
+        for proposal in transformed {
+            if proposal.snapshot().identity() == &PluginRecords::domain_identity()
+                && !self.catalog.contains(PLUGIN_RECORDS_DOMAIN)
+            {
+                self.catalog.validate_snapshot(proposal.snapshot())?;
+                match snapshots.binary_search_by(|s| {
+                    s.identity().id().cmp(PLUGIN_RECORDS_DOMAIN)
+                }) {
+                    Ok(idx) => snapshots[idx] = proposal.snapshot().clone(),
+                    Err(idx) => snapshots.insert(idx, proposal.snapshot().clone()),
+                }
+            }
+        }
+        if transformed_for_catalog
+            .iter()
+            .filter(|p| required.contains(p.snapshot().identity().id()))
+            .count()
+            != required.len()
+            || transformed_for_catalog.iter().any(|proposal| {
+                !required.contains(proposal.snapshot().identity().id())
+                    && proposal.snapshot().identity() != &PluginRecords::domain_identity()
+            })
         {
             return Err(DomainError::InvalidState {
                 domain: "fork".into(),
@@ -696,15 +772,17 @@ impl DomainBaseline {
         let mut candidate = self.clone();
         candidate.commit = next;
         for snapshot in inherited {
-            if self.catalog.inner.definitions[snapshot.identity().id()]
-                .codec
-                .fork_policy()
-                == DomainForkPolicy::Inherit
+            if self
+                .catalog
+                .inner
+                .definitions
+                .get(snapshot.identity().id())
+                .is_none_or(|def| def.codec.fork_policy() == DomainForkPolicy::Inherit)
             {
                 candidate.retained.remove(snapshot.identity().id());
             }
         }
-        candidate.apply_batch(transformed)?;
+        candidate.apply_batch(&transformed_for_catalog)?;
         *self = candidate;
         Ok(())
     }

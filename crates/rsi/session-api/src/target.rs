@@ -39,6 +39,9 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::PrepareApplicationCommands
             | Operation::MessageFeedback
             | Operation::ChangeMessageFeedback
+            | Operation::PluginRecords
+            | Operation::PluginRecordSegment
+            | Operation::AppendPluginRecords
             | Operation::Compact
             | Operation::CompactStatus
             | Operation::SelectModel

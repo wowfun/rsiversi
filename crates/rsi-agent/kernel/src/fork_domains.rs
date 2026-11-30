@@ -93,11 +93,31 @@ impl AgentKernel {
         }
         let mut baseline = DomainBaseline::new(composition.domains().clone())
             .map_err(|error| turn_composition_error(error.into()))?;
+        let latest_plugin_records = if !matches!(
+            selection,
+            rsi_agent_session_protocol::ForkTurnSelection::None
+        ) {
+            observation::read_domain_state_page_bounded(
+                &self.inner,
+                source.session_id(),
+                None,
+                Some(rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN),
+            )
+            .await
+            .map_err(turn_store_error)?
+            .states
+            .into_iter()
+            .next()
+            .map(|state| state.snapshot)
+        } else {
+            None
+        };
         if boundary.resolved_terminal_control_seq == 0
             && (matches!(
                 selection,
                 rsi_agent_session_protocol::ForkTurnSelection::None
             ) || source.history_origin().is_none())
+            && latest_plugin_records.is_none()
         {
             return Ok(baseline);
         }
@@ -105,13 +125,32 @@ impl AgentKernel {
         // further fork before its first completed Turn must transform that
         // baseline, never the live state of the currently invoking Turn.
         let control_seq = boundary.resolved_terminal_control_seq.max(1);
-        let inherited = observation::read_domain_states_bounded(
-            &self.inner,
-            source.session_id(),
-            Some(control_seq),
-        )
-        .await
-        .map_err(turn_store_error)?;
+        let mut domains_vec: Vec<rsi_agent_session_protocol::DomainSnapshot> =
+            if boundary.resolved_terminal_control_seq == 0 && source.history_origin().is_none() {
+                Vec::new()
+            } else {
+                observation::read_domain_states_bounded(
+                    &self.inner,
+                    source.session_id(),
+                    Some(control_seq),
+                )
+                .await
+                .map_err(turn_store_error)?
+                .states
+                .into_iter()
+                .map(|state| state.snapshot)
+                .collect()
+            };
+        if let Some(plugin_snap) = latest_plugin_records {
+            match domains_vec.binary_search_by(|s| {
+                s.identity()
+                    .id()
+                    .cmp(rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN)
+            }) {
+                Ok(idx) => domains_vec[idx] = plugin_snap,
+                Err(idx) => domains_vec.insert(idx, plugin_snap),
+            }
+        }
         let cancellation = self.inner.stop_worker.child_token();
         let _close = cancellation.clone().drop_guard();
         let context = ForkTransformContext {
@@ -120,11 +159,7 @@ impl AgentKernel {
             after_seq: boundary.resolved_after_seq,
             through_seq: boundary.resolved_terminal_seq,
             through_control_seq: control_seq,
-            domains: inherited
-                .states
-                .into_iter()
-                .map(|state| state.snapshot)
-                .collect(),
+            domains: domains_vec.into(),
             facts: captured_history::capture(
                 self,
                 source.session_id(),
@@ -150,9 +185,30 @@ impl AgentKernel {
                 }
                 proposals.extend(result);
             }
+            let mut inherited_domains = context.domains.to_vec();
+            let mut retained_fork_cas = Vec::new();
+            if !proposals.iter().any(|proposal| {
+                proposal.snapshot().identity().id()
+                    == rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN
+            }) && let Some(slot) = inherited_domains.iter_mut().find(|snapshot| {
+                snapshot.identity().id() == rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN
+            }) {
+                let (filtered_snapshot, cas_leases) = self
+                    .filter_plugin_records_for_fork(
+                        source.session_id(),
+                        slot,
+                        boundary.resolved_terminal_seq,
+                    )
+                    .await?;
+                *slot = filtered_snapshot;
+                retained_fork_cas = cas_leases;
+            }
             baseline
-                .inherit_transformed(&context.domains, &proposals)
+                .inherit_transformed(&inherited_domains, &proposals)
                 .map_err(|error| turn_composition_error(error.into()))?;
+            if !retained_fork_cas.is_empty() {
+                baseline.retain(Arc::new(retained_fork_cas));
+            }
             Ok(baseline)
         };
         tokio::select! {

@@ -874,6 +874,41 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::MessageFeedbackOutcome> {
         self.call(Operation::ChangeMessageFeedback, &change).await
     }
+    async fn plugin_records(
+        &self,
+    ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::PluginRecordsView> {
+        let view: rsi_agent_session_protocol::PluginRecordsView =
+            self.call(Operation::PluginRecords, &()).await?;
+        view.validate()
+            .map_err(|_| malformed(Operation::PluginRecords))?;
+        Ok(view)
+    }
+    async fn read_plugin_record_segment(
+        &self,
+        request: rsi_agent_session_protocol::PluginRecordSegmentRequest,
+    ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::PluginRecordSegmentPage> {
+        let page: rsi_agent_session_protocol::PluginRecordSegmentPage = self
+            .call(Operation::PluginRecordSegment, &request)
+            .await?;
+        page.validate_for(&request)
+            .map_err(|_| malformed(Operation::PluginRecordSegment))?;
+        Ok(page)
+    }
+    async fn append_plugin_records(
+        &self,
+        request: rsi_agent_session_protocol::AppendPluginRecordsRequest,
+    ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::PluginRecordsAppendOutcome> {
+        request
+            .validate()
+            .map_err(|error| rsi_session_protocol::SessionError::Invalid(error.to_string()))?;
+        let outcome: rsi_agent_session_protocol::PluginRecordsAppendOutcome = self
+            .call(Operation::AppendPluginRecords, &request)
+            .await?;
+        outcome
+            .validate()
+            .map_err(|_| malformed(Operation::AppendPluginRecords))?;
+        Ok(outcome)
+    }
     async fn compact_status(
         &self,
         command: rsi_agent_session_protocol::DomainRequestId,

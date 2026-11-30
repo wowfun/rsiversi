@@ -12,6 +12,12 @@ use rsi_workspace_protocol::WorkspaceKey;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod hunk_parser;
+pub use hunk_parser::{
+    DiffLine, DiffLineKind, DiffStreamEvent, HunkHeader, HunkTruncation, MAXIMUM_DIFF_LINE_BYTES,
+    StreamingDiffParser,
+};
+
 /// Current source authorization, independent of an interval's opaque ID.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

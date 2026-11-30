@@ -111,3 +111,144 @@ fn revocation_preserves_another_capability_and_its_low_label() {
         .unwrap()
     );
 }
+
+fn legacy_dsh_write_sid(path: &Path) -> String {
+    let mut hash = Sha256::new();
+    hash.update(path.to_str().unwrap().as_bytes());
+    let bytes = hash.finalize();
+    let part = |offset| {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) % ((1 << 30) - 1) + 1
+    };
+    format!("S-1-4-{}-{}", part(0), part(4))
+}
+
+fn assert_restricted_token_can_write(capability_sid: &str, directory: &Path, file_name: &str) {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+
+    let cap = sid(capability_sid).unwrap();
+    let restricted = token::restricted(&cap, None).unwrap();
+    // SAFETY: `restricted` is a live primary token; RevertToSelf always runs before scope exit.
+    check(
+        unsafe { ImpersonateLoggedOnUser(restricted.as_raw_handle()) },
+        "ImpersonateLoggedOnUser",
+    )
+    .unwrap();
+    let target = directory.join(file_name);
+    let write_result = std::fs::write(&target, b"confined-ok");
+    // SAFETY: Restores the thread's original process identity unconditionally.
+    let revert_result = check(unsafe { RevertToSelf() }, "RevertToSelf");
+    revert_result.unwrap();
+    write_result.expect("restricted token with granted capability SID must write into workspace");
+    assert_eq!(std::fs::read(&target).unwrap(), b"confined-ok");
+}
+
+#[test]
+fn rsi_write_sid_is_domain_separated_from_legacy_dsh_sid() {
+    let sample = Path::new(r"C:\Workspaces\SampleProject");
+    let dsh = legacy_dsh_write_sid(sample);
+    let rsi_ws = write_sid(sample, false).unwrap();
+    let rsi_tmp = write_sid(sample, true).unwrap();
+    assert_ne!(rsi_ws, dsh);
+    assert_ne!(rsi_ws, rsi_tmp);
+    assert!(rsi_ws.starts_with("S-1-4-"));
+    assert!(rsi_tmp.ends_with("-1"));
+}
+
+#[test]
+#[ignore = "native Windows ACL integration; spawns two child processes sharing dsh-acl-locks"]
+fn windows_concurrent_dsh_and_rsi_acl_lock() {
+    if let Ok(role) = std::env::var("RSI_ACL_CHILD_ROLE") {
+        let dir = PathBuf::from(std::env::var("RSI_ACL_CHILD_DIR").unwrap());
+        let cap_str = match role.as_str() {
+            "dsh" => legacy_dsh_write_sid(&dir),
+            "rsi" => write_sid(&dir, false).unwrap(),
+            other => panic!("unexpected child role: {other}"),
+        };
+        let cap = sid(&cap_str).unwrap();
+        for round in 0..12 {
+            // Grant under `%TEMP%\dsh-acl-locks` byte-zero lock, and on intermediate rounds
+            // also revoke + re-grant under the shared lock to force real cross-process RMW contention.
+            let _ = grant_workspace(&dir, &cap).unwrap();
+            if round < 11 {
+                let _guard = lock(&dir).unwrap();
+                revoke_private(&dir, &cap).unwrap();
+            }
+        }
+        return;
+    }
+
+    let directory = fixture();
+    let path = canonical(directory.path().canonicalize().unwrap());
+    let dsh_sid_str = legacy_dsh_write_sid(&path);
+    let rsi_sid_str = write_sid(&path, false).unwrap();
+    assert_ne!(dsh_sid_str, rsi_sid_str);
+
+    let exe = std::env::current_exe().unwrap();
+    let spawn_worker = |role: &str| {
+        std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "windows::acl::tests::windows_concurrent_dsh_and_rsi_acl_lock",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RSI_ACL_CHILD_ROLE", role)
+            .env("RSI_ACL_CHILD_DIR", &path)
+            .status()
+            .unwrap()
+    };
+
+    let (dsh_status, rsi_status) = std::thread::scope(|scope| {
+        let dsh = scope.spawn(|| spawn_worker("dsh"));
+        let rsi = scope.spawn(|| spawn_worker("rsi"));
+        (dsh.join().unwrap(), rsi.join().unwrap())
+    });
+    assert!(dsh_status.success(), "dsh worker failed: {dsh_status}");
+    assert!(rsi_status.success(), "rsi worker failed: {rsi_status}");
+
+    let dsh_sid = sid(&dsh_sid_str).unwrap();
+    let rsi_sid = sid(&rsi_sid_str).unwrap();
+    let low_sid = sid("S-1-16-4096").unwrap();
+    let current = Security::read(&path).unwrap();
+    assert!(
+        exact(
+            &current,
+            current.dacl,
+            ACCESS_ALLOWED_ACE_TYPE,
+            INHERIT,
+            GRANT_MASK,
+            dsh_sid.0
+        )
+        .unwrap(),
+        "legacy DSH capability ACE was lost under concurrent lock contention"
+    );
+    assert!(
+        exact(
+            &current,
+            current.dacl,
+            ACCESS_ALLOWED_ACE_TYPE,
+            INHERIT,
+            GRANT_MASK,
+            rsi_sid.0
+        )
+        .unwrap(),
+        "RSI capability ACE was lost under concurrent lock contention"
+    );
+    assert!(
+        exact(
+            &current,
+            current.label,
+            SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+            INHERIT,
+            SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+            low_sid.0
+        )
+        .unwrap(),
+        "Low mandatory label must remain installed"
+    );
+
+    // Verify effective restricted-token write access for BOTH capability SIDs!
+    assert_restricted_token_can_write(&dsh_sid_str, &path, "dsh-child.txt");
+    assert_restricted_token_can_write(&rsi_sid_str, &path, "rsi-child.txt");
+}

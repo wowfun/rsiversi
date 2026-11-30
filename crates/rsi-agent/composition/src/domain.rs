@@ -58,6 +58,7 @@ impl DomainStage {
         }
         drop(state);
         builder.retain_permission(seed)?;
+        builder.retain_plugin_records(seed)?;
         builder.finish()
     }
 }

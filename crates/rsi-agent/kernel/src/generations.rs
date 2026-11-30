@@ -560,14 +560,15 @@ pub(super) fn adoption_states(
     let outputs = ToolOutputCatalog::identity();
     let baseline = composition.domains().baseline();
     let mut adoption = Adoption {
-        states: Vec::with_capacity(baseline.len()),
+        states: Vec::with_capacity(baseline.len() + 1),
         updates: Vec::new(),
         removed: current
             .iter()
             .filter(|state| {
-                !baseline
-                    .iter()
-                    .any(|initial| initial.identity().id() == state.snapshot.identity().id())
+                state.snapshot.identity() != &rsi_agent_session_protocol::PluginRecords::domain_identity()
+                    && !baseline
+                        .iter()
+                        .any(|initial| initial.identity().id() == state.snapshot.identity().id())
             })
             .map(|state| state.snapshot.identity().clone())
             .collect(),
@@ -602,6 +603,28 @@ pub(super) fn adoption_states(
         adoption
             .states
             .push(rsi_agent_session_protocol::DomainStateView { revision, snapshot });
+    }
+    if !baseline
+        .iter()
+        .any(|initial| initial.identity().id() == rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN)
+        && let Some(state) = current.iter().find(|state| {
+            state.snapshot.identity()
+                == &rsi_agent_session_protocol::PluginRecords::domain_identity()
+        })
+    {
+        composition
+            .domains()
+            .validate_snapshot(&state.snapshot)
+            .map_err(|error| TurnError::Composition(error.to_string()))?;
+        adoption
+            .states
+            .push(rsi_agent_session_protocol::DomainStateView {
+                revision: state.head.revision,
+                snapshot: state.snapshot.clone(),
+            });
+        adoption
+            .states
+            .sort_by(|a, b| a.snapshot.identity().id().cmp(b.snapshot.identity().id()));
     }
     Ok(adoption)
 }

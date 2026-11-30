@@ -5,7 +5,7 @@ use rsi_agent_session_protocol::{
 };
 
 impl AgentKernel {
-    async fn append_session_control(
+    pub(super) async fn append_session_control(
         &self,
         admission: SubmissionAdmissionLease,
         cut: rsi_agent_store_protocol::StoreSessionWatermarks,
@@ -312,6 +312,29 @@ impl TurnService for AgentKernel {
         Ok(MessageFeedbackOutcome::Saved {
             current: value.map(|value| SavedMessageFeedback { version, value }),
         })
+    }
+
+    async fn plugin_records(
+        &self,
+        id: &SessionId,
+    ) -> TurnResult<rsi_agent_session_protocol::PluginRecordsView> {
+        self.read_plugin_records_view(id).await
+    }
+
+    async fn read_plugin_record_segment(
+        &self,
+        id: &SessionId,
+        request: rsi_agent_session_protocol::PluginRecordSegmentRequest,
+    ) -> TurnResult<rsi_agent_session_protocol::PluginRecordSegmentPage> {
+        self.read_plugin_record_segment_page(id, request).await
+    }
+
+    async fn append_plugin_records(
+        &self,
+        id: &SessionId,
+        request: rsi_agent_session_protocol::AppendPluginRecordsRequest,
+    ) -> TurnResult<rsi_agent_session_protocol::PluginRecordsAppendOutcome> {
+        self.append_plugin_records_serialized(id, request).await
     }
 
     async fn begin_maintenance(

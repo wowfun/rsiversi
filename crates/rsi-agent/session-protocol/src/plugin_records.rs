@@ -1,0 +1,544 @@
+//! Built-in multi-producer CAS envelope (`rsi.plugin-records`) for plugin-owned Session records.
+
+use crate::{
+    DomainIdentity, DomainRequestId, DomainRevision, DomainSnapshot, DomainStateValue,
+    PluginProducerId, ReferenceCollector, Result, SessionError, SessionId, compact_json_len,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Built-in multi-producer plugin records domain identity.
+pub const PLUGIN_RECORDS_DOMAIN: &str = "rsi.plugin-records";
+/// Mechanical codec version of [`PluginRecords`].
+pub const PLUGIN_RECORDS_VERSION: u32 = 1;
+/// Maximum distinct [`PluginProducerId`] entries in one Session.
+pub const MAXIMUM_PLUGIN_PRODUCERS: usize = 16;
+/// Maximum CAS segment bytes owned by a single producer in one Session (`16 MiB`).
+pub const MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum aggregate CAS segment bytes across all producers in one Session (`64 MiB`).
+pub const MAXIMUM_SESSION_PLUGIN_RECORD_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum encoded JSON bytes in a single producer's optional recovery checkpoint (`16 KiB`).
+pub const MAXIMUM_PLUGIN_CHECKPOINT_BYTES: usize = 16 * 1024;
+/// Packing target for ordinary plugin record segments (`256 KiB`).
+pub const PLUGIN_RECORD_SEGMENT_TARGET_BYTES: usize = 256 * 1024;
+/// Maximum individual records in one CAS segment.
+pub const MAXIMUM_PLUGIN_SEGMENT_RECORDS: u64 = 4096;
+/// Maximum segments across all producers in one Session.
+pub const MAXIMUM_PLUGIN_RECORD_SEGMENTS: usize = 256;
+/// Maximum records perproducer in one Session.
+pub const MAXIMUM_PRODUCER_PLUGIN_RECORDS: u64 = 100_000;
+/// Maximum encoded bytes in one individual [`PluginRecord`].
+pub const MAXIMUM_SINGLE_PLUGIN_RECORD_BYTES: usize = 1024 * 1024;
+/// Maximum records in a single append call.
+pub const MAXIMUM_APPEND_PLUGIN_RECORDS: usize = 512;
+
+/// One plugin-owned event anchored to the Session's native Fact sequence.
+#[derive(schemars::JsonSchema, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRecord {
+    /// Non-decreasing native Fact sequence at or before commit (`0` before the first Turn).
+    pub fact_anchor: u64,
+    /// Producer-namespaced record kind (e.g. `"action-cards/decision"`, `"feedback/record"`).
+    pub kind: String,
+    /// Bounded structured JSON payload without implicit Agent CAS/Session edges.
+    #[schemars(with = "serde_json::Value")]
+    pub payload: serde_json::Value,
+}
+
+impl PluginRecord {
+    /// Validates kind identifier, JSON structure, and per-record byte ceiling.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.kind.is_empty()
+            || self.kind.len() > 128
+            || self.kind.starts_with('/')
+            || self.kind.ends_with('/')
+            || self.kind.contains("//")
+            || !self.kind.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/')
+            })
+        {
+            return Err("plugin record kind must be 1..=128 ASCII [A-Za-z0-9._:-/] bytes without empty segments".into());
+        }
+        rsi_ai_protocol::validate_json_structure(&self.payload).map_err(|e| e.to_string())?;
+        let encoded = compact_json_len(self).map_err(|e| e.to_string())?;
+        if encoded > MAXIMUM_SINGLE_PLUGIN_RECORD_BYTES {
+            return Err("plugin record exceeds 1 MiB limit".into());
+        }
+        Ok(())
+    }
+}
+
+/// Encodes a non-empty contiguous batch of [`PluginRecord`] items as canonical CAS segment bytes
+/// and returns `(bytes, sha256_hex)`.
+pub fn encode_plugin_record_segment(
+    records: &[PluginRecord],
+) -> std::result::Result<(Vec<u8>, String), String> {
+    if records.is_empty() || records.len() as u64 > MAXIMUM_PLUGIN_SEGMENT_RECORDS {
+        return Err("plugin record segment count must be within 1..=4096".into());
+    }
+    let mut prev_anchor = 0_u64;
+    for (idx, record) in records.iter().enumerate() {
+        record.validate()?;
+        if idx > 0 && record.fact_anchor < prev_anchor {
+            return Err("plugin record fact_anchor must be non-decreasing".into());
+        }
+        prev_anchor = record.fact_anchor;
+    }
+    let bytes = serde_json::to_vec(records).map_err(|e| e.to_string())?;
+    if bytes.len() > MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES {
+        return Err("plugin record segment exceeds producer byte limit".into());
+    }
+    if bytes.len() > PLUGIN_RECORD_SEGMENT_TARGET_BYTES && records.len() != 1 {
+        return Err("multi-record plugin segment exceeds 256 KiB packing target".into());
+    }
+    let digest = hex::encode(Sha256::digest(&bytes));
+    Ok((bytes, digest))
+}
+
+/// Decodes and validates a CAS segment against its [`PluginRecordSegment`] descriptor.
+pub fn decode_plugin_record_segment(
+    descriptor: &PluginRecordSegment,
+    bytes: &[u8],
+) -> std::result::Result<Vec<PluginRecord>, String> {
+    if bytes.len() as u64 != descriptor.byte_len {
+        return Err("plugin record segment byte length mismatch".into());
+    }
+    let actual_sha = hex::encode(Sha256::digest(bytes));
+    if actual_sha != descriptor.sha256 {
+        return Err("plugin record segment SHA-256 mismatch".into());
+    }
+    let records: Vec<PluginRecord> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if records.len() as u64 != descriptor.count || records.is_empty() {
+        return Err("plugin record segment count mismatch".into());
+    }
+    let mut prev = descriptor.first_fact_anchor;
+    for (idx, record) in records.iter().enumerate() {
+        record.validate()?;
+        if idx == 0 && record.fact_anchor != descriptor.first_fact_anchor {
+            return Err("plugin record segment first_fact_anchor mismatch".into());
+        }
+        if record.fact_anchor < prev {
+            return Err("plugin record segment anchors are not monotone".into());
+        }
+        prev = record.fact_anchor;
+    }
+    if prev != descriptor.last_fact_anchor {
+        return Err("plugin record segment last_fact_anchor mismatch".into());
+    }
+    Ok(records)
+}
+
+/// Immutable CAS segment metadata for one producer's contiguous record range.
+#[derive(schemars::JsonSchema, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRecordSegment {
+    /// First zero-based record index in this producer's stream.
+    pub first: u64,
+    /// Non-zero record count (`1..=4096`).
+    pub count: u64,
+    /// `fact_anchor` of the first record in this segment.
+    pub first_fact_anchor: u64,
+    /// `fact_anchor` of the last record in this segment (`>= first_fact_anchor`).
+    pub last_fact_anchor: u64,
+    /// Lowercase SHA-256 digest of the canonical CAS bytes.
+    pub sha256: String,
+    /// Exact byte length of the canonical CAS object.
+    pub byte_len: u64,
+}
+
+/// Per-producer state inside [`PluginRecords`].
+#[derive(schemars::JsonSchema, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProducerPluginRecords {
+    /// Ordered contiguous CAS segments for this producer.
+    pub segments: Vec<PluginRecordSegment>,
+    /// Explicit referenced `SessionId` edges retained for Store GC and `session/purge`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<SessionId>,
+    /// Optional recovery checkpoint (`<= 16 KiB` encoded JSON).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<DomainStateValue>,
+}
+
+impl ProducerPluginRecords {
+    /// Total record count across all segments of this producer.
+    #[must_use]
+    pub fn record_count(&self) -> u64 {
+        self.segments
+            .last()
+            .map_or(0, |seg| seg.first.saturating_add(seg.count))
+    }
+
+    /// Total CAS segment bytes owned by this producer.
+    #[must_use]
+    pub fn total_bytes(&self) -> u64 {
+        self.segments
+            .iter()
+            .fold(0_u64, |acc, seg| acc.saturating_add(seg.byte_len))
+    }
+}
+
+/// Built-in multi-producer CAS-backed domain state (`rsi.plugin-records` v1).
+#[derive(schemars::JsonSchema, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRecords {
+    /// Sorted map of producer journals (`<= 16` producers).
+    pub producers: BTreeMap<PluginProducerId, ProducerPluginRecords>,
+}
+
+impl PluginRecords {
+    /// Canonical [`DomainIdentity`] (`rsi.plugin-records` v1).
+    #[must_use]
+    pub fn domain_identity() -> DomainIdentity {
+        DomainIdentity::new(PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION)
+            .expect("static plugin-records domain identity")
+    }
+
+    /// Validates producer count, per-producer `16 MiB` / `16 KiB` bounds, session-wide `64 MiB`
+    /// bound, contiguous indices, monotone `fact_anchor` ranges, and explicit references.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        let mut collector = ReferenceCollector::default();
+        self.collect_and_validate(&mut collector)
+    }
+
+    /// Projects all CAS segment digests and explicit `SessionId` edges into `output`.
+    pub fn references(&self, output: &mut ReferenceCollector) -> std::result::Result<(), String> {
+        self.collect_and_validate(output)
+    }
+
+    fn collect_and_validate(
+        &self,
+        output: &mut ReferenceCollector,
+    ) -> std::result::Result<(), String> {
+        if self.producers.len() > MAXIMUM_PLUGIN_PRODUCERS {
+            return Err("plugin-records exceeds 16 producers".into());
+        }
+        let mut total_bytes = 0_u64;
+        let mut total_segments = 0_usize;
+        let mut total_sessions = 0_usize;
+
+        for state in self.producers.values() {
+            if let Some(checkpoint) = &state.checkpoint
+                && checkpoint.encoded_len() > MAXIMUM_PLUGIN_CHECKPOINT_BYTES
+            {
+                return Err("plugin-records producer checkpoint exceeds 16 KiB".into());
+            }
+            let unique_sessions: BTreeSet<_> = state.sessions.iter().collect();
+            if unique_sessions.len() != state.sessions.len() {
+                return Err("duplicate Session reference in plugin-records producer".into());
+            }
+            total_sessions = total_sessions.saturating_add(state.sessions.len());
+            if total_sessions > 64 {
+                return Err("plugin-records Session reference count exceeds 64".into());
+            }
+            for session in &state.sessions {
+                output.session(session)?;
+            }
+
+            let mut cursor = 0_u64;
+            let mut prev_anchor = 0_u64;
+            let mut producer_bytes = 0_u64;
+            for seg in &state.segments {
+                total_segments = total_segments.saturating_add(1);
+                if total_segments > MAXIMUM_PLUGIN_RECORD_SEGMENTS {
+                    return Err("plugin-records total segment count exceeds 256".into());
+                }
+                if seg.first != cursor
+                    || seg.count == 0
+                    || seg.count > MAXIMUM_PLUGIN_SEGMENT_RECORDS
+                    || seg.byte_len == 0
+                    || (seg.byte_len > PLUGIN_RECORD_SEGMENT_TARGET_BYTES as u64 && seg.count != 1)
+                    || seg.first_fact_anchor > seg.last_fact_anchor
+                    || seg.first_fact_anchor < prev_anchor
+                {
+                    return Err(
+                        "plugin-records segment has invalid range, size or anchor order".into(),
+                    );
+                }
+                cursor = cursor
+                    .checked_add(seg.count)
+                    .ok_or("plugin-records cursor overflow")?;
+                if cursor > MAXIMUM_PRODUCER_PLUGIN_RECORDS {
+                    return Err("plugin-records producer record limit exceeded".into());
+                }
+                prev_anchor = seg.last_fact_anchor;
+                producer_bytes = producer_bytes
+                    .checked_add(seg.byte_len)
+                    .ok_or("plugin-records producer byte overflow")?;
+                if producer_bytes > MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES as u64 {
+                    return Err("plugin-records producer exceeds 16 MiB limit".into());
+                }
+                total_bytes = total_bytes
+                    .checked_add(seg.byte_len)
+                    .ok_or("plugin-records session byte overflow")?;
+                if total_bytes > MAXIMUM_SESSION_PLUGIN_RECORD_BYTES as u64 {
+                    return Err("plugin-records session exceeds 64 MiB limit".into());
+                }
+                output.cas(&seg.sha256, seg.byte_len)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Encodes this validated state and its reference edges into a canonical [`DomainSnapshot`].
+    pub fn to_snapshot(&self) -> Result<DomainSnapshot> {
+        let mut references = ReferenceCollector::default();
+        self.references(&mut references)
+            .map_err(SessionError::Invalid)?;
+        let state = DomainStateValue::encode(self)?;
+        Ok(DomainSnapshot::new(Self::domain_identity(), state).with_references(references))
+    }
+
+    /// Decodes and validates [`PluginRecords`] from a [`DomainSnapshot`].
+    pub fn from_snapshot(snapshot: &DomainSnapshot) -> Result<Self> {
+        if snapshot.identity() != &Self::domain_identity() {
+            return Err(SessionError::Invalid(
+                "unexpected domain identity for plugin-records".into(),
+            ));
+        }
+        let decoded: Self = serde_json::from_value(snapshot.state().value().clone())
+            .map_err(|e| SessionError::Invalid(e.to_string()))?;
+        decoded.validate().map_err(SessionError::Invalid)?;
+        Ok(decoded)
+    }
+}
+
+/// Request to append CAS-backed records and/or update checkpoint for one [`PluginProducerId`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppendPluginRecordsRequest {
+    /// Caller-supplied idempotency identity recorded in `domain_requests`.
+    pub request_id: DomainRequestId,
+    /// Owning producer identity.
+    pub producer: PluginProducerId,
+    /// Optional optimistic concurrency check against current `rsi.plugin-records` revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<DomainRevision>,
+    /// Ordered records to append (may be empty if updating `checkpoint` or `sessions` only).
+    #[serde(default)]
+    pub records: Vec<PluginRecord>,
+    /// Additional `SessionId` edges to retain for this producer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<SessionId>,
+    /// Optional replacement recovery checkpoint (`<= 16 KiB`), or `None` to keep existing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<DomainStateValue>,
+}
+
+impl AppendPluginRecordsRequest {
+    /// Validates structural bounds before Session or Store admission.
+    pub fn validate(&self) -> Result<()> {
+        if self.records.is_empty() && self.sessions.is_empty() && self.checkpoint.is_none() {
+            return Err(SessionError::Invalid(
+                "plugin-records append must supply records, sessions or a checkpoint".into(),
+            ));
+        }
+        if self.records.len() > MAXIMUM_APPEND_PLUGIN_RECORDS {
+            return Err(SessionError::Invalid(
+                "plugin-records append exceeds 512 records per call".into(),
+            ));
+        }
+        if self.sessions.len() > 64 {
+            return Err(SessionError::Invalid(
+                "plugin-records append exceeds 64 session references".into(),
+            ));
+        }
+        if let Some(cp) = &self.checkpoint
+            && cp.encoded_len() > MAXIMUM_PLUGIN_CHECKPOINT_BYTES
+        {
+            return Err(SessionError::Invalid(
+                "plugin-records checkpoint exceeds 16 KiB".into(),
+            ));
+        }
+        let mut prev_anchor = 0_u64;
+        for (idx, record) in self.records.iter().enumerate() {
+            record.validate().map_err(SessionError::Invalid)?;
+            if idx > 0 && record.fact_anchor < prev_anchor {
+                return Err(SessionError::Invalid(
+                    "plugin-records append anchors must be non-decreasing".into(),
+                ));
+            }
+            prev_anchor = record.fact_anchor;
+        }
+        Ok(())
+    }
+}
+
+/// Snapshot of `rsi.plugin-records` and its durable coordinates.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRecordsView {
+    /// Current `rsi.plugin-records` revision (`0` when no records have been committed yet).
+    pub revision: DomainRevision,
+    /// Durable Fact sequence of the Session at this read cut.
+    pub durable_fact_seq: u64,
+    /// Decoded multi-producer segment index and checkpoints.
+    pub state: PluginRecords,
+}
+
+impl PluginRecordsView {
+    /// Revalidates structural bounds on a decoded wire view.
+    pub fn validate(&self) -> Result<()> {
+        self.state.validate().map_err(SessionError::Invalid)?;
+        if self.revision.get() == 0 && !self.state.producers.is_empty() {
+            return Err(SessionError::Invalid(
+                "revision zero plugin-records view must be empty".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Outcome of [`AppendPluginRecordsRequest`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginRecordsAppendOutcome {
+    /// Records were durably committed (or replayed from an identical `request_id`).
+    Committed {
+        /// Canonical control sequence of the `DomainStateCommitted` record.
+        control_seq: u64,
+        /// Resulting canonical view.
+        view: PluginRecordsView,
+    },
+    /// `expected_revision` did not match the current head; no mutation was applied.
+    Conflict {
+        /// Current canonical view for caller reconciliation.
+        view: PluginRecordsView,
+    },
+}
+
+impl PluginRecordsAppendOutcome {
+    /// Revalidates a wire reply.
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Committed { control_seq, view } => {
+                if *control_seq == 0 || view.revision.get() == 0 {
+                    return Err(SessionError::Invalid(
+                        "committed plugin-records outcome requires nonzero control and revision"
+                            .into(),
+                    ));
+                }
+                view.validate()
+            }
+            Self::Conflict { view } => view.validate(),
+        }
+    }
+}
+
+/// Read request for one immutable CAS segment of a producer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRecordSegmentRequest {
+    /// Producer identity.
+    pub producer: PluginProducerId,
+    /// Exact `first` offset of the target segment in `ProducerPluginRecords::segments`.
+    pub first: u64,
+}
+
+/// Verified decoded records for one producer segment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRecordSegmentPage {
+    /// Echoed producer identity.
+    pub producer: PluginProducerId,
+    /// Exact segment descriptor.
+    pub segment: PluginRecordSegment,
+    /// Verified records decoded from Agent CAS.
+    pub records: Vec<PluginRecord>,
+}
+
+impl PluginRecordSegmentPage {
+    /// Validates segment consistency on the client.
+    pub fn validate_for(&self, request: &PluginRecordSegmentRequest) -> Result<()> {
+        if self.producer != request.producer
+            || self.segment.first != request.first
+            || self.records.len() as u64 != self.segment.count
+            || self.records.is_empty()
+        {
+            return Err(SessionError::Invalid(
+                "plugin-records segment reply mismatch".into(),
+            ));
+        }
+        let mut prev = self.segment.first_fact_anchor;
+        for (idx, record) in self.records.iter().enumerate() {
+            record.validate().map_err(SessionError::Invalid)?;
+            if idx == 0 && record.fact_anchor != self.segment.first_fact_anchor {
+                return Err(SessionError::Invalid(
+                    "plugin-records segment first anchor mismatch".into(),
+                ));
+            }
+            if record.fact_anchor < prev {
+                return Err(SessionError::Invalid(
+                    "plugin-records segment anchors not monotone".into(),
+                ));
+            }
+            prev = record.fact_anchor;
+        }
+        if prev != self.segment.last_fact_anchor {
+            return Err(SessionError::Invalid(
+                "plugin-records segment last anchor mismatch".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_16_producers_16mib_per_producer_64mib_total_and_16kib_checkpoint() {
+        let mut state = PluginRecords::default();
+        let sha = "a".repeat(64);
+        for i in 0..MAXIMUM_PLUGIN_PRODUCERS {
+            let pid = PluginProducerId::new(format!("producer-{i}")).unwrap();
+            state.producers.insert(
+                pid,
+                ProducerPluginRecords {
+                    segments: vec![PluginRecordSegment {
+                        first: 0,
+                        count: 1,
+                        first_fact_anchor: 0,
+                        last_fact_anchor: 2,
+                        sha256: sha.clone(),
+                        byte_len: 1024,
+                    }],
+                    sessions: vec![],
+                    checkpoint: Some(
+                        DomainStateValue::new(serde_json::json!({"cursor": i})).unwrap(),
+                    ),
+                },
+            );
+        }
+        state.validate().unwrap();
+
+        // 17th producer rejected
+        let extra = PluginProducerId::new("producer-extra").unwrap();
+        state
+            .producers
+            .insert(extra.clone(), ProducerPluginRecords::default());
+        assert!(state.validate().is_err());
+        state.producers.remove(&extra);
+
+        // > 16 KiB checkpoint rejected
+        let first_pid = PluginProducerId::new("producer-0").unwrap();
+        state.producers.get_mut(&first_pid).unwrap().checkpoint =
+            Some(DomainStateValue::new(serde_json::json!("x".repeat(17 * 1024))).unwrap());
+        assert!(state.validate().is_err());
+        state.producers.get_mut(&first_pid).unwrap().checkpoint = None;
+
+        // > 16 MiB single producer rejected
+        state.producers.get_mut(&first_pid).unwrap().segments[0].byte_len =
+            (MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES as u64) + 1;
+        assert!(state.validate().is_err());
+
+        // 5 producers * 14 MiB = 70 MiB > 64 MiB session ceiling rejected
+        for i in 0..5 {
+            let pid = PluginProducerId::new(format!("producer-{i}")).unwrap();
+            state.producers.get_mut(&pid).unwrap().segments[0].byte_len = 14 * 1024 * 1024;
+        }
+        assert!(state.validate().is_err());
+    }
+}

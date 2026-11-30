@@ -1,6 +1,13 @@
 # rsi-session-protocol
 
 The preset view reports the active Agent preset and its editable predecessor.
+
+The attached Session also exposes `plugin_records`, `read_plugin_record_segment`,
+and `append_plugin_records` for the built-in `rsi.plugin-records` CAS domain.
+Idle appends publish an unpublished draft on first write, verify `fact_anchor`
+monotonicity against the durable Fact watermark, store segment bytes in Agent CAS,
+and return the canonical `PluginRecordsAppendReceipt` (with idempotent
+`DomainRequestId` deduplication).
 A draft selection can rebind a blank Header. After publication, an owner may
 select a generation under the observed control revision until the first Turn
 begins. Published selections preserve the original Header and pending messages.

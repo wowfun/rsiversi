@@ -26,11 +26,20 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
 tokio-util.workspace = true
 rsi-api = { path = "../../rsi-api/core" }
 rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
-tokio = { workspace = true, features = ["macros", "rt"] }
+rsi-session = { path = "../session" }
+rsi-agent-context = { path = "../../rsi-agent/context" }
+rsi-agent-composition-protocol = { path = "../../rsi-agent/composition-protocol" }
+rsi-agent-kernel = { path = "../../rsi-agent/kernel" }
+rsi-agent-store-sqlite = { path = "../../rsi-agent/store-sqlite", features = ["test-support"] }
+rsi-media-protocol = { path = "../../rsi-media/protocol" }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true
