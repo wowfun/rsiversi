@@ -44,6 +44,9 @@ mod mailbox_summary;
 #[cfg(any(unix, windows))]
 #[path = "tests/maintenance.rs"]
 mod maintenance;
+#[cfg(any(unix, windows))]
+#[path = "tests/durability_hardening.rs"]
+mod durability_hardening;
 
 #[tokio::test]
 async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
@@ -220,6 +223,7 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
                 .unwrap()
                 .last()
                 .unwrap()
+                .1
                 .query_row("SELECT COUNT(*) FROM cas_objects", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(count, 0, "{step:?} {phase:?}");
@@ -253,6 +257,7 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
                 .unwrap()
                 .last()
                 .unwrap()
+                .1
                 .query_row("SELECT COUNT(*) FROM cas_objects", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(count, 1);
@@ -755,6 +760,58 @@ fn test_fact(sequence: u64) -> SessionFact {
 }
 
 #[tokio::test]
+#[cfg(any(unix, windows))]
+async fn a_maximum_size_fact_seals_and_reads_back_after_reopen() {
+    let root = private_tempdir();
+    let header = test_header("maximum-fact");
+    let first = test_fact(1);
+    let big = SessionFact::new(
+        2,
+        2,
+        SessionFactBody::PluginContextCompacted {
+            turn_id: TurnId::new("turn-1").unwrap(),
+            effect_id: rsi_agent_session_protocol::EffectId::new("effect-max").unwrap(),
+            view_sha256: "a".repeat(64),
+            checkpoint: Box::new(rsi_agent_session_protocol::PluginCheckpoint {
+                plugin: "fixture".into(),
+                through_seq: 1,
+                start: 0,
+                end: 0,
+                message: rsi_ai_protocol::Message::user_text("summary").unwrap(),
+                summary_blocks: None,
+                presentation: Some(serde_json::Value::String(
+                    "x".repeat(MAXIMUM_SESSION_FACT_BYTES - 4096),
+                )),
+            }),
+        },
+    )
+    .unwrap();
+    assert!(
+        big.encoded_len() > 35 * 1024 * 1024,
+        "fixture must exceed 32 MiB to exercise isolated maximum-size segment sealing"
+    );
+    {
+        let store = SqliteStore::open(root.path()).unwrap();
+        store
+            .append(AppendBatch {
+                session_id: header.session_id().clone(),
+                expected_seq: 0,
+                header: Some(header.clone()),
+                facts: vec![first.clone().into(), big.clone().into()],
+            })
+            .await
+            .unwrap();
+    }
+    SqliteStore::verify(root.path()).unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let page = store
+        .read_facts(header.session_id(), 1, 1, MAXIMUM_SESSION_FACT_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(page.facts, vec![big]);
+}
+
+#[tokio::test]
 #[cfg(unix)]
 async fn control_projection_replay_enforces_the_individual_control_bound() {
     let root = private_tempdir();
@@ -904,7 +961,7 @@ fn recent_session_cursor_seeks_both_columns_of_the_ordering_index() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let readers = store.inner.connections.readers.lock().unwrap();
-    let connection = readers.last().unwrap();
+    let connection = &readers.last().unwrap().1;
     let detail = connection
         .query_row(
             "EXPLAIN QUERY PLAN
@@ -925,7 +982,7 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let readers = store.inner.connections.readers.lock().unwrap();
-    let connection = readers.last().unwrap();
+    let connection = &readers.last().unwrap().1;
 
     let ready_messages = connection
         .query_row(
@@ -1129,10 +1186,12 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
         };
         let references = reference_index::Writer::new(&transaction, &batch.session_id).unwrap();
         admit_append(&transaction, &batch, &references).unwrap();
-        append_facts(&writer_root, &transaction, &batch, &references).unwrap();
+        let mut journal = crate::session_log::LogRollbackJournal::new(&writer_root);
+        append_facts(&writer_root, &transaction, &batch, &references, &mut journal).unwrap();
         entered_tx.send(()).unwrap();
         release_rx.recv().unwrap();
         transaction.commit().unwrap();
+        journal.commit();
     });
 
     entered_rx.await.unwrap();
@@ -1164,7 +1223,7 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
     assert_eq!(after.facts.len(), 2);
 
     let readers = store.inner.connections.readers.lock().unwrap();
-    let reader = readers.last().unwrap();
+    let reader = &readers.last().unwrap().1;
     assert_eq!(
         reader
             .query_row("PRAGMA query_only", [], |row| row.get::<_, i64>(0))
@@ -2300,7 +2359,7 @@ async fn cold_activation_replay_reads_the_immutable_header_once() {
     SqliteStore::verify(root.path()).unwrap();
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn test_child_header(parent: &SessionHeader, id: &str) -> SessionHeader {
     parent
         .forked_child(
@@ -3750,6 +3809,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
         READS.set([0; 2]);
+        let mut journal = crate::session_log::LogRollbackJournal::new(root.path());
         let result = apply_atomic_sqlite_append(
             root.path(),
             &transaction,
@@ -3761,11 +3821,13 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
                 facts: vec![test_fact(seq).into()],
                 controls: Vec::new(),
             },
+            &mut journal,
         )
         .unwrap();
         assert_eq!(result.durable_fact_seq, seq);
         reads.push(READS.get());
         transaction.commit().unwrap();
+        journal.commit();
     }
     assert_eq!(reads, [[1, 1], [1, 1]]);
 }

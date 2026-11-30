@@ -1,6 +1,7 @@
-//! Indexed reads of canonical message feedback over `SessionIndex` and `.log.zst`.
+//! Indexed reads of canonical message feedback over `SessionIndex`, `session_index_pages`, and `.log.zst`.
 
-use super::session_log::{self, RawLogRecord, SessionIndex, SessionLogState};
+use super::session_index_pages::{PagedIndexCache, find_feedback_control_seq};
+use super::session_log::{self, RawLogRecord, SessionLogState};
 use super::{
     AgentControlRecord, AgentControlRecordBody, Connection, MAXIMUM_SESSION_FACT_BYTES, Path,
     Result, SessionFact, SessionId, StoreError,
@@ -10,23 +11,23 @@ use std::num::NonZeroU64;
 
 pub(super) fn read_from_state(
     root: &Path,
+    connection: &Connection,
     session: &SessionId,
     state: &SessionLogState,
     staged: &[RawLogRecord],
     message: NonZeroU64,
     through: u64,
 ) -> Result<Option<SavedMessageFeedback>> {
-    let Some(positions) = state.index.message_feedback.get(&message.get()) else {
-        return Ok(None);
-    };
-    let Some(&seq) = positions.iter().rev().find(|&&seq| seq <= through) else {
+    let Some(seq) =
+        find_feedback_control_seq(connection, session, &state.index, message.get(), through)?
+    else {
         return Ok(None);
     };
     let record = read_control_from_state_or_staged(
         root,
+        connection,
         session,
-        &state.index,
-        state.tail_frame.as_deref(),
+        state,
         staged,
         seq,
         MAXIMUM_SESSION_FACT_BYTES,
@@ -54,11 +55,13 @@ pub(super) fn read(
     through: u64,
 ) -> Result<Option<SavedMessageFeedback>> {
     let state = session_log::load_any_session_log_state(db, session)?;
-    read_from_state(root, session, &state, &[], message, through)
+    read_from_state(root, db, session, &state, &[], message, through)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn validate_and_insert(
     root: &Path,
+    connection: &Connection,
     session: &SessionId,
     state: &mut SessionLogState,
     staged_records: &[RawLogRecord],
@@ -69,6 +72,7 @@ pub(super) fn validate_and_insert(
 ) -> Result<()> {
     let current = read_from_state(
         root,
+        connection,
         session,
         state,
         staged_records,
@@ -83,11 +87,13 @@ pub(super) fn validate_and_insert(
         if let Some(in_batch) = batch_facts.iter().find(|fact| fact.seq() == target_seq) {
             return Ok(in_batch.body().is_feedback_target());
         }
+        let mut cache = PagedIndexCache::default();
         let mut facts = session_log::read_facts_admitted(
             root,
+            connection,
             session,
-            &state.index,
-            state.tail_frame.as_deref(),
+            state,
+            &mut cache,
             &[target_seq],
         )?;
         Ok(facts
@@ -105,6 +111,7 @@ pub(super) fn validate_and_insert(
 
 pub(super) fn validate_change_replay(
     root: &Path,
+    connection: &Connection,
     session: &SessionId,
     state: &SessionLogState,
     change: &MessageFeedbackChange,
@@ -123,6 +130,7 @@ pub(super) fn validate_change_replay(
     }
     let current = read_from_state(
         root,
+        connection,
         session,
         state,
         &[],
@@ -134,11 +142,13 @@ pub(super) fn validate_change_replay(
         if target_seq > fact_cut {
             return Ok(false);
         }
+        let mut cache = PagedIndexCache::default();
         let mut facts = session_log::read_facts_admitted(
             root,
+            connection,
             session,
-            &state.index,
-            state.tail_frame.as_deref(),
+            state,
+            &mut cache,
             &[target_seq],
         )?;
         Ok(facts
@@ -149,9 +159,9 @@ pub(super) fn validate_change_replay(
 
 pub(super) fn read_control_from_state_or_staged(
     root: &Path,
+    connection: &Connection,
     session: &SessionId,
-    index: &SessionIndex,
-    tail_frame: Option<&[u8]>,
+    state: &SessionLogState,
     staged: &[RawLogRecord],
     target_seq: u64,
     maximum: usize,
@@ -179,8 +189,16 @@ pub(super) fn read_control_from_state_or_staged(
             return Ok(record);
         }
     }
-    let mut records =
-        session_log::read_controls_admitted(root, session, index, tail_frame, &[target_seq], maximum)?;
+    let mut cache = PagedIndexCache::default();
+    let mut records = session_log::read_controls_admitted(
+        root,
+        connection,
+        session,
+        state,
+        &mut cache,
+        &[target_seq],
+        maximum,
+    )?;
     records
         .pop()
         .map(|(record, _)| record)

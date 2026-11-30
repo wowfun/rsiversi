@@ -1,9 +1,11 @@
+use super::session_index_pages::{PagedIndexCache, visit_fact_metas_backward};
 use super::session_log;
 use super::{
     MAXIMUM_SESSION_FACT_BYTES, Result, SessionId, SqliteStore, StoreError, TransactionBehavior,
     sql_error,
 };
 use rsi_agent_store_protocol::{StoreFactSuffix, validate_suffix_limits};
+use std::ops::ControlFlow;
 
 impl SqliteStore {
     pub(super) async fn fact_suffix(
@@ -38,32 +40,44 @@ impl SqliteStore {
                 encoded_bytes: 0,
                 byte_limited: false,
             };
+            let mut cache = PagedIndexCache::default();
             let mut admitted = Vec::new();
-            let mut cursor = through_seq;
-            while cursor > 0 && admitted.len() < limit {
-                let (meta, _) = state.index.locate_fact(cursor)?;
-                let length = meta.logical_bytes();
-                if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
-                    return Err(StoreError::Corrupt(
-                        "Fact exceeds durable byte bound".into(),
-                    ));
-                }
-                if length > maximum_bytes - suffix.encoded_bytes {
-                    suffix.byte_limited = true;
-                    break;
-                }
-                suffix.encoded_bytes += length;
-                admitted.push((cursor, length));
-                cursor -= 1;
+            if through_seq > 0 && limit > 0 {
+                visit_fact_metas_backward(
+                    &transaction,
+                    &session_id,
+                    &state.index,
+                    &mut cache,
+                    through_seq,
+                    |seq, meta| {
+                        if admitted.len() >= limit {
+                            return Ok(ControlFlow::Break(()));
+                        }
+                        let length = meta.logical_bytes();
+                        if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
+                            return Err(StoreError::Corrupt(
+                                "Fact exceeds durable byte bound".into(),
+                            ));
+                        }
+                        if length > maximum_bytes - suffix.encoded_bytes {
+                            suffix.byte_limited = true;
+                            return Ok(ControlFlow::Break(()));
+                        }
+                        suffix.encoded_bytes += length;
+                        admitted.push((seq, length));
+                        Ok(ControlFlow::Continue(()))
+                    },
+                )?;
             }
             if !admitted.is_empty() {
                 admitted.reverse();
                 let seqs: Vec<u64> = admitted.iter().map(|&(seq, _)| seq).collect();
                 let facts = session_log::read_facts_admitted(
                     &root,
+                    &transaction,
                     &session_id,
-                    &state.index,
-                    state.tail_frame.as_deref(),
+                    &state,
+                    &mut cache,
                     &seqs,
                 )?;
                 for ((seq, length), fact) in admitted.into_iter().zip(facts) {

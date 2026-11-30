@@ -72,61 +72,67 @@ pub(super) fn validate_sqlite_quiescence_guard(
     Ok(None)
 }
 
-fn model_effect_stage(body: &SessionFactBody) -> Option<(&'static str, &str)> {
-    match body {
-        SessionFactBody::ModelIntent { effect_id, .. } => Some(("model_intent", effect_id.as_str())),
-        SessionFactBody::ModelStarted { effect_id, .. } => {
-            Some(("model_started", effect_id.as_str()))
-        }
-        SessionFactBody::ModelAttemptSettled { effect_id, .. } => {
-            Some(("model_attempt_settled", effect_id.as_str()))
-        }
-        _ => None,
-    }
-}
-
-fn ensure_unique_model_effects_for_turn(
-    root: &Path,
+fn validate_and_record_model_effect_and_intent(
+    transaction: &Transaction<'_>,
     session_id: &SessionId,
-    state: &SessionLogState,
-    loaded_turns: &mut BTreeSet<String>,
-    seen: &mut BTreeSet<(String, String, &'static str)>,
+    index: &mut SessionIndex,
+    seen_unopened: &mut BTreeSet<(String, String, u8)>,
     fact: &SessionFact,
 ) -> Result<()> {
-    let Some((stage, effect_id)) = model_effect_stage(fact.body()) else {
-        return Ok(());
-    };
-    let Some(turn_id) = fact.body().turn_id() else {
-        return Ok(());
-    };
-    if loaded_turns.insert(turn_id.to_string())
-        && let Some((turn_ord, turn)) = state.index.find_turn(turn_id.as_str())
-        && turn.accepted_seq <= state.durable_seq
+    if let Some((bit, effect_id)) = session_log::model_effect_bit(fact.body())
+        && let Some(turn_id) = fact.body().turn_id()
     {
-        let mut seqs = Vec::new();
-        for seq in turn.accepted_seq..=state.durable_seq {
-            let (meta, _) = state.index.locate_fact(seq)?;
-            if meta.turn_ord() == Some(turn_ord) {
-                seqs.push(seq);
+        if let Some((global_ord, turn)) = index.find_turn(turn_id.as_str()) {
+            if super::session_index_pages::turn_contains_model_effect(
+                transaction,
+                session_id,
+                index,
+                global_ord,
+                turn,
+                effect_id,
+                bit,
+            )? {
+                return Err(StoreError::Invalid(
+                    "duplicate model effect coordinate".into(),
+                ));
             }
-        }
-        let existing = session_log::read_facts_admitted(
-            root,
+            let (_, turn_mut) = index
+                .find_turn_mut(turn_id.as_str())
+                .expect("located hot turn");
+            *turn_mut
+                .model_effects
+                .entry(effect_id.to_owned())
+                .or_insert(0) |= bit;
+        } else if let Some((global_ord, turn)) = super::session_index_pages::find_turn_anywhere(
+            transaction,
             session_id,
-            &state.index,
-            state.tail_frame.as_deref(),
-            &seqs,
-        )?;
-        for item in existing {
-            if let Some((prev_stage, prev_effect)) = model_effect_stage(item.body()) {
-                seen.insert((turn_id.to_string(), prev_effect.to_owned(), prev_stage));
+            index,
+            turn_id.as_str(),
+        )? {
+            if super::session_index_pages::turn_contains_model_effect(
+                transaction,
+                session_id,
+                index,
+                global_ord,
+                &turn,
+                effect_id,
+                bit,
+            )? || !seen_unopened.insert((turn_id.to_string(), effect_id.to_owned(), bit))
+            {
+                return Err(StoreError::Invalid(
+                    "duplicate model effect coordinate".into(),
+                ));
             }
+        } else if !seen_unopened.insert((turn_id.to_string(), effect_id.to_owned(), bit)) {
+            return Err(StoreError::Invalid(
+                "duplicate model effect coordinate".into(),
+            ));
         }
     }
-    if !seen.insert((turn_id.to_string(), effect_id.to_owned(), stage)) {
-        return Err(StoreError::Invalid(
-            "duplicate model effect coordinate".into(),
-        ));
+    match session_log::intent_purpose(fact.body()) {
+        Some("conversation") => index.conversation_intents.push(fact.seq()),
+        Some("context_compaction") => index.compaction_intents.push(fact.seq()),
+        _ => {}
     }
     Ok(())
 }
@@ -146,11 +152,13 @@ fn validate_and_record_compaction_fact(
         return Ok(());
     };
     let stage = event.stage();
-    if index
-        .command_facts
-        .iter()
-        .any(|entry| entry.command_id == command_id.as_str() && entry.stage == stage)
-    {
+    if super::session_index_pages::command_stage_exists(
+        transaction,
+        session_id,
+        index,
+        command_id.as_str(),
+        stage,
+    )? {
         return Err(StoreError::Invalid("duplicate command effect stage".into()));
     }
     let valid = if let Some(pred_stage) = event.predecessor() {
@@ -244,6 +252,7 @@ pub(super) fn apply_atomic_sqlite_append(
     root: &Path,
     transaction: &Transaction<'_>,
     append: AtomicSessionAppend,
+    journal: &mut session_log::LogRollbackJournal,
 ) -> Result<StoreSessionWatermarks> {
     let references = super::reference_index::Writer::new(transaction, &append.session_id)?;
     let mut state = admit_atomic_session_state(transaction, &append, &references)?;
@@ -260,8 +269,7 @@ pub(super) fn apply_atomic_sqlite_append(
         None
     };
 
-    let mut loaded_effect_turns = BTreeSet::new();
-    let mut seen_model_effects = BTreeSet::new();
+    let mut seen_unopened_effects = BTreeSet::new();
     let mut pending_facts: Vec<(SessionFact, u32, Option<u64>, Option<String>)> =
         Vec::with_capacity(suffix.len());
 
@@ -295,12 +303,11 @@ pub(super) fn apply_atomic_sqlite_append(
             }
         };
 
-        ensure_unique_model_effects_for_turn(
-            root,
+        validate_and_record_model_effect_and_intent(
+            transaction,
             &append.session_id,
-            &state,
-            &mut loaded_effect_turns,
-            &mut seen_model_effects,
+            &mut state.index,
+            &mut seen_unopened_effects,
             fact,
         )?;
         validate_and_record_compaction_fact(
@@ -336,7 +343,7 @@ pub(super) fn apply_atomic_sqlite_append(
             &append.session_id,
             &mut state.index,
             fact,
-            Some(&hex::encode(fact_digest)),
+            Some(&fact_digest),
         )?;
 
         if let Some(domain_facts) = &mut domain_facts {
@@ -469,8 +476,7 @@ pub(super) fn apply_atomic_sqlite_append(
     }
     all_records.extend(control_staged);
 
-    session_log::append_records_to_state(
-        root,
+    let pending_write = session_log::append_records_to_state(
         &append.session_id,
         &state.header_json,
         &mut state.log_bytes,
@@ -484,7 +490,11 @@ pub(super) fn apply_atomic_sqlite_append(
         .controls
         .last()
         .map_or(append.expected_control_seq, AgentControlRecord::seq);
-    let encoded_index = session_log::encode_session_index(&state.index)?;
+    let encoded_index = super::session_index_pages::spill_and_encode_session_index(
+        transaction,
+        &append.session_id,
+        &mut state.index,
+    )?;
     let settled_seq = append
         .controls
         .iter()
@@ -541,6 +551,9 @@ pub(super) fn apply_atomic_sqlite_append(
             &append.controls,
         ),
     )?;
+    if let Some(write) = pending_write {
+        write.flush_to_disk(root, journal)?;
+    }
     Ok(StoreSessionWatermarks {
         session_id: append.session_id,
         durable_fact_seq,
@@ -580,6 +593,7 @@ impl ControlIndexer<'_, '_> {
             AgentControlRecordBody::MessageFeedbackChanged { change } => {
                 super::feedback::validate_and_insert(
                     self.root,
+                    self.transaction,
                     self.session_id,
                     self.state,
                     self.control_staged,
@@ -592,9 +606,12 @@ impl ControlIndexer<'_, '_> {
             AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => {
                 self.insert_message_discarded(predecessor_id, MessageDiscardReason::Replaced)
             }
-            AgentControlRecordBody::QueueMutationRecorded { receipt } => {
-                super::queue::insert(&mut self.state.index, receipt)
-            }
+            AgentControlRecordBody::QueueMutationRecorded { receipt } => super::queue::insert(
+                self.transaction,
+                self.session_id,
+                &mut self.state.index,
+                receipt,
+            ),
             AgentControlRecordBody::ProgramCompletionReserved {
                 activation_id,
                 run_id,
@@ -802,6 +819,7 @@ impl ControlIndexer<'_, '_> {
         }
         let slot = super::queue::acceptance_slot(
             self.root,
+            self.transaction,
             self.session_id,
             self.state,
             self.control_staged,
@@ -933,6 +951,7 @@ impl ControlIndexer<'_, '_> {
             } else {
                 let entry = decode_pending_message_from_row(
                     self.root,
+                    self.transaction,
                     self.session_id,
                     self.state,
                     self.control_staged,
@@ -1269,14 +1288,18 @@ pub(super) fn message_exists_in_state(
     if pending {
         return Ok(true);
     }
-    Ok(index
-        .settled_messages
-        .iter()
-        .any(|entry| entry.message_id == message_id.as_str()))
+    Ok(super::session_index_pages::find_settled_message(
+        connection,
+        session_id,
+        index,
+        message_id.as_str(),
+    )?
+    .is_some())
 }
 
 pub(super) fn decode_pending_message_from_row(
     root: &Path,
+    connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
     staged: &[RawLogRecord],
@@ -1284,9 +1307,9 @@ pub(super) fn decode_pending_message_from_row(
 ) -> Result<StoreAgentMessage> {
     let acceptance = read_control_from_state_or_staged(
         root,
+        connection,
         session_id,
-        &state.index,
-        state.tail_frame.as_deref(),
+        state,
         staged,
         row.accepted_control_seq,
         MAXIMUM_SESSION_FACT_BYTES,
@@ -1312,6 +1335,7 @@ pub(super) fn decode_pending_message_from_row(
 
 pub(super) fn decode_settled_message(
     root: &Path,
+    connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
     staged: &[RawLogRecord],
@@ -1319,9 +1343,9 @@ pub(super) fn decode_settled_message(
 ) -> Result<StoreAgentMessage> {
     let acceptance = read_control_from_state_or_staged(
         root,
+        connection,
         session_id,
-        &state.index,
-        state.tail_frame.as_deref(),
+        state,
         staged,
         entry.accepted_control_seq,
         MAXIMUM_SESSION_FACT_BYTES,
@@ -1334,9 +1358,9 @@ pub(super) fn decode_settled_message(
     } else {
         let settled = read_control_from_state_or_staged(
             root,
+            connection,
             session_id,
-            &state.index,
-            state.tail_frame.as_deref(),
+            state,
             staged,
             entry.settled_control_seq,
             MAXIMUM_SESSION_FACT_BYTES,
@@ -1483,7 +1507,7 @@ pub(super) fn read_pending_message_in_state(
     let Some(row) = read_pending_row(connection, session_id, message_id)? else {
         return Ok(None);
     };
-    decode_pending_message_from_row(root, session_id, state, staged, &row).map(Some)
+    decode_pending_message_from_row(root, connection, session_id, state, staged, &row).map(Some)
 }
 
 pub(super) fn read_message_in_state(
@@ -1499,15 +1523,16 @@ pub(super) fn read_message_in_state(
     {
         return Ok(Some(pending));
     }
-    let Some(settled) = state
-        .index
-        .settled_messages
-        .iter()
-        .find(|entry| entry.message_id == message_id.as_str())
+    let Some(settled) = super::session_index_pages::find_settled_message(
+        connection,
+        session_id,
+        &state.index,
+        message_id.as_str(),
+    )?
     else {
         return Ok(None);
     };
-    decode_settled_message(root, session_id, state, staged, settled).map(Some)
+    decode_settled_message(root, connection, session_id, state, staged, &settled).map(Some)
 }
 
 pub(super) fn ensure_changed(changed: usize, mismatch: &str) -> Result<()> {
@@ -1743,14 +1768,21 @@ pub(super) fn update_turn_index(
     session_id: &SessionId,
     index: &mut SessionIndex,
     fact: &SessionFact,
-    terminal_digest_hex: Option<&str>,
+    terminal_digest: Option<&[u8; 32]>,
 ) -> Result<u32> {
     let Some((role, turn_id)) = rsi_agent_store_protocol::store_fact_turn_role(fact.body()) else {
         return Ok(FactEntryMeta::NO_TURN);
     };
     match role {
         StoreFactTurnRole::Acceptance => {
-            if index.find_turn(turn_id.as_str()).is_some() {
+            if super::session_index_pages::find_turn_anywhere(
+                transaction,
+                session_id,
+                index,
+                turn_id.as_str(),
+            )?
+            .is_some()
+            {
                 return Err(StoreError::Corrupt(role.rejected_message().into()));
             }
             let changed = transaction
@@ -1767,14 +1799,15 @@ pub(super) fn update_turn_index(
             if changed != 1 {
                 return Err(StoreError::Corrupt(role.rejected_message().into()));
             }
-            let ord = u32::try_from(index.turns.len())
-                .map_err(|_| StoreError::Invalid("turn count exceeds u32".into()))?;
+            let ord = index.next_turn_ord()?;
             index.turns.push(IndexedTurn {
                 turn_id: turn_id.to_string(),
                 accepted_seq: fact.seq(),
                 terminal_seq: None,
                 terminal_prefix_sha256: None,
                 terminal_control_seq: None,
+                model_effects: BTreeMap::new(),
+                has_spilled_effects: false,
             });
             Ok(ord)
         }
@@ -1792,7 +1825,7 @@ pub(super) fn update_turn_index(
                 return Err(StoreError::Corrupt(role.rejected_message().into()));
             }
             entry.terminal_seq = Some(fact.seq());
-            entry.terminal_prefix_sha256 = terminal_digest_hex.map(str::to_owned);
+            entry.terminal_prefix_sha256 = terminal_digest.map(hex::encode);
             Ok(u32::try_from(ord).expect("bounded turn ordinal"))
         }
         StoreFactTurnRole::Event => {
@@ -1819,6 +1852,7 @@ pub(super) fn append_facts(
     transaction: &Transaction<'_>,
     batch: &AppendBatch,
     references: &super::reference_index::Writer<'_>,
+    journal: &mut session_log::LogRollbackJournal,
 ) -> Result<u64> {
     let durable_seq = batch
         .facts
@@ -1827,17 +1861,15 @@ pub(super) fn append_facts(
         .seq();
     let mut state = session_log::load_any_session_log_state(transaction, &batch.session_id)?;
     let mut fact_prefix_digest = decode_sha256("Fact-prefix digest", &state.fact_prefix_sha256)?;
-    let mut loaded_effect_turns = BTreeSet::new();
-    let mut seen_model_effects = BTreeSet::new();
+    let mut seen_unopened_effects = BTreeSet::new();
     let mut records = Vec::with_capacity(batch.facts.len());
 
     for fact in &batch.facts {
-        ensure_unique_model_effects_for_turn(
-            root,
+        validate_and_record_model_effect_and_intent(
+            transaction,
             &batch.session_id,
-            &state,
-            &mut loaded_effect_turns,
-            &mut seen_model_effects,
+            &mut state.index,
+            &mut seen_unopened_effects,
             fact,
         )?;
         validate_and_record_compaction_fact(
@@ -1867,8 +1899,7 @@ pub(super) fn append_facts(
         });
     }
 
-    session_log::append_records_to_state(
-        root,
+    let pending_write = session_log::append_records_to_state(
         &batch.session_id,
         &state.header_json,
         &mut state.log_bytes,
@@ -1877,7 +1908,11 @@ pub(super) fn append_facts(
         records,
         false,
     )?;
-    let encoded_index = session_log::encode_session_index(&state.index)?;
+    let encoded_index = super::session_index_pages::spill_and_encode_session_index(
+        transaction,
+        &batch.session_id,
+        &mut state.index,
+    )?;
     let changed = transaction
         .execute(
             "UPDATE sessions
@@ -1902,6 +1937,9 @@ pub(super) fn append_facts(
         return Err(StoreError::Corrupt(
             "SQLite lost a transaction-local append predicate".into(),
         ));
+    }
+    if let Some(write) = pending_write {
+        write.flush_to_disk(root, journal)?;
     }
     let _ = decode_json::<serde_json::Value>;
     Ok(durable_seq)

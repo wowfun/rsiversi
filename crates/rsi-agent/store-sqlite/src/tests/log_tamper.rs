@@ -173,6 +173,8 @@ pub(super) fn rewrite_raw_records(
     let frame0 = compress_frame(&header_frame_raw(&state.header_json)).unwrap();
     out_bytes.extend_from_slice(&frame0);
 
+    let first_ctrl_seq = controls.first().map_or(1, |c| c.seq);
+    let after_last_fact_seq = facts.last().map_or(1, |f| f.seq.saturating_add(1));
     let mut segments = Vec::new();
     for fact in &facts {
         let meta = FactEntryMeta(fact.logical_bytes, fact.turn_ord, fact.acceptance);
@@ -194,7 +196,7 @@ pub(super) fn rewrite_raw_records(
             raw_len: raw.len() as u32,
             first_fact_seq: fact.seq,
             facts: vec![meta],
-            first_control_seq: 0,
+            first_control_seq: first_ctrl_seq,
             controls: Vec::new(),
         });
     }
@@ -216,7 +218,7 @@ pub(super) fn rewrite_raw_records(
             byte_offset,
             byte_len,
             raw_len: raw.len() as u32,
-            first_fact_seq: 0,
+            first_fact_seq: after_last_fact_seq,
             facts: Vec::new(),
             first_control_seq: ctrl.seq,
             controls: vec![meta],
@@ -328,11 +330,18 @@ pub(super) fn append_raw_control(
     let byte_offset = state.log_bytes;
     let byte_len = compressed.len() as u32;
     state.log_bytes += u64::from(byte_len);
+    let next_fact_seq = state
+        .index
+        .segments
+        .last()
+        .map_or(state.index.base_fact_seq + 1, |seg| {
+            seg.first_fact_seq.saturating_add(seg.facts.len() as u64)
+        });
     state.index.segments.push(LogSegmentMeta {
         byte_offset,
         byte_len,
         raw_len: raw.len() as u32,
-        first_fact_seq: 0,
+        first_fact_seq: next_fact_seq,
         facts: Vec::new(),
         first_control_seq: seq,
         controls: vec![meta],

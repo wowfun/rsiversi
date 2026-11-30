@@ -252,6 +252,8 @@ pub fn rewrite_raw_records(
     header_raw.push(b'\n');
     let mut out_bytes = compress_frame(&header_raw);
 
+    let first_ctrl_seq = controls.first().map_or(1, |c| c.seq);
+    let after_last_fact_seq = facts.last().map_or(1, |f| f.seq.saturating_add(1));
     let mut segments = Vec::new();
     for fact in &facts {
         let mut raw = Vec::new();
@@ -272,7 +274,7 @@ pub fn rewrite_raw_records(
             "raw_len": raw.len() as u32,
             "first_fact_seq": fact.seq,
             "facts": [[fact.logical_bytes, fact.turn_ord, fact.acceptance]],
-            "first_control_seq": 0,
+            "first_control_seq": first_ctrl_seq,
         }));
     }
     for ctrl in &controls {
@@ -290,7 +292,7 @@ pub fn rewrite_raw_records(
             "byte_offset": byte_offset,
             "byte_len": byte_len,
             "raw_len": raw.len() as u32,
-            "first_fact_seq": 0,
+            "first_fact_seq": after_last_fact_seq,
             "first_control_seq": ctrl.seq,
             "controls": [[ctrl.fact_seq, ctrl.encoded_bytes]],
         }));

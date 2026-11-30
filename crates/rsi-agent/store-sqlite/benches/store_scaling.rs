@@ -120,10 +120,9 @@ fn parse_counts(value: &str) -> Vec<usize> {
 async fn benchmark_case(fact_count: usize, payload_bytes: usize, shape: Shape) {
     let root = tempfile::tempdir().expect("benchmark root");
     populate(root.path(), fact_count, payload_bytes, shape).await;
-    let database = root.path().join("sessions.sqlite3");
-    let wal = root.path().join("sessions.sqlite3-wal");
-    let db_bytes = file_len(&database);
-    let wal_bytes = file_len(&wal);
+    let footprint = rsi_agent_store_sqlite::store_footprint(root.path()).expect("store footprint");
+    let db_bytes = footprint.db_bytes;
+    let wal_bytes = footprint.wal_bytes;
     let session = SessionId::new("session-000").unwrap();
 
     let fast_open = sample(SAMPLES, || {
@@ -150,7 +149,7 @@ async fn benchmark_case(fact_count: usize, payload_bytes: usize, shape: Shape) {
     }
 
     let copied = tempfile::tempdir().expect("copied benchmark root");
-    std::fs::copy(&database, copied.path().join("sessions.sqlite3")).expect("copy database");
+    let copied_footprint = copy_after_settlement(root.path(), copied.path()).await;
     let cold_open = timed(|| drop(SqliteStore::open(copied.path()).expect("copied open")));
     let copied_store = SqliteStore::open(copied.path()).expect("copied validation open");
     let cold_validation = timed_async(async {
@@ -165,7 +164,13 @@ async fn benchmark_case(fact_count: usize, payload_bytes: usize, shape: Shape) {
 
     println!(
         "case facts={fact_count} payload={payload_bytes} shape={shape:?} db_bytes={db_bytes} \
-         wal_bytes={wal_bytes}"
+         wal_bytes={wal_bytes} log_bytes={} ckpt_bytes={} cas_bytes={} total_bytes={} \
+         backup_total_bytes={}",
+        footprint.log_bytes,
+        footprint.ckpt_bytes,
+        footprint.cas_bytes,
+        footprint.total_bytes,
+        copied_footprint.total_bytes,
     );
     report("warm_fast_open", &fast_open);
     report("warm_first_session_validation", &first_validation);
@@ -290,10 +295,6 @@ fn header(session_id: SessionId) -> SessionHeader {
         .unwrap(),
     )
     .unwrap()
-}
-
-fn file_len(path: &Path) -> u64 {
-    std::fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
 fn timed(operation: impl FnOnce()) -> Duration {
@@ -1029,6 +1030,24 @@ async fn open_after_settlement(root: &Path) -> SqliteStore {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             Err(error) => panic!("benchmark reopen: {error}"),
+        }
+    }
+}
+
+async fn copy_after_settlement(
+    src_root: &Path,
+    dst_root: &Path,
+) -> rsi_agent_store_sqlite::StoreFootprint {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match rsi_agent_store_sqlite::backup_closed_store(src_root, dst_root) {
+            Ok(footprint) => return footprint,
+            Err(rsi_agent_store_protocol::StoreError::WriterLocked)
+                if Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(error) => panic!("benchmark closed backup: {error}"),
         }
     }
 }

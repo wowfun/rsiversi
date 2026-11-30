@@ -1,17 +1,22 @@
 //! Bounded explicit retirement transactions. Live-owner policy belongs to Session.
 
-use super::session_log;
+use super::session_index_pages::{
+    PagedIndexCache, visit_control_metas_forward, visit_fact_metas_forward,
+};
+use super::session_log::{self, ReclaimFileKind};
 use super::{
     BTreeSet, Connection, Digest, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
     Result, SessionId, Sha256, SqliteStore, StoreError, Transaction, TransactionBehavior,
-    async_trait, bounded_text, decode_u64, params, read_session_header_row, reference_index,
-    sql_error, sqlite_u64,
+    async_trait, bounded_text, decode_u64, filesystem, params, read_session_header_row,
+    reference_index, sql_error, sqlite_u64,
 };
 use rsi_agent_session_protocol::ExecutionLocation;
 use rsi_agent_store_protocol::{
     MaintenanceOperationId, PurgeBlocker, PurgePreview, PurgeReceipt, PurgeRequest,
     StoreMaintenance,
 };
+use std::ops::ControlFlow;
+use std::sync::Arc;
 
 impl SqliteStore {
     async fn pending_operations(
@@ -327,6 +332,7 @@ impl StoreMaintenance for SqliteStore {
         }
         let owner = self.inner.clone();
         self.with_writer(move |connection| {
+            let mut journal = session_log::LogRollbackJournal::new(&owner.root);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
@@ -365,7 +371,17 @@ impl StoreMaintenance for SqliteStore {
             let locations = serde_json::to_string(&locations)
                 .map_err(|e| StoreError::Invalid(e.to_string()))?;
             let digest = location_digest(&request, &locations)?;
-            session_log::seal_open_tails_in_tx(&transaction, &owner.root)?;
+            let target_ids: Vec<SessionId> = request
+                .targets
+                .iter()
+                .map(|target| target.session_id.clone())
+                .collect();
+            session_log::seal_target_open_tails_in_tx(
+                &transaction,
+                &owner.root,
+                &target_ids,
+                &mut journal,
+            )?;
             transaction
                 .execute(
                     "INSERT INTO purge_operations(operation_id,request_json,locations_json,locations_sha256,complete,deleted_records,deleted_payload_bytes)
@@ -388,6 +404,7 @@ impl StoreMaintenance for SqliteStore {
                 .retirement_started
                 .store(true, std::sync::atomic::Ordering::Release);
             transaction.commit().map_err(sql_error)?;
+            journal.commit();
             #[cfg(feature = "test-support")]
             if fault == Some(true) {
                 owner
@@ -441,63 +458,179 @@ impl StoreMaintenance for SqliteStore {
         MaintenanceOperationId::new(operation_id)
             .map_err(|e| StoreError::Invalid(e.to_string()))?;
         let operation = operation_id.to_owned();
-        let root = self.inner.root.clone();
-        self.with_writer(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(sql_error)?;
-            let complete = transaction
-                .query_row(
-                    "SELECT complete FROM purge_operations WHERE operation_id=?1",
-                    [&operation],
-                    |row| row.get::<_, bool>(0),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(operation.clone()))?;
-            reference_index::validate_retirement_bindings(&transaction, Some(&operation))?;
-            if complete {
-                return Ok(());
-            }
-            let (records, bytes, to_unlink_logs, to_unlink_ckpts) =
-                delete_batch(&root, &transaction, &operation)?;
-            let remaining = transaction
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id IN (SELECT session_id FROM session_tombstones WHERE operation_id=?1))",
-                    [&operation],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(sql_error)?;
-            transaction
-                .execute(
-                    "UPDATE purge_operations
-                     SET complete=?2, deleted_records=deleted_records+?3, deleted_payload_bytes=deleted_payload_bytes+?4
-                     WHERE operation_id=?1",
-                    params![operation, !remaining, records, bytes],
-                )
-                .map_err(sql_error)?;
-            if !remaining {
-                transaction
-                    .execute(
-                        "UPDATE session_tombstones SET state='purged' WHERE operation_id=?1",
-                        [&operation],
+        let owner = Arc::clone(&self.inner);
+        let phase1_op = operation.clone();
+        let phase1: Option<(Vec<(SessionId, ReclaimFileKind, u64)>, u64)> = self
+            .with_writer(move |connection| {
+                let mut sync = filesystem::SynchronousFullGuard::enter(connection)?;
+                let transaction = sync
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(sql_error)?;
+                let complete = transaction
+                    .query_row(
+                        "SELECT complete FROM purge_operations WHERE operation_id=?1",
+                        [&phase1_op],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .optional()
+                    .map_err(sql_error)?
+                    .ok_or_else(|| StoreError::NotFound(phase1_op.clone()))?;
+                reference_index::validate_retirement_bindings(&transaction, Some(&phase1_op))?;
+                if complete {
+                    return Ok(None);
+                }
+
+                let has_sessions: bool = transaction
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id IN (SELECT session_id FROM session_tombstones WHERE operation_id=?1))",
+                        [&phase1_op],
+                        |row| row.get(0),
                     )
                     .map_err(sql_error)?;
-            }
-            transaction.commit().map_err(sql_error)?;
-            for (session_id, ckpt_gen) in to_unlink_ckpts {
-                session_log::remove_checkpoint_file_best_effort(&root, &session_id, ckpt_gen);
-            }
-            for (session_id, ckpt_gen) in to_unlink_logs {
-                session_log::remove_session_files(&root, &session_id, ckpt_gen)?;
-            }
-            Ok(())
-        })
-        .await?;
+
+                let (records, bytes) = if has_sessions {
+                    delete_batch(&owner.root, &transaction, &phase1_op)?
+                } else {
+                    (0, 0)
+                };
+
+                let pending_files = load_pending_operation_reclamations(&transaction, &phase1_op)?;
+                let remaining_sessions: bool = transaction
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id IN (SELECT session_id FROM session_tombstones WHERE operation_id=?1))",
+                        [&phase1_op],
+                        |row| row.get(0),
+                    )
+                    .map_err(sql_error)?;
+
+                let settled_without_files = !remaining_sessions && pending_files.is_empty();
+                transaction
+                    .execute(
+                        "UPDATE purge_operations
+                         SET complete=?2, deleted_records=deleted_records+?3, deleted_payload_bytes=deleted_payload_bytes+?4
+                         WHERE operation_id=?1",
+                        params![phase1_op, settled_without_files, records, bytes],
+                    )
+                    .map_err(sql_error)?;
+                if settled_without_files {
+                    transaction
+                        .execute(
+                            "UPDATE session_tombstones SET state='purged' WHERE operation_id=?1",
+                            [&phase1_op],
+                        )
+                        .map_err(sql_error)?;
+                }
+                transaction.commit().map_err(sql_error)?;
+
+                if pending_files.is_empty() {
+                    Ok(None)
+                } else {
+                    let target_epoch = owner.advance_catalog_epoch();
+                    Ok(Some((pending_files, target_epoch)))
+                }
+            })
+            .await?;
+
+        if let Some((pending_files, target_epoch)) = phase1 {
+            let phase2_owner = Arc::clone(&self.inner);
+            let files_for_unlink = pending_files.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                phase2_owner.wait_for_readers_past(target_epoch);
+                for (session_id, kind, ckpt_gen) in &files_for_unlink {
+                    session_log::reclaim_session_file(
+                        &phase2_owner.root,
+                        session_id,
+                        *kind,
+                        *ckpt_gen,
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|error| StoreError::Io(format!("purge file reclamation worker failed: {error}")))??;
+
+            let phase3_op = operation.clone();
+            self.with_writer(move |connection| {
+                let transaction = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(sql_error)?;
+                for (session_id, kind, ckpt_gen) in &pending_files {
+                    transaction
+                        .execute(
+                            "DELETE FROM pending_file_reclamations
+                             WHERE session_id=?1 AND file_kind=?2 AND ckpt_gen=?3 AND operation_id=?4",
+                            params![
+                                session_id.as_str(),
+                                kind.as_str(),
+                                sqlite_u64("ckpt_gen", *ckpt_gen)?,
+                                phase3_op,
+                            ],
+                        )
+                        .map_err(sql_error)?;
+                }
+                let still_remaining: bool = transaction
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id IN (SELECT session_id FROM session_tombstones WHERE operation_id=?1))
+                             OR EXISTS(SELECT 1 FROM pending_file_reclamations WHERE operation_id=?1)",
+                        [&phase3_op],
+                        |row| row.get(0),
+                    )
+                    .map_err(sql_error)?;
+                if !still_remaining {
+                    transaction
+                        .execute(
+                            "UPDATE purge_operations SET complete=1 WHERE operation_id=?1",
+                            [&phase3_op],
+                        )
+                        .map_err(sql_error)?;
+                    transaction
+                        .execute(
+                            "UPDATE session_tombstones SET state='purged' WHERE operation_id=?1",
+                            [&phase3_op],
+                        )
+                        .map_err(sql_error)?;
+                }
+                transaction.commit().map_err(sql_error)?;
+                Ok(())
+            })
+            .await?;
+        }
+
         self.purge_status(operation_id)
             .await?
             .ok_or_else(|| StoreError::Corrupt("purge receipt disappeared".into()))
     }
+}
+
+fn load_pending_operation_reclamations(
+    connection: &Connection,
+    operation: &str,
+) -> Result<Vec<(SessionId, ReclaimFileKind, u64)>> {
+    let max_id = i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES)
+        .expect("identifier bound fits SQLite INTEGER");
+    let mut stmt = connection
+        .prepare(
+            "SELECT CASE WHEN length(CAST(session_id AS BLOB)) <= ?2 THEN session_id END,
+                    file_kind, ckpt_gen
+             FROM pending_file_reclamations
+             WHERE operation_id = ?1
+             ORDER BY session_id, file_kind, ckpt_gen",
+        )
+        .map_err(sql_error)?;
+    let mut rows = stmt.query(params![operation, max_id]).map_err(sql_error)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let sid_str = row
+            .get::<_, Option<String>>(0)
+            .map_err(sql_error)?
+            .ok_or_else(|| StoreError::Corrupt("session_id exceeds byte bound".into()))?;
+        let sid = SessionId::new(sid_str).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let kind_str: String = row.get(1).map_err(sql_error)?;
+        let kind = ReclaimFileKind::from_str(&kind_str)?;
+        let ckpt_gen = decode_u64("ckpt_gen", row.get(2).map_err(sql_error)?)?;
+        out.push((sid, kind, ckpt_gen));
+    }
+    Ok(out)
 }
 
 const MAXIMUM_BATCH_PAYLOAD: i64 = 64 * 1024 * 1024 + 256 + 2 * 64;
@@ -510,9 +643,15 @@ const ACTIVE_SECONDARY_TABLES: &[(&str, &str)] = &[
     ("active_activations", ""),
     ("open_turns", "turn_id"),
     ("agent_nodes", ""),
+    ("session_index_pages", "page_seq"),
 ];
 
-fn edge_payload_bytes(transaction: &Transaction<'_>, session: &str, stream: &str, seq: u64) -> Result<i64> {
+fn edge_payload_bytes(
+    transaction: &Transaction<'_>,
+    session: &str,
+    stream: &str,
+    seq: u64,
+) -> Result<i64> {
     transaction
         .prepare_cached(
             "SELECT COALESCE(SUM(length(CAST(session_id AS BLOB))+length(stream)+length(target_kind)+length(CAST(target_id AS BLOB))),0)
@@ -526,9 +665,21 @@ fn edge_payload_bytes(transaction: &Transaction<'_>, session: &str, stream: &str
         .map_err(sql_error)
 }
 
-#[cfg(test)]
-pub(super) fn secondary_deletion_query(table: &str, subkey: &str, len_expr: &str) -> String {
-    if subkey.is_empty() {
+/// Authoritative secondary-table selection query shared between `delete_batch` and query-plan tests.
+pub(super) fn secondary_deletion_sql(table: &str, subkey: &str, len_expr: &str) -> String {
+    if table == "session_index_pages" {
+        format!(
+            "SELECT session_id, {subkey}, {len_expr} FROM {table}
+             WHERE session_id IN (
+                 SELECT t.session_id FROM session_tombstones t
+                 JOIN sessions s ON s.session_id = t.session_id
+                 WHERE t.operation_id=?1 AND t.state='retiring'
+                   AND t.purged_fact_seq = s.durable_seq
+                   AND t.purged_control_seq = s.control_seq
+             )
+             LIMIT ?2"
+        )
+    } else if subkey.is_empty() {
         format!(
             "SELECT session_id, '', {len_expr} FROM {table}
              WHERE session_id IN (SELECT session_id FROM session_tombstones WHERE operation_id=?1 AND state='retiring')
@@ -543,74 +694,90 @@ pub(super) fn secondary_deletion_query(table: &str, subkey: &str, len_expr: &str
     }
 }
 
-fn delete_batch(
-    root: &Path,
+enum SubkeyValue {
+    None,
+    Text(String),
+    Int(i64),
+}
+
+fn drain_secondary_table(
     transaction: &Transaction<'_>,
     operation: &str,
-) -> Result<(i64, i64, Vec<(SessionId, u64)>, Vec<(SessionId, u64)>)> {
-    let mut removed = 0_i64;
-    let mut bytes = 0_i64;
-    let mut to_unlink_logs = Vec::new();
-    let mut to_unlink_ckpts = Vec::new();
-
-    for &(table, subkey) in ACTIVE_SECONDARY_TABLES {
-        let len_expr = payload_expression(transaction, table)?;
-        let select_sql = if subkey.is_empty() {
-            format!(
-                "SELECT session_id, '', {len_expr} FROM {table}
-                 WHERE session_id IN (SELECT session_id FROM session_tombstones WHERE operation_id=?1 AND state='retiring')
-                 LIMIT ?2"
-            )
-        } else {
-            format!(
-                "SELECT session_id, {subkey}, {len_expr} FROM {table}
-                 WHERE session_id IN (SELECT session_id FROM session_tombstones WHERE operation_id=?1 AND state='retiring')
-                 LIMIT ?2"
-            )
-        };
-        let mut stmt = transaction.prepare(&select_sql).map_err(sql_error)?;
-        let mut rows = stmt
-            .query(params![operation, 512 - removed])
-            .map_err(sql_error)?;
-        let mut keys = Vec::new();
-        let mut full = false;
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            let row_len = row.get::<_, i64>(2).map_err(sql_error)?;
-            if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&row_len) {
-                return Err(StoreError::Corrupt(
-                    "purge record exceeds stored payload bound".into(),
-                ));
-            }
-            if bytes + row_len > MAXIMUM_BATCH_PAYLOAD {
-                full = true;
-                break;
-            }
-            keys.push((
-                bounded_text(row, 0, 256).map_err(sql_error)?,
-                bounded_text(row, 1, 256).map_err(sql_error)?,
+    table: &str,
+    subkey: &str,
+    removed: &mut i64,
+    bytes: &mut i64,
+) -> Result<bool> {
+    if *removed >= 512 {
+        return Ok(true);
+    }
+    let len_expr = payload_expression(transaction, table)?;
+    let select_sql = secondary_deletion_sql(table, subkey, &len_expr);
+    let mut stmt = transaction.prepare(&select_sql).map_err(sql_error)?;
+    let mut rows = stmt
+        .query(params![operation, 512 - *removed])
+        .map_err(sql_error)?;
+    let mut keys = Vec::new();
+    let mut full = false;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let row_len = row.get::<_, i64>(2).map_err(sql_error)?;
+        if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&row_len) {
+            return Err(StoreError::Corrupt(
+                "purge record exceeds stored payload bound".into(),
             ));
-            bytes += row_len;
-            removed += 1;
         }
-        drop(rows);
-        drop(stmt);
-        if !keys.is_empty() {
-            let delete_sql = if subkey.is_empty() {
-                format!("DELETE FROM {table} WHERE session_id=?1")
-            } else {
-                format!("DELETE FROM {table} WHERE session_id=?1 AND {subkey}=?2")
-            };
-            let mut del = transaction.prepare(&delete_sql).map_err(sql_error)?;
-            for (sid, skey) in keys {
-                if subkey.is_empty() {
+        if *bytes + row_len > MAXIMUM_BATCH_PAYLOAD {
+            full = true;
+            break;
+        }
+        let sid = bounded_text(row, 0, 256).map_err(sql_error)?;
+        let skey = if subkey.is_empty() {
+            SubkeyValue::None
+        } else if subkey == "page_seq" {
+            let v: i64 = row.get(1).map_err(sql_error)?;
+            let _ = decode_u64("page_seq", v)?;
+            SubkeyValue::Int(v)
+        } else {
+            SubkeyValue::Text(bounded_text(row, 1, 256).map_err(sql_error)?)
+        };
+        keys.push((sid, skey));
+        *bytes += row_len;
+        *removed += 1;
+    }
+    drop(rows);
+    drop(stmt);
+    if !keys.is_empty() {
+        let delete_sql = if subkey.is_empty() {
+            format!("DELETE FROM {table} WHERE session_id=?1")
+        } else {
+            format!("DELETE FROM {table} WHERE session_id=?1 AND {subkey}=?2")
+        };
+        let mut del = transaction.prepare(&delete_sql).map_err(sql_error)?;
+        for (sid, skey) in keys {
+            match skey {
+                SubkeyValue::None => {
                     del.execute([sid]).map_err(sql_error)?;
-                } else {
-                    del.execute(params![sid, skey]).map_err(sql_error)?;
+                }
+                SubkeyValue::Text(val) => {
+                    del.execute(params![sid, val]).map_err(sql_error)?;
+                }
+                SubkeyValue::Int(val) => {
+                    del.execute(params![sid, val]).map_err(sql_error)?;
                 }
             }
         }
-        if full || removed == 512 {
-            return Ok((removed, bytes, to_unlink_logs, to_unlink_ckpts));
+    }
+    Ok(full || *removed == 512)
+}
+
+#[allow(clippy::too_many_lines)]
+fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> Result<(i64, i64)> {
+    let mut removed = 0_i64;
+    let mut bytes = 0_i64;
+
+    for &(table, subkey) in ACTIVE_SECONDARY_TABLES {
+        if drain_secondary_table(transaction, operation, table, subkey, &mut removed, &mut bytes)? {
+            return Ok((removed, bytes));
         }
     }
 
@@ -645,7 +812,7 @@ fn delete_batch(
         let id = SessionId::new(&id_str).map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let mut purged_fact = decode_u64("purged Fact cursor", purged_fact_i64)?;
         let mut purged_control = decode_u64("purged control cursor", purged_control_i64)?;
-        let mut ckpt_gen = decode_u64("checkpoint generation", ckpt_gen_i64)?;
+        let ckpt_gen = decode_u64("checkpoint generation", ckpt_gen_i64)?;
         if ckpt_gen > 0 && removed < 512 && !full {
             let ckpt_encoded = decode_u64(
                 "checkpoint encoded bytes",
@@ -675,104 +842,144 @@ fn delete_batch(
                         [&id_str],
                     )
                     .map_err(sql_error)?;
-                to_unlink_ckpts.push((id.clone(), ckpt_gen));
-                ckpt_gen = 0;
+                transaction
+                    .execute(
+                        "INSERT OR IGNORE INTO pending_file_reclamations
+                            (session_id, file_kind, ckpt_gen, operation_id)
+                         VALUES (?1, 'ckpt', ?2, ?3)",
+                        params![
+                            &id_str,
+                            sqlite_u64("checkpoint generation", ckpt_gen)?,
+                            operation,
+                        ],
+                    )
+                    .map_err(sql_error)?;
                 bytes += ckpt_bytes;
                 removed += 1;
             }
         }
         let state = session_log::load_any_session_log_state(transaction, &id)?;
+        let mut cache = PagedIndexCache::default();
 
-        while purged_fact < state.durable_seq && removed < 512 && !full {
-            let chunk_limit = ((512 - removed) as u64).min(state.durable_seq - purged_fact);
-            let seqs: Vec<u64> = ((purged_fact + 1)..=(purged_fact + chunk_limit)).collect();
-            let facts = session_log::read_facts_admitted(
-                root,
+        if purged_fact < state.durable_seq && removed < 512 && !full {
+            let mut admitted_facts: Vec<(u64, i64)> = Vec::new();
+            visit_fact_metas_forward(
+                transaction,
                 &id,
                 &state.index,
-                state.tail_frame.as_deref(),
-                &seqs,
+                &mut cache,
+                purged_fact + 1,
+                state.durable_seq,
+                |seq, meta| {
+                    let item_bytes = i64::try_from(meta.logical_bytes())
+                        .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
+                        .saturating_add(edge_payload_bytes(transaction, &id_str, "fact", seq)?);
+                    if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
+                        return Err(StoreError::Corrupt(
+                            "purge Fact exceeds stored payload bound".into(),
+                        ));
+                    }
+                    if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
+                        full = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    admitted_facts.push((seq, item_bytes));
+                    bytes += item_bytes;
+                    removed += 1;
+                    if removed == 512 {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    Ok(ControlFlow::Continue(()))
+                },
             )?;
-            for fact in facts {
-                let seq = fact.seq();
-                let item_bytes = i64::try_from(fact.encoded_len()).unwrap_or(MAXIMUM_BATCH_PAYLOAD)
-                    + edge_payload_bytes(transaction, &id_str, "fact", seq)?;
-                if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
-                    return Err(StoreError::Corrupt(
-                        "purge Fact exceeds stored payload bound".into(),
-                    ));
-                }
-                if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
-                    full = true;
-                    break;
-                }
-                let expected = reference_index::verify_fact(transaction, &id, &fact)?;
-                let deleted_edges = transaction
-                    .prepare_cached(
-                        "DELETE FROM reference_edges WHERE session_id=?1 AND stream='fact' AND seq=?2",
-                    )
-                    .map_err(sql_error)?
-                    .execute(params![&id_str, sqlite_u64("Fact sequence", seq)?])
-                    .map_err(sql_error)?;
-                if deleted_edges as u64 != expected {
-                    return Err(StoreError::Corrupt(
-                        "extra reference edges on the selected record".into(),
-                    ));
-                }
-                purged_fact = seq;
-                bytes += item_bytes;
-                removed += 1;
-                if removed == 512 {
-                    break;
+            if !admitted_facts.is_empty() {
+                let seqs: Vec<u64> = admitted_facts.iter().map(|&(seq, _)| seq).collect();
+                let facts = session_log::read_facts_admitted(
+                    root,
+                    transaction,
+                    &id,
+                    &state,
+                    &mut cache,
+                    &seqs,
+                )?;
+                for fact in facts {
+                    let seq = fact.seq();
+                    let expected = reference_index::verify_fact(transaction, &id, &fact)?;
+                    let deleted_edges = transaction
+                        .prepare_cached(
+                            "DELETE FROM reference_edges WHERE session_id=?1 AND stream='fact' AND seq=?2",
+                        )
+                        .map_err(sql_error)?
+                        .execute(params![&id_str, sqlite_u64("Fact sequence", seq)?])
+                        .map_err(sql_error)?;
+                    if deleted_edges as u64 != expected {
+                        return Err(StoreError::Corrupt(
+                            "extra reference edges on the selected record".into(),
+                        ));
+                    }
+                    purged_fact = seq;
                 }
             }
         }
 
-        while purged_control < state.control_seq && removed < 512 && !full {
-            let chunk_limit =
-                ((512 - removed) as u64).min(state.control_seq - purged_control);
-            let seqs: Vec<u64> =
-                ((purged_control + 1)..=(purged_control + chunk_limit)).collect();
-            let controls = session_log::read_controls_admitted(
-                root,
+        if purged_control < state.control_seq && removed < 512 && !full {
+            let mut admitted_controls: Vec<(u64, i64)> = Vec::new();
+            visit_control_metas_forward(
+                transaction,
                 &id,
                 &state.index,
-                state.tail_frame.as_deref(),
-                &seqs,
-                MAXIMUM_STORE_CONTROL_PAGE_BYTES,
+                &mut cache,
+                purged_control + 1,
+                state.control_seq,
+                |seq, meta| {
+                    let item_bytes = i64::try_from(meta.encoded_bytes())
+                        .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
+                        .saturating_add(edge_payload_bytes(transaction, &id_str, "control", seq)?);
+                    if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
+                        return Err(StoreError::Corrupt(
+                            "purge control exceeds stored payload bound".into(),
+                        ));
+                    }
+                    if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
+                        full = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    admitted_controls.push((seq, item_bytes));
+                    bytes += item_bytes;
+                    removed += 1;
+                    if removed == 512 {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    Ok(ControlFlow::Continue(()))
+                },
             )?;
-            for (control, _) in controls {
-                let seq = control.seq();
-                let item_bytes =
-                    i64::try_from(control.encoded_len()).unwrap_or(MAXIMUM_BATCH_PAYLOAD)
-                        + edge_payload_bytes(transaction, &id_str, "control", seq)?;
-                if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
-                    return Err(StoreError::Corrupt(
-                        "purge control exceeds stored payload bound".into(),
-                    ));
-                }
-                if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
-                    full = true;
-                    break;
-                }
-                let expected = reference_index::verify_control(transaction, &id, &control)?;
-                let deleted_edges = transaction
-                    .prepare_cached(
-                        "DELETE FROM reference_edges WHERE session_id=?1 AND stream='control' AND seq=?2",
-                    )
-                    .map_err(sql_error)?
-                    .execute(params![&id_str, sqlite_u64("control sequence", seq)?])
-                    .map_err(sql_error)?;
-                if deleted_edges as u64 != expected {
-                    return Err(StoreError::Corrupt(
-                        "extra reference edges on the selected record".into(),
-                    ));
-                }
-                purged_control = seq;
-                bytes += item_bytes;
-                removed += 1;
-                if removed == 512 {
-                    break;
+            if !admitted_controls.is_empty() {
+                let seqs: Vec<u64> = admitted_controls.iter().map(|&(seq, _)| seq).collect();
+                let controls = session_log::read_controls_admitted(
+                    root,
+                    transaction,
+                    &id,
+                    &state,
+                    &mut cache,
+                    &seqs,
+                    MAXIMUM_STORE_CONTROL_PAGE_BYTES,
+                )?;
+                for (control, _) in controls {
+                    let seq = control.seq();
+                    let expected = reference_index::verify_control(transaction, &id, &control)?;
+                    let deleted_edges = transaction
+                        .prepare_cached(
+                            "DELETE FROM reference_edges WHERE session_id=?1 AND stream='control' AND seq=?2",
+                        )
+                        .map_err(sql_error)?
+                        .execute(params![&id_str, sqlite_u64("control sequence", seq)?])
+                        .map_err(sql_error)?;
+                    if deleted_edges as u64 != expected {
+                        return Err(StoreError::Corrupt(
+                            "extra reference edges on the selected record".into(),
+                        ));
+                    }
+                    purged_control = seq;
                 }
             }
         }
@@ -792,50 +999,87 @@ fn delete_batch(
             && purged_control == state.control_seq
             && removed < 512
             && !full
+            && drain_secondary_table(
+                transaction,
+                operation,
+                "session_index_pages",
+                "page_seq",
+                &mut removed,
+                &mut bytes,
+            )?
         {
-            let header_bytes = i64::try_from(state.header_json.len())
-                .unwrap_or(MAXIMUM_BATCH_PAYLOAD)
-                + edge_payload_bytes(transaction, &id_str, "header", 0)?;
-            if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&header_bytes) {
-                return Err(StoreError::Corrupt(
-                    "purge header exceeds stored payload bound".into(),
-                ));
-            }
-            if bytes + header_bytes > MAXIMUM_BATCH_PAYLOAD {
-                full = true;
-            } else {
-                let expected =
-                    reference_index::verify_encoded(transaction, &id, "header", 0, &state.header_json)?;
-                let extra: bool = transaction
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM reference_edges WHERE session_id=?1 AND (stream!='header' OR seq!=0))",
-                        [&id_str],
-                        |row| row.get(0),
-                    )
-                    .map_err(sql_error)?;
-                if extra {
+            full = true;
+        }
+
+        if purged_fact == state.durable_seq
+            && purged_control == state.control_seq
+            && removed < 512
+            && !full
+        {
+            let pages_left: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM session_index_pages WHERE session_id=?1)",
+                    [&id_str],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)?;
+            if !pages_left {
+                let header_bytes = i64::try_from(state.header_json.len())
+                    .unwrap_or(MAXIMUM_BATCH_PAYLOAD)
+                    + edge_payload_bytes(transaction, &id_str, "header", 0)?;
+                if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&header_bytes) {
                     return Err(StoreError::Corrupt(
-                        "extra retiring reference coverage".into(),
+                        "purge header exceeds stored payload bound".into(),
                     ));
                 }
-                let deleted_edges = transaction
-                    .prepare_cached(
-                        "DELETE FROM reference_edges WHERE session_id=?1 AND stream='header' AND seq=0",
-                    )
-                    .map_err(sql_error)?
-                    .execute([&id_str])
-                    .map_err(sql_error)?;
-                if deleted_edges as u64 != expected {
-                    return Err(StoreError::Corrupt(
-                        "extra reference edges on the selected record".into(),
-                    ));
+                if bytes + header_bytes > MAXIMUM_BATCH_PAYLOAD {
+                    full = true;
+                } else {
+                    let expected = reference_index::verify_encoded(
+                        transaction,
+                        &id,
+                        "header",
+                        0,
+                        &state.header_json,
+                    )?;
+                    let extra: bool = transaction
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM reference_edges WHERE session_id=?1 AND (stream!='header' OR seq!=0))",
+                            [&id_str],
+                            |row| row.get(0),
+                        )
+                        .map_err(sql_error)?;
+                    if extra {
+                        return Err(StoreError::Corrupt(
+                            "extra retiring reference coverage".into(),
+                        ));
+                    }
+                    let deleted_edges = transaction
+                        .prepare_cached(
+                            "DELETE FROM reference_edges WHERE session_id=?1 AND stream='header' AND seq=0",
+                        )
+                        .map_err(sql_error)?
+                        .execute([&id_str])
+                        .map_err(sql_error)?;
+                    if deleted_edges as u64 != expected {
+                        return Err(StoreError::Corrupt(
+                            "extra reference edges on the selected record".into(),
+                        ));
+                    }
+                    transaction
+                        .execute("DELETE FROM sessions WHERE session_id=?1", [&id_str])
+                        .map_err(sql_error)?;
+                    transaction
+                        .execute(
+                            "INSERT OR IGNORE INTO pending_file_reclamations
+                                (session_id, file_kind, ckpt_gen, operation_id)
+                             VALUES (?1, 'log', 0, ?2)",
+                            params![&id_str, operation],
+                        )
+                        .map_err(sql_error)?;
+                    bytes += header_bytes;
+                    removed += 1;
                 }
-                transaction
-                    .execute("DELETE FROM sessions WHERE session_id=?1", [&id_str])
-                    .map_err(sql_error)?;
-                to_unlink_logs.push((id, ckpt_gen));
-                bytes += header_bytes;
-                removed += 1;
             }
         }
 
@@ -849,7 +1093,7 @@ fn delete_batch(
             "unfinished purge made no progress".into(),
         ));
     }
-    Ok((removed, bytes, to_unlink_logs, to_unlink_ckpts))
+    Ok((removed, bytes))
 }
 
 fn payload_expression(connection: &Connection, table: &str) -> Result<String> {

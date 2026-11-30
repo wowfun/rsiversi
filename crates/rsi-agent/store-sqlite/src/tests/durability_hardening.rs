@@ -1,0 +1,721 @@
+use super::*;
+use crate::session_index_pages::TestSpillThresholdGuard;
+use crate::session_log::{session_checkpoint_path, session_digest_hex, session_log_path};
+use rsi_agent_session_protocol::{
+    EffectId, EvidenceUnavailable, ForkPoint, ForkTurnSelection, ModelPurpose, RequestEvidence,
+    ToolOrigin, TurnOutcome,
+};
+use rsi_agent_store_protocol::{
+    MaintenanceOperationId, PurgeRequest, PurgeTarget, StoreMaintenance as _,
+};
+use rsi_ai_protocol::{AiCapability, PreparedCallSnapshot, RetryPolicy};
+use rsi_tools_protocol::{ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity};
+use std::sync::atomic::Ordering;
+
+fn large_tool_result_fact(seq: u64, turn_id: &TurnId, effect: &str, bytes: usize) -> SessionFact {
+    SessionFact::new(
+        seq,
+        seq,
+        SessionFactBody::ToolResult {
+            turn_id: turn_id.clone(),
+            effect_id: EffectId::new(effect).unwrap(),
+            identity: ToolResultIdentity::new(
+                "owner",
+                effect,
+                format!("call-{effect}"),
+                "a".repeat(64),
+            )
+            .unwrap(),
+            result: ToolResult {
+                content: vec![ToolContent::Text {
+                    text: "z".repeat(bytes),
+                }],
+                value: serde_json::Value::Null,
+                spills: Vec::new(),
+                is_error: false,
+                metadata: None,
+                concludes_turn: false,
+                enforcement: Vec::new(),
+                additional_contexts: Vec::new(),
+            },
+            conclusion: None,
+        },
+    )
+    .unwrap()
+}
+
+fn tool_intent_fact(seq: u64, turn_id: &TurnId, effect: &str) -> SessionFact {
+    SessionFact::new(
+        seq,
+        seq,
+        SessionFactBody::ToolIntent {
+            turn_id: turn_id.clone(),
+            effect_id: EffectId::new(effect).unwrap(),
+            origin: ToolOrigin::Model {
+                effect_id: EffectId::new("model-0").unwrap(),
+            },
+            program_role: ToolProgramRole::Unavailable,
+            identity: ToolResultIdentity::new(
+                "owner",
+                effect,
+                format!("call-{effect}"),
+                "a".repeat(64),
+            )
+            .unwrap(),
+            name: "echo".into(),
+            arguments: serde_json::json!({}),
+            approval: None,
+            parallel_safe: true,
+        },
+    )
+    .unwrap()
+}
+
+/// R4 + R5: Multi-session `commit_agent` rollback cleans up uncommitted sealed `.log.zst` bytes
+/// so offline `SqliteStore::verify` succeeds without manual intervention, and crash-orphaned
+/// `.intent` files reconcile excess uncommitted bytes while rejecting truncated committed prefixes.
+#[tokio::test]
+async fn rollback_and_crash_intents_reconcile_uncommitted_log_bytes_without_masking_truncation() {
+    let root = private_tempdir();
+    let header_a = test_header("rollback-session-a");
+    let header_b = test_child_header(&header_a, "rollback-session-b");
+    let id_a = header_a.session_id().clone();
+    let id_b = header_b.session_id().clone();
+    let turn_a = TurnId::new("turn-1").unwrap();
+
+    // 1. Multi-session commit within one Agent tree where Session A seals > 32 KiB (creating a
+    //    `.log.zst` file at `prev_log_bytes == 0`) and Session B fails after Session A extended its log!
+    {
+        let store = SqliteStore::open(root.path()).unwrap();
+        let err = store
+            .commit_agent(AtomicAgentCommit {
+                sessions: vec![
+                    AtomicSessionAppend {
+                        session_id: id_a.clone(),
+                        expected_fact_seq: 0,
+                        expected_control_seq: 0,
+                        header: Some(header_a.clone()),
+                        facts: vec![
+                            test_fact(1).into(),
+                            large_tool_result_fact(2, &turn_a, "eff-1", 40 * 1024).into(),
+                        ],
+                        controls: Vec::new(),
+                    },
+                    AtomicSessionAppend {
+                        session_id: id_b.clone(),
+                        expected_fact_seq: 99, // forces failure after Session A extended its log
+                        expected_control_seq: 0,
+                        header: None,
+                        facts: vec![test_fact(100).into()],
+                        controls: Vec::new(),
+                    },
+                ],
+                required_active_activations: Vec::new(),
+                quiescent_descendants_of: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::Conflict { .. } | StoreError::NotFound(_)),
+            "unexpected commit_agent error: {err:?}"
+        );
+    }
+    assert!(
+        !session_log_path(root.path(), &id_a).exists(),
+        "rollback at prev_log_bytes == 0 must remove the uncommitted .log.zst file"
+    );
+    SqliteStore::verify(root.path()).unwrap();
+
+    // 2. Commit valid sealed history for Session A, then fail a second multi-session commit that
+    //    extends Session A's `.log.zst` past its committed watermark.
+    let committed_len = {
+        let store = SqliteStore::open(root.path()).unwrap();
+        store
+            .append(AppendBatch {
+                session_id: id_a.clone(),
+                expected_seq: 0,
+                header: Some(header_a.clone()),
+                facts: vec![
+                    test_fact(1).into(),
+                    large_tool_result_fact(2, &turn_a, "eff-1", 40 * 1024).into(),
+                ],
+            })
+            .await
+            .unwrap();
+        store
+            .append(AppendBatch {
+                session_id: id_b.clone(),
+                expected_seq: 0,
+                header: Some(header_b.clone()),
+                facts: vec![test_fact(1).into()],
+            })
+            .await
+            .unwrap();
+        let len = std::fs::metadata(session_log_path(root.path(), &id_a))
+            .unwrap()
+            .len();
+        assert!(len > 0);
+        let _ = store
+            .commit_agent(AtomicAgentCommit {
+                sessions: vec![
+                    AtomicSessionAppend {
+                        session_id: id_a.clone(),
+                        expected_fact_seq: 2,
+                        expected_control_seq: 0,
+                        header: None,
+                        facts: vec![large_tool_result_fact(3, &turn_a, "eff-2", 40 * 1024).into()],
+                        controls: Vec::new(),
+                    },
+                    AtomicSessionAppend {
+                        session_id: id_b.clone(),
+                        expected_fact_seq: 5,
+                        expected_control_seq: 0,
+                        header: None,
+                        facts: vec![test_fact(6).into()],
+                        controls: Vec::new(),
+                    },
+                ],
+                required_active_activations: Vec::new(),
+                quiescent_descendants_of: None,
+            })
+            .await
+            .unwrap_err();
+        len
+    };
+    assert_eq!(
+        std::fs::metadata(session_log_path(root.path(), &id_a))
+            .unwrap()
+            .len(),
+        committed_len,
+        "rollback must truncate Session A back to its committed watermark"
+    );
+    SqliteStore::verify(root.path()).unwrap();
+
+    // 3. Simulate a hard crash between `.log.zst` extension and SQLite commit (leaving `.intent` +
+    //    trailing uncommitted bytes): `SqliteStore::verify` reconciles and succeeds!
+    let digest = session_digest_hex(&id_a);
+    let staging_dir = root.path().join("sessions").join("staging");
+    std::fs::create_dir_all(&staging_dir).unwrap();
+    let intent_path = staging_dir.join(format!("{digest}.intent"));
+    {
+        #[cfg(windows)]
+        let mut f = crate::filesystem::private_file(&intent_path, true).unwrap();
+        #[cfg(not(windows))]
+        let mut f = std::fs::File::create(&intent_path).unwrap();
+        f.write_all(id_a.as_str().as_bytes()).unwrap();
+    }
+    {
+        let mut log_f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(session_log_path(root.path(), &id_a))
+            .unwrap();
+        log_f.write_all(b"uncommitted-crash-suffix").unwrap();
+    }
+    SqliteStore::verify(root.path()).unwrap();
+    assert!(!intent_path.exists());
+    assert_eq!(
+        std::fs::metadata(session_log_path(root.path(), &id_a))
+            .unwrap()
+            .len(),
+        committed_len
+    );
+
+    // 4. Missing bytes inside the committed prefix still fail closed even when `.intent` exists!
+    {
+        #[cfg(windows)]
+        let mut f = crate::filesystem::private_file(&intent_path, true).unwrap();
+        #[cfg(not(windows))]
+        let mut f = std::fs::File::create(&intent_path).unwrap();
+        f.write_all(id_a.as_str().as_bytes()).unwrap();
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(session_log_path(root.path(), &id_a))
+        .unwrap()
+        .set_len(committed_len - 8)
+        .unwrap();
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+/// R6 + S10: Paged `session_index_pages` spills historical metadata cleanly, keeps `sessions.session_index`
+/// bounded across reopen/verify/fork, and `ForkTurnSelection::None` resolves without replaying history.
+#[tokio::test]
+async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_turn_scan() {
+    let root = private_tempdir();
+    let header = test_header("paged-index-session");
+    let id = header.session_id().clone();
+    {
+        let _spill_guard = TestSpillThresholdGuard::enter(id.as_str(), 2048);
+        let store = SqliteStore::open(root.path()).unwrap();
+        let mut expected_seq = 0_u64;
+        for turn_idx in 1..=24_u64 {
+            let turn_id = TurnId::new(format!("turn-{turn_idx}")).unwrap();
+            let accepted = SessionFact::new(
+                expected_seq + 1,
+                turn_idx * 10,
+                SessionFactBody::TurnAccepted {
+                    reasoning_effort: None,
+                    turn_id: turn_id.clone(),
+                    text: format!("prompt {turn_idx}"),
+                    model: None,
+                    sandbox: SandboxMode::WorkspaceWrite,
+                    require_approval: false,
+                },
+            )
+            .unwrap();
+            let tool = large_tool_result_fact(
+                expected_seq + 2,
+                &turn_id,
+                &format!("eff-{turn_idx}"),
+                36 * 1024,
+            );
+            let terminal = SessionFact::new(
+                expected_seq + 3,
+                turn_idx * 10 + 1,
+                SessionFactBody::TurnTerminal {
+                    turn_id: turn_id.clone(),
+                    outcome: TurnOutcome::Completed,
+                    result: None,
+                },
+            )
+            .unwrap();
+            rsi_agent_testkit::append_history_fixture(
+                &store,
+                AppendBatch {
+                    session_id: id.clone(),
+                    expected_seq,
+                    header: (expected_seq == 0).then(|| header.clone()),
+                    facts: vec![accepted.into(), tool.into(), terminal.into()],
+                },
+            )
+            .await
+            .unwrap();
+            expected_seq += 3;
+        }
+        let spilled_pages: i64 = store
+            .inner
+            .connections
+            .readers
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .1
+            .query_row(
+                "SELECT COUNT(*) FROM session_index_pages WHERE session_id = ?1",
+                [id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            spilled_pages >= 2,
+            "expected historical index entries to spill into session_index_pages, got {spilled_pages}"
+        );
+    }
+
+    SqliteStore::verify(root.path()).unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let first_page = store
+        .read_facts(
+            &id,
+            0,
+            6,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first_page.facts.len(), 6);
+    assert_eq!(first_page.facts[0].seq(), 1);
+
+    // S10: ForkTurnSelection::None resolves the invoking spilled turn with zero Fact decodes.
+    store.inner.fact_materializations.store(0, Ordering::SeqCst);
+    let boundary = store
+        .resolve_fork_boundary(
+            &id,
+            &ForkPoint::through(&TurnId::new("turn-3").unwrap()),
+            ForkTurnSelection::None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(boundary.effective_turns, 0);
+    assert_eq!(boundary.resolved_terminal_seq, 0);
+    assert_eq!(store.inner.fact_materializations.load(Ordering::SeqCst), 0);
+}
+
+/// R7: `backup_closed_store` produces a complete verifiable Store copy including `.log.zst`,
+/// `.ckpt.zst`, and `cas/` objects, whereas a database-only copy fails `SqliteStore::verify`.
+#[tokio::test]
+async fn closed_store_backup_copies_logs_checkpoints_and_cas_while_db_only_copy_fails_verify() {
+    let root = private_tempdir();
+    let header = test_header("backup-session");
+    let id = header.session_id().clone();
+    let turn = TurnId::new("turn-1").unwrap();
+    {
+        let store = SqliteStore::open(root.path()).unwrap();
+        let f1 = test_fact(1);
+        let f2 = large_tool_result_fact(2, &turn, "eff-1", 40 * 1024);
+        let prefix =
+            rsi_agent_session_protocol::fact_prefix_sha256(&[f1.clone(), f2.clone()]).unwrap();
+        store
+            .append(AppendBatch {
+                session_id: id.clone(),
+                expected_seq: 0,
+                header: Some(header.clone()),
+                facts: vec![f1.into(), f2.into()],
+            })
+            .await
+            .unwrap();
+        store
+            .write_context_checkpoint(WriteContextCheckpoint {
+                session_id: id.clone(),
+                expected_durable_seq: 2,
+                checkpoint: StoredContextCheckpoint {
+                    header_fingerprint: header.fingerprint().unwrap(),
+                    through_seq: 2,
+                    fact_prefix_sha256: prefix,
+                    bytes: rsi_api_protocol::ByteBudget::default()
+                        .copy(b"checkpoint-payload")
+                        .unwrap(),
+                },
+            })
+            .await
+            .unwrap();
+        let cas_prepared = store
+            .put_cas(Arc::from(b"cas-object-bytes".as_slice()))
+            .await
+            .unwrap();
+        store.retain_cas(cas_prepared.reference()).await.unwrap();
+    }
+
+    let src_fp = crate::store_footprint(root.path()).unwrap();
+    assert!(src_fp.log_bytes > 0 && src_fp.ckpt_bytes > 0);
+    assert_eq!(
+        src_fp.total_bytes,
+        src_fp.db_bytes
+            + src_fp.wal_bytes
+            + src_fp.log_bytes
+            + src_fp.ckpt_bytes
+            + src_fp.cas_bytes
+    );
+
+    // Database-only copy omits external logs/checkpoints/CAS and MUST fail `SqliteStore::verify`!
+    let db_only = private_tempdir();
+    {
+        let dst_dir =
+            rsi_files_native_fs::open_absolute_directory_no_follow(db_only.path()).unwrap();
+        let mut dst_db = rsi_files_native_fs::create_relative_private_file_no_follow(
+            &dst_dir,
+            Path::new("sessions.sqlite3"),
+        )
+        .unwrap();
+        dst_db
+            .write_all(&std::fs::read(root.path().join("sessions.sqlite3")).unwrap())
+            .unwrap();
+        dst_db.sync_all().unwrap();
+    }
+    assert!(matches!(
+        SqliteStore::verify(db_only.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+
+    // Full `backup_closed_store` copies all external artifacts and passes `SqliteStore::verify`!
+    let full_backup = private_tempdir();
+    let dst_fp = crate::backup_closed_store(root.path(), full_backup.path()).unwrap();
+    assert_eq!(dst_fp.log_bytes, src_fp.log_bytes);
+    assert_eq!(dst_fp.ckpt_bytes, src_fp.ckpt_bytes);
+    assert_eq!(dst_fp.cas_bytes, src_fp.cas_bytes);
+    SqliteStore::verify(full_backup.path()).unwrap();
+}
+
+/// R8 + R9 + R12: Purging one session leaves unrelated open tails unsealed, keeps the operation
+/// incomplete while `pending_file_reclamations` fails unlink, retries to completion once repaired,
+/// and checkpoint replacement reclaims superseded `.ckpt.zst` generations cleanly.
+#[tokio::test]
+async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unrelated_tails() {
+    let root = private_tempdir();
+    let header_target = test_header("purge-target");
+    let header_other = test_header("keep-tail-unsealed");
+    let id_target = header_target.session_id().clone();
+    let id_other = header_other.session_id().clone();
+    let turn = TurnId::new("turn-1").unwrap();
+
+    let store = SqliteStore::open(root.path()).unwrap();
+    let f1 = test_fact(1);
+    let f2 = SessionFact::new(
+        2,
+        2,
+        SessionFactBody::TurnTerminal {
+            turn_id: turn.clone(),
+            outcome: TurnOutcome::Completed,
+            result: None,
+        },
+    )
+    .unwrap();
+    let prefix_1 = rsi_agent_session_protocol::fact_prefix_sha256(&[f1.clone()]).unwrap();
+    let prefix_2 =
+        rsi_agent_session_protocol::fact_prefix_sha256(&[f1.clone(), f2.clone()]).unwrap();
+
+    store
+        .append(AppendBatch {
+            session_id: id_target.clone(),
+            expected_seq: 0,
+            header: Some(header_target.clone()),
+            facts: vec![f1.clone().into()],
+        })
+        .await
+        .unwrap();
+
+    // R9: Write checkpoint gen 1, then replace with gen 2 after appending terminal fact!
+    store
+        .write_context_checkpoint(WriteContextCheckpoint {
+            session_id: id_target.clone(),
+            expected_durable_seq: 1,
+            checkpoint: StoredContextCheckpoint {
+                header_fingerprint: header_target.fingerprint().unwrap(),
+                through_seq: 1,
+                fact_prefix_sha256: prefix_1,
+                bytes: rsi_api_protocol::ByteBudget::default()
+                    .copy(b"ckpt-v1")
+                    .unwrap(),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(session_checkpoint_path(root.path(), &id_target, 1).exists());
+
+    rsi_agent_testkit::append_history_fixture(
+        &store,
+        AppendBatch {
+            session_id: id_target.clone(),
+            expected_seq: 1,
+            header: None,
+            facts: vec![f2.into()],
+        },
+    )
+    .await
+    .unwrap();
+    store
+        .write_context_checkpoint(WriteContextCheckpoint {
+            session_id: id_target.clone(),
+            expected_durable_seq: 2,
+            checkpoint: StoredContextCheckpoint {
+                header_fingerprint: header_target.fingerprint().unwrap(),
+                through_seq: 2,
+                fact_prefix_sha256: prefix_2,
+                bytes: rsi_api_protocol::ByteBudget::default()
+                    .copy(b"ckpt-v2")
+                    .unwrap(),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(!session_checkpoint_path(root.path(), &id_target, 1).exists());
+    assert!(session_checkpoint_path(root.path(), &id_target, 2).exists());
+
+    // Append a small open tail to `id_other` (< 32 KiB, stays in `sessions.tail_frame`!).
+    store
+        .append(AppendBatch {
+            session_id: id_other.clone(),
+            expected_seq: 0,
+            header: Some(header_other.clone()),
+            facts: vec![test_fact(1).into()],
+        })
+        .await
+        .unwrap();
+
+    // R12: `begin_purge` seals ONLY `id_target`, leaving `id_other`'s `tail_frame` unsealed!
+    let wm = store
+        .read_watermarks(&id_target)
+        .await
+        .unwrap();
+    let request = PurgeRequest {
+        operation_id: MaintenanceOperationId::new("purge-op-r8").unwrap(),
+        targets: vec![PurgeTarget {
+            session_id: id_target.clone(),
+            header_sha256: header_target.fingerprint().unwrap(),
+            fact_seq: wm.durable_fact_seq,
+            control_seq: wm.durable_control_seq,
+        }],
+    };
+    store.begin_purge(request).await.unwrap().unwrap();
+    let other_has_tail: bool = store
+        .inner
+        .connections
+        .readers
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .1
+        .query_row(
+            "SELECT tail_frame IS NOT NULL AND log_bytes = 0 FROM sessions WHERE session_id = ?1",
+            [id_other.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        other_has_tail,
+        "begin_purge must seal only target sessions without touching unrelated open tails"
+    );
+
+    // R8: Inject a directory at `id_target`'s checkpoint path before `purge_batch` runs unlink
+    // so file reclamation fails; the purge operation MUST remain incomplete and resumable!
+    let ckpt_path = session_checkpoint_path(root.path(), &id_target, 2);
+    std::fs::remove_file(&ckpt_path).unwrap();
+    std::fs::create_dir(&ckpt_path).unwrap();
+    assert!(store.purge_batch("purge-op-r8").await.is_err());
+    let status = store.purge_status("purge-op-r8").await.unwrap().unwrap();
+    assert!(
+        !status.complete,
+        "purge_batch must not mark complete while pending_file_reclamations remain"
+    );
+
+    // Repair the obstacle, reopen Store, and retry `purge_batch` -> completes and passes verify!
+    std::fs::remove_dir(&ckpt_path).unwrap();
+    drop(store);
+    let store = SqliteStore::open(root.path()).unwrap();
+    let completed = store.purge_batch("purge-op-r8").await.unwrap();
+    assert!(completed.complete);
+    assert!(!session_log_path(root.path(), &id_target).exists());
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+}
+
+/// R10 + R11: Corrupt oversized segment metadata fails closed with `StoreError::Corrupt` before
+/// reserving memory, and appending model lifecycle Facts in a multi-tool open turn decodes zero
+/// unrelated Fact bodies.
+#[tokio::test]
+async fn corrupt_segment_extents_fail_before_allocation_and_model_append_decodes_zero_facts() {
+    let root = private_tempdir();
+    let header = test_header("model-uniqueness-and-bounds");
+    let id = header.session_id().clone();
+    let turn = TurnId::new("turn-1").unwrap();
+
+    let store = SqliteStore::open(root.path()).unwrap();
+    let mut initial_facts = vec![test_fact(1).into()];
+    let mut seq = 2_u64;
+    for idx in 0..8_u32 {
+        let eff = format!("tool-{idx}");
+        initial_facts.push(tool_intent_fact(seq, &turn, &eff).into());
+        initial_facts.push(large_tool_result_fact(seq + 1, &turn, &eff, 24 * 1024).into());
+        seq += 2;
+    }
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(header.clone()),
+            facts: initial_facts,
+        })
+        .await
+        .unwrap();
+
+    // R11: Appending ModelIntent + ModelStarted decodes ZERO existing ToolResult Facts!
+    store.inner.fact_materializations.store(0, Ordering::SeqCst);
+    let eff_id = EffectId::new("model-step-2").unwrap();
+    let snapshot = PreparedCallSnapshot {
+        call_id: eff_id.as_str().into(),
+        deployment_id: "deepseek".into(),
+        provider_family: "openai-compatible".into(),
+        capability: AiCapability::Language,
+        model: "deepseek-chat".into(),
+        protocol: "chat-completions".into(),
+        transport: "https".into(),
+        endpoint_fingerprint: "deepseek".into(),
+        config_generation: 1,
+        credential_source: None,
+        retry_policy: RetryPolicy::default(),
+        request_sha256: "a".repeat(64),
+        language_settings: None,
+    };
+    let intent = SessionFact::new(
+        seq,
+        seq,
+        SessionFactBody::ModelIntent {
+            turn_id: turn.clone(),
+            effect_id: eff_id.clone(),
+            snapshot,
+            purpose: ModelPurpose::Conversation,
+            price_quote: None,
+            evidence: RequestEvidence::Unavailable {
+                reason: EvidenceUnavailable::NotCaptured,
+            },
+        },
+    )
+    .unwrap();
+    let started = SessionFact::new(
+        seq + 1,
+        seq + 1,
+        SessionFactBody::ModelStarted {
+            turn_id: turn.clone(),
+            effect_id: eff_id.clone(),
+        },
+    )
+    .unwrap();
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: seq - 1,
+            header: None,
+            facts: vec![intent.into(), started.into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.inner.fact_materializations.load(Ordering::SeqCst),
+        0,
+        "appending model lifecycle facts must not replay or decode earlier turn Facts"
+    );
+
+    // Duplicate ModelStarted for the same `(turn_id, effect_id)` still rejects!
+    let duplicate = SessionFact::new(
+        seq + 2,
+        seq + 2,
+        SessionFactBody::ModelStarted {
+            turn_id: turn.clone(),
+            effect_id: eff_id,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        store
+            .append(AppendBatch {
+                session_id: id.clone(),
+                expected_seq: seq + 1,
+                header: None,
+                facts: vec![duplicate.into()],
+            })
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    drop(store);
+
+    // R10: Tamper `segments[0].raw_len` and `byte_len` to `u32::MAX` — both live read and offline
+    // `SqliteStore::verify` return `StoreError::Corrupt` immediately without allocating `u32::MAX`!
+    {
+        let conn = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+        log_tamper::mutate_index(&conn, &id, |idx| {
+            idx.segments[0].raw_len = u32::MAX;
+            idx.segments[0].byte_len = u32::MAX;
+        });
+    }
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+    let reopened = SqliteStore::open(root.path()).unwrap();
+    assert!(matches!(
+        reopened
+            .read_facts(
+                &id,
+                0,
+                4,
+                rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+}

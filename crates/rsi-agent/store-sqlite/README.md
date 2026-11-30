@@ -38,25 +38,33 @@ Message feedback is stored once in its canonical control. A partial index on
 Session, answer sequence and control sequence seeks the last change for one
 answer. Appends and replay check the predecessor and local Fact anchor.
 
-Schema 63 uses a hybrid durable layout combining concatenated checksummed
+Schema 64 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
-single-frame overwritten Context checkpoints (`<sha256(session_id)>.ckpt.zst`)
-and a slim `512 B`-page WAL SQLite catalog (`sessions.sqlite3`, using
-`PRAGMA synchronous = NORMAL` during live steps with explicit tail-seal and
-`PRAGMA wal_checkpoint(TRUNCATE)` barriers on close and maintenance). Frame 0 of
-each Session log stores the immutable `SessionHeader`; intra-turn appends stage
-small records in a crash-safe compressed `tail_frame` on `sessions` and seal
-multi-record checksummed Zstandard frames (`~32 KiB` uncompressed) into
-`.log.zst`, sharing an LZ77 window across repeated protocol keys while isolating
-large records into dedicated frames. Active cross-Session scheduling tables
-(`open_turns`, `pending_messages`, `ready_messages`, `active_activations`,
-`active_programs`, `domain_heads`, `agent_nodes`) hold only live operational
-rows, while per-Session historical boundaries, settled mailbox metadata, Domain
-versions and frame-offset directories live in a compressed `session_index` blob
-on `sessions` so cold tail windows and backward Fact pages seek directly to the
-final frames without scanning earlier history. Page admission uses indexed
-logical UTF-8 byte lengths before decompression, and metadata batches read
-validated catalog scalars without opening dormant Session logs.
+generation-numbered single-frame Context checkpoints
+(`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`) and a slim `512 B`-page
+WAL SQLite catalog (`sessions.sqlite3`, using `PRAGMA synchronous = NORMAL`
+during live steps with explicit tail-seal and `PRAGMA wal_checkpoint(TRUNCATE)`
+barriers on close and maintenance). Frame 0 of each Session log stores the
+immutable `SessionHeader`; intra-turn appends stage small records in a
+crash-safe compressed `tail_frame` on `sessions` and seal multi-record
+checksummed Zstandard frames (`~32 KiB` uncompressed) into `.log.zst`, sharing
+an LZ77 window across repeated protocol keys while isolating large records into
+dedicated frames. Sealed log extensions and newly created checkpoints sync file
+data and newly created shard directory entries before their byte offsets or
+checkpoint generations commit in SQLite; aborted transactions and exclusive
+reopen reconcile any uncommitted log suffix from `sessions/staging`. Active
+cross-Session scheduling tables (`open_turns`, `pending_messages`,
+`ready_messages`, `active_activations`, `active_programs`, `domain_heads`,
+`agent_nodes`) hold only live operational rows. Per-Session active boundaries,
+recent mailbox metadata, Domain versions and frame-offset directories live in a
+bounded compressed `session_index` blob on `sessions` (`16 MiB` raw / `2 MiB`
+compressed symmetric admission), spilling immutable historical prefixes above
+`128 KiB` raw into `session_index_pages` so conversation length is not bounded
+by a single row. Page and frame admission validate physical extents before
+allocating buffers, and metadata batches read validated catalog scalars without
+opening dormant Session logs. Purge and checkpoint replacement record retired
+external files in `pending_file_reclamations` under a synced catalog barrier and
+drain reader snapshot epochs before idempotent physical removal.
 
 Each Session row points to its latest working-directory control. The path lives
 in the canonical control. Reading a Session with a change fetches its path by
@@ -437,10 +445,11 @@ each canonical control is decoded once. Replay retains only bounded pending
 message payloads; completed entries are compared and released as they close. It opens the existing writer-lock file and database read-only,
 performs no writes, and does not perform WAL recovery. A nonempty WAL makes the
 audit fail explicitly because the immutable read-only connection cannot inspect
-that committed tail; run it against a cleanly closed Store or a standalone copy
-produced with SQLite's backup facilities. This audit covers the complete SQLite
-logical state; CAS objects remain validated on each exact read rather than by
-`verify`. Kernel recovery owns paged Fact semantics, while each CAS read validates
+that committed tail; run it against a cleanly closed Store or a complete
+consistent Store copy (`sessions.sqlite3`, `sessions/` logs and checkpoints, and
+referenced `cas/` objects). This audit covers both the SQLite catalog and all
+committed Session log and checkpoint frames; CAS objects remain validated on
+each exact read rather than by `verify`. Kernel recovery owns paged Fact semantics, while each CAS read validates
 the exact requested body digest. Indexed boundary reads compare every decoded Fact's
 sequence, turn, and kind with the relational row that selected it. Recent
 listing returns validated bounded Headers from its original read snapshot
@@ -536,10 +545,14 @@ completion of `validate_session` is not a writer-lease release barrier. The four
 connections share that lifetime: clean shutdown closes all readers first
 and the writer last, checkpointing the WAL into `sessions.sqlite3`, then explicitly
 unlocks and closes the persistent writer-lock file. Ordinary operation never removes the lock path.
-The main
-database is therefore a complete standalone copy after the final Store handle
-and operation close. A live backup must still use SQLite's backup facilities or
-capture the database and WAL consistently. Open initializes only a missing or
+After the final Store handle and operation close, a complete Store backup copies
+`sessions.sqlite3`, `sessions/` (`.log.zst` logs and referenced `.ckpt.zst`
+checkpoints), and `cas/` preserving private permissions (`cas/staging`,
+`sessions/staging`, and `.writer.lock` may be omitted); a database-only copy omits
+canonical sealed history. A live backup must hold file reclamation or use an
+atomic filesystem snapshot while capturing a checkpointed `sessions.sqlite3` via
+SQLite's backup API, each Session log through its captured `log_bytes` watermark,
+its referenced checkpoint generation, and every referenced `cas/` object. Open initializes only a missing or
 zero-length database; an existing nonempty database without the exact schema is
 rejected instead of being republished as an empty Store.
 

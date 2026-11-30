@@ -254,7 +254,7 @@ async fn summary_observes_pending_step_order_without_materializing_bodies() {
     static BODY_SELECTS: AtomicU64 = AtomicU64::new(0);
     let (root, store, id) = summary_mailbox().await;
     store.validate_session(&id).await.unwrap();
-    for connection in store.inner.connections.readers.lock().unwrap().iter_mut() {
+    for (_, connection) in store.inner.connections.readers.lock().unwrap().iter_mut() {
         connection
             .trace_v2(
                 TraceEventCodes::SQLITE_TRACE_STMT,
@@ -292,7 +292,7 @@ async fn summary_observes_pending_step_order_without_materializing_bodies() {
         "source lookup stays in the existing summary query"
     );
     assert_eq!(BODY_SELECTS.load(Ordering::Relaxed), 0);
-    for connection in store.inner.connections.readers.lock().unwrap().iter_mut() {
+    for (_, connection) in store.inner.connections.readers.lock().unwrap().iter_mut() {
         connection
             .trace_v2(
                 TraceEventCodes::empty(),

@@ -24,7 +24,7 @@ response because handshake permits were held for the full connection lifetime.
 
 ## Decision
 
-Advance the Agent Store to schema 63 with a hybrid layout inside
+Advance the Agent Store to schema 64 with a hybrid layout inside
 `rsi-agent-store-sqlite`:
 
 1. **Concatenated checksummed Zstandard per-session logs**
@@ -32,23 +32,26 @@ Advance the Agent Store to schema 63 with a hybrid layout inside
    immutable `SessionHeader`; live intra-turn steps stage small records in a
    crash-safe compressed `tail_frame` inside SQLite WAL and seal multi-record
    checksummed Zstandard frames (`~32 KiB` uncompressed, or on Store close) into
-   `.log.zst`, sharing compression context across repeated protocol keys while
-   keeping a compact per-session frame-offset index for `O(1)` tail window and
-   backward page reads.
-2. **Single-frame overwritten Context checkpoints**
-   (`sessions/<shard>/<sha256(session_id)>.ckpt.zst`): Only the latest
-   validated `StoredContextCheckpoint` is retained per session.
+   `.log.zst`, syncing file data and newly created shard directories before
+   publishing byte watermarks in SQLite and reconciling uncommitted suffixes via
+   transaction rollback and `sessions/staging` on exclusive reopen.
+2. **Generation-numbered single-frame Context checkpoints**
+   (`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`): Only the latest
+   validated `StoredContextCheckpoint` is retained per session, with retired log
+   and checkpoint files tracked in `pending_file_reclamations` behind a synced
+   catalog transition and reader snapshot epoch fence.
 3. **Slim `512 B`-page WAL SQLite catalog** (`sessions.sqlite3` with
    `PRAGMA synchronous = NORMAL` during live steps and explicit tail-seal + WAL
    truncate barriers on close and maintenance): Retains cross-session
    ordering/activity scalars, active-only scheduling tables (`open_turns`,
    `pending_messages`, `ready_messages`, `active_activations`,
-   `active_programs`), domain heads, compressed per-session `session_index`
-   history metadata, reference/purge tombstones and CAS metadata, eliminating
-   per-fact/per-control SQLite B-tree tables and empty root-page bloat.
+   `active_programs`), domain heads, bounded compressed `session_index`
+   metadata spilling immutable historical prefixes into `session_index_pages`,
+   reference/purge tombstones and CAS metadata, eliminating per-fact/per-control
+   SQLite B-tree tables and empty root-page bloat.
 
-In `rsi-workspace-review` and `rsi-agent-executor`, cache Git worktree root
-detection per workspace coordinates and start turn-baseline capture
+In `rsi-workspace-review` and `rsi-agent-executor`, probe local workspace
+ancestors for `.git` before spawning `git` and start turn-baseline capture
 asynchronously in the background without blocking model dispatch, awaiting
 baseline settlement only before the first tool execution (`first_tool`). In
 `rsi-api-http`, enable `TCP_NODELAY` on accepted TCP sockets and acquire

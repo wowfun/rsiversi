@@ -15,17 +15,52 @@ pub(super) fn read_retry(
 pub(super) struct OfflineStore {
     pub(super) connection: Connection,
     pub(super) root: PathBuf,
-    _writer_lock: WriterLease,
+    pub(super) writer_lock: Option<WriterLease>,
     #[cfg(windows)]
     _namespace: rsi_files_native_fs::NamespaceLease,
 }
 
+/// Temporarily elevates `PRAGMA synchronous = FULL` on an autocommit writer connection and
+/// restores `NORMAL` on drop after any enclosed transaction settles.
+pub(super) struct SynchronousFullGuard<'a>(&'a mut Connection);
+
+impl<'a> SynchronousFullGuard<'a> {
+    pub(super) fn enter(connection: &'a mut Connection) -> Result<Self> {
+        if !connection.is_autocommit() {
+            return Err(StoreError::Io(
+                "cannot elevate SQLite synchronous mode inside an active transaction".into(),
+            ));
+        }
+        connection
+            .execute_batch("PRAGMA synchronous = FULL;")
+            .map_err(sql_error)?;
+        Ok(Self(connection))
+    }
+}
+
+impl std::ops::Deref for SynchronousFullGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.0
+    }
+}
+
+impl std::ops::DerefMut for SynchronousFullGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.0
+    }
+}
+
+impl Drop for SynchronousFullGuard<'_> {
+    fn drop(&mut self) {
+        if self.0.is_autocommit() {
+            let _ = self.0.execute_batch("PRAGMA synchronous = NORMAL;");
+        }
+    }
+}
+
 pub(super) fn open_offline_store(path: &Path) -> Result<OfflineStore> {
     let root = existing_root(path)?;
-    let writer_lock = acquire_existing_writer_lock(&root)?;
-    #[cfg(windows)]
-    let namespace = pin_store_root(&root)?;
-    reject_uncheckpointed_wal(&root)?;
     let database_path = root.join("sessions.sqlite3");
     let metadata = fs::symlink_metadata(&database_path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -39,6 +74,18 @@ pub(super) fn open_offline_store(path: &Path) -> Result<OfflineStore> {
             "SQLite database is not a regular file".into(),
         ));
     }
+    let writer_lock = match acquire_existing_writer_lock(&root) {
+        Ok(lease) => Some(lease),
+        Err(StoreError::NotFound(_)) => None,
+        Err(error) => return Err(error),
+    };
+    #[cfg(windows)]
+    let namespace = if writer_lock.is_some() {
+        pin_store_root(&root)?
+    } else {
+        pin_store_root_with(&root, "sessions.sqlite3")?
+    };
+    reject_uncheckpointed_wal(&root)?;
     let connection = open_verification_database(&database_path)?;
     configure_reader(&connection)?;
     let version = pragma_user_version(&connection)?;
@@ -52,7 +99,7 @@ pub(super) fn open_offline_store(path: &Path) -> Result<OfflineStore> {
     Ok(OfflineStore {
         connection,
         root,
-        _writer_lock: writer_lock,
+        writer_lock,
         #[cfg(windows)]
         _namespace: namespace,
     })
@@ -62,8 +109,13 @@ const WRITER_LOCK: &str = ".writer.lock";
 
 #[cfg(windows)]
 pub(super) fn pin_store_root(root: &Path) -> Result<rsi_files_native_fs::NamespaceLease> {
+    pin_store_root_with(root, WRITER_LOCK)
+}
+
+#[cfg(windows)]
+fn pin_store_root_with(root: &Path, anchor: &str) -> Result<rsi_files_native_fs::NamespaceLease> {
     rsi_files_native_fs::open_absolute_directory_no_follow(root)
-        .and_then(|directory| directory.pin_namespace_with_existing_child(Path::new(WRITER_LOCK)))
+        .and_then(|directory| directory.pin_namespace_with_existing_child(Path::new(anchor)))
         .map_err(io_error)
 }
 

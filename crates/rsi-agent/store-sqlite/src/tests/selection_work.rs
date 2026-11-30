@@ -9,7 +9,7 @@ pub(super) fn trace_readers(
     mask: TraceEventCodes,
     trace: Option<fn(TraceEvent<'_>)>,
 ) {
-    for connection in store.inner.connections.readers.lock().unwrap().iter_mut() {
+    for (_, connection) in store.inner.connections.readers.lock().unwrap().iter_mut() {
         connection.trace_v2(mask, trace).unwrap();
     }
 }
@@ -304,7 +304,7 @@ async fn waiting_selection_work_and_pagination_ignore_unrelated_activations() {
         eprintln!("waiting unrelated={unrelated} vm={samples:?}");
         work.push(samples);
         let readers = store.inner.connections.readers.lock().unwrap();
-        let connection = readers.last().unwrap();
+        let connection = &readers.last().unwrap().1;
         for sql in [
             session_store::LIST_WAITING_ACTIVATIONS_FIRST_SQL,
             LIST_WAITING_ACTIVATIONS_AFTER_SQL,
@@ -709,6 +709,7 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                 .unwrap()
                 .last_mut()
                 .unwrap()
+                .1
                 .prepare(&format!("EXPLAIN QUERY PLAN {LIST_READY_ROOTS_AFTER_SQL}"))
                 .unwrap()
                 .query_map(params!["a-root", 1_i64], |row| row.get::<_, String>(3))
@@ -730,6 +731,7 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                 .unwrap()
                 .last_mut()
                 .unwrap()
+                .1
                 .prepare(&format!(
                     "EXPLAIN QUERY PLAN {}",
                     crate::session_store::LIST_READY_ROOTS_FIRST_SQL

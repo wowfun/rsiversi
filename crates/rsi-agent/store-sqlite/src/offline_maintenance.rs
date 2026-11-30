@@ -19,7 +19,8 @@ pub(super) fn require_settled(connection: &Connection) -> Result<()> {
     let pending = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM purge_operations WHERE complete=0)
-                 OR EXISTS(SELECT 1 FROM cas_deletions WHERE state='deleting')",
+                 OR EXISTS(SELECT 1 FROM cas_deletions WHERE state='deleting')
+                 OR EXISTS(SELECT 1 FROM pending_file_reclamations)",
             [],
             |row| row.get::<_, bool>(0),
         )
@@ -32,7 +33,10 @@ pub(super) fn require_settled(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn writable(offline: &filesystem::OfflineStore) -> Result<Connection> {
+fn writable(offline: &mut filesystem::OfflineStore) -> Result<Connection> {
+    if offline.writer_lock.is_none() {
+        offline.writer_lock = Some(filesystem::acquire_writer_lock(&offline.root)?);
+    }
     require_settled(&offline.connection)?;
     validate_database(&offline.root, &offline.connection)?;
     let connection = Connection::open_with_flags(
@@ -47,8 +51,8 @@ fn writable(offline: &filesystem::OfflineStore) -> Result<Connection> {
 impl SqliteStore {
     /// Rebuilds derived reference coverage from valid canonical history offline.
     pub fn rebuild_reference_index(root: impl AsRef<Path>) -> Result<u64> {
-        let offline = filesystem::open_offline_store(root.as_ref())?;
-        let mut connection = writable(&offline)?;
+        let mut offline = filesystem::open_offline_store(root.as_ref())?;
+        let mut connection = writable(&mut offline)?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_error)?;
@@ -62,8 +66,13 @@ impl SqliteStore {
 
     /// Compacts an existing Store under its exclusive offline writer lease.
     pub fn compact(root: impl AsRef<Path>) -> Result<CompactReceipt> {
-        let offline = filesystem::open_offline_store(root.as_ref())?;
-        let mut connection = writable(&offline)?;
+        let mut offline = filesystem::open_offline_store(root.as_ref())?;
+        if offline.writer_lock.is_none() {
+            offline.writer_lock = Some(filesystem::acquire_writer_lock(&offline.root)?);
+        }
+        require_settled(&offline.connection)?;
+        session_log::reconcile_staged_log_intents(&offline.root, &offline.connection)?;
+        let mut connection = writable(&mut offline)?;
         let path = offline.root.join("sessions.sqlite3");
         let before_bytes = fs::metadata(&path).map_err(io_error)?.len();
         session_log::seal_all_open_tails(&mut connection, &offline.root)?;

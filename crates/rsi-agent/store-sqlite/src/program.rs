@@ -1,5 +1,8 @@
 //! Mechanical run membership and budget indexes; Kernel interprets lifecycle semantics.
 
+use super::session_index_pages::{
+    PagedIndexCache, find_program_for_creator, find_program_run, visit_program_runs_reverse,
+};
 use super::session_log::{self, IndexedProgramRun, SessionIndex, SessionLogState};
 use super::{
     AgentControlRecord, AgentControlRecordBody, Connection, MAXIMUM_SESSION_FACT_BYTES, Result,
@@ -11,6 +14,7 @@ use rsi_agent_store_protocol::{
     MAXIMUM_PROGRAM_RECORDS, StoreProgramCursor, StoreProgramHead, StoreProgramPage,
     StoreProgramRecords, program_head_after,
 };
+use std::ops::ControlFlow;
 
 const OCCUPIED_MAILBOX_SQL: &str = "SELECT (SELECT COUNT(*)
     FROM pending_messages
@@ -63,7 +67,14 @@ pub(super) fn insert(
         .program_runs
         .iter()
         .position(|entry| entry.head.run_id == *run_id);
-    let previous = existing_pos.map(|pos| &index.program_runs[pos].head);
+    let spilled_previous = if existing_pos.is_none() {
+        find_program_run(connection, session, index, run_id)?.map(|entry| entry.head)
+    } else {
+        None
+    };
+    let previous = existing_pos
+        .map(|pos| &index.program_runs[pos].head)
+        .or(spilled_previous.as_ref());
     let next = program_head_after(session, previous, record)?;
 
     if matches!(event, ProgramRunEvent::Accepted { .. }) {
@@ -87,10 +98,8 @@ pub(super) fn insert(
                 row.get::<_, bool>(0)
             })
             .map_err(sql_error)?;
-        let repeated_creator = index
-            .program_runs
-            .iter()
-            .any(|entry| entry.head.creator_turn_id == next.creator_turn_id);
+        let repeated_creator =
+            find_program_for_creator(connection, session, index, &next.creator_turn_id)?.is_some();
         if active || repeated_creator {
             return Err(StoreError::Invalid(
                 "program acceptance repeats a creator Turn or overlaps an unfinished run".into(),
@@ -152,12 +161,7 @@ impl SqliteStore {
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
             let state = session_log::load_live_session_log_state(&transaction, &session)?;
-            let Some(entry) = state
-                .index
-                .program_runs
-                .iter()
-                .find(|candidate| candidate.head.run_id == run)
-            else {
+            let Some(entry) = find_program_run(&transaction, &session, &state.index, &run)? else {
                 return Ok(None);
             };
             validate_head(&run, &entry.head)?;
@@ -169,11 +173,13 @@ impl SqliteStore {
                 .take(MAXIMUM_PROGRAM_RECORDS as usize + 1)
                 .collect();
             let seqs: Vec<u64> = selected.iter().map(|&(seq, _)| seq).collect();
+            let mut cache = PagedIndexCache::default();
             let controls = session_log::read_controls_admitted(
                 &root,
+                &transaction,
                 &session,
-                &state.index,
-                state.tail_frame.as_deref(),
+                &state,
+                &mut cache,
                 &seqs,
                 MAXIMUM_SESSION_FACT_BYTES,
             )?;
@@ -285,7 +291,7 @@ impl SqliteStore {
             let state = session_log::load_live_session_log_state(&tx, &session)?;
             let mut runs = Vec::new();
             let mut has_more = false;
-            for entry in state.index.program_runs.iter().rev() {
+            visit_program_runs_reverse(&tx, &session, &state.index, |entry| {
                 let accepted = entry.head.first_control_seq;
                 if accepted > seed || before.is_some_and(|cursor| accepted >= cursor) {
                     if entry.records.first().map(|&(seq, _)| seq) != Some(accepted)
@@ -295,7 +301,7 @@ impl SqliteStore {
                             "program head acceptance sequence disagrees with records".into(),
                         ));
                     }
-                    continue;
+                    return Ok(ControlFlow::Continue(()));
                 }
                 validate_head(&entry.head.run_id, &entry.head)?;
                 let sum_bytes: u64 = entry.records.iter().map(|&(_, b)| b).sum();
@@ -318,10 +324,11 @@ impl SqliteStore {
                 }
                 if runs.len() == limit {
                     has_more = true;
-                    break;
+                    return Ok(ControlFlow::Break(()));
                 }
                 runs.push(entry.head.clone());
-            }
+                Ok(ControlFlow::Continue(()))
+            })?;
             tx.commit().map_err(sql_error)?;
             Ok(rsi_agent_store_protocol::StoreProgramHistoryPage { runs, has_more })
         })

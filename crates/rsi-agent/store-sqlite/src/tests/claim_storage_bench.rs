@@ -75,8 +75,8 @@ async fn compare_referenced_and_inline_claim_storage() {
     let evidence = serde_json::json!({
         "scope":"Native Store API; paired alternating order; cold means fresh Session proof, not OS-cold pages; identical typed Facts and valid coverage",
         "logical_claim_bytes":expected[2].encoded_len(),
-        "referenced":{"database_bytes":std::fs::metadata(roots[0].path().join("sessions.sqlite3")).unwrap().len(),"warm":distribution(referenced_warm),"cold":distribution(referenced_cold)},
-        "inline":{"database_bytes":std::fs::metadata(roots[1].path().join("sessions.sqlite3")).unwrap().len(),"warm":distribution(inline_warm),"cold":distribution(inline_cold)}
+        "referenced":{"database_bytes":std::fs::metadata(roots[0].path().join("sessions.sqlite3")).unwrap().len(),"footprint":crate::store_footprint(roots[0].path()).unwrap(),"warm":distribution(referenced_warm),"cold":distribution(referenced_cold)},
+        "inline":{"database_bytes":std::fs::metadata(roots[1].path().join("sessions.sqlite3")).unwrap().len(),"footprint":crate::store_footprint(roots[1].path()).unwrap(),"warm":distribution(inline_warm),"cold":distribution(inline_cold)}
     });
     std::fs::write(output, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
     println!("{evidence}");

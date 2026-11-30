@@ -169,7 +169,12 @@ pub(super) fn validate_session_observed(
     let session = read_session_summary(connection, session_id)?;
     let header = &session.header;
     observer.header(header)?;
-    let state = session_log::load_any_session_log_state(connection, session_id)?;
+    let mut state = session_log::load_any_session_log_state(connection, session_id)?;
+    state.index = super::session_index_pages::load_merged_session_index(
+        connection,
+        session_id,
+        &state.index,
+    )?;
     rsi_agent_store_protocol::validate_program_header(
         &super::program_graph::Graph { root, connection },
         header,
@@ -680,6 +685,45 @@ pub(super) fn validate_database_observed(
         }
         cursor = page.last().cloned();
     }
+    let mut expected_total_pages = 0_u64;
+    {
+        let mut stmt = connection
+            .prepare(
+                "SELECT CASE WHEN octet_length(session_index) <= ?1 THEN session_index END
+                 FROM sessions",
+            )
+            .map_err(sql_error)?;
+        let mut rows = stmt
+            .query([i64::try_from(session_log::MAXIMUM_SESSION_INDEX_BLOB_BYTES)
+                .expect("bounded session_index")])
+            .map_err(sql_error)?;
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let blob = row
+                .get::<_, Option<Vec<u8>>>(0)
+                .map_err(sql_error)?
+                .ok_or_else(|| StoreError::Corrupt("session_index exceeds byte bound".into()))?;
+            let idx = session_log::decode_session_index(&blob)?;
+            expected_total_pages = expected_total_pages
+                .checked_add(idx.page_count)
+                .ok_or_else(|| {
+                    StoreError::Corrupt("session_index_pages total count overflow".into())
+                })?;
+        }
+    }
+    let actual_total_pages = decode_u64(
+        "session_index_pages row count",
+        connection
+            .query_row("SELECT COUNT(*) FROM session_index_pages", [], |row| {
+                row.get(0)
+            })
+            .map_err(sql_error)?,
+    )?;
+    if actual_total_pages != expected_total_pages {
+        return Err(StoreError::Corrupt(
+            "session_index_pages row count differs from sessions.session_index page_count sum"
+                .into(),
+        ));
+    }
     Ok(())
 }
 
@@ -757,7 +801,14 @@ impl MailboxProjection {
                     .ok_or_else(|| {
                         StoreError::Corrupt("queue predecessor is not pending".into())
                     })?;
-                super::queue::validate_successor(root, session_id, state, &predecessor, record)?;
+                super::queue::validate_successor(
+                    root,
+                    connection,
+                    session_id,
+                    state,
+                    &predecessor,
+                    record,
+                )?;
                 predecessor.state = StoreAgentMessageState::Discarded {
                     reason: MessageDiscardReason::Replaced,
                     control_seq: record.seq(),
@@ -1358,13 +1409,18 @@ pub(super) fn validate_canonical_fact_prefix(
     session_id: &SessionId,
     observer: &mut impl CanonicalObserver,
 ) -> Result<u64> {
-    let state = session_log::load_any_session_log_state(connection, session_id)?;
+    let mut state = session_log::load_any_session_log_state(connection, session_id)?;
+    state.index = super::session_index_pages::load_merged_session_index(
+        connection,
+        session_id,
+        &state.index,
+    )?;
     session_log::verify_session_log_file(
         root,
         session_id,
         &state.header_json,
         state.log_bytes,
-        &state.index,
+        &state.index.segments,
     )?;
 
     let (ckpt_gen, ckpt_encoded_bytes) = connection
@@ -1401,13 +1457,15 @@ pub(super) fn validate_canonical_fact_prefix(
     let mut next_sequence = 1_u64;
     let mut previous_command = None;
     let mut observed_commands = Vec::new();
-    let mut seen_effects = BTreeSet::new();
+    let mut observed_turn_effects: BTreeMap<usize, BTreeMap<String, u8>> = BTreeMap::new();
+    let mut observed_conv_intents = Vec::new();
+    let mut observed_comp_intents = Vec::new();
 
     session_log::stream_facts(
         root,
+        connection,
         session_id,
-        &state.index,
-        state.tail_frame.as_deref(),
+        &state,
         |fact| {
             observer.checkpoint()?;
             if fact.seq() != next_sequence {
@@ -1418,7 +1476,7 @@ pub(super) fn validate_canonical_fact_prefix(
             if let Some((role, turn_id)) =
                 rsi_agent_store_protocol::store_fact_turn_role(fact.body())
             {
-                let (_, turn) = state.index.find_turn(turn_id.as_str()).ok_or_else(|| {
+                let (turn_ord, turn) = state.index.find_turn(turn_id.as_str()).ok_or_else(|| {
                     StoreError::Corrupt("canonical Fact references unindexed Turn".into())
                 })?;
                 match role {
@@ -1442,25 +1500,24 @@ pub(super) fn validate_canonical_fact_prefix(
                     }
                     _ => {}
                 }
-                let effect_stage = match fact.body() {
-                    SessionFactBody::ModelIntent { effect_id, .. } => {
-                        Some(("model_intent", effect_id.as_str()))
+                if let Some((bit, effect_id)) = session_log::model_effect_bit(fact.body()) {
+                    let slot = observed_turn_effects
+                        .entry(turn_ord)
+                        .or_default()
+                        .entry(effect_id.to_owned())
+                        .or_insert(0);
+                    if (*slot & bit) != 0 {
+                        return Err(StoreError::Corrupt(
+                            "duplicate model effect coordinate in Fact stream".into(),
+                        ));
                     }
-                    SessionFactBody::ModelStarted { effect_id, .. } => {
-                        Some(("model_started", effect_id.as_str()))
-                    }
-                    SessionFactBody::ModelAttemptSettled { effect_id, .. } => {
-                        Some(("model_attempt_settled", effect_id.as_str()))
-                    }
-                    _ => None,
-                };
-                if let Some((stage, effect_id)) = effect_stage
-                    && !seen_effects.insert((turn_id.to_string(), effect_id.to_owned(), stage))
-                {
-                    return Err(StoreError::Corrupt(
-                        "duplicate model effect coordinate in Fact stream".into(),
-                    ));
+                    *slot |= bit;
                 }
+            }
+            match session_log::intent_purpose(fact.body()) {
+                Some("conversation") => observed_conv_intents.push(fact.seq()),
+                Some("context_compaction") => observed_comp_intents.push(fact.seq()),
+                _ => {}
             }
             previous_command = match fact.body() {
                 SessionFactBody::ManualCompaction {
@@ -1529,6 +1586,21 @@ pub(super) fn validate_canonical_fact_prefix(
         return Err(StoreError::Corrupt(
             "command_facts index differs from canonical Fact stream".into(),
         ));
+    }
+    if observed_conv_intents != state.index.conversation_intents
+        || observed_comp_intents != state.index.compaction_intents
+    {
+        return Err(StoreError::Corrupt(
+            "model intent purpose index differs from canonical Fact stream".into(),
+        ));
+    }
+    for (ord, turn) in state.index.turns.iter().enumerate() {
+        let observed = observed_turn_effects.remove(&ord).unwrap_or_default();
+        if observed != turn.model_effects {
+            return Err(StoreError::Corrupt(
+                "turn model_effects index differs from canonical Fact stream".into(),
+            ));
+        }
     }
     if hex::encode(digest) != state.fact_prefix_sha256 {
         return Err(StoreError::Corrupt(
@@ -1765,9 +1837,9 @@ fn validate_agent_indexes_observed(
 
     session_log::stream_controls(
         root,
+        connection,
         selected,
-        &state.index,
-        state.tail_frame.as_deref(),
+        state,
         |record, anchor, bytes| {
             if !matches!(
                 record.body(),
@@ -1819,7 +1891,7 @@ fn validate_agent_indexes_observed(
             if let AgentControlRecordBody::MessageFeedbackChanged { change } = record.body() {
                 feedback_changes += 1;
                 super::feedback::validate_change_replay(
-                    root, selected, state, change, decoded, anchor,
+                    root, connection, selected, state, change, decoded, anchor,
                 )
                 .map_err(|error| StoreError::Corrupt(error.to_string()))?;
             }
@@ -1875,7 +1947,7 @@ fn validate_agent_indexes_observed(
             }
             ready.apply(selected, &record, slot.as_ref())?;
             activation.apply(header, &record)?;
-            domains.apply(root, selected, state, &record)?;
+            domains.apply(root, connection, selected, state, &record)?;
             programs.apply(selected, &record)?;
             observer.control(selected, &record)?;
             successor_link = matches!(

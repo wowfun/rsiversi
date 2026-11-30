@@ -68,8 +68,8 @@ use std::fs::OpenOptions;
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -80,10 +80,14 @@ const MAXIMUM_ORPHANED_CAS_STAGING_FILES: usize = 64;
 const VALIDATED_SESSION_CACHE_CAPACITY: usize = 256;
 const FORK_BOUNDARY_CACHE_CAPACITY: usize = 256;
 
-const EXPECTED_TABLES: [(&str, &str); 13] = [
+const EXPECTED_TABLES: [(&str, &str); 15] = [
     (
         "sessions",
         "CREATE TABLE sessions (session_id TEXT PRIMARY KEY NOT NULL, created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0), header_json TEXT NOT NULL, coordinates_key TEXT NOT NULL, last_activity_ms INTEGER NOT NULL CHECK (last_activity_ms >= created_at_ms), durable_seq INTEGER NOT NULL CHECK (durable_seq >= 0), fact_prefix_sha256 TEXT NOT NULL, control_seq INTEGER NOT NULL CHECK (control_seq >= 0), inbox_paused INTEGER NOT NULL DEFAULT 0 CHECK (inbox_paused IN (0, 1)), directory_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (directory_control_seq >= 0), working_directory TEXT, last_settled_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_settled_control_seq >= 0 AND last_settled_control_seq <= control_seq), log_bytes INTEGER NOT NULL DEFAULT 0 CHECK (log_bytes >= 0), session_index BLOB NOT NULL DEFAULT X'', tail_frame BLOB, ckpt_gen INTEGER NOT NULL DEFAULT 0 CHECK (ckpt_gen >= 0), ckpt_header_fingerprint TEXT, ckpt_through_seq INTEGER CHECK (ckpt_through_seq > 0), ckpt_fact_prefix_sha256 TEXT, ckpt_encoded_bytes INTEGER CHECK (ckpt_encoded_bytes > 0), ckpt_uncompressed_bytes INTEGER CHECK (ckpt_uncompressed_bytes > ckpt_encoded_bytes), CHECK ((ckpt_gen = 0) = (ckpt_through_seq IS NULL)), CHECK ((ckpt_through_seq IS NULL) = (ckpt_header_fingerprint IS NULL AND ckpt_fact_prefix_sha256 IS NULL AND ckpt_encoded_bytes IS NULL))) STRICT, WITHOUT ROWID",
+    ),
+    (
+        "session_index_pages",
+        "CREATE TABLE session_index_pages (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, page_seq INTEGER NOT NULL CHECK (page_seq >= 0), first_fact_seq INTEGER NOT NULL CHECK (first_fact_seq >= 0), end_fact_seq INTEGER NOT NULL CHECK (end_fact_seq >= first_fact_seq), first_control_seq INTEGER NOT NULL CHECK (first_control_seq >= 0), end_control_seq INTEGER NOT NULL CHECK (end_control_seq >= first_control_seq), page_blob BLOB NOT NULL, PRIMARY KEY (session_id, page_seq)) STRICT, WITHOUT ROWID",
     ),
     (
         "open_turns",
@@ -124,6 +128,10 @@ const EXPECTED_TABLES: [(&str, &str); 13] = [
     (
         "session_tombstones",
         "CREATE TABLE session_tombstones (session_id TEXT PRIMARY KEY NOT NULL, operation_id TEXT NOT NULL REFERENCES purge_operations(operation_id) ON DELETE RESTRICT, state TEXT NOT NULL CHECK (state IN ('retiring', 'purged')), purged_fact_seq INTEGER NOT NULL DEFAULT 0 CHECK (purged_fact_seq >= 0), purged_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (purged_control_seq >= 0)) STRICT, WITHOUT ROWID",
+    ),
+    (
+        "pending_file_reclamations",
+        "CREATE TABLE pending_file_reclamations (session_id TEXT NOT NULL, file_kind TEXT NOT NULL CHECK (file_kind IN ('log', 'ckpt')), ckpt_gen INTEGER NOT NULL CHECK (ckpt_gen >= 0 AND (file_kind = 'ckpt') = (ckpt_gen > 0)), operation_id TEXT REFERENCES purge_operations(operation_id) ON DELETE RESTRICT, PRIMARY KEY (session_id, file_kind, ckpt_gen)) STRICT, WITHOUT ROWID",
     ),
     (
         "cas_objects",
@@ -274,7 +282,12 @@ struct StoreInner {
     reference_audits: AtomicU64,
     cas_ownership: cas_ownership::Ownership,
     cas_publication: cas::Publication,
-    checkpoint_files: RwLock<()>,
+    catalog_epoch: AtomicU64,
+    reader_epochs: [AtomicU64; 3],
+    epoch_waiters: AtomicUsize,
+    epoch_notify: (Mutex<()>, Condvar),
+    #[cfg(test)]
+    reader_snapshot_barrier: Mutex<Option<FactPagePause>>,
     connections: DatabaseConnections,
     #[cfg(windows)]
     _namespace: rsi_files_native_fs::NamespaceLease,
@@ -339,6 +352,66 @@ struct StoreInner {
     _writer_lock: filesystem::WriterLease,
 }
 
+impl StoreInner {
+    pub(crate) fn enter_reader_epoch(&self, slot: usize) -> ReaderEpochGuard<'_> {
+        loop {
+            let epoch = self.catalog_epoch.load(Ordering::SeqCst);
+            self.reader_epochs[slot].store(epoch, Ordering::SeqCst);
+            if self.catalog_epoch.load(Ordering::SeqCst) == epoch {
+                break;
+            }
+        }
+        ReaderEpochGuard { owner: self, slot }
+    }
+
+    pub(crate) fn advance_catalog_epoch(&self) -> u64 {
+        self.catalog_epoch.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub(crate) fn wait_for_readers_past(&self, target_epoch: u64) {
+        struct WaiterGuard<'a>(&'a AtomicUsize);
+        impl Drop for WaiterGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.epoch_waiters.fetch_add(1, Ordering::SeqCst);
+        let _waiter = WaiterGuard(&self.epoch_waiters);
+        let (lock, cvar) = &self.epoch_notify;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while self.reader_epochs.iter().any(|slot| {
+            let observed = slot.load(Ordering::SeqCst);
+            observed != 0 && observed < target_epoch
+        }) {
+            guard = cvar
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+pub(crate) struct ReaderEpochGuard<'a> {
+    owner: &'a StoreInner,
+    slot: usize,
+}
+
+impl Drop for ReaderEpochGuard<'_> {
+    fn drop(&mut self) {
+        self.owner.reader_epochs[self.slot].store(0, Ordering::SeqCst);
+        if self.owner.epoch_waiters.load(Ordering::SeqCst) > 0 {
+            let _guard = self
+                .owner
+                .epoch_notify
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.owner.epoch_notify.1.notify_all();
+        }
+    }
+}
+
 impl Drop for StoreInner {
     fn drop(&mut self) {
         if let Ok(mut readers) = self.connections.readers.lock() {
@@ -352,10 +425,16 @@ impl Drop for StoreInner {
         {
             if !std::thread::panicking() && writer.is_autocommit() {
                 let sealed = session_log::seal_all_open_tails(&mut writer, &self.root).unwrap_or(0);
-                if sealed > 0 || self.reference_commits.load(Ordering::Relaxed) > 0 {
+                let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+                let drained =
+                    session_log::drain_null_operation_reclamations(&mut writer, &self.root)
+                        .unwrap_or(0);
+                if sealed > 0 || drained > 0 || self.reference_commits.load(Ordering::Relaxed) > 0 {
                     let has_pending_retirements = writer
                         .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM purge_operations WHERE complete=0)",
+                            "SELECT EXISTS(SELECT 1 FROM purge_operations WHERE complete=0)
+                                 OR EXISTS(SELECT 1 FROM cas_deletions WHERE state='deleting')
+                                 OR EXISTS(SELECT 1 FROM pending_file_reclamations)",
                             [],
                             |row| row.get::<_, bool>(0),
                         )
@@ -376,12 +455,13 @@ impl Drop for StoreInner {
 
 struct DatabaseConnections {
     // Readers close before the final writer, which checkpoints the WAL.
-    readers: Mutex<Vec<Connection>>,
+    readers: Mutex<Vec<(usize, Connection)>>,
     validation_reader: Mutex<Option<Connection>>,
     writer: Mutex<Option<Connection>>,
 }
 
 struct ReaderLease {
+    slot: usize,
     connection: Option<Connection>,
     owner: Arc<StoreInner>,
 }
@@ -392,7 +472,7 @@ impl Drop for ReaderLease {
                 self.owner.reader_admission.close();
             } else {
                 match self.owner.connections.readers.lock() {
-                    Ok(mut readers) => readers.push(connection),
+                    Ok(mut readers) => readers.push((self.slot, connection)),
                     Err(_) => self.owner.reader_admission.close(),
                 }
             }
@@ -549,6 +629,8 @@ impl SqliteStore {
         if may_initialize {
             initialize_or_validate_schema(&mut writer_connection, true)?;
         }
+        session_log::reconcile_staged_log_intents(&root, &writer_connection)?;
+        session_log::drain_null_operation_reclamations(&mut writer_connection, &root)?;
         let reader_connection = if let Some(reader) = validated_reader {
             reader
         } else {
@@ -608,9 +690,14 @@ impl SqliteStore {
                 reference_audits: AtomicU64::new(0),
                 cas_ownership: cas_ownership::Ownership::default(),
                 cas_publication: cas::Publication::default(),
-                checkpoint_files: RwLock::new(()),
+                catalog_epoch: AtomicU64::new(1),
+                reader_epochs: std::array::from_fn(|_| AtomicU64::new(0)),
+                epoch_waiters: AtomicUsize::new(0),
+                epoch_notify: (Mutex::new(()), Condvar::new()),
+                #[cfg(test)]
+                reader_snapshot_barrier: Mutex::new(None),
                 connections: DatabaseConnections {
-                    readers: Mutex::new(vec![reader_connection, second_reader]),
+                    readers: Mutex::new(vec![(0, reader_connection), (1, second_reader)]),
                     validation_reader: Mutex::new(Some(validation_connection)),
                     writer: Mutex::new(Some(writer_connection)),
                 },
@@ -673,6 +760,7 @@ impl SqliteStore {
     pub fn verify(root: impl AsRef<Path>) -> Result<()> {
         let offline = filesystem::open_offline_store(root.as_ref())?;
         offline_maintenance::require_settled(&offline.connection)?;
+        session_log::reconcile_staged_log_intents(&offline.root, &offline.connection)?;
         reference_index::verify_database(&offline.root, &offline.connection)
     }
 
@@ -779,7 +867,7 @@ impl SqliteStore {
             #[cfg(feature = "test-support")]
             Some(self.inner.reader_measurements.clone()),
             move || {
-                let connection = owner
+                let (slot, connection) = owner
                     .connections
                     .readers
                     .lock()
@@ -790,10 +878,13 @@ impl SqliteStore {
                     .pop()
                     .ok_or_else(|| StoreError::Io("SQLite reader slot has no connection".into()))?;
                 let mut lease = ReaderLease {
+                    slot,
                     connection: Some(connection),
                     owner,
                 };
                 let admission = lease.owner.reader_admission.clone();
+                let epoch_owner = Arc::clone(&lease.owner);
+                let _epoch_guard = epoch_owner.enter_reader_epoch(slot);
                 run_connection(&mut lease.connection, &admission, operation)
             },
         )
@@ -934,6 +1025,8 @@ impl SqliteStore {
 
 mod activity;
 mod append;
+mod backup;
+pub use backup::{StoreFootprint, backup_closed_store, store_footprint};
 mod cas;
 mod cas_gc;
 mod cas_ownership;
@@ -958,6 +1051,7 @@ mod reference_index;
 mod reference_validation;
 mod reset;
 pub use reset::{SqliteStoreResetError, SqliteStoreResetReceipt};
+mod session_index_pages;
 mod session_log;
 mod session_store;
 mod suffix;

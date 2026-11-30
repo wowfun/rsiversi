@@ -1,6 +1,7 @@
-//! Bounded receipt lookup and immutable queue-slot projections over `SessionIndex` and `.log.zst`.
+//! Bounded receipt lookup and immutable queue-slot projections over `SessionIndex`, `session_index_pages`, and `.log.zst`.
 
 use super::feedback::read_control_from_state_or_staged;
+use super::session_index_pages::find_queue_mutation_seq;
 use super::session_log::{self, RawLogRecord, SessionIndex, SessionLogState};
 use super::{
     AgentControlRecord, AgentControlRecordBody as Body, Connection, Path, Result, SessionId,
@@ -15,6 +16,7 @@ const MAXIMUM_RECEIPT_CONTROL_BYTES: usize = MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTE
 
 pub(super) fn acceptance_slot(
     root: &Path,
+    connection: &Connection,
     session: &SessionId,
     state: &SessionLogState,
     staged: &[RawLogRecord],
@@ -23,9 +25,9 @@ pub(super) fn acceptance_slot(
     if acceptance.seq() > 1 {
         let previous = read_control_from_state_or_staged(
             root,
+            connection,
             session,
-            &state.index,
-            state.tail_frame.as_deref(),
+            state,
             staged,
             acceptance.seq() - 1,
             MAXIMUM_SESSION_FACT_BYTES,
@@ -70,7 +72,7 @@ pub(super) fn acceptance_slot_from_link(
 }
 
 pub(super) fn count(index: &SessionIndex) -> usize {
-    index.queue_mutations.len()
+    (index.spilled_queue_mutations as usize).saturating_add(index.queue_mutations.len())
 }
 
 pub(super) fn receipt_position(index: &SessionIndex, operation: &QueueOperationId) -> Option<u64> {
@@ -84,14 +86,16 @@ pub(super) fn read(
     operation: &QueueOperationId,
 ) -> Result<Option<QueueMutationReceipt>> {
     let state = session_log::load_any_session_log_state(connection, session)?;
-    let Some(seq) = receipt_position(&state.index, operation) else {
+    let Some(seq) =
+        find_queue_mutation_seq(connection, session, &state.index, operation.as_str())?
+    else {
         return Ok(None);
     };
     let record = read_control_from_state_or_staged(
         root,
+        connection,
         session,
-        &state.index,
-        state.tail_frame.as_deref(),
+        &state,
         &[],
         seq,
         MAXIMUM_RECEIPT_CONTROL_BYTES,
@@ -112,24 +116,30 @@ pub(super) fn read(
     Ok(Some(receipt.clone()))
 }
 
-pub(super) fn insert(index: &mut SessionIndex, receipt: &QueueMutationReceipt) -> Result<()> {
+pub(super) fn insert(
+    connection: &Connection,
+    session: &SessionId,
+    index: &mut SessionIndex,
+    receipt: &QueueMutationReceipt,
+) -> Result<()> {
     receipt
         .validate()
         .map_err(|error| StoreError::Invalid(error.to_string()))?;
-    if index
-        .queue_mutations
-        .insert(receipt.operation_id.to_string(), receipt.control_seq)
-        .is_some()
+    if find_queue_mutation_seq(connection, session, index, receipt.operation_id.as_str())?.is_some()
     {
         return Err(StoreError::Invalid(
             "queue receipt operation already exists".into(),
         ));
     }
+    index
+        .queue_mutations
+        .insert(receipt.operation_id.to_string(), receipt.control_seq);
     Ok(())
 }
 
 pub(super) fn validate_successor(
     root: &Path,
+    connection: &Connection,
     session: &SessionId,
     state: &SessionLogState,
     predecessor: &super::StoreAgentMessage,
@@ -137,18 +147,18 @@ pub(super) fn validate_successor(
 ) -> Result<()> {
     let acceptance = read_control_from_state_or_staged(
         root,
+        connection,
         session,
-        &state.index,
-        state.tail_frame.as_deref(),
+        state,
         &[],
         link.seq() + 1,
         MAXIMUM_SESSION_FACT_BYTES,
     )?;
     let receipt = read_control_from_state_or_staged(
         root,
+        connection,
         session,
-        &state.index,
-        state.tail_frame.as_deref(),
+        state,
         &[],
         link.seq() + 2,
         MAXIMUM_RECEIPT_CONTROL_BYTES,
@@ -182,9 +192,9 @@ pub(super) fn validate_receipt_boundary(
     for seq in start..record.seq() {
         records.push(read_control_from_state_or_staged(
             root,
+            connection,
             session,
-            &state.index,
-            state.tail_frame.as_deref(),
+            state,
             &[],
             seq,
             MAXIMUM_SESSION_FACT_BYTES,

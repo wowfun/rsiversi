@@ -492,8 +492,14 @@ fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
             "USING",
         ),
         ("open_turns", "turn_id", "length(turn_id)", "USING"),
+        (
+            "session_index_pages",
+            "page_seq",
+            "octet_length(page_blob)",
+            "USING PRIMARY KEY",
+        ),
     ] {
-        let sql = crate::maintenance::secondary_deletion_query(table, subkey, length);
+        let sql = crate::maintenance::secondary_deletion_sql(table, subkey, length);
         let mut statement = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .unwrap();

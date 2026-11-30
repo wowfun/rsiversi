@@ -1,5 +1,6 @@
 //! Bounded canonical counterparts for shared Program graph validation.
 
+use super::session_index_pages::{PagedIndexCache, find_activation_controls, find_program_run};
 use super::session_log;
 use super::{
     AgentControlRecord, Connection, MAXIMUM_SESSION_FACT_BYTES, MessageId, Path, Result,
@@ -31,55 +32,52 @@ impl ProgramGraphRead for Graph<'_> {
                 StoreError::NotFound(_) => missing(),
                 other => other,
             })?;
+        let mut cache = PagedIndexCache::default();
         match query {
             ProgramGraphQuery::Admission(run_id, _)
             | ProgramGraphQuery::Start(run_id, _)
             | ProgramGraphQuery::Terminal(run_id) => {
-                let run = state
-                    .index
-                    .program_runs
-                    .iter()
-                    .find(|entry| entry.head.run_id == *run_id)
+                let run = find_program_run(self.connection, session, &state.index, run_id)?
                     .ok_or_else(missing)?;
                 let seqs: Vec<u64> = run.records.iter().map(|(seq, _)| *seq).collect();
                 let controls = session_log::read_controls_admitted(
                     self.root,
+                    self.connection,
                     session,
-                    &state.index,
-                    state.tail_frame.as_deref(),
+                    &state,
+                    &mut cache,
                     &seqs,
                     MAXIMUM_SESSION_FACT_BYTES,
                 )?;
                 let mut matched = None;
                 for (record, _) in controls {
-                    if query.matches(record.body()) {
-                        if matched.replace(record).is_some() {
-                            return Err(missing());
-                        }
+                    if query.matches(record.body()) && matched.replace(record).is_some() {
+                        return Err(missing());
                     }
                 }
                 matched.ok_or_else(missing)
             }
             ProgramGraphQuery::Sink(act_id) | ProgramGraphQuery::Settlement(act_id) => {
-                let seqs = state
-                    .index
-                    .activation_controls
-                    .get(act_id.as_str())
-                    .ok_or_else(missing)?;
-                let controls = session_log::read_controls_admitted(
-                    self.root,
+                let seqs = find_activation_controls(
+                    self.connection,
                     session,
                     &state.index,
-                    state.tail_frame.as_deref(),
-                    seqs,
+                    act_id.as_str(),
+                )?
+                .ok_or_else(missing)?;
+                let controls = session_log::read_controls_admitted(
+                    self.root,
+                    self.connection,
+                    session,
+                    &state,
+                    &mut cache,
+                    &seqs,
                     MAXIMUM_SESSION_FACT_BYTES,
                 )?;
                 let mut matched = None;
                 for (record, _) in controls {
-                    if query.matches(record.body()) {
-                        if matched.replace(record).is_some() {
-                            return Err(missing());
-                        }
+                    if query.matches(record.body()) && matched.replace(record).is_some() {
+                        return Err(missing());
                     }
                 }
                 matched.ok_or_else(missing)

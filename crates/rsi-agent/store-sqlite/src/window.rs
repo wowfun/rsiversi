@@ -1,9 +1,11 @@
+use super::session_index_pages::{PagedIndexCache, visit_fact_metas_forward};
 use super::session_log;
 use super::{
     MAXIMUM_SESSION_FACT_BYTES, Result, SessionId, SqliteStore, StoreError, TransactionBehavior,
     sql_error,
 };
 use rsi_agent_store_protocol::{StoreFactOmission, StoreFactWindow, validate_window_limits};
+use std::ops::ControlFlow;
 
 impl SqliteStore {
     pub(super) async fn fact_window(
@@ -40,39 +42,51 @@ impl SqliteStore {
                 omitted: Vec::new(),
                 encoded_bytes: 0,
             };
+            let mut cache = PagedIndexCache::default();
             let mut admitted = Vec::new();
-            for seq in (after_seq + 1)..=durable_seq {
-                if admitted.len() + window.omitted.len() == limit {
-                    break;
-                }
-                let (meta, _) = state.index.locate_fact(seq)?;
-                let length = meta.logical_bytes();
-                if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
-                    return Err(StoreError::Corrupt(
-                        "Fact exceeds durable byte bound".into(),
-                    ));
-                }
-                if length > maximum_bytes {
-                    window.omitted.push(StoreFactOmission {
-                        seq,
-                        encoded_bytes: length,
-                    });
-                } else {
-                    if length > maximum_bytes - window.encoded_bytes {
-                        break;
-                    }
-                    window.encoded_bytes += length;
-                    admitted.push((seq, length));
-                }
-                window.through_seq = seq;
+            if after_seq < durable_seq {
+                visit_fact_metas_forward(
+                    &transaction,
+                    &session_id,
+                    &state.index,
+                    &mut cache,
+                    after_seq + 1,
+                    durable_seq,
+                    |seq, meta| {
+                        if admitted.len() + window.omitted.len() == limit {
+                            return Ok(ControlFlow::Break(()));
+                        }
+                        let length = meta.logical_bytes();
+                        if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
+                            return Err(StoreError::Corrupt(
+                                "Fact exceeds durable byte bound".into(),
+                            ));
+                        }
+                        if length > maximum_bytes {
+                            window.omitted.push(StoreFactOmission {
+                                seq,
+                                encoded_bytes: length,
+                            });
+                        } else {
+                            if length > maximum_bytes - window.encoded_bytes {
+                                return Ok(ControlFlow::Break(()));
+                            }
+                            window.encoded_bytes += length;
+                            admitted.push((seq, length));
+                        }
+                        window.through_seq = seq;
+                        Ok(ControlFlow::Continue(()))
+                    },
+                )?;
             }
             if !admitted.is_empty() {
                 let seqs: Vec<u64> = admitted.iter().map(|&(seq, _)| seq).collect();
                 let facts = session_log::read_facts_admitted(
                     &root,
+                    &transaction,
                     &session_id,
-                    &state.index,
-                    state.tail_frame.as_deref(),
+                    &state,
+                    &mut cache,
                     &seqs,
                 )?;
                 for ((seq, length), fact) in admitted.into_iter().zip(facts) {
