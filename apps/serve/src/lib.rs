@@ -26,7 +26,7 @@ use rsi::application_services::{
 
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
-use rsi_api_http::{HttpConfig, HttpFactory, HttpListener, HttpListenerContract};
+use rsi_api_http::{HttpConfig, HttpListener, HttpListenerContract};
 use rsi_api_protocol::{
     ApiDispatchContract, ConnectionDescriptionContract, DeviceAuthenticationContract,
 };
@@ -246,7 +246,21 @@ impl PluginFactory for ServeFactory {
                 }
             }
         } else {
-            None
+            let lifetime = CancellationToken::new();
+            let routes = workbench::plugin_ingress_upstream(&context, lifetime.child_token())
+                .map_err(|error| self.failure(error))?;
+            let retiring_routes = routes.clone();
+            plan.defer(
+                "retire Serve plugin ingress routes",
+                Box::new(move || {
+                    Box::pin(async move {
+                        lifetime.cancel();
+                        retiring_routes.retire();
+                        Ok(())
+                    })
+                }),
+            )?;
+            Some(routes)
         };
         let factory: Arc<dyn PluginFactory> = if let Some(web) = &self.local_web {
             let options = web.options().map_err(|error| self.failure(error))?;
@@ -286,7 +300,11 @@ impl PluginFactory for ServeFactory {
             }
             Arc::new(factory)
         } else {
-            Arc::new(HttpFactory)
+            let mut factory = rsi_api_http::HttpFactory::new();
+            if let Some(upstream) = &upstream {
+                factory = factory.with_application_upstream(upstream.clone());
+            }
+            Arc::new(factory)
         };
         let listener = context
             .apply(

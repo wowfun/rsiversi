@@ -14,11 +14,14 @@ async-trait.workspace = true
 base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
 http.workspace = true
 rsi-agent-composition-protocol = { path = "../../rsi-agent/composition-protocol" }
 rsi-agent-kernel = { path = "../../rsi-agent/kernel" }
 rsi-agent-program = { path = "../../rsi-agent/program" }
 rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
+rsi-agent-turn-protocol = { path = "../../rsi-agent/turn-protocol" }
 rsi-ai-deepseek = { path = "../../rsi-ai/deepseek" }
 rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
 rsi-ai-transport = { path = "../../rsi-ai/transport" }
@@ -28,7 +31,10 @@ rsi-extension = { path = "../../rsi-extension/core" }
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-packages = { path = "../packages" }
+rsi-process = { path = "../../rsi-process/core" }
+rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
+rsi-web-assets = { path = "../web-assets" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -47,9 +53,7 @@ rsi-agent-context = { path = "../../rsi-agent/context" }
 rsi-agent-store-protocol = { path = "../../rsi-agent/store-protocol" }
 rsi-agent-store-sqlite = { path = "../../rsi-agent/store-sqlite" }
 rsi-agent-testkit = { path = "../../rsi-agent/testkit" }
-rsi-agent-turn-protocol = { path = "../../rsi-agent/turn-protocol" }
 rsi-api = { path = "../../rsi-api/core" }
-rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-storage = { path = "../../rsi-storage/core" }
 rsi-storage-sqlite = { path = "../../rsi-storage/sqlite" }
 tempfile.workspace = true

@@ -56,7 +56,7 @@ async fn full_access_denies_only_required_approvals_in_its_session_after_restart
                     .bind(&definition)
                     .unwrap()
                     .propose(
-                        Default::default(),
+                        rsi_agent_session_protocol::DomainRevision::default(),
                         &Some(SessionPermission {
                             preset: preset.into(),
                             sandbox,

@@ -500,6 +500,7 @@ impl LocalSessionService {
         terminals.and(commands).and(evidence)
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn prepare_draft(
         &self,
         request: drafts::DraftRequest,
@@ -1165,20 +1166,19 @@ impl LocalSessionHandle {
             .as_ref()
             .and_then(rsi_meta::Context::lookup_local::<rsi_jobs::JobsContract>)
             .ok_or_else(|| SessionError::NotFound("background jobs".into()))?;
-        let id = match self.background_scope_id.get() {
-            Some(id) => id.clone(),
-            None => {
-                let state = self.state.lock().await;
-                let HandleState::Attached(header) = &*state else {
-                    return Err(SessionError::NotFound("published session".into()));
-                };
-                let hash = header
-                    .fingerprint()
-                    .map_err(|error| SessionError::Invalid(error.to_string()))?;
-                let id = rsi_agent_turn_protocol::session_job_scope(&hash)
-                    .map_err(background_job_error)?;
-                self.background_scope_id.get_or_init(|| id).clone()
-            }
+        let id = if let Some(id) = self.background_scope_id.get() {
+            id.clone()
+        } else {
+            let state = self.state.lock().await;
+            let HandleState::Attached(header) = &*state else {
+                return Err(SessionError::NotFound("published session".into()));
+            };
+            let hash = header
+                .fingerprint()
+                .map_err(|error| SessionError::Invalid(error.to_string()))?;
+            let id =
+                rsi_agent_turn_protocol::session_job_scope(&hash).map_err(background_job_error)?;
+            self.background_scope_id.get_or_init(|| id).clone()
         };
         let scope = jobs.acquire_scope(id).map_err(background_job_error)?;
         Ok((jobs, scope))
@@ -1326,7 +1326,7 @@ impl LocalSessionHandle {
         if let Some(navigation) = self
             .plugin_context
             .as_ref()
-            .and_then(|ctx| ctx.lookup_local::<rsi_navigation::NavigationContract>())
+            .and_then(rsi_meta::Context::lookup_local::<rsi_navigation::NavigationContract>)
         {
             let failure = |error| {
                 SessionError::Backend(format!(
@@ -1540,6 +1540,7 @@ impl LocalSessionHandle {
 }
 
 #[async_trait]
+#[allow(clippy::too_many_lines)]
 impl SessionHandle for LocalSessionHandle {
     async fn release_reference(
         &self,
@@ -2986,6 +2987,12 @@ fn map_turn_error(error: TurnError) -> SessionError {
             SessionError::Api(rsi_api_protocol::ApiError::OutcomeUnknown)
         }
         TurnError::ShuttingDown => SessionError::ShuttingDown,
+        TurnError::DomainRequestConflict { request_id } => {
+            match rsi_agent_session_protocol::DomainRequestId::new(&request_id) {
+                Ok(request_id) => SessionError::CommandConflict { request_id },
+                Err(_) => SessionError::Backend(format!("domain request conflict: {request_id}")),
+            }
+        }
         TurnError::QueueOperationConflict => SessionError::QueueOperationConflict,
         other => SessionError::Backend(other.to_string()),
     }

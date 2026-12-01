@@ -147,7 +147,37 @@ fn collect_scan_files(root: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn is_binary_asset_path(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    [
+        ".png", ".ico", ".icns", ".webp", ".jpg", ".jpeg", ".gif", ".woff", ".woff2", ".ttf",
+        ".otf", ".gz", ".spv", ".bin", ".pdf", ".sqlite3",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+fn contains_retired_shipped_token(rel_path: &str, text: &str) -> Option<&'static str> {
+    if !(rel_path.starts_with("apps/")
+        || rel_path.starts_with("crates/")
+        || rel_path.starts_with("docs/"))
+    {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("/api/remote.mux") {
+        return Some("/api/remote.mux");
+    }
+    if lower.contains("typert") {
+        return Some("typert");
+    }
+    None
+}
+
+const MAX_ARCHITECTURE_SCAN_BYTES: u64 = 4 * 1024 * 1024;
+
 fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
+    use std::io::Read as _;
     for rel in collect_scan_files(root)? {
         if is_coupling_exempt(&rel) {
             continue;
@@ -158,10 +188,28 @@ fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), 
             ));
             continue;
         }
-        let full = root.join(&rel);
-        let Ok(bytes) = fs::read(&full) else {
+        if is_binary_asset_path(&rel) {
             continue;
-        };
+        }
+        let full = root.join(&rel);
+        let file = fs::File::open(&full).map_err(|e| {
+            format!("{rel}: failed to open tracked file for architecture scan: {e}")
+        })?;
+        let mut bytes = Vec::new();
+        file.take(MAX_ARCHITECTURE_SCAN_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| {
+                format!("{rel}: failed to read tracked file for architecture scan: {e}")
+            })?;
+        if bytes.len() as u64 > MAX_ARCHITECTURE_SCAN_BYTES {
+            errors.push(format!(
+                "{rel}: tracked text source exceeds 4 MiB architecture scan ceiling"
+            ));
+            continue;
+        }
+        if bytes.contains(&0) {
+            continue;
+        }
         let Ok(content) = std::str::from_utf8(&bytes) else {
             continue;
         };
@@ -169,6 +217,13 @@ fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), 
             if let Some(token) = contains_forbidden_coupling_token(line) {
                 errors.push(format!(
                     "{rel}:{}: unallowlisted external coupling token `{token}`",
+                    idx + 1
+                ));
+                break;
+            }
+            if let Some(retired) = contains_retired_shipped_token(&rel, line) {
+                errors.push(format!(
+                    "{rel}:{}: obsolete retired contract reference `{retired}`",
                     idx + 1
                 ));
                 break;

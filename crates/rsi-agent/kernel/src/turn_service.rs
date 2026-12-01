@@ -5,11 +5,12 @@ use rsi_agent_session_protocol::{
 };
 
 impl AgentKernel {
-    pub(super) async fn append_session_control(
+    pub(super) async fn append_session_control_retaining_cas(
         &self,
         admission: SubmissionAdmissionLease,
         cut: rsi_agent_store_protocol::StoreSessionWatermarks,
         body: AgentControlRecordBody,
+        retained_cas: Vec<rsi_agent_store_protocol::PreparedCasObject>,
     ) -> TurnResult<std::num::NonZeroU64> {
         let seq = cut
             .durable_control_seq
@@ -21,6 +22,7 @@ impl AgentKernel {
         let kernel = self.clone();
         self.owned_commit(async move {
             let _admission = admission;
+            let _retained_cas = retained_cas;
             kernel
                 .commit_agent_with_flush_conflict_retry(AtomicAgentCommit {
                     sessions: vec![AtomicSessionAppend {
@@ -39,6 +41,16 @@ impl AgentKernel {
             Ok(seq)
         })
         .await
+    }
+
+    pub(super) async fn append_session_control(
+        &self,
+        admission: SubmissionAdmissionLease,
+        cut: rsi_agent_store_protocol::StoreSessionWatermarks,
+        body: AgentControlRecordBody,
+    ) -> TurnResult<std::num::NonZeroU64> {
+        self.append_session_control_retaining_cas(admission, cut, body, Vec::new())
+            .await
     }
 
     pub(super) async fn current_permission(
@@ -107,6 +119,7 @@ pub(super) enum MessageAdmission<'a> {
 }
 
 #[async_trait]
+#[allow(clippy::too_many_lines)]
 impl TurnService for AgentKernel {
     async fn working_directory(
         &self,
@@ -2273,6 +2286,7 @@ impl AgentKernel {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn existing_spawn(
         &self,
         request: &SpawnAgentRequest,

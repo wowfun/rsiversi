@@ -148,7 +148,7 @@ struct PendingReview {
 #[async_trait]
 impl PendingToolApproval for PendingReview {
     async fn withdrawn(&mut self) {
-        std::future::pending::<()>().await
+        std::future::pending::<()>().await;
     }
 
     async fn answer(
@@ -481,14 +481,13 @@ async fn two_phase_tool_policy_and_continuation() {
         let (submitted, outcome) = stack.submit_and_wait("test short").await;
         assert_eq!(outcome, TurnOutcome::Completed);
         assert_eq!(body_calls.load(Ordering::SeqCst), 0);
-        let receipts = sink.records.lock().unwrap();
+        let receipts = sink.records.lock().unwrap().clone();
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0].0, submitted.session_id.as_str());
         assert_eq!(
             receipts[0].2.short_circuit_contribution(),
             Some("ext.short-circuit")
         );
-        drop(receipts);
         let facts = stack
             .store
             .read_facts(&submitted.session_id, 0, 64, FACT_PAGE_BYTES)
@@ -1003,4 +1002,630 @@ async fn assembled_step_proof_and_stopping_steer() {
     assert!(worker.dispose().await.is_clean());
     assert!(scope.dispose().await.is_clean());
     stack.dispose(language_fiber, executor).await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budget() {
+    #[derive(Debug)]
+    struct NonNativeAppCall {
+        identity: ToolResultIdentity,
+        arguments: Value,
+        calls: Arc<AtomicUsize>,
+        retained: Arc<Mutex<std::collections::BTreeMap<ToolResultIdentity, ToolResult>>>,
+    }
+
+    #[async_trait]
+    impl rsi_tools_protocol::PreparedToolCall for NonNativeAppCall {
+        fn requires_full_access(&self) -> bool {
+            false
+        }
+        fn identity(&self) -> &ToolResultIdentity {
+            &self.identity
+        }
+        async fn prepare_execution(
+            &mut self,
+            _start: rsi_tools_protocol::ToolStart,
+        ) -> rsi_tools_protocol::Result<Option<rsi_execution::ExecutionReview>> {
+            Ok(None)
+        }
+        async fn start(
+            mut self: Box<Self>,
+            _start: rsi_tools_protocol::ToolStart,
+        ) -> rsi_tools_protocol::Result<ToolResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let res = ToolResult::new(
+                self.arguments.clone(),
+                vec![ToolContent::Text {
+                    text: format!("app_ran:{}", self.arguments),
+                }],
+                false,
+            )?;
+            self.retained
+                .lock()
+                .unwrap()
+                .insert(self.identity.clone(), res.clone());
+            Ok(res)
+        }
+    }
+
+    #[derive(Debug)]
+    struct NonNativeAppRuntime {
+        definition: ToolDefinition,
+        calls: Arc<AtomicUsize>,
+        retained: Arc<Mutex<std::collections::BTreeMap<ToolResultIdentity, ToolResult>>>,
+    }
+
+    #[async_trait]
+    impl rsi_tools_protocol::ToolRuntime for NonNativeAppRuntime {
+        fn visit_definitions(&self, visitor: &mut dyn FnMut(&ToolDefinition)) {
+            visitor(&self.definition);
+        }
+        fn scheduling(&self, name: &str) -> Option<rsi_tools_protocol::ToolScheduling> {
+            (name == "app_echo").then_some(rsi_tools_protocol::ToolScheduling::Exclusive)
+        }
+        fn program_role(&self, name: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
+            (name == "app_echo").then_some(rsi_tools_protocol::ToolProgramRole::Unavailable)
+        }
+        fn program_roles(
+            &self,
+        ) -> std::collections::BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
+            std::collections::BTreeMap::new()
+        }
+        fn definition(&self, name: &str) -> Option<ToolDefinition> {
+            (name == "app_echo").then(|| self.definition.clone())
+        }
+        fn registration_owner(&self, name: &str) -> Option<&str> {
+            (name == "app_echo").then_some("app-owner")
+        }
+        fn prepare(
+            &self,
+            invocation_id: &str,
+            call: rsi_tools_protocol::ToolCall,
+        ) -> rsi_tools_protocol::Result<Box<dyn rsi_tools_protocol::PreparedToolCall>> {
+            let sha = canonical_tool_request_sha256(&call)?;
+            let identity = ToolResultIdentity::new("app-owner", invocation_id, &call.id, sha)?;
+            Ok(Box::new(NonNativeAppCall {
+                identity,
+                arguments: call.arguments,
+                calls: self.calls.clone(),
+                retained: self.retained.clone(),
+            }))
+        }
+        fn query(
+            &self,
+            identity: &ToolResultIdentity,
+        ) -> rsi_tools_protocol::Result<rsi_tools_protocol::RetainedToolResult> {
+            Ok(self.retained.lock().unwrap().get(identity).cloned().map_or(
+                rsi_tools_protocol::RetainedToolResult::Absent,
+                rsi_tools_protocol::RetainedToolResult::Returned,
+            ))
+        }
+        async fn wait(
+            &self,
+            identity: &ToolResultIdentity,
+            _cancellation: CancellationToken,
+        ) -> rsi_tools_protocol::Result<rsi_tools_protocol::RetainedToolResult> {
+            self.query(identity)
+        }
+        fn commit(&self, identity: &ToolResultIdentity) -> rsi_tools_protocol::Result<()> {
+            self.retained.lock().unwrap().remove(identity);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct AppMiddlewareCallbacks {
+        applies_to_app_tools: bool,
+        parallel_regs: std::collections::BTreeSet<String>,
+    }
+
+    #[async_trait]
+    impl RequestCallbacks for AppMiddlewareCallbacks {
+        fn middleware_applies_to_application_tools(&self) -> bool {
+            self.applies_to_app_tools
+        }
+        async fn parallel_safe(
+            &self,
+            registration: &str,
+            _call: &rsi_ai_protocol::ToolCall,
+            _stop: &CancellationToken,
+        ) -> bool {
+            self.parallel_regs.contains(registration)
+        }
+        async fn prepare(
+            &self,
+            context: &RequestInputContext<'_>,
+            _stop: CancellationToken,
+        ) -> rsi_agent_composition_protocol::Result<StepInputDecision> {
+            let mut messages = Vec::new();
+            for fact in context.claims {
+                for ordinal in (0_u32..).take(fact.claimed_input_count()) {
+                    messages.push(PreparedInput::Claimed {
+                        claim: InputClaimRef::new(fact.seq(), ordinal).unwrap(),
+                    });
+                }
+            }
+            Ok(StepInputDecision::enter(messages).unwrap())
+        }
+        async fn turn_stopping(
+            &self,
+            _stop: CancellationToken,
+        ) -> rsi_agent_composition_protocol::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct SelectiveMiddleware {
+        deny_app: bool,
+        short_circuit_fast: bool,
+        fast_settled_notify: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl ToolMiddleware for SelectiveMiddleware {
+        async fn prepare(
+            self: Arc<Self>,
+            call: &rsi_tools_protocol::ToolCall,
+            _output: Option<&ToolOutputDeclaration>,
+            _stop: &CancellationToken,
+        ) -> rsi_tools_protocol::Result<ToolGate> {
+            let sha = canonical_tool_request_sha256(call)?;
+            if call.name == "app_echo" {
+                if self.deny_app {
+                    return Ok(ToolGate::Decided(ToolDecision::Denied {
+                        reason: "app tool blocked by middleware".into(),
+                        additional_contexts: Vec::new(),
+                    }));
+                }
+                return Ok(ToolGate::Decided(ToolDecision::Proceed {
+                    verified_request_sha256: Some(sha),
+                }));
+            }
+            if call.name == "fast_cached" && self.short_circuit_fast {
+                let res = ToolResult::new(
+                    json!({"fast": "x".repeat(2048)}),
+                    vec![ToolContent::Text {
+                        text: "cached-fast".into(),
+                    }],
+                    false,
+                )?;
+                self.fast_settled_notify.notify_waiters();
+                return Ok(ToolGate::Decided(ToolDecision::ShortCircuit {
+                    contribution_id: "ext.fast-cache".into(),
+                    result: res,
+                    cold_receipt: None,
+                }));
+            }
+            Ok(ToolGate::Decided(ToolDecision::Proceed {
+                verified_request_sha256: Some(sha),
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct AppMiddlewareSource {
+        runtime: Arc<dyn rsi_tools_protocol::ToolRuntime>,
+        registrations: std::collections::BTreeMap<String, String>,
+        callbacks: Arc<dyn RequestCallbacks>,
+        middleware: Arc<dyn ToolMiddleware>,
+    }
+
+    #[async_trait]
+    impl RequestToolSource for AppMiddlewareSource {
+        async fn capture(
+            &self,
+            _header: &SessionHeader,
+            _selection: &rsi_agent_session_protocol::ModelSelection,
+            _reserved: &std::collections::BTreeSet<String>,
+            _stop: CancellationToken,
+        ) -> rsi_agent_composition_protocol::Result<RequestToolCatalog> {
+            Ok(RequestToolCatalog {
+                generation: "app-mw-gen".into(),
+                registrations: self.registrations.clone(),
+                runtime: self.runtime.clone(),
+                instructions: String::new(),
+                callbacks: Some(self.callbacks.clone()),
+                middleware: Some(self.middleware.clone()),
+            })
+        }
+    }
+
+    // 1. Non-native application tool (`native_plan() == None`) denied vs allowed via `ToolDecision::Proceed`.
+    for deny_app in [true, false] {
+        let stack = BaseStack::activate().await;
+        let app_calls = Arc::new(AtomicUsize::new(0));
+        let runtime = Arc::new(NonNativeAppRuntime {
+            definition: ToolDefinition::new("app_echo", "app echo", json!({"type":"object"}))
+                .unwrap(),
+            calls: app_calls.clone(),
+            retained: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+        });
+        let source = Arc::new(AppMiddlewareSource {
+            runtime,
+            registrations: std::collections::BTreeMap::from([(
+                "app_echo".into(),
+                "reg-app-echo".into(),
+            )]),
+            callbacks: Arc::new(AppMiddlewareCallbacks {
+                applies_to_app_tools: true,
+                parallel_regs: std::collections::BTreeSet::new(),
+            }),
+            middleware: Arc::new(SelectiveMiddleware {
+                deny_app,
+                short_circuit_fast: false,
+                fast_settled_notify: Arc::new(tokio::sync::Notify::new()),
+            }),
+        });
+        let worker = activate_fixture(
+            &stack.runtime,
+            "test.app-mw",
+            "app",
+            Arc::new(super::tool_execution::RequestSourceFactory(source)),
+        )
+        .await;
+        let language = Arc::new(LanguageFixture {
+            outcomes: Mutex::new(VecDeque::from([
+                StartOutcome::Stream(tool_calls_script(&[("call-app", "app_echo", r#"{"v":1}"#)])),
+                StartOutcome::Stream(answer_script()),
+            ])),
+            requests: Mutex::new(vec![]),
+            starts: Arc::new(AtomicUsize::new(0)),
+            store: stack.store.clone(),
+            retry_policy: RetryPolicy::default(),
+        });
+        let language_fiber = stack.activate_language("test.app-mw-lang", language).await;
+        let executor = stack.activate_executor("executor-app-mw").await;
+        let (submitted, outcome) = stack.submit_and_wait("run app_echo").await;
+        assert_eq!(outcome, TurnOutcome::Completed);
+        let facts = stack
+            .store
+            .read_facts(&submitted.session_id, 0, 64, FACT_PAGE_BYTES)
+            .await
+            .unwrap()
+            .facts;
+        if deny_app {
+            assert_eq!(app_calls.load(Ordering::SeqCst), 0);
+            assert!(
+                !facts
+                    .iter()
+                    .any(|f| matches!(f.body(), SessionFactBody::ToolStarted { .. }))
+            );
+            assert!(facts.iter().any(|f| matches!(
+                f.body(),
+                SessionFactBody::ToolRejected {
+                    rejection: ToolRejection::PolicyDenied { reason, .. },
+                    ..
+                } if reason == "app tool blocked by middleware"
+            )));
+        } else {
+            assert_eq!(app_calls.load(Ordering::SeqCst), 1);
+            assert!(facts.iter().any(
+                |f| matches!(f.body(), SessionFactBody::ToolResult { result, .. } if !result.is_error)
+            ));
+        }
+        assert!(worker.dispose().await.is_clean());
+        stack.dispose(language_fiber, executor).await;
+    }
+
+    // 2. Out-of-order ShortCircuit sibling behind slow index-0 parallel tool charges results.bytes without underflow.
+    #[derive(Debug)]
+    struct SlowIndexZeroTool {
+        fast_notified: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl ToolExecutor for SlowIndexZeroTool {
+        async fn execute(
+            &self,
+            _arguments: Value,
+            _execution: ToolExecution,
+        ) -> rsi_tools_protocol::Result<ToolResult> {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(150),
+                self.fast_notified.notified(),
+            )
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            ToolResult::new(
+                json!({"slow": "done"}),
+                vec![ToolContent::Text {
+                    text: "slow-finished".into(),
+                }],
+                false,
+            )
+        }
+    }
+
+    let stack = BaseStack::activate().await;
+    let fast_notify = Arc::new(tokio::sync::Notify::new());
+    let catalogs = stack
+        .runtime
+        .root()
+        .lookup_local::<ToolCatalogProviderContract>()
+        .unwrap();
+    let stage = catalogs.begin_stage().unwrap();
+    let _slow_lease = stage
+        .registrar()
+        .register(ToolRegistration {
+            definition: ToolDefinition::new("slow_tool", "slow", json!({"type":"object"})).unwrap(),
+            output: None,
+            run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
+                std::time::Duration::from_secs(5),
+            ),
+            executor: Arc::new(SlowIndexZeroTool {
+                fast_notified: fast_notify.clone(),
+            }),
+        })
+        .unwrap();
+    let _fast_lease = stage
+        .registrar()
+        .register(ToolRegistration {
+            definition: ToolDefinition::new("fast_cached", "fast", json!({"type":"object"}))
+                .unwrap(),
+            output: None,
+            run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
+                std::time::Duration::from_secs(5),
+            ),
+            executor: Arc::new(TracedTool {
+                trace: Arc::new(Mutex::new(Vec::new())),
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+        })
+        .unwrap();
+    let sealed_runtime = stage.seal().unwrap();
+    let source = Arc::new(AppMiddlewareSource {
+        runtime: sealed_runtime,
+        registrations: std::collections::BTreeMap::from([
+            ("slow_tool".into(), "reg-slow".into()),
+            ("fast_cached".into(), "reg-fast".into()),
+        ]),
+        callbacks: Arc::new(AppMiddlewareCallbacks {
+            applies_to_app_tools: true,
+            parallel_regs: std::collections::BTreeSet::from(["reg-slow".into(), "reg-fast".into()]),
+        }),
+        middleware: Arc::new(SelectiveMiddleware {
+            deny_app: false,
+            short_circuit_fast: true,
+            fast_settled_notify: fast_notify,
+        }),
+    });
+    let worker = activate_fixture(
+        &stack.runtime,
+        "test.ooo-short-circuit",
+        "app",
+        Arc::new(super::tool_execution::RequestSourceFactory(source)),
+    )
+    .await;
+    let language = Arc::new(LanguageFixture {
+        outcomes: Mutex::new(VecDeque::from([
+            StartOutcome::Stream(tool_calls_script(&[
+                ("call-0-slow", "slow_tool", "{}"),
+                ("call-1-fast", "fast_cached", "{}"),
+            ])),
+            StartOutcome::Stream(answer_script()),
+        ])),
+        requests: Mutex::new(vec![]),
+        starts: Arc::new(AtomicUsize::new(0)),
+        store: stack.store.clone(),
+        retry_policy: RetryPolicy::default(),
+    });
+    let language_fiber = stack.activate_language("test.ooo-lang", language).await;
+    let executor = stack.activate_executor("executor-ooo").await;
+    let (submitted, outcome) = stack.submit_and_wait("parallel ooo short circuit").await;
+    assert_eq!(outcome, TurnOutcome::Completed);
+    let facts = stack
+        .store
+        .read_facts(&submitted.session_id, 0, 64, FACT_PAGE_BYTES)
+        .await
+        .unwrap()
+        .facts;
+    let settled_call_ids: Vec<String> = facts
+        .iter()
+        .filter_map(|f| match f.body() {
+            SessionFactBody::ToolResult { identity, .. } => Some(identity.call_id().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(settled_call_ids, vec!["call-0-slow", "call-1-fast"]);
+    assert!(worker.dispose().await.is_clean());
+    stack.dispose(language_fiber, executor).await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn merge_into_prompt_assembler_flag_gates_named_sections_in_native_and_standalone_paths() {
+    #[derive(Debug)]
+    struct ToggleMergeCallbacks {
+        merge: bool,
+        sections: Vec<NamedPromptSection>,
+    }
+
+    #[async_trait]
+    impl RequestCallbacks for ToggleMergeCallbacks {
+        fn merge_into_prompt_assembler(&self) -> bool {
+            self.merge
+        }
+        fn named_prompt_sections(&self) -> &[NamedPromptSection] {
+            &self.sections
+        }
+        async fn prepare(
+            &self,
+            context: &RequestInputContext<'_>,
+            _stop: CancellationToken,
+        ) -> rsi_agent_composition_protocol::Result<StepInputDecision> {
+            let mut messages = Vec::new();
+            for fact in context.claims {
+                for ordinal in (0_u32..).take(fact.claimed_input_count()) {
+                    messages.push(PreparedInput::Claimed {
+                        claim: InputClaimRef::new(fact.seq(), ordinal).unwrap(),
+                    });
+                }
+            }
+            Ok(StepInputDecision::enter(messages).unwrap())
+        }
+        async fn turn_stopping(
+            &self,
+            _stop: CancellationToken,
+        ) -> rsi_agent_composition_protocol::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct ToggleMergeSource {
+        catalogs: Arc<dyn rsi_tools_protocol::ToolCatalogProvider>,
+        callbacks: Arc<ToggleMergeCallbacks>,
+    }
+
+    #[async_trait]
+    impl RequestToolSource for ToggleMergeSource {
+        async fn capture(
+            &self,
+            _header: &SessionHeader,
+            _selection: &rsi_agent_session_protocol::ModelSelection,
+            _reserved: &std::collections::BTreeSet<String>,
+            _stop: CancellationToken,
+        ) -> rsi_agent_composition_protocol::Result<RequestToolCatalog> {
+            Ok(RequestToolCatalog {
+                generation: "toggle-merge-gen".into(),
+                registrations: std::collections::BTreeMap::new(),
+                runtime: self.catalogs.begin_stage().unwrap().seal().unwrap(),
+                instructions: "captured instruction".into(),
+                callbacks: Some(self.callbacks.clone()),
+                middleware: None,
+            })
+        }
+    }
+
+    let sample_sections = vec![NamedPromptSection {
+        producer: ContributionId::new("ext.standalone").unwrap(),
+        name: "standalone.section".into(),
+        order: -10.0,
+        text: "standalone external prompt".into(),
+    }];
+
+    // Case A: merge=false with PromptRegistry=None -> StepPrompt::AppendToHeader (no external sections merged).
+    {
+        let stack = BaseStack::activate().await;
+        let source = Arc::new(ToggleMergeSource {
+            catalogs: stack
+                .runtime
+                .root()
+                .lookup_local::<ToolCatalogProviderContract>()
+                .unwrap(),
+            callbacks: Arc::new(ToggleMergeCallbacks {
+                merge: false,
+                sections: sample_sections.clone(),
+            }),
+        });
+        let worker = activate_fixture(
+            &stack.runtime,
+            "test.merge-false-standalone",
+            "app",
+            Arc::new(super::tool_execution::RequestSourceFactory(source)),
+        )
+        .await;
+        let language = Arc::new(LanguageFixture {
+            outcomes: Mutex::new(VecDeque::from([StartOutcome::Stream(answer_script())])),
+            requests: Mutex::new(vec![]),
+            starts: Arc::new(AtomicUsize::new(0)),
+            store: stack.store.clone(),
+            retry_policy: RetryPolicy::default(),
+        });
+        let language_fiber = stack.activate_language("test.mf-lang", language).await;
+        let executor = stack.activate_executor("executor-mf").await;
+        let (submitted, outcome) = stack.submit_and_wait("merge false").await;
+        assert_eq!(outcome, TurnOutcome::Completed);
+        let facts = stack
+            .store
+            .read_facts(&submitted.session_id, 0, 64, FACT_PAGE_BYTES)
+            .await
+            .unwrap()
+            .facts;
+        let prompt = facts
+            .iter()
+            .find_map(|f| match f.body() {
+                SessionFactBody::StepPrepared {
+                    prompt: Some(p), ..
+                } => Some(p),
+                _ => None,
+            })
+            .expect("StepPrepared prompt");
+        assert!(
+            matches!(prompt, StepPrompt::AppendToHeader { .. }),
+            "merge=false without native PromptRegistry must stay AppendToHeader, got {prompt:?}"
+        );
+        assert!(worker.dispose().await.is_clean());
+        stack.dispose(language_fiber, executor).await;
+    }
+
+    // Case B: merge=true with PromptRegistry=None -> standalone StepPrompt::Assembled merges external sections!
+    {
+        let stack = BaseStack::activate().await;
+        let source = Arc::new(ToggleMergeSource {
+            catalogs: stack
+                .runtime
+                .root()
+                .lookup_local::<ToolCatalogProviderContract>()
+                .unwrap(),
+            callbacks: Arc::new(ToggleMergeCallbacks {
+                merge: true,
+                sections: sample_sections,
+            }),
+        });
+        let worker = activate_fixture(
+            &stack.runtime,
+            "test.merge-true-standalone",
+            "app",
+            Arc::new(super::tool_execution::RequestSourceFactory(source)),
+        )
+        .await;
+        let language = Arc::new(LanguageFixture {
+            outcomes: Mutex::new(VecDeque::from([StartOutcome::Stream(answer_script())])),
+            requests: Mutex::new(vec![]),
+            starts: Arc::new(AtomicUsize::new(0)),
+            store: stack.store.clone(),
+            retry_policy: RetryPolicy::default(),
+        });
+        let language_fiber = stack.activate_language("test.mt-lang", language).await;
+        let executor = stack.activate_executor("executor-mt").await;
+        let (submitted, outcome) = stack.submit_and_wait("merge true standalone").await;
+        assert_eq!(outcome, TurnOutcome::Completed);
+        let facts = stack
+            .store
+            .read_facts(&submitted.session_id, 0, 64, FACT_PAGE_BYTES)
+            .await
+            .unwrap()
+            .facts;
+        let prompt = facts
+            .iter()
+            .find_map(|f| match f.body() {
+                SessionFactBody::StepPrepared {
+                    prompt: Some(p), ..
+                } => Some(p),
+                _ => None,
+            })
+            .expect("StepPrepared prompt");
+        let StepPrompt::Assembled {
+            sections,
+            attributed_digests,
+        } = prompt
+        else {
+            panic!("expected standalone StepPrompt::Assembled, got {prompt:?}");
+        };
+        assert!(
+            sections
+                .iter()
+                .any(|s| s.producer.as_str() == "standalone.section"),
+            "standalone StepPrompt::Assembled must include external section: {sections:?}"
+        );
+        assert!(
+            attributed_digests.contains_key(&ContributionId::new("ext.standalone").unwrap()),
+            "standalone StepPrompt::Assembled must attribute producer digest: {attributed_digests:?}"
+        );
+        assert!(worker.dispose().await.is_clean());
+        stack.dispose(language_fiber, executor).await;
+    }
 }

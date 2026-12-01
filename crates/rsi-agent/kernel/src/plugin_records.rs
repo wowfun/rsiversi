@@ -4,10 +4,10 @@ use super::*;
 use rsi_agent_session_protocol::{
     AppendPluginRecordsRequest, DomainMutationSource, DomainRevision, DomainSnapshot,
     DomainStateCommit, DomainStateUpdate, MAXIMUM_DOMAIN_CONTROL_BYTES,
-    MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES, PLUGIN_RECORD_SEGMENT_TARGET_BYTES,
-    PLUGIN_RECORDS_DOMAIN, PluginRecord, PluginRecordSegment, PluginRecordSegmentPage,
-    PluginRecordSegmentRequest, PluginRecords, PluginRecordsAppendOutcome, PluginRecordsView,
-    decode_plugin_record_segment, encode_plugin_record_segment,
+    MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES, PLUGIN_RECORDS_DOMAIN, PluginRecord, PluginRecordSegment,
+    PluginRecordSegmentPage, PluginRecordSegmentRequest, PluginRecords, PluginRecordsAppendOutcome,
+    PluginRecordsView, decode_plugin_record_segment, encode_plugin_record_segment,
+    pack_plugin_record_segments,
 };
 use rsi_agent_store_protocol::{CasObjectRef, PreparedCasObject};
 
@@ -81,6 +81,7 @@ impl AgentKernel {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn append_plugin_records_serialized(
         &self,
         id: &SessionId,
@@ -88,6 +89,9 @@ impl AgentKernel {
     ) -> TurnResult<PluginRecordsAppendOutcome> {
         request
             .validate()
+            .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        let incoming_sha256 = request
+            .request_sha256()
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let admission = self.inner.submission_admission.acquire(id).await?;
         let pending = lock_state(&self.inner)
@@ -115,13 +119,17 @@ impl AgentKernel {
                     "domain request index resolved to non-domain control".into(),
                 ));
             };
-            if !matches!(
+            let matches_original = matches!(
                 commit.source(),
-                DomainMutationSource::PluginRecords { producer } if producer == &request.producer
-            ) {
-                return Err(TurnError::Invalid(
-                    "domain request_id already belongs to another mutation".into(),
-                ));
+                DomainMutationSource::PluginRecords {
+                    producer,
+                    request_sha256,
+                } if producer == &request.producer && request_sha256 == &incoming_sha256
+            );
+            if !matches_original {
+                return Err(TurnError::DomainRequestConflict {
+                    request_id: request.request_id.to_string(),
+                });
             }
             let page = observation::read_domain_state_page_bounded(
                 &self.inner,
@@ -164,7 +172,7 @@ impl AgentKernel {
             .last()
             .map_or(0, |seg| seg.last_fact_anchor);
 
-        let mut prepared_cas: Vec<PreparedCasObject> = Vec::new();
+        let mut packed_segments = Vec::new();
         if !request.records.is_empty() {
             let first_anchor = request.records.first().expect("nonempty").fact_anchor;
             let last_anchor = request.records.last().expect("nonempty").fact_anchor;
@@ -178,36 +186,22 @@ impl AgentKernel {
                     "plugin-records fact_anchor {last_anchor} exceeds durable Fact watermark {durable_fact_seq}"
                 )));
             }
+            packed_segments =
+                pack_plugin_record_segments(&request.records).map_err(TurnError::Invalid)?;
             let mut next_first = producer_entry.record_count();
-            for chunk in pack_records(&request.records)? {
-                let first_fa = chunk.first().expect("nonempty chunk").fact_anchor;
-                let last_fa = chunk.last().expect("nonempty chunk").fact_anchor;
-                let count = chunk.len() as u64;
-                let (bytes, sha256) =
-                    encode_plugin_record_segment(&chunk).map_err(TurnError::Invalid)?;
-                let byte_len = bytes.len() as u64;
-                let cas_obj = self
-                    .inner
-                    .store
-                    .put_cas(Arc::from(bytes))
-                    .await
-                    .map_err(turn_store_error)?;
-                if cas_obj.sha256 != sha256 || cas_obj.byte_len != byte_len {
-                    return Err(TurnError::Invariant(
-                        "Store CAS digest or length differed from encoded plugin-records segment"
-                            .into(),
-                    ));
-                }
-                prepared_cas.push(cas_obj);
+            for seg in &packed_segments {
+                let byte_len = seg.bytes.len() as u64;
                 producer_entry.segments.push(PluginRecordSegment {
                     first: next_first,
-                    count,
-                    first_fact_anchor: first_fa,
-                    last_fact_anchor: last_fa,
-                    sha256,
+                    count: seg.count,
+                    first_fact_anchor: seg.first_fact_anchor,
+                    last_fact_anchor: seg.last_fact_anchor,
+                    sha256: seg.sha256.clone(),
                     byte_len,
                 });
-                next_first = next_first.checked_add(count).ok_or(TurnError::Capacity)?;
+                next_first = next_first
+                    .checked_add(seg.count)
+                    .ok_or(TurnError::Capacity)?;
             }
         }
 
@@ -220,29 +214,8 @@ impl AgentKernel {
             producer_entry.checkpoint = Some(cp);
         }
 
-        // Retain existing segment CAS objects across commit if concurrent GC is active.
-        for seg in next_state
-            .producers
-            .values()
-            .flat_map(|p| p.segments.iter())
-        {
-            if !prepared_cas
-                .iter()
-                .any(|c| c.sha256 == seg.sha256 && c.byte_len == seg.byte_len)
-            {
-                let retained = self
-                    .inner
-                    .store
-                    .retain_cas(&CasObjectRef {
-                        sha256: seg.sha256.clone(),
-                        byte_len: seg.byte_len,
-                    })
-                    .await
-                    .map_err(turn_store_error)?;
-                prepared_cas.push(retained);
-            }
-        }
-
+        // Preflight all aggregate segment, producer, byte, session-edge, and control limits
+        // BEFORE writing any CAS object so rejected appends leave zero orphaned CAS bytes.
         let snapshot = next_state
             .to_snapshot()
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
@@ -253,10 +226,32 @@ impl AgentKernel {
             Some(request.request_id),
             DomainMutationSource::PluginRecords {
                 producer: request.producer,
+                request_sha256: incoming_sha256,
             },
             vec![update],
         )
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
+
+        // Write only newly encoded segments; historical segments in `current_view` are
+        // already anchored in `reference_edges` of this live Session.
+        let mut prepared_cas: Vec<PreparedCasObject> = Vec::with_capacity(packed_segments.len());
+        for seg in packed_segments {
+            let expected_len = seg.bytes.len() as u64;
+            let expected_sha = seg.sha256;
+            let cas_obj = self
+                .inner
+                .store
+                .put_cas(Arc::from(seg.bytes))
+                .await
+                .map_err(turn_store_error)?;
+            if cas_obj.sha256 != expected_sha || cas_obj.byte_len != expected_len {
+                return Err(TurnError::Invariant(
+                    "Store CAS digest or length differed from encoded plugin-records segment"
+                        .into(),
+                ));
+            }
+            prepared_cas.push(cas_obj);
+        }
 
         let cut = rsi_agent_store_protocol::StoreSessionWatermarks {
             session_id: id.clone(),
@@ -264,13 +259,13 @@ impl AgentKernel {
             durable_control_seq: page.durable_control_seq,
         };
         let committed_seq = self
-            .append_session_control(
+            .append_session_control_retaining_cas(
                 admission,
                 cut,
                 AgentControlRecordBody::DomainStateCommitted { commit },
+                prepared_cas,
             )
             .await?;
-        drop(prepared_cas);
 
         Ok(PluginRecordsAppendOutcome::Committed {
             control_seq: committed_seq.get(),
@@ -408,37 +403,4 @@ fn view_from_page(
             state: PluginRecords::default(),
         })
     }
-}
-
-fn pack_records(records: &[PluginRecord]) -> TurnResult<Vec<Vec<PluginRecord>>> {
-    let mut batches: Vec<Vec<PluginRecord>> = Vec::new();
-    let mut current: Vec<PluginRecord> = Vec::new();
-    let mut current_bytes = 2_usize; // `[]`
-
-    for record in records {
-        let item_bytes = serde_json::to_vec(record)
-            .map_err(|error| TurnError::Invalid(error.to_string()))?
-            .len();
-        if item_bytes + 2 > PLUGIN_RECORD_SEGMENT_TARGET_BYTES {
-            if !current.is_empty() {
-                batches.push(std::mem::take(&mut current));
-                current_bytes = 2;
-            }
-            batches.push(vec![record.clone()]);
-            continue;
-        }
-        let sep = usize::from(!current.is_empty());
-        if current_bytes + sep + item_bytes > PLUGIN_RECORD_SEGMENT_TARGET_BYTES
-            || current.len() as u64 >= rsi_agent_session_protocol::MAXIMUM_PLUGIN_SEGMENT_RECORDS
-        {
-            batches.push(std::mem::take(&mut current));
-            current_bytes = 2;
-        }
-        current_bytes += usize::from(!current.is_empty()) + item_bytes;
-        current.push(record.clone());
-    }
-    if !current.is_empty() {
-        batches.push(current);
-    }
-    Ok(batches)
 }

@@ -48,6 +48,7 @@ impl SessionResourceAdapter {
     ///
     /// # Errors
     /// Rejects invalid requests, unavailable readers, cancellation and invalid responses.
+    #[allow(clippy::too_many_lines)]
     pub async fn read(
         &self,
         header: Arc<SessionHeader>,

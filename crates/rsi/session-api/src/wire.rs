@@ -198,6 +198,7 @@ impl Operation {
     ///
     /// # Panics
     /// Panics if a built-in operation identity is invalid.
+    #[allow(clippy::too_many_lines, clippy::match_same_arms)]
     pub fn spec(self) -> OperationSpec {
         use OperationClass::{Control, Data, Subscription};
         use OperationEffect::{Mutation, Read};
@@ -357,6 +358,7 @@ impl Operation {
         }
     }
 
+    #[allow(clippy::match_same_arms)]
     const fn version(self) -> u16 {
         match self {
             Self::Cancel => 4,

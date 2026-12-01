@@ -323,3 +323,226 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         "PackageStore GC must reclaim pkg.enabled once retiring ModuleGraphLease drops"
     );
 }
+
+#[test]
+fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fresh_boot_reload_false()
+ {
+    use rsi_web_assets::WorkbenchSource;
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(&temp.path().join("packages")).unwrap();
+
+    // Build and install a real `web` package with `ExportKind::PayloadTree` (`workbench` -> `content/workbench.tree` + `payload/workbench/...`).
+    let web_src = temp.path().join("src-web");
+    std::fs::create_dir_all(web_src.join("assets")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&web_src, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let workbench_tree = pack_workbench_tree(&[
+        (
+            "index.html",
+            b"<!doctype html><html><head><title>RSIversi</title></head><body><div id=\"root\"></div><script type=\"module\" src=\"/document/assets/main.js\"></script></body></html>",
+        ),
+        ("assets/main.js", b"console.log('leased workbench');\n"),
+        ("assets/workbench.css", b":root { color-scheme: light dark; }\n"),
+    ]);
+    let header_len = u32::from_le_bytes(workbench_tree[8..12].try_into().unwrap()) as usize;
+    let index_digest = format!("{:x}", Sha256::digest(&workbench_tree[..12 + header_len]));
+    std::fs::write(web_src.join("workbench.tree"), &workbench_tree).unwrap();
+    std::fs::write(web_src.join("assets/index.html"), b"launcher").unwrap();
+
+    let files = vec![
+        FileRecord {
+            path: "assets/index.html".into(),
+            bytes: 8,
+            digest: format!("{:x}", Sha256::digest(b"launcher")),
+            executable: false,
+        },
+        FileRecord {
+            path: "workbench.tree".into(),
+            bytes: workbench_tree.len() as u64,
+            digest: format!("{:x}", Sha256::digest(&workbench_tree)),
+            executable: false,
+        },
+    ];
+    let mut exports = BTreeMap::new();
+    exports.insert(
+        "web".into(),
+        Export {
+            kind: ExportKind::WebAssets,
+            path: "assets".into(),
+            index_digest: None,
+        },
+    );
+    exports.insert(
+        "workbench".into(),
+        Export {
+            kind: ExportKind::PayloadTree,
+            path: "workbench.tree".into(),
+            index_digest: Some(index_digest),
+        },
+    );
+    let manifest = Manifest {
+        format: 2,
+        name: "web".into(),
+        version: "0.1.0".into(),
+        target: "portable".into(),
+        dependencies: vec![],
+        files,
+        exports,
+        requires: vec![Interface {
+            name: "rsi-web-assets-api".into(),
+            version: 4,
+        }],
+    };
+    store
+        .install(
+            &[InstallSource {
+                directory: web_src,
+                manifest: serde_json::to_vec(&manifest).unwrap(),
+                provenance: Provenance::Local,
+            }],
+            &[],
+            &[Interface {
+                name: "rsi-web-assets-api".into(),
+                version: 4,
+            }],
+            "portable",
+        )
+        .unwrap();
+
+    // Install a plugin with two stylesheets so we can verify CSS order changes generation revision!
+    let dual_css_src = temp.path().join("src-dual-css");
+    std::fs::create_dir_all(dual_css_src.join("client")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dual_css_src, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let js_src = b"export default 1;\n";
+    let a_css = b".a { color: red; }\n";
+    let b_css = b".b { color: blue; }\n";
+    std::fs::write(dual_css_src.join("client/index.js"), js_src).unwrap();
+    std::fs::write(dual_css_src.join("client/a.css"), a_css).unwrap();
+    std::fs::write(dual_css_src.join("client/b.css"), b_css).unwrap();
+    let mut mod_exports = BTreeMap::new();
+    mod_exports.insert(
+        "client".into(),
+        Export {
+            kind: ExportKind::WebAssets,
+            path: "client".into(),
+            index_digest: None,
+        },
+    );
+    let mod_manifest = Manifest {
+        format: 2,
+        name: "pkg.styles".into(),
+        version: "0.1.0".into(),
+        target: "portable".into(),
+        dependencies: vec![],
+        files: vec![
+            FileRecord {
+                path: "client/index.js".into(),
+                bytes: js_src.len() as u64,
+                digest: format!("{:x}", Sha256::digest(js_src)),
+                executable: false,
+            },
+            FileRecord {
+                path: "client/a.css".into(),
+                bytes: a_css.len() as u64,
+                digest: format!("{:x}", Sha256::digest(a_css)),
+                executable: false,
+            },
+            FileRecord {
+                path: "client/b.css".into(),
+                bytes: b_css.len() as u64,
+                digest: format!("{:x}", Sha256::digest(b_css)),
+                executable: false,
+            },
+        ],
+        exports: mod_exports,
+        requires: vec![Interface {
+            name: "rsi-web-assets-api".into(),
+            version: 4,
+        }],
+    };
+    store
+        .install(
+            &[InstallSource {
+                directory: dual_css_src,
+                manifest: serde_json::to_vec(&mod_manifest).unwrap(),
+                provenance: Provenance::Local,
+            }],
+            &[],
+            &[Interface {
+                name: "rsi-web-assets-api".into(),
+                version: 4,
+            }],
+            "portable",
+        )
+        .unwrap();
+
+    let web_lease = Arc::new(store.acquire("web").unwrap());
+    let graph = Arc::new(WebModuleGraph::with_budget(
+        ByteBudget::new(1024 * 1024).unwrap(),
+    ));
+    let bridge = ProtocolDescriptor {
+        name: "rsi.desktop.bridge".into(),
+        version: 6,
+    };
+
+    let spec_ab = EnabledWebModuleSpec {
+        package: "pkg.styles".into(),
+        export: "client".into(),
+        abi: WebModuleAbi::RsiEsmV1,
+        entry: "index.js".into(),
+        styles: vec!["a.css".into(), "b.css".into()],
+        config: None,
+    };
+    let pub_ab = graph
+        .stage_workbench(
+            WorkbenchSource::LeasedPackage(&web_lease),
+            Some(&store),
+            std::slice::from_ref(&spec_ab),
+            false,
+        )
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    assert!(
+        graph
+            .get_asset("/document/assets/main.js")
+            .unwrap()
+            .is_some(),
+        "LeasedPackage workbench must serve unpacked payload files directly"
+    );
+
+    // Reordering `[a.css, b.css]` -> `[b.css, a.css]` must produce a distinct revision AND set transition `reload_required == true`,
+    // while a freshly served `/document/` boot manifest still has `reload_required == false`!
+    let spec_ba = EnabledWebModuleSpec {
+        styles: vec!["b.css".into(), "a.css".into()],
+        ..spec_ab
+    };
+    let pub_ba = graph
+        .stage_workbench(
+            WorkbenchSource::LeasedPackage(&web_lease),
+            Some(&store),
+            std::slice::from_ref(&spec_ba),
+            false,
+        )
+        .unwrap()
+        .publish(Some(&pub_ab.revision))
+        .unwrap();
+    assert_ne!(
+        pub_ab.revision, pub_ba.revision,
+        "stylesheet cascade reorder must change generation revision"
+    );
+    assert!(pub_ba.reload_required);
+    let fresh_boot = graph.boot_manifest(&bridge).unwrap();
+    assert!(
+        !fresh_boot.reload_required,
+        "freshly served HTML boot manifest must have reload_required = false to prevent infinite reload loops"
+    );
+}

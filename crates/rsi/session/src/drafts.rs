@@ -69,8 +69,7 @@ impl DraftRequest<SessionId> {
         match self {
             Self::Private(request) => &request.session_id,
             Self::Shared(request) => &request.session_id,
-            Self::Fork(id, _) => id,
-            Self::Restore(id) => id,
+            Self::Fork(id, _) | Self::Restore(id) => id,
         }
     }
     fn shared(&self) -> bool {
@@ -301,6 +300,7 @@ impl Drafts {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn create(
         self: &Arc<Self>,
         service: LocalSessionService,

@@ -96,11 +96,17 @@ impl DrainCounters {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GenerationPhase {
+    Idle,
+    Active,
+    Draining,
+    Terminated,
+}
+
 #[derive(Debug)]
 struct GenerationInner {
-    desired_active: bool,
-    draining: bool,
-    terminated: bool,
+    phase: GenerationPhase,
     counters: DrainCounters,
     leases: Vec<Arc<PackageLease>>,
 }
@@ -172,9 +178,11 @@ impl HostGeneration {
             id: id.into(),
             peer,
             inner: Mutex::new(GenerationInner {
-                desired_active: enabled_bundles > 0,
-                draining: false,
-                terminated: false,
+                phase: if enabled_bundles > 0 {
+                    GenerationPhase::Active
+                } else {
+                    GenerationPhase::Idle
+                },
                 counters: DrainCounters {
                     enabled_bundles,
                     ..DrainCounters::default()
@@ -214,8 +222,8 @@ impl HostGeneration {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         (
-            guard.desired_active,
-            guard.draining,
+            guard.phase == GenerationPhase::Active,
+            guard.phase == GenerationPhase::Draining,
             guard.counters,
             guard.leases.len(),
         )
@@ -228,17 +236,22 @@ impl HostGeneration {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.desired_active && !guard.draining && !guard.terminated
+        guard.phase == GenerationPhase::Active
     }
 
-    /// Enters `Draining`: atomically sets `desired_active = false`, zeroes `enabled_bundles`, and fences new captures.
+    /// Enters `Draining`: atomically transitions out of `Active`, zeroes `enabled_bundles`, and fences new captures.
     pub fn begin_drain(&self) {
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.desired_active = false;
-        guard.draining = true;
+        if matches!(
+            guard.phase,
+            GenerationPhase::Draining | GenerationPhase::Terminated
+        ) {
+            return;
+        }
+        guard.phase = GenerationPhase::Draining;
         guard.counters.enabled_bundles = 0;
         drop(guard);
         self.changed.notify_waiters();
@@ -255,7 +268,7 @@ impl HostGeneration {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !guard.desired_active || guard.draining || guard.terminated {
+            if guard.phase != GenerationPhase::Active {
                 return Err(DrainError::Draining);
             }
             if guard
@@ -272,7 +285,7 @@ impl HostGeneration {
         let state = Arc::new(CapturedViewInner {
             generation: Arc::clone(self),
             view_id,
-            released: Mutex::new(false),
+            released: std::sync::atomic::AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&state);
         let timeout = self.view_timeout;
@@ -302,14 +315,13 @@ impl HostGeneration {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.terminated {
+        if guard.phase == GenerationPhase::Terminated {
             return Err(DrainError::Draining);
         }
         guard.counters.active_calls += 1;
         Ok(CounterGuard {
             generation: Arc::clone(self),
             kind: CounterKind::ActiveCall,
-            armed: true,
         })
     }
 
@@ -319,14 +331,13 @@ impl HostGeneration {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.desired_active || guard.draining || guard.terminated {
+        if guard.phase != GenerationPhase::Active {
             return Err(DrainError::Draining);
         }
         guard.counters.active_calls += 1;
         Ok(CounterGuard {
             generation: Arc::clone(self),
             kind: CounterKind::ActiveCall,
-            armed: true,
         })
     }
 
@@ -336,14 +347,13 @@ impl HostGeneration {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.desired_active || guard.draining || guard.terminated {
+        if guard.phase != GenerationPhase::Active {
             return Err(DrainError::Draining);
         }
         guard.counters.active_streams_and_upgrades += 1;
         Ok(CounterGuard {
             generation: Arc::clone(self),
             kind: CounterKind::StreamOrUpgrade,
-            armed: true,
         })
     }
 
@@ -353,14 +363,13 @@ impl HostGeneration {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.terminated {
+        if guard.phase == GenerationPhase::Terminated {
             return Err(DrainError::Draining);
         }
         guard.counters.unresolved_operations += 1;
         Ok(CounterGuard {
             generation: Arc::clone(self),
             kind: CounterKind::UnresolvedOperation,
-            armed: true,
         })
     }
 
@@ -404,7 +413,7 @@ impl HostGeneration {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.terminated = true;
+            guard.phase = GenerationPhase::Terminated;
             guard.counters.pending_view_releases = 0;
             std::mem::take(&mut guard.leases)
         };
@@ -449,15 +458,11 @@ enum CounterKind {
 pub struct CounterGuard {
     generation: Arc<HostGeneration>,
     kind: CounterKind,
-    armed: bool,
 }
 
 impl Drop for CounterGuard {
     fn drop(&mut self) {
-        if self.armed {
-            self.armed = false;
-            self.generation.decrement(self.kind);
-        }
+        self.generation.decrement(self.kind);
     }
 }
 
@@ -465,20 +470,18 @@ impl Drop for CounterGuard {
 struct CapturedViewInner {
     generation: Arc<HostGeneration>,
     view_id: String,
-    released: Mutex<bool>,
+    released: std::sync::atomic::AtomicBool,
 }
 
 impl CapturedViewInner {
-    fn release_now(self: &Arc<Self>) {
+    fn release_now(&self) {
+        if self
+            .released
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
         let should_schedule = {
-            let mut released = self
-                .released
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *released {
-                return;
-            }
-            *released = true;
             let mut guard = self
                 .generation
                 .inner
@@ -486,7 +489,7 @@ impl CapturedViewInner {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.counters.captured_step_views =
                 guard.counters.captured_step_views.saturating_sub(1);
-            if guard.terminated
+            if guard.phase == GenerationPhase::Terminated
                 || guard.counters.pending_view_releases >= MAXIMUM_PENDING_VIEW_RELEASES
             {
                 false
@@ -540,6 +543,13 @@ impl CapturedViewInner {
     }
 }
 
+impl Drop for CapturedViewInner {
+    fn drop(&mut self) {
+        // Shared inner allocation owns last-owner release, eliminating concurrent clone-drop races.
+        self.release_now();
+    }
+}
+
 /// Retained step-view handle pinning [`HostGeneration`] (and its `PackageLease`s) until released or timed out.
 #[derive(Clone, Debug)]
 pub struct CapturedStepView {
@@ -565,20 +575,23 @@ impl CapturedStepView {
         registration: &str,
         arguments: serde_json::Value,
         stop: CancellationToken,
-    ) -> Result<serde_json::Value, String> {
-        let is_released = *self
+    ) -> Result<serde_json::Value, RequestFailure> {
+        if self
             .inner
             .released
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if is_released {
-            return Err("captured step view already expired or released".into());
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(RequestFailure::NotDispatched(rsi_extension::Error::Remote(
+                "captured step view already expired or released".into(),
+            )));
         }
         let _call = self
             .inner
             .generation
             .enter_call_for_captured_view()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                RequestFailure::NotDispatched(rsi_extension::Error::Remote(e.to_string()))
+            })?;
         self.inner
             .generation
             .peer
@@ -592,20 +605,10 @@ impl CapturedStepView {
                 stop,
             )
             .await
-            .map_err(|e| e.to_string())
     }
 
     /// Explicitly releases this captured view early.
     pub fn release(&self) {
         self.inner.release_now();
-    }
-}
-
-impl Drop for CapturedStepView {
-    fn drop(&mut self) {
-        // When the last clone drops, release immediately and transition into pending_view_releases.
-        if Arc::strong_count(&self.inner) == 1 {
-            self.inner.release_now();
-        }
     }
 }

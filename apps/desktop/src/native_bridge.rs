@@ -118,9 +118,8 @@ pub(super) fn admits_root(expected: &Url, actual: &Url) -> bool {
     actual.origin() == expected.origin()
         && actual.username().is_empty()
         && actual.password().is_none()
-        && ((actual.path() == "/" && actual.query().is_none())
-            || (actual.path() == "/document/"
-                && matches!(actual.query(), None | Some("brand=original"))))
+        && matches!(actual.path(), "/" | "/document/")
+        && actual.query().is_none()
 }
 
 pub(super) fn admits_navigation(expected: &Url, actual: &Url) -> bool {
@@ -212,7 +211,7 @@ mod tests {
         let root = Url::parse("http://127.0.0.1:1234/").unwrap();
         assert!(admits_root(&root, &root.join("#launch=one-use").unwrap()));
         assert!(admits_root(&root, &root.join("/document/").unwrap()));
-        assert!(admits_root(
+        assert!(!admits_root(
             &root,
             &root.join("/document/?brand=original").unwrap()
         ));

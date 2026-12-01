@@ -73,7 +73,7 @@ impl LocalSessionService {
             };
             match handle.dispatch_command(invocation).await {
                 Ok(_) => return Ok(true),
-                Err(SessionError::CommandRevisionConflict { .. }) => continue,
+                Err(SessionError::CommandRevisionConflict { .. }) => {}
                 Err(SessionError::Capacity) if notify => notify = false,
                 Err(error) => return Err(error),
             }

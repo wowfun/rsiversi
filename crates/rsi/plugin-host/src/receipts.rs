@@ -152,6 +152,54 @@ impl ColdReceiptStore {
         }
         Ok(())
     }
+    /// Creates a sink that records cold receipts bound to an exact application `registration`.
+    pub fn registration_sink(
+        self: &std::sync::Arc<Self>,
+        registration: impl Into<String>,
+    ) -> Result<std::sync::Arc<dyn ColdToolReceiptSink>, ToolError> {
+        let registration = registration.into();
+        validate_identifier("plugin tool registration", &registration)?;
+        Ok(std::sync::Arc::new(ColdReceiptSink {
+            store: std::sync::Arc::clone(self),
+            registration: Some(registration),
+        }))
+    }
+
+    /// Creates a sink for native-tool short-circuits that carry no application registration.
+    #[must_use]
+    pub fn unregistered_sink(
+        self: &std::sync::Arc<Self>,
+    ) -> std::sync::Arc<dyn ColdToolReceiptSink> {
+        std::sync::Arc::new(ColdReceiptSink {
+            store: std::sync::Arc::clone(self),
+            registration: None,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct ColdReceiptSink {
+    store: std::sync::Arc<ColdReceiptStore>,
+    registration: Option<String>,
+}
+
+#[async_trait]
+impl ColdToolReceiptSink for ColdReceiptSink {
+    async fn record(
+        &self,
+        session_id: &str,
+        effect_id: &str,
+        identity: &ToolResultIdentity,
+        result: &ToolResult,
+    ) -> rsi_tools_protocol::Result<()> {
+        self.store.write_blocking(
+            session_id,
+            effect_id,
+            self.registration.as_deref(),
+            identity,
+            result,
+        )
+    }
 }
 
 #[async_trait]
@@ -261,10 +309,11 @@ impl PluginHostReceiptReader {
             {
                 continue;
             }
-            if let Some((_, expected_reg)) = &query.application_registration
-                && let Some(actual_reg) = &stored.registration
-                && actual_reg != expected_reg
-            {
+            let expected_reg = query
+                .application_registration
+                .as_ref()
+                .map(|(_, reg)| reg.as_str());
+            if stored.registration.as_deref() != expected_reg {
                 continue;
             }
             stored

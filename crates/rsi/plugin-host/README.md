@@ -2,9 +2,16 @@
 
 Service-level out-of-process plugin host (`rsi.plugin.host` v1) shared by all
 RSIversi entrypoints (`cli`, `tui`, `headless`, `acp`, `web`, `desktop`, `serve`).
-Default activation is off: when no `rsi.plugin.host` leaf is enabled in
-`HostProfileDocument`, zero `node` subprocesses are spawned and zero IPC frames
-are exchanged.
+Default activation is off: both `null` and `{}` prepare `host_id = "default"`
+with `enabled_bundles = []`, spawning zero `node` subprocesses and exchanging
+zero IPC frames while still publishing `PluginHostReceiptReader`. When
+`enabled_bundles` is non-empty, `PluginHostFactory::activate` resolves the
+admitted packages from `{data}/packages`, launches a supervised Node child
+process over `rsi.extension.transport` v3 (`plugin_host.activate`), pins all
+`Arc<PackageLease>`s inside `HostGeneration`, and publishes
+`PluginHttpIngressContract`, `DeepSeekFieldSourceContract`, and
+`RequestToolSourceContract`; retirement runs `drain_and_retire` so the child
+process settles and exits cleanly.
 
 ## Principal Isolation
 
@@ -57,10 +64,11 @@ child termination) does the host close its `ExtensionConnection` and drop its
   outcomes write bounded JSON receipts under
   `{state}/plugin-receipts/<host_id>/<sha256([session_id, effect_id])>.json`
   using no-follow directory handles (`rsi_files_native_fs`). `ColdReceiptStore`
-  implements both `ColdToolReceiptSink` and `PluginToolReceiptReader` so
-  `AgentKernel` recovers exact settled outcomes on cold restart even when all
-  plugins are disabled, while lost replies after dispatch surface
-  `ApiError::OutcomeUnknown` without re-executing side effects.
+  issues explicit `registration_sink` and `unregistered_sink` handles, and
+  `PluginHostReceiptReader` requires exact `stored.registration == expected`
+  equality so `AgentKernel` recovers exact settled outcomes on cold restart even
+  when all plugins are disabled while refusing incomplete or mismatched
+  registrations (preserving uncertain outcomes without re-executing side effects).
 - `PluginHostFieldSource` implements `DeepSeekFieldSource` over the existing
   `rsi.extension.transport` v3 connection (`deepseek.fields.prepare` /
   `deepseek.fields.accept` / `deepseek.fields.abandon`), confirming pending
@@ -69,4 +77,7 @@ child termination) does the host close its `ExtensionConnection` and drop its
   `/plugins-http/<host_id>/<plugin_slug>` enforces per-route access policies
   (`OwnerOnly`, `AuthenticatedDevice`, `PublicWebhook` with `Cookie` stripping,
   `16 req/min` per-IP token bucket, and `1 MiB` body cap; `8 MiB` regular body
-  cap; `16` concurrent HTTP requests and `8` WebSocket upgrades per host).
+  cap; `16` concurrent HTTP requests and `8` WebSocket upgrades per host),
+  transferring request and response bodies above `128 KiB` over the dedicated
+  `plugin.body.read` fragment-pull lane (`<= 512 KiB` per fragment) so
+  advertised body limits fit strictly within the `1 MiB` extension frame cap.

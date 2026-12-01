@@ -185,11 +185,10 @@ impl TurnExecution for AgentKernel {
                 {
                     rsi_agent_session_protocol::SessionPermission::initial_approval(claim.header())
                 } else {
-                    claim
-                        .header()
-                        .settings()
-                        .permission()
-                        .map_or(Default::default(), |value| value.approval)
+                    claim.header().settings().permission().map_or(
+                        rsi_agent_session_protocol::ApprovalPromptPolicy::default(),
+                        |value| value.approval,
+                    )
                 }
             },
             |value| value.approval,
@@ -455,7 +454,7 @@ impl TurnExecution for AgentKernel {
                         .get_mut(&turn_id)
                         .expect("claimable turn was observed");
                     turn.claim = Some(ClaimOwner {
-                        background: Default::default(),
+                        background: std::sync::OnceLock::default(),
                         jobs: None,
                         mutations: Arc::new(mutation::ClaimMutationGate::default()),
                         executor: executor_id.into(),

@@ -136,7 +136,7 @@ async fn simultaneous_command_preparation_publishes_one_baseline_and_no_facts() 
     let header = header("command-baseline");
     let prepare = || match fresh(header.clone()) {
         SubmitSession::Fresh(prepared) => kernel.publish_baseline(prepared),
-        _ => unreachable!(),
+        SubmitSession::Resume(_) => unreachable!(),
     };
     let (first, second) = tokio::join!(prepare(), prepare());
     assert_eq!(first.unwrap(), 1);

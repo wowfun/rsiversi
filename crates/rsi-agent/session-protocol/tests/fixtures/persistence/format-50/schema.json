@@ -7823,6 +7823,9 @@
                   }
                 ]
               },
+              "request_sha256": {
+                "type": "string"
+              },
               "type": {
                 "type": "string",
                 "const": "plugin_records"
@@ -7831,7 +7834,8 @@
             "additionalProperties": false,
             "required": [
               "type",
-              "producer"
+              "producer",
+              "request_sha256"
             ]
           }
         ]

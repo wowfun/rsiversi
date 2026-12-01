@@ -5,6 +5,8 @@ const generation = process.argv[2];
 let nextId = 1;
 const pendingReverse = new Map();
 const sessions = new Map();
+const abortedSessions = [];
+let failNextLoadEvents = false;
 
 function send(message) {
   process.stdout.write(`${JSON.stringify({ generation, message })}\n`);
@@ -116,6 +118,10 @@ createInterface({ input: process.stdin }).on('line', line => {
         return;
       }
       if (method === 'agent.load.events') {
+        if (failNextLoadEvents || payload.session_id === 'fail-load-session') {
+          failNextLoadEvents = false;
+          throw new Error('simulated load events failure');
+        }
         const state = ensureSession(payload.session_id);
         const events = await resolveBody(payload.session_id, 'load', payload.events);
         state.events.push(...events);
@@ -130,6 +136,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
       if (method === 'agent.load.abort') {
         sessions.delete(payload.session_id);
+        abortedSessions.push(payload.session_id);
         send({ kind: 'reply', id: message.id, result: { status: 'ok', value: null } });
         return;
       }
@@ -169,7 +176,7 @@ createInterface({ input: process.stdin }).on('line', line => {
               operation_id: payload.operation_id,
               expected_revision: state.revision,
               token,
-              events: { kind: 'inline', value: [event] },
+              events: [event],
               checkpoint: { schemaVersion: 1, count: state.events.length + 1 },
               result: { kind: 'inline', value: resultValue },
               conclude_turn: false,
@@ -194,14 +201,25 @@ createInterface({ input: process.stdin }).on('line', line => {
         send({ kind: 'reply', id: message.id, result: { status: 'ok', value: null } });
         return;
       }
+      if (method === 'fixture.fail_next_load') {
+        failNextLoadEvents = true;
+        send({ kind: 'reply', id: message.id, result: { status: 'ok', value: { armed: true } } });
+        return;
+      }
       if (method === 'fixture.inspect') {
-        const state = ensureSession(payload.session_id);
+        const state = sessions.get(payload.session_id) ?? { revision: 0, events: [], receipts: [] };
         send({
           kind: 'reply',
           id: message.id,
           result: {
             status: 'ok',
-            value: { revision: state.revision, events: state.events, receipts: state.receipts },
+            value: {
+              present: sessions.has(payload.session_id),
+              revision: state.revision,
+              events: state.events,
+              receipts: state.receipts,
+              aborted: abortedSessions,
+            },
           },
         });
         return;

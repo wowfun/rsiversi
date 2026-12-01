@@ -46,7 +46,9 @@ impl OrderedResults {
         let (outcome, bytes) = match result {
             Ok(result) if index == self.next => (Outcome::Returned(intent, result), 0),
             Ok(result) => {
-                if let Some(bytes) = result.encoded_bytes_within(RESULT_QUEUE_BYTES - self.bytes) {
+                if let Some(bytes) =
+                    result.encoded_bytes_within(RESULT_QUEUE_BYTES.saturating_sub(self.bytes))
+                {
                     (Outcome::Returned(intent, result), bytes)
                 } else {
                     self.retained += 1;
@@ -194,6 +196,7 @@ impl Batch<'_> {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn run(
         &self,
         first: ModelToolCall,
@@ -251,12 +254,30 @@ impl Batch<'_> {
                         match outcome {
                             Ok(ToolPreparation::Ready(effect)) => pending.push((index, effect)),
                             Ok(ToolPreparation::ShortCircuit(short)) => {
+                                let bytes = if index == results.next {
+                                    0
+                                } else {
+                                    short
+                                        .result
+                                        .encoded_bytes_within(usize::MAX)
+                                        .unwrap_or(RESULT_QUEUE_BYTES)
+                                };
+                                results.bytes = results.bytes.saturating_add(bytes);
                                 results
                                     .ready
-                                    .insert(index, (Outcome::ShortCircuit(Box::new(short)), 0));
+                                    .insert(index, (Outcome::ShortCircuit(Box::new(short)), bytes));
                             }
                             Ok(ToolPreparation::Rejected(body)) => {
-                                results.ready.insert(index, (Outcome::Rejected(body), 0));
+                                let bytes = if index == results.next {
+                                    0
+                                } else {
+                                    rsi_agent_session_protocol::compact_json_len(&*body)
+                                        .unwrap_or(RESULT_QUEUE_BYTES)
+                                };
+                                results.bytes = results.bytes.saturating_add(bytes);
+                                results
+                                    .ready
+                                    .insert(index, (Outcome::Rejected(body), bytes));
                             }
                             Err(error) => {
                                 results.failure = Some(error);

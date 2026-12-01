@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines)]
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
     AgentComposition, AgentCompositionError, AgentCompositionPin,

@@ -191,6 +191,7 @@ pub struct PluginRecords {
 impl PluginRecords {
     /// Canonical [`DomainIdentity`] (`rsi.plugin-records` v1).
     #[must_use]
+    #[allow(clippy::missing_panics_doc)]
     pub fn domain_identity() -> DomainIdentity {
         DomainIdentity::new(PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION)
             .expect("static plugin-records domain identity")
@@ -327,7 +328,156 @@ pub struct AppendPluginRecordsRequest {
     pub checkpoint: Option<DomainStateValue>,
 }
 
+/// Packed encoded CAS segment buffer produced in a single serialization pass.
+#[derive(Debug)]
+pub struct PackedPluginRecordSegment {
+    /// Non-zero record count (`1..=4096`).
+    pub count: u64,
+    /// `fact_anchor` of the first record in this segment.
+    pub first_fact_anchor: u64,
+    /// `fact_anchor` of the last record in this segment.
+    pub last_fact_anchor: u64,
+    /// Canonical UTF-8 JSON array bytes.
+    pub bytes: Vec<u8>,
+    /// Lowercase SHA-256 hex digest of `bytes`.
+    pub sha256: String,
+}
+
+fn flush_packed_segment(
+    segments: &mut Vec<PackedPluginRecordSegment>,
+    buf: &mut Vec<u8>,
+    count: &mut u64,
+    first_fa: u64,
+    last_fa: u64,
+) -> std::result::Result<(), String> {
+    if *count == 0 {
+        return Ok(());
+    }
+    buf.push(b']');
+    if buf.len() > MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES {
+        return Err("plugin record segment exceeds producer byte limit".into());
+    }
+    if buf.len() > PLUGIN_RECORD_SEGMENT_TARGET_BYTES && *count != 1 {
+        return Err("multi-record plugin segment exceeds 256 KiB packing target".into());
+    }
+    let finished = std::mem::take(buf);
+    let sha256 = hex::encode(Sha256::digest(&finished));
+    segments.push(PackedPluginRecordSegment {
+        count: *count,
+        first_fact_anchor: first_fa,
+        last_fact_anchor: last_fa,
+        bytes: finished,
+        sha256,
+    });
+    *count = 0;
+    Ok(())
+}
+
+/// Packs a borrowed validated slice of [`PluginRecord`] items into canonical CAS segment buffers
+/// in a single serialization pass without cloning records.
+pub fn pack_plugin_record_segments(
+    records: &[PluginRecord],
+) -> std::result::Result<Vec<PackedPluginRecordSegment>, String> {
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut segments: Vec<PackedPluginRecordSegment> = Vec::new();
+    let mut current_bytes: Vec<u8> = Vec::new();
+    let mut current_count = 0_u64;
+    let mut first_fa = 0_u64;
+    let mut last_fa = 0_u64;
+
+    for (idx, record) in records.iter().enumerate() {
+        record.validate()?;
+        if idx > 0 && record.fact_anchor < last_fa {
+            return Err("plugin record fact_anchor must be non-decreasing".into());
+        }
+        let item_start = if current_count == 0 {
+            current_bytes.push(b'[');
+            1
+        } else {
+            current_bytes.push(b',');
+            current_bytes.len()
+        };
+        serde_json::to_writer(&mut current_bytes, record).map_err(|e| e.to_string())?;
+        let item_len = current_bytes.len() - item_start;
+        if current_count == 0 {
+            first_fa = record.fact_anchor;
+            last_fa = record.fact_anchor;
+            current_count = 1;
+            if current_bytes.len() + 1 > PLUGIN_RECORD_SEGMENT_TARGET_BYTES {
+                flush_packed_segment(
+                    &mut segments,
+                    &mut current_bytes,
+                    &mut current_count,
+                    first_fa,
+                    last_fa,
+                )?;
+            }
+            continue;
+        }
+        if current_bytes.len() + 1 > PLUGIN_RECORD_SEGMENT_TARGET_BYTES
+            || current_count >= MAXIMUM_PLUGIN_SEGMENT_RECORDS
+        {
+            // Move the already-serialized item into the start of the next segment without re-serializing!
+            let item_only = current_bytes.split_off(item_start);
+            current_bytes.pop(); // remove `,`
+            flush_packed_segment(
+                &mut segments,
+                &mut current_bytes,
+                &mut current_count,
+                first_fa,
+                last_fa,
+            )?;
+            current_bytes.reserve(item_len + 2);
+            current_bytes.push(b'[');
+            current_bytes.extend_from_slice(&item_only);
+            first_fa = record.fact_anchor;
+            last_fa = record.fact_anchor;
+            current_count = 1;
+            if current_bytes.len() + 1 > PLUGIN_RECORD_SEGMENT_TARGET_BYTES {
+                flush_packed_segment(
+                    &mut segments,
+                    &mut current_bytes,
+                    &mut current_count,
+                    first_fa,
+                    last_fa,
+                )?;
+            }
+        } else {
+            last_fa = record.fact_anchor;
+            current_count += 1;
+        }
+    }
+    flush_packed_segment(
+        &mut segments,
+        &mut current_bytes,
+        &mut current_count,
+        first_fa,
+        last_fa,
+    )?;
+    Ok(segments)
+}
+
 impl AppendPluginRecordsRequest {
+    /// Computes the canonical SHA-256 hex digest of this append request's semantic payload.
+    pub fn request_sha256(&self) -> Result<String> {
+        let mut canonical = serde_json::json!({
+            "producer": &self.producer,
+            "expected_revision": &self.expected_revision,
+            "records": &self.records,
+            "sessions": &self.sessions,
+            "checkpoint": &self.checkpoint,
+        });
+        canonical.sort_all_objects();
+        let mut hasher = Sha256::new();
+        hasher.update(b"rsi-plugin-records-append-v1\0");
+        let bytes =
+            serde_json::to_vec(&canonical).map_err(|e| SessionError::Encoding(e.to_string()))?;
+        hasher.update(&bytes);
+        Ok(hex::encode(hasher.finalize()))
+    }
+
     /// Validates structural bounds before Session or Store admission.
     pub fn validate(&self) -> Result<()> {
         if self.records.is_empty() && self.sessions.is_empty() && self.checkpoint.is_none() {

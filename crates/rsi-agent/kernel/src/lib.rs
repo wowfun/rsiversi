@@ -790,6 +790,7 @@ enum RegionStage {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum ActiveEffect {
     Model {
         purpose: rsi_agent_session_protocol::ModelEventPurpose,

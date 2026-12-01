@@ -1018,6 +1018,11 @@ pub trait ColdToolReceiptSink: fmt::Debug + Send + Sync + 'static {
 /// Terminal preparation decision before publishing a Tool intent.
 #[derive(Debug)]
 pub enum ToolDecision {
+    /// Policy approved execution without installing an [`AroundTool`] continuation.
+    Proceed {
+        /// Optional lowercase SHA-256 hex digest verified during policy/approval preparation.
+        verified_request_sha256: Option<String>,
+    },
     /// The owner may settle the call under the supplied continuation.
     Ready(Box<dyn AroundTool>),
     /// The owner may settle the call only if `request_sha256` still matches the canonical call digest.

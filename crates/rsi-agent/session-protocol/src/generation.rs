@@ -30,6 +30,7 @@ impl GenerationSelection {
     }
 
     /// Records the new owner-selected preset alongside its executable digest.
+    #[must_use]
     pub fn with_preset(mut self, preset: Option<AgentPresetId>) -> Self {
         self.preset = preset;
         self

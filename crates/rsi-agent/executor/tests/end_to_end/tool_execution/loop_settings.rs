@@ -129,7 +129,7 @@ async fn live_parallel_limit_is_sampled_once_per_provider_batch() {
             match registry.scope("rsi.agent-loop") {
                 Ok(scope) => break scope,
                 Err(rsi_settings_protocol::SettingsError::UnknownNamespace(_)) => {
-                    tokio::task::yield_now().await
+                    tokio::task::yield_now().await;
                 }
                 Err(error) => panic!("{error}"),
             }

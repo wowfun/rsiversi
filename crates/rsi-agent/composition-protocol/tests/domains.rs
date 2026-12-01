@@ -409,7 +409,12 @@ fn a_draft_baseline_freezes_actual_initial_values_and_preserves_them_on_rejectio
     assert_eq!(baseline.commit().unwrap(), &frozen);
     assert!(catalog.validate_complete_states(&[]).is_err());
     catalog
-        .validate_complete_states(frozen.updates().iter().map(|update| update.snapshot()))
+        .validate_complete_states(
+            frozen
+                .updates()
+                .iter()
+                .map(rsi_agent_session_protocol::DomainStateUpdate::snapshot),
+        )
         .unwrap();
 }
 
@@ -543,4 +548,89 @@ fn captured_baseline_rebind_preserves_state_and_resource_lifetime() {
     assert!(weak.upgrade().is_some());
     drop(rebound);
     assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn inherit_transformed_enforces_generation_uniqueness_and_cas_leases_for_plugin_records() {
+    use rsi_agent_composition_protocol::{DomainBaseline, plugin_records_domain};
+    use rsi_agent_session_protocol::{
+        DomainRevision, PluginProducerId, PluginRecordSegment, PluginRecords, ProducerPluginRecords,
+    };
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let def1 = plugin_records_domain().unwrap();
+    let cat1 = DomainCatalog::new([def1.registration()]).unwrap();
+    let handle1 = cat1.bind(&def1).unwrap();
+
+    let def2 = plugin_records_domain().unwrap();
+    let cat2 = DomainCatalog::new([def2.registration()]).unwrap();
+    let handle2 = cat2.bind(&def2).unwrap();
+
+    let mut prod_map = BTreeMap::new();
+    prod_map.insert(
+        PluginProducerId::new("ext.test").unwrap(),
+        ProducerPluginRecords {
+            segments: vec![PluginRecordSegment {
+                first: 0,
+                count: 1,
+                first_fact_anchor: 2,
+                last_fact_anchor: 4,
+                sha256: "a".repeat(64),
+                byte_len: 128,
+            }],
+            sessions: vec![],
+            checkpoint: None,
+        },
+    );
+    let proposed_state = PluginRecords {
+        producers: prod_map,
+    };
+
+    // 1. Stale / wrong-generation handle proposal is rejected with `WrongGeneration`!
+    let wrong_gen_proposal = handle1
+        .propose(DomainRevision::new(0), &proposed_state)
+        .unwrap();
+    let mut baseline = DomainBaseline::new(cat2.clone()).unwrap();
+    assert!(matches!(
+        baseline.inherit_transformed(&[], &[wrong_gen_proposal]),
+        Err(DomainError::WrongGeneration)
+    ));
+
+    // 2. Non-zero expected_revision on fork baseline is rejected!
+    let bad_rev_proposal = handle2
+        .propose(DomainRevision::new(1), &proposed_state)
+        .unwrap();
+    assert!(
+        baseline
+            .inherit_transformed(&[], &[bad_rev_proposal])
+            .is_err()
+    );
+
+    // 3. Duplicate proposals for `rsi.plugin-records` are rejected with `Duplicate`!
+    let cas_lease = Arc::new(String::from("cas-lease-pin"));
+    let weak_lease = Arc::downgrade(&cas_lease);
+    let valid_proposal = handle2
+        .propose(DomainRevision::new(0), &proposed_state)
+        .unwrap()
+        .with_retained(cas_lease);
+    assert!(matches!(
+        baseline.inherit_transformed(&[], &[valid_proposal.clone(), valid_proposal.clone()]),
+        Err(DomainError::Duplicate(_))
+    ));
+
+    // 4. Valid transformed proposal retains CAS lease through fork `DomainBaseline` rebind & drop!
+    baseline
+        .inherit_transformed(&[], std::slice::from_ref(&valid_proposal))
+        .unwrap();
+    drop(valid_proposal);
+    assert!(
+        weak_lease.upgrade().is_some(),
+        "inherited DomainBaseline must retain proposal CAS lease until committed/dropped"
+    );
+    assert_eq!(baseline.initial_states().len(), 1);
+    let rebound = baseline.rebind(cat2).unwrap();
+    drop(baseline);
+    assert!(weak_lease.upgrade().is_some());
+    drop(rebound);
+    assert!(weak_lease.upgrade().is_none());
 }

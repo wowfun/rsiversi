@@ -1187,7 +1187,8 @@ fn fork_selection_and_lineage_are_exact_and_tamper_evident() {
     assert_eq!(child.format_version(), SESSION_FORMAT_VERSION);
     assert_eq!(child.history_origin().unwrap().resolved_terminal_seq, 7);
     assert_independent_fork(&child);
-    for (field, value) in [("resolved_terminal_control_seq", json!(0))] {
+    {
+        let (field, value) = ("resolved_terminal_control_seq", json!(0));
         let mut encoded = serde_json::to_value(&child).unwrap();
         encoded["fork_origin"]["origin"]["history"][field] = value;
         assert!(

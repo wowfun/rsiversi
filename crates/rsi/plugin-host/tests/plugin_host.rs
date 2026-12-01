@@ -1,4 +1,4 @@
-#![allow(clippy::too_many_lines)]
+#![allow(clippy::too_many_lines, clippy::items_after_statements)]
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -1154,4 +1154,760 @@ async fn plugin_http_webhook_and_v3_deepseek_fields() {
     );
 
     assert!(generation.drain_and_retire(Duration::from_secs(1)).await);
+}
+
+#[test]
+fn empty_and_null_config_prepare_succeeds_without_node() {
+    use rsi_meta::PluginFactory as _;
+    let temp = tempfile::tempdir().unwrap();
+    let factory = rsi_plugin_host::PluginHostFactory::new(temp.path().to_path_buf());
+    for cfg in [Value::Null, json!({})] {
+        let prepared = factory
+            .prepare(&cfg)
+            .expect("empty/null config must prepare cleanly");
+        assert!(
+            prepared.requirements().is_empty(),
+            "idle rsi.plugin.host must require zero Node runtime contracts: {:?}",
+            prepared.requirements()
+        );
+    }
+}
+
+#[tokio::test]
+async fn cold_receipt_reader_enforces_exact_registration_and_rejects_unregistered_mismatch() {
+    use rsi_agent_kernel::{PluginToolReceiptQuery, PluginToolReceiptReader as _};
+    let temp = tempfile::tempdir().unwrap();
+    let cold_store = Arc::new(ColdReceiptStore::new(temp.path(), "default").unwrap());
+    let reader = PluginHostReceiptReader::new(temp.path());
+
+    let reg_sink = cold_store.registration_sink("reg-alpha").unwrap();
+    let unreg_sink = cold_store.unregistered_sink();
+
+    let session_id = SessionId::new("sess-cold-1").unwrap();
+    let turn_id = TurnId::new("turn-cold-1").unwrap();
+    let effect_reg = EffectId::new("eff-cold-reg").unwrap();
+    let effect_unreg = EffectId::new("eff-cold-unreg").unwrap();
+    let identity_reg =
+        ToolResultIdentity::new("owner-1", "inv-1", "call-reg", "a".repeat(64)).unwrap();
+    let identity_unreg =
+        ToolResultIdentity::new("owner-1", "inv-2", "call-unreg", "b".repeat(64)).unwrap();
+    let result = ToolResult::new(json!({"saved": true}), vec![], false).unwrap();
+
+    reg_sink
+        .record(
+            session_id.as_str(),
+            effect_reg.as_str(),
+            &identity_reg,
+            &result,
+        )
+        .await
+        .unwrap();
+    unreg_sink
+        .record(
+            session_id.as_str(),
+            effect_unreg.as_str(),
+            &identity_unreg,
+            &result,
+        )
+        .await
+        .unwrap();
+
+    let make_query = |effect_id: &EffectId,
+                      identity: &ToolResultIdentity,
+                      reg: Option<&str>|
+     -> PluginToolReceiptQuery {
+        PluginToolReceiptQuery {
+            session_id: session_id.clone(),
+            turn_id: turn_id.clone(),
+            effect_id: effect_id.clone(),
+            name: "plugin_echo".into(),
+            identity: identity.clone(),
+            application_registration: reg.map(|r| ("owner-1".into(), r.into())),
+        }
+    };
+
+    // Exact registration match succeeds:
+    assert!(
+        reader
+            .read_receipt(&make_query(&effect_reg, &identity_reg, Some("reg-alpha")))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // Conflicting registration fails closed (`None`):
+    assert!(
+        reader
+            .read_receipt(&make_query(&effect_reg, &identity_reg, Some("reg-beta")))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Unregistered receipt fails closed when a specific registration is expected:
+    assert!(
+        reader
+            .read_receipt(&make_query(
+                &effect_unreg,
+                &identity_unreg,
+                Some("reg-alpha")
+            ))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Unregistered receipt succeeds when `application_registration` is `None`:
+    assert!(
+        reader
+            .read_receipt(&make_query(&effect_unreg, &identity_unreg, None))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_captured_view_clones_always_release_and_retire_leases() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_store, lease, _digest) = install_dummy_package_and_lease(temp.path());
+    let weak_lease = Arc::downgrade(&lease);
+
+    let release_attempts = Arc::new(AtomicUsize::new(0));
+    let peer: Arc<dyn HostPeer> = Arc::new(MockPluginPeer {
+        release_attempts: release_attempts.clone(),
+        tool_invocations: Arc::new(AtomicUsize::new(0)),
+        webhook_cookies_seen: Arc::new(AtomicUsize::new(0)),
+        field_accepts: Arc::new(AtomicUsize::new(0)),
+        field_abandons: Arc::new(AtomicUsize::new(0)),
+    });
+    let generation = HostGeneration::with_timings(
+        "gen-concurrent-drop",
+        peer,
+        1,
+        vec![lease],
+        Duration::from_secs(30),
+        [
+            Duration::from_millis(10),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+        ],
+    );
+
+    let view = generation
+        .capture_step_view("view-concurrent", CancellationToken::new())
+        .unwrap();
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let cloned = view.clone();
+        handles.push(tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            drop(cloned);
+        }));
+    }
+    drop(view);
+    for h in handles {
+        h.await.unwrap();
+    }
+
+    assert!(generation.drain_and_retire(Duration::from_secs(2)).await);
+    assert!(
+        release_attempts.load(Ordering::SeqCst) >= 2,
+        "last CapturedStepView drop must trigger remote release_view (including retry)"
+    );
+    assert!(weak_lease.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn paged_plugin_http_ingress_transfers_large_bodies_over_real_v3_connection() {
+    use rsi_plugin_host::PluginBodyStore;
+
+    #[derive(Debug)]
+    struct EmptyStderr;
+    impl rsi_process::ProcessOutput for EmptyStderr {
+        fn changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+            None
+        }
+        fn read_from(&self, _offset: u64) -> rsi_process::Result<rsi_process::ProcessRead> {
+            Ok(rsi_process::ProcessRead {
+                bytes: Vec::new(),
+                oldest_offset: 0,
+                next_offset: 0,
+                lossy: false,
+                full_output: None,
+            })
+        }
+        fn peek_tail(&self, _maximum: usize) -> rsi_process::Result<rsi_process::ProcessRead> {
+            self.read_from(0)
+        }
+    }
+
+    struct InMemoryStdin(tokio::sync::Mutex<tokio::io::DuplexStream>);
+    impl std::fmt::Debug for InMemoryStdin {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("InMemoryStdin")
+        }
+    }
+    #[async_trait]
+    impl rsi_process::DuplexInput for InMemoryStdin {
+        async fn write(&self, bytes: &[u8]) -> rsi_process::Result<usize> {
+            use tokio::io::AsyncWriteExt as _;
+            let mut w = self.0.lock().await;
+            let n = w
+                .write(bytes)
+                .await
+                .map_err(|e| rsi_process::ProcessError::Io(e.to_string()))?;
+            w.flush()
+                .await
+                .map_err(|e| rsi_process::ProcessError::Io(e.to_string()))?;
+            Ok(n)
+        }
+        async fn close(&self) -> rsi_process::Result<()> {
+            use tokio::io::AsyncWriteExt as _;
+            self.0
+                .lock()
+                .await
+                .shutdown()
+                .await
+                .map_err(|e| rsi_process::ProcessError::Io(e.to_string()))
+        }
+    }
+
+    struct InMemoryStdout(tokio::sync::Mutex<tokio::io::DuplexStream>);
+    impl std::fmt::Debug for InMemoryStdout {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("InMemoryStdout")
+        }
+    }
+    #[async_trait]
+    impl rsi_process::DuplexOutput for InMemoryStdout {
+        async fn read(&self, maximum: usize) -> rsi_process::Result<rsi_process::DuplexRead> {
+            use tokio::io::AsyncReadExt as _;
+            let mut buf = vec![0_u8; maximum.clamp(1, rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES)];
+            let n = self
+                .0
+                .lock()
+                .await
+                .read(&mut buf)
+                .await
+                .map_err(|e| rsi_process::ProcessError::Io(e.to_string()))?;
+            buf.truncate(n);
+            Ok(rsi_process::DuplexRead {
+                bytes: buf,
+                eof: n == 0,
+            })
+        }
+    }
+
+    #[derive(Debug)]
+    struct InMemoryDuplexControl {
+        stdin: Arc<dyn rsi_process::DuplexInput>,
+        stdout: Arc<dyn rsi_process::DuplexOutput>,
+        stderr: Arc<dyn rsi_process::ProcessOutput>,
+    }
+    #[async_trait]
+    impl rsi_process::DuplexControl for InMemoryDuplexControl {
+        fn pid(&self) -> u32 {
+            1
+        }
+        fn stdin(&self) -> Arc<dyn rsi_process::DuplexInput> {
+            Arc::clone(&self.stdin)
+        }
+        fn stdout(&self) -> Arc<dyn rsi_process::DuplexOutput> {
+            Arc::clone(&self.stdout)
+        }
+        fn stderr(&self) -> Arc<dyn rsi_process::ProcessOutput> {
+            Arc::clone(&self.stderr)
+        }
+        fn terminate(&self) {}
+        async fn wait(&self) -> rsi_process::Result<rsi_process::ProcessOutcome> {
+            Ok(rsi_process::ProcessOutcome {
+                exit_code: Some(0),
+                signal: None,
+            })
+        }
+        async fn wait_settlement(&self) -> rsi_process::Result<()> {
+            Ok(())
+        }
+    }
+
+    let make_duplex = |reader: tokio::io::DuplexStream, writer: tokio::io::DuplexStream| {
+        rsi_process::ManagedDuplexProcess::new(Arc::new(InMemoryDuplexControl {
+            stdin: Arc::new(InMemoryStdin(tokio::sync::Mutex::new(writer))),
+            stdout: Arc::new(InMemoryStdout(tokio::sync::Mutex::new(reader))),
+            stderr: Arc::new(EmptyStderr),
+        }))
+    };
+
+    #[derive(Debug)]
+    struct PluginSideHandler {
+        peer_conn: std::sync::OnceLock<Arc<rsi_extension::Connection>>,
+        plugin_bodies: Arc<PluginBodyStore>,
+        retained_reply: std::sync::Mutex<Option<rsi_plugin_host::StagedPluginBody>>,
+    }
+    #[async_trait]
+    impl rsi_extension::Handler for PluginSideHandler {
+        async fn call(
+            &self,
+            method: &str,
+            payload: Value,
+            cancellation: CancellationToken,
+        ) -> rsi_extension::Result<Value> {
+            if method == "plugin.body.read" {
+                return self.plugin_bodies.call(method, payload, cancellation).await;
+            }
+            if method == "plugin_host.http_request" {
+                let conn = self.peer_conn.get().unwrap();
+                let req_body = &payload["body_paged"];
+                assert!(req_body.is_object(), "700 KiB request must use body_paged");
+                let total = usize::try_from(req_body["bytes"].as_u64().unwrap()).unwrap();
+                let token = req_body["token"].as_str().unwrap();
+                let mut assembled = Vec::with_capacity(total);
+                while assembled.len() < total {
+                    let frag = conn
+                        .request(
+                            "plugin.body.read",
+                            json!({ "token": token, "offset": assembled.len() }),
+                            cancellation.clone(),
+                        )
+                        .await
+                        .unwrap();
+                    let chunk = base64::engine::general_purpose::STANDARD
+                        .decode(frag["data"].as_str().unwrap())
+                        .unwrap();
+                    assembled.extend_from_slice(&chunk);
+                }
+                // Stage a 650 KiB response body back via `plugin.body.read`!
+                let mut reply_bytes = b"ECHO:".to_vec();
+                reply_bytes.extend_from_slice(&assembled[..650 * 1024]);
+                let staged = self
+                    .plugin_bodies
+                    .stage(bytes::Bytes::from(reply_bytes.clone()));
+                let token = staged.token().to_owned();
+                *self.retained_reply.lock().unwrap() = Some(staged);
+                return Ok(json!({
+                    "status": 201,
+                    "headers": [["content-type", "application/octet-stream"]],
+                    "body_paged": {
+                        "token": token,
+                        "bytes": reply_bytes.len(),
+                    }
+                }));
+            }
+            Ok(Value::Null)
+        }
+    }
+
+    let (a_read, b_write) = tokio::io::duplex(256 * 1024);
+    let (b_read, a_write) = tokio::io::duplex(256 * 1024);
+    let host_proc = make_duplex(a_read, a_write);
+    let plugin_proc = make_duplex(b_read, b_write);
+
+    let host_bodies = Arc::new(PluginBodyStore::default());
+    let host_conn = Arc::new(
+        rsi_extension::Connection::new(host_proc, "gen-paged-1".to_owned(), host_bodies.clone())
+            .unwrap(),
+    );
+
+    let plugin_bodies = Arc::new(PluginBodyStore::default());
+    let plugin_handler = Arc::new(PluginSideHandler {
+        peer_conn: std::sync::OnceLock::new(),
+        plugin_bodies,
+        retained_reply: std::sync::Mutex::new(None),
+    });
+    let plugin_conn = Arc::new(
+        rsi_extension::Connection::new(
+            plugin_proc,
+            "gen-paged-1".to_owned(),
+            plugin_handler.clone(),
+        )
+        .unwrap(),
+    );
+    let _ = plugin_handler.peer_conn.set(plugin_conn.clone());
+
+    let generation = HostGeneration::new("gen-paged-1", host_conn.clone(), 1, vec![]);
+    let mut routes = BTreeMap::new();
+    routes.insert("big-upload".into(), PluginRouteAccess::OwnerOnly);
+    let ingress =
+        PluginHttpIngress::with_body_store("default", generation.clone(), host_bodies, routes);
+
+    let payload_700k = vec![b'Q'; 700 * 1024];
+    let (parts, ()) = http::Request::builder()
+        .method("POST")
+        .uri("/plugins-http/default/big-upload/blob")
+        .body(())
+        .unwrap()
+        .into_parts();
+    let resp = ingress
+        .forward_http(
+            true,
+            None,
+            &parts,
+            bytes::Bytes::from(payload_700k.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), http::StatusCode::CREATED);
+    let mut body = resp.into_body();
+    let mut out_bytes = Vec::new();
+    while let Some(frame) =
+        std::future::poll_fn(|cx| hyper::body::Body::poll_frame(std::pin::Pin::new(&mut body), cx))
+            .await
+    {
+        if let Ok(data) = frame.unwrap().into_data() {
+            out_bytes.extend_from_slice(&data);
+        }
+    }
+    assert_eq!(out_bytes.len(), 5 + 650 * 1024);
+    assert_eq!(&out_bytes[..5], b"ECHO:");
+
+    let _ = host_conn.shutdown().await;
+    let _ = plugin_conn.shutdown().await;
+}
+
+#[tokio::test]
+async fn captured_plugin_tools_retain_leases_across_stage_seal() {
+    use rsi_agent_composition_protocol::RequestToolSource as _;
+    use rsi_agent_session_protocol::ModelSelection;
+    use rsi_plugin_host::{PluginHostConfig, PluginHostRequestToolSource};
+    use rsi_tools_protocol::{
+        PreparedToolCall, RetainedToolResult, ToolBatchLease, ToolCatalogProvider,
+        ToolCatalogStage, ToolDefinition, ToolError, ToolLease, ToolRegistrar, ToolRegistration,
+        ToolScheduling,
+    };
+
+    #[derive(Debug)]
+    struct EmptyStderr;
+    impl rsi_process::ProcessOutput for EmptyStderr {
+        fn changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+            None
+        }
+        fn read_from(&self, _offset: u64) -> rsi_process::Result<rsi_process::ProcessRead> {
+            Ok(rsi_process::ProcessRead {
+                bytes: Vec::new(),
+                oldest_offset: 0,
+                next_offset: 0,
+                lossy: false,
+                full_output: None,
+            })
+        }
+        fn peek_tail(&self, _maximum: usize) -> rsi_process::Result<rsi_process::ProcessRead> {
+            self.read_from(0)
+        }
+    }
+
+    struct InMemoryStdin(tokio::sync::Mutex<tokio::io::DuplexStream>);
+    impl std::fmt::Debug for InMemoryStdin {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("InMemoryStdin")
+        }
+    }
+    #[async_trait]
+    impl rsi_process::DuplexInput for InMemoryStdin {
+        async fn write(&self, bytes: &[u8]) -> rsi_process::Result<usize> {
+            use tokio::io::AsyncWriteExt as _;
+            let mut w = self.0.lock().await;
+            let n = w
+                .write(bytes)
+                .await
+                .map_err(|e| rsi_process::ProcessError::Io(e.to_string()))?;
+            w.flush()
+                .await
+                .map_err(|e| rsi_process::ProcessError::Io(e.to_string()))?;
+            Ok(n)
+        }
+        async fn close(&self) -> rsi_process::Result<()> {
+            use tokio::io::AsyncWriteExt as _;
+            self.0
+                .lock()
+                .await
+                .shutdown()
+                .await
+                .map_err(|e| rsi_process::ProcessError::Io(e.to_string()))
+        }
+    }
+
+    struct InMemoryStdout(tokio::sync::Mutex<tokio::io::DuplexStream>);
+    impl std::fmt::Debug for InMemoryStdout {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("InMemoryStdout")
+        }
+    }
+    #[async_trait]
+    impl rsi_process::DuplexOutput for InMemoryStdout {
+        async fn read(&self, maximum: usize) -> rsi_process::Result<rsi_process::DuplexRead> {
+            use tokio::io::AsyncReadExt as _;
+            let mut buf = vec![0_u8; maximum.clamp(1, rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES)];
+            let n = self
+                .0
+                .lock()
+                .await
+                .read(&mut buf)
+                .await
+                .map_err(|e| rsi_process::ProcessError::Io(e.to_string()))?;
+            buf.truncate(n);
+            Ok(rsi_process::DuplexRead {
+                bytes: buf,
+                eof: n == 0,
+            })
+        }
+    }
+
+    #[derive(Debug)]
+    struct InMemoryDuplexControl {
+        stdin: Arc<dyn rsi_process::DuplexInput>,
+        stdout: Arc<dyn rsi_process::DuplexOutput>,
+        stderr: Arc<dyn rsi_process::ProcessOutput>,
+    }
+    #[async_trait]
+    impl rsi_process::DuplexControl for InMemoryDuplexControl {
+        fn pid(&self) -> u32 {
+            1
+        }
+        fn stdin(&self) -> Arc<dyn rsi_process::DuplexInput> {
+            Arc::clone(&self.stdin)
+        }
+        fn stdout(&self) -> Arc<dyn rsi_process::DuplexOutput> {
+            Arc::clone(&self.stdout)
+        }
+        fn stderr(&self) -> Arc<dyn rsi_process::ProcessOutput> {
+            Arc::clone(&self.stderr)
+        }
+        fn terminate(&self) {}
+        async fn wait(&self) -> rsi_process::Result<rsi_process::ProcessOutcome> {
+            Ok(rsi_process::ProcessOutcome {
+                exit_code: Some(0),
+                signal: None,
+            })
+        }
+        async fn wait_settlement(&self) -> rsi_process::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct StageInner {
+        sealed: bool,
+        defs: BTreeMap<String, ToolDefinition>,
+    }
+
+    #[derive(Debug)]
+    struct WithdrawBeforeSealRegistrar(Arc<std::sync::Mutex<StageInner>>);
+    impl ToolRegistrar for WithdrawBeforeSealRegistrar {
+        fn register(
+            &self,
+            registration: ToolRegistration,
+        ) -> rsi_tools_protocol::Result<ToolLease> {
+            Ok(ToolLease::new(self.register_batch(vec![registration])?))
+        }
+        fn register_batch(
+            &self,
+            registrations: Vec<ToolRegistration>,
+        ) -> rsi_tools_protocol::Result<ToolBatchLease> {
+            let mut inner = self.0.lock().unwrap();
+            if inner.sealed {
+                return Err(ToolError::Sealed);
+            }
+            let mut names = Vec::with_capacity(registrations.len());
+            for reg in registrations {
+                names.push(reg.definition.name().to_owned());
+                inner
+                    .defs
+                    .insert(reg.definition.name().to_owned(), reg.definition);
+            }
+            drop(inner);
+            let weak = Arc::downgrade(&self.0);
+            Ok(ToolBatchLease::new(move || {
+                if let Some(state) = weak.upgrade() {
+                    let mut guard = state.lock().unwrap();
+                    if !guard.sealed {
+                        for name in &names {
+                            guard.defs.remove(name);
+                        }
+                    }
+                }
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct SealedDefsRuntime {
+        defs: BTreeMap<String, ToolDefinition>,
+        owners: BTreeMap<String, String>,
+    }
+    #[async_trait]
+    impl ToolRuntime for SealedDefsRuntime {
+        fn registration_owner(&self, name: &str) -> Option<&str> {
+            self.owners.get(name).map(String::as_str)
+        }
+        fn visit_definitions(&self, visitor: &mut dyn FnMut(&ToolDefinition)) {
+            for def in self.defs.values() {
+                visitor(def);
+            }
+        }
+        fn definition(&self, name: &str) -> Option<ToolDefinition> {
+            self.defs.get(name).cloned()
+        }
+        fn scheduling(&self, name: &str) -> Option<ToolScheduling> {
+            self.defs.get(name).map(ToolDefinition::scheduling)
+        }
+        fn program_role(&self, name: &str) -> Option<ToolProgramRole> {
+            self.defs.get(name).map(ToolDefinition::program_role)
+        }
+        fn program_roles(&self) -> BTreeMap<String, ToolProgramRole> {
+            BTreeMap::new()
+        }
+        fn prepare(
+            &self,
+            _invocation_id: &str,
+            call: ToolCall,
+        ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
+            Err(ToolError::Unknown(call.name))
+        }
+        fn query(
+            &self,
+            _identity: &ToolResultIdentity,
+        ) -> rsi_tools_protocol::Result<RetainedToolResult> {
+            Ok(RetainedToolResult::Absent)
+        }
+        async fn wait(
+            &self,
+            _identity: &ToolResultIdentity,
+            _cancellation: CancellationToken,
+        ) -> rsi_tools_protocol::Result<RetainedToolResult> {
+            Ok(RetainedToolResult::Absent)
+        }
+        fn commit(&self, _identity: &ToolResultIdentity) -> rsi_tools_protocol::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct WithdrawBeforeSealStage(Arc<std::sync::Mutex<StageInner>>);
+    impl ToolCatalogStage for WithdrawBeforeSealStage {
+        fn registrar(&self) -> Arc<dyn ToolRegistrar> {
+            Arc::new(WithdrawBeforeSealRegistrar(Arc::clone(&self.0)))
+        }
+        fn seal(self: Box<Self>) -> rsi_tools_protocol::Result<Arc<dyn ToolRuntime>> {
+            let mut guard = self.0.lock().unwrap();
+            guard.sealed = true;
+            let defs = guard.defs.clone();
+            let owners = defs
+                .keys()
+                .map(|k| (k.clone(), format!("owner-{k}")))
+                .collect();
+            Ok(Arc::new(SealedDefsRuntime { defs, owners }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct WithdrawBeforeSealCatalog;
+    impl ToolCatalogProvider for WithdrawBeforeSealCatalog {
+        fn begin_stage(&self) -> rsi_tools_protocol::Result<Box<dyn ToolCatalogStage>> {
+            Ok(Box::new(WithdrawBeforeSealStage(Arc::default())))
+        }
+    }
+
+    #[derive(Debug)]
+    struct CaptureHandler;
+    #[async_trait]
+    impl rsi_extension::Handler for CaptureHandler {
+        async fn call(
+            &self,
+            method: &str,
+            _payload: Value,
+            _cancellation: CancellationToken,
+        ) -> rsi_extension::Result<Value> {
+            if method == "plugin_host.capture_view" {
+                return Ok(json!({
+                    "tools": [{
+                        "registration": "reg-echo-1",
+                        "name": "ext_fixture_echo",
+                        "description": "Echoes live plugin arguments",
+                        "parameters": {
+                            "type": "object",
+                            "properties": { "probe": { "type": "string" } }
+                        }
+                    }]
+                }));
+            }
+            Ok(json!({ "released": true }))
+        }
+    }
+
+    let (a_read, b_write) = tokio::io::duplex(64 * 1024);
+    let (b_read, a_write) = tokio::io::duplex(64 * 1024);
+    let make_duplex = |reader: tokio::io::DuplexStream, writer: tokio::io::DuplexStream| {
+        rsi_process::ManagedDuplexProcess::new(Arc::new(InMemoryDuplexControl {
+            stdin: Arc::new(InMemoryStdin(tokio::sync::Mutex::new(writer))),
+            stdout: Arc::new(InMemoryStdout(tokio::sync::Mutex::new(reader))),
+            stderr: Arc::new(EmptyStderr),
+        }))
+    };
+
+    let host_conn = Arc::new(
+        rsi_extension::Connection::new(
+            make_duplex(a_read, a_write),
+            "gen-cap-1".to_owned(),
+            Arc::new(CaptureHandler),
+        )
+        .unwrap(),
+    );
+    let plugin_conn = Arc::new(
+        rsi_extension::Connection::new(
+            make_duplex(b_read, b_write),
+            "gen-cap-1".to_owned(),
+            Arc::new(CaptureHandler),
+        )
+        .unwrap(),
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let generation = HostGeneration::new("gen-cap-1", host_conn.clone(), 1, vec![]);
+    let cold_store = Arc::new(ColdReceiptStore::new(temp.path(), "default").unwrap());
+    let catalogs: Arc<dyn ToolCatalogProvider> = Arc::new(WithdrawBeforeSealCatalog);
+    let source = PluginHostRequestToolSource::new(
+        PluginHostConfig::default(),
+        generation,
+        cold_store,
+        catalogs,
+    );
+
+    let settings = FrozenAgentSettings::new(
+        "default",
+        "",
+        ModelRef::new("fixture", "fixture-model").unwrap(),
+        SandboxMode::WorkspaceWrite,
+        false,
+    )
+    .unwrap();
+    let header = SessionHeader::new_local(
+        SessionId::new("sess-cap-1").unwrap(),
+        1_000,
+        "/workspace",
+        AgentPresetId::new("standard").unwrap(),
+        settings.clone(),
+    )
+    .unwrap();
+    let selection = ModelSelection::baseline(&settings);
+    let catalog = source
+        .capture(
+            &header,
+            &selection,
+            &std::collections::BTreeSet::new(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        catalog.runtime.definition("ext_fixture_echo").is_some(),
+        "sealed RequestToolCatalog runtime must retain captured plugin tool definitions"
+    );
+    assert_eq!(
+        catalog.runtime.registration_owner("ext_fixture_echo"),
+        Some("owner-ext_fixture_echo")
+    );
+
+    drop(catalog);
+    let _ = host_conn.shutdown().await;
+    let _ = plugin_conn.shutdown().await;
 }

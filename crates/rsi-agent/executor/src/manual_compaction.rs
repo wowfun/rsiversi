@@ -35,6 +35,7 @@ impl RunningTurn {
 }
 
 #[async_trait]
+#[allow(clippy::too_many_lines)]
 impl ManualCompactor for Driver {
     async fn install_plugin_checkpoint(
         &self,

@@ -126,7 +126,9 @@ fn completion_text(summary: &str, preview: Option<rsi_jobs::JobRead>) -> String 
             ("stderr", preview.stderr.bytes),
         ] {
             if !bytes.is_empty() {
-                text.push_str(&format!("\n{label}\n"));
+                text.push('\n');
+                text.push_str(label);
+                text.push('\n');
                 text.extend(String::from_utf8_lossy(&bytes).chars().map(|c| {
                     if c.is_control() && !matches!(c, '\n' | '\t') {
                         '�'

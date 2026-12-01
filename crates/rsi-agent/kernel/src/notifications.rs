@@ -172,6 +172,7 @@ impl KernelInner {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn commit_agent(
         &self,
         mut commit: AtomicAgentCommit,
@@ -185,7 +186,7 @@ impl KernelInner {
                     | SessionFactBody::MessageTurnAccepted { .. }
                     | SessionFactBody::ImageRequested { .. } => started = true,
                     SessionFactBody::TurnTerminal { .. } => {
-                        completions.push(completion_event(id, fact))
+                        completions.push(completion_event(id, fact));
                     }
                     _ => {}
                 }

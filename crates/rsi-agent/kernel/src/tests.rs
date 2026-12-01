@@ -304,6 +304,7 @@ fn tool_intent(turn_id: &TurnId, suffix: &str, parallel_safe: bool) -> SessionFa
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn automatic_compaction_confirmation_belongs_to_one_naturally_settled_effect() {
     use rsi_agent_session_protocol::{ModelAttemptLog, ModelEventPurpose};
     use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};

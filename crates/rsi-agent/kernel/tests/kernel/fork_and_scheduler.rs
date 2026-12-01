@@ -80,7 +80,7 @@ async fn working_directory_moves_a_resident_root_and_recovers_only_that_session(
         )
         .unwrap()
     });
-    let open = || Arc::new(SqliteStore::open(&root.join("store")).unwrap());
+    let open = || Arc::new(SqliteStore::open(root.join("store")).unwrap());
     let store = open();
     store.save_blank(other.clone(), None).await.unwrap();
     let kernel =
@@ -210,7 +210,7 @@ async fn redirected_child_restores_once_and_holds_its_notice_over_restart() {
     let selected = root.join("B");
     std::fs::create_dir(&origin).unwrap();
     std::fs::create_dir(&selected).unwrap();
-    let open = || Arc::new(SqliteStore::open(&root.join("store")).unwrap());
+    let open = || Arc::new(SqliteStore::open(root.join("store")).unwrap());
     let store = open();
     let parent = SessionHeader::new_local(
         SessionId::new("parent").unwrap(),

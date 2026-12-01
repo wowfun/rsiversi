@@ -15,6 +15,7 @@ impl Driver {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn run_claim(
         &self,
         mut claim: TurnClaim,
@@ -1403,8 +1404,19 @@ impl Driver {
         };
         let token = combined.token();
         let plan = prepared.native_plan();
-        let mut gate = if let (Some(source), Some(plan)) = (middleware, plan.as_ref()) {
-            Some(policy_stage(Arc::clone(source).prepare(plan.call, plan.output, &token)).await?)
+        let fallback_call;
+        let (call_ref, output_ref) = if let Some(plan) = plan.as_ref() {
+            (plan.call, plan.output)
+        } else {
+            fallback_call = ToolCall {
+                id: identity.call_id().to_owned(),
+                name: name.clone(),
+                arguments: arguments.clone(),
+            };
+            (&fallback_call, None)
+        };
+        let mut gate = if let Some(source) = middleware {
+            Some(policy_stage(Arc::clone(source).prepare(call_ref, output_ref, &token)).await?)
         } else {
             None
         };
@@ -1503,20 +1515,24 @@ impl Driver {
                 },
                 additional_contexts,
             ),
-            (_, Some(ToolDecision::ReadyWithVerifiedDigest { request_sha256, .. }))
-                if request_sha256 != identity.request_sha256() =>
-            {
-                (
-                    rsi_agent_session_protocol::ToolRejection::PolicyDenied {
-                        contribution_id: rsi_agent_session_protocol::ContributionId::new(
-                            "rsi.application.tool-policy",
-                        )
-                        .map_err(fatal)?,
-                        reason: "Tool request digest changed after approval review".into(),
-                    },
-                    Vec::new(),
-                )
-            }
+            (
+                _,
+                Some(
+                    ToolDecision::Proceed {
+                        verified_request_sha256: Some(request_sha256),
+                    }
+                    | ToolDecision::ReadyWithVerifiedDigest { request_sha256, .. },
+                ),
+            ) if request_sha256 != identity.request_sha256() => (
+                rsi_agent_session_protocol::ToolRejection::PolicyDenied {
+                    contribution_id: rsi_agent_session_protocol::ContributionId::new(
+                        "rsi.application.tool-policy",
+                    )
+                    .map_err(fatal)?,
+                    reason: "Tool request digest changed after approval review".into(),
+                },
+                Vec::new(),
+            ),
             (
                 approval,
                 Some(ToolDecision::ShortCircuit {
@@ -1587,12 +1603,20 @@ impl Driver {
                         ) => {
                             *plan.continuation = Some(continuation);
                         }
-                        None => {}
+                        Some(ToolDecision::Proceed { .. }) | None => {}
                         Some(ToolDecision::Denied { .. } | ToolDecision::ShortCircuit { .. }) => {
                             unreachable!("handled in earlier arms")
                         }
                     }
                     composition.wrap_tool_execution(&mut plan);
+                } else if matches!(
+                    decision,
+                    Some(ToolDecision::Ready(_) | ToolDecision::ReadyWithVerifiedDigest { .. })
+                ) {
+                    return Err(failed(
+                        "tool.middleware_unsupported",
+                        "application tool does not expose a native continuation for AroundTool",
+                    ));
                 }
                 return Ok(ToolPreparation::Ready(PendingToolEffect {
                     origin: origin.clone(),

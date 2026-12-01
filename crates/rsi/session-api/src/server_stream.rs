@@ -16,6 +16,7 @@ pub(super) struct Handler {
     pub operation: Operation,
 }
 #[async_trait]
+#[allow(clippy::too_many_lines)]
 impl ApiHandler for Handler {
     async fn invoke(
         &self,

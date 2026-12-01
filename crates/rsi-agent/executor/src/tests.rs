@@ -1039,6 +1039,7 @@ async fn evidence_fallback_is_only_for_explicit_prepublication_budget_rejection(
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn checkpoint_writer_drains_a_coalesced_request_after_close() {
     let (claim, accepted) = claim();
     let queued_turn = TurnId::new("turn-queued").unwrap();

@@ -1647,13 +1647,13 @@ impl DurabilityWait {
 }
 
 fn message_turn_id(session: &SessionId, control_seq: u64) -> TurnId {
+    const PREFIX: &str = "message-";
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use sha2::{Digest as _, Sha256};
     let mut hash = Sha256::new();
     hash.update(b"rsi.message-turn.v1\0");
     hash.update(session.as_str().as_bytes());
     hash.update(control_seq.to_le_bytes());
-    const PREFIX: &str = "message-";
     let mut id = String::with_capacity(PREFIX.len() + 43);
     id.push_str(PREFIX);
     URL_SAFE_NO_PAD.encode_string(hash.finalize(), &mut id);

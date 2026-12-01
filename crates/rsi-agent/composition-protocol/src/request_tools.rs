@@ -338,10 +338,8 @@ impl AgentCompositionPin {
                 owners,
             });
             self.tool_weight = Arc::default();
-            self.tool_definition_weight()?;
-        } else {
-            self.tool_definition_weight()?;
         }
+        self.tool_definition_weight()?;
         self.application = Some(Arc::new(RequestPreparation {
             view,
             instruction,

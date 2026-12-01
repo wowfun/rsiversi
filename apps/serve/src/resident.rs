@@ -179,6 +179,7 @@ struct Listener {
 struct ListenerAssets {
     source: Assets,
     control: Arc<rsi_web_assets::WebAssetControl>,
+    workbench: Option<Arc<crate::workbench::WorkbenchDocumentHandler>>,
     package: tokio::sync::Mutex<Option<Arc<rsi_packages::PackageLease>>>,
 }
 impl Listener {
@@ -225,6 +226,14 @@ impl Manager {
                     "Desktop listener on port {port}: {error}; close any other Desktop window or release the retained port"
                 ))
             })?;
+        let actual_bridge = listener
+            .assets
+            .as_ref()
+            .and_then(|a| a.control.desktop_bridge().ok().flatten());
+        if let Err(bridge_err) = rsi_desktop_bridge::admit_frontend(actual_bridge.as_ref()) {
+            let _ = listener.close().await;
+            return Err(failure(bridge_err));
+        }
         if identity.port.is_none() {
             let bound = std::num::NonZeroU16::new(listener.http.address().port())
                 .expect("bound TCP listener has a nonzero port");
@@ -369,47 +378,65 @@ impl Manager {
         };
         let mut restart_required = false;
         for active in listeners {
-            let Assets::Package {
+            if let Assets::Package {
                 package: name,
                 export,
             } = &active.source
-            else {
-                continue;
-            };
-            if name != package {
-                continue;
-            }
-            let mut retained = active.package.lock().await;
-            let lease = self.acquire_package(name).await?;
-            if retained
-                .as_ref()
-                .is_some_and(|old| old.digest() == lease.digest())
+                && name == package
             {
+                let mut retained = active.package.lock().await;
+                let lease = self.acquire_package(name).await?;
+                if retained
+                    .as_ref()
+                    .is_some_and(|old| old.digest() == lease.digest())
+                {
+                    if let Some(workbench) = &active.workbench
+                        && workbench.refresh(None).map_err(failure)?
+                    {
+                        restart_required = true;
+                    }
+                    continue;
+                }
+                lease
+                    .manifest()
+                    .admit_interfaces(&supported_protocols())
+                    .map_err(failure)?;
+                let directory = lease
+                    .export(export, rsi_packages::ExportKind::WebAssets)
+                    .map_err(failure)?;
+                let previous = active.control.revision().map_err(failure)?;
+                let candidate = active
+                    .control
+                    .stage_verified(directory)
+                    .map_err(failure)?
+                    .wait()
+                    .await
+                    .map_err(failure)?;
+                match candidate.publish(&previous) {
+                    Ok(_) => {
+                        if let Some(workbench) = &active.workbench
+                            && workbench
+                                .refresh(Some(Arc::clone(&lease)))
+                                .map_err(failure)?
+                        {
+                            restart_required = true;
+                        }
+                        *retained = Some(lease);
+                    }
+                    Err(rsi_web_assets::AssetError::RestartRequired) => {
+                        restart_required = true;
+                    }
+                    Err(error) => return Err(failure(error)),
+                }
                 continue;
             }
-            lease
-                .manifest()
-                .admit_interfaces(&supported_protocols())
-                .map_err(failure)?;
-            let directory = lease
-                .export(export, rsi_packages::ExportKind::WebAssets)
-                .map_err(failure)?;
-            let previous = active.control.revision().map_err(failure)?;
-            let candidate = active
-                .control
-                .stage_verified(directory)
-                .map_err(failure)?
-                .wait()
-                .await
-                .map_err(failure)?;
-            match candidate.publish(&previous) {
-                Ok(_) => {
-                    *retained = Some(lease);
-                }
-                Err(rsi_web_assets::AssetError::RestartRequired) => {
+            if let Some(workbench) = &active.workbench
+                && workbench.references_module_package(package)
+            {
+                let _ = self.acquire_package(package).await?;
+                if workbench.refresh(None).map_err(failure)? {
                     restart_required = true;
                 }
-                Err(error) => return Err(failure(error)),
             }
         }
         Ok(Reply::Refreshed { restart_required })
@@ -467,6 +494,7 @@ impl Manager {
             ))
         });
         let mut gateway_lifetime = None;
+        let mut workbench_handler = None;
         let mut upstream = self
             .context
             .lookup_local::<super::application::ApplicationContract>()
@@ -485,6 +513,7 @@ impl Manager {
                 false,
             ) {
                 Ok(Some(handler)) => {
+                    workbench_handler = Some(Arc::clone(&handler));
                     let in_proc = rsi_api_http::ApplicationUpstream::in_process(
                         handler,
                         crate::workbench::WorkbenchDocumentHandler::route_prefixes(),
@@ -501,13 +530,28 @@ impl Manager {
                         "Web bundle requires verified workbench runtime assets; rebuild or reinstall the web package",
                     ));
                 }
-                Err(error) if requires_workbench => {
+                Err(error) => {
                     return Err(failure(format!(
                         "Web workbench runtime failed to initialize: {error}"
                     )));
                 }
-                Ok(None) | Err(_) => {}
+                Ok(None) => {
+                    let routes = crate::workbench::plugin_ingress_upstream(
+                        &self.context,
+                        lifetime.child_token(),
+                    )
+                    .map_err(failure)?;
+                    upstream = Some(routes);
+                    gateway_lifetime = Some(lifetime);
+                }
             }
+        } else if upstream.is_none() {
+            let lifetime = CancellationToken::new();
+            let routes =
+                crate::workbench::plugin_ingress_upstream(&self.context, lifetime.child_token())
+                    .map_err(failure)?;
+            upstream = Some(routes);
+            gateway_lifetime = Some(lifetime);
         }
         let fiber = context
             .apply(
@@ -545,6 +589,7 @@ impl Manager {
                     control: context
                         .lookup_local::<WebAssetControlContract>()
                         .ok_or_else(|| failure("missing asset publication owner"))?,
+                    workbench: workbench_handler,
                     package: tokio::sync::Mutex::new(package),
                 });
                 let mut retained = self.assets.lock().expect("listener assets");
@@ -762,7 +807,11 @@ impl PluginFactory for ListenerFactory {
                     }
                     Arc::new(factory)
                 } else {
-                    Arc::new(rsi_api_http::HttpFactory)
+                    let mut factory = rsi_api_http::HttpFactory::new();
+                    if let Some(upstream) = &self.upstream {
+                        factory = factory.with_application_upstream(upstream.clone());
+                    }
+                    Arc::new(factory)
                 },
                 serde_json::to_value(&self.config).map_err(failure)?,
             ),

@@ -1535,11 +1535,15 @@ impl StandardComposition {
             ],
         ))?;
         builder.register_local_contract::<rsi_plugin_host::PluginHttpIngressContract>()?;
+        builder.register_local_contract::<rsi_plugin_host::PluginWebModulesContract>()?;
         register(
             &mut builder,
             rsi_plugin_host::PLUGIN_HOST_ID,
             UpdateMode::RestartRequired,
-            rsi_plugin_host::PluginHostFactory::new(paths.state()),
+            rsi_plugin_host::PluginHostFactory::with_packages(
+                paths.state(),
+                paths.data().join("packages"),
+            ),
         )?;
         builder.register_fragment(ProfileFragment::new(
             "rsi.standard.plugin-host",
@@ -2198,6 +2202,8 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<rsi_agent_schedule::ScheduleControllerContract>()?;
     builder.register_local_contract::<rsi_agent_program::NodeRuntimeContract>()?;
     builder.register_local_contract::<rsi_agent_program::ProgramRuntimeContract>()?;
+    builder
+        .register_local_contract::<rsi_agent_composition_protocol::RequestToolSourceContract>()?;
     builder.register_local_contract::<rsi_agent_kernel::PluginToolReceiptReaderContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionCommandsContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionProjectionsContract>()?;

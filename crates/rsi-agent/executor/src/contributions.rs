@@ -359,13 +359,13 @@ impl Driver {
         let native_prompt = (stage == ContributionStage::BeforeStep)
             .then(|| composition.prompt_assembler())
             .flatten();
-        let external_sections = if stage == ContributionStage::BeforeStep {
+        let merges_external_prompt =
+            stage == ContributionStage::BeforeStep && composition.merges_named_prompt_sections();
+        let external_sections = if merges_external_prompt {
             composition.request_named_sections()
         } else {
             &[]
         };
-        let merges_external_prompt =
-            stage == ContributionStage::BeforeStep && composition.merges_named_prompt_sections();
         let record_tools = native_prompt.is_some()
             || merges_external_prompt
             || prepares_tools

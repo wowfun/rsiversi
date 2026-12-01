@@ -16,7 +16,9 @@ its listener; `host status`, `reload` and `stop` address the shared owner normal
 `--assets ABSOLUTE_DIRECTORY` to Serve to admit an independent
 [Web bundle](../../web-assets/README.md) on the same authenticated listener.
 The [Web build and launch reference](../../../../apps/web/README.md) provides
-the static workbench bundle command; the native Serve gateway owns Typert RPC, stream multiplexing and Session projections.
+the static workbench bundle command; the native HTTP listener serves the leased
+[`WebModuleGraph`](../../web-assets/README.md) document and multiplexes typed
+Session, Workspace, and Settings operations over `/api/v2/mux`.
 
 `rsi run inspector runtime [AFTER_FIBER]`, `profile [OFFSET]`,
 `factories [OFFSET]` and `native` read one finite local operator JSON page from

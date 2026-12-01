@@ -165,15 +165,9 @@ impl ToolRuntime for ReportTools {
         if call.name != REPORT_RESULT_TOOL {
             return self.inner.prepare(invocation_id, call);
         }
-        call.validate()?;
-        let request = serde_json::to_vec(&call)
-            .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-        let identity = ToolResultIdentity::new(
-            &self.report.owner,
-            invocation_id,
-            &call.id,
-            format!("{:x}", Sha256::digest(request)),
-        )?;
+        let request_sha256 = rsi_tools_protocol::canonical_tool_request_sha256(&call)?;
+        let identity =
+            ToolResultIdentity::new(&self.report.owner, invocation_id, &call.id, request_sha256)?;
         Ok(Box::new(PreparedReport {
             execution: None,
             report: Arc::clone(&self.report),

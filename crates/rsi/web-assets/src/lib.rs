@@ -25,6 +25,7 @@ mod module_graph;
 pub use module_graph::{
     EnabledWebModuleSpec, ModuleGraphCandidate, ModuleGraphGeneration, ModuleGraphLease,
     PublishedModuleGraph, WebBootManifest, WebBootModuleEntry, WebModuleAbi, WebModuleGraph,
+    WorkbenchSource,
 };
 mod pairing;
 pub use pairing::{

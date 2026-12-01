@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines)]
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use rsi_agent_composition_protocol::{

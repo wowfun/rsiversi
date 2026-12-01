@@ -50,6 +50,9 @@ type Result<T> = std::result::Result<T, DomainError>;
 
 /// Built-in codec for `rsi.plugin-records` so reference maintenance and fork inheritance
 /// remain operational even when external plugin hosts are offline or disabled.
+///
+/// # Errors
+/// Returns an error if the initial state fails domain validation.
 pub fn plugin_records_domain() -> Result<DomainDefinition<PluginRecords>> {
     DomainDefinition::new(
         PluginRecords::domain_identity(),
@@ -61,6 +64,10 @@ pub fn plugin_records_domain() -> Result<DomainDefinition<PluginRecords>> {
 }
 
 /// Codec shared by the permission editor and previously selected execution policy.
+///
+/// # Errors
+/// Returns an error if the initial state fails domain validation.
+#[allow(clippy::missing_panics_doc)]
 pub fn session_permission_domain() -> Result<DomainDefinition<Option<SessionPermission>>> {
     DomainDefinition::new(
         DomainIdentity::new(SessionPermission::DOMAIN, SessionPermission::VERSION)
@@ -306,6 +313,9 @@ pub struct DomainCatalogBuilder {
 
 impl DomainCatalogBuilder {
     /// Keeps an explicit file-access selection enforceable when a new preset omits its editor.
+    ///
+    /// # Errors
+    /// Returns an error if registering the retained domain definition fails.
     pub fn retain_permission(&mut self, states: &[DomainSnapshot]) -> Result<()> {
         if !self.definitions.contains_key(SessionPermission::DOMAIN)
             && let Some(snapshot) = states
@@ -318,6 +328,9 @@ impl DomainCatalogBuilder {
         Ok(())
     }
     /// Keeps existing `rsi.plugin-records` state valid across preset changes and offline forks.
+    ///
+    /// # Errors
+    /// Returns an error if registering the retained domain definition fails.
     pub fn retain_plugin_records(&mut self, states: &[DomainSnapshot]) -> Result<()> {
         if !self.definitions.contains_key(PLUGIN_RECORDS_DOMAIN)
             && states
@@ -732,33 +745,21 @@ impl DomainBaseline {
             })
             .map(|snapshot| snapshot.identity().id())
             .collect();
-        let transformed_for_catalog: Vec<_> = transformed
-            .iter()
-            .filter(|proposal| {
-                proposal.snapshot().identity() != &PluginRecords::domain_identity()
-                    || self.catalog.contains(PLUGIN_RECORDS_DOMAIN)
-            })
-            .cloned()
-            .collect();
+        let mut proposed_domains = std::collections::BTreeSet::new();
         for proposal in transformed {
-            if proposal.snapshot().identity() == &PluginRecords::domain_identity()
-                && !self.catalog.contains(PLUGIN_RECORDS_DOMAIN)
-            {
-                self.catalog.validate_snapshot(proposal.snapshot())?;
-                match snapshots.binary_search_by(|s| s.identity().id().cmp(PLUGIN_RECORDS_DOMAIN)) {
-                    Ok(idx) => snapshots[idx] = proposal.snapshot().clone(),
-                    Err(idx) => snapshots.insert(idx, proposal.snapshot().clone()),
-                }
+            self.catalog.validate_proposal(proposal)?;
+            let id = proposal.snapshot().identity().id();
+            if !proposed_domains.insert(id) {
+                return Err(DomainError::Duplicate(id.into()));
             }
         }
-        if transformed_for_catalog
-            .iter()
-            .filter(|p| required.contains(p.snapshot().identity().id()))
-            .count()
-            != required.len()
-            || transformed_for_catalog.iter().any(|proposal| {
-                !required.contains(proposal.snapshot().identity().id())
-                    && proposal.snapshot().identity() != &PluginRecords::domain_identity()
+        if required.iter().any(|req| !proposed_domains.contains(req))
+            || transformed.iter().any(|proposal| {
+                let id = proposal.snapshot().identity().id();
+                let allowed_plugin_records = proposal.snapshot().identity()
+                    == &PluginRecords::domain_identity()
+                    && self.catalog.contains(PLUGIN_RECORDS_DOMAIN);
+                !(required.contains(id) || allowed_plugin_records)
             })
         {
             return Err(DomainError::InvalidState {
@@ -780,7 +781,7 @@ impl DomainBaseline {
                 candidate.retained.remove(snapshot.identity().id());
             }
         }
-        candidate.apply_batch(&transformed_for_catalog)?;
+        candidate.apply_batch(transformed)?;
         *self = candidate;
         Ok(())
     }

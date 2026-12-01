@@ -77,6 +77,7 @@ fn updates_require_advanced_revisions_and_explicit_wire_successors() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn input_only_commits_bind_provenance_and_cannot_be_emptied() {
     use rsi_agent_session_protocol::*;
     let invocation = SessionCommandInvocation {

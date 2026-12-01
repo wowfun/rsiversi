@@ -1,3 +1,8 @@
+#![allow(
+    clippy::too_many_lines,
+    clippy::default_trait_access,
+    clippy::match_wildcard_for_single_variants
+)]
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use rsi_agent_composition_protocol::{
@@ -631,8 +636,30 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
         other => panic!("expected Committed, got {other:?}"),
     };
     // Idempotent retry of same request_id returns identical Committed outcome!
-    let retry_1 = handle.append_plugin_records(append_1).await.unwrap();
+    let retry_1 = handle
+        .append_plugin_records(append_1.clone())
+        .await
+        .unwrap();
     assert_eq!(out_1, retry_1);
+
+    // Mutated retry with the same request_id fails closed with CommandConflict without corrupting stored records!
+    let mut conflicting_retry = append_1;
+    conflicting_retry.checkpoint = Some(DomainStateValue::new(json!({"cursor": 999})).unwrap());
+    let conflict_err = handle
+        .append_plugin_records(conflicting_retry)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            conflict_err,
+            rsi_session_protocol::SessionError::CommandConflict { .. }
+        ),
+        "expected CommandConflict on mutated retry, got {conflict_err:?}"
+    );
+    assert_eq!(
+        handle.plugin_records().await.unwrap().state.producers[&producer].checkpoint,
+        Some(DomainStateValue::new(json!({"cursor": 2})).unwrap())
+    );
 
     // Submit Turn 2 and append a post-Turn-1 plugin record.
     handle
@@ -802,5 +829,97 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
         assert!(gc.complete);
     }
     assert!(stack.client.preview_cas_gc(16).await.unwrap().is_empty());
+    stack.close().await;
+}
+
+#[tokio::test]
+async fn over_limit_plugin_records_append_writes_zero_orphan_cas_blobs() {
+    let temp = tempfile::tempdir().unwrap();
+    let store_dir = temp.path().join("store");
+    let ws_dir = temp.path().join("ws");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let stack = Stack::open(&store_dir, &ws_dir).await;
+    let _executor = stack.kernel.register("exec-preflight".into()).unwrap();
+    let session_id =
+        rsi_agent_session_protocol::SessionId::new("plugin-records-preflight").unwrap();
+    let handle = stack
+        .client
+        .create(CreateSession {
+            fork: None,
+            workspace_id: workspace_id(),
+            session_id: session_id.clone(),
+            agent_preset_id: None,
+        })
+        .await
+        .unwrap();
+    handle
+        .submit(SubmitInput {
+            origin: Default::default(),
+            message_id: MessageId::new("m-preflight-1").unwrap(),
+            delivery: MessageDelivery::NextTurn,
+            content: text_input("hello preflight"),
+            attribution: None,
+            model: None,
+            reasoning_effort: None,
+            sandbox: None,
+        })
+        .await
+        .unwrap();
+    let (_, answer_seq) = run_simulated_turn(&stack.kernel, "exec-preflight", "Done").await;
+    handle.wait_idle().await.unwrap();
+
+    let producer = PluginProducerId::new("ext.preflight").unwrap();
+    let initial_sessions: Vec<_> = (0..60)
+        .map(|i| rsi_agent_session_protocol::SessionId::new(format!("child-session-{i}")).unwrap())
+        .collect();
+    let out_ok = handle
+        .append_plugin_records(AppendPluginRecordsRequest {
+            request_id: DomainRequestId::new("req-preflight-ok").unwrap(),
+            producer: producer.clone(),
+            expected_revision: None,
+            records: vec![],
+            sessions: initial_sessions,
+            checkpoint: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        out_ok,
+        PluginRecordsAppendOutcome::Committed { .. }
+    ));
+    assert!(stack.client.preview_cas_gc(16).await.unwrap().is_empty());
+
+    // Now submit a record segment TOGETHER with 5 more sessions (60 + 5 = 65 > MAXIMUM_PRODUCER_SESSION_EDGES = 64).
+    // `next_state.to_snapshot()` must reject BEFORE `put_cas`, leaving zero orphan CAS objects!
+    let extra_sessions: Vec<_> = (60..65)
+        .map(|i| rsi_agent_session_protocol::SessionId::new(format!("child-session-{i}")).unwrap())
+        .collect();
+    let err = handle
+        .append_plugin_records(AppendPluginRecordsRequest {
+            request_id: DomainRequestId::new("req-preflight-overflow").unwrap(),
+            producer,
+            expected_revision: None,
+            records: vec![PluginRecord {
+                fact_anchor: answer_seq,
+                kind: "overflow/probe".into(),
+                payload: json!({"should_not_enter_cas": true}),
+            }],
+            sessions: extra_sessions,
+            checkpoint: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("session") || err.to_string().contains("exceeds"),
+        "expected session-edge limit rejection, got: {err}"
+    );
+    assert!(
+        stack.client.preview_cas_gc(16).await.unwrap().is_empty(),
+        "rejected append_plugin_records must write zero orphan CAS blobs"
+    );
+
+    drop(handle);
     stack.close().await;
 }

@@ -40,7 +40,10 @@ impl LocalSessionService {
                     )
                     .await
                     .map_err(map_store_error)?;
-                after = page.sessions.last().map(|row| row.cursor());
+                after = page
+                    .sessions
+                    .last()
+                    .map(rsi_agent_store_protocol::StoreActivityRow::cursor);
                 for row in page.sessions {
                     if !archived.contains(&row.session_id)
                         && navigation.workspace_contains(&workspace.id, &row.session_id)

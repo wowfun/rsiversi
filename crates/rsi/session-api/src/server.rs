@@ -220,6 +220,7 @@ fn maintenance_operations(
     )?);
     Ok(maintenance)
 }
+#[allow(clippy::too_many_lines)]
 fn root_operations(
     registrar: &dyn ApiRegistrar,
     service: Arc<dyn SessionIngress>,

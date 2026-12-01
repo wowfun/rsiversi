@@ -164,6 +164,7 @@ pub(super) fn failure(
                 | Operation::ExecuteCommand
                 | Operation::CommandStatus
                 | Operation::GoalControl
+                | Operation::AppendPluginRecords
         ),
         Failure::CommandOutcomeUnknown { .. } => matches!(
             operation,
@@ -703,8 +704,10 @@ impl SessionHandle for Handle {
     async fn observe_background_jobs(
         &self,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::BackgroundJobsStream> {
-        let view = rsi_session_protocol::SurfaceView::attached(Default::default())
-            .one(rsi_session_protocol::SurfaceSource::BackgroundJobs);
+        let view = rsi_session_protocol::SurfaceView::attached(
+            rsi_agent_turn_protocol::ObservationCursor::default(),
+        )
+        .one(rsi_session_protocol::SurfaceSource::BackgroundJobs);
         let mut surface = crate::surface::open(self.frozen().into(), view).await?;
         Ok(Box::pin(async_stream::try_stream! {
             while let Some(update) = futures_util::StreamExt::next(&mut surface).await {
@@ -858,7 +861,9 @@ impl SessionHandle for Handle {
             .await?;
         match revision {
             rsi_agent_session_protocol::CommandRevision::Durable { .. } => Ok(revision),
-            _ => Err(malformed(Operation::PrepareApplicationCommands)),
+            rsi_agent_session_protocol::CommandRevision::Draft { .. } => {
+                Err(malformed(Operation::PrepareApplicationCommands))
+            }
         }
     }
     async fn message_feedback(
@@ -900,8 +905,15 @@ impl SessionHandle for Handle {
         request
             .validate()
             .map_err(|error| rsi_session_protocol::SessionError::Invalid(error.to_string()))?;
+        let expected_id = request.request_id.clone();
         let outcome: rsi_agent_session_protocol::PluginRecordsAppendOutcome =
-            self.call(Operation::AppendPluginRecords, &request).await?;
+            match self.call(Operation::AppendPluginRecords, &request).await {
+                Ok(outcome) => outcome,
+                Err(SessionError::CommandConflict { request_id }) if request_id != expected_id => {
+                    return Err(malformed(Operation::AppendPluginRecords));
+                }
+                Err(error) => return Err(error),
+            };
         outcome
             .validate()
             .map_err(|_| malformed(Operation::AppendPluginRecords))?;

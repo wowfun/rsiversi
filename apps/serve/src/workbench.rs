@@ -1,31 +1,63 @@
-//! In-process `WebModuleGraph` (`/document/`) and `/plugins-http` ingress handler.
+//! In-process `WebModuleGraph` (`/document/`) and `/plugins-http` ingress handlers.
 
 use async_trait::async_trait;
 use http::{HeaderMap, Method, Response, StatusCode};
 use rsi_api_http::{
     ApplicationBody, ApplicationHandler, ApplicationRequestBody, ApplicationRequestContext,
-    ApplicationWebSocket, application_body_empty, http_asset_response,
+    ApplicationRoutes, ApplicationUpstream, ApplicationWebSocket, application_body_empty,
+    http_asset_response,
 };
 use rsi_api_protocol::{ApiError, ProtocolDescriptor, Result};
 use rsi_host::HostPaths;
 use rsi_meta::Context;
 use rsi_packages::{PackageLease, PackageStore};
-use rsi_plugin_host::PluginHttpIngressContract;
-use rsi_web_assets::{EnabledWebModuleSpec, WebModuleGraph};
-use serde_json::json;
-use sha2::{Digest as _, Sha256};
+use rsi_plugin_host::{PluginHttpIngressContract, PluginWebModulesContract};
+use rsi_web_assets::{EnabledWebModuleSpec, WebModuleGraph, WorkbenchSource};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Debug)]
+enum RetainedWorkbenchInput {
+    Directory(PathBuf),
+    Package(Arc<PackageLease>),
+}
 
 #[derive(Debug)]
 pub(crate) struct WorkbenchDocumentHandler {
     context: Context,
+    paths: HostPaths,
     graph: Arc<WebModuleGraph>,
     desktop_bridge: ProtocolDescriptor,
-    _retained_leases: Vec<Arc<PackageLease>>,
+    trusted_inline_styles: bool,
+    input: Mutex<RetainedWorkbenchInput>,
+}
+
+fn read_directory_workbench_tree(dir: &Path) -> std::result::Result<Option<Vec<u8>>, String> {
+    let tree_path = dir.join("workbench.tree");
+    let meta = match fs::symlink_metadata(&tree_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("stat {}: {err}", tree_path.display())),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "workbench.tree must be a regular non-symlink file inside {}",
+            dir.display()
+        ));
+    }
+    fs::read(&tree_path)
+        .map(Some)
+        .map_err(|e| format!("read {}: {e}", tree_path.display()))
+}
+
+fn active_enabled_web_modules(context: &Context) -> Vec<EnabledWebModuleSpec> {
+    context
+        .lookup_local::<PluginWebModulesContract>()
+        .map_or_else(Vec::new, |mods| mods.0.clone())
 }
 
 impl WorkbenchDocumentHandler {
@@ -40,126 +72,192 @@ impl WorkbenchDocumentHandler {
         package_lease: Option<Arc<PackageLease>>,
         trusted_inline_styles: bool,
     ) -> std::result::Result<Option<Arc<Self>>, String> {
-        let mut retained_leases = Vec::new();
-        let tree_bytes = if let Some(dir) = assets_dir
-            && dir.join("workbench.tree").is_file()
-        {
-            fs::read(dir.join("workbench.tree")).map_err(|e| format!("read workbench.tree: {e}"))?
-        } else if let Some(parent_tree) = assets_dir
-            .and_then(Path::parent)
-            .map(|p| p.join("workbench.tree"))
-            .filter(|p| p.is_file())
-        {
-            if let Some(lease) = package_lease {
-                retained_leases.push(lease);
+        let retained_input = if let Some(lease) = package_lease {
+            if !lease.manifest().exports.contains_key("workbench") {
+                return Ok(None);
             }
-            fs::read(&parent_tree).map_err(|e| format!("read package workbench.tree: {e}"))?
-        } else if let Some(lease) = package_lease {
-            match lease.payload("workbench") {
-                Ok(payload) => {
-                    let packed = pack_expanded_directory(payload.path())?;
-                    retained_leases.push(lease);
-                    packed
-                }
-                Err(_) => return Ok(None),
+            RetainedWorkbenchInput::Package(lease)
+        } else if let Some(dir) = assets_dir {
+            if read_directory_workbench_tree(dir)?.is_none() {
+                return Ok(None);
             }
+            RetainedWorkbenchInput::Directory(dir.to_path_buf())
         } else {
             return Ok(None);
         };
 
-        let store_path = paths.data().join("packages");
-        let store = store_path
-            .is_dir()
-            .then(|| PackageStore::open(&store_path).ok())
-            .flatten();
-        let enabled_specs: Vec<EnabledWebModuleSpec> = Vec::new();
+        let handler = Arc::new(Self {
+            context: context.clone(),
+            paths: paths.clone(),
+            graph: Arc::new(WebModuleGraph::new()),
+            desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
+            trusted_inline_styles,
+            input: Mutex::new(retained_input),
+        });
+        handler.stage_and_publish(None)?;
+        handler
+            .graph
+            .render_document_html(&handler.desktop_bridge)
+            .map_err(|e| format!("render /document/ HTML: {e:?}"))?;
+        Ok(Some(handler))
+    }
 
-        let graph = Arc::new(WebModuleGraph::new());
-        let desktop_bridge = rsi_desktop_bridge::protocol_descriptor();
-        graph
-            .stage_candidate(
-                &tree_bytes,
+    /// Re-stages and publishes the workbench and active `HostProfile` `web_module` exports,
+    /// returning `Ok(reload_required)`.
+    pub(crate) fn refresh(
+        &self,
+        updated_lease: Option<Arc<PackageLease>>,
+    ) -> std::result::Result<bool, String> {
+        let reload_required = self.stage_and_publish(updated_lease)?;
+        self.graph
+            .render_document_html(&self.desktop_bridge)
+            .map_err(|e| format!("render /document/ HTML after refresh: {e:?}"))?;
+        Ok(reload_required)
+    }
+
+    pub(crate) fn references_module_package(&self, package: &str) -> bool {
+        if self
+            .graph
+            .current()
+            .is_some_and(|g| g.enabled_module_ids().iter().any(|id| id == package))
+        {
+            return true;
+        }
+        active_enabled_web_modules(&self.context)
+            .iter()
+            .any(|spec| spec.package == package)
+    }
+
+    fn stage_and_publish(
+        &self,
+        updated_lease: Option<Arc<PackageLease>>,
+    ) -> std::result::Result<bool, String> {
+        let candidate_input = match updated_lease {
+            Some(lease) => RetainedWorkbenchInput::Package(lease),
+            None => self
+                .input
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        };
+
+        let store_path = self.paths.data().join("packages");
+        let enabled_specs = active_enabled_web_modules(&self.context);
+        let store = if store_path.is_dir() || !enabled_specs.is_empty() {
+            Some(
+                PackageStore::open(&store_path)
+                    .map_err(|e| format!("open package store {}: {e}", store_path.display()))?,
+            )
+        } else {
+            None
+        };
+
+        let expected_prev = self.graph.current().map(|c| c.revision().to_owned());
+        let archive_buf;
+        let source = match &candidate_input {
+            RetainedWorkbenchInput::Package(lease) => WorkbenchSource::LeasedPackage(lease),
+            RetainedWorkbenchInput::Directory(dir) => {
+                archive_buf = read_directory_workbench_tree(dir)?
+                    .ok_or_else(|| format!("missing workbench.tree in {}", dir.display()))?;
+                WorkbenchSource::Archive(&archive_buf)
+            }
+        };
+
+        let published = self
+            .graph
+            .stage_workbench(
+                source,
                 store.as_ref(),
                 &enabled_specs,
-                trusted_inline_styles,
+                self.trusted_inline_styles,
             )
             .map_err(|e| format!("stage workbench candidate: {e}"))?
-            .publish(None)
+            .publish(expected_prev.as_deref())
             .map_err(|e| format!("publish workbench candidate: {e}"))?;
 
-        // Pre-warm the cached `/document/` HTML asset so startup validates UTF-8 + manifest serialization.
-        graph
-            .render_document_html(&desktop_bridge)
-            .map_err(|e| format!("render /document/ HTML: {e:?}"))?;
-
-        Ok(Some(Arc::new(Self {
-            context: context.clone(),
-            graph,
-            desktop_bridge,
-            _retained_leases: retained_leases,
-        })))
+        *self
+            .input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = candidate_input;
+        Ok(published.reload_required)
     }
 }
 
-fn pack_expanded_directory(root: &Path) -> std::result::Result<Vec<u8>, String> {
-    fn collect(
-        rel_prefix: &str,
-        current: &Path,
-        entries: &mut Vec<serde_json::Value>,
-        payload: &mut Vec<u8>,
-    ) -> std::result::Result<(), String> {
-        let mut dir_entries: Vec<(String, PathBuf, fs::Metadata)> = Vec::new();
-        for item in
-            fs::read_dir(current).map_err(|e| format!("read_dir {}: {e}", current.display()))?
-        {
-            let item = item.map_err(|e| e.to_string())?;
-            let path = item.path();
-            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-            if meta.file_type().is_symlink() {
-                return Err("workbench payload cannot contain symlinks".into());
-            }
-            let name = item
-                .file_name()
-                .into_string()
-                .map_err(|_| "non-UTF-8 workbench path".to_owned())?;
-            dir_entries.push((name, path, meta));
-        }
-        dir_entries.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, path, meta) in dir_entries {
-            let rel = if rel_prefix.is_empty() {
-                name
-            } else {
-                format!("{rel_prefix}/{name}")
-            };
-            if meta.is_dir() {
-                collect(&rel, &path, entries, payload)?;
-            } else if meta.is_file() {
-                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-                let digest = hex::encode(Sha256::digest(&bytes));
-                entries.push(json!({
-                    "path": rel,
-                    "bytes": bytes.len(),
-                    "digest": digest,
-                    "executable": false,
-                }));
-                payload.extend_from_slice(&bytes);
-            }
-        }
-        Ok(())
+/// `/plugins-http` forwarding handler attached when `/document/` is not served (API-only `Serve`).
+#[derive(Debug)]
+pub(crate) struct PluginIngressOnlyHandler {
+    context: Context,
+}
+
+pub(crate) fn plugin_ingress_upstream(
+    context: &Context,
+    retired: CancellationToken,
+) -> std::result::Result<Arc<ApplicationRoutes>, String> {
+    let handler = Arc::new(PluginIngressOnlyHandler {
+        context: context.clone(),
+    });
+    let in_proc = ApplicationUpstream::in_process(handler, vec!["/plugins-http".into()], retired)
+        .map_err(|e| e.to_string())?;
+    Ok(Arc::new(ApplicationRoutes::new(Arc::new(in_proc))))
+}
+
+#[async_trait]
+impl ApplicationHandler for PluginIngressOnlyHandler {
+    fn is_public_webhook(&self, path: &str) -> bool {
+        (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+            && self
+                .context
+                .lookup_local::<PluginHttpIngressContract>()
+                .is_some_and(|ingress| ingress.is_public_webhook(path))
     }
 
-    let mut entries = Vec::new();
-    let mut payload = Vec::new();
-    collect("", root, &mut entries, &mut payload)?;
-    let header_bytes =
-        serde_json::to_vec(&json!({ "format": 1, "files": entries })).map_err(|e| e.to_string())?;
-    let header_len = u32::try_from(header_bytes.len()).map_err(|_| "workbench header overflow")?;
-    let mut out = Vec::with_capacity(12 + header_bytes.len() + payload.len());
-    out.extend_from_slice(b"RSITREE1");
-    out.extend_from_slice(&header_len.to_le_bytes());
-    out.extend_from_slice(&header_bytes);
-    out.extend_from_slice(&payload);
-    Ok(out)
+    async fn handle_http(
+        &self,
+        context: ApplicationRequestContext,
+        parts: http::request::Parts,
+        body: ApplicationRequestBody,
+    ) -> Result<Response<ApplicationBody>> {
+        let path = parts.uri.path();
+        if (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+            && let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>()
+        {
+            return ingress.handle_http(context, parts, body).await;
+        }
+        Ok(Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(application_body_empty())
+            .expect("constant 404"))
+    }
+
+    fn prepare_websocket(
+        &self,
+        context: &ApplicationRequestContext,
+        parts: &http::request::Parts,
+    ) -> Result<HeaderMap> {
+        let path = parts.uri.path();
+        if (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+            && let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>()
+        {
+            return ingress.prepare_websocket(context, parts);
+        }
+        Err(ApiError::Invalid(
+            "unsupported application WebSocket route".into(),
+        ))
+    }
+
+    async fn handle_websocket(
+        &self,
+        context: ApplicationRequestContext,
+        parts: http::request::Parts,
+        socket: ApplicationWebSocket,
+    ) {
+        let path = parts.uri.path();
+        if (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+            && let Some(ingress) = self.context.lookup_local::<PluginHttpIngressContract>()
+        {
+            ingress.handle_websocket(context, parts, socket).await;
+        }
+    }
 }
 
 fn resolve_document_origin(context: &ApplicationRequestContext, headers: &HeaderMap) -> String {
@@ -174,6 +272,14 @@ fn resolve_document_origin(context: &ApplicationRequestContext, headers: &Header
 
 #[async_trait]
 impl ApplicationHandler for WorkbenchDocumentHandler {
+    fn is_public_webhook(&self, path: &str) -> bool {
+        (path == "/plugins-http" || path.starts_with("/plugins-http/"))
+            && self
+                .context
+                .lookup_local::<PluginHttpIngressContract>()
+                .is_some_and(|ingress| ingress.is_public_webhook(path))
+    }
+
     async fn handle_http(
         &self,
         context: ApplicationRequestContext,

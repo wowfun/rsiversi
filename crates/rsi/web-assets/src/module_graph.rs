@@ -21,6 +21,7 @@ use tokio::sync::watch;
 const WORKBENCH_TREE_MAGIC: &[u8; 8] = b"RSITREE1";
 const MAXIMUM_WORKBENCH_FILES: usize = 128;
 const MAXIMUM_ENABLED_MODULES: usize = 64;
+const MAXIMUM_WORKBENCH_INDEX_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Supported client module ABIs governed by `WebModuleGraph`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -53,6 +54,15 @@ pub struct EnabledWebModuleSpec {
     pub config: Option<Value>,
 }
 
+/// Workbench input source staged into [`WebModuleGraph`].
+#[derive(Clone, Copy, Debug)]
+pub enum WorkbenchSource<'a> {
+    /// Complete `RSITREE1` archive bytes from an explicit `--assets` directory.
+    Archive(&'a [u8]),
+    /// Admitted `PackageLease` whose `workbench` `PayloadTree` was expanded at install.
+    LeasedPackage(&'a Arc<PackageLease>),
+}
+
 /// Serialized boot entry inside `<script id="rsi-web-boot" type="application/json">`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,7 +89,7 @@ pub struct WebBootModuleEntry {
 pub struct WebBootManifest {
     /// Exact generation SHA-256 revision.
     pub revision: String,
-    /// True when disabling an executed module or changing document policy requires full page reload.
+    /// Always `false` in freshly served HTML; transition-only reload hints travel via [`PublishedModuleGraph`].
     pub reload_required: bool,
     /// Active root document inline-style policy.
     pub trusted_inline_styles: bool,
@@ -94,7 +104,7 @@ pub struct WebBootManifest {
 pub struct PublishedModuleGraph {
     /// Newly published generation revision.
     pub revision: String,
-    /// Whether existing browser documents must reload cleanly instead of hot-applying.
+    /// Whether existing browser documents at the predecessor generation must reload cleanly.
     pub reload_required: bool,
 }
 
@@ -132,6 +142,7 @@ pub struct ModuleGraphGeneration {
     trusted_inline_styles: bool,
     reload_required: bool,
     workbench_files: BTreeMap<String, HttpAsset>,
+    _workbench_lease: Option<Arc<PackageLease>>,
     modules: BTreeMap<String, LoadedModule>,
     rendered_html: Mutex<Option<(ProtocolDescriptor, HttpAsset)>>,
     leases: AtomicUsize,
@@ -162,7 +173,6 @@ struct GraphState {
     current: Option<Arc<ModuleGraphGeneration>>,
     retiring: Option<Weak<ModuleGraphGeneration>>,
     candidate: Option<(u64, Arc<ModuleGraphGeneration>)>,
-    executed_modules: BTreeMap<String, WebModuleAbi>,
     next_id: u64,
 }
 
@@ -244,22 +254,17 @@ fn admit_bytes(
     })
 }
 
-fn parse_workbench_tree(
-    tree_bytes: &[u8],
-    budget: &ByteBudget,
-    policy: &DocumentPolicy,
-    previous: Option<&BTreeMap<String, HttpAsset>>,
-) -> AssetResult<BTreeMap<String, HttpAsset>> {
-    if tree_bytes.len() < 12 || &tree_bytes[..8] != WORKBENCH_TREE_MAGIC {
+fn parse_tree_index(index_bytes: &[u8]) -> AssetResult<(TreeHeader, usize)> {
+    if index_bytes.len() < 12 || &index_bytes[..8] != WORKBENCH_TREE_MAGIC {
         return Err(AssetError::Invalid("invalid workbench.tree magic".into()));
     }
     let header_len =
-        u32::from_le_bytes(tree_bytes[8..12].try_into().expect("4-byte slice")) as usize;
+        u32::from_le_bytes(index_bytes[8..12].try_into().expect("4-byte slice")) as usize;
     let index_end = 12usize
         .checked_add(header_len)
-        .filter(|end| *end <= tree_bytes.len())
+        .filter(|end| *end <= index_bytes.len())
         .ok_or_else(|| AssetError::Invalid("truncated workbench.tree header".into()))?;
-    let header: TreeHeader = serde_json::from_slice(&tree_bytes[12..index_end])
+    let header: TreeHeader = serde_json::from_slice(&index_bytes[12..index_end])
         .map_err(|_| AssetError::Invalid("malformed workbench.tree JSON header".into()))?;
     if header.format != 1 || header.files.is_empty() || header.files.len() > MAXIMUM_WORKBENCH_FILES
     {
@@ -267,7 +272,16 @@ fn parse_workbench_tree(
             "workbench.tree file count or format out of bounds".into(),
         ));
     }
-    let mut offset = index_end;
+    Ok((header, index_end))
+}
+
+fn parse_workbench_tree(
+    tree_bytes: &[u8],
+    budget: &ByteBudget,
+    policy: &DocumentPolicy,
+    previous: Option<&BTreeMap<String, HttpAsset>>,
+) -> AssetResult<BTreeMap<String, HttpAsset>> {
+    let (header, mut offset) = parse_tree_index(tree_bytes)?;
     let mut out = BTreeMap::new();
     for entry in &header.files {
         if entry.executable {
@@ -317,6 +331,108 @@ fn parse_workbench_tree(
     if !out.contains_key("index.html") {
         return Err(AssetError::Invalid(
             "workbench.tree must contain index.html".into(),
+        ));
+    }
+    Ok(out)
+}
+
+fn load_leased_workbench(
+    lease: &Arc<PackageLease>,
+    budget: &ByteBudget,
+    policy: &DocumentPolicy,
+    previous: Option<&BTreeMap<String, HttpAsset>>,
+) -> AssetResult<BTreeMap<String, HttpAsset>> {
+    let payload = lease
+        .payload("workbench")
+        .map_err(|e| AssetError::Invalid(format!("resolve workbench payload: {e}")))?;
+    let export = lease
+        .manifest()
+        .exports
+        .get("workbench")
+        .filter(|exp| exp.kind == ExportKind::PayloadTree)
+        .ok_or_else(|| AssetError::Invalid("missing workbench payload_tree export".into()))?;
+    let expected_index_digest = export
+        .index_digest
+        .as_deref()
+        .ok_or_else(|| AssetError::Invalid("workbench export lacks index_digest".into()))?;
+
+    let payload_root = payload.path();
+    let object_root = payload_root
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| AssetError::Invalid("invalid package payload parent layout".into()))?;
+    let index_path = object_root.join("content").join(&export.path);
+    let idx_meta = fs::symlink_metadata(&index_path)
+        .map_err(|e| AssetError::Invalid(format!("stat workbench index: {e}")))?;
+    if !idx_meta.is_file()
+        || idx_meta.file_type().is_symlink()
+        || idx_meta.len() > MAXIMUM_WORKBENCH_INDEX_BYTES
+    {
+        return Err(AssetError::Invalid(
+            "invalid or oversized retained workbench index".into(),
+        ));
+    }
+    let index_bytes =
+        fs::read(&index_path).map_err(|e| AssetError::Invalid(format!("read index: {e}")))?;
+    if hex::encode(Sha256::digest(&index_bytes)) != expected_index_digest {
+        return Err(AssetError::Invalid(
+            "retained workbench index SHA-256 mismatch".into(),
+        ));
+    }
+    let (header, index_end) = parse_tree_index(&index_bytes)?;
+    if index_end != index_bytes.len() {
+        return Err(AssetError::Invalid(
+            "retained workbench index contains unexpected trailing bytes".into(),
+        ));
+    }
+
+    let mut out = BTreeMap::new();
+    for entry in &header.files {
+        if entry.executable {
+            return Err(AssetError::Invalid(
+                "workbench payload cannot contain executables".into(),
+            ));
+        }
+        validate_portable_rel(&entry.path)?;
+        let asset_kind = kind(&entry.path).ok_or_else(|| {
+            AssetError::Invalid(format!(
+                "unsupported workbench asset extension: {}",
+                entry.path
+            ))
+        })?;
+        let file_path = payload_root.join(&entry.path);
+        let meta = fs::symlink_metadata(&file_path)
+            .map_err(|e| AssetError::Invalid(format!("stat workbench {}: {e}", entry.path)))?;
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() != entry.bytes as u64 {
+            return Err(AssetError::Invalid(format!(
+                "workbench payload metadata mismatch for {}",
+                entry.path
+            )));
+        }
+        let raw = fs::read(&file_path)
+            .map_err(|e| AssetError::Invalid(format!("read workbench {}: {e}", entry.path)))?;
+        if raw.len() != entry.bytes || hex::encode(Sha256::digest(&raw)) != entry.digest {
+            return Err(AssetError::Invalid(format!(
+                "workbench payload SHA-256 mismatch for {}",
+                entry.path
+            )));
+        }
+        let asset = admit_bytes(
+            budget,
+            &raw,
+            asset_kind,
+            policy,
+            previous.and_then(|map| map.get(&entry.path)),
+        )?;
+        if out.insert(entry.path.clone(), asset).is_some() {
+            return Err(AssetError::Invalid(
+                "duplicate path in leased workbench".into(),
+            ));
+        }
+    }
+    if !out.contains_key("index.html") {
+        return Err(AssetError::Invalid(
+            "workbench payload must contain index.html".into(),
         ));
     }
     Ok(out)
@@ -480,6 +596,7 @@ fn compute_generation_revision(
     modules: &BTreeMap<String, LoadedModule>,
 ) -> String {
     let mut hasher = Sha256::new();
+    hasher.update(b"rsi-web-module-graph-v2\0");
     hasher.update([u8::from(trusted_inline_styles)]);
     hasher.update((workbench_files.len() as u64).to_le_bytes());
     for (path, asset) in workbench_files {
@@ -492,18 +609,33 @@ fn compute_generation_revision(
     for (pkg, module) in modules {
         hasher.update((pkg.len() as u64).to_le_bytes());
         hasher.update(pkg.as_bytes());
-        hasher.update(serde_json::to_vec(&module.abi).expect("closed abi"));
+        let abi_bytes = serde_json::to_vec(&module.abi).expect("closed abi");
+        hasher.update((abi_bytes.len() as u64).to_le_bytes());
+        hasher.update(&abi_bytes);
+        hasher.update((module.entry_rel.len() as u64).to_le_bytes());
+        hasher.update(module.entry_rel.as_bytes());
         hasher.update(module.entry_sha256.as_bytes());
+        // Ordered stylesheet declarations determine CSS cascade precedence!
+        hasher.update((module.style_rels.len() as u64).to_le_bytes());
+        for style_rel in &module.style_rels {
+            hasher.update((style_rel.len() as u64).to_le_bytes());
+            hasher.update(style_rel.as_bytes());
+        }
+        hasher.update((module.files.len() as u64).to_le_bytes());
         for (rel, asset) in &module.files {
             hasher.update((rel.len() as u64).to_le_bytes());
             hasher.update(rel.as_bytes());
             hasher.update((asset.bytes.len() as u64).to_le_bytes());
             hasher.update(asset.bytes.as_bytes());
         }
-        if let Some(cfg) = &module.config {
-            let bytes = serde_json::to_vec(cfg).expect("validated config");
-            hasher.update((bytes.len() as u64).to_le_bytes());
-            hasher.update(&bytes);
+        match &module.config {
+            Some(cfg) => {
+                hasher.update([1]);
+                let bytes = serde_json::to_vec(cfg).expect("validated config");
+                hasher.update((bytes.len() as u64).to_le_bytes());
+                hasher.update(&bytes);
+            }
+            None => hasher.update([0]),
         }
     }
     hex::encode(hasher.finalize())
@@ -548,11 +680,26 @@ impl WebModuleGraph {
             .clone()
     }
 
-    /// Stages a validated candidate generation (`1 candidate` slot limit) without mutating `current`.
-    /// Any validation or budget failure leaves `current` completely untouched.
+    /// Stages a validated candidate generation from an archive slice without mutating `current`.
     pub fn stage_candidate(
         self: &Arc<Self>,
         workbench_tree_bytes: &[u8],
+        store: Option<&PackageStore>,
+        enabled_specs: &[EnabledWebModuleSpec],
+        trusted_inline_styles: bool,
+    ) -> AssetResult<ModuleGraphCandidate> {
+        self.stage_workbench(
+            WorkbenchSource::Archive(workbench_tree_bytes),
+            store,
+            enabled_specs,
+            trusted_inline_styles,
+        )
+    }
+
+    /// Stages a validated candidate generation from either a leased package payload or a bounded archive.
+    pub fn stage_workbench(
+        self: &Arc<Self>,
+        source: WorkbenchSource<'_>,
         store: Option<&PackageStore>,
         enabled_specs: &[EnabledWebModuleSpec],
         trusted_inline_styles: bool,
@@ -569,12 +716,26 @@ impl WebModuleGraph {
         };
 
         let policy = document_policy(trusted_inline_styles);
-        let workbench_files = parse_workbench_tree(
-            workbench_tree_bytes,
-            &self.budget,
-            &policy,
-            previous.as_ref().map(|g| &g.workbench_files),
-        )?;
+        let (workbench_files, workbench_lease) = match source {
+            WorkbenchSource::Archive(tree_bytes) => (
+                parse_workbench_tree(
+                    tree_bytes,
+                    &self.budget,
+                    &policy,
+                    previous.as_ref().map(|g| &g.workbench_files),
+                )?,
+                None,
+            ),
+            WorkbenchSource::LeasedPackage(lease) => (
+                load_leased_workbench(
+                    lease,
+                    &self.budget,
+                    &policy,
+                    previous.as_ref().map(|g| &g.workbench_files),
+                )?,
+                Some(Arc::clone(lease)),
+            ),
+        };
         let modules = load_enabled_modules(
             store,
             enabled_specs,
@@ -599,6 +760,7 @@ impl WebModuleGraph {
             trusted_inline_styles,
             reload_required: false,
             workbench_files,
+            _workbench_lease: workbench_lease,
             modules,
             rendered_html: Mutex::new(None),
             leases: AtomicUsize::new(0),
@@ -633,7 +795,7 @@ impl WebModuleGraph {
         })
     }
 
-    /// Builds the deterministic JSON `WebBootManifest` for `current`.
+    /// Builds the deterministic JSON `WebBootManifest` for `current` (fresh documents always boot with `reload_required: false`).
     pub fn boot_manifest(
         &self,
         desktop_bridge: &ProtocolDescriptor,
@@ -657,7 +819,7 @@ impl WebModuleGraph {
         }
         Ok(WebBootManifest {
             revision: current.revision.clone(),
-            reload_required: current.reload_required,
+            reload_required: false,
             trusted_inline_styles: current.trusted_inline_styles,
             desktop_bridge: desktop_bridge.clone(),
             modules,
@@ -804,10 +966,27 @@ impl ModuleGraphCandidate {
             if prev_current.trusted_inline_styles != cand_arc.trusted_inline_styles {
                 reload_required = true;
             }
-            for (exec_id, exec_abi) in &guard.executed_modules {
-                match cand_arc.modules.get(exec_id) {
+            if prev_current.workbench_files.len() != cand_arc.workbench_files.len()
+                || prev_current
+                    .workbench_files
+                    .iter()
+                    .zip(cand_arc.workbench_files.iter())
+                    .any(|((lk, lv), (rk, rv))| {
+                        lk != rk || lv.kind != rv.kind || lv.bytes.as_bytes() != rv.bytes.as_bytes()
+                    })
+            {
+                reload_required = true;
+            }
+            for (prev_id, prev_mod) in &prev_current.modules {
+                match cand_arc.modules.get(prev_id) {
                     None => reload_required = true,
-                    Some(next_mod) if next_mod.abi != *exec_abi => reload_required = true,
+                    Some(next_mod)
+                        if next_mod.abi != prev_mod.abi
+                            || next_mod.entry_sha256 != prev_mod.entry_sha256
+                            || next_mod.style_rels != prev_mod.style_rels =>
+                    {
+                        reload_required = true;
+                    }
                     Some(_) => {}
                 }
             }
@@ -822,10 +1001,6 @@ impl ModuleGraphCandidate {
         } else {
             cand_arc
         };
-
-        for (id, m) in &published_gen.modules {
-            guard.executed_modules.insert(id.clone(), m.abi);
-        }
 
         if let Some(old_current) = guard.current.replace(Arc::clone(&published_gen))
             && old_current.leases.load(Ordering::Acquire) > 0
@@ -859,13 +1034,13 @@ impl Drop for ModuleGraphCandidate {
                 .as_ref()
                 .is_some_and(|(id, _)| *id == self.id)
             {
-                guard.candidate = None;
+                guard.candidate.take();
             }
         }
     }
 }
 
-/// Active browser or test lease pinning one [`ModuleGraphGeneration`] and all its `PackageLease`s.
+/// Active generation lease keeping a `current` or `retiring` [`ModuleGraphGeneration`] and its `PackageLease`s alive.
 #[derive(Debug)]
 pub struct ModuleGraphLease {
     generation: Arc<ModuleGraphGeneration>,
@@ -877,11 +1052,14 @@ impl ModuleGraphLease {
     pub fn revision(&self) -> &str {
         &self.generation.revision
     }
+}
 
-    /// Borrows the pinned [`ModuleGraphGeneration`].
-    #[must_use]
-    pub fn generation(&self) -> &Arc<ModuleGraphGeneration> {
-        &self.generation
+impl Clone for ModuleGraphLease {
+    fn clone(&self) -> Self {
+        self.generation.leases.fetch_add(1, Ordering::AcqRel);
+        Self {
+            generation: Arc::clone(&self.generation),
+        }
     }
 }
 

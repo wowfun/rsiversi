@@ -107,9 +107,10 @@ pub use plugin_records::{
     MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES, MAXIMUM_PRODUCER_PLUGIN_RECORDS,
     MAXIMUM_SESSION_PLUGIN_RECORD_BYTES, MAXIMUM_SINGLE_PLUGIN_RECORD_BYTES,
     PLUGIN_RECORD_SEGMENT_TARGET_BYTES, PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION,
-    PluginRecord, PluginRecordSegment, PluginRecordSegmentPage, PluginRecordSegmentRequest,
-    PluginRecords, PluginRecordsAppendOutcome, PluginRecordsView, ProducerPluginRecords,
-    decode_plugin_record_segment, encode_plugin_record_segment,
+    PackedPluginRecordSegment, PluginRecord, PluginRecordSegment, PluginRecordSegmentPage,
+    PluginRecordSegmentRequest, PluginRecords, PluginRecordsAppendOutcome, PluginRecordsView,
+    ProducerPluginRecords, decode_plugin_record_segment, encode_plugin_record_segment,
+    pack_plugin_record_segments,
 };
 mod projection;
 mod reference;
@@ -1722,6 +1723,7 @@ pub struct SessionHeader {
     initial_output: Option<InitialOutputContract>,
 }
 
+#[allow(clippy::ref_option)]
 fn serialize_creation_cwd<S: serde::Serializer>(
     coordinates: &Option<ExecutionCoordinates>,
     serializer: S,
@@ -3378,7 +3380,8 @@ fn encode_record_with_prefix(
     Ok((json, digest.into()))
 }
 
-fn compact_json_len(value: &(impl Serialize + ?Sized)) -> Result<usize> {
+/// Counts compact UTF-8 JSON bytes of `value` without allocating a buffer.
+pub fn compact_json_len(value: &(impl Serialize + ?Sized)) -> Result<usize> {
     bounded_compact_json_len(value, usize::MAX)
 }
 fn bounded_compact_json_len(value: &(impl Serialize + ?Sized), maximum: usize) -> Result<usize> {

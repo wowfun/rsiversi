@@ -75,6 +75,7 @@ impl StepPrompt {
 
     /// Constructs an assembled prompt and computes SHA-256 attribution digests per contributor.
     #[must_use]
+    #[allow(clippy::missing_panics_doc)]
     pub fn assembled_attributed(
         sections: Vec<StepInstruction>,
         external_producers: &[(String, ContributionId)],

@@ -277,6 +277,8 @@ pub enum DomainMutationSource {
     PluginRecords {
         /// Registered producer owning the appended slice.
         producer: crate::PluginProducerId,
+        /// Canonical SHA-256 hex digest of the originating append request payload.
+        request_sha256: String,
     },
 }
 
@@ -324,8 +326,19 @@ impl DomainMutationSource {
             Self::Baseline
             | Self::Turn { .. }
             | Self::Generation { .. }
-            | Self::Recovery { .. }
-            | Self::PluginRecords { .. } => Ok(()),
+            | Self::Recovery { .. } => Ok(()),
+            Self::PluginRecords { request_sha256, .. } => {
+                if request_sha256.len() != 64
+                    || !request_sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                {
+                    return Err(SessionError::Invalid(
+                        "plugin-records request_sha256 must be 64 lowercase hex characters".into(),
+                    ));
+                }
+                Ok(())
+            }
             Self::Command { invocation } | Self::Continuation { invocation, .. } => {
                 if let Self::Continuation {
                     owner,

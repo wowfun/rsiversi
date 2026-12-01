@@ -54,7 +54,10 @@ impl Parallelism {
             .await
             .map_err(|error| failed("loop_settings", error.to_string()))?;
         Ok(selected.map_or(self.base, |value| {
-            value.as_f64().expect("validated tool limit") as usize
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            {
+                value.as_f64().expect("validated tool limit") as usize
+            }
         }))
     }
 }

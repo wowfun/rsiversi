@@ -634,3 +634,16 @@ Format 39 retains typed Tool spill references independently of Media. They survi
 Fact replay and fork without copying cache files; cache expiry or original-owner
 purge can make retrieval unavailable. The schema gate retains previous shapes
 without rewriting their bytes; runtime version refusal belongs to Store replay.
+
+## Built-in `rsi.plugin-records` CAS domain
+
+`PluginRecords` bounds multi-producer plugin state to at most 16 producers,
+16 MiB of CAS segment bytes and 100,000 records per producer, 64 MiB of CAS
+segment bytes across a Session, 16 KiB per producer recovery checkpoint, 64
+explicit `SessionId` edges, and a separately enforced ceiling of 256 total
+immutable CAS segments across all producers in one Session (`<= 4,096` records
+and `256 KiB` packing target per multi-record segment). Each committed
+`DomainMutationSource::PluginRecords` control record binds the canonical
+`request_sha256` of `(producer, expected_revision, records, sessions, checkpoint)`
+so reconnect retries succeed iff the request payload is byte-equivalent and
+fail with `DomainRequestConflict` if any field diverges.

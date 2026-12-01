@@ -75,6 +75,7 @@ impl AgentKernel {
             .and_then(|prepared| prepared.with_baseline(baseline))
             .map_err(turn_composition_error)
     }
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn fork_baseline(
         &self,
         source: &SessionHeader,

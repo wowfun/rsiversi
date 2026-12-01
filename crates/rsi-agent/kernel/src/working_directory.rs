@@ -86,6 +86,7 @@ impl AgentKernel {
             .map(|coordinates| Some(Arc::new(coordinates)))
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn change_working_directory(
         &self,
         header: &SessionHeader,

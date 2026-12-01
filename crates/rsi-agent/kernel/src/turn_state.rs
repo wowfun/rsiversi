@@ -304,6 +304,7 @@ fn has_summary_model(turn: &TurnControl) -> bool {
     })
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn apply_model_body(
     turn: &mut TurnControl,
     body: &SessionFactBody,

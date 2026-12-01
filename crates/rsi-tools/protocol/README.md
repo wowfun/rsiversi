@@ -236,7 +236,9 @@ UTF-8 boundary; Tool-result callers also use this selector before final encoding
 
 `canonical_tool_request_sha256` computes the deterministic SHA-256 hex digest over
 `(name, sorted arguments)` frozen in `ToolResultIdentity` before Stage 1 policy
-evaluation. `ToolDecision` distinguishes pre-start `Denied`, `Ready` (and
-`ReadyWithVerifiedDigest` re-checking `request_sha256` after human approval),
-and pre-intent `ShortCircuit` (carrying `contribution_id`, `ToolResult`, and an
+evaluation. `ToolDecision` distinguishes pre-start `Denied`, policy-only
+`Proceed` (with optional `verified_request_sha256` re-check when no `AroundTool`
+body wrapper is installed), `Ready` (and `ReadyWithVerifiedDigest` re-checking
+`request_sha256` after human approval before installing an `AroundTool`), and
+pre-intent `ShortCircuit` (carrying `contribution_id`, `ToolResult`, and an
 optional `ColdToolReceiptSink` invoked before result publication).
