@@ -91,7 +91,7 @@ fn scene() -> Vec<u8> {
         1,
         rsi_conversation::EnteredInput {
             index: 0,
-            source: None,
+            source: rsi_conversation::EnteredSource::Direct,
             seq: 1,
             offset: 0,
             content: rsi_conversation::EnteredContent::Direct(&"Unicode 中 e\u{301} 👩🏽‍💻".repeat(8)),

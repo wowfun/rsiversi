@@ -196,6 +196,7 @@ impl LocalContract for HttpAssetsContract {
 
 /// Builds a standard asset HTTP response with CSP, `Referrer-Policy`, `X-Content-Type-Options: nosniff`,
 /// and range/encoding rejection.
+#[allow(clippy::missing_panics_doc)]
 pub fn response(
     asset: Option<HttpAsset>,
     headers: &HeaderMap,

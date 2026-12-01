@@ -1,3 +1,12 @@
+#![allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::if_not_else,
+    clippy::items_after_statements
+)]
 use super::*;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -878,9 +887,7 @@ impl ApiHandler for LargeEchoHandler {
         let body = vec![b'R'; self.0];
         let meta = serde_json::json!({ "in_len": input.len(), "out_len": body.len() });
         let json = cap.encode(&meta)?;
-        let bin = rsi_api_protocol::ByteBudget::default()
-            .copy(&body)
-            .unwrap();
+        let bin = rsi_api_protocol::ByteBudget::default().copy(&body).unwrap();
         Ok(ApiOutput::Reply(ApiMessage {
             json,
             binary: Some(bin),
@@ -1004,9 +1011,14 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
     }))
     .unwrap();
     ws.send(Message::Binary(
-        encode_mux_frame(MuxFrameKind::BeginCall, 1, &begin_hdr, &req_body[..64 * 1024])
-            .unwrap()
-            .into(),
+        encode_mux_frame(
+            MuxFrameKind::BeginCall,
+            1,
+            &begin_hdr,
+            &req_body[..64 * 1024],
+        )
+        .unwrap()
+        .into(),
     ))
     .await
     .unwrap();
@@ -1068,8 +1080,13 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
     .unwrap();
     hold_entered.notified().await;
 
-    let oversized_frame =
-        encode_mux_frame(MuxFrameKind::OpenCall, 4, &begin_hdr, &vec![0u8; 140 * 1024]).unwrap();
+    let oversized_frame = encode_mux_frame(
+        MuxFrameKind::OpenCall,
+        4,
+        &begin_hdr,
+        &vec![0u8; 140 * 1024],
+    )
+    .unwrap();
     let _ = ws.send(Message::Binary(oversized_frame.into())).await;
     // Server must close the socket and cancel the in-flight `HoldRead` call!
     let closed_or_err = tokio::time::timeout(Duration::from_secs(3), async {

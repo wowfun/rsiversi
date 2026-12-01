@@ -3,6 +3,17 @@ use super::*;
 use rsi_agent_session_protocol::{FrozenReference, ReferenceTextPage};
 
 impl State {
+    pub(super) fn refresh_reference_status(&mut self) {
+        self.reference_status = if self.references.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{} frozen references · Actions → Draft references",
+                self.references.len()
+            )
+        };
+    }
+
     pub(super) fn refresh_references(&mut self) {
         self.reference_bytes = self
             .references
@@ -13,14 +24,7 @@ impl State {
                     .len()
             })
             .sum();
-        self.reference_status = if self.references.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "{} frozen references · Actions → Draft references",
-                self.references.len()
-            )
-        };
+        self.refresh_reference_status();
     }
     pub(super) fn reference_input(&self) -> Vec<MessageInput> {
         let mut content = Vec::new();
@@ -256,7 +260,8 @@ impl Client {
             ));
         }
         self.state.references.push(reference);
-        self.state.refresh_references();
+        self.state.reference_bytes += additional;
+        self.state.refresh_reference_status();
         Ok(())
     }
 }

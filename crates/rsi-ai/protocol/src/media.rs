@@ -135,7 +135,39 @@ impl ImageRequest {
                 "image inputs and mask must be bounded image descriptors",
             ));
         }
-        self.encode_canonical()?;
+        let mut counter = BoundedJsonCounter {
+            bytes: 0,
+            limit: MAX_REQUEST_BYTES,
+        };
+        serde_json::to_writer(&mut counter, self).map_err(|error| {
+            if counter.bytes > MAX_REQUEST_BYTES {
+                StreamError::invalid(
+                    "request.too_large",
+                    format!("canonical encoding exceeds {MAX_REQUEST_BYTES} bytes"),
+                )
+            } else {
+                StreamError::invalid("request.encoding", error.to_string())
+            }
+        })?;
+        Ok(())
+    }
+}
+
+struct BoundedJsonCounter {
+    bytes: usize,
+    limit: usize,
+}
+
+impl std::io::Write for BoundedJsonCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes = self.bytes.saturating_add(buf.len());
+        if self.bytes > self.limit {
+            return Err(std::io::Error::other("request.too_large"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
 }

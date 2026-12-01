@@ -257,6 +257,7 @@ struct MuxSession {
 }
 
 impl PendingMux {
+    #[allow(clippy::too_many_lines)]
     pub async fn run(self, state: Arc<State>, stop: CancellationToken) {
         let Self {
             upgrade,
@@ -369,6 +370,9 @@ impl PendingMux {
     }
 }
 
+type AdmittedMuxCall = (Box<dyn ApiInvocation>, OperationSpec, OwnedSemaphorePermit);
+type MuxAdmitError = (Option<OperationClass>, ApiError);
+
 impl MuxSession {
     fn id_in_use(&self, mux_id: u32, pending_inputs: &HashMap<u32, PendingInput>) -> bool {
         pending_inputs.contains_key(&mux_id)
@@ -407,13 +411,7 @@ impl MuxSession {
         let _ = tx.send(frame).await;
     }
 
-    fn admit_mux_call(
-        &self,
-        path: &str,
-    ) -> std::result::Result<
-        (Box<dyn ApiInvocation>, OperationSpec, OwnedSemaphorePermit),
-        (Option<OperationClass>, ApiError),
-    > {
+    fn admit_mux_call(&self, path: &str) -> std::result::Result<AdmittedMuxCall, MuxAdmitError> {
         let op = operation(path).map_err(|e| (None, e))?;
         let owner = if op == rsi_api_protocol::caller_operation().call() {
             None
@@ -433,6 +431,7 @@ impl MuxSession {
         Ok((invocation, spec, mux_permit))
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn handle_frame(
         self: &Arc<Self>,
         raw: &[u8],
@@ -662,6 +661,7 @@ impl MuxSession {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn spawn_dispatched(
         self: &Arc<Self>,
         mux_id: u32,

@@ -58,7 +58,22 @@ impl HttpListener for Listener {
 
 /// Ordinary Meta owner of the authenticated HTTP listener.
 #[derive(Clone, Debug, Default)]
-pub struct HttpFactory;
+pub struct HttpFactory {
+    upstream: Option<Arc<crate::ApplicationRoutes>>,
+}
+impl HttpFactory {
+    /// Creates an API-only HTTP listener factory with no application upstream.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Forwards authenticated application paths (such as `/plugins-http`) on this API listener.
+    #[must_use]
+    pub fn with_application_upstream(mut self, upstream: Arc<crate::ApplicationRoutes>) -> Self {
+        self.upstream = Some(upstream);
+        self
+    }
+}
 #[async_trait]
 impl PluginFactory for HttpFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
@@ -80,7 +95,7 @@ impl PluginFactory for HttpFactory {
         )
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        activate(plan, None, None, None, None).await
+        activate(plan, None, None, None, self.upstream.clone()).await
     }
 }
 
@@ -100,7 +115,7 @@ impl StaticHttpFactory {
 #[async_trait]
 impl PluginFactory for StaticHttpFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        Ok(HttpFactory
+        Ok(HttpFactory::default()
             .prepare(desired)?
             .requiring_local::<crate::HttpAssetsContract>())
     }
@@ -262,7 +277,7 @@ impl PluginFactory for LocalBrowserHttpFactory {
         };
         let config = serde_json::to_value(config)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        Ok(HttpFactory
+        Ok(HttpFactory::default()
             .prepare(&config)?
             .requiring_local::<crate::HttpAssetsContract>())
     }

@@ -287,6 +287,7 @@ enum PendingUpgrade {
     Mux(crate::mux_stream::PendingMux),
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     socket: T,
     state: Arc<State>,

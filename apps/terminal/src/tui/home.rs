@@ -562,10 +562,11 @@ mod tests {
             );
             stop.cancel();
         };
-        let (outcome, ()) =
-            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(run, drive) })
-                .await
-                .expect("home input stalled behind clipboard work");
+        let (outcome, ()) = Box::pin(tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(run, drive)
+        }))
+        .await
+        .expect("home input stalled behind clipboard work");
         assert!(outcome.unwrap().is_none());
         assert!(dropped.is_cancelled());
         external.shutdown().await;

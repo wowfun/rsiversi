@@ -406,7 +406,7 @@ impl Ui {
             return;
         }
         let filter = self.observed[range.clone()].trim_start_matches(['/', '$', '@']);
-        let mut entries = if providers {
+        let entries = if providers {
             ["deepseek", "openai", "openai-compatible"]
                 .iter()
                 .map(|name| Entry {
@@ -431,23 +431,24 @@ impl Ui {
                 })
                 .collect()
         };
-        entries.retain(|entry| {
-            rsi_client::completion_rank(&entry.name, filter).is_some()
-                && (!filter.is_empty() || entry.name.as_ref() != "exit")
-        });
+        let mut ranked: Vec<(u8, Entry)> = entries
+            .into_iter()
+            .filter_map(|entry| {
+                if filter.is_empty() && entry.name.as_ref() == "exit" {
+                    return None;
+                }
+                let rank = rsi_client::completion_rank(&entry.name, filter)?;
+                Some((rank, entry))
+            })
+            .collect();
         if !filter.is_empty() {
-            entries.sort_by(|left, right| {
-                let key = |entry: &Entry| {
-                    (
-                        entry.skill.is_some(),
-                        rsi_client::completion_rank(&entry.name, filter).unwrap_or(3),
-                    )
-                };
-                key(left)
-                    .cmp(&key(right))
+            ranked.sort_by(|(left_rank, left), (right_rank, right)| {
+                (left.skill.is_some(), *left_rank)
+                    .cmp(&(right.skill.is_some(), *right_rank))
                     .then_with(|| left.name.cmp(&right.name))
             });
         }
+        let entries: Vec<Entry> = ranked.into_iter().map(|(_, entry)| entry).collect();
         let items = completion_items(&entries, providers, dollar.is_some());
         let selected = self
             .popup

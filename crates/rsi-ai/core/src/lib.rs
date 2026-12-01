@@ -507,7 +507,7 @@ struct PinnedDeferredOperation {
 #[async_trait]
 impl DeferredLanguageCall for PinnedDeferredOperation {
     fn checkpoint(&self) -> Result<DeferredLanguageCheckpoint, AiError> {
-        project_deferred_checkpoint(&self.operation.checkpoint(), &self.expected_call)
+        project_deferred_checkpoint(self.operation.checkpoint(), &self.expected_call)
     }
 
     async fn poll(&mut self, cancellation: CancellationToken) -> Result<DeferredStatus, AiError> {
@@ -545,7 +545,7 @@ impl DeferredLanguageCall for PinnedDeferredOperation {
 }
 
 fn project_deferred_checkpoint(
-    checkpoint: &DeferredLanguageCheckpoint,
+    checkpoint: DeferredLanguageCheckpoint,
     expected_call: &PreparedCallSnapshot,
 ) -> Result<DeferredLanguageCheckpoint, AiError> {
     if checkpoint.call() != expected_call {
@@ -553,7 +553,7 @@ fn project_deferred_checkpoint(
             "provider deferred checkpoint changed its pinned prepared-call snapshot",
         ));
     }
-    Ok(checkpoint.clone())
+    Ok(checkpoint)
 }
 
 fn validate_prepared_snapshot(

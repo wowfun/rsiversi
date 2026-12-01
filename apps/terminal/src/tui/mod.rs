@@ -492,7 +492,8 @@ impl Client {
         if let Some(saved) = self.drafts.remove(self.state.header.session_id()) {
             self.state.editor = saved.editor;
             self.state.references = saved.references;
-            self.state.refresh_references();
+            self.state.reference_bytes = saved.reference_bytes;
+            self.state.refresh_reference_status();
             self.state.model = saved.model;
             self.state.reasoning_effort = saved.reasoning_effort;
             self.state.top = saved.top.map(|(anchor, _)| anchor);
@@ -885,7 +886,8 @@ impl Client {
             });
             self.state.editor.take();
             self.state.references.clear();
-            self.state.refresh_references();
+            self.state.reference_bytes = 0;
+            self.state.refresh_reference_status();
             self.remember_prompt();
         }
         let Some(request) = self.submission.request.clone() else {

@@ -172,6 +172,11 @@ impl futures_util::Sink<Message> for ApplicationWebSocket {
 /// In-process handler for authenticated application HTTP routes and WebSocket upgrades.
 #[async_trait::async_trait]
 pub trait ApplicationHandler: std::fmt::Debug + Send + Sync + 'static {
+    /// Returns true only when `path` resolves to an explicitly configured unauthenticated `PublicWebhook` route.
+    fn is_public_webhook(&self, _path: &str) -> bool {
+        false
+    }
+
     /// Handles a non-upgrade HTTP request under the admitted application slot.
     async fn handle_http(
         &self,
@@ -741,6 +746,52 @@ impl ApplicationUpstream {
             return Err(ApiError::Unauthorized);
         }
         let safe_read = !upgrade && matches!(*incoming.method(), Method::GET | Method::HEAD);
+        let mut endpoint = self.endpoint.subscribe();
+        let target = tokio::select! {biased;
+            ()=self.retired.cancelled()=>return Err(ApiError::ShuttingDown),
+            ready=endpoint.wait_for(Option::is_some)=>ready.map_err(|_|ApiError::Unavailable)?.as_ref().ok_or(ApiError::Unavailable)?.0.clone(),
+        };
+        if !upgrade
+            && let EndpointTarget::InProcess(ref handler) = target
+            && handler.is_public_webhook(incoming.uri().path())
+        {
+            if self.retired.is_cancelled() {
+                return Err(ApiError::ShuttingDown);
+            }
+            let permit = self
+                .slots
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| ApiError::Capacity)?;
+            self.active_http
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            let slot = Arc::new(ApplicationCallback {
+                id: String::new(),
+                requests: self.requests.clone(),
+                active_http: Some(self.active_http.clone()),
+                _permit: permit,
+            });
+            delivery.admit(rsi_api_protocol::ApiAdmission::new(slot.clone()));
+            let principal = state.browser_principal().await?;
+            let device = AuthenticatedDevice {
+                id: principal.clone(),
+                revoked: CancellationToken::new(),
+            };
+            return self
+                .forward_in_process(
+                    state,
+                    incoming,
+                    peer,
+                    false,
+                    safe_read,
+                    device,
+                    principal,
+                    false,
+                    slot,
+                    Arc::clone(handler),
+                )
+                .await;
+        }
         let device = state
             .access
             .application_device(incoming.headers(), safe_read, upgrade)?;
@@ -749,12 +800,12 @@ impl ApplicationUpstream {
         let slot =
             Arc::new(self.open_browser_callback(&device, Some(principal.clone()), !upgrade)?);
         delivery.admit(rsi_api_protocol::ApiAdmission::new(slot.clone()));
-        let mut endpoint = self.endpoint.subscribe();
-        let target = tokio::select! {biased;
-            ()=self.retired.cancelled()=>return Err(ApiError::ShuttingDown),
-            ()=device.revoked.cancelled()=>return Err(ApiError::Unauthorized),
-            ready=endpoint.wait_for(Option::is_some)=>ready.map_err(|_|ApiError::Unavailable)?.as_ref().ok_or(ApiError::Unavailable)?.0.clone(),
-        };
+        if self.retired.is_cancelled() {
+            return Err(ApiError::ShuttingDown);
+        }
+        if device.revoked.is_cancelled() {
+            return Err(ApiError::Unauthorized);
+        }
         match target {
             EndpointTarget::InProcess(handler) => {
                 self.forward_in_process(
@@ -772,7 +823,7 @@ impl ApplicationUpstream {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn forward_in_process(
         &self,
         state: &State,

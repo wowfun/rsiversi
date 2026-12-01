@@ -481,7 +481,8 @@ pub(crate) async fn execute_tree(
         &cancellation,
     )
     .await;
-    let raw_entries = list_confined_directory(files, &binding, &options.path, &cancellation).await?;
+    let raw_entries =
+        list_confined_directory(files, &binding, &options.path, &cancellation).await?;
     let base_str = String::from_utf8_lossy(options.path.as_bytes()).into_owned();
 
     let mut filtered = Vec::with_capacity(raw_entries.len());
@@ -572,16 +573,16 @@ pub(crate) async fn execute_search(
         let (dir_path, dir_str, dir_stack) = queue[cursor].clone();
         cursor += 1;
 
-        let children = match list_confined_directory(files, &binding, &dir_path, &cancellation).await
-        {
-            Ok(v) => v,
-            Err(err) if cursor == 1 => return Err(err),
-            Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
-            Err(_) => {
-                incomplete = true;
-                continue;
-            }
-        };
+        let children =
+            match list_confined_directory(files, &binding, &dir_path, &cancellation).await {
+                Ok(v) => v,
+                Err(err) if cursor == 1 => return Err(err),
+                Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
+                Err(_) => {
+                    incomplete = true;
+                    continue;
+                }
+            };
 
         let has_gitignore = options.respect_gitignore
             && !dir_str.is_empty()
@@ -1270,7 +1271,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::too_many_lines)]
     async fn search_and_completion_distinguish_overlimit_root_descendants_and_multipage_binary_files()
-    {
+     {
         let files = LocalFiles::new().unwrap();
         let cancel = CancellationToken::new();
 
@@ -1280,9 +1281,13 @@ mod tests {
             std::fs::write(over_root.path().join(format!("f-{idx:04}.txt")), b"needle").unwrap();
         }
         let root_canonical = std::fs::canonicalize(over_root.path()).unwrap();
-        let over_binding =
-            FilesBinding::new(FilesCaller::default(), "sess-over", "rev-1", root_canonical.clone())
-                .unwrap();
+        let over_binding = FilesBinding::new(
+            FilesCaller::default(),
+            "sess-over",
+            "rev-1",
+            root_canonical.clone(),
+        )
+        .unwrap();
         let root_search_err = execute_search(
             &files,
             over_binding.clone(),
@@ -1345,9 +1350,13 @@ mod tests {
         std::fs::write(ws.path().join("valid_two_page.txt"), &valid_two_page).unwrap();
 
         let ws_canonical = std::fs::canonicalize(ws.path()).unwrap();
-        let ws_binding =
-            FilesBinding::new(FilesCaller::default(), "sess-ws", "rev-1", ws_canonical.clone())
-                .unwrap();
+        let ws_binding = FilesBinding::new(
+            FilesCaller::default(),
+            "sess-ws",
+            "rev-1",
+            ws_canonical.clone(),
+        )
+        .unwrap();
 
         let search_res = execute_search(
             &files,

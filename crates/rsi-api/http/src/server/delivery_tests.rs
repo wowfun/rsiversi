@@ -102,6 +102,7 @@ async fn blocked_delivery_keeps_device_quota_but_releases_domain_work() {
         .await
         .unwrap();
 }
+#[allow(clippy::too_many_lines)]
 async fn verify() {
     let execution = Execution::native(tokio::runtime::Handle::current());
     let registry = Arc::new(rsi_api::ApiRegistry::new(execution.clone()));

@@ -152,7 +152,7 @@ pub(super) fn show_evidence(state: &mut State, page: rsi_session_protocol::Evide
     use rsi_session_protocol::{EvidencePageContent, EvidenceRead};
     match page.content {
         EvidencePageContent::ToolSummary { .. } => {
-            state.open_detail(page.tool_summary_text().expect("tool summary"))
+            state.open_detail(page.tool_summary_text().expect("tool summary"));
         }
         EvidencePageContent::Unavailable { reason } => state.open_detail(
             match reason {

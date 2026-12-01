@@ -119,6 +119,7 @@ fn decode_upload_name(raw: &str) -> Result<String> {
         .map_err(|_| ApiError::Invalid("upload filename must be UTF-8".into()))
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn handle(
     state: &State,
     headers: &HeaderMap,

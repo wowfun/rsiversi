@@ -758,7 +758,9 @@ async fn plugin_inspection_opens_the_current_session_preset() {
         (None, header.agent_preset_id().to_string()),
         (Some(&retained), "review".into()),
     ] {
-        client.state.show_plugins(Default::default(), view);
+        client
+            .state
+            .show_plugins(rsi_workbench_ui::PluginsView::default(), view);
         assert!(
             client
                 .state

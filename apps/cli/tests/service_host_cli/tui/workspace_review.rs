@@ -1,6 +1,7 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)]
 async fn workspace_review_tui_opens_dirty_baseline_diff_without_model_work() {
     let (endpoint, state, provider) = gated_provider("apply_patch").await;
     *state.arguments.lock().unwrap() = Some(

@@ -1519,7 +1519,7 @@ async fn ordinary_http_plugin_retires_listener_without_withdrawing_shared_connec
         )
         .await
         .unwrap();
-    let http = runtime.root().apply(linked("http", Arc::new(HttpFactory)), serde_json::json!({"bind":"127.0.0.1:0", "public_origin":"http://127.0.0.1", "tls":null, "allow_loopback_http":true})).await.unwrap();
+    let http = runtime.root().apply(linked("http", Arc::new(HttpFactory::default())), serde_json::json!({"bind":"127.0.0.1:0", "public_origin":"http://127.0.0.1", "tls":null, "allow_loopback_http":true})).await.unwrap();
     let listener = runtime
         .root()
         .lookup_local::<HttpListenerContract>()

@@ -222,10 +222,7 @@ fn sweep_orphaned_staging(staging_dir: &native::Directory) -> Result<()> {
     for entry in staging_dir.entries().map_err(super::native::io_error)? {
         let entry = entry.map_err(super::native::io_error)?;
         let name = entry.file_name();
-        if matches!(
-            name.to_str(),
-            Some(STAGING_LOCK_NAME | PUBLISH_LOCK_NAME)
-        ) {
+        if matches!(name.to_str(), Some(STAGING_LOCK_NAME | PUBLISH_LOCK_NAME)) {
             continue;
         }
         if entry
@@ -875,7 +872,10 @@ mod tests {
         s2.write_chunk(&p2).await.unwrap();
         s3.write_chunk(&p3).await.unwrap();
         let (r2, r3) = tokio::join!(s2.finish(), s3.finish());
-        let successes = [r2.is_ok(), r3.is_ok()].into_iter().filter(|&ok| ok).count();
+        let successes = [r2.is_ok(), r3.is_ok()]
+            .into_iter()
+            .filter(|&ok| ok)
+            .count();
         assert_eq!(
             successes, 1,
             "concurrent finishes across instances must admit at most one 70 KiB object within remaining 80 KiB quota"
