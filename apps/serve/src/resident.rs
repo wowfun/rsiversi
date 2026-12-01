@@ -435,7 +435,11 @@ impl Manager {
                 lease
                     .manifest()
                     .admit_interfaces(&supported_protocols())
-                    .map_err(|_| failure("Web package requires an unsupported wire interface"))?;
+                    .map_err(|err| {
+                        failure(format!(
+                            "Web package requires an unsupported wire interface ({err}); reinstall the web package with `rsi plugin install web`"
+                        ))
+                    })?;
                 (
                     Some(
                         lease
@@ -626,17 +630,44 @@ impl Manager {
                         Err(error) => Err(error),
                     }
                 }
-                Command::Desktop { assets } => match self.desktop(assets).await {
-                    Ok(listener) => {
-                        let reply = self
-                            .ticket(&listener)
-                            .await
-                            .map(|ticket| listener.ready(Some(ticket)));
-                        attachment = Some(listener);
-                        reply
+                Command::Desktop {
+                    assets,
+                    desktop_bridge,
+                } => {
+                    let expected_bridge = rsi_desktop_bridge::protocol_descriptor();
+                    if desktop_bridge != expected_bridge {
+                        Err(failure(format!(
+                            "Desktop client declares {} v{}; Host requires {} v{}. Reinstall or update the Desktop package before launching.",
+                            desktop_bridge.name,
+                            desktop_bridge.version,
+                            expected_bridge.name,
+                            expected_bridge.version,
+                        )))
+                    } else {
+                        match self.desktop(assets).await {
+                            Ok(listener) => {
+                                let actual_bridge = listener
+                                    .assets
+                                    .as_ref()
+                                    .and_then(|a| a.control.desktop_bridge().ok().flatten());
+                                if let Err(bridge_err) =
+                                    rsi_desktop_bridge::admit_frontend(actual_bridge.as_ref())
+                                {
+                                    let _ = listener.close().await;
+                                    Err(failure(bridge_err))
+                                } else {
+                                    let reply = self
+                                        .ticket(&listener)
+                                        .await
+                                        .map(|ticket| listener.ready(Some(ticket)));
+                                    attachment = Some(listener);
+                                    reply
+                                }
+                            }
+                            Err(error) => Err(error),
+                        }
                     }
-                    Err(error) => Err(error),
-                },
+                }
                 Command::Watch {
                     assets,
                     frontend_origin,

@@ -67,6 +67,8 @@ pub enum Command {
     Desktop {
         /// Selected immutable Web bundle.
         assets: Assets,
+        /// Exact Desktop bridge protocol required by this Desktop client (`rsi.desktop.bridge` v6).
+        desktop_bridge: ProtocolDescriptor,
     },
     /// Start a connection-owned Web listener behind a supervised frontend.
     Watch {
@@ -236,7 +238,7 @@ mod tests {
                 DesktopLaunch {
                     desktop_bridge: ProtocolDescriptor {
                         name: "rsi.desktop.bridge".into(),
-                        version: 5
+                        version: 6
                     },
                     url: format!("{url}{}", "b".repeat(64))
                 }
@@ -247,7 +249,7 @@ mod tests {
         let launch = DesktopLaunch {
             desktop_bridge: ProtocolDescriptor {
                 name: "rsi.desktop.bridge".into(),
-                version: 5,
+                version: 6,
             },
             url: format!("http://127.0.0.1:42117#rsi-launch={}", "b".repeat(64)),
         };

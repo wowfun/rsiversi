@@ -26,7 +26,9 @@ Ordinary Web launch retains one persistent browser listener; repeated launches
 mint independent tickets without rotating its device credential. A different
 explicit port or source conflicts with the live listener. Stop affects this
 browser listener only. Serve and Desktop listeners belong to their individual
-control connections and retire when those connections close.
+control connections and retire when those connections close. In `rsi.web.control`
+v5, `Desktop` carries the client's required `desktop_bridge` descriptor and the
+Host verifies both client and bundle bridge compatibility before returning `Ready`.
 
 `Serve` carries optional asset authority alongside its HTTP policy. Absence means
 API-only; a supplied package export or absolute directory is admitted by the same

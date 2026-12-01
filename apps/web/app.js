@@ -1,5 +1,5 @@
 if (window.__TAURI_INTERNALS__?.invoke) {
-  const protocol = { name: "rsi.desktop.bridge", version: 5 };
+  const protocol = { name: "rsi.desktop.bridge", version: 6 };
   const call = operation =>
     window.__TAURI_INTERNALS__
       .invoke("rsi_bridge", { payload: JSON.stringify({ protocol, operation }) })

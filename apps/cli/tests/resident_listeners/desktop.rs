@@ -16,6 +16,7 @@ async fn desktop_origin_survives_window_and_host_restart_and_rejects_invalid_ide
             &owner(),
             WebCommand::Desktop {
                 assets: Assets::default(),
+                desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
             },
         )
         .await

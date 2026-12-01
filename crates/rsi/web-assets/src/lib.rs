@@ -21,6 +21,11 @@ type AssetDirectory = File;
 #[cfg(not(unix))]
 type AssetDirectory = PathBuf;
 
+mod module_graph;
+pub use module_graph::{
+    EnabledWebModuleSpec, ModuleGraphCandidate, ModuleGraphGeneration, ModuleGraphLease,
+    PublishedModuleGraph, WebBootManifest, WebBootModuleEntry, WebModuleAbi, WebModuleGraph,
+};
 mod pairing;
 pub use pairing::{
     PairedWebAssetsFactory, VerifiedWebAssetsFactory, application_document_receipt,

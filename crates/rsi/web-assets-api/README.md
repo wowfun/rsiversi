@@ -19,4 +19,6 @@ The native server consumes an explicit WebAssetControl; the portable typed clien
 uses per-call identity and shape checks and validates returned catalog metadata. Serve owns the
 registrations in its Application, alongside its listener, using existing device
 authentication. Static bootstrap files need no renderer lease. Renderer generation
-paths and aggregate retained-byte accounting remain owned by WebAssets.
+paths and aggregate retained-byte accounting remain owned by WebAssets. Wire
+contract `rsi-web-assets-api` v4 rejects legacy v3 web bundles at package
+admission before HTTP listener readiness.

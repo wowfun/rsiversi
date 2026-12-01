@@ -14,7 +14,7 @@ retains the task until persistence or cancellation finishes. Close acknowledgmen
 carry a monotonically increasing attempt number, so a stale document response
 cannot close a later document.
 
-Web and native builds read the owner's explicit wire-contract.json declaration.
-Before window creation, Desktop checks the descriptor retained with the actual
-Web bundle or reported by its supervised frontend. Each call also checks it.
+Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v6).
+Before window creation and listener readiness, Host Web control and Desktop check the descriptor retained with the actual
+Web bundle or reported by its supervised frontend and reject mismatched legacy v5 bundles or clients with an explicit reinstall diagnostic. Each call also checks it.
 The shared conformance corpus exercises JavaScript encoding and Rust decoding.

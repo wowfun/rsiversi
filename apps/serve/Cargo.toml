@@ -15,6 +15,7 @@ rsi-sandbox-local = { path = "../../crates/rsi-sandbox/local" }
 rsi-files-native-fs = { path = "../../crates/rsi-files/native-fs" }
 rsi = { path = "../../crates/rsi/core" }
 rsi-api = { path = "../../crates/rsi-api/core" }
+rsi-desktop-bridge = { path = "../../crates/rsi/desktop-bridge" }
 rsi-web-assets = { path = "../../crates/rsi/web-assets" }
 rsi-web-assets-api = { path = "../../crates/rsi/web-assets-api" }
 rsi-web-control = { path = "../../crates/rsi/web-control" }

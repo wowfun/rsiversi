@@ -217,7 +217,7 @@ fn readiness_deadline(command: &Command) -> Duration {
     }
     let assets = match command {
         Command::Launch { assets, .. } | Command::Serve { assets, .. } => assets.as_ref(),
-        Command::Desktop { assets } | Command::Watch { assets, .. } => Some(assets),
+        Command::Desktop { assets, .. } | Command::Watch { assets, .. } => Some(assets),
         _ => None,
     };
     if matches!(assets, Some(Assets::Package { .. })) {

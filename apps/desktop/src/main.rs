@@ -169,6 +169,7 @@ fn prepare_launch(
                     protocol: rsi_web_control::protocol_descriptor(),
                     command: rsi_web_control::Command::Desktop {
                         assets: options.assets.clone(),
+                        desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
                     },
                 },
             )

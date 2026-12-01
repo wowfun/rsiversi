@@ -21,7 +21,7 @@ from tasks import ProviderControl
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from live import live_limits, read_deepseek_key
 
-BRIDGE_PROTOCOL = {'name': 'rsi.desktop.bridge', 'version': 5}
+BRIDGE_PROTOCOL = {'name': 'rsi.desktop.bridge', 'version': 6}
 
 parser = argparse.ArgumentParser(description=__doc__)
 for option in ('binary', 'driver', 'assets', 'report'):

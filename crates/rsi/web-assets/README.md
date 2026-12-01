@@ -138,3 +138,19 @@ remain with the package owner.
 `PairedWebAssetsFactory` additionally requires an explicit expected family for
 exact-family conformance fixtures. It is not an application catalog entry.
 The ordinary `WebAssetsFactory` remains a generic library provider.
+
+## Governed `WebModuleGraph`
+
+`WebModuleGraph` owns the verified `/document/` workbench asset tree (`RSITREE1`
+`workbench.tree`) together with explicitly enabled `HostProfile` `web_module`
+package exports (`abi: "rsi-esm-v1" | "dsh-cjs-v1"`). Installed packages that are
+not enabled in the active `HostProfile` are never loaded or leased. All retained
+workbench and module bytes share the 64 MiB `ByteBudget` across `1 current +
+1 retiring + 1 candidate` generation slots, pinning each enabled package's
+`Arc<PackageLease>` until the generation has no remaining leases. Candidate
+validation or budget failure discards the candidate and preserves `current`
+service uninterrupted. Disabling a previously executed `web_module` or changing
+document style policy marks `reload_required = true` so open browser tabs perform
+a clean full-document reload; boot metadata is serialized into a non-executing
+`<script id="rsi-web-boot" type="application/json">` tag under strict
+`script-src 'self'; object-src 'none'` CSP.

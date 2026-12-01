@@ -1,0 +1,292 @@
+use rsi_api_protocol::{ByteBudget, ProtocolDescriptor};
+use rsi_packages::{
+    Export, ExportKind, FileRecord, InstallSource, Interface, Manifest, PackageStore, Provenance,
+};
+use rsi_web_assets::{
+    AssetError, EnabledWebModuleSpec, WebBootManifest, WebModuleAbi, WebModuleGraph,
+};
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+fn pack_workbench_tree(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut entries = Vec::with_capacity(files.len());
+    let mut payload = Vec::new();
+    for &(path, bytes) in files {
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        entries.push(json!({
+            "path": path,
+            "bytes": bytes.len(),
+            "digest": digest,
+            "executable": false,
+        }));
+        payload.extend_from_slice(bytes);
+    }
+    let header_bytes = serde_json::to_vec(&json!({
+        "format": 1,
+        "files": entries,
+    }))
+    .unwrap();
+    let mut out = Vec::with_capacity(12 + header_bytes.len() + payload.len());
+    out.extend_from_slice(b"RSITREE1");
+    out.extend_from_slice(&(u32::try_from(header_bytes.len()).unwrap()).to_le_bytes());
+    out.extend_from_slice(&header_bytes);
+    out.extend_from_slice(&payload);
+    out
+}
+
+fn install_web_module_package(
+    store: &PackageStore,
+    scratch: &Path,
+    name: &str,
+    js_source: &[u8],
+    css_source: Option<&[u8]>,
+) -> String {
+    let pkg_dir = scratch.join(format!("src-{name}"));
+    std::fs::create_dir_all(pkg_dir.join("client")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&pkg_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(pkg_dir.join("client/index.js"), js_source).unwrap();
+    let mut files = vec![FileRecord {
+        path: "client/index.js".into(),
+        bytes: js_source.len() as u64,
+        digest: format!("{:x}", Sha256::digest(js_source)),
+        executable: false,
+    }];
+    if let Some(css) = css_source {
+        std::fs::write(pkg_dir.join("client/style.css"), css).unwrap();
+        files.push(FileRecord {
+            path: "client/style.css".into(),
+            bytes: css.len() as u64,
+            digest: format!("{:x}", Sha256::digest(css)),
+            executable: false,
+        });
+    }
+    let mut exports = BTreeMap::new();
+    exports.insert(
+        "client".into(),
+        Export {
+            kind: ExportKind::WebAssets,
+            path: "client".into(),
+            index_digest: None,
+        },
+    );
+    let manifest = Manifest {
+        format: 2,
+        name: name.into(),
+        version: "0.1.0".into(),
+        target: "portable".into(),
+        dependencies: vec![],
+        files,
+        exports,
+        requires: vec![Interface {
+            name: "rsi-web-assets-api".into(),
+            version: 4,
+        }],
+    };
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    let resolution = store
+        .install(
+            &[InstallSource {
+                directory: pkg_dir,
+                manifest: manifest_bytes,
+                provenance: Provenance::Local,
+            }],
+            &[],
+            &[Interface {
+                name: "rsi-web-assets-api".into(),
+                version: 4,
+            }],
+            "portable",
+        )
+        .unwrap();
+    resolution.packages[name].digest.clone()
+}
+
+#[test]
+fn module_graph_lease_failure_rollback_and_reload_fence() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(&temp.path().join("packages")).unwrap();
+
+    let enabled_digest = install_web_module_package(
+        &store,
+        temp.path(),
+        "pkg.enabled",
+        b"export function mount() { return 'enabled-v1'; }\n",
+        Some(b".plugin-card { display: flex; }\n"),
+    );
+    let unenabled_digest = install_web_module_package(
+        &store,
+        temp.path(),
+        "pkg.unenabled",
+        b"throw new Error('must never be loaded');\n",
+        None,
+    );
+
+    let workbench = pack_workbench_tree(&[
+        (
+            "index.html",
+            b"<!doctype html><html><head><title>RSIversi</title></head><body><div id=\"root\"></div><script type=\"module\" src=\"/document/main.js\"></script></body></html>",
+        ),
+        ("main.js", b"console.log('owned workbench boot');\n"),
+        ("workbench.css", b":root { color-scheme: light dark; }\n"),
+    ]);
+
+    let graph = Arc::new(WebModuleGraph::with_budget(
+        ByteBudget::new(1024 * 1024).unwrap(),
+    ));
+    let bridge = ProtocolDescriptor {
+        name: "rsi.desktop.bridge".into(),
+        version: 6,
+    };
+
+    // 1. Publish Gen 1 with ONLY `pkg.enabled` enabled in HostProfile.
+    let spec_enabled = EnabledWebModuleSpec {
+        package: "pkg.enabled".into(),
+        export: "client".into(),
+        abi: WebModuleAbi::RsiEsmV1,
+        entry: "index.js".into(),
+        styles: vec!["style.css".into()],
+        config: Some(json!({"slot": "sidebar"})),
+    };
+    let pub1 = graph
+        .stage_candidate(&workbench, Some(&store), std::slice::from_ref(&spec_enabled), false)
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    assert!(!pub1.reload_required);
+
+    // Installed-but-unenabled package has ZERO scripts in boot manifest and ZERO PackageLease pinned!
+    let boot1 = graph.boot_manifest(&bridge).unwrap();
+    assert_eq!(boot1.modules.len(), 1);
+    assert_eq!(boot1.modules[0].id, "pkg.enabled");
+    assert_eq!(boot1.modules[0].abi, WebModuleAbi::RsiEsmV1);
+    store.uninstall(&["pkg.unenabled".into()]).unwrap();
+    assert_eq!(
+        store.collect().unwrap(),
+        vec![unenabled_digest],
+        "unenabled package must have zero active PackageLease"
+    );
+
+    // Verify rendered /document/ HTML embeds non-executing JSON boot tag and strict CSP.
+    let html_asset = graph.render_document_html(&bridge).unwrap();
+    let html_str = std::str::from_utf8(html_asset.bytes.as_bytes()).unwrap();
+    assert!(html_str.contains(r#"<script id="rsi-web-boot" type="application/json">"#));
+    let json_body = html_str
+        .split_once(r#"<script id="rsi-web-boot" type="application/json">"#)
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    let parsed_boot: WebBootManifest = serde_json::from_str(json_body).unwrap();
+    assert_eq!(parsed_boot.revision, pub1.revision);
+    assert_eq!(parsed_boot.desktop_bridge.version, 6);
+    let csp = html_asset
+        .policy
+        .content_security_policy("http://127.0.0.1:8787")
+        .unwrap();
+    assert!(csp.contains("script-src 'self'"));
+    assert!(csp.contains("object-src 'none'"));
+
+    // Acquire lease on Gen 1.
+    let lease1 = graph.acquire_lease(&pub1.revision).unwrap();
+
+    // 2. Corrupt candidate (tampered workbench digest & oversized budget) rolls back cleanly, preserving Gen 1!
+    let mut corrupt_tree = workbench.clone();
+    let last_idx = corrupt_tree.len() - 1;
+    corrupt_tree[last_idx] ^= 0xff;
+    assert!(
+        graph
+            .stage_candidate(&corrupt_tree, Some(&store), std::slice::from_ref(&spec_enabled), false)
+            .is_err()
+    );
+    assert_eq!(graph.current().unwrap().revision(), pub1.revision);
+    assert!(
+        graph
+            .get_asset(&boot1.modules[0].entry_url)
+            .unwrap()
+            .is_some(),
+        "Gen 1 must remain completely live after candidate failure"
+    );
+
+    // 3. Additive module (`pkg.dsh` with `abi: "dsh-cjs-v1"`) publishes without requiring reload (`reload_required == false`).
+    let _dsh_digest = install_web_module_package(
+        &store,
+        temp.path(),
+        "pkg.dsh",
+        b"window.__ModuleLoader__.load({ id: 'pkg.dsh', factory() { return {}; } });\n",
+        None,
+    );
+    let spec_dsh = EnabledWebModuleSpec {
+        package: "pkg.dsh".into(),
+        export: "client".into(),
+        abi: WebModuleAbi::DshCjsV1,
+        entry: "index.js".into(),
+        styles: vec![],
+        config: None,
+    };
+    let pub2 = graph
+        .stage_candidate(
+            &workbench,
+            Some(&store),
+            &[spec_enabled.clone(), spec_dsh.clone()],
+            false,
+        )
+        .unwrap()
+        .publish(Some(&pub1.revision))
+        .unwrap();
+    assert!(
+        !pub2.reload_required,
+        "additive module activation must not require full page reload"
+    );
+
+    // While lease1 is held, Gen 1 remains in `retiring` and a second leased retirement is rejected with Capacity!
+    let lease2 = graph.acquire_lease(&pub2.revision).unwrap();
+    assert!(
+        graph
+            .get_asset(&boot1.modules[0].entry_url)
+            .unwrap()
+            .is_some(),
+        "leased retiring generation must keep serving its versioned module URLs"
+    );
+    let blocked_cand = graph
+        .stage_candidate(&workbench, Some(&store), std::slice::from_ref(&spec_dsh), false)
+        .unwrap();
+    assert!(matches!(
+        blocked_cand.publish(Some(&pub2.revision)),
+        Err(AssetError::Capacity)
+    ));
+
+    // Release Gen 1 lease; now `retiring` slot is free while `lease2` pins Gen 2 (`pkg.enabled` + `pkg.dsh`).
+    drop(lease1);
+
+    // 4. Disable `pkg.enabled` (which has already been executed) and uninstall it from PackageStore:
+    //    - Publishing Gen 3 sets `reload_required == true`!
+    //    - While `lease2` is alive, `PackageStore::collect()` CANNOT reclaim `pkg.enabled`!
+    //    - Dropping `lease2` releases the `PackageLease` so `PackageStore::collect()` reclaims `pkg.enabled`!
+    let pub3 = graph
+        .stage_candidate(&workbench, Some(&store), std::slice::from_ref(&spec_dsh), false)
+        .unwrap()
+        .publish(Some(&pub2.revision))
+        .unwrap();
+    assert!(
+        pub3.reload_required,
+        "disabling an executed web_module must set reload_required = true"
+    );
+
+    store.uninstall(&["pkg.enabled".into()]).unwrap();
+    assert!(
+        store.collect().unwrap().is_empty(),
+        "PackageStore GC must not collect pkg.enabled while Gen 2 lease is held in retiring"
+    );
+    drop(lease2);
+    assert_eq!(
+        store.collect().unwrap(),
+        vec![enabled_digest],
+        "PackageStore GC must reclaim pkg.enabled once retiring ModuleGraphLease drops"
+    );
+}

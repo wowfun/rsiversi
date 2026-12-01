@@ -63,7 +63,7 @@ const BRAND_CLIENT_CORE: &str = r#"window.__ModuleLoader__.load({
 
 const DESKTOP_BRIDGE_SCRIPT: &str = r#"(()=>{
 if(window.__TAURI_INTERNALS__?.invoke){
-  const protocol={name:"rsi.desktop.bridge",version:5};
+  const protocol={name:"rsi.desktop.bridge",version:6};
   const call=operation=>window.__TAURI_INTERNALS__.invoke("rsi_bridge",{payload:JSON.stringify({protocol,operation})}).catch(()=>{});
   window.addEventListener("rsi-native-close",ev=>{if(typeof ev.detail==="number")call({kind:"close",attempt:ev.detail,ready:true});});
   call({kind:"hello"});

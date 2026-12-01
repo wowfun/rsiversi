@@ -7,7 +7,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bytes.workspace = true
 rsi-application = { path = "../application" }
+rsi-packages = { path = "../packages" }
 rsi-ui-protocol = { path = "../ui-protocol" }
 sha2.workspace = true
 hex.workspace = true

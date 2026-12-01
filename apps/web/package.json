@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
+    "build:workbench": "node scripts/build-workbench.mjs",
     "test": "node --test test/*.test.mjs",
-    "typecheck": "node --check app.js && node --check build.mjs && node --check wire-descriptors.mjs"
+    "typecheck": "node scripts/typecheck.mjs"
   }
 }

@@ -153,7 +153,7 @@ fn install_web(fixture: &CliFixture) {
     std::fs::write(
         assets.join("rsi-build.json"),
         serde_json::to_vec(&serde_json::json!({
-            "format":3, "desktop_bridge":{"name":"rsi.desktop.bridge","version":5}, "family_sha256":"b".repeat(64), "bootstrap":bootstrap,
+            "format":3, "desktop_bridge":{"name":"rsi.desktop.bridge","version":6}, "family_sha256":"b".repeat(64), "bootstrap":bootstrap,
         }))
         .unwrap(),
     )
@@ -402,6 +402,7 @@ async fn installed_renderer_refresh_preserves_listeners_and_bootstrap_changes_re
         &owner,
         rsi_web_control::Command::Desktop {
             assets: rsi_web_control::Assets::default(),
+            desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
         },
     )
     .await
