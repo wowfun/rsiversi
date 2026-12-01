@@ -159,6 +159,10 @@ interface ActiveStream {
 
 export class MuxClient {
   #ws: WebSocket | null = null;
+  #connecting: Promise<void> | null = null;
+  #closedExplicitly = false;
+  #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  #reconnectAttempt = 0;
   #nextId = 1;
   #deviceId: string | null = null;
   #hostEpoch: string | null = null;
@@ -191,11 +195,12 @@ export class MuxClient {
     }
   }
 
-  async bootstrapIdentity(): Promise<{ deviceId: string; hostEpoch: string }> {
+  async ensureHostEpoch(signal?: AbortSignal): Promise<string> {
+    if (this.#hostEpoch) return this.#hostEpoch;
     const descRes = await this.httpCall<{ host_epoch: string; endpoint_id: string }>(
       "/api/v2/rsi-api-protocol/6/connection/describe/1/read",
       { wire_version: 2 },
-      undefined,
+      signal,
       false,
     );
     const hostEpoch = String(descRes?.host_epoch ?? "");
@@ -203,6 +208,12 @@ export class MuxClient {
       throw new Error("Failed to resolve running host_epoch");
     }
     this.#hostEpoch = hostEpoch;
+    return hostEpoch;
+  }
+
+  async bootstrapIdentity(): Promise<{ deviceId: string; hostEpoch: string }> {
+    this.#hostEpoch = null;
+    const hostEpoch = await this.ensureHostEpoch();
 
     const callerRes = await this.httpCall<Record<string, unknown>>(
       "/api/v2/rsi-api-protocol/6/connection/caller/1/read",
@@ -210,8 +221,14 @@ export class MuxClient {
       undefined,
       true,
     );
-    const callerObj = (callerRes?.caller ?? callerRes) as Record<string, unknown>;
-    const deviceId = String(callerObj?.id ?? callerObj?.device_id ?? "");
+    const callerObj = (callerRes?.caller ?? callerRes ?? {}) as Record<string, unknown>;
+    const principal = (callerObj.principal ?? {}) as Record<string, unknown>;
+    const deviceId = String(
+      (principal.kind === "device" ? principal.id : undefined) ??
+        callerObj.id ??
+        callerObj.device_id ??
+        "",
+    );
     if (!deviceId) {
       throw new Error("Failed to resolve authenticated browser device");
     }
@@ -220,31 +237,66 @@ export class MuxClient {
   }
 
   async connect(): Promise<void> {
+    this.#closedExplicitly = false;
     if (this.connected) return;
-    const { deviceId, hostEpoch } = await this.bootstrapIdentity();
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const subprotocol = `rsi-mux-v1.${deviceId}.${hostEpoch}`;
-    await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
-      ws.binaryType = "arraybuffer";
-      const onOpen = () => {
-        cleanup();
-        this.#ws = ws;
-        this.#bindSocket(ws);
-        this.#notifyStatus(true);
-        resolve();
-      };
-      const onError = () => {
-        cleanup();
-        reject(new Error("WebSocket /api/v2/mux handshake failed"));
-      };
-      const cleanup = () => {
-        ws.removeEventListener("open", onOpen);
-        ws.removeEventListener("error", onError);
-      };
-      ws.addEventListener("open", onOpen);
-      ws.addEventListener("error", onError);
-    });
+    if (this.#connecting) return this.#connecting;
+    const attempt = (async () => {
+      const { deviceId, hostEpoch } = await this.bootstrapIdentity();
+      if (typeof WebSocket === "undefined" || typeof location === "undefined") return;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const subprotocol = `rsi-mux-v1.${deviceId}.${hostEpoch}`;
+      await new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(`${proto}//${location.host}/api/v2/mux`, [subprotocol]);
+        ws.binaryType = "arraybuffer";
+        const onOpen = () => {
+          cleanup();
+          if (this.#closedExplicitly) {
+            ws.close();
+            resolve();
+            return;
+          }
+          this.#reconnectAttempt = 0;
+          this.#ws = ws;
+          this.#bindSocket(ws);
+          this.#notifyStatus(true);
+          resolve();
+        };
+        const onError = () => {
+          cleanup();
+          reject(new Error("WebSocket /api/v2/mux handshake failed"));
+        };
+        const cleanup = () => {
+          ws.removeEventListener("open", onOpen);
+          ws.removeEventListener("error", onError);
+        };
+        ws.addEventListener("open", onOpen);
+        ws.addEventListener("error", onError);
+      });
+    })();
+    this.#connecting = attempt;
+    try {
+      await attempt;
+    } catch (err) {
+      this.#scheduleReconnect();
+      throw err;
+    } finally {
+      if (this.#connecting === attempt) {
+        this.#connecting = null;
+      }
+    }
+  }
+
+  #scheduleReconnect(): void {
+    if (this.#closedExplicitly || this.#reconnectTimer !== null) return;
+    const delayMs = Math.min(8_000, 500 * 2 ** Math.min(4, this.#reconnectAttempt));
+    this.#reconnectAttempt += 1;
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = null;
+      if (this.#closedExplicitly || this.connected) return;
+      void this.connect().catch(() => {
+        // `#scheduleReconnect` already queued the next bounded backoff attempt.
+      });
+    }, delayMs);
   }
 
   #bindSocket(ws: WebSocket): void {
@@ -254,9 +306,9 @@ export class MuxClient {
       this.#handleFrame(frame);
     });
     ws.addEventListener("close", () => {
-      if (this.#ws === ws) {
+      const wasActive = this.#ws === ws;
+      if (wasActive) {
         this.#ws = null;
-        this.#notifyStatus(false);
       }
       for (const [, call] of this.#pending) {
         if (call.isMutation && call.dispatched) {
@@ -275,6 +327,10 @@ export class MuxClient {
         stream.handlers.onError?.(new MuxCallError("disconnected", "Mux stream disconnected"));
       }
       this.#streams.clear();
+      if (wasActive) {
+        this.#notifyStatus(false);
+        this.#scheduleReconnect();
+      }
     });
   }
 
@@ -291,8 +347,24 @@ export class MuxClient {
       if (frame.kind === MuxFrameKind.ReplyOk) {
         pending.resolve({ jsonBytes: frame.jsonBytes, binaryBytes: frame.binaryBytes });
       } else if (frame.kind === MuxFrameKind.ReplyDomainError) {
-        const detail = decodeJsonPayload(frame.jsonBytes);
-        pending.reject(new MuxCallError("domain", "Domain operation failed", detail));
+        const detail = frame.jsonBytes.byteLength
+          ? decodeJsonPayload<Record<string, unknown>>(frame.jsonBytes)
+          : null;
+        const msg =
+          typeof detail?.message === "string"
+            ? detail.message
+            : typeof detail?.reason === "string"
+              ? detail.reason
+              : typeof detail?.kind === "string"
+                ? detail.kind
+                : null;
+        pending.reject(
+          new MuxCallError(
+            "domain",
+            msg ? `Domain operation failed: ${msg}` : "Domain operation failed",
+            detail,
+          ),
+        );
       } else {
         const detail = frame.jsonBytes.byteLength
           ? decodeJsonPayload<{ code?: string }>(frame.jsonBytes)
@@ -332,17 +404,27 @@ export class MuxClient {
         }
         break;
       }
+      case MuxFrameKind.ReplyDomainError:
       case MuxFrameKind.StreamDomainError: {
         this.#streams.delete(frame.muxId);
         stream.handlers.onError?.(
-          new MuxCallError("domain", "Subscription domain error", decodeJsonPayload(frame.jsonBytes)),
+          new MuxCallError(
+            "domain",
+            "Subscription domain error",
+            frame.jsonBytes.byteLength ? decodeJsonPayload(frame.jsonBytes) : null,
+          ),
         );
         break;
       }
+      case MuxFrameKind.ReplyApiError:
       case MuxFrameKind.StreamApiError: {
         this.#streams.delete(frame.muxId);
         stream.handlers.onError?.(
-          new MuxCallError("api", "Subscription API error", decodeJsonPayload(frame.jsonBytes)),
+          new MuxCallError(
+            "api",
+            "Subscription API error",
+            frame.jsonBytes.byteLength ? decodeJsonPayload(frame.jsonBytes) : null,
+          ),
         );
         break;
       }
@@ -445,24 +527,36 @@ export class MuxClient {
     signal?: AbortSignal,
     includeEpoch = true,
   ): Promise<Uint8Array> {
-    const bodyBytes = encodeJsonPayload(payload);
-    const bodyInit = new Uint8Array(bodyBytes.byteLength);
-    bodyInit.set(bodyBytes);
-    const headers: Record<string, string> = {
-      "content-type": "application/json",
-      "x-rsi-csrf": "1",
-      "x-rsi-wire-version": "2",
-    };
-    if (includeEpoch && this.#hostEpoch) {
-      headers["x-rsi-host-epoch"] = this.#hostEpoch;
+    if (includeEpoch && !this.#hostEpoch) {
+      await this.ensureHostEpoch(signal);
     }
-    const res = await fetch(path, {
-      method: "POST",
-      credentials: "same-origin",
-      headers,
-      body: bodyInit,
-      signal,
-    });
+    const bodyBytes = encodeJsonPayload(payload);
+    const sendOnce = async (): Promise<Response> => {
+      const bodyInit = new Uint8Array(bodyBytes.byteLength);
+      bodyInit.set(bodyBytes);
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        "x-rsi-csrf": "1",
+        "x-rsi-wire-version": "2",
+      };
+      if (includeEpoch && this.#hostEpoch) {
+        headers["x-rsi-host-epoch"] = this.#hostEpoch;
+      }
+      return fetch(path, {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: bodyInit,
+        signal,
+      });
+    };
+
+    let res = await sendOnce();
+    if (res.status === 409 && includeEpoch) {
+      this.#hostEpoch = null;
+      await this.ensureHostEpoch(signal);
+      res = await sendOnce();
+    }
     const rawBuf = new Uint8Array(await res.arrayBuffer());
     if (!res.ok) {
       let parsed: unknown = null;
@@ -491,6 +585,11 @@ export class MuxClient {
   }
 
   close(): void {
+    this.#closedExplicitly = true;
+    if (this.#reconnectTimer !== null) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
     this.#ws?.close();
     this.#ws = null;
   }

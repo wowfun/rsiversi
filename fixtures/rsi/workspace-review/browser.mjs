@@ -7,11 +7,11 @@ import { join, resolve } from 'node:path';
 import { startService, boundedRun, waitUntil } from '../web-product/service.mjs';
 import {
   connectWithDeviceReceipt,
-  createWorkspaceSession,
   isSessionSettled,
   launchBrowserOptions,
   readWorkspaceReviewDiff,
-  submitSessionPrompt,
+  registerWorkspace,
+  waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
@@ -59,12 +59,22 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     page.on('pageerror', e => errors.push(e.message));
 
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} workspace review`));
-    const { sessionId, workspace } = await createWorkspaceSession(page, service.workspace);
+    const workspace = await registerWorkspace(page, service.workspace);
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.locator('select[aria-label="Workspace"]').selectOption(workspace.id);
+
+    await page.locator('button[data-action="new-session"]').click();
+    const activeItem = page.locator('.rsi-session-item.is-active');
+    await activeItem.waitFor({ state: 'visible' });
+    const sessionId = await activeItem.getAttribute('data-session-id');
+    assert(sessionId);
 
     const promptText = liveFile
       ? 'This is a workspace review integration test. Use apply_patch exactly once to replace the only line before in card.txt with after · 界 followed by a newline. Do not use any other tool and do not create other files. Then reply REVIEW_LIVE_DONE.'
       : 'Please record an inline patch';
-    await submitSessionPrompt(page, sessionId, promptText);
+    await page.locator('textarea[name="prompt"]').fill(promptText);
+    await page.locator('button[data-action="send-prompt"]').click();
 
     await waitUntil(
       async () =>
@@ -76,6 +86,13 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
 
     const review = await readWorkspaceReviewDiff(page, workspace.workspaceKey, sessionId, 'card.txt');
     assert.match(review.diff?.text ?? '', /after · 界/);
+
+    // Open the Diff Review dock in the mounted workbench UI and verify `.rsi-diff-hunk` renders `after · 界`!
+    await page.locator('button[data-dock-tab="review"]').click();
+    await waitUntil(async () => {
+      const hunkText = await page.locator('.rsi-diff-hunk').first().textContent().catch(() => '');
+      return hunkText.includes('after · 界');
+    }, 'mounted Diff Review hunk rendering');
 
     await page.screenshot({ path: join(report, 'diff.png') });
     await page.setViewportSize({ width: 430, height: 900 });

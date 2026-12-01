@@ -9,13 +9,9 @@ import { verifyLocalLaunch } from './local-launch.mjs';
 import { startService, waitUntil } from './service.mjs';
 import {
   connectWithDeviceReceipt,
-  createWorkspaceSession,
-  disconnectBrowser,
-  isSessionSettled,
   launchBrowserOptions,
-  listRecentSessions,
-  readSessionHistory,
-  submitSessionPrompt,
+  registerWorkspace,
+  waitForWorkbench,
 } from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 
@@ -68,65 +64,103 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await connectWithDeviceReceipt(page, service.origin, receipt);
     assert.equal((await context.cookies())[0]?.httpOnly, true);
 
-    // Verify responsive geometry across desktop (1440x900) and mobile (390x844) in light & dark modes.
-    for (const [width, height, theme, label] of [
-      [1440, 900, 'light', 'wide-light'],
-      [390, 844, 'dark', 'narrow-dark'],
-    ]) {
-      await page.setViewportSize({ width, height });
-      await page.emulateMedia({ colorScheme: theme });
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      assert(overflow <= 1, `${name} ${label} horizontal overflow: ${overflow}`);
-      await page.screenshot({ path: join(serviceReport, `${label}.png`) });
-    }
+    // Register workspace on the Host, then reload so the mounted workbench loads it through `workspace/list`.
+    const ws = await registerWorkspace(page, service.workspace);
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.locator('select[aria-label="Workspace"]').selectOption(ws.id);
+
+    // Responsive geometry + <900px drawer open/close + Settings modal focus trap!
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.locator('button[aria-label="Toggle Navigation"]').click();
+    await page.locator('.rsi-pane-left:not([hidden])').waitFor({ state: 'visible' });
+    const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert(narrowOverflow <= 1, `${name} narrow-dark horizontal overflow: ${narrowOverflow}`);
+    await page.screenshot({ path: join(serviceReport, 'narrow-dark.png') });
+    await page.locator('.rsi-pane-left button[aria-label="Close"]').click();
+    await page.waitForFunction(() => document.querySelector('.rsi-pane-left')?.hasAttribute('hidden'));
+
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ colorScheme: 'light' });
+    const wideOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert(wideOverflow <= 1, `${name} wide-light horizontal overflow: ${wideOverflow}`);
+    await page.screenshot({ path: join(serviceReport, 'wide-light.png') });
 
-    // Register workspace, create native session, and run a deterministic model turn.
-    const { sessionId } = await createWorkspaceSession(page, service.workspace);
-    await submitSessionPrompt(page, sessionId, 'Show a Markdown example');
+    // Settings modal focus entry, Tab wrap, and Escape restoration.
+    const openSettingsBtn = page.locator('button[data-action="open-settings"]');
+    await openSettingsBtn.click();
+    await page.locator('[role="dialog"]').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'rsi-setting-lang');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('.rsi-modal-backdrop')?.hasAttribute('hidden'));
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('data-action')),
+      'open-settings',
+      'closing Settings modal must restore focus to trigger button',
+    );
 
-    await waitUntil(async () => {
-      return service.provider.requests.length >= 1 && (await isSessionSettled(page, sessionId));
-    }, 'deterministic turn completion');
+    // Create a session through the mounted UI, exercise streaming file upload + sandbox modes + composer submit!
+    await page.locator('button[data-action="new-session"]').click();
+    await page.waitForFunction(() => Boolean(document.querySelector('.rsi-session-item.is-active')));
 
-    assert.equal(await page.evaluate(() => window.markdownExecuted), undefined, 'untrusted script in markdown never executes');
+    for (const mode of ['read-only', 'danger-full-access', 'workspace-write', '']) {
+      await page.locator('select[aria-label="Sandbox Mode"]').selectOption(mode);
+    }
 
-    // Verify native completed-turn fork (`through_turn`) preserves parent history lineage without subagent origin.
-    const history = await readSessionHistory(page, sessionId, 64);
-    const facts = history?.facts ?? [];
-    assert(facts.length > 0, 'expected recorded history facts');
-    const terminalFact = facts.findLast(f => (f?.type ?? f?.body?.type) === 'turn_terminal');
-    assert(terminalFact, 'expected turn_terminal fact');
-    const turnId = terminalFact.turn_id ?? terminalFact.body?.turn_id;
-    assert(typeof turnId === 'string' && turnId.length > 0);
-
-    const forked = await createWorkspaceSession(page, service.workspace, {
-      source_session_id: sessionId,
-      point: { kind: 'through_turn', turn_id: turnId },
-      turns: 'all',
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Workbench streaming attachment check\n', 'utf8'),
     });
-    assert(typeof forked.sessionId === 'string' && forked.sessionId.length > 0);
-    await submitSessionPrompt(page, forked.sessionId, 'Continue from forked turn');
+    await page.locator('.rsi-chip').waitFor({ state: 'visible' });
+
+    await page.locator('textarea[name="prompt"]').fill('Show a Markdown example');
+    await page.locator('button[data-action="send-prompt"]').click();
+
     await waitUntil(async () => {
-      return service.provider.requests.length >= 2 && (await isSessionSettled(page, forked.sessionId));
-    }, 'forked turn completion');
+      const text = await page.locator('.rsi-entry-assistant').first().textContent().catch(() => '');
+      return service.provider.requests.length >= 1 && text.includes('Unicode 界');
+    }, 'mounted DOM Markdown turn completion');
+    assert.equal(await page.evaluate(() => window.markdownExecuted), undefined, 'untrusted script in markdown never executes');
+    assert(
+      exchanges.some(e => e.path === '/api/v2/media/publish-file' && e.status === 200),
+      'expected 200 from /api/v2/media/publish-file',
+    );
 
-    const listed = await listRecentSessions(page, 50);
-    const recentItems = listed?.sessions ?? [];
-    const forkedSummary = recentItems.find(item => (item.header?.session_id ?? item.session_id) === forked.sessionId);
-    assert(forkedSummary, 'expected forked session in session/recent');
+    // Exercise multi-question `ask_user` interaction card through the mounted DOM!
+    await page.locator('textarea[name="prompt"]').fill('Please ask a question');
+    await page.locator('button[data-action="send-prompt"]').click();
+    await page.locator('.rsi-interaction-card[data-question-id]').waitFor({ state: 'visible' });
+    await page.locator('.rsi-interaction-card[data-question-id] button', { hasText: 'Teal' }).click();
+    await page.locator('.rsi-interaction-card[data-question-id] input.rsi-input').nth(1).fill('High contrast clarity');
+    await page.locator('.rsi-interaction-card[data-question-id] button[type="submit"]').click();
 
-    const forkedHistory = await readSessionHistory(page, forked.sessionId, 64);
-    assert((forkedHistory?.facts ?? []).length > 0, 'expected facts in forked session');
+    await waitUntil(async () => {
+      const count = await page.locator('.rsi-entry-assistant').count();
+      if (count < 2) return false;
+      const lastText = await page.locator('.rsi-entry-assistant').nth(count - 1).textContent().catch(() => '');
+      return lastText.includes('The tool result has been reviewed');
+    }, 'multi-question answer settlement');
 
-    await page.reload();
-    await page.waitForFunction(() => Boolean(document.querySelector('.rsi-session-item')));
-    await page.locator('.rsi-session-item').first().click();
-    await page.waitForFunction(() => Boolean(document.querySelector('.rsi-entry')));
+    // Fork through completed turn via the mounted "Fork Here" button in the transcript!
+    const sessionsBeforeFork = await page.locator('.rsi-session-item').count();
+    await page.locator('button[data-action="fork-turn"]').first().click();
+    await waitUntil(async () => (await page.locator('.rsi-session-item').count()) > sessionsBeforeFork, 'UI fork creation');
+
+    await page.locator('textarea[name="prompt"]').fill('Continue from forked turn');
+    await page.locator('button[data-action="send-prompt"]').click();
+    await waitUntil(async () => {
+      const entries = await page.locator('.rsi-entry-assistant').allTextContents();
+      return entries.some(t => t.includes('Continue from forked turn'));
+    }, 'forked turn DOM completion');
+
     await page.screenshot({ path: join(serviceReport, 'conversation-light.png') });
 
-    await disconnectBrowser(page);
+    // Sign out via the mounted UI button!
+    await page.locator('button[data-action="logout"]').click();
+    await page.waitForURL(url => url.pathname === '/');
+
     assert.deepEqual(errors, []);
     await writeFile(join(serviceReport, 'exchanges.json'), JSON.stringify(exchanges, null, 2));
     results.push({ browser: name, version: browser.version(), status: 'passed', requests: service.provider.requests.length });

@@ -3,8 +3,12 @@ import { createDockStore, type RightDockTab } from "../kernel/dockkit.ts";
 import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import { SlotRegistry } from "../kernel/slots.ts";
-import { themeStore, type ThemePreference } from "../kernel/theme.ts";
-import { WorkbenchController, type ConversationEntry } from "../models/session-store.ts";
+import { setThemePreference, themeStore, type ThemePreference } from "../kernel/theme.ts";
+import {
+  WorkbenchController,
+  type ConversationEntry,
+  type SandboxMode,
+} from "../models/session-store.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
 
 export interface MountedWorkbench {
@@ -14,7 +18,11 @@ export interface MountedWorkbench {
   dispose(): void;
 }
 
-function entrySignature(entry: ConversationEntry, viewMode: "chat" | "trajectory", locale: LocaleCode): string {
+function entrySignature(
+  entry: ConversationEntry,
+  viewMode: "chat" | "trajectory",
+  locale: LocaleCode,
+): string {
   return `${locale}|${viewMode}|${entry.role}|${entry.streaming ? 1 : 0}|${entry.rating ?? ""}|${entry.reasoning ?? ""}|${entry.text}`;
 }
 
@@ -34,10 +42,19 @@ export function mountWorkbenchApp(
   const shortcuts = new ShortcutRegistry();
 
   let settingsOpen = false;
+  let previouslyFocusedElement: HTMLElement | null = null;
   let draftText = "";
+  const questionDraftAnswers = new Map<string, string[]>();
 
   const shell = doc.createElement("div");
   shell.className = "rsi-workbench";
+
+  const drawerScrim = doc.createElement("div");
+  drawerScrim.className = "rsi-drawer-scrim";
+  drawerScrim.hidden = true;
+  drawerScrim.addEventListener("click", () => {
+    dock.closeCompactDrawers();
+  });
 
   const leftAside = doc.createElement("aside");
   leftAside.className = "rsi-pane-left";
@@ -54,7 +71,7 @@ export function mountWorkbenchApp(
   settingsModal.className = "rsi-modal-backdrop";
   settingsModal.hidden = true;
 
-  shell.append(leftAside, mainArea, rightAside, settingsModal);
+  shell.append(drawerScrim, leftAside, mainArea, rightAside, settingsModal);
   root.replaceChildren(shell);
 
   const topbar = doc.createElement("header");
@@ -90,6 +107,7 @@ export function mountWorkbenchApp(
   const fileInput = doc.createElement("input");
   fileInput.type = "file";
   fileInput.hidden = true;
+  fileInput.setAttribute("aria-label", "Attachment File Input");
   fileInput.addEventListener("change", () => {
     const selected = fileInput.files?.[0];
     if (selected) {
@@ -107,13 +125,14 @@ export function mountWorkbenchApp(
   const attachBtn = doc.createElement("button");
   attachBtn.type = "button";
   attachBtn.className = "rsi-btn";
+  attachBtn.dataset.action = "attach-file";
   attachBtn.addEventListener("click", () => fileInput.click());
 
   const sandboxSelect = doc.createElement("select");
   sandboxSelect.className = "rsi-select";
   sandboxSelect.setAttribute("aria-label", "Sandbox Mode");
   sandboxSelect.addEventListener("change", () => {
-    const val = sandboxSelect.value as "read_only" | "workspace_write" | "danger_full_access";
+    const val = sandboxSelect.value as SandboxMode;
     controller.store.setState(s => ({ ...s, sandboxMode: val }));
   });
 
@@ -125,6 +144,7 @@ export function mountWorkbenchApp(
   const stopBtn = doc.createElement("button");
   stopBtn.type = "button";
   stopBtn.className = "rsi-btn rsi-btn-danger";
+  stopBtn.dataset.action = "stop-turn";
   stopBtn.hidden = true;
   stopBtn.addEventListener("click", () => {
     void controller.cancelActiveTurn();
@@ -133,6 +153,7 @@ export function mountWorkbenchApp(
   const sendBtn = doc.createElement("button");
   sendBtn.type = "submit";
   sendBtn.className = "rsi-btn rsi-btn-primary";
+  sendBtn.dataset.action = "send-prompt";
 
   rightComposerActions.append(stopBtn, sendBtn);
   composerControls.append(leftComposerActions, rightComposerActions);
@@ -154,16 +175,38 @@ export function mountWorkbenchApp(
     const toSend = promptInput.value;
     promptInput.value = "";
     draftText = "";
-    void controller.submitPrompt(toSend);
+    void controller.submitPrompt(toSend).then(outcome => {
+      if (outcome.restoreText && promptInput.value === "") {
+        promptInput.value = outcome.restoreText;
+        draftText = outcome.restoreText;
+      }
+    });
   });
 
   const reconciledEntries = new Map<string, { el: HTMLElement; sig: string }>();
   let emptyPlaceholderEl: HTMLElement | null = null;
 
+  const closeSettingsModal = () => {
+    if (!settingsOpen) return;
+    settingsOpen = false;
+    settingsModal.hidden = true;
+    settingsModal.replaceChildren();
+    if (previouslyFocusedElement && typeof previouslyFocusedElement.focus === "function") {
+      previouslyFocusedElement.focus();
+    }
+    previouslyFocusedElement = null;
+  };
+
+  const renderDrawerScrim = () => {
+    const dockState = dock.store.getSnapshot();
+    drawerScrim.hidden = !(dockState.isCompactViewport && (dockState.leftOpen || dockState.rightOpen));
+  };
+
   const renderLeftSidebar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     leftAside.hidden = !dockState.leftOpen;
+    renderDrawerScrim();
     if (!dockState.leftOpen) return;
     leftAside.replaceChildren();
 
@@ -181,9 +224,43 @@ export function mountWorkbenchApp(
     connBadge.title = state.connected ? t("status.connected") : t("status.reconnecting");
     brandBar.append(logoImg, brandTitle, connBadge);
 
+    if (dockState.isCompactViewport) {
+      const closeNavBtn = doc.createElement("button");
+      closeNavBtn.type = "button";
+      closeNavBtn.className = "rsi-btn-ghost";
+      closeNavBtn.textContent = "✕";
+      closeNavBtn.setAttribute("aria-label", t("settings.close"));
+      closeNavBtn.addEventListener("click", () => dock.toggleLeft());
+      brandBar.appendChild(closeNavBtn);
+    }
+
+    const wsSelect = doc.createElement("select");
+    wsSelect.className = "rsi-select rsi-full";
+    wsSelect.setAttribute("aria-label", t("nav.workspaces"));
+    if (state.workspaces.length === 0) {
+      const opt = doc.createElement("option");
+      opt.value = "";
+      opt.textContent = state.activeWorkspace;
+      wsSelect.appendChild(opt);
+    } else {
+      for (const ws of state.workspaces) {
+        const opt = doc.createElement("option");
+        opt.value = ws.id;
+        opt.textContent = ws.name;
+        opt.selected = ws.id === state.activeWorkspaceId;
+        wsSelect.appendChild(opt);
+      }
+    }
+    wsSelect.addEventListener("change", () => {
+      if (wsSelect.value) {
+        controller.selectWorkspace(wsSelect.value);
+      }
+    });
+
     const newBtn = doc.createElement("button");
     newBtn.type = "button";
     newBtn.className = "rsi-btn rsi-btn-primary rsi-full";
+    newBtn.dataset.action = "new-session";
     newBtn.textContent = `+ ${t("nav.newSession")}`;
     newBtn.addEventListener("click", () => {
       void controller.createSession();
@@ -207,6 +284,7 @@ export function mountWorkbenchApp(
         const li = doc.createElement("li");
         const btn = doc.createElement("button");
         btn.type = "button";
+        btn.dataset.sessionId = item.sessionId;
         btn.className =
           item.sessionId === state.activeSessionId
             ? "rsi-session-item is-active"
@@ -224,6 +302,9 @@ export function mountWorkbenchApp(
         btn.addEventListener("click", () => {
           slots.setActiveSession(item.sessionId);
           void controller.selectSession(item.sessionId, item.headerKey ?? null);
+          if (dock.store.getSnapshot().isCompactViewport) {
+            dock.closeCompactDrawers();
+          }
         });
         li.appendChild(btn);
         sessionList.appendChild(li);
@@ -236,15 +317,19 @@ export function mountWorkbenchApp(
     const settingsBtn = doc.createElement("button");
     settingsBtn.type = "button";
     settingsBtn.className = "rsi-btn rsi-full";
+    settingsBtn.dataset.action = "open-settings";
     settingsBtn.textContent = t("nav.settings");
     settingsBtn.addEventListener("click", () => {
+      previouslyFocusedElement = settingsBtn;
       settingsOpen = true;
-      renderSettingsModal();
+      void controller.loadProfileCatalog();
+      renderSettingsModal(true);
     });
 
     const logoutBtn = doc.createElement("button");
     logoutBtn.type = "button";
     logoutBtn.className = "rsi-btn-ghost rsi-full";
+    logoutBtn.dataset.action = "logout";
     logoutBtn.textContent = t("nav.disconnect");
     logoutBtn.addEventListener("click", () => {
       void (async () => {
@@ -270,7 +355,7 @@ export function mountWorkbenchApp(
     });
 
     footer.append(settingsBtn, logoutBtn);
-    leftAside.append(brandBar, newBtn, listHeading, sessionContainer, footer);
+    leftAside.append(brandBar, wsSelect, newBtn, listHeading, sessionContainer, footer);
   };
 
   const renderTopbarAndComposer = () => {
@@ -300,15 +385,36 @@ export function mountWorkbenchApp(
 
     const dockToggles = doc.createElement("div");
     dockToggles.className = "rsi-dock-triggers";
+
+    if (state.activeSessionId) {
+      for (const fmt of ["markdown", "json"] as const) {
+        const expBtn = doc.createElement("button");
+        expBtn.type = "button";
+        expBtn.className = "rsi-btn-ghost";
+        expBtn.dataset.action = `export-${fmt}`;
+        expBtn.textContent = `${t("view.export")} (${fmt === "markdown" ? "MD" : "JSON"})`;
+        expBtn.addEventListener("click", () => {
+          void controller.exportActiveSession(fmt);
+        });
+        dockToggles.appendChild(expBtn);
+      }
+    }
+
     for (const tab of ["files", "review", "terminal", "tasks"] as RightDockTab[]) {
       const btn = doc.createElement("button");
       btn.type = "button";
+      btn.dataset.dockTab = tab;
       btn.className =
         dockState.rightOpen && dockState.rightTab === tab ? "rsi-btn is-active" : "rsi-btn-ghost";
       btn.textContent = t(`dock.${tab}`);
       btn.addEventListener("click", () => {
         dock.toggleRight(tab);
+        const nowOpen = dock.store.getSnapshot().rightOpen;
+        if (!nowOpen) return;
         if (tab === "files") void controller.loadWorkspaceTree();
+        else if (tab === "review") void controller.loadDiffReview();
+        else if (tab === "terminal") void controller.openTerminal();
+        else if (tab === "tasks") void controller.refreshTasks();
       });
       dockToggles.appendChild(btn);
     }
@@ -324,9 +430,10 @@ export function mountWorkbenchApp(
 
     sandboxSelect.replaceChildren();
     for (const [val, key] of [
-      ["read_only", "composer.sandbox.readOnly"],
-      ["workspace_write", "composer.sandbox.workspaceWrite"],
-      ["danger_full_access", "composer.sandbox.dangerFullAccess"],
+      ["", "composer.sandbox.default"],
+      ["read-only", "composer.sandbox.readOnly"],
+      ["workspace-write", "composer.sandbox.workspaceWrite"],
+      ["danger-full-access", "composer.sandbox.dangerFullAccess"],
     ] as const) {
       const opt = doc.createElement("option");
       opt.value = val;
@@ -339,14 +446,15 @@ export function mountWorkbenchApp(
     for (const att of state.pendingAttachments) {
       const chip = doc.createElement("span");
       chip.className = "rsi-chip";
+      chip.dataset.fileId = att.id;
       const labelSpan = doc.createElement("span");
-      labelSpan.textContent = `${att.filename} (${Math.max(1, Math.ceil(att.bytes / 1024))} KiB)`;
+      labelSpan.textContent = `${att.name} (${Math.max(1, Math.ceil(att.bytes / 1024))} KiB)`;
       const rmBtn = doc.createElement("button");
       rmBtn.type = "button";
       rmBtn.className = "rsi-chip-remove";
       rmBtn.textContent = "×";
-      rmBtn.setAttribute("aria-label", t("composer.removeAttachment", { name: att.filename }));
-      rmBtn.addEventListener("click", () => controller.removePendingAttachment(att.media_id));
+      rmBtn.setAttribute("aria-label", t("composer.removeAttachment", { name: att.name }));
+      rmBtn.addEventListener("click", () => controller.removePendingAttachment(att.id));
       chip.append(labelSpan, rmBtn);
       attachmentStrip.appendChild(chip);
     }
@@ -398,8 +506,10 @@ export function mountWorkbenchApp(
     const article = existing ?? doc.createElement("article");
     article.className = `rsi-entry rsi-entry-${entry.role}`;
     article.dataset.entryId = entry.id;
+    if (entry.turnId) {
+      article.dataset.turnId = entry.turnId;
+    }
 
-    // Preserve open `<details>` state if reasoning already exists!
     const prevDetails = article.querySelector("details.rsi-reasoning") as HTMLDetailsElement | null;
     const wasOpen = prevDetails?.open ?? false;
     article.replaceChildren();
@@ -444,6 +554,21 @@ export function mountWorkbenchApp(
         void controller.setMessageFeedback(entry.effectId ?? entry.id, next);
       });
       actions.append(upBtn, downBtn);
+
+      if (entry.turnId) {
+        const forkBtn = doc.createElement("button");
+        forkBtn.type = "button";
+        forkBtn.className = "rsi-btn-ghost";
+        forkBtn.dataset.action = "fork-turn";
+        forkBtn.textContent = t("view.fork");
+        forkBtn.addEventListener("click", () => {
+          if (entry.turnId) {
+            void controller.forkThroughTurn(entry.turnId);
+          }
+        });
+        actions.appendChild(forkBtn);
+      }
+
       article.appendChild(actions);
     }
 
@@ -531,6 +656,7 @@ export function mountWorkbenchApp(
     for (const app of approvals) {
       const card = doc.createElement("div");
       card.className = "rsi-interaction-card";
+      card.dataset.approvalId = app.id;
       const title = doc.createElement("strong");
       title.textContent = `${t("approval.title")}: ${app.toolName}`;
       const summary = doc.createElement("p");
@@ -540,11 +666,13 @@ export function mountWorkbenchApp(
       const allowBtn = doc.createElement("button");
       allowBtn.type = "button";
       allowBtn.className = "rsi-btn rsi-btn-primary";
+      allowBtn.dataset.action = "approve-tool";
       allowBtn.textContent = t("approval.approve");
       allowBtn.addEventListener("click", () => void controller.answerApproval(app.id, true));
       const denyBtn = doc.createElement("button");
       denyBtn.type = "button";
       denyBtn.className = "rsi-btn rsi-btn-danger";
+      denyBtn.dataset.action = "deny-tool";
       denyBtn.textContent = t("approval.deny");
       denyBtn.addEventListener("click", () => void controller.answerApproval(app.id, false));
       bar.append(allowBtn, denyBtn);
@@ -552,29 +680,78 @@ export function mountWorkbenchApp(
       interactionZone.appendChild(card);
     }
 
+    const activeQuestionIds = new Set(questions.map(q => q.id));
+    for (const key of questionDraftAnswers.keys()) {
+      if (!activeQuestionIds.has(key)) {
+        questionDraftAnswers.delete(key);
+      }
+    }
+
     for (const q of questions) {
       const card = doc.createElement("form");
       card.className = "rsi-interaction-card";
+      card.dataset.questionId = q.id;
       const title = doc.createElement("strong");
       title.textContent = t("question.title");
-      const prompt = doc.createElement("p");
-      prompt.textContent = q.prompt;
-      const input = doc.createElement("input");
-      input.type = "text";
-      input.className = "rsi-input";
-      input.placeholder = t("question.placeholder");
-      input.setAttribute("aria-label", q.prompt);
+      card.appendChild(title);
+
+      const drafts = questionDraftAnswers.get(q.id) ?? q.questions.map(() => "");
+      questionDraftAnswers.set(q.id, drafts);
+      const inputs: HTMLInputElement[] = [];
+
+      q.questions.forEach((item, idx) => {
+        const block = doc.createElement("div");
+        block.className = "rsi-field";
+        const prompt = doc.createElement("p");
+        prompt.textContent = item.header ? `${item.header}: ${item.prompt}` : item.prompt;
+        block.appendChild(prompt);
+
+        const input = doc.createElement("input");
+        input.type = "text";
+        input.className = "rsi-input";
+        input.placeholder = t("question.placeholder");
+        input.value = drafts[idx] ?? "";
+        input.setAttribute("aria-label", item.prompt);
+        input.addEventListener("input", () => {
+          drafts[idx] = input.value;
+        });
+
+        if (item.options.length > 0) {
+          const optBar = doc.createElement("div");
+          optBar.className = "rsi-composer-group";
+          for (const optText of item.options) {
+            const optBtn = doc.createElement("button");
+            optBtn.type = "button";
+            optBtn.className = "rsi-btn";
+            optBtn.textContent = optText;
+            optBtn.addEventListener("click", () => {
+              input.value = optText;
+              drafts[idx] = optText;
+            });
+            optBar.appendChild(optBtn);
+          }
+          block.appendChild(optBar);
+        }
+
+        block.appendChild(input);
+        inputs.push(input);
+        card.appendChild(block);
+      });
+
       const submitBtn = doc.createElement("button");
       submitBtn.type = "submit";
       submitBtn.className = "rsi-btn rsi-btn-primary";
       submitBtn.textContent = t("question.submit");
       card.addEventListener("submit", ev => {
         ev.preventDefault();
-        if (input.value.trim()) {
-          void controller.answerQuestion(q.id, input.value.trim());
-        }
+        const values = inputs.map(inp => inp.value);
+        void controller.answerQuestion(q.id, values).then(ok => {
+          if (ok) {
+            questionDraftAnswers.delete(q.id);
+          }
+        });
       });
-      card.append(title, prompt, input, submitBtn);
+      card.appendChild(submitBtn);
       interactionZone.appendChild(card);
     }
   };
@@ -583,6 +760,7 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     rightAside.hidden = !dockState.rightOpen;
+    renderDrawerScrim();
     rightAside.replaceChildren();
     if (!dockState.rightOpen) return;
 
@@ -621,6 +799,25 @@ export function mountWorkbenchApp(
       }
       content.appendChild(ul);
     } else if (dockState.rightTab === "review") {
+      if (state.reviewFiles.length > 0) {
+        const fileSelect = doc.createElement("select");
+        fileSelect.className = "rsi-select rsi-full";
+        fileSelect.setAttribute("aria-label", t("dock.review"));
+        for (const rf of state.reviewFiles) {
+          const opt = doc.createElement("option");
+          opt.value = rf.path;
+          opt.textContent = `${rf.path} (+${rf.added} -${rf.removed})`;
+          opt.selected = rf.path === state.reviewFile;
+          fileSelect.appendChild(opt);
+        }
+        fileSelect.addEventListener("change", () => {
+          if (fileSelect.value) {
+            void controller.loadDiffReview(fileSelect.value);
+          }
+        });
+        content.appendChild(fileSelect);
+      }
+
       if (state.reviewStatus === "expired") {
         const alert = doc.createElement("p");
         alert.setAttribute("role", "status");
@@ -657,17 +854,82 @@ export function mountWorkbenchApp(
           content.appendChild(section);
         }
       }
-    } else {
+    } else if (dockState.rightTab === "terminal") {
+      const termToolbar = doc.createElement("div");
+      termToolbar.className = "rsi-composer-group";
+      const toggleTermBtn = doc.createElement("button");
+      toggleTermBtn.type = "button";
+      toggleTermBtn.className = state.terminalOpen ? "rsi-btn rsi-btn-danger" : "rsi-btn rsi-btn-primary";
+      toggleTermBtn.dataset.action = state.terminalOpen ? "close-terminal" : "open-terminal";
+      toggleTermBtn.textContent = state.terminalOpen ? t("terminal.close") : t("terminal.open");
+      toggleTermBtn.addEventListener("click", () => {
+        if (state.terminalOpen) {
+          void controller.closeTerminal();
+        } else {
+          void controller.openTerminal();
+        }
+      });
+      termToolbar.appendChild(toggleTermBtn);
+
       const pre = doc.createElement("pre");
       pre.className = "rsi-terminal-view";
+      pre.dataset.testid = "terminal-output";
       pre.textContent = state.terminalOutput || "$ ";
-      content.appendChild(pre);
+
+      const cmdForm = doc.createElement("form");
+      cmdForm.className = "rsi-terminal-form";
+      const cmdInput = doc.createElement("input");
+      cmdInput.type = "text";
+      cmdInput.className = "rsi-input";
+      cmdInput.name = "terminal-command";
+      cmdInput.placeholder = t("terminal.placeholder");
+      cmdInput.setAttribute("aria-label", t("terminal.placeholder"));
+      const runBtn = doc.createElement("button");
+      runBtn.type = "submit";
+      runBtn.className = "rsi-btn rsi-btn-primary";
+      runBtn.textContent = t("terminal.send");
+      cmdForm.append(cmdInput, runBtn);
+      cmdForm.addEventListener("submit", ev => {
+        ev.preventDefault();
+        const cmd = cmdInput.value;
+        if (!cmd.trim()) return;
+        cmdInput.value = "";
+        void controller.sendTerminalCommand(cmd);
+      });
+
+      content.append(termToolbar, pre, cmdForm);
+    } else {
+      const refreshBtn = doc.createElement("button");
+      refreshBtn.type = "button";
+      refreshBtn.className = "rsi-btn";
+      refreshBtn.textContent = t("tasks.refresh");
+      refreshBtn.addEventListener("click", () => {
+        void controller.refreshTasks();
+      });
+      content.appendChild(refreshBtn);
+
+      if (state.tasks.length === 0) {
+        const empty = doc.createElement("p");
+        empty.className = "rsi-muted-note";
+        empty.textContent = t("tasks.empty");
+        content.appendChild(empty);
+      } else {
+        const ul = doc.createElement("ul");
+        ul.className = "rsi-file-list";
+        for (const task of state.tasks) {
+          const li = doc.createElement("li");
+          li.className = "rsi-task-row";
+          li.textContent = `[${task.kind}:${task.status}] ${task.label}`;
+          ul.appendChild(li);
+        }
+        content.appendChild(ul);
+      }
     }
 
     rightAside.append(header, content);
   };
 
-  const renderSettingsModal = () => {
+  const renderSettingsModal = (autoFocusFirst = false) => {
     settingsModal.hidden = !settingsOpen;
     settingsModal.replaceChildren();
     if (!settingsOpen) return;
@@ -708,7 +970,7 @@ export function mountWorkbenchApp(
     }
     langSelect.addEventListener("change", () => {
       setLocale(langSelect.value as LocaleCode);
-      renderSettingsModal();
+      renderSettingsModal(false);
     });
 
     const themeSelect = doc.createElement("select");
@@ -721,20 +983,51 @@ export function mountWorkbenchApp(
       themeSelect.appendChild(opt);
     }
     themeSelect.addEventListener("change", () => {
-      themeStore.setState(s => ({ ...s, preference: themeSelect.value as ThemePreference }));
+      setThemePreference(themeSelect.value as ThemePreference);
     });
 
-    const nodeInput = doc.createElement("input");
-    nodeInput.type = "text";
-    nodeInput.className = "rsi-input";
-    nodeInput.placeholder = "/usr/bin/node";
-    nodeInput.value = snap.nodeExecutablePath;
+    dialog.append(
+      heading,
+      securityAlert,
+      makeField("rsi-setting-lang", t("settings.language"), langSelect),
+      makeField("rsi-setting-theme", t("settings.theme"), themeSelect),
+    );
 
-    const bundlesInput = doc.createElement("input");
-    bundlesInput.type = "text";
-    bundlesInput.className = "rsi-input";
-    bundlesInput.placeholder = "pkg.alpha, pkg.beta";
-    bundlesInput.value = snap.enabledPluginBundles.join(", ");
+    const leafCheckboxes = new Map<string, HTMLInputElement>();
+    if (snap.writableProfiles.length === 0 || !snap.selectedProfile) {
+      const note = doc.createElement("p");
+      note.className = "rsi-muted-note";
+      note.textContent = t("settings.noProfile");
+      dialog.appendChild(note);
+    } else {
+      const profileSelect = doc.createElement("select");
+      profileSelect.className = "rsi-select";
+      for (const prof of snap.writableProfiles) {
+        const opt = doc.createElement("option");
+        opt.value = prof;
+        opt.textContent = prof;
+        opt.selected = prof === snap.selectedProfile;
+        profileSelect.appendChild(opt);
+      }
+      profileSelect.addEventListener("change", () => {
+        void controller.loadProfileCatalog(profileSelect.value);
+      });
+      dialog.appendChild(makeField("rsi-setting-profile", t("settings.profile"), profileSelect));
+
+      for (const leaf of snap.profileLeaves) {
+        const row = doc.createElement("label");
+        row.className = "rsi-leaf-toggle";
+        const cb = doc.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = leaf.enabled;
+        cb.disabled = leaf.enabled ? !leaf.canDisable : !leaf.canEnable;
+        leafCheckboxes.set(leaf.leaf, cb);
+        const span = doc.createElement("span");
+        span.textContent = `${t("settings.leafEnable", { leaf: leaf.leaf })} (${leaf.plugin})`;
+        row.append(cb, span);
+        dialog.appendChild(row);
+      }
+    }
 
     const btnRow = doc.createElement("div");
     btnRow.className = "rsi-modal-actions";
@@ -744,37 +1037,59 @@ export function mountWorkbenchApp(
     closeBtn.className = "rsi-btn";
     closeBtn.textContent = t("settings.close");
     closeBtn.addEventListener("click", () => {
-      settingsOpen = false;
-      renderSettingsModal();
+      closeSettingsModal();
     });
 
-    const saveBtn = doc.createElement("button");
-    saveBtn.type = "submit";
-    saveBtn.className = "rsi-btn rsi-btn-primary";
-    saveBtn.textContent = t("settings.save");
+    btnRow.appendChild(closeBtn);
+
+    if (leafCheckboxes.size > 0) {
+      const saveBtn = doc.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "rsi-btn rsi-btn-primary";
+      saveBtn.textContent = t("settings.save");
+      btnRow.appendChild(saveBtn);
+    }
 
     dialog.addEventListener("submit", ev => {
       ev.preventDefault();
-      const bundles = bundlesInput.value
-        .split(",")
-        .map(s => s.trim())
-        .filter(Boolean);
-      void controller.savePluginHostConfiguration(nodeInput.value, bundles);
-      settingsOpen = false;
-      renderSettingsModal();
+      if (leafCheckboxes.size === 0) {
+        closeSettingsModal();
+        return;
+      }
+      const desired: Record<string, boolean> = {};
+      for (const [leaf, cb] of leafCheckboxes) {
+        desired[leaf] = cb.checked;
+      }
+      void controller.applyProfileLeafToggles(desired).then(ok => {
+        if (ok) closeSettingsModal();
+      });
     });
 
-    btnRow.append(closeBtn, saveBtn);
-    dialog.append(
-      heading,
-      securityAlert,
-      makeField("rsi-setting-lang", t("settings.language"), langSelect),
-      makeField("rsi-setting-theme", t("settings.theme"), themeSelect),
-      makeField("rsi-setting-node", t("settings.nodeRuntime"), nodeInput),
-      makeField("rsi-setting-bundles", t("settings.pluginHost"), bundlesInput),
-      btnRow,
-    );
+    dialog.addEventListener("keydown", ev => {
+      if (ev.key !== "Tab") return;
+      const focusables = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      if (ev.shiftKey && doc.activeElement === first) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && doc.activeElement === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    });
+
+    dialog.appendChild(btnRow);
     settingsModal.appendChild(dialog);
+
+    if (autoFocusFirst && typeof langSelect.focus === "function") {
+      langSelect.focus();
+    }
   };
 
   let prevModel = controller.store.getSnapshot();
@@ -783,6 +1098,8 @@ export function mountWorkbenchApp(
   const unsubModel = controller.store.subscribe(() => {
     const next = controller.store.getSnapshot();
     if (
+      next.workspaces !== prevModel.workspaces ||
+      next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.sessions !== prevModel.sessions ||
       next.activeSessionId !== prevModel.activeSessionId ||
       next.connected !== prevModel.connected
@@ -790,6 +1107,7 @@ export function mountWorkbenchApp(
       renderLeftSidebar();
     }
     if (
+      next.activeSessionId !== prevModel.activeSessionId ||
       next.viewMode !== prevModel.viewMode ||
       next.sandboxMode !== prevModel.sandboxMode ||
       next.uploadingCount !== prevModel.uploadingCount ||
@@ -815,24 +1133,43 @@ export function mountWorkbenchApp(
     if (
       next.workspaceFiles !== prevModel.workspaceFiles ||
       next.reviewStatus !== prevModel.reviewStatus ||
+      next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile ||
       next.reviewHunks !== prevModel.reviewHunks ||
-      next.terminalOutput !== prevModel.terminalOutput
+      next.terminalOpen !== prevModel.terminalOpen ||
+      next.terminalOutput !== prevModel.terminalOutput ||
+      next.tasks !== prevModel.tasks
     ) {
       renderRightDock();
+    }
+    if (
+      settingsOpen &&
+      (next.writableProfiles !== prevModel.writableProfiles ||
+        next.selectedProfile !== prevModel.selectedProfile ||
+        next.profileLeaves !== prevModel.profileLeaves)
+    ) {
+      renderSettingsModal(false);
     }
     prevModel = next;
   });
 
   const unsubDock = dock.store.subscribe(() => {
     const next = dock.store.getSnapshot();
-    if (next.leftOpen !== prevDock.leftOpen) {
+    if (
+      next.leftOpen !== prevDock.leftOpen ||
+      next.isCompactViewport !== prevDock.isCompactViewport
+    ) {
       renderLeftSidebar();
     }
-    if (next.rightOpen !== prevDock.rightOpen || next.rightTab !== prevDock.rightTab) {
+    if (
+      next.rightOpen !== prevDock.rightOpen ||
+      next.rightTab !== prevDock.rightTab ||
+      next.isCompactViewport !== prevDock.isCompactViewport
+    ) {
       renderTopbarAndComposer();
       renderRightDock();
     }
+    renderDrawerScrim();
     prevDock = next;
   });
 
@@ -843,11 +1180,11 @@ export function mountWorkbenchApp(
     renderTranscript();
     renderInteractions();
     renderRightDock();
-    if (settingsOpen) renderSettingsModal();
+    if (settingsOpen) renderSettingsModal(false);
   });
 
   const unsubTheme = themeStore.subscribe(() => {
-    if (settingsOpen) renderSettingsModal();
+    if (settingsOpen) renderSettingsModal(false);
   });
 
   const unsubBridge = bridge.bindLifecycle();
@@ -876,8 +1213,9 @@ export function mountWorkbenchApp(
       allowInInput: true,
       handler: () => {
         if (settingsOpen) {
-          settingsOpen = false;
-          renderSettingsModal();
+          closeSettingsModal();
+        } else {
+          dock.closeCompactDrawers();
         }
       },
     });

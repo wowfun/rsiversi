@@ -9,6 +9,8 @@ export interface ThemeSettings {
   terminalFontSize: number;
 }
 
+const THEME_STORAGE_KEY = "rsi.web.theme";
+
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   preference: "system",
   fontSize: 14,
@@ -16,7 +18,52 @@ export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   terminalFontSize: 13,
 };
 
-export const themeStore = createStore<ThemeSettings>(DEFAULT_THEME_SETTINGS);
+function loadInitialThemeSettings(): ThemeSettings {
+  try {
+    if (typeof localStorage === "undefined") return DEFAULT_THEME_SETTINGS;
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (!raw) return DEFAULT_THEME_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<ThemeSettings>;
+    const pref =
+      parsed.preference === "light" || parsed.preference === "dark" || parsed.preference === "system"
+        ? parsed.preference
+        : DEFAULT_THEME_SETTINGS.preference;
+    return {
+      preference: pref,
+      fontSize: typeof parsed.fontSize === "number" ? parsed.fontSize : DEFAULT_THEME_SETTINGS.fontSize,
+      codeFontSize:
+        typeof parsed.codeFontSize === "number"
+          ? parsed.codeFontSize
+          : DEFAULT_THEME_SETTINGS.codeFontSize,
+      terminalFontSize:
+        typeof parsed.terminalFontSize === "number"
+          ? parsed.terminalFontSize
+          : DEFAULT_THEME_SETTINGS.terminalFontSize,
+    };
+  } catch {
+    return DEFAULT_THEME_SETTINGS;
+  }
+}
+
+function persistThemeSettings(settings: ThemeSettings): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(settings));
+    }
+  } catch {
+    // Ignore restricted storage contexts.
+  }
+}
+
+export const themeStore = createStore<ThemeSettings>(loadInitialThemeSettings());
+
+export function setThemePreference(preference: ThemePreference): void {
+  themeStore.setState(prev => {
+    const next = { ...prev, preference };
+    persistThemeSettings(next);
+    return next;
+  });
+}
 
 export function resolveEffectiveTheme(pref: ThemePreference): "light" | "dark" {
   if (pref === "light" || pref === "dark") return pref;
@@ -50,7 +97,11 @@ export function bindSystemThemeListener(): () => void {
     }
   };
   media.addEventListener("change", onChange);
-  const unsub = themeStore.subscribe(() => applyThemeToDocument());
+  const unsub = themeStore.subscribe(() => {
+    const snap = themeStore.getSnapshot();
+    persistThemeSettings(snap);
+    applyThemeToDocument(snap);
+  });
   applyThemeToDocument();
   return () => {
     media.removeEventListener("change", onChange);

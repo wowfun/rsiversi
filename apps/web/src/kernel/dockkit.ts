@@ -48,6 +48,10 @@ export function createDockStore(initialViewportWidth = 1440) {
         rightOpen: true,
         leftOpen: s.isCompactViewport ? false : s.leftOpen,
       })),
+    closeCompactDrawers: () =>
+      store.setState(s =>
+        s.isCompactViewport ? { ...s, leftOpen: false, rightOpen: false } : s,
+      ),
     syncViewportWidth: (width: number) =>
       store.setState(s => {
         const isCompact = width <= 900;

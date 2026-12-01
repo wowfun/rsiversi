@@ -85,6 +85,7 @@ jobs:
               "plugin_http_ws_webhook",
               "deepseek_fields_2xx_chat_and_responses",
               "clean_home_no_path_install_and_build_reapproval",
+              "installed_plugin_host_end_to_end",
             ]) {
               if (!report.tests.some(t => t.id === id && t.status === "passed")) {
                 throw new Error("Missing required verification ID: " + id);

@@ -292,7 +292,7 @@ jobs:
 
       - name: Build the paired Web application
         id: web_build
-        if: ${{ !cancelled() && steps.bindings.outcome == 'success' && steps.browsers.outcome == 'success' && steps.web_native.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.bindings.outcome == 'success' && steps.browsers.outcome == 'success' && steps.web_native.outcome == 'success' && steps.web_harness.outcome == 'success' }}
         timeout-minutes: 40
         working-directory: fixtures/rsi/web-product
         env:

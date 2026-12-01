@@ -1,41 +1,18 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { createRequire, stripTypeScriptTypes } from "node:module";
+import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(scriptsDir, "..");
-const repoRoot = resolve(webDir, "../..");
 
 export const MAXIMUM_WORKBENCH_TREE_BYTES = 4 * 1024 * 1024;
 export const MAXIMUM_WORKBENCH_GZIP_BYTES = Math.floor(1.2 * 1024 * 1024);
 
 function sha256Hex(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
-}
-
-function resolveOptionalEsbuild() {
-  const searchBases = [
-    join(webDir, "package.json"),
-    join(repoRoot, "package.json"),
-  ];
-  if (process.env.HOME) {
-    searchBases.push(join(process.env.HOME, ".cache/esbuild-0.28.1/node_modules/esbuild/package.json"));
-  }
-  const out = [];
-  for (const base of searchBases) {
-    if (!existsSync(base)) continue;
-    try {
-      const req = createRequire(base);
-      out.push(req("esbuild"));
-    } catch {
-      // Ignore unavailable candidate.
-    }
-  }
-  return out;
 }
 
 async function collectTsModules(srcRoot) {
@@ -59,22 +36,16 @@ async function collectTsModules(srcRoot) {
 }
 
 /**
- * Zero-dependency deterministic ESM bundler used when `esbuild` is not installed in CI,
- * rewriting relative `.ts` imports to content-hashed `.js` chunks inside `/document/`.
+ * Zero-dependency deterministic ESM builder using Node's built-in TypeScript stripper,
+ * emitting identical module topology regardless of local operator caches.
  */
 async function buildWithNativeStrip(srcRoot) {
   const rawModules = await collectTsModules(srcRoot);
-  const strippedByRel = new Map();
+  const outputFiles = new Map();
   for (const [rel, tsSource] of rawModules) {
     const js = stripTypeScriptTypes(tsSource, { mode: "strip" });
-    strippedByRel.set(rel, js);
-  }
-
-  // Rewrite `.ts` relative specifiers to `.js` preserving exact relative module topology.
-  const outputFiles = new Map();
-  for (const [rel, jsSource] of strippedByRel) {
     const jsRel = rel.replace(/\.ts$/, ".js");
-    const rewritten = jsSource.replace(
+    const rewritten = js.replace(
       /(from\s+["']|import\s+["'])(\.\.?\/[^"']+?)\.ts(["'])/g,
       "$1$2.js$3",
     );
@@ -86,8 +57,7 @@ async function buildWithNativeStrip(srcRoot) {
   };
 }
 
-export async function compileOwnedWorkbenchAssets(options = {}) {
-  const minify = options.minify ?? true;
+export async function compileOwnedWorkbenchAssets(_options = {}) {
   const srcRoot = join(webDir, "src");
   const cssRaw = await readFile(join(srcRoot, "workbench.css"));
   const cssHash = sha256Hex(cssRaw).slice(0, 12);
@@ -96,35 +66,10 @@ export async function compileOwnedWorkbenchAssets(options = {}) {
   const files = new Map();
   files.set(cssRelPath, cssRaw);
 
-  const candidates = resolveOptionalEsbuild();
-  let entryRelPath = null;
-  for (const esbuild of candidates) {
-    try {
-      const result = await esbuild.build({
-        entryPoints: [join(srcRoot, "main.ts")],
-        bundle: true,
-        format: "esm",
-        platform: "browser",
-        target: ["es2022"],
-        minify,
-        write: false,
-        sourcemap: false,
-      });
-      const jsBytes = Buffer.from(result.outputFiles[0].contents);
-      const jsHash = sha256Hex(jsBytes).slice(0, 12);
-      entryRelPath = `assets/main-${jsHash}.js`;
-      files.set(entryRelPath, jsBytes);
-      break;
-    } catch {
-      // Cross-mounted Windows/WSL node_modules may hold the opposite OS's native esbuild binary; try next or fallback.
-    }
-  }
-  if (!entryRelPath) {
-    const stripped = await buildWithNativeStrip(srcRoot);
-    entryRelPath = stripped.entryPath;
-    for (const [rel, buf] of stripped.files) {
-      files.set(rel, buf);
-    }
+  const stripped = await buildWithNativeStrip(srcRoot);
+  const entryRelPath = stripped.entryPath;
+  for (const [rel, buf] of stripped.files) {
+    files.set(rel, buf);
   }
 
   const indexHtml = [
@@ -210,8 +155,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!outDir) {
     throw new Error("Usage: node scripts/build-workbench.mjs <output-dir> [--dev]");
   }
-  const dev = process.argv.includes("--dev");
-  const report = await writeOwnedWorkbenchToDirectory(resolve(outDir), { minify: !dev });
+  const report = await writeOwnedWorkbenchToDirectory(resolve(outDir));
   process.stdout.write(
     `${JSON.stringify({
       event: "owned-workbench-built",

@@ -4,9 +4,123 @@ import {
   LiveTurnReconciler,
   ModelLiveDecoder,
   RAW_CHUNK_BYTES,
-  buildModelLivePages,
-  encodeCompactModelEvents,
+  computeEncodedLengthFromRaw,
+  encodeBase64Canonical,
 } from "../src/models/model-live.ts";
+
+const utf8Encoder = new TextEncoder();
+
+function writeVarint(value) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`Invalid non-negative varint: ${value}`);
+  }
+  const out = [];
+  let rem = BigInt(value);
+  while (true) {
+    const low = Number(rem & 0x7fn);
+    rem >>= 7n;
+    out.push(rem === 0n ? low : low | 0x80);
+    if (rem === 0n) break;
+  }
+  return new Uint8Array(out);
+}
+
+function encodeCompactModelEvents(events) {
+  const parts = [];
+  let lastElapsed = 0;
+  for (const item of events) {
+    if (item.elapsedMs < lastElapsed) {
+      throw new RangeError("Event timestamps must be monotonic");
+    }
+    const deltaMs = item.elapsedMs - lastElapsed;
+    lastElapsed = item.elapsedMs;
+    parts.push(writeVarint(deltaMs));
+
+    const ev = item.event;
+    if (ev.type === "content_delta") {
+      const idx = Number(ev.index ?? 0);
+      const delta = ev.delta;
+      if (delta.type === "text") {
+        const body = utf8Encoder.encode(String(delta.text ?? ""));
+        parts.push(new Uint8Array([1]), writeVarint(idx), writeVarint(body.byteLength), body);
+        continue;
+      }
+      if (delta.type === "reasoning") {
+        const body = utf8Encoder.encode(String(delta.text ?? ""));
+        parts.push(new Uint8Array([2]), writeVarint(idx), writeVarint(body.byteLength), body);
+        continue;
+      }
+      if (delta.type === "tool_arguments") {
+        const body = utf8Encoder.encode(String(delta.arguments ?? ""));
+        parts.push(new Uint8Array([3]), writeVarint(idx), writeVarint(body.byteLength), body);
+        continue;
+      }
+    }
+    const jsonBytes = utf8Encoder.encode(JSON.stringify(item.event));
+    parts.push(new Uint8Array([0]), writeVarint(jsonBytes.byteLength), jsonBytes);
+  }
+
+  const total = parts.reduce((acc, p) => acc + p.byteLength, 0);
+  const merged = new Uint8Array(total);
+  let pos = 0;
+  for (const p of parts) {
+    merged.set(p, pos);
+    pos += p.byteLength;
+  }
+  return merged;
+}
+
+function buildModelLivePages({
+  session_id,
+  turn_id,
+  effect_id,
+  purpose = "conversation",
+  revision,
+  rawPrefix,
+  eventCount,
+  offset,
+  status,
+}) {
+  if (offset > rawPrefix.byteLength) {
+    throw new RangeError("offset exceeds rawPrefix length");
+  }
+  const encoded_bytes = computeEncodedLengthFromRaw(rawPrefix.byteLength);
+  const startChunk = Math.floor(offset / RAW_CHUNK_BYTES);
+  const totalChunks =
+    rawPrefix.byteLength === 0 ? 0 : Math.ceil(rawPrefix.byteLength / RAW_CHUNK_BYTES);
+
+  const dataPages = [];
+  if (offset < rawPrefix.byteLength) {
+    for (let c = startChunk; c < totalChunks; c++) {
+      const chunkStart = c * RAW_CHUNK_BYTES;
+      const chunkEnd = Math.min(rawPrefix.byteLength, (c + 1) * RAW_CHUNK_BYTES);
+      const skip = c === startChunk ? offset - chunkStart : 0;
+      const suffixBytes = rawPrefix.subarray(chunkStart + skip, chunkEnd);
+      if (suffixBytes.byteLength > 0) {
+        dataPages.push(encodeBase64Canonical(suffixBytes));
+      }
+    }
+  }
+  const count = Math.max(1, dataPages.length);
+  const pages = [];
+  for (let index = 0; index < count; index++) {
+    pages.push({
+      session_id,
+      turn_id,
+      effect_id,
+      purpose,
+      revision,
+      index,
+      offset,
+      count,
+      events: eventCount,
+      encoded_bytes,
+      data: dataPages[index] ?? "",
+      status,
+    });
+  }
+  return pages;
+}
 
 test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, and reconciles Committed/Abandoned with zero drop or ghosting", () => {
   const decoder = new ModelLiveDecoder();
@@ -43,7 +157,7 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
       event: {
         type: "content_delta",
         index: 1,
-        delta: { type: "text", text: "Hello, world! " }, // chosen so raw byte length % 3 !== 0
+        delta: { type: "text", text: "Hello, world! " },
       },
     },
   ];
@@ -63,11 +177,10 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
   const snap1 = decoder.push(pagesRev1[0]);
   assert.ok(snap1);
   reconciler.applyLiveSnapshot(snap1);
-  assert.deepEqual(reconciler.visibleMessages(), [
+  assert.deepEqual(reconciler.visibleLiveMessages(), [
     {
       effectId: effect_id,
       turnId: turn_id,
-      source: "live",
       text: "Hello, world! ",
       reasoning: "Analyzing invariants...",
     },
@@ -119,7 +232,7 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
   assert.ok(snap2);
   const expectedFullText = `Hello, world! ${largeDelta}`;
   reconciler.applyLiveSnapshot(snap2);
-  assert.equal(reconciler.visibleMessages()[0]?.text, expectedFullText);
+  assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
 
   // 3. Revision 3: Status-only transition to `Committed { fact_seq: 19 }` (0 new bytes, offset === rawRev2.byteLength).
   const pagesRev3 = buildModelLivePages({
@@ -139,25 +252,16 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
   reconciler.applyLiveSnapshot(snap3);
 
   // Before durable history catches up to seq 19, the committed live message stays visible (ZERO drop!).
-  assert.equal(reconciler.visibleMessages().length, 1);
-  assert.equal(reconciler.visibleMessages()[0]?.source, "live");
-  assert.equal(reconciler.visibleMessages()[0]?.text, expectedFullText);
+  assert.equal(reconciler.visibleLiveMessages().length, 1);
+  assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
 
   // Once durable history delivers seq 19, live snapshot retires atomically (ZERO ghosting!).
-  reconciler.applyDurableTurn(
-    {
-      turnId: turn_id,
-      effectId: effect_id,
-      settledFactSeq: 19,
-      text: expectedFullText,
-      reasoning: "Analyzing invariants...",
-    },
-    19,
+  reconciler.markDurableSettled(effect_id, 19);
+  assert.equal(
+    reconciler.visibleLiveMessages().length,
+    0,
+    "settled live message must retire once durable watermark reaches fact_seq",
   );
-  const afterCommit = reconciler.visibleMessages();
-  assert.equal(afterCommit.length, 1, "must have zero duplicate ghost messages");
-  assert.equal(afterCommit[0]?.source, "durable");
-  assert.equal(afterCommit[0]?.text, expectedFullText);
 
   // 4. Reconnect mid-attempt + `Abandoned` attempt cleanup (ZERO ghosting!).
   decoder.resetForReconnect();
@@ -188,7 +292,7 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
     status: { state: "streaming" },
   });
   reconciler.applyLiveSnapshot(decoder.push(partialPages[0]));
-  assert.equal(reconciler.visibleMessages().length, 2);
+  assert.equal(reconciler.visibleLiveMessages().length, 1);
 
   const abandonPages = buildModelLivePages({
     session_id,
@@ -202,8 +306,8 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
   });
   reconciler.applyLiveSnapshot(decoder.push(abandonPages[0]));
   assert.equal(
-    reconciler.visibleMessages().length,
-    1,
+    reconciler.visibleLiveMessages().length,
+    0,
     "abandoned live attempt must disappear immediately with zero ghosting",
   );
   decoder.finish();

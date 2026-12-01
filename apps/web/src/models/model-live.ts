@@ -1,7 +1,7 @@
 /**
  * Exact TypeScript implementation of RSIversi's `ModelLiveDecoder`, `ModelPrefixDecoder`,
- * compact binary `LanguageEvent` decoder, and `LiveTurnReconciler` (`crates/rsi-agent/turn-protocol/src/model_live.rs`
- * and `crates/rsi-agent/session-protocol/src/model_attempt.rs`).
+ * compact binary `LanguageEvent` decoder, and `LiveTurnReconciler`
+ * (`crates/rsi-agent/turn-protocol/src/model_live.rs` and `crates/rsi-agent/session-protocol/src/model_attempt.rs`).
  */
 
 export const MAXIMUM_MODEL_ATTEMPT_BYTES = 32 * 1024 * 1024;
@@ -52,11 +52,6 @@ export type NormalizedLanguageEvent =
   | { type: "failed"; code?: string; message?: string }
   | Record<string, unknown>;
 
-export interface TimedModelEvent {
-  elapsedMs: number;
-  event: NormalizedLanguageEvent;
-}
-
 export interface DecodedLiveBlock {
   index: number;
   kind: "text" | "reasoning" | "tool_call";
@@ -72,7 +67,7 @@ export interface ModelLiveSnapshot {
   effect_id: string;
   purpose: ModelEventPurpose;
   revision: number;
-  events: TimedModelEvent[];
+  eventCount: number;
   blocks: DecodedLiveBlock[];
   rawLength: number;
   encodedBytes: number;
@@ -80,7 +75,6 @@ export interface ModelLiveSnapshot {
 }
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
-const utf8Encoder = new TextEncoder();
 
 export function decodeBase64Strict(b64: string): Uint8Array {
   if (b64.length === 0) return new Uint8Array(0);
@@ -143,22 +137,7 @@ function readVarint(bytes: Uint8Array, pos: number): { value: number; nextPos: n
   throw new Error("Unterminated varint");
 }
 
-export function writeVarint(value: number): Uint8Array {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`Invalid non-negative varint: ${value}`);
-  }
-  const out: number[] = [];
-  let rem = BigInt(value);
-  while (true) {
-    const low = Number(rem & 0x7fn);
-    rem >>= 7n;
-    out.push(rem === 0n ? low : low | 0x80);
-    if (rem === 0n) break;
-  }
-  return new Uint8Array(out);
-}
-
-function computeEncodedLengthFromRaw(rawBytes: number): number {
+export function computeEncodedLengthFromRaw(rawBytes: number): number {
   if (rawBytes === 0) return 64 + 4096;
   const fullChunks = Math.floor(rawBytes / RAW_CHUNK_BYTES);
   const rem = rawBytes % RAW_CHUNK_BYTES;
@@ -172,13 +151,16 @@ function computeEncodedLengthFromRaw(rawBytes: number): number {
 function applyEventToBlocks(blocks: Map<number, DecodedLiveBlock>, rawEvent: NormalizedLanguageEvent): void {
   const ev = rawEvent as Record<string, unknown>;
   const type = String(ev.type ?? "");
-  if (type === "content_started" || ("ContentStarted" in ev)) {
+  if (type === "content_started" || "ContentStarted" in ev) {
     const inner = ("ContentStarted" in ev ? ev.ContentStarted : ev) as Record<string, unknown>;
     const idx = Number(inner.index ?? 0);
     const content = inner.content as Record<string, unknown> | string;
     if (content === "text" || (typeof content === "object" && content?.type === "text")) {
       blocks.set(idx, { index: idx, kind: "text", text: "", finished: false });
-    } else if (content === "reasoning" || (typeof content === "object" && content?.type === "reasoning")) {
+    } else if (
+      content === "reasoning" ||
+      (typeof content === "object" && content?.type === "reasoning")
+    ) {
       blocks.set(idx, { index: idx, kind: "reasoning", text: "", finished: false });
     } else if (typeof content === "object" && content !== null) {
       const tc = ("tool_call" in content ? content.tool_call : content) as Record<string, unknown>;
@@ -219,7 +201,7 @@ function applyEventToBlocks(blocks: Map<number, DecodedLiveBlock>, rawEvent: Nor
     }
     return;
   }
-  if (type === "content_finished" || ("ContentFinished" in ev)) {
+  if (type === "content_finished" || "ContentFinished" in ev) {
     const inner = ("ContentFinished" in ev ? ev.ContentFinished : ev) as Record<string, unknown>;
     const idx = Number(inner.index ?? 0);
     const existing = blocks.get(idx);
@@ -227,15 +209,18 @@ function applyEventToBlocks(blocks: Map<number, DecodedLiveBlock>, rawEvent: Nor
   }
 }
 
+/**
+ * Incremental compact-prefix accumulator: avoids O(n^2) raw buffer reallocation across revisions
+ * and retains only active block text + decoded event count rather than historical raw/event copies.
+ */
 class PrefixAccumulator {
-  #raw = new Uint8Array(0);
-  #parsedOffset = 0;
-  #elapsedMs = 0;
-  readonly #events: TimedModelEvent[] = [];
+  #totalRawBytes = 0;
+  readonly #pendingChunks: Uint8Array[] = [];
+  #eventCount = 0;
   readonly #blocks = new Map<number, DecodedLiveBlock>();
 
   get rawLength(): number {
-    return this.#raw.byteLength;
+    return this.#totalRawBytes;
   }
 
   appendPage(b64Page: string): void {
@@ -247,39 +232,59 @@ class PrefixAccumulator {
     if (chunk.byteLength > RAW_CHUNK_BYTES) {
       throw new Error("Noncanonical prefix page exceeds RAW_CHUNK_BYTES");
     }
-    const nextTotal = this.#raw.byteLength + chunk.byteLength;
+    const nextTotal = this.#totalRawBytes + chunk.byteLength;
     if (computeEncodedLengthFromRaw(nextTotal) - 4096 > STREAM_BYTES) {
       throw new Error("Model attempt prefix capacity exceeded");
     }
-    const merged = new Uint8Array(nextTotal);
-    merged.set(this.#raw, 0);
-    merged.set(chunk, this.#raw.byteLength);
-    this.#raw = merged;
+    this.#pendingChunks.push(chunk);
+    this.#totalRawBytes = nextTotal;
+  }
+
+  #drainBuffer(): Uint8Array {
+    if (this.#pendingChunks.length === 0) return new Uint8Array(0);
+    if (this.#pendingChunks.length === 1) {
+      const single = this.#pendingChunks[0]!;
+      this.#pendingChunks.length = 0;
+      return single;
+    }
+    let len = 0;
+    for (const c of this.#pendingChunks) {
+      len += c.byteLength;
+    }
+    const out = new Uint8Array(len);
+    let offset = 0;
+    for (const c of this.#pendingChunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    this.#pendingChunks.length = 0;
+    return out;
   }
 
   decodeAvailableBlocks(): DecodedLiveBlock[] {
-    while (this.#parsedOffset < this.#raw.byteLength) {
-      const d = readVarint(this.#raw, this.#parsedOffset);
-      this.#elapsedMs += d.value;
-      let pos = d.nextPos;
-      const tag = this.#raw[pos];
+    const buf = this.#drainBuffer();
+    let pos = 0;
+    while (pos < buf.byteLength) {
+      const d = readVarint(buf, pos);
+      pos = d.nextPos;
+      const tag = buf[pos];
       if (tag === undefined) {
         throw new Error("Truncated event tag in model prefix");
       }
       pos += 1;
       let blockIndex = 0;
       if (tag !== 0) {
-        const idxVar = readVarint(this.#raw, pos);
+        const idxVar = readVarint(buf, pos);
         blockIndex = idxVar.value;
         pos = idxVar.nextPos;
       }
-      const lenVar = readVarint(this.#raw, pos);
+      const lenVar = readVarint(buf, pos);
       const bodyLen = lenVar.value;
       pos = lenVar.nextPos;
-      if (bodyLen > STREAM_BYTES || pos + bodyLen > this.#raw.byteLength) {
+      if (bodyLen > STREAM_BYTES || pos + bodyLen > buf.byteLength) {
         throw new Error("Truncated or oversized record body in model prefix");
       }
-      const slice = this.#raw.subarray(pos, pos + bodyLen);
+      const slice = buf.subarray(pos, pos + bodyLen);
       pos += bodyLen;
 
       let event: NormalizedLanguageEvent;
@@ -303,8 +308,7 @@ class PrefixAccumulator {
         }
       }
       applyEventToBlocks(this.#blocks, event);
-      this.#events.push({ elapsedMs: this.#elapsedMs, event });
-      this.#parsedOffset = pos;
+      this.#eventCount += 1;
     }
     return [...this.#blocks.values()]
       .sort((a, b) => a.index - b.index)
@@ -312,20 +316,20 @@ class PrefixAccumulator {
   }
 
   decodeToExpectedEvents(expectedEvents: number): {
-    events: TimedModelEvent[];
+    eventCount: number;
     blocks: DecodedLiveBlock[];
     encodedBytes: number;
   } {
     const blocks = this.decodeAvailableBlocks();
-    if (this.#events.length !== expectedEvents) {
+    if (this.#eventCount !== expectedEvents) {
       throw new Error(
-        `Model prefix event count mismatch: decoded ${this.#events.length}, expected ${expectedEvents}`,
+        `Model prefix event count mismatch: decoded ${this.#eventCount}, expected ${expectedEvents}`,
       );
     }
     return {
-      events: [...this.#events],
+      eventCount: this.#eventCount,
       blocks,
-      encodedBytes: computeEncodedLengthFromRaw(this.#raw.byteLength),
+      encodedBytes: computeEncodedLengthFromRaw(this.#totalRawBytes),
     };
   }
 }
@@ -421,7 +425,19 @@ export class ModelLiveDecoder {
 
     const pageData = page.data;
     const normalizedHeader: ModelLivePage = { ...page, index: 0, data: "" };
-    if (this.#header !== null && JSON.stringify(this.#header) !== JSON.stringify(normalizedHeader)) {
+    if (
+      this.#header !== null &&
+      (this.#header.session_id !== normalizedHeader.session_id ||
+        this.#header.turn_id !== normalizedHeader.turn_id ||
+        this.#header.effect_id !== normalizedHeader.effect_id ||
+        this.#header.purpose !== normalizedHeader.purpose ||
+        this.#header.revision !== normalizedHeader.revision ||
+        this.#header.offset !== normalizedHeader.offset ||
+        this.#header.count !== normalizedHeader.count ||
+        this.#header.events !== normalizedHeader.events ||
+        this.#header.encoded_bytes !== normalizedHeader.encoded_bytes ||
+        JSON.stringify(this.#header.status) !== JSON.stringify(normalizedHeader.status))
+    ) {
       throw new Error("Inconsistent multi-page ModelLivePage header");
     }
     if (this.#header === null) {
@@ -455,7 +471,7 @@ export class ModelLiveDecoder {
       effect_id: completedHeader.effect_id,
       purpose: completedHeader.purpose,
       revision: completedHeader.revision,
-      events: decoded.events,
+      eventCount: decoded.eventCount,
       blocks: decoded.blocks,
       rawLength: this.#prefix.rawLength,
       encodedBytes: decoded.encodedBytes,
@@ -480,22 +496,15 @@ export class ModelLiveDecoder {
   }
 }
 
-export interface DurableAssistantTurn {
-  turnId: string;
-  effectId: string;
-  settledFactSeq: number;
-  text: string;
-  reasoning?: string;
-}
-
 /**
- * Coordinates live `ModelLiveSnapshot` streaming with durable `History` / `SurfaceObserve` facts
- * so `Streaming -> Committed { fact_seq } -> Durable` produces ZERO text drop and ZERO duplicate ghosting,
- * and `Abandoned` immediately discards uncommitted live output.
+ * Coordinates live `ModelLiveSnapshot` streaming with durable `History` / `Observe` watermarks
+ * without duplicating settled transcript text: `Streaming -> Committed { fact_seq } -> Durable`
+ * produces ZERO text drop and ZERO duplicate ghosting, and `Abandoned` immediately discards
+ * uncommitted live output.
  */
 export class LiveTurnReconciler {
   #durableWatermarkSeq = 0;
-  readonly #durableTurns = new Map<string, DurableAssistantTurn>();
+  readonly #settledEffects = new Set<string>();
   readonly #liveByEffect = new Map<string, ModelLiveSnapshot>();
 
   applyLiveSnapshot(snapshot: ModelLiveSnapshot): void {
@@ -505,58 +514,44 @@ export class LiveTurnReconciler {
       return;
     }
     if (
-      snapshot.status.state === "committed" &&
-      this.#durableWatermarkSeq >= snapshot.status.fact_seq
+      this.#settledEffects.has(snapshot.effect_id) ||
+      (snapshot.status.state === "committed" &&
+        this.#durableWatermarkSeq >= snapshot.status.fact_seq)
     ) {
-      // Durable history has already absorbed this settled attempt!
       this.#liveByEffect.delete(snapshot.effect_id);
       return;
     }
     this.#liveByEffect.set(snapshot.effect_id, snapshot);
   }
 
-  applyDurableTurn(turn: DurableAssistantTurn, durableWatermarkSeq: number): void {
+  markDurableSettled(effectId: string, durableWatermarkSeq: number): void {
     if (durableWatermarkSeq > this.#durableWatermarkSeq) {
       this.#durableWatermarkSeq = durableWatermarkSeq;
     }
-    this.#durableTurns.set(turn.effectId, turn);
-    for (const [effectId, live] of this.#liveByEffect) {
-      if (
-        effectId === turn.effectId ||
-        (live.status.state === "committed" && live.status.fact_seq <= this.#durableWatermarkSeq)
-      ) {
-        this.#liveByEffect.delete(effectId);
+    this.#settledEffects.add(effectId);
+    this.#liveByEffect.delete(effectId);
+    for (const [id, live] of this.#liveByEffect) {
+      if (live.status.state === "committed" && live.status.fact_seq <= this.#durableWatermarkSeq) {
+        this.#liveByEffect.delete(id);
       }
     }
   }
 
-  visibleMessages(): Array<{
+  visibleLiveMessages(): Array<{
     effectId: string;
     turnId: string;
-    source: "durable" | "live";
     text: string;
     reasoning: string;
   }> {
     const out: Array<{
       effectId: string;
       turnId: string;
-      source: "durable" | "live";
       text: string;
       reasoning: string;
     }> = [];
 
-    for (const d of this.#durableTurns.values()) {
-      out.push({
-        effectId: d.effectId,
-        turnId: d.turnId,
-        source: "durable",
-        text: d.text,
-        reasoning: d.reasoning ?? "",
-      });
-    }
-
     for (const live of this.#liveByEffect.values()) {
-      if (this.#durableTurns.has(live.effect_id)) continue;
+      if (this.#settledEffects.has(live.effect_id)) continue;
       const text = live.blocks
         .filter(b => b.kind === "text")
         .map(b => b.text)
@@ -568,7 +563,6 @@ export class LiveTurnReconciler {
       out.push({
         effectId: live.effect_id,
         turnId: live.turn_id,
-        source: "live",
         text,
         reasoning,
       });
@@ -576,116 +570,4 @@ export class LiveTurnReconciler {
 
     return out;
   }
-}
-
-/**
- * Encodes normalized events into RSIversi's exact compact binary prefix format and splits
- * into `ModelLivePage` frames from `offset` (matching `ModelLiveEncoder` in Rust).
- */
-export function encodeCompactModelEvents(events: TimedModelEvent[]): Uint8Array {
-  const parts: Uint8Array[] = [];
-  let lastElapsed = 0;
-  for (const item of events) {
-    if (item.elapsedMs < lastElapsed) {
-      throw new RangeError("Event timestamps must be monotonic");
-    }
-    const deltaMs = item.elapsedMs - lastElapsed;
-    lastElapsed = item.elapsedMs;
-    parts.push(writeVarint(deltaMs));
-
-    const ev = item.event as Record<string, unknown>;
-    if (ev.type === "content_delta") {
-      const idx = Number(ev.index ?? 0);
-      const delta = ev.delta as Record<string, unknown>;
-      if (delta.type === "text") {
-        const body = utf8Encoder.encode(String(delta.text ?? ""));
-        parts.push(new Uint8Array([1]), writeVarint(idx), writeVarint(body.byteLength), body);
-        continue;
-      }
-      if (delta.type === "reasoning") {
-        const body = utf8Encoder.encode(String(delta.text ?? ""));
-        parts.push(new Uint8Array([2]), writeVarint(idx), writeVarint(body.byteLength), body);
-        continue;
-      }
-      if (delta.type === "tool_arguments") {
-        const body = utf8Encoder.encode(String(delta.arguments ?? ""));
-        parts.push(new Uint8Array([3]), writeVarint(idx), writeVarint(body.byteLength), body);
-        continue;
-      }
-    }
-    const jsonBytes = utf8Encoder.encode(JSON.stringify(item.event));
-    parts.push(new Uint8Array([0]), writeVarint(jsonBytes.byteLength), jsonBytes);
-  }
-
-  const total = parts.reduce((acc, p) => acc + p.byteLength, 0);
-  const merged = new Uint8Array(total);
-  let pos = 0;
-  for (const p of parts) {
-    merged.set(p, pos);
-    pos += p.byteLength;
-  }
-  return merged;
-}
-
-export function buildModelLivePages(params: {
-  session_id: string;
-  turn_id: string;
-  effect_id: string;
-  purpose?: ModelEventPurpose;
-  revision: number;
-  rawPrefix: Uint8Array;
-  eventCount: number;
-  offset: number;
-  status: ModelLiveStatus;
-}): ModelLivePage[] {
-  const {
-    session_id,
-    turn_id,
-    effect_id,
-    purpose = "conversation",
-    revision,
-    rawPrefix,
-    eventCount,
-    offset,
-    status,
-  } = params;
-  if (offset > rawPrefix.byteLength) {
-    throw new RangeError("offset exceeds rawPrefix length");
-  }
-  const encoded_bytes = computeEncodedLengthFromRaw(rawPrefix.byteLength);
-  const startChunk = Math.floor(offset / RAW_CHUNK_BYTES);
-  const totalChunks =
-    rawPrefix.byteLength === 0 ? 0 : Math.ceil(rawPrefix.byteLength / RAW_CHUNK_BYTES);
-
-  const dataPages: string[] = [];
-  if (offset < rawPrefix.byteLength) {
-    for (let c = startChunk; c < totalChunks; c++) {
-      const chunkStart = c * RAW_CHUNK_BYTES;
-      const chunkEnd = Math.min(rawPrefix.byteLength, (c + 1) * RAW_CHUNK_BYTES);
-      const skip = c === startChunk ? offset - chunkStart : 0;
-      const suffixBytes = rawPrefix.subarray(chunkStart + skip, chunkEnd);
-      if (suffixBytes.byteLength > 0) {
-        dataPages.push(encodeBase64Canonical(suffixBytes));
-      }
-    }
-  }
-  const count = Math.max(1, dataPages.length);
-  const pages: ModelLivePage[] = [];
-  for (let index = 0; index < count; index++) {
-    pages.push({
-      session_id,
-      turn_id,
-      effect_id,
-      purpose,
-      revision,
-      index,
-      offset,
-      count,
-      events: eventCount,
-      encoded_bytes,
-      data: dataPages[index] ?? "",
-      status,
-    });
-  }
-  return pages;
 }

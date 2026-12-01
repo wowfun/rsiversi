@@ -233,10 +233,7 @@ export async function rsiStream(page, protocol, domain, operation, version, payl
           const jsonLen = view.getUint32(5, false);
           const jsonText = jsonLen > 0 ? decoder.decode(bytes.subarray(13, 13 + jsonLen)) : '';
 
-          if (kind === 0x84) {
-            // StreamReady
-            return;
-          }
+          if (kind === 0x84) return;
           if (kind === 0x85) {
             items.push(JSON.parse(jsonText));
             delivered += 1;
@@ -346,14 +343,6 @@ export async function submitSessionPrompt(page, sessionId, text, delivery = 'ste
   return resp.body;
 }
 
-export async function readSessionSummary(page, sessionId) {
-  const resp = await rsiApi(page, protocols.session, 'session', 'read-summary', 1, 'read', {
-    session_id: sessionId,
-  });
-  assert.equal(resp.status, 200, `session/read-summary failed: ${resp.rawText}`);
-  return resp.body;
-}
-
 export async function readSessionHistory(page, sessionId, limit = 128) {
   const { target } = await attachSession(page, sessionId);
   const resp = await rsiApi(page, protocols.session, 'session', 'history', 7, 'read', {
@@ -378,15 +367,6 @@ export async function isSessionSettled(page, sessionId) {
   return claimed.size > 0 && [...claimed].every(turnId => terminals.has(turnId));
 }
 
-export async function listRecentSessions(page, limit = 50) {
-  const resp = await rsiApi(page, protocols.session, 'session', 'recent', 11, 'read', {
-    after: null,
-    limit,
-  });
-  assert.equal(resp.status, 200, `session/recent failed: ${resp.rawText}`);
-  return resp.body;
-}
-
 export async function cancelSession(page, sessionId, keepInbox = false) {
   const { target } = await attachSession(page, sessionId);
   return rsiApi(page, protocols.session, 'session', 'cancel', 4, 'mutation', {
@@ -394,76 +374,6 @@ export async function cancelSession(page, sessionId, keepInbox = false) {
     input: {
       target: { kind: 'session', id: { keep_inbox: keepInbox } },
       reason: 'user',
-    },
-  });
-}
-
-export async function exportSession(
-  page,
-  sessionId,
-  options = { format: 'markdown', include: ['header', 'messages'] },
-) {
-  const { target } = await attachSession(page, sessionId);
-  const frames = await rsiStream(page, protocols.session, 'session', 'export', 1, {
-    target,
-    input: options,
-  });
-  const events = frames.map(frame => frame?.body ?? frame);
-  assert(events.length >= 2, `expected start and complete export events, got ${events.length}`);
-  const start = events[0];
-  const complete = events.at(-1);
-  assert.equal(start.type, 'start');
-  assert.equal(complete.type, 'complete');
-  let text = '';
-  for (const event of events.slice(1, -1)) {
-    assert.equal(event.type, 'chunk');
-    text += event.text;
-  }
-  const actualSha256 = createHash('sha256').update(text, 'utf8').digest('hex');
-  assert.equal(actualSha256, complete.sha256, 'export stream SHA-256 mismatch');
-  return { start, complete, text, events };
-}
-
-export async function openSessionTerminal(page, sessionId, cols = 80, rows = 24) {
-  const { target } = await attachSession(page, sessionId);
-  const key = `term_${randomBytes(8).toString('hex')}`;
-  const resp = await rsiApi(page, protocols.session, 'session', 'terminal', 3, 'mutation', {
-    target,
-    input: {
-      type: 'create',
-      key,
-      size: { cols, rows },
-    },
-  });
-  return { key, status: resp.status, body: resp.body?.body ?? resp.body };
-}
-
-export async function writeSessionTerminal(page, sessionId, attachment, text) {
-  const { target } = await attachSession(page, sessionId);
-  const bytes = Array.from(Buffer.from(text, 'utf8'));
-  return rsiApi(page, protocols.session, 'session', 'terminal-input', 1, 'mutation', {
-    target,
-    input: {
-      type: 'operate',
-      operation: {
-        type: 'input',
-        terminal: attachment.terminal.id,
-        attachment: attachment.id,
-        epoch: attachment.epoch,
-        sequence: 1,
-        bytes,
-      },
-    },
-  });
-}
-
-export async function closeSessionTerminal(page, sessionId, key) {
-  const { target } = await attachSession(page, sessionId);
-  return rsiApi(page, protocols.session, 'session', 'terminal', 3, 'mutation', {
-    target,
-    input: {
-      type: 'close_key',
-      key,
     },
   });
 }

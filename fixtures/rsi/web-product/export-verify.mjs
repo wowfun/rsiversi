@@ -1,17 +1,19 @@
 import { closePaired, paired } from './paired-env.mjs';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { startService, waitUntil } from './service.mjs';
 import {
+  attachSession,
   connectWithDeviceReceipt,
-  createWorkspaceSession,
   disconnectBrowser,
-  exportSession,
-  isSessionSettled,
   launchBrowserOptions,
-  submitSessionPrompt,
+  protocols,
+  registerWorkspace,
+  rsiStream,
+  waitForWorkbench,
 } from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 
@@ -38,18 +40,41 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     page.on('requestfailed', request => requests.push(`${request.method()} ${new URL(request.url()).pathname}: ${request.failure()?.errorText}`));
 
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} export verification`));
-    const { sessionId } = await createWorkspaceSession(page, service.workspace);
+    const ws = await registerWorkspace(page, service.workspace);
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.locator('select[aria-label="Workspace"]').selectOption(ws.id);
 
-    await submitSessionPrompt(page, sessionId, 'Export fixture turn');
+    await page.locator('button[data-action="new-session"]').click();
+    const activeItem = page.locator('.rsi-session-item.is-active');
+    await activeItem.waitFor({ state: 'visible' });
+    const sessionId = await activeItem.getAttribute('data-session-id');
+    assert(sessionId, 'expected active session id');
+
+    await page.locator('textarea[name="prompt"]').fill('Export fixture turn');
+    await page.locator('button[data-action="send-prompt"]').click();
     await waitUntil(async () => {
-      return service.provider.requests.length >= 1 && (await isSessionSettled(page, sessionId));
-    }, 'export turn completion');
+      const txt = await page.locator('.rsi-entry-assistant').first().textContent().catch(() => '');
+      return service.provider.requests.length >= 1 && txt.includes('Export fixture turn');
+    }, 'export turn DOM completion');
 
-    const mdExport = await exportSession(page, sessionId, { format: 'markdown', include: ['header', 'messages'] });
-    assert.match(mdExport.text, /Export fixture turn/);
+    // Trigger both Markdown and JSON exports via the mounted Topbar controls!
+    await page.locator('button[data-action="export-markdown"]').click();
+    await page.locator('button[data-action="export-json"]').click();
+    assert.equal(await page.locator('.rsi-error-banner:not([hidden])').count(), 0, 'export UI must complete without errors');
 
-    const jsonExport = await exportSession(page, sessionId, { format: 'json', include: ['header', 'messages'] });
-    const parsedJson = JSON.parse(jsonExport.text);
+    // Byte-level mux stream conformance oracle (`start` -> `chunk*` -> `complete` + SHA-256).
+    const { target } = await attachSession(page, sessionId);
+    const frames = await rsiStream(page, protocols.session, 'session', 'export', 1, {
+      target,
+      input: { format: 'json', include: ['header', 'messages'] },
+    });
+    const events = frames.map(f => f?.body ?? f);
+    assert.equal(events[0]?.type, 'start');
+    assert.equal(events.at(-1)?.type, 'complete');
+    const fullText = events.slice(1, -1).map(e => e.text).join('');
+    assert.equal(createHash('sha256').update(fullText, 'utf8').digest('hex'), events.at(-1).sha256);
+    const parsedJson = JSON.parse(fullText);
     assert(Array.isArray(parsedJson.messages) && parsedJson.messages.length > 0, 'expected exported JSON messages');
 
     await disconnectBrowser(page);

@@ -6,21 +6,37 @@ import {
   compileOwnedWorkbenchAssets,
   packWorkbenchTree,
 } from "../scripts/build-workbench.mjs";
-import { MuxFrameKind, decodeMuxFrame, encodeJsonPayload, encodeMuxFrame } from "../src/kernel/mux-client.ts";
+import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
+import {
+  MuxCallError,
+  MuxClient,
+  MuxFrameKind,
+  decodeMuxFrame,
+  encodeJsonPayload,
+  encodeMuxFrame,
+} from "../src/kernel/mux-client.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import { MAXIMUM_DIFF_LINE_BYTES, StreamingDiffParser } from "../src/models/review-diff.ts";
+import {
+  WorkbenchController,
+  computeWorkspaceKey,
+  stripTerminalAnsiChunk,
+} from "../src/models/session-store.ts";
 import { sanitizeLinkHref } from "../src/plugins/markdown.ts";
 
-test("owned workbench compiles within 4.0 MiB uncompressed / 1.2 MiB gzip budgets and produces valid RSITREE1", async () => {
-  const files = await compileOwnedWorkbenchAssets({ minify: true });
-  assert.ok(files.has("index.html"));
-  const packed = packWorkbenchTree(files);
-  assert.ok(packed.uncompressedBytes <= MAXIMUM_WORKBENCH_TREE_BYTES);
-  assert.ok(packed.gzipBytes <= MAXIMUM_WORKBENCH_GZIP_BYTES);
-  assert.equal(packed.tree.subarray(0, 8).toString("ascii"), "RSITREE1");
+test("owned workbench compiles deterministically within 4.0 MiB / 1.2 MiB budgets and produces valid RSITREE1", async () => {
+  const filesA = await compileOwnedWorkbenchAssets();
+  const filesB = await compileOwnedWorkbenchAssets();
+  assert.ok(filesA.has("index.html"));
+  const packedA = packWorkbenchTree(filesA);
+  const packedB = packWorkbenchTree(filesB);
+  assert.equal(packedA.indexDigest, packedB.indexDigest, "workbench build must be deterministic");
+  assert.ok(packedA.uncompressedBytes <= MAXIMUM_WORKBENCH_TREE_BYTES);
+  assert.ok(packedA.gzipBytes <= MAXIMUM_WORKBENCH_GZIP_BYTES);
+  assert.equal(packedA.tree.subarray(0, 8).toString("ascii"), "RSITREE1");
 });
 
-test("StreamingDiffParser handles cross-64KiB hunk assembly and truncates >256KiB lines safely", () => {
+test("StreamingDiffParser handles cross-64KiB hunk assembly, truncates >256KiB lines, and advances hunk line cursors", () => {
   const parser = new StreamingDiffParser();
   const header = "@@ -10,2 +10,3 @@ fn demo()\n";
   const normal = " unchanged\n-old\n+new1\n";
@@ -33,12 +49,16 @@ test("StreamingDiffParser handles cross-64KiB hunk assembly and truncates >256Ki
   const hunks = parser.finish();
   assert.equal(hunks.length, 1);
   assert.equal(hunks[0].truncation, "line_too_long");
-  assert.ok(hunks[0].lines.some(l => l.truncated));
-  assert.ok(hunks[0].lines.some(l => l.kind === "add" && l.text === "after_giant"));
+  const truncLine = hunks[0].lines.find(l => l.truncated);
+  assert.ok(truncLine);
+  assert.equal(truncLine.newLine, 12, "truncated '+' line must claim hunk line 12");
+  const afterGiant = hunks[0].lines.find(l => l.kind === "add" && l.text === "after_giant");
+  assert.ok(afterGiant);
+  assert.equal(afterGiant.newLine, 13, "subsequent '+' line must advance to hunk line 13");
 });
 
-test("MuxClient binary frame codec round-trips headers and payloads losslessly", () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi.session.api/43/session/recent/1/read" });
+test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/43/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -46,6 +66,399 @@ test("MuxClient binary frame codec round-trips headers and payloads losslessly",
   assert.equal(decoded.muxId, 42);
   assert.deepEqual(decoded.jsonBytes, header);
   assert.deepEqual(decoded.binaryBytes, body);
+
+  // Simulate pre-StreamReady ReplyDomainError (0x82) on a subscribed stream!
+  const origWebSocket = globalThis.WebSocket;
+  const origLocation = globalThis.location;
+  const origFetch = globalThis.fetch;
+  let serverSocket = null;
+  class FakeWebSocket extends EventTarget {
+    static OPEN = 1;
+    readyState = 1;
+    binaryType = "arraybuffer";
+    constructor() {
+      super();
+      serverSocket = this;
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+    send() {}
+    close() {
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = FakeWebSocket;
+  globalThis.location = { protocol: "http:", host: "127.0.0.1:8787" };
+  globalThis.fetch = async url => {
+    if (String(url).includes("describe")) {
+      return new Response(JSON.stringify({ host_epoch: "epoch-1", endpoint_id: "ep-1" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ principal: { kind: "device", id: "dev-1" } }), { status: 200 });
+  };
+  try {
+    const client = new MuxClient();
+    await client.connect();
+    let seenErr = null;
+    client.subscribe("/api/v2/rsi-session-api/43/session/observe/10/stream", {}, {
+      onItem: () => {},
+      onError: err => {
+        seenErr = err;
+      },
+    });
+    const errFrame = encodeMuxFrame(
+      MuxFrameKind.ReplyDomainError,
+      1,
+      encodeJsonPayload({ code: "not_found" }),
+    );
+    const ev = new Event("message");
+    Object.defineProperty(ev, "data", { value: errFrame.buffer });
+    serverSocket.dispatchEvent(ev);
+    assert.ok(seenErr instanceof MuxCallError);
+    assert.equal(seenErr.kind, "domain");
+    client.close();
+  } finally {
+    globalThis.WebSocket = origWebSocket;
+    globalThis.location = origLocation;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("GovernedModuleLoader boots fresh documents without reload and triggers reload on incompatible module removal", async () => {
+  const loader = new GovernedModuleLoader();
+  let reloads = 0;
+  await loader.applyBootManifest(
+    {
+      revision: "rev-1",
+      reload_required: false,
+      trusted_inline_styles: false,
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 6 },
+      modules: [],
+    },
+    () => {
+      reloads += 1;
+    },
+  );
+  assert.equal(reloads, 0);
+
+  await loader.applyBootManifest(
+    {
+      revision: "rev-2",
+      reload_required: true,
+      trusted_inline_styles: false,
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 6 },
+      modules: [],
+    },
+    () => {
+      reloads += 1;
+    },
+  );
+  assert.equal(reloads, 1);
+  assert.equal(loader.state.getSnapshot().reloadRequired, true);
+});
+
+test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRef submit, idempotent retry, multi-question answers, and feedback conflict reconciliation", async () => {
+  const calls = [];
+  let submitOutcomeMode = "ok";
+  let feedbackOutcomeMode = "saved";
+  let pendingHistoryResolvers = new Map();
+
+  const fakeMux = {
+    connected: false,
+    hostEpoch: "epoch-test",
+    deviceId: "dev-test",
+    onStatusChange: () => () => {},
+    ensureHostEpoch: async () => "epoch-test",
+    bootstrapIdentity: async () => ({ deviceId: "dev-test", hostEpoch: "epoch-test" }),
+    connect: async () => {},
+    close: () => {},
+    subscribe: () => () => {},
+    callRaw: async (path, payload) => {
+      calls.push({ path, payload });
+      const bytes = new TextEncoder().encode(JSON.stringify({ session_id: payload.session_id }));
+      return { jsonBytes: bytes, binaryBytes: new Uint8Array(0) };
+    },
+    call: async (path, payload) => {
+      calls.push({ path, payload });
+      if (path.includes("workspace/list")) {
+        return {
+          records: [
+            {
+              id: "a".repeat(64),
+              name: "MainRepo",
+              coordinates: { location: { kind: "local" }, path: "/work/repo" },
+            },
+          ],
+          next: null,
+        };
+      }
+      if (path.includes("session/history")) {
+        const sid = payload.target.session_id;
+        if (pendingHistoryResolvers.has(sid)) {
+          return pendingHistoryResolvers.get(sid);
+        }
+        return {
+          body: {
+            durable_seq: 5,
+            facts: [
+              {
+                seq: 2,
+                body: {
+                  type: "input_message_claimed",
+                  turn_id: "t-1",
+                  content: [{ type: "text", text: "Claimed user text" }],
+                },
+              },
+              {
+                seq: 5,
+                body: {
+                  type: "model_attempt_settled",
+                  turn_id: "t-1",
+                  effect_id: "eff-1",
+                  summary_text: "Settled assistant answer",
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (path.includes("session/questions")) {
+        return {
+          body: [
+            {
+              id: "q-multi",
+              questions: [
+                { id: "c1", prompt: "Color?", options: ["Teal", "Blue"] },
+                { id: "c2", prompt: "Why?", options: [] },
+              ],
+            },
+          ],
+        };
+      }
+      if (path.includes("session/approvals")) {
+        return { body: [] };
+      }
+      if (path.includes("session/answer-question")) {
+        if (payload.input.answer.answers[0] === "FAIL") {
+          throw new MuxCallError("domain", "Rejected answer");
+        }
+        return { ok: true };
+      }
+      if (path.includes("session/submit")) {
+        if (submitOutcomeMode === "unknown") {
+          throw new MuxCallError("outcome_unknown", "Connection dropped after dispatch");
+        }
+        return { ok: true };
+      }
+      if (path.includes("session/message-status")) {
+        // Simulate transport still down so messageId is retained for idempotent retry!
+        throw new MuxCallError("disconnected", "Still offline");
+      }
+      if (path.includes("session/change-message-feedback")) {
+        if (feedbackOutcomeMode === "conflict") {
+          return {
+            body: {
+              status: "conflict",
+              current: { version: 9, value: { rating: "negative" } },
+            },
+          };
+        }
+        return {
+          body: {
+            status: "saved",
+            current: { version: 2, value: { rating: "positive" } },
+          },
+        };
+      }
+      return {};
+    },
+  };
+
+  const controller = new WorkbenchController(fakeMux);
+  assert.equal(controller.store.getSnapshot().sandboxMode, "");
+
+  // 1. Workspace records + WorkspaceKey SHA-256
+  await controller.refreshWorkspaces();
+  assert.equal(controller.store.getSnapshot().workspaces[0]?.name, "MainRepo");
+  const wsKey = await computeWorkspaceKey(controller.store.getSnapshot().workspaces[0]);
+  assert.equal(wsKey.length, 64);
+
+  // 2. Rapid A -> B session switch fences stale A history resolution!
+  let resolveSlowA;
+  pendingHistoryResolvers.set(
+    "sess_slow_A",
+    new Promise(r => {
+      resolveSlowA = r;
+    }),
+  );
+  const pA = controller.selectSession("sess_slow_A", "hk-a");
+  await controller.selectSession("sess_fast_B", "hk-b");
+  resolveSlowA({
+    body: {
+      durable_seq: 1,
+      facts: [{ seq: 1, body: { type: "turn_accepted", turn_id: "ta", text: "STALE FROM A" } }],
+    },
+  });
+  await pA;
+  assert.equal(controller.store.getSnapshot().activeSessionId, "sess_fast_B");
+  assert.equal(controller.store.getSnapshot().entries[0]?.text, "Claimed user text");
+
+  // 3. Multi-question preserves card on failure and clears on valid `{ answers }`!
+  await controller.refreshInteractions("sess_fast_B", "hk-b");
+  assert.equal(controller.store.getSnapshot().questions[0]?.questions.length, 2);
+  const failedQ = await controller.answerQuestion("q-multi", ["FAIL", "Reason"]);
+  assert.equal(failedQ, false);
+  assert.equal(controller.store.getSnapshot().questions.length, 1, "question card must stay mounted on error");
+  const okQ = await controller.answerQuestion("q-multi", ["Teal", "Clarity"]);
+  assert.equal(okQ, true);
+  assert.equal(controller.store.getSnapshot().questions.length, 0);
+
+  // 4. FileRef attachment + outcome_unknown idempotent messageId reuse!
+  controller.store.setState(s => ({
+    ...s,
+    sandboxMode: "workspace-write",
+    pendingAttachments: [{ id: "file_123", name: "spec.md", bytes: 512 }],
+  }));
+  submitOutcomeMode = "unknown";
+  const sub1 = await controller.submitPrompt("Review attached spec");
+  assert.equal(sub1.restoreText, "Review attached spec");
+  assert.equal(controller.store.getSnapshot().pendingAttachments.length, 1, "attachment restored on uncertain failure");
+  const firstSubmitCall = calls.findLast(c => c.path.includes("session/submit"));
+  assert.deepEqual(firstSubmitCall.payload.input.content, [
+    { kind: "text", text: "Review attached spec" },
+    { kind: "file", file: { id: "file_123", name: "spec.md", bytes: 512 } },
+  ]);
+  assert.equal(firstSubmitCall.payload.input.sandbox, "workspace-write");
+
+  submitOutcomeMode = "ok";
+  const sub2 = await controller.submitPrompt("Review attached spec");
+  assert.equal(sub2.restoreText, undefined);
+  const secondSubmitCall = calls.findLast(c => c.path.includes("session/submit"));
+  assert.equal(
+    secondSubmitCall.payload.input.message_id,
+    firstSubmitCall.payload.input.message_id,
+    "retry after outcome_unknown must reuse identical message_id",
+  );
+
+  // 5. MessageFeedback conflict reconciles rating and version from server `current`!
+  feedbackOutcomeMode = "conflict";
+  await controller.setMessageFeedback("eff-1", "positive");
+  const assistantEntry = controller.store.getSnapshot().entries.find(e => e.effectId === "eff-1");
+  assert.equal(assistantEntry?.rating, "negative");
+  assert.equal(assistantEntry?.feedbackVersion, 9);
+});
+
+test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Output and Result<Reply, Never> workspace review envelopes", async () => {
+  const calls = [];
+  const subRequests = [];
+  const fakeMux = {
+    connected: true,
+    hostEpoch: "epoch-pty",
+    deviceId: "dev-pty",
+    onStatusChange: () => () => {},
+    ensureHostEpoch: async () => "epoch-pty",
+    bootstrapIdentity: async () => ({ deviceId: "dev-pty", hostEpoch: "epoch-pty" }),
+    connect: async () => {},
+    close: () => {},
+    callRaw: async (_path, payload) => ({
+      jsonBytes: new TextEncoder().encode(JSON.stringify({ session_id: payload.session_id })),
+      binaryBytes: new Uint8Array(0),
+    }),
+    subscribe: (path, payload, handlers) => {
+      subRequests.push({ path, payload });
+      if (path.includes("session/terminal-output")) {
+        queueMicrotask(() => {
+          handlers.onItem?.({
+            target: payload.target,
+            body: {
+              type: "output",
+              value: {
+                terminal: { id: "term-live-1", controller_epoch: 3 },
+                attachment: "att-live-1",
+                stream_epoch: 2,
+                reset: false,
+                cursor: payload.input.operation.cursor,
+                next_cursor: payload.input.operation.cursor + 16,
+                text: "isolated-pty-ok\n",
+              },
+            },
+          });
+          handlers.onEnd?.();
+        });
+      }
+      return () => {};
+    },
+    call: async (path, payload) => {
+      calls.push({ path, payload });
+      if (path.includes("session/terminal/3/mutation") && payload.input.type === "create") {
+        assert.deepEqual(payload.input.size, { columns: 80, rows: 24 });
+        return {
+          target: payload.target,
+          body: {
+            type: "attached",
+            value: {
+              id: "att-live-1",
+              stream_epoch: 2,
+              terminal: {
+                id: "term-live-1",
+                controller_epoch: 3,
+                size: { rows: 24, columns: 80 },
+                phase: { state: "running" },
+              },
+            },
+          },
+        };
+      }
+      if (path.includes("workspace_review/list")) {
+        return { Ok: { kind: "summaries", items: [{ id: "b".repeat(32), phase: "settled" }] } };
+      }
+      if (path.includes("workspace_review/files")) {
+        return { Ok: { kind: "files", files: [{ path: "card.txt", added: 1, removed: 1 }] } };
+      }
+      if (path.includes("workspace_review/diff")) {
+        return {
+          Ok: {
+            kind: "diff",
+            text: "@@ -1,1 +1,1 @@\n-before\n+after · 界\n",
+            has_more: false,
+            next_offset: 34,
+          },
+        };
+      }
+      return {};
+    },
+  };
+
+  const controller = new WorkbenchController(fakeMux);
+  controller.store.setState(s => ({
+    ...s,
+    activeWorkspaceId: "ws-1",
+    activeWorkspace: "/work/repo",
+    workspaces: [{ id: "ws-1", name: "Repo", path: "/work/repo", locationKind: "local" }],
+    activeSessionId: "sess_pty",
+    activeHeaderKey: "h".repeat(64),
+  }));
+
+  const opened = await controller.openTerminal(80, 24);
+  assert.equal(opened, true);
+  assert.equal(controller.store.getSnapshot().terminalOutput, "isolated-pty-ok\n");
+  assert.equal(subRequests[0]?.payload.input.operation.stream_epoch, 2);
+
+  await controller.loadDiffReview("card.txt");
+  const snap = controller.store.getSnapshot();
+  assert.equal(snap.reviewFiles.length, 1);
+  assert.equal(snap.reviewFiles[0]?.path, "card.txt");
+  assert.equal(snap.reviewHunks.length, 1);
+  assert.ok(snap.reviewHunks[0]?.lines.some(l => l.text === "after · 界"));
+
+  // Split ANSI CSI / OSC / keypad sequences across OutputPage boundaries must strip cleanly without leaking `\x1b` boxes!
+  const step1 = stripTerminalAnsiChunk(
+    "",
+    "\x1b[?25h\x1b[m\x1b[H\x1b[J\x1b>\x1b]0;untrusted-title\x07\x1b[?20",
+  );
+  assert.equal(step1.visible, "");
+  assert.equal(step1.pending, "\x1b[?20");
+  const step2 = stripTerminalAnsiChunk(step1.pending, "04hbash-5.3$ isolated-pty-ok · 界\r\n");
+  assert.equal(step2.pending, "");
+  assert.equal(step2.visible, "bash-5.3$ isolated-pty-ok · 界\n");
 });
 
 test("SlotRegistry isolates multi-instance contributions and invalidates stale action tokens on session switch", () => {
@@ -77,12 +490,10 @@ test("SlotRegistry isolates multi-instance contributions and invalidates stale a
   assert.equal(validTokens[0].check(), true);
   assert.equal(validTokens[1].check(), true);
 
-  // Unmounting instance 1 invalidates ONLY instance 1!
   unmount1();
   assert.equal(validTokens[0].check(), false);
   assert.equal(validTokens[1].check(), true);
 
-  // Switching session invalidates ALL remaining action callbacks from session-A!
   slots.setActiveSession("session-B");
   assert.equal(validTokens[1].check(), false);
   unmount2();
@@ -103,7 +514,7 @@ test("compiled ESM workbench modules link cleanly with zero missing exports", as
 
   const temp = await mkdtemp(join(tmpdir(), "rsi-web-esm-link-"));
   try {
-    const files = await compileOwnedWorkbenchAssets({ minify: false });
+    const files = await compileOwnedWorkbenchAssets();
     for (const [rel, buf] of files) {
       const dest = join(temp, rel);
       await mkdir(dirname(dest), { recursive: true });

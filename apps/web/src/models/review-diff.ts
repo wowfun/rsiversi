@@ -118,6 +118,8 @@ export class StreamingDiffParser {
 
   #emitTruncatedLine(prefixBytes: Uint8Array): void {
     const preview = utf8Decoder.decode(prefixBytes);
+    let oldLine: number | null = null;
+    let newLine: number | null = null;
     if (!this.#currentHunk) {
       this.#currentHunk = {
         header: "@@ truncated @@",
@@ -131,12 +133,21 @@ export class StreamingDiffParser {
       this.#hunks.push(this.#currentHunk);
     } else {
       this.#currentHunk.truncation = "line_too_long";
+      const firstByte = prefixBytes[0];
+      if (firstByte === 0x2b) {
+        newLine = this.#newCursor++;
+      } else if (firstByte === 0x2d) {
+        oldLine = this.#oldCursor++;
+      } else if (firstByte === 0x20) {
+        oldLine = this.#oldCursor++;
+        newLine = this.#newCursor++;
+      }
     }
     this.#currentHunk.lines.push({
       kind: "meta",
       text: `${preview}… [>256 KiB truncated]`,
-      oldLine: null,
-      newLine: null,
+      oldLine,
+      newLine,
       truncated: true,
     });
   }

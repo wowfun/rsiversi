@@ -31,25 +31,32 @@ for (const jsFile of ["app.js", "build.mjs", "wire-descriptors.mjs"]) {
 }
 
 const candidateTscPaths = [
+  ...(process.env.TSC_BIN ? [resolve(process.env.TSC_BIN)] : []),
   join(webDir, "node_modules/typescript/bin/tsc"),
+  join(repoRoot, "fixtures/rsi/web-product/node_modules/typescript/bin/tsc"),
   join(repoRoot, "node_modules/typescript/bin/tsc"),
 ];
 
 const foundTsc = candidateTscPaths.find(p => existsSync(p));
-if (foundTsc) {
-  const res = spawnSync(
-    process.execPath,
-    [foundTsc, "--noEmit", "--project", join(webDir, "tsconfig.json")],
-    { encoding: "utf8" },
+if (!foundTsc) {
+  process.stderr.write(
+    "TypeScript compiler (tsc) not found. Install fixture packages (`npm ci` in fixtures/rsi/web-product) or set TSC_BIN.\n",
   );
-  if (res.status !== 0) {
-    process.stderr.write(res.stdout || "");
-    process.stderr.write(res.stderr || "tsc --noEmit failed\n");
-    process.exit(1);
-  }
+  process.exit(1);
 }
 
-// Always verify every TypeScript source strips cleanly into valid ESM under Node's built-in parser.
+const tscRes = spawnSync(
+  process.execPath,
+  [foundTsc, "--noEmit", "--project", join(webDir, "tsconfig.json")],
+  { encoding: "utf8" },
+);
+if (tscRes.status !== 0) {
+  process.stderr.write(tscRes.stdout || "");
+  process.stderr.write(tscRes.stderr || "tsc --noEmit failed\n");
+  process.exit(1);
+}
+
+// Verify every TypeScript source strips cleanly into valid ESM under Node's built-in parser.
 const tsFiles = await collectTsFiles(join(webDir, "src"));
 for (const tsFile of tsFiles) {
   const source = await readFile(tsFile, "utf8");

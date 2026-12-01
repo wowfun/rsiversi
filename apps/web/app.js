@@ -15,8 +15,7 @@ if (window.__TAURI_INTERNALS__?.invoke) {
 const fragment = location.hash;
 history.replaceState(null, "", location.pathname + location.search);
 const ticket = /^#rsi-launch=([0-9a-f]{64})$/.exec(fragment)?.[1];
-const original = new URLSearchParams(location.search).get("brand") === "original";
-const workbenchUrl = `/document/${original ? "?brand=original" : ""}`;
+const workbenchUrl = "/document/";
 
 const statusEl = document.getElementById("status");
 const errorEl = document.getElementById("error");

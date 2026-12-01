@@ -3,15 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
-import { startService } from './service.mjs';
+import { startService, waitUntil } from './service.mjs';
 import {
-  closeSessionTerminal,
   connectWithDeviceReceipt,
-  createWorkspaceSession,
   disconnectBrowser,
+  isSessionSettled,
   launchBrowserOptions,
-  openSessionTerminal,
-  writeSessionTerminal,
+  registerWorkspace,
+  waitForWorkbench,
 } from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 
@@ -43,19 +42,51 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     });
 
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} terminal verification`));
+    const ws = await registerWorkspace(page, service.workspace);
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.locator('select[aria-label="Workspace"]').selectOption(ws.id);
+
+    // Publish the isolated terminal Session first (PTY creation requires a persisted Session),
+    // then verify all terminal operations run strictly through the mounted UI without invoking the model.
+    await page.locator('button[data-action="new-session"]').click();
+    const activeItem = page.locator('.rsi-session-item.is-active');
+    await activeItem.waitFor({ state: 'visible' });
+    const sessionId = await activeItem.getAttribute('data-session-id');
+    assert(sessionId, 'expected active session id');
+
+    await page.locator('textarea[name="prompt"]').fill('Publish the isolated terminal Session');
+    await page.locator('button[data-action="send-prompt"]').click();
+    await waitUntil(
+      async () =>
+        (await isSessionSettled(page, sessionId)) &&
+        (await page.locator('.rsi-entry-assistant').first().textContent().catch(() => '')).includes(
+          'Publish the isolated terminal Session',
+        ),
+      'isolated terminal Session publication',
+    );
+
     const requestsBefore = service.provider.requests.length;
 
-    const { sessionId } = await createWorkspaceSession(page, service.workspace);
-    const opened = await openSessionTerminal(page, sessionId, 80, 24);
-    const attached = opened.body?.attached ?? opened.body;
-    if (opened.status === 200 && attached?.id && attached?.terminal?.id) {
-      await writeSessionTerminal(page, sessionId, attached, "printf 'isolated-pty-ok\\n'\n");
-      await closeSessionTerminal(page, sessionId, opened.key);
-    }
+    await page.locator('button[data-dock-tab="terminal"]').click();
+    await page.locator('button[data-action="close-terminal"]').waitFor({ state: 'visible' });
+
+    await page.locator('input[name="terminal-command"]').fill("printf 'isolated-pty-ok\\n'");
+    await page.locator('.rsi-terminal-form button[type="submit"]').click();
+
+    await waitUntil(async () => {
+      const out = await page.locator('[data-testid="terminal-output"]').textContent().catch(() => '');
+      return out.includes('isolated-pty-ok');
+    }, 'rendered terminal output');
+
+    // Keep terminal open for the visual screenshot before verifying clean teardown!
+    await page.screenshot({ path: join(directory, 'terminal.png') });
+
+    await page.locator('button[data-action="close-terminal"]').click();
+    await page.locator('button[data-action="open-terminal"]').waitFor({ state: 'visible' });
 
     assert.equal(service.provider.requests.length, requestsBefore, 'terminal operation must not invoke the model');
     assert.deepEqual(await page.evaluate(() => window.terminalStyleViolations), [], 'terminal blocked by product CSP');
-    await page.screenshot({ path: join(directory, 'terminal.png') });
     await disconnectBrowser(page);
     assert.deepEqual(errors, []);
     await writeFile(

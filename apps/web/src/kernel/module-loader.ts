@@ -48,10 +48,17 @@ export function readBootManifestFromDocument(doc: Document = document): WebBootM
   return parsed;
 }
 
+interface LoadedModuleRecord {
+  abi: WebModuleAbi;
+  entrySha256: string;
+  styleUrls: string[];
+}
+
 export class GovernedModuleLoader {
   readonly #cjsRegistry = new Map<string, unknown>();
-  readonly #loadedModuleIds = new Set<string>();
+  readonly #loadedModules = new Map<string, LoadedModuleRecord>();
   readonly #styleElements = new Map<string, HTMLLinkElement>();
+  #bootedTrustedInlineStyles: boolean | null = null;
   readonly state = createStore<{
     revision: string | null;
     loadedModules: string[];
@@ -88,10 +95,33 @@ export class GovernedModuleLoader {
     manifest: WebBootManifest,
     onReloadRequired: () => void = () => location.reload(),
   ): Promise<void> {
-    if (manifest.reload_required) {
-      this.state.setState(prev => ({ ...prev, reloadRequired: true }));
-      onReloadRequired();
-      return;
+    const prevRevision = this.state.getSnapshot().revision;
+    if (prevRevision !== null && prevRevision !== manifest.revision) {
+      const nextById = new Map(manifest.modules.map(m => [m.id, m]));
+      let incompatibleTransition =
+        manifest.reload_required ||
+        (this.#bootedTrustedInlineStyles !== null &&
+          this.#bootedTrustedInlineStyles !== manifest.trusted_inline_styles);
+      if (!incompatibleTransition) {
+        for (const [id, prevMod] of this.#loadedModules) {
+          const nextMod = nextById.get(id);
+          if (
+            !nextMod ||
+            nextMod.abi !== prevMod.abi ||
+            nextMod.entry_sha256 !== prevMod.entrySha256 ||
+            nextMod.style_urls.length !== prevMod.styleUrls.length ||
+            nextMod.style_urls.some((url, idx) => url !== prevMod.styleUrls[idx])
+          ) {
+            incompatibleTransition = true;
+            break;
+          }
+        }
+      }
+      if (incompatibleTransition) {
+        this.state.setState(prev => ({ ...prev, reloadRequired: true }));
+        onReloadRequired();
+        return;
+      }
     }
 
     const hasCjsModules = manifest.modules.some(m => m.abi === "rsi-cjs-v1");
@@ -100,7 +130,7 @@ export class GovernedModuleLoader {
     }
 
     for (const mod of manifest.modules) {
-      if (this.#loadedModuleIds.has(mod.id)) continue;
+      if (this.#loadedModules.has(mod.id)) continue;
       for (const styleUrl of mod.style_urls) {
         this.#ensureStylesheet(`${mod.id}:${styleUrl}`, styleUrl);
       }
@@ -114,12 +144,17 @@ export class GovernedModuleLoader {
       } else {
         await this.#loadScriptElement(mod.entry_url);
       }
-      this.#loadedModuleIds.add(mod.id);
+      this.#loadedModules.set(mod.id, {
+        abi: mod.abi,
+        entrySha256: mod.entry_sha256,
+        styleUrls: [...mod.style_urls],
+      });
     }
 
+    this.#bootedTrustedInlineStyles = manifest.trusted_inline_styles;
     this.state.setState({
       revision: manifest.revision,
-      loadedModules: [...this.#loadedModuleIds],
+      loadedModules: [...this.#loadedModules.keys()],
       reloadRequired: false,
     });
   }

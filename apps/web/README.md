@@ -2,13 +2,13 @@
 
 The Web package supplies the shared zero-WASM RSIversi browser and Desktop
 launcher and workbench bundle, authenticating either local launch tickets or
-configured Serve device receipts against the native [Serve gateway](../serve/README.md)
+configured Serve device receipts against the native [Serve listener](../serve/README.md)
 and transitioning directly into the in-process `/document/` workbench over
-`/api` and `/api/remote.mux`.
+`/api/v2/mux` and `/api/v2/upload`.
 The [runtime contract](docs/runtime.md) owns bundle assembly, launch-ticket
 bootstrap and Desktop bridge integration. [Presentation](docs/presentation.md)
 owns layout, interaction and the graphical brand; [renderer hosting](docs/renderers.md)
-owns `WebBootGraph` client module mounting and disposal.
+owns [`WebModuleGraph`](../../crates/rsi/web-assets/README.md) client module mounting and disposal.
 [Document persistence](docs/persistence.md) owns lightweight browser view
 preferences without IndexedDB draft journals.
 

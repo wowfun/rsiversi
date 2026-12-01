@@ -35,36 +35,6 @@ export class Store<S> implements ReadableStore<S> {
       this.#listeners.delete(listener);
     };
   };
-
-  select<T>(selector: (state: S) => T, isEqual: (a: T, b: T) => boolean = Object.is): ReadableStore<T> {
-    let cachedState = this.#state;
-    let cachedSlice = selector(cachedState);
-    return {
-      getSnapshot: () => {
-        const current = this.#state;
-        if (!Object.is(current, cachedState)) {
-          const nextSlice = selector(current);
-          cachedState = current;
-          if (!isEqual(cachedSlice, nextSlice)) {
-            cachedSlice = nextSlice;
-          }
-        }
-        return cachedSlice;
-      },
-      subscribe: (listener: Listener) => {
-        let lastObserved = cachedSlice;
-        return this.subscribe(() => {
-          const next = selector(this.#state);
-          if (!isEqual(lastObserved, next)) {
-            lastObserved = next;
-            cachedSlice = next;
-            cachedState = this.#state;
-            listener();
-          }
-        });
-      },
-    };
-  }
 }
 
 export function createStore<S>(initial: S): Store<S> {

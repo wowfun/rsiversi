@@ -1,6 +1,6 @@
-import { MuxClient, randomHex, sha256Hex } from "../kernel/mux-client.ts";
+import { MuxCallError, MuxClient, randomHex, sha256Hex } from "../kernel/mux-client.ts";
 import { createStore } from "../kernel/store.ts";
-import { publishFileAttachment, type PublishedMediaAttachment } from "../kernel/streaming-upload.ts";
+import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
 import {
   LiveTurnReconciler,
   ModelLiveDecoder,
@@ -13,6 +13,8 @@ export interface WorkspaceItem {
   id: string;
   name: string;
   path: string;
+  locationKind: "local" | "ssh";
+  sshTarget?: string;
 }
 
 export interface SessionSummaryItem {
@@ -50,9 +52,16 @@ export interface PendingApprovalItem {
   requestSha256?: string;
 }
 
+export interface PendingQuestionPrompt {
+  id: string;
+  header?: string;
+  prompt: string;
+  options: string[];
+}
+
 export interface PendingQuestionItem {
   id: string;
-  prompt: string;
+  questions: PendingQuestionPrompt[];
 }
 
 export interface WorkspaceTreeEntry {
@@ -61,6 +70,37 @@ export interface WorkspaceTreeEntry {
   hexPath: string;
   kind: "file" | "directory";
 }
+
+export interface ReviewChangedFile {
+  path: string;
+  previousPath?: string;
+  added: number;
+  removed: number;
+}
+
+export interface ProfileLeafItem {
+  leaf: string;
+  plugin: string;
+  enabled: boolean;
+  effectiveEnabled: boolean;
+  canEnable: boolean;
+  canDisable: boolean;
+}
+
+export interface TaskSummaryItem {
+  id: string;
+  kind: "reminder" | "workflow";
+  label: string;
+  status: string;
+}
+
+export interface ExportResultSnapshot {
+  format: "markdown" | "json";
+  sha256: string;
+  text: string;
+}
+
+export type SandboxMode = "" | "read-only" | "workspace-write" | "danger-full-access";
 
 export interface WorkbenchModelState {
   connected: boolean;
@@ -72,21 +112,27 @@ export interface WorkbenchModelState {
   activeHeaderKey: string | null;
   activeSessionRunning: boolean;
   viewMode: "chat" | "trajectory";
-  sandboxMode: "read_only" | "workspace_write" | "danger_full_access";
+  sandboxMode: SandboxMode;
   selectedModel: string;
   entries: ConversationEntry[];
-  pendingAttachments: PublishedMediaAttachment[];
+  pendingAttachments: PublishedFileRef[];
   uploadingCount: number;
   approvals: PendingApprovalItem[];
   questions: PendingQuestionItem[];
   workspaceFiles: WorkspaceTreeEntry[];
   autocompleteSuggestions: string[];
   reviewStatus: "idle" | "ready" | "expired";
+  reviewFiles: ReviewChangedFile[];
   reviewFile: string | null;
   reviewHunks: ParsedDiffHunk[];
+  terminalOpen: boolean;
   terminalOutput: string;
-  nodeExecutablePath: string;
-  enabledPluginBundles: string[];
+  tasks: TaskSummaryItem[];
+  writableRoot: string | null;
+  writableProfiles: string[];
+  selectedProfile: string | null;
+  profileLeaves: ProfileLeafItem[];
+  lastExport: ExportResultSnapshot | null;
   lastError: string | null;
 }
 
@@ -96,8 +142,8 @@ const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
 const REVIEW_API = "rsi-workspace-review-api/6";
 const CONFIG_API = "rsi-configuration-api/6";
-const NAV_API = "rsi-navigation-api/10";
 
+const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 
 function decodeHexPath(hexStr: string): string {
@@ -109,6 +155,18 @@ function decodeHexPath(hexStr: string): string {
     bytes[i] = Number.parseInt(hexStr.slice(i * 2, i * 2 + 2), 16);
   }
   return utf8Decoder.decode(bytes);
+}
+
+export async function computeWorkspaceKey(ws: Pick<WorkspaceItem, "path" | "locationKind" | "sshTarget">): Promise<string> {
+  if (ws.locationKind === "ssh" && ws.sshTarget) {
+    const prefix = utf8Encoder.encode(`ssh\0${ws.sshTarget}\0`);
+    const pathBytes = utf8Encoder.encode(ws.path);
+    const combined = new Uint8Array(prefix.byteLength + pathBytes.byteLength);
+    combined.set(prefix, 0);
+    combined.set(pathBytes, prefix.byteLength);
+    return sha256Hex(combined);
+  }
+  return sha256Hex(utf8Encoder.encode(ws.path));
 }
 
 function decodeSettledAttempt(attempt: unknown): { text: string; reasoning: string } {
@@ -145,39 +203,53 @@ function parseFactIntoEntries(
   seenTurnsWithUserText: Set<string>,
   reconciler: LiveTurnReconciler,
   durableHorizon: number,
-): void {
+): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; sawInteractionHint: boolean } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
   const kind = String(factBody.type ?? "");
   const turnId = typeof factBody.turn_id === "string" ? factBody.turn_id : undefined;
 
-  if (kind === "turn_accepted" && typeof factBody.text === "string") {
-    if (turnId) seenTurnsWithUserText.add(turnId);
-    entries.push({
-      id: `user-${seq}`,
-      role: "user",
-      turnId,
-      factSeq: seq,
-      text: factBody.text,
-    });
-  } else if (kind === "input_message_claimed" && Array.isArray(factBody.content)) {
-    if (turnId && seenTurnsWithUserText.has(turnId)) return;
-    const textParts: string[] = [];
-    for (const block of factBody.content as Array<Record<string, unknown>>) {
-      if (block?.kind === "text" && typeof block.text === "string") {
-        textParts.push(block.text);
-      }
-    }
-    const joined = textParts.join("\n").trim();
-    if (joined) {
+  let sawTurnAccepted = false;
+  let sawTurnTerminal = false;
+  let sawInteractionHint = false;
+
+  if (kind === "turn_accepted") {
+    sawTurnAccepted = true;
+    if (typeof factBody.text === "string" && factBody.text.length > 0) {
       if (turnId) seenTurnsWithUserText.add(turnId);
       entries.push({
         id: `user-${seq}`,
         role: "user",
         turnId,
         factSeq: seq,
-        text: joined,
+        text: factBody.text,
       });
+    }
+  } else if (kind === "input_message_claimed" && Array.isArray(factBody.content)) {
+    sawTurnAccepted = true;
+    if (!turnId || !seenTurnsWithUserText.has(turnId)) {
+      const textParts: string[] = [];
+      for (const block of factBody.content as Array<Record<string, unknown>>) {
+        const blockType = block?.type ?? block?.kind;
+        if (blockType === "text" && typeof block.text === "string") {
+          textParts.push(block.text);
+        } else if (blockType === "file") {
+          const fileObj = (block.file ?? block) as Record<string, unknown>;
+          const fileName = String(fileObj.name ?? fileObj.filename ?? "attachment");
+          textParts.push(`[${fileName}]`);
+        }
+      }
+      const joined = textParts.join("\n").trim();
+      if (joined) {
+        if (turnId) seenTurnsWithUserText.add(turnId);
+        entries.push({
+          id: `user-${seq}`,
+          role: "user",
+          turnId,
+          factSeq: seq,
+          text: joined,
+        });
+      }
     }
   } else if (kind === "model_attempt_settled") {
     const effectId = String(factBody.effect_id ?? `eff-${seq}`);
@@ -186,10 +258,7 @@ function parseFactIntoEntries(
       typeof factBody.summary_text === "string"
         ? { text: factBody.summary_text, reasoning: "" }
         : decodeSettledAttempt(factBody.attempt);
-    reconciler.applyDurableTurn(
-      { turnId: tId, effectId, settledFactSeq: seq, text: decoded.text },
-      Math.max(durableHorizon, seq),
-    );
+    reconciler.markDurableSettled(effectId, Math.max(durableHorizon, seq));
     if (decoded.text || decoded.reasoning) {
       entries.push({
         id: `assistant-${effectId}`,
@@ -201,7 +270,10 @@ function parseFactIntoEntries(
         reasoning: decoded.reasoning || undefined,
       });
     }
-  } else if (kind === "tool_result" || kind === "tool_contexts_claimed") {
+  } else if (kind === "tool_intent" || kind === "tool_started") {
+    sawInteractionHint = true;
+  } else if (kind === "tool_result" || kind === "tool_rejected") {
+    sawInteractionHint = true;
     if (kind === "tool_result") {
       entries.push({
         id: `tool-${seq}`,
@@ -212,7 +284,127 @@ function parseFactIntoEntries(
         text: JSON.stringify(factBody.result ?? {}),
       });
     }
+  } else if (kind === "turn_terminal") {
+    sawTurnTerminal = true;
+    sawInteractionHint = true;
   }
+
+  return { sawTurnAccepted, sawTurnTerminal, sawInteractionHint };
+}
+
+export function stripTerminalAnsiChunk(
+  pending: string,
+  incoming: string,
+): { visible: string; pending: string } {
+  const src = pending ? pending + incoming : incoming;
+  const n = src.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    const code = src.charCodeAt(i);
+    if (code === 0x1b) {
+      if (i + 1 >= n) {
+        return { visible: out, pending: n - i <= 16_384 ? src.slice(i) : "" };
+      }
+      const next = src.charCodeAt(i + 1);
+      if (next === 0x5b) {
+        let j = i + 2;
+        while (j < n && src.charCodeAt(j) >= 0x20 && src.charCodeAt(j) <= 0x3f) {
+          j += 1;
+        }
+        if (j >= n) {
+          return { visible: out, pending: n - i <= 16_384 ? src.slice(i) : "" };
+        }
+        i = j + 1;
+        continue;
+      }
+      if (next === 0x5d || next === 0x50 || next === 0x58 || next === 0x5e || next === 0x5f) {
+        let j = i + 2;
+        let terminated = false;
+        while (j < n) {
+          const c = src.charCodeAt(j);
+          if (c === 0x07 && next === 0x5d) {
+            i = j + 1;
+            terminated = true;
+            break;
+          }
+          if (c === 0x1b) {
+            if (j + 1 >= n) break;
+            if (src.charCodeAt(j + 1) === 0x5c) {
+              i = j + 2;
+              terminated = true;
+              break;
+            }
+            i = j;
+            terminated = true;
+            break;
+          }
+          j += 1;
+        }
+        if (!terminated) {
+          return { visible: out, pending: n - i <= 65_536 ? src.slice(i) : "" };
+        }
+        continue;
+      }
+      if (next === 0x28 || next === 0x29 || next === 0x23 || next === 0x2a || next === 0x2b) {
+        if (i + 2 >= n) {
+          return { visible: out, pending: src.slice(i) };
+        }
+        i += 3;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    if (code === 0x0d) {
+      if (i + 1 >= n) {
+        return { visible: out, pending: "\r" };
+      }
+      if (src.charCodeAt(i + 1) === 0x0a) {
+        out += "\n";
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if ((code < 0x20 && code !== 0x0a && code !== 0x09) || code === 0x7f) {
+      i += 1;
+      continue;
+    }
+    let end = i + 1;
+    while (end < n) {
+      const c = src.charCodeAt(end);
+      if (c === 0x1b || c === 0x0d || (c < 0x20 && c !== 0x0a && c !== 0x09) || c === 0x7f) {
+        break;
+      }
+      end += 1;
+    }
+    out += src.slice(i, end);
+    i = end;
+  }
+
+  return { visible: out, pending: "" };
+}
+
+interface ActiveTerminalBinding {
+  sessionId: string;
+  key: string;
+  terminalId: string;
+  attachmentId: string;
+  epoch: number;
+  streamEpoch: number;
+  cursor: number;
+  sequence: number;
+  ansiPending: string;
+}
+
+interface UncertainSubmission {
+  sessionId: string;
+  messageId: string;
+  text: string;
+  attachmentIds: string;
 }
 
 export class WorkbenchController {
@@ -227,7 +419,7 @@ export class WorkbenchController {
     activeHeaderKey: null,
     activeSessionRunning: false,
     viewMode: "chat",
-    sandboxMode: "workspace_write",
+    sandboxMode: "",
     selectedModel: "deepseek/deepseek-chat",
     entries: [],
     pendingAttachments: [],
@@ -237,23 +429,44 @@ export class WorkbenchController {
     workspaceFiles: [],
     autocompleteSuggestions: [],
     reviewStatus: "idle",
+    reviewFiles: [],
     reviewFile: null,
     reviewHunks: [],
+    terminalOpen: false,
     terminalOutput: "",
-    nodeExecutablePath: "",
-    enabledPluginBundles: [],
+    tasks: [],
+    writableRoot: null,
+    writableProfiles: [],
+    selectedProfile: null,
+    profileLeaves: [],
+    lastExport: null,
     lastError: null,
   });
 
+  #selectionSeq = 0;
+  #localDrafts = new Map<string, SessionSummaryItem>();
   #liveDecoder = new ModelLiveDecoder();
   #reconciler = new LiveTurnReconciler();
   #seenUserTurns = new Set<string>();
   #sessionUnsubs: Array<() => void> = [];
+  #terminal: ActiveTerminalBinding | null = null;
+  #uncertainSubmission: UncertainSubmission | null = null;
+  #wasDisconnected = false;
 
   constructor(mux: MuxClient = new MuxClient()) {
     this.mux = mux;
     this.mux.onStatusChange(connected => {
+      const prevConnected = this.store.getSnapshot().connected;
       this.store.setState(s => ({ ...s, connected }));
+      if (!connected) {
+        this.#wasDisconnected = true;
+      } else if (this.#wasDisconnected && !prevConnected) {
+        this.#wasDisconnected = false;
+        const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+        if (activeSessionId) {
+          void this.selectSession(activeSessionId, activeHeaderKey);
+        }
+      }
     });
   }
 
@@ -281,6 +494,8 @@ export class WorkbenchController {
         );
         if (Array.isArray(listRes)) {
           records = listRes as Array<Record<string, unknown>>;
+        } else if (Array.isArray((listRes as { records?: unknown })?.records)) {
+          records = (listRes as { records: Array<Record<string, unknown>> }).records;
         } else if (Array.isArray((listRes as { items?: unknown })?.items)) {
           records = (listRes as { items: Array<Record<string, unknown>> }).items;
         } else if (Array.isArray((listRes as { workspaces?: unknown })?.workspaces)) {
@@ -299,29 +514,62 @@ export class WorkbenchController {
             records = [defWs];
           }
         } catch {
-          // Non-fatal in mock test harnesses without workspace-default.
+          // Non-fatal in isolated harnesses without workspace-default.
         }
       }
       if (records.length > 0) {
         const parsed: WorkspaceItem[] = records.map(r => {
           const coords = (r.coordinates ?? {}) as Record<string, unknown>;
+          const loc = (coords.location ?? {}) as Record<string, unknown>;
           const path = String(coords.path ?? r.path ?? "/");
+          const isSsh = loc.kind === "ssh";
           return {
             id: String(r.id ?? path),
             name: String(r.name ?? (path.split(/[\\/]/).filter(Boolean).pop() || path)),
             path,
+            locationKind: isSsh ? "ssh" : "local",
+            sshTarget: isSsh && typeof loc.target === "string" ? loc.target : undefined,
           };
         });
-        this.store.setState(s => ({
-          ...s,
-          workspaces: parsed,
-          activeWorkspaceId: s.activeWorkspaceId ?? parsed[0]!.id,
-          activeWorkspace:
-            parsed.find(w => w.id === s.activeWorkspaceId)?.path ?? parsed[0]!.path,
-        }));
+        this.store.setState(s => {
+          const selected = parsed.find(w => w.id === s.activeWorkspaceId) ?? parsed[0]!;
+          return {
+            ...s,
+            workspaces: parsed,
+            activeWorkspaceId: selected.id,
+            activeWorkspace: selected.path,
+          };
+        });
       }
     } catch {
-      // Keep default workspace state on mock transports.
+      // Preserve existing workspace state on mock transports.
+    }
+  }
+
+  selectWorkspace(workspaceId: string): void {
+    const snap = this.store.getSnapshot();
+    const ws = snap.workspaces.find(w => w.id === workspaceId);
+    if (!ws) return;
+    this.store.setState(s => ({
+      ...s,
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws.path,
+    }));
+    const matching = snap.sessions.find(s => s.workspaceId === ws.id || s.cwd === ws.path);
+    if (matching) {
+      void this.selectSession(matching.sessionId, matching.headerKey ?? null);
+    } else {
+      this.#selectionSeq += 1;
+      this.#disposeSessionStreams();
+      this.store.setState(s => ({
+        ...s,
+        activeSessionId: null,
+        activeHeaderKey: null,
+        activeSessionRunning: false,
+        entries: [],
+        approvals: [],
+        questions: [],
+      }));
     }
   }
 
@@ -360,11 +608,19 @@ export class WorkbenchController {
           updatedAtMs: Number(raw.last_activity_ms ?? header.created_at_ms ?? Date.now()),
         };
       });
+      const seenIds = new Set(items.map(i => i.sessionId));
+      for (const id of seenIds) {
+        this.#localDrafts.delete(id);
+      }
+      const pendingDrafts = [...this.#localDrafts.values()].sort(
+        (a, b) => b.updatedAtMs - a.updatedAtMs,
+      );
+      const merged = [...pendingDrafts, ...items];
       this.store.setState(s => ({
         ...s,
-        sessions: items,
+        sessions: merged,
         activeSessionRunning:
-          items.find(i => i.sessionId === s.activeSessionId)?.running ?? s.activeSessionRunning,
+          merged.find(i => i.sessionId === s.activeSessionId)?.running ?? s.activeSessionRunning,
       }));
     } catch (err) {
       this.store.setState(s => ({
@@ -374,17 +630,27 @@ export class WorkbenchController {
     }
   }
 
-  async createSession(workspaceIdOverride?: string): Promise<string | null> {
+  async createSession(
+    workspaceIdOverride?: string,
+    fork?: Record<string, unknown> | null,
+  ): Promise<string | null> {
     let wsId = workspaceIdOverride ?? this.store.getSnapshot().activeWorkspaceId;
     if (!wsId) {
       await this.refreshWorkspaces();
       wsId = this.store.getSnapshot().activeWorkspaceId;
     }
+    if (!wsId) {
+      this.store.setState(s => ({ ...s, lastError: "No registered workspace available" }));
+      return null;
+    }
     const freshSessionId = `sess_${randomHex(16)}`;
     try {
-      const payload = wsId
-        ? { workspace_id: wsId, session_id: freshSessionId, agent_preset_id: null }
-        : { workspace_id: "default", session_id: freshSessionId, agent_preset_id: null };
+      const payload: Record<string, unknown> = {
+        workspace_id: wsId,
+        session_id: freshSessionId,
+        agent_preset_id: null,
+        ...(fork ? { fork } : {}),
+      };
       const res = await this.mux.call<Record<string, unknown>>(
         `/api/v2/${SESSION_API}/session/create/12/mutation`,
         payload,
@@ -397,11 +663,29 @@ export class WorkbenchController {
           (res?.creation as Record<string, unknown>)?.session_id ??
           freshSessionId,
       );
-      let headerKey: string | null =
+      const headerKey: string | null =
         typeof (res?.target as Record<string, unknown>)?.header_key === "string"
           ? String((res.target as Record<string, unknown>).header_key)
           : null;
       if (sessionId) {
+        const snap = this.store.getSnapshot();
+        const draftItem: SessionSummaryItem = {
+          sessionId,
+          headerKey: headerKey ?? undefined,
+          title: sessionId.slice(0, 14) || "Session",
+          cwd: snap.activeWorkspace || "/",
+          workspaceId: wsId,
+          running: false,
+          attention: false,
+          parentSessionId:
+            typeof fork?.source_session_id === "string" ? fork.source_session_id : undefined,
+          updatedAtMs: Date.now(),
+        };
+        this.#localDrafts.set(sessionId, draftItem);
+        this.store.setState(s => ({
+          ...s,
+          sessions: [draftItem, ...s.sessions.filter(i => i.sessionId !== sessionId)],
+        }));
         await this.selectSession(sessionId, headerKey);
         await this.refreshRecentSessions();
       }
@@ -413,6 +697,16 @@ export class WorkbenchController {
       }));
       return null;
     }
+  }
+
+  async forkThroughTurn(turnId: string): Promise<string | null> {
+    const { activeSessionId, activeWorkspaceId } = this.store.getSnapshot();
+    if (!activeSessionId || !turnId) return null;
+    return this.createSession(activeWorkspaceId ?? undefined, {
+      source_session_id: activeSessionId,
+      point: { kind: "through_turn", turn_id: turnId },
+      turns: "all",
+    });
   }
 
   async resolveHeaderKey(sessionId: string): Promise<string | null> {
@@ -431,24 +725,48 @@ export class WorkbenchController {
   }
 
   async selectSession(sessionId: string, headerKey: string | null = null): Promise<void> {
+    const seq = ++this.#selectionSeq;
     this.#disposeSessionStreams();
-    this.#liveDecoder = new ModelLiveDecoder();
-    this.#reconciler = new LiveTurnReconciler();
-    this.#seenUserTurns.clear();
+    const liveDecoder = new ModelLiveDecoder();
+    const reconciler = new LiveTurnReconciler();
+    const seenUserTurns = new Set<string>();
+    this.#liveDecoder = liveDecoder;
+    this.#reconciler = reconciler;
+    this.#seenUserTurns = seenUserTurns;
 
-    const resolvedHeaderKey = headerKey ?? (await this.resolveHeaderKey(sessionId));
+    if (this.#terminal && this.#terminal.sessionId !== sessionId) {
+      this.#terminal = null;
+    }
 
     this.store.setState(s => ({
       ...s,
       activeSessionId: sessionId,
-      activeHeaderKey: resolvedHeaderKey,
+      activeHeaderKey: headerKey,
       entries: [],
       approvals: [],
       questions: [],
+      terminalOpen: Boolean(this.#terminal && this.#terminal.sessionId === sessionId),
+      terminalOutput: this.#terminal?.sessionId === sessionId ? s.terminalOutput : "",
     }));
 
-    const durableSeq = await this.loadSessionHistory(sessionId, resolvedHeaderKey);
-    void this.refreshInteractions(sessionId, resolvedHeaderKey);
+    const resolvedHeaderKey = headerKey ?? (await this.resolveHeaderKey(sessionId));
+    if (seq !== this.#selectionSeq) return;
+
+    this.store.setState(s => ({
+      ...s,
+      activeHeaderKey: resolvedHeaderKey,
+    }));
+
+    const durableSeq = await this.loadSessionHistory(
+      sessionId,
+      resolvedHeaderKey,
+      seq,
+      seenUserTurns,
+      reconciler,
+    );
+    if (seq !== this.#selectionSeq) return;
+
+    void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
 
     if (this.mux.connected && resolvedHeaderKey) {
       const target = { session_id: sessionId, header_key: resolvedHeaderKey };
@@ -457,50 +775,70 @@ export class WorkbenchController {
         { target, input: null },
         {
           onItem: wrapper => {
+            if (seq !== this.#selectionSeq) return;
             const page = (wrapper?.body ?? wrapper) as ModelLivePage;
-            const snapshot = this.#liveDecoder.push(page);
+            const snapshot = liveDecoder.push(page);
             if (snapshot) {
-              this.#reconciler.applyLiveSnapshot(snapshot);
-              this.#syncReconciledLiveEntries(snapshot.status.state === "streaming");
+              reconciler.applyLiveSnapshot(snapshot);
+              this.#syncReconciledLiveEntries(snapshot.status.state === "streaming", reconciler);
             }
           },
           onError: () => {
-            this.#liveDecoder.resetForReconnect();
+            if (seq !== this.#selectionSeq) return;
+            liveDecoder.resetForReconnect();
           },
         },
       );
       const unsubObserve = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
         `/api/v2/${SESSION_API}/session/observe/10/stream`,
-        { target, input: { after_control_seq: 0, after_fact_seq: durableSeq } },
+        { target, input: { control_seq: 0, fact_seq: durableSeq } },
         {
           onItem: wrapper => {
+            if (seq !== this.#selectionSeq) return;
             const obs = (wrapper?.body ?? wrapper) as Record<string, unknown>;
             if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
               const horizon = Number(obs.durable_fact_seq ?? 0);
               const added: ConversationEntry[] = [];
-              parseFactIntoEntries(
+              const signals = parseFactIntoEntries(
                 obs.fact as Record<string, unknown>,
                 added,
-                this.#seenUserTurns,
-                this.#reconciler,
+                seenUserTurns,
+                reconciler,
                 horizon,
               );
-              if (added.length > 0) {
+              if (signals.sawInteractionHint) {
+                void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
+              }
+              if (added.length > 0 || signals.sawTurnTerminal || signals.sawTurnAccepted) {
                 this.store.setState(s => {
                   const existingIds = new Set(s.entries.map(e => e.id));
                   const filtered = s.entries.filter(
-                    e => !e.streaming && !(e.id.startsWith("optimistic-") && added.some(a => a.role === "user")),
+                    e =>
+                      !e.streaming &&
+                      !(e.id.startsWith("optimistic-") && added.some(a => a.role === "user")),
                   );
                   const fresh = added.filter(a => !existingIds.has(a.id));
+                  const running = signals.sawTurnTerminal
+                    ? false
+                    : signals.sawTurnAccepted
+                      ? true
+                      : s.activeSessionRunning;
                   return {
                     ...s,
-                    activeSessionRunning: false,
+                    activeSessionRunning: running,
                     entries: [...filtered, ...fresh],
                   };
                 });
-                this.#syncReconciledLiveEntries(false);
+                this.#syncReconciledLiveEntries(false, reconciler);
+                if (signals.sawTurnTerminal) {
+                  void this.refreshRecentSessions();
+                }
               }
             }
+          },
+          onError: err => {
+            if (seq !== this.#selectionSeq || err.kind === "disconnected") return;
+            this.store.setState(s => ({ ...s, lastError: err.message }));
           },
         },
       );
@@ -508,7 +846,13 @@ export class WorkbenchController {
     }
   }
 
-  async loadSessionHistory(sessionId: string, headerKey: string | null): Promise<number> {
+  async loadSessionHistory(
+    sessionId: string,
+    headerKey: string | null,
+    expectedSeq = this.#selectionSeq,
+    seenUserTurns = this.#seenUserTurns,
+    reconciler = this.#reconciler,
+  ): Promise<number> {
     try {
       const target = headerKey
         ? { session_id: sessionId, header_key: headerKey }
@@ -517,23 +861,31 @@ export class WorkbenchController {
         `/api/v2/${SESSION_API}/session/history/7/read`,
         { target, input: { before: null, limit: 128 } },
       );
+      if (expectedSeq !== this.#selectionSeq) return 0;
       const body = (page?.body ?? page) as Record<string, unknown>;
       const facts = (body?.facts ?? []) as Array<Record<string, unknown>>;
       const durableSeq = Number(body?.durable_seq ?? 0);
       const entries: ConversationEntry[] = [];
 
+      let running = false;
       for (const f of facts) {
-        parseFactIntoEntries(f, entries, this.#seenUserTurns, this.#reconciler, durableSeq);
+        const sig = parseFactIntoEntries(f, entries, seenUserTurns, reconciler, durableSeq);
+        if (sig.sawTurnAccepted) running = true;
+        if (sig.sawTurnTerminal) running = false;
       }
 
-      this.store.setState(s => ({ ...s, entries }));
+      this.store.setState(s => ({ ...s, entries, activeSessionRunning: running }));
       return durableSeq;
     } catch {
       return 0;
     }
   }
 
-  async refreshInteractions(sessionId: string, headerKey: string | null): Promise<void> {
+  async refreshInteractions(
+    sessionId: string,
+    headerKey: string | null,
+    expectedSeq = this.#selectionSeq,
+  ): Promise<void> {
     if (!headerKey) return;
     const target = { session_id: sessionId, header_key: headerKey };
     try {
@@ -551,31 +903,41 @@ export class WorkbenchController {
           )
           .catch(() => null),
       ]);
-      const approvals: PendingApprovalItem[] = (appRes?.body ?? []).map(a => ({
-        id: String(a.id ?? ""),
-        ownerSessionId: typeof a.session_id === "string" ? a.session_id : sessionId,
-        toolName: String(a.tool_name ?? a.tool ?? "tool"),
-        summary: String(a.reason ?? a.summary ?? JSON.stringify(a)),
-      }));
-      const questions: PendingQuestionItem[] = (qRes?.body ?? []).map(q => ({
-        id: String(q.id ?? ""),
-        prompt: String(q.question ?? q.prompt ?? ""),
-      }));
+      if (expectedSeq !== this.#selectionSeq) return;
+      const approvals: PendingApprovalItem[] = (appRes?.body ?? []).map(a => {
+        const review = (a.review ?? {}) as Record<string, unknown>;
+        return {
+          id: String(a.id ?? ""),
+          ownerSessionId: typeof a.session_id === "string" ? a.session_id : sessionId,
+          toolName: String(a.tool_name ?? review.tool ?? a.tool ?? "tool"),
+          summary: String(a.reason ?? a.summary ?? JSON.stringify(a)),
+        };
+      });
+      const questions: PendingQuestionItem[] = (qRes?.body ?? []).map(q => {
+        const rawQuestions = Array.isArray(q.questions)
+          ? (q.questions as Array<Record<string, unknown>>)
+          : [{ id: "q1", prompt: String(q.question ?? q.prompt ?? ""), options: [] }];
+        return {
+          id: String(q.id ?? ""),
+          questions: rawQuestions.map((item, idx) => ({
+            id: String(item.id ?? `q${idx + 1}`),
+            header: typeof item.header === "string" ? item.header : undefined,
+            prompt: String(item.prompt ?? item.question ?? ""),
+            options: Array.isArray(item.options) ? item.options.map(String) : [],
+          })),
+        };
+      });
       this.store.setState(s => ({ ...s, approvals, questions }));
     } catch {
       // Optional interaction poll.
     }
   }
 
-  async answerApproval(approvalId: string, approved: boolean): Promise<void> {
+  async answerApproval(approvalId: string, approved: boolean): Promise<boolean> {
     const { activeSessionId, activeHeaderKey, approvals } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) return;
+    if (!activeSessionId || !activeHeaderKey) return false;
     const item = approvals.find(a => a.id === approvalId);
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
-    this.store.setState(s => ({
-      ...s,
-      approvals: s.approvals.filter(a => a.id !== approvalId),
-    }));
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/answer-approval/1/mutation`, {
         target,
@@ -585,40 +947,56 @@ export class WorkbenchController {
           decision: approved ? "allow_once" : "deny",
         },
       });
+      this.store.setState(s => ({
+        ...s,
+        approvals: s.approvals.filter(a => a.id !== approvalId),
+      }));
+      return true;
     } catch (err) {
       this.store.setState(s => ({
         ...s,
         lastError: String(err instanceof Error ? err.message : err),
       }));
+      return false;
     }
   }
 
-  async answerQuestion(questionId: string, answerText: string): Promise<void> {
+  async answerQuestion(questionId: string, answers: string[]): Promise<boolean> {
     const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) return;
+    if (!activeSessionId || !activeHeaderKey) return false;
+    const cleaned = answers.map(a => a.trim());
+    if (cleaned.length === 0 || cleaned.some(a => a.length === 0)) {
+      this.store.setState(s => ({ ...s, lastError: "Please answer every question before submitting." }));
+      return false;
+    }
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
-    this.store.setState(s => ({
-      ...s,
-      questions: s.questions.filter(q => q.id !== questionId),
-    }));
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/answer-question/2/mutation`, {
         target,
         input: {
           id: questionId,
-          answer: { kind: "text", text: answerText },
+          answer: { answers: cleaned },
         },
       });
+      this.store.setState(s => ({
+        ...s,
+        questions: s.questions.filter(q => q.id !== questionId),
+      }));
+      return true;
     } catch (err) {
       this.store.setState(s => ({
         ...s,
         lastError: String(err instanceof Error ? err.message : err),
       }));
+      return false;
     }
   }
 
-  #syncReconciledLiveEntries(isStreaming: boolean): void {
-    const liveMsgs = this.#reconciler.visibleMessages().filter(m => m.source === "live");
+  #syncReconciledLiveEntries(
+    isStreaming: boolean,
+    reconciler: LiveTurnReconciler = this.#reconciler,
+  ): void {
+    const liveMsgs = reconciler.visibleLiveMessages();
     this.store.setState(s => {
       const durableOnly = s.entries.filter(e => !e.streaming);
       const liveEntries: ConversationEntry[] = liveMsgs.map(m => ({
@@ -632,23 +1010,25 @@ export class WorkbenchController {
       }));
       return {
         ...s,
-        activeSessionRunning: isStreaming || liveEntries.length > 0,
+        activeSessionRunning: isStreaming || liveEntries.length > 0 || s.activeSessionRunning,
         entries: [...durableOnly, ...liveEntries],
       };
     });
   }
 
-  async submitPrompt(text: string): Promise<void> {
+  async submitPrompt(text: string): Promise<{ restoreText?: string }> {
     const trimmed = text.trim();
     const snap = this.store.getSnapshot();
-    if (!trimmed && snap.pendingAttachments.length === 0) return;
+    if (!trimmed && snap.pendingAttachments.length === 0) return {};
 
     let { activeSessionId, activeHeaderKey } = snap;
     if (!activeSessionId) {
       activeSessionId = await this.createSession();
       activeHeaderKey = this.store.getSnapshot().activeHeaderKey;
     }
-    if (!activeSessionId) return;
+    if (!activeSessionId) {
+      return { restoreText: text };
+    }
     if (!activeHeaderKey) {
       activeHeaderKey = await this.resolveHeaderKey(activeSessionId);
       if (activeHeaderKey) {
@@ -657,6 +1037,15 @@ export class WorkbenchController {
     }
 
     const attachments = this.store.getSnapshot().pendingAttachments;
+    const attachmentSignature = attachments.map(a => a.id).join(",");
+    const messageId =
+      this.#uncertainSubmission &&
+      this.#uncertainSubmission.sessionId === activeSessionId &&
+      this.#uncertainSubmission.text === trimmed &&
+      this.#uncertainSubmission.attachmentIds === attachmentSignature
+        ? this.#uncertainSubmission.messageId
+        : `msg_${randomHex(16)}`;
+
     const contentBlocks: Array<Record<string, unknown>> = [];
     if (trimmed) {
       contentBlocks.push({ kind: "text", text: trimmed });
@@ -665,24 +1054,24 @@ export class WorkbenchController {
       contentBlocks.push({
         kind: "file",
         file: {
-          sha256: att.sha256,
+          id: att.id,
+          name: att.name,
           bytes: att.bytes,
-          mime_type: att.mime_type,
-          filename: att.filename,
         },
       });
     }
 
+    const optimisticId = `optimistic-${messageId}`;
     this.store.setState(s => ({
       ...s,
       activeSessionRunning: true,
       pendingAttachments: [],
       entries: [
-        ...s.entries,
+        ...s.entries.filter(e => e.id !== optimisticId),
         {
-          id: `optimistic-${Date.now()}`,
+          id: optimisticId,
           role: "user",
-          text: trimmed || attachments.map(a => a.filename).join(", "),
+          text: trimmed || attachments.map(a => `[${a.name}]`).join(" "),
         },
       ],
     }));
@@ -697,24 +1086,62 @@ export class WorkbenchController {
         input: {
           origin: "user",
           delivery: "steer",
-          message_id: `msg_${randomHex(16)}`,
+          message_id: messageId,
           content: contentBlocks,
           model: null,
           reasoning_effort: null,
-          sandbox: this.store.getSnapshot().sandboxMode,
+          sandbox: this.store.getSnapshot().sandboxMode || null,
         },
       });
-      // Refresh header_key if session transitioned from unpublished draft to published header.
+      this.#uncertainSubmission = null;
       const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
       if (updatedHeaderKey && updatedHeaderKey !== activeHeaderKey) {
         await this.selectSession(activeSessionId, updatedHeaderKey);
       }
+      void this.refreshRecentSessions();
+      return {};
     } catch (err) {
+      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
+        // Reconcile via `session/message-status/3/read` before deciding whether to restore or retain idempotent messageId!
+        try {
+          const statusRes = await this.mux.call<Record<string, unknown>>(
+            `/api/v2/${SESSION_API}/session/message-status/3/read`,
+            { target, input: messageId },
+          );
+          if (statusRes) {
+            this.#uncertainSubmission = null;
+            const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
+            if (updatedHeaderKey) {
+              await this.selectSession(activeSessionId, updatedHeaderKey);
+            }
+            return {};
+          }
+        } catch (statusErr) {
+          if (statusErr instanceof MuxCallError && statusErr.kind === "domain") {
+            // Determinate NotFound: message was never accepted!
+            this.#uncertainSubmission = null;
+          } else {
+            // Still uncertain: retain exact `messageId` so user retry is idempotent!
+            this.#uncertainSubmission = {
+              sessionId: activeSessionId,
+              messageId,
+              text: trimmed,
+              attachmentIds: attachmentSignature,
+            };
+          }
+        }
+      } else {
+        this.#uncertainSubmission = null;
+      }
+
       this.store.setState(s => ({
         ...s,
         activeSessionRunning: false,
+        pendingAttachments: [...attachments, ...s.pendingAttachments],
+        entries: s.entries.filter(e => e.id !== optimisticId),
         lastError: String(err instanceof Error ? err.message : err),
       }));
+      return { restoreText: text };
     }
   }
 
@@ -738,24 +1165,35 @@ export class WorkbenchController {
     }
   }
 
-  async attachFile(file: Blob & { name?: string }): Promise<PublishedMediaAttachment> {
+  async attachFile(file: Blob & { name?: string }): Promise<PublishedFileRef | null> {
     this.store.setState(s => ({ ...s, uploadingCount: s.uploadingCount + 1 }));
     try {
-      const uploaded = await publishFileAttachment(file);
+      const hostEpoch = this.mux.hostEpoch ?? (await this.mux.ensureHostEpoch());
+      const uploaded = await publishFileAttachment(
+        file,
+        hostEpoch,
+        this.store.getSnapshot().activeSessionId,
+      );
       this.store.setState(s => ({
         ...s,
         pendingAttachments: [...s.pendingAttachments, uploaded],
       }));
       return uploaded;
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: String(err instanceof Error ? err.message : err),
+      }));
+      return null;
     } finally {
       this.store.setState(s => ({ ...s, uploadingCount: Math.max(0, s.uploadingCount - 1) }));
     }
   }
 
-  removePendingAttachment(mediaId: string): void {
+  removePendingAttachment(fileId: string): void {
     this.store.setState(s => ({
       ...s,
-      pendingAttachments: s.pendingAttachments.filter(a => a.media_id !== mediaId),
+      pendingAttachments: s.pendingAttachments.filter(a => a.id !== fileId),
     }));
   }
 
@@ -775,6 +1213,7 @@ export class WorkbenchController {
       ? { session_id: activeSessionId, header_key: activeHeaderKey }
       : { session_id: activeSessionId };
 
+    const prevRating = entry?.rating ?? null;
     this.store.setState(s => ({
       ...s,
       entries: s.entries.map(e =>
@@ -782,32 +1221,57 @@ export class WorkbenchController {
       ),
     }));
 
-    const res = await this.mux.call<{ body?: { head?: { version?: number } } }>(
-      `/api/v2/${SESSION_API}/session/change-message-feedback/1/mutation`,
-      {
-        target,
-        input: {
-          message_seq: messageSeq,
-          if_version: ifVersion,
-          value:
-            rating === null
-              ? null
-              : {
-                  rating,
-                  ...(note && note.trim() ? { note: note.trim() } : {}),
-                },
+    try {
+      const res = await this.mux.call<Record<string, unknown>>(
+        `/api/v2/${SESSION_API}/session/change-message-feedback/1/mutation`,
+        {
+          target,
+          input: {
+            message_seq: messageSeq,
+            if_version: ifVersion,
+            value:
+              rating === null
+                ? null
+                : {
+                    rating,
+                    ...(note && note.trim() ? { note: note.trim() } : {}),
+                  },
+          },
         },
-      },
-    );
-    const nextVer = res?.body?.head?.version;
-    if (typeof nextVer === "number") {
+      );
+      const outcome = (res?.body ?? res ?? {}) as Record<string, unknown>;
+      const current = (outcome.current ?? null) as {
+        version?: number;
+        value?: { rating?: "positive" | "negative" };
+      } | null;
+      const reconciledRating =
+        outcome.status === "saved" || outcome.status === "conflict"
+          ? (current?.value?.rating ?? null)
+          : rating;
+      const reconciledVersion =
+        typeof current?.version === "number" ? current.version : entry?.feedbackVersion;
+
       this.store.setState(s => ({
         ...s,
         entries: s.entries.map(e =>
           e.id === effectOrMessageId || e.effectId === effectOrMessageId
-            ? { ...e, feedbackVersion: nextVer }
+            ? {
+                ...e,
+                rating: reconciledRating,
+                feedbackVersion: reconciledVersion,
+              }
             : e,
         ),
+      }));
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        entries: s.entries.map(e =>
+          e.id === effectOrMessageId || e.effectId === effectOrMessageId
+            ? { ...e, rating: prevRating }
+            : e,
+        ),
+        lastError: String(err instanceof Error ? err.message : err),
       }));
     }
   }
@@ -816,105 +1280,208 @@ export class WorkbenchController {
     const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
     if (!activeSessionId || !activeHeaderKey) return [];
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
-    const res = await this.mux.call<{
-      body?: { items?: Array<{ path?: string; display?: string }> };
-      matches?: Array<{ path: string }>;
-    }>(`/api/v2/${FILES_API}/files/complete-reference/1/read`, {
-      target,
-      input: { query: prefix },
-    });
-    const rawItems = res?.body?.items ?? res?.matches ?? [];
-    const matches = rawItems.map(m => m.display ?? decodeHexPath(m.path ?? ""));
-    this.store.setState(s => ({ ...s, autocompleteSuggestions: matches }));
-    return matches;
+    try {
+      const res = await this.mux.call<{
+        body?: { items?: Array<{ path?: string; display?: string }> };
+        matches?: Array<{ path?: string; display?: string }>;
+      }>(`/api/v2/${FILES_API}/files/complete-reference/1/read`, {
+        target,
+        input: { query: prefix },
+      });
+      const rawItems: Array<{ path?: string; display?: string }> =
+        res?.body?.items ?? res?.matches ?? [];
+      const matches = rawItems.map(m => m.display ?? decodeHexPath(m.path ?? ""));
+      this.store.setState(s => ({ ...s, autocompleteSuggestions: matches }));
+      return matches;
+    } catch {
+      return [];
+    }
   }
 
   async loadWorkspaceTree(): Promise<void> {
     const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
     if (!activeSessionId || !activeHeaderKey) return;
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
-    const res = await this.mux.call<{
-      body?: { entries?: Array<{ name: string; path: string; kind: "file" | "directory" }> };
-      entries?: Array<{ name?: string; path: string; kind: "file" | "directory" }>;
-    }>(`/api/v2/${FILES_API}/files/tree/1/read`, {
-      target,
-      input: {
-        path: "",
-        offset: 0,
-        maximum: 200,
-        include_hidden: false,
-        respect_gitignore: true,
-      },
-    });
-    const rawEntries = res?.body?.entries ?? res?.entries ?? [];
-    const parsed: WorkspaceTreeEntry[] = rawEntries.map(e => {
-      const decodedPath = decodeHexPath(e.path);
-      return {
-        name: e.name ?? (decodedPath.split("/").pop() || decodedPath),
-        path: decodedPath,
-        hexPath: e.path,
-        kind: e.kind,
-      };
-    });
-    this.store.setState(s => ({ ...s, workspaceFiles: parsed }));
+    try {
+      const res = await this.mux.call<{
+        body?: { entries?: Array<{ name?: string; path: string; kind: "file" | "directory" }> };
+        entries?: Array<{ name?: string; path: string; kind: "file" | "directory" }>;
+      }>(`/api/v2/${FILES_API}/files/tree/1/read`, {
+        target,
+        input: {
+          path: "",
+          offset: 0,
+          maximum: 200,
+          include_hidden: false,
+          respect_gitignore: true,
+        },
+      });
+      const rawEntries = res?.body?.entries ?? res?.entries ?? [];
+      const parsed: WorkspaceTreeEntry[] = rawEntries.map(e => {
+        const decodedPath = decodeHexPath(e.path);
+        return {
+          name: e.name ?? (decodedPath.split("/").pop() || decodedPath),
+          path: decodedPath,
+          hexPath: e.path,
+          kind: e.kind,
+        };
+      });
+      this.store.setState(s => ({ ...s, workspaceFiles: parsed }));
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: String(err instanceof Error ? err.message : err),
+      }));
+    }
   }
 
-  async loadDiffReview(filePath: string): Promise<void> {
-    const { activeWorkspace, activeSessionId } = this.store.getSnapshot();
-    try {
-      const scope = {
-        workspace: { location: "local", path: activeWorkspace },
-        conversation: { native: activeSessionId ?? "sess_default" },
-      };
-      const listRes = await this.mux.call<{
-        kind?: string;
-        items?: Array<{ id: string }>;
-      }>(`/api/v2/${REVIEW_API}/workspace-review/list/1/read`, {
-        operation: "list",
-        scope,
-        after: null,
-      });
-      const intervalId = listRes?.items?.[0]?.id;
-      if (!intervalId) {
-        this.store.setState(s => ({
-          ...s,
-          reviewStatus: "ready",
-          reviewFile: filePath,
-          reviewHunks: [],
-        }));
-        return;
-      }
-      const res = await this.mux.call<{
-        kind?: string;
-        expired?: boolean;
-        text?: string;
-        chunks?: string[];
-        patch?: string;
-      }>(`/api/v2/${REVIEW_API}/workspace-review/diff/1/read`, {
-        operation: "diff",
-        scope,
-        id: intervalId,
-        path: filePath,
-        offset: 0,
-      });
-      if (res?.kind === "expired" || res?.expired) {
-        this.store.setState(s => ({
-          ...s,
-          reviewStatus: "expired",
-          reviewFile: filePath,
-          reviewHunks: [],
-        }));
-        return;
-      }
-      const parser = new StreamingDiffParser();
-      const chunks = res?.chunks ?? (res?.text ? [res.text] : res?.patch ? [res.patch] : []);
-      for (const chunk of chunks) {
-        parser.pushChunk(chunk);
-      }
+  async loadDiffReview(filePath?: string): Promise<void> {
+    const snap = this.store.getSnapshot();
+    const { activeSessionId, activeWorkspaceId, workspaces, activeWorkspace } = snap;
+    if (!activeSessionId) {
       this.store.setState(s => ({
         ...s,
         reviewStatus: "ready",
-        reviewFile: filePath,
+        reviewFiles: [],
+        reviewFile: filePath ?? null,
+        reviewHunks: [],
+      }));
+      return;
+    }
+    try {
+      const wsItem = workspaces.find(w => w.id === activeWorkspaceId) ?? {
+        path: activeWorkspace,
+        locationKind: "local" as const,
+      };
+      const workspaceKey = await computeWorkspaceKey(wsItem);
+      const scope = {
+        workspace: workspaceKey,
+        conversation: { kind: "native", id: activeSessionId },
+      };
+
+      let latest: { id: string; phase?: string } | undefined;
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const listRaw = await this.mux.call<unknown>(
+          `/api/v2/${REVIEW_API}/workspace_review/list/1/read`,
+          {
+            operation: "list",
+            scope,
+            after: null,
+          },
+        );
+        const listRes = (((listRaw as { Ok?: unknown })?.Ok ?? listRaw) ?? {}) as {
+          kind?: string;
+          items?: Array<{ id: string; phase?: string }>;
+        };
+        const items = listRes?.items ?? [];
+        const candidate = items.at(-1);
+        if (!candidate) {
+          latest = undefined;
+          break;
+        }
+        latest = candidate;
+        if (candidate.phase !== "pending") {
+          break;
+        }
+        await new Promise(r => setTimeout(r, 75));
+      }
+      if (!latest?.id) {
+        this.store.setState(s => ({
+          ...s,
+          reviewStatus: "ready",
+          reviewFiles: [],
+          reviewFile: filePath ?? null,
+          reviewHunks: [],
+        }));
+        return;
+      }
+
+      const filesRaw = await this.mux.call<unknown>(
+        `/api/v2/${REVIEW_API}/workspace_review/files/1/read`,
+        {
+          operation: "files",
+          scope,
+          id: latest.id,
+          offset: 0,
+        },
+      );
+      const filesRes = (((filesRaw as { Ok?: unknown })?.Ok ?? filesRaw) ?? {}) as {
+        kind?: string;
+        files?: Array<{ path: string; previous_path?: string | null; added?: number; removed?: number }>;
+      };
+      if (filesRes?.kind === "expired") {
+        this.store.setState(s => ({
+          ...s,
+          reviewStatus: "expired",
+          reviewFiles: [],
+          reviewFile: filePath ?? null,
+          reviewHunks: [],
+        }));
+        return;
+      }
+      const reviewFiles: ReviewChangedFile[] = (filesRes?.files ?? []).map(f => ({
+        path: f.path,
+        previousPath: f.previous_path ?? undefined,
+        added: Number(f.added ?? 0),
+        removed: Number(f.removed ?? 0),
+      }));
+      const targetPath = filePath ?? snap.reviewFile ?? reviewFiles[0]?.path ?? null;
+      if (!targetPath) {
+        this.store.setState(s => ({
+          ...s,
+          reviewStatus: "ready",
+          reviewFiles,
+          reviewFile: null,
+          reviewHunks: [],
+        }));
+        return;
+      }
+
+      const parser = new StreamingDiffParser();
+      let offset = 0;
+      const maxPages = 64;
+      for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
+        const diffRaw = await this.mux.call<unknown>(
+          `/api/v2/${REVIEW_API}/workspace_review/diff/1/read`,
+          {
+            operation: "diff",
+            scope,
+            id: latest.id,
+            path: targetPath,
+            offset,
+          },
+        );
+        const diffRes = (((diffRaw as { Ok?: unknown })?.Ok ?? diffRaw) ?? {}) as {
+          kind?: string;
+          expired?: boolean;
+          text?: string;
+          has_more?: boolean;
+          next_offset?: number;
+        };
+        if (diffRes?.kind === "expired" || diffRes?.expired) {
+          this.store.setState(s => ({
+            ...s,
+            reviewStatus: "expired",
+            reviewFiles,
+            reviewFile: targetPath,
+            reviewHunks: [],
+          }));
+          return;
+        }
+        if (typeof diffRes?.text === "string" && diffRes.text.length > 0) {
+          parser.pushChunk(diffRes.text);
+        }
+        if (!diffRes?.has_more || typeof diffRes.next_offset !== "number" || diffRes.next_offset <= offset) {
+          break;
+        }
+        offset = diffRes.next_offset;
+      }
+
+      this.store.setState(s => ({
+        ...s,
+        reviewStatus: "ready",
+        reviewFiles,
+        reviewFile: targetPath,
         reviewHunks: parser.finish(),
       }));
     } catch (err) {
@@ -925,52 +1492,197 @@ export class WorkbenchController {
     }
   }
 
-  async savePluginHostConfiguration(nodePath: string, enabledBundles: string[]): Promise<void> {
-    const trimmedNode = nodePath.trim();
-    const cleanedBundles = enabledBundles.map(b => b.trim()).filter(Boolean);
+  async openTerminal(cols = 80, rows = 24): Promise<boolean> {
+    let { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+    if (!activeSessionId) {
+      activeSessionId = await this.createSession();
+      activeHeaderKey = this.store.getSnapshot().activeHeaderKey;
+    }
+    if (!activeSessionId) return false;
+    if (!activeHeaderKey) {
+      activeHeaderKey = await this.resolveHeaderKey(activeSessionId);
+    }
+    if (!activeHeaderKey) return false;
+
+    if (this.#terminal && this.#terminal.sessionId === activeSessionId) {
+      this.store.setState(s => ({ ...s, terminalOpen: true }));
+      return true;
+    }
+
+    const key = `term_${randomHex(8)}`;
+    const target = { session_id: activeSessionId, header_key: activeHeaderKey };
     try {
-      const cat = await this.mux.call<{
-        host_epoch?: string;
-        root?: string | null;
-        profiles?: string[];
-      }>(`/api/v2/${CONFIG_API}/profile-leaves/catalog/3/read`, {
-        profile: null,
-        after: null,
-      });
-      const root = cat?.root;
-      const profile = cat?.profiles?.[0] ?? "default";
-      const hostEpoch = cat?.host_epoch ?? this.mux.hostEpoch ?? "";
-
-      const commitLeaf = async (leaf: string, value: unknown) => {
-        if (!root || !hostEpoch) return;
-        const target = { root, profile, leaf };
-        const change = { kind: "configuration", value };
-        const preview = await this.mux.call<{ digest: string }>(
-          `/api/v2/${CONFIG_API}/profile-leaves/preview/3/read`,
-          { target, change },
-        );
-        if (preview?.digest) {
-          await this.mux.call(`/api/v2/${CONFIG_API}/profile-leaves/commit/3/mutation`, {
-            host_epoch: hostEpoch,
-            target,
-            change,
-            digest: preview.digest,
-          });
-        }
-      };
-
-      if (trimmedNode) {
-        await commitLeaf("node-runtime", { node: trimmedNode, environment: [] });
+      const res = await this.mux.call<Record<string, unknown>>(
+        `/api/v2/${SESSION_API}/session/terminal/3/mutation`,
+        {
+          target,
+          input: {
+            type: "create",
+            key,
+            size: { columns: cols, rows },
+          },
+        },
+      );
+      const unwrapped = ((res as { Ok?: unknown })?.Ok ?? res ?? {}) as Record<string, unknown>;
+      const body = (unwrapped?.body ?? unwrapped) as Record<string, unknown>;
+      const attached = (
+        body.type === "attached" && body.value && typeof body.value === "object"
+          ? body.value
+          : body.attached ?? body
+      ) as Record<string, unknown>;
+      const terminalObj = (attached.terminal ?? {}) as Record<string, unknown>;
+      const terminalId = String(terminalObj.id ?? "");
+      const attachmentId = String(attached.id ?? "");
+      if (!terminalId || !attachmentId) {
+        throw new Error("PTY terminal attachment missing live coordinates");
       }
-      await commitLeaf("rsi-plugin-host", {
-        host_id: "default",
-        enabled_bundles: cleanedBundles,
-      });
+      this.#terminal = {
+        sessionId: activeSessionId,
+        key,
+        terminalId,
+        attachmentId,
+        epoch: Number(attached.epoch ?? terminalObj.controller_epoch ?? 1),
+        streamEpoch: Number(attached.stream_epoch ?? terminalObj.stream_epoch ?? 1),
+        cursor: 0,
+        sequence: 1,
+        ansiPending: "",
+      };
+      this.store.setState(s => ({ ...s, terminalOpen: true }));
+      await this.readTerminalOutputOnce();
+      return true;
+    } catch (err) {
       this.store.setState(s => ({
         ...s,
-        nodeExecutablePath: trimmedNode,
-        enabledPluginBundles: cleanedBundles,
+        lastError: String(err instanceof Error ? err.message : err),
       }));
+      return false;
+    }
+  }
+
+  async readTerminalOutputOnce(): Promise<string> {
+    const binding = this.#terminal;
+    const { activeHeaderKey } = this.store.getSnapshot();
+    if (!binding || !activeHeaderKey || !this.mux.connected) return "";
+    const target = { session_id: binding.sessionId, header_key: activeHeaderKey };
+    const page = await new Promise<Record<string, unknown> | null>(resolve => {
+      let settled = false;
+      let captured: Record<string, unknown> | null = null;
+      this.mux.subscribe<Record<string, unknown>>(
+        `/api/v2/${SESSION_API}/session/terminal-output/3/stream`,
+        {
+          target,
+          input: {
+            type: "operate",
+            operation: {
+              type: "read",
+              terminal: binding.terminalId,
+              attachment: binding.attachmentId,
+              stream_epoch: binding.streamEpoch,
+              cursor: binding.cursor,
+            },
+          },
+        },
+        {
+          onItem: item => {
+            if (!captured) {
+              const unwrapped = ((item as { Ok?: unknown })?.Ok ?? item) as Record<string, unknown>;
+              captured = (unwrapped?.body ?? unwrapped) as Record<string, unknown>;
+            }
+          },
+          onError: () => {
+            if (!settled) {
+              settled = true;
+              resolve(captured);
+            }
+          },
+          onEnd: () => {
+            if (!settled) {
+              settled = true;
+              resolve(captured);
+            }
+          },
+        },
+      );
+    });
+    if (!page) return "";
+    const output = (
+      page.type === "output" && page.value && typeof page.value === "object"
+        ? page.value
+        : page.output ?? page
+    ) as Record<string, unknown>;
+    if (typeof output.stream_epoch === "number" && output.stream_epoch > 0) {
+      binding.streamEpoch = output.stream_epoch;
+    }
+    const chunkText =
+      typeof output.text === "string"
+        ? output.text
+        : typeof output.data === "string"
+          ? output.data
+          : Array.isArray(output.bytes)
+            ? utf8Decoder.decode(new Uint8Array((output.bytes as number[]).map(n => Number(n) & 0xff)))
+            : "";
+    if (typeof output.next_cursor === "number") {
+      binding.cursor = output.next_cursor;
+    } else if (chunkText) {
+      binding.cursor += utf8Encoder.encode(chunkText).byteLength;
+    }
+    if (output.reset === true) {
+      binding.ansiPending = "";
+      const stripped = stripTerminalAnsiChunk("", chunkText);
+      binding.ansiPending = stripped.pending;
+      this.store.setState(s => ({
+        ...s,
+        terminalOutput: stripped.visible.slice(-65_536),
+      }));
+      return stripped.visible;
+    }
+    if (chunkText) {
+      const stripped = stripTerminalAnsiChunk(binding.ansiPending, chunkText);
+      binding.ansiPending = stripped.pending;
+      if (stripped.visible) {
+        this.store.setState(s => ({
+          ...s,
+          terminalOutput: (s.terminalOutput + stripped.visible).slice(-65_536),
+        }));
+      }
+      return stripped.visible;
+    }
+    return "";
+  }
+
+  async sendTerminalCommand(commandLine: string): Promise<void> {
+    if (!this.#terminal) {
+      const opened = await this.openTerminal();
+      if (!opened) return;
+    }
+    const binding = this.#terminal;
+    const { activeHeaderKey } = this.store.getSnapshot();
+    if (!binding || !activeHeaderKey) return;
+    const target = { session_id: binding.sessionId, header_key: activeHeaderKey };
+    const normalized = commandLine.endsWith("\n") ? commandLine : `${commandLine}\n`;
+    const bytes = Array.from(utf8Encoder.encode(normalized));
+    const seq = binding.sequence++;
+
+    try {
+      await this.mux.call(`/api/v2/${SESSION_API}/session/terminal-input/1/mutation`, {
+        target,
+        input: {
+          type: "operate",
+          operation: {
+            type: "input",
+            terminal: binding.terminalId,
+            attachment: binding.attachmentId,
+            epoch: binding.epoch,
+            sequence: seq,
+            bytes,
+          },
+        },
+      });
+      for (let attempt = 0; attempt < 15; attempt += 1) {
+        const read = await this.readTerminalOutputOnce();
+        if (read.length > 0 && attempt >= 1) break;
+        await new Promise(r => setTimeout(r, 40));
+      }
     } catch (err) {
       this.store.setState(s => ({
         ...s,
@@ -979,11 +1691,244 @@ export class WorkbenchController {
     }
   }
 
-  async refreshAttentionSummary(): Promise<void> {
+  async closeTerminal(): Promise<void> {
+    const binding = this.#terminal;
+    const { activeHeaderKey } = this.store.getSnapshot();
+    this.#terminal = null;
+    this.store.setState(s => ({ ...s, terminalOpen: false }));
+    if (!binding || !activeHeaderKey) return;
     try {
-      await this.mux.call(`/api/v2/${NAV_API}/navigation/snapshot/1/read`, {});
+      await this.mux.call(`/api/v2/${SESSION_API}/session/terminal/3/mutation`, {
+        target: { session_id: binding.sessionId, header_key: activeHeaderKey },
+        input: { type: "close_key", key: binding.key },
+      });
     } catch {
-      // Optional navigation summary refresh.
+      // Best-effort close on session/dock teardown.
+    }
+  }
+
+  async refreshTasks(): Promise<void> {
+    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+    const tasks: TaskSummaryItem[] = [];
+    try {
+      const sched = await this.mux
+        .call<{
+          sessions?: Array<{
+            position?: { session_id?: string };
+            reminders?: Array<{
+              executing?: boolean;
+              rule?: { id?: string; prompt?: string; enabled?: boolean };
+            }>;
+          }>;
+        }>(`/api/v2/${SESSION_API}/session/scheduled-tasks/3/read`, { after: null })
+        .catch(() => null);
+      for (const group of sched?.sessions ?? []) {
+        for (const rem of group.reminders ?? []) {
+          tasks.push({
+            id: String(rem.rule?.id ?? randomHex(6)),
+            kind: "reminder",
+            label: String(rem.rule?.prompt ?? "Scheduled task"),
+            status: rem.executing ? "running" : rem.rule?.enabled === false ? "paused" : "scheduled",
+          });
+        }
+      }
+      if (activeSessionId && activeHeaderKey) {
+        const wf = await this.mux
+          .call<{
+            body?: { items?: Array<{ run_id?: string; status?: string; description?: string }> };
+          }>(`/api/v2/${SESSION_API}/session/list-workflows/2/read`, {
+            target: { session_id: activeSessionId, header_key: activeHeaderKey },
+            input: { before: null, limit: 20 },
+          })
+          .catch(() => null);
+        for (const item of wf?.body?.items ?? []) {
+          tasks.push({
+            id: String(item.run_id ?? randomHex(6)),
+            kind: "workflow",
+            label: String(item.description ?? item.run_id ?? "Workflow"),
+            status: String(item.status ?? "active"),
+          });
+        }
+      }
+    } catch {
+      // Optional tasks surface.
+    }
+    this.store.setState(s => ({ ...s, tasks }));
+  }
+
+  async exportActiveSession(
+    format: "markdown" | "json" = "markdown",
+  ): Promise<ExportResultSnapshot | null> {
+    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+    if (!activeSessionId) return null;
+    const headerKey = activeHeaderKey ?? (await this.resolveHeaderKey(activeSessionId));
+    if (!headerKey) return null;
+    if (!this.mux.connected) {
+      await this.mux.connect();
+    }
+    const target = { session_id: activeSessionId, header_key: headerKey };
+    try {
+      const events = await new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
+        const collected: Array<Record<string, unknown>> = [];
+        const unsub = this.mux.subscribe<Record<string, unknown>>(
+          `/api/v2/${SESSION_API}/session/export/1/stream`,
+          { target, input: { format, include: ["header", "messages"] } },
+          {
+            onItem: frame => {
+              collected.push((frame?.body ?? frame) as Record<string, unknown>);
+            },
+            onError: err => {
+              unsub();
+              reject(err);
+            },
+            onEnd: () => {
+              resolve(collected);
+            },
+          },
+        );
+      });
+      if (events.length < 2 || events[0]?.type !== "start" || events.at(-1)?.type !== "complete") {
+        throw new Error("Incomplete export stream framing");
+      }
+      let text = "";
+      for (const ev of events.slice(1, -1)) {
+        if (ev.type === "chunk" && typeof ev.text === "string") {
+          text += ev.text;
+        }
+      }
+      const expectedSha = String(events.at(-1)?.sha256 ?? "");
+      const actualSha = await sha256Hex(utf8Encoder.encode(text));
+      if (expectedSha && actualSha !== expectedSha) {
+        throw new Error(`Export SHA-256 mismatch: expected ${expectedSha}, computed ${actualSha}`);
+      }
+      const snapshot: ExportResultSnapshot = { format, sha256: actualSha, text };
+      this.store.setState(s => ({ ...s, lastExport: snapshot }));
+      return snapshot;
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: String(err instanceof Error ? err.message : err),
+      }));
+      return null;
+    }
+  }
+
+  async loadProfileCatalog(profileOverride?: string | null): Promise<void> {
+    try {
+      const rootRes = await this.mux.call<Record<string, unknown>>(
+        `/api/v2/${CONFIG_API}/profile-leaves/catalog/3/read`,
+        { profile: null, after: null },
+      );
+      const page = ((rootRes as { Ok?: unknown })?.Ok ?? rootRes ?? {}) as Record<string, unknown>;
+      const root = typeof page.root === "string" ? page.root : null;
+      const profiles = Array.isArray(page.profiles) ? page.profiles.map(String) : [];
+      const chosenProfile =
+        profileOverride && profiles.includes(profileOverride)
+          ? profileOverride
+          : (this.store.getSnapshot().selectedProfile &&
+              profiles.includes(this.store.getSnapshot().selectedProfile!))
+            ? this.store.getSnapshot().selectedProfile
+            : (profiles[0] ?? null);
+
+      if (!root || !chosenProfile) {
+        this.store.setState(s => ({
+          ...s,
+          writableRoot: null,
+          writableProfiles: [],
+          selectedProfile: null,
+          profileLeaves: [],
+        }));
+        return;
+      }
+
+      const leavesRes = await this.mux.call<Record<string, unknown>>(
+        `/api/v2/${CONFIG_API}/profile-leaves/catalog/3/read`,
+        { profile: chosenProfile, after: null },
+      );
+      const leavesPage = ((leavesRes as { Ok?: unknown })?.Ok ?? leavesRes ?? {}) as Record<
+        string,
+        unknown
+      >;
+      const rawLeaves = Array.isArray(leavesPage.leaves)
+        ? (leavesPage.leaves as Array<Record<string, unknown>>)
+        : [];
+      const profileLeaves: ProfileLeafItem[] = rawLeaves.map(l => {
+        const target = (l.target ?? {}) as Record<string, unknown>;
+        const allowed = Array.isArray(l.allowed) ? l.allowed.map(String) : [];
+        return {
+          leaf: String(target.leaf ?? ""),
+          plugin: String(l.plugin ?? ""),
+          enabled: Boolean(l.enabled),
+          effectiveEnabled: Boolean(l.effective_enabled),
+          canEnable: allowed.includes("enable"),
+          canDisable: allowed.includes("disable"),
+        };
+      });
+
+      this.store.setState(s => ({
+        ...s,
+        writableRoot: root,
+        writableProfiles: profiles,
+        selectedProfile: chosenProfile,
+        profileLeaves,
+      }));
+    } catch {
+      this.store.setState(s => ({
+        ...s,
+        writableRoot: null,
+        writableProfiles: [],
+        selectedProfile: null,
+        profileLeaves: [],
+      }));
+    }
+  }
+
+  async applyProfileLeafToggles(desiredEnabledByLeaf: Record<string, boolean>): Promise<boolean> {
+    const { writableRoot, selectedProfile, profileLeaves } = this.store.getSnapshot();
+    if (!writableRoot || !selectedProfile) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: "No writable Host Profile selected.",
+      }));
+      return false;
+    }
+    try {
+      const hostEpoch = this.mux.hostEpoch ?? (await this.mux.ensureHostEpoch());
+      for (const item of profileLeaves) {
+        const nextEnabled = desiredEnabledByLeaf[item.leaf];
+        if (typeof nextEnabled !== "boolean" || nextEnabled === item.enabled) continue;
+        if ((nextEnabled && !item.canEnable) || (!nextEnabled && !item.canDisable)) {
+          throw new Error(`Missing configuration grant for ${selectedProfile}/${item.leaf}`);
+        }
+        const target = { root: writableRoot, profile: selectedProfile, leaf: item.leaf };
+        const change = { kind: "enabled", enabled: nextEnabled };
+        const prevRes = await this.mux.call<Record<string, unknown>>(
+          `/api/v2/${CONFIG_API}/profile-leaves/preview/3/read`,
+          { target, change },
+        );
+        const preview = ((prevRes as { Ok?: unknown })?.Ok ?? prevRes ?? {}) as Record<
+          string,
+          unknown
+        >;
+        const digest = typeof preview.digest === "string" ? preview.digest : "";
+        if (!digest) {
+          throw new Error(`Preview rejected for ${selectedProfile}/${item.leaf}`);
+        }
+        await this.mux.call(`/api/v2/${CONFIG_API}/profile-leaves/commit/3/mutation`, {
+          host_epoch: hostEpoch,
+          target,
+          change,
+          digest,
+        });
+      }
+      await this.loadProfileCatalog(selectedProfile);
+      return true;
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: String(err instanceof Error ? err.message : err),
+      }));
+      return false;
     }
   }
 
