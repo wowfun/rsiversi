@@ -29,7 +29,7 @@ installed executable, arguments, working directory, complete environment and
 generation identity; the generation selection pins the executable artifact and the
 Agent adapter accepts only null configuration. Activation
 freezes the external catalog before publishing Tools or contributions. These
-factories are opt-in and add no DSH policy to the standard preset or Meta.
+factories are opt-in and add no external application policy to the standard preset or Meta.
 The [extension contract](../../rsi-extension/README.md) owns transport, trust and
 canonical publication semantics.
 

@@ -65,7 +65,11 @@ fn tls_client_config(alpn: Vec<Vec<u8>>) -> Arc<ClientConfig> {
     Arc::new(cfg)
 }
 
-fn mux_ws_request(origin: &str, address: std::net::SocketAddr, epoch: &HostEpoch) -> http::Request<()> {
+fn mux_ws_request(
+    origin: &str,
+    address: std::net::SocketAddr,
+    epoch: &HostEpoch,
+) -> http::Request<()> {
     let scheme = if origin.starts_with("https://") {
         "wss"
     } else {
@@ -225,7 +229,10 @@ async fn verify_mux_latency_and_semantics<S>(
         b"{}",
     )
     .unwrap();
-    socket.send(Message::Binary(open_stream.into())).await.unwrap();
+    socket
+        .send(Message::Binary(open_stream.into()))
+        .await
+        .unwrap();
 
     let mut ready_seen = false;
     let mut items_received = 0_u32;
@@ -279,7 +286,10 @@ async fn verify_mux_latency_and_semantics<S>(
                 b"{}",
             )
             .unwrap();
-            socket.feed(Message::Binary(data_call.into())).await.unwrap();
+            socket
+                .feed(Message::Binary(data_call.into()))
+                .await
+                .unwrap();
         }
         let ctrl_id = 50_000 + round;
         let ctrl_payload = br#"{"cancel_probe":18446744073709551615}"#;
@@ -294,7 +304,10 @@ async fn verify_mux_latency_and_semantics<S>(
         )
         .unwrap();
         let started = std::time::Instant::now();
-        socket.send(Message::Binary(ctrl_call.into())).await.unwrap();
+        socket
+            .send(Message::Binary(ctrl_call.into()))
+            .await
+            .unwrap();
 
         let mut got_ctrl = false;
         let mut got_data = 0;
@@ -448,7 +461,11 @@ async fn mux_tls_quotas_and_control_latency() {
         )
         .unwrap();
 
-        let mut ctrl_spec = spec("cancel_probe", OperationClass::Control, OperationEffect::Read);
+        let mut ctrl_spec = spec(
+            "cancel_probe",
+            OperationClass::Control,
+            OperationEffect::Read,
+        );
         ctrl_spec.maximum_request_bytes = 128 * 1024;
         ctrl_spec.maximum_response_bytes = 128 * 1024;
         let data_spec = OperationSpec {
@@ -457,7 +474,11 @@ async fn mux_tls_quotas_and_control_latency() {
         };
         let stream_spec = OperationSpec {
             maximum_response_bytes: 4096,
-            ..spec("firehose", OperationClass::Subscription, OperationEffect::Read)
+            ..spec(
+                "firehose",
+                OperationClass::Subscription,
+                OperationEffect::Read,
+            )
         };
         let mutate_spec = spec("once_mut", OperationClass::Data, OperationEffect::Mutation);
 
@@ -541,7 +562,10 @@ async fn mux_tls_quotas_and_control_latency() {
             let connector_h1 = TlsConnector::from(tls_client_config(vec![b"http/1.1".to_vec()]));
             let tcp = TcpStream::connect(address).await.unwrap();
             let server_name = ServerName::try_from("127.0.0.1").unwrap();
-            let tls_stream = connector_h1.connect(server_name.clone(), tcp).await.unwrap();
+            let tls_stream = connector_h1
+                .connect(server_name.clone(), tcp)
+                .await
+                .unwrap();
             let (ws_h1, resp_h1) = tokio_tungstenite::client_async(
                 mux_ws_request(&origin, address, &epoch),
                 tls_stream,
@@ -572,12 +596,11 @@ async fn mux_tls_quotas_and_control_latency() {
             let tcp_h2 = TcpStream::connect(address).await.unwrap();
             let tls_h2 = connector_h2.connect(server_name, tcp_h2).await.unwrap();
             assert_eq!(tls_h2.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
-            let (mut sender, conn) = hyper::client::conn::http2::Builder::new(
-                hyper_util::rt::TokioExecutor::new(),
-            )
-            .handshake(hyper_util::rt::TokioIo::new(tls_h2))
-            .await
-            .unwrap();
+            let (mut sender, conn) =
+                hyper::client::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                    .handshake(hyper_util::rt::TokioIo::new(tls_h2))
+                    .await
+                    .unwrap();
             let conn_task = tokio::spawn(async move {
                 let _ = conn.await;
             });

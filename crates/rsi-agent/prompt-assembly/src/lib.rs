@@ -449,8 +449,8 @@ impl PromptRegistry {
             {
                 return Err(invalid("prompt section exceeds 256 KiB"));
             }
-            let section_name = ContributionId::new(&external.name)
-                .map_err(|error| invalid(error.to_string()))?;
+            let section_name =
+                ContributionId::new(&external.name).map_err(|error| invalid(error.to_string()))?;
             if !explicit_names.insert(external.name.clone()) {
                 return Err(invalid(format!(
                     "duplicate prompt section {}",

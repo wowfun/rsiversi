@@ -644,7 +644,8 @@ mod tests {
         let mut huge_members = Vec::with_capacity(2048);
         for index in 0..2048 {
             huge_members.push(rsi_session_protocol::TreeMetricsMember {
-                session_id: SessionId::new(format!("member-{index:04}-padding-0123456789")).unwrap(),
+                session_id: SessionId::new(format!("member-{index:04}-padding-0123456789"))
+                    .unwrap(),
                 watermark: Some(index as u64),
                 through_seq: 0,
                 complete: true,

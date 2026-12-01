@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use rsi_api_http::HttpAssetsContract;
 use rsi_application::ApplicationDiagnostic as _;
 use rsi_host::{HostBuilder, Profile, ProfileEntry};

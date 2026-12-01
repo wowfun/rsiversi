@@ -4,7 +4,15 @@ import { createRequire } from 'node:module';
 import { mkdir, readFile, appendFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { startService, waitUntil } from '../web-product/service.mjs';
-import { connectWithDeviceReceipt, disconnectBrowser, protocols, rsiApi, typertRpc } from '../web-product/dsh-browser.mjs';
+import {
+  connectWithDeviceReceipt,
+  createWorkspaceSession,
+  disconnectBrowser,
+  isSessionSettled,
+  protocols,
+  rsiApi,
+  submitSessionPrompt,
+} from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
 const { chromium, firefox } = require('playwright');
@@ -45,14 +53,10 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
 
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} ACP UI`));
 
-    const created = await typertRpc(page, 'session/create', { cwd: service.workspace });
-    assert.equal(created.result?.ok, true, JSON.stringify(created));
-    const sessionId = created.result.value.sessionId ?? created.result.value.id;
-
-    await typertRpc(page, 'chat/prompt', { sessionId, prompt: 'Please start an external delegation', attachments: [] });
+    const { sessionId } = await createWorkspaceSession(page, service.workspace);
+    await submitSessionPrompt(page, sessionId, 'Please start an external delegation');
     await waitUntil(async () => {
-      const state = await typertRpc(page, 'session/state', { sessionId });
-      return state.result?.ok && state.result.value?.running === false && service.provider.requests.length >= 2;
+      return service.provider.requests.length >= 2 && (await isSessionSettled(page, sessionId));
     }, 'external delegation turn settled', 45_000);
 
     const endpoints = await rsiApi(page, protocols.acp, 'acp', 'endpoints', 1, 'read', {});
@@ -63,7 +67,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.screenshot({ path: join(destination, 'narrow.png') });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
 
-    // Close external peers via service stop or ACP close so child processes reap cleanly.
+    // Close external peers via ACP close so child processes reap cleanly.
     const listed = await rsiApi(page, protocols.acp, 'acp', 'sessions', 1, 'read', { after: null });
     if (listed.status === 200 && Array.isArray(listed.body?.sessions)) {
       for (const ext of listed.body.sessions) {

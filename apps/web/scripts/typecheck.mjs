@@ -33,7 +33,6 @@ for (const jsFile of ["app.js", "build.mjs", "wire-descriptors.mjs"]) {
 const candidateTscPaths = [
   join(webDir, "node_modules/typescript/bin/tsc"),
   join(repoRoot, "node_modules/typescript/bin/tsc"),
-  join(repoRoot, ".references/rsi/deepseek-harness/node_modules/typescript/bin/tsc"),
 ];
 
 const foundTsc = candidateTscPaths.find(p => existsSync(p));

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { boundedRun, deadline } from './service.mjs';
 import { finishFixture } from './cleanup.mjs';
-import { connectWithLocalLaunch, waitForWorkbench } from './dsh-browser.mjs';
+import { connectWithLocalLaunch, launchBrowserOptions, waitForWorkbench } from './workbench-browser.mjs';
 
 export async function verifyLocalLaunch(binary, assets, engines = [['chromium', chromium], ['firefox', firefox]]) {
   assert(engines.length > 0, 'Select at least one browser');
@@ -26,7 +26,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       env[key] = join(root, leaf);
       await mkdir(env[key], { mode: 0o700 });
     }
-    let child, browser;
+    let child, browser, context;
     const run = args => boundedRun(binary, args, { env, cwd: root, encoding: 'utf8' });
     async function stop() {
       if (child && child.exitCode === null && child.signalCode === null) {
@@ -60,8 +60,8 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
     }
     try {
       const link = await start();
-      browser = await engine.launch({ headless: true });
-      const context = await browser.newContext();
+      browser = await engine.launch(launchBrowserOptions());
+      context = await browser.newContext();
       const page = await context.newPage();
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
@@ -147,6 +147,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       results.push({ browser: name, version: browser.version(), passed: true });
     } finally {
       await finishFixture(
+        () => context?.close(),
         () => browser?.close(),
         stop,
         () => rm(root, { recursive: true, force: true }),

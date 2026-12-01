@@ -547,7 +547,9 @@ impl StoreMaintenance for SqliteStore {
                 Ok(())
             })
             .await
-            .map_err(|error| StoreError::Io(format!("purge file reclamation worker failed: {error}")))??;
+            .map_err(|error| {
+                StoreError::Io(format!("purge file reclamation worker failed: {error}"))
+            })??;
 
             let phase3_op = operation.clone();
             self.with_writer(move |connection| {
@@ -776,7 +778,14 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
     let mut bytes = 0_i64;
 
     for &(table, subkey) in ACTIVE_SECONDARY_TABLES {
-        if drain_secondary_table(transaction, operation, table, subkey, &mut removed, &mut bytes)? {
+        if drain_secondary_table(
+            transaction,
+            operation,
+            table,
+            subkey,
+            &mut removed,
+            &mut bytes,
+        )? {
             return Ok((removed, bytes));
         }
     }

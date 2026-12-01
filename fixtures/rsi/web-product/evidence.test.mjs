@@ -135,7 +135,7 @@ test('live matching handles repeated prompts, immediate completion and failed ou
 
 
 test('browser setup closes its owner if context creation fails', async () => {
-  const {openBrowserPage} = await import('./dsh-browser.mjs');
+  const {openBrowserPage} = await import('./workbench-browser.mjs');
   let closed = false;
   const failure = new Error('context failed');
   await assert.rejects(openBrowserPage({launch: async () => ({
@@ -146,7 +146,7 @@ test('browser setup closes its owner if context creation fails', async () => {
 });
 
 test('browser setup preserves both creation and cleanup failures', async () => {
-  const {openBrowserPage} = await import('./dsh-browser.mjs');
+  const {openBrowserPage} = await import('./workbench-browser.mjs');
   const creation = new Error('page failed'), cleanup = new Error('close failed');
   await assert.rejects(openBrowserPage({launch: async () => ({
     newContext: async () => ({newPage: async () => { throw creation; }}),

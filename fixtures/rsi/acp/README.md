@@ -48,21 +48,9 @@ Tool card. It also covers
 permissions, history/source reads, pane detach, resume/load, cancellation and
 reaping, retaining wide and narrow screenshots. No real provider is used here.
 
-Pinned DSH live interoperability is opt-in. `dsh-live.py --runtime RUNTIME
---source CHECKOUT --env-file FILE --report NEW_DIRECTORY` requires revision
-`ddefc45fbc7f8e46dd73185e68295696d1297887`, an already built runtime closure and
-`DEEPSEEK_API_KEY` in the authorized file. The closure is the checkout's
-`dsh-python-runtime-closure` deployment with its host `node-addon-system` binding,
-not the CLI package alone. It uses the ordinary RSI Host/Process/Sandbox services,
-new/prompt, an actually called private MCP, exact file readback, close/resume and
-reaping. DSH does not advertise load; this fixture never claims load support.
-The credential is supplied to the test process and resolved through `rsi.acp`,
-never written to a launch configuration or report. `dsh-observe.mjs` records only
-process IDs before importing the unchanged built DSH entry.
-
-`mcp.py` is the independent private MCP byte fixture shared by native ACP and
-pinned DSH tests. Its optional call marker records fixture tool arguments, while
-credential checks never return credential values.
+`mcp.py` is the independent private MCP byte fixture used by native ACP tests.
+Its optional call marker records fixture tool arguments, while credential checks
+never return credential values.
 
 `python3 fixtures/rsi/acp/opencode-live.py --bundle /absolute/paired-bundle --report
 /absolute/new-report` exercises an installed OpenCode through the actual RSI

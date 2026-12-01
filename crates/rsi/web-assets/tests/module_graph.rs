@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)]
+
 use rsi_api_protocol::{ByteBudget, ProtocolDescriptor};
 use rsi_packages::{
     Export, ExportKind, FileRecord, InstallSource, Interface, Manifest, PackageStore, Provenance,
@@ -153,7 +155,12 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         config: Some(json!({"slot": "sidebar"})),
     };
     let pub1 = graph
-        .stage_candidate(&workbench, Some(&store), std::slice::from_ref(&spec_enabled), false)
+        .stage_candidate(
+            &workbench,
+            Some(&store),
+            std::slice::from_ref(&spec_enabled),
+            false,
+        )
         .unwrap()
         .publish(None)
         .unwrap();
@@ -171,8 +178,19 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         "unenabled package must have zero active PackageLease"
     );
 
-    // Verify rendered /document/ HTML embeds non-executing JSON boot tag and strict CSP.
+    // Verify rendered /document/ HTML embeds non-executing JSON boot tag, strict CSP, and O(1) cached retention.
     let html_asset = graph.render_document_html(&bridge).unwrap();
+    let retained_after_first = graph.retained_bytes();
+    let html_asset_second = graph.render_document_html(&bridge).unwrap();
+    assert_eq!(
+        graph.retained_bytes(),
+        retained_after_first,
+        "repeated GET /document/ renders must reuse the cached HttpAsset without ByteBudget churn"
+    );
+    assert_eq!(
+        html_asset_second.bytes.as_bytes(),
+        html_asset.bytes.as_bytes()
+    );
     let html_str = std::str::from_utf8(html_asset.bytes.as_bytes()).unwrap();
     assert!(html_str.contains(r#"<script id="rsi-web-boot" type="application/json">"#));
     let json_body = html_str
@@ -201,7 +219,12 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     corrupt_tree[last_idx] ^= 0xff;
     assert!(
         graph
-            .stage_candidate(&corrupt_tree, Some(&store), std::slice::from_ref(&spec_enabled), false)
+            .stage_candidate(
+                &corrupt_tree,
+                Some(&store),
+                std::slice::from_ref(&spec_enabled),
+                false
+            )
             .is_err()
     );
     assert_eq!(graph.current().unwrap().revision(), pub1.revision);
@@ -213,18 +236,18 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         "Gen 1 must remain completely live after candidate failure"
     );
 
-    // 3. Additive module (`pkg.dsh` with `abi: "dsh-cjs-v1"`) publishes without requiring reload (`reload_required == false`).
-    let _dsh_digest = install_web_module_package(
+    // 3. Additive module (`pkg.cjs` with `abi: "rsi-cjs-v1"`) publishes without requiring reload (`reload_required == false`).
+    let _cjs_digest = install_web_module_package(
         &store,
         temp.path(),
-        "pkg.dsh",
-        b"window.__ModuleLoader__.load({ id: 'pkg.dsh', factory() { return {}; } });\n",
+        "pkg.cjs",
+        b"window.__ModuleLoader__.load({ id: 'pkg.cjs', factory() { return {}; } });\n",
         None,
     );
-    let spec_dsh = EnabledWebModuleSpec {
-        package: "pkg.dsh".into(),
+    let spec_cjs = EnabledWebModuleSpec {
+        package: "pkg.cjs".into(),
         export: "client".into(),
-        abi: WebModuleAbi::DshCjsV1,
+        abi: WebModuleAbi::SyncCjsV1,
         entry: "index.js".into(),
         styles: vec![],
         config: None,
@@ -233,7 +256,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         .stage_candidate(
             &workbench,
             Some(&store),
-            &[spec_enabled.clone(), spec_dsh.clone()],
+            &[spec_enabled.clone(), spec_cjs.clone()],
             false,
         )
         .unwrap()
@@ -254,14 +277,19 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         "leased retiring generation must keep serving its versioned module URLs"
     );
     let blocked_cand = graph
-        .stage_candidate(&workbench, Some(&store), std::slice::from_ref(&spec_dsh), false)
+        .stage_candidate(
+            &workbench,
+            Some(&store),
+            std::slice::from_ref(&spec_cjs),
+            false,
+        )
         .unwrap();
     assert!(matches!(
         blocked_cand.publish(Some(&pub2.revision)),
         Err(AssetError::Capacity)
     ));
 
-    // Release Gen 1 lease; now `retiring` slot is free while `lease2` pins Gen 2 (`pkg.enabled` + `pkg.dsh`).
+    // Release Gen 1 lease; now `retiring` slot is free while `lease2` pins Gen 2 (`pkg.enabled` + `pkg.cjs`).
     drop(lease1);
 
     // 4. Disable `pkg.enabled` (which has already been executed) and uninstall it from PackageStore:
@@ -269,7 +297,12 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     //    - While `lease2` is alive, `PackageStore::collect()` CANNOT reclaim `pkg.enabled`!
     //    - Dropping `lease2` releases the `PackageLease` so `PackageStore::collect()` reclaims `pkg.enabled`!
     let pub3 = graph
-        .stage_candidate(&workbench, Some(&store), std::slice::from_ref(&spec_dsh), false)
+        .stage_candidate(
+            &workbench,
+            Some(&store),
+            std::slice::from_ref(&spec_cjs),
+            false,
+        )
         .unwrap()
         .publish(Some(&pub2.revision))
         .unwrap();

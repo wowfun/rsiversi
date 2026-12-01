@@ -195,7 +195,11 @@ async fn verify() {
         true,
     ));
     for idx in 0..10 {
-        let close_hdr = if idx == 9 { "Connection: close\r\n" } else { "" };
+        let close_hdr = if idx == 9 {
+            "Connection: close\r\n"
+        } else {
+            ""
+        };
         let req = format!(
             "POST /api/v2/rsi-api-protocol/6/connection/operations/1/read HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nX-Rsi-Wire-Version: 2\r\nX-Rsi-Host-Epoch: {}\r\nContent-Type: application/json\r\n{close_hdr}Content-Length: 2\r\n\r\n{{}}",
             state.epoch.as_str()

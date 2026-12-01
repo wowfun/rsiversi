@@ -20,7 +20,7 @@ Literal declarations share immutable text in registry snapshots; rendering owns
 only the request's resulting text. Rendering moves unchanged text into its result;
 it does not clone the accepted presentation for literal or variable-free sections.
 
-Sections sort by finite order then UTF-16 code-unit name order, matching DSH.
+Sections sort by finite order then UTF-16 code-unit name order.
 External `NamedPromptSection` entries supplied on `PromptInput` merge into the
 same ordered section table, rejecting non-finite orders, duplicate section names
 within the same scope, individual sections exceeding 256 KiB, or total assembled
@@ -46,7 +46,7 @@ once; callers can explicitly refresh an accepted presentation before rendering.
 Rendered context enters the existing durable input path even with no other listeners. Runtime context is a
 User snapshot with explicit `RuntimeContext` provenance. The executor compares
 the rendered text with the last retained, entered snapshot; unchanged text emits
-no claim. Clearing a previously entered snapshot emits the DSH cleared marker.
+no claim. Clearing a previously entered snapshot emits the explicit cleared marker.
 Only an entered input advances the projection, including through checkpoint
 restore. Context retains a message position, not another copy of its text.
 

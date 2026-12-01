@@ -305,7 +305,7 @@ struct CachedSnapshot {
     incomplete: bool,
 }
 
-/// Bounded 16-root, 2-second TTL cache consulted ONLY after live Session and ExecutionLease checks.
+/// Bounded 16-root, 2-second TTL cache consulted ONLY after live Session and `ExecutionLease` checks.
 #[derive(Debug, Default)]
 pub(crate) struct ReferenceIndexCache {
     entries: Mutex<HashMap<ReferenceCacheKey, CachedSnapshot>>,
@@ -326,7 +326,12 @@ impl ReferenceIndexCache {
         None
     }
 
-    fn insert(&self, key: ReferenceCacheKey, entries: Arc<Vec<IndexedCandidate>>, incomplete: bool) {
+    fn insert(
+        &self,
+        key: ReferenceCacheKey,
+        entries: Arc<Vec<IndexedCandidate>>,
+        incomplete: bool,
+    ) {
         let mut guard = self
             .entries
             .lock()
@@ -877,7 +882,8 @@ fn check_line_match(
     matches: &mut Vec<SearchMatch>,
 ) -> bool {
     let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-    let Some((byte_idx, char_col)) = find_match_position(line, needle, needle_is_ascii, case_sensitive)
+    let Some((byte_idx, char_col)) =
+        find_match_position(line, needle, needle_is_ascii, case_sensitive)
     else {
         return false;
     };
@@ -907,24 +913,20 @@ fn find_match_position(
     }
     if needle_is_ascii && line.is_ascii() {
         let n_bytes = needle.as_bytes();
-        let byte_idx = line
-            .as_bytes()
-            .windows(n_bytes.len())
-            .position(|w| w.iter().zip(n_bytes).all(|(a, b)| a.to_ascii_lowercase() == *b))?;
+        let byte_idx = line.as_bytes().windows(n_bytes.len()).position(|w| {
+            w.iter()
+                .zip(n_bytes)
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+        })?;
         return Some((byte_idx, byte_idx as u64 + 1));
     }
     let mut folded = String::with_capacity(line.len());
     let mut folded_to_orig = Vec::with_capacity(line.len() + 1);
     for (orig_byte, ch) in line.char_indices() {
         for lower_ch in ch.to_lowercase() {
-            let start = folded.len();
             folded.push(lower_ch);
             while folded_to_orig.len() < folded.len() {
-                folded_to_orig.push(if folded_to_orig.len() == start {
-                    orig_byte
-                } else {
-                    orig_byte
-                });
+                folded_to_orig.push(orig_byte);
             }
         }
     }
@@ -1219,9 +1221,11 @@ fn starts_with_ascii_nocase(haystack: &[u8], needle_lower: &[u8]) -> bool {
 }
 
 fn contains_ascii_nocase(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    haystack
-        .windows(needle_lower.len())
-        .any(|w| w.iter().zip(needle_lower).all(|(h, n)| h.to_ascii_lowercase() == *n))
+    haystack.windows(needle_lower.len()).any(|w| {
+        w.iter()
+            .zip(needle_lower)
+            .all(|(h, n)| h.to_ascii_lowercase() == *n)
+    })
 }
 
 fn subsequence_score_ascii_nocase(target: &[u8], needle_lower: &[u8]) -> Option<i32> {

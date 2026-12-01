@@ -16,65 +16,30 @@ rsi-files-native-fs = { path = "../../crates/rsi-files/native-fs" }
 rsi = { path = "../../crates/rsi/core" }
 rsi-api = { path = "../../crates/rsi-api/core" }
 rsi-desktop-bridge = { path = "../../crates/rsi/desktop-bridge" }
+rsi-plugin-host = { path = "../../crates/rsi/plugin-host" }
 rsi-web-assets = { path = "../../crates/rsi/web-assets" }
 rsi-web-assets-api = { path = "../../crates/rsi/web-assets-api" }
 rsi-web-control = { path = "../../crates/rsi/web-control" }
 rsi-service-host = { path = "../../crates/rsi/service-host" }
 rsi-packages = { path = "../../crates/rsi/packages" }
 rsi-extension = { path = "../../crates/rsi-extension/core" }
-rsi-extension-agent = { path = "../../crates/rsi-extension/agent" }
-rsi-session-protocol = { path = "../../crates/rsi/session-protocol" }
-rsi-goal = { path = "../../crates/rsi/goal" }
-rsi-approval-protocol = { path = "../../crates/rsi-approval/protocol" }
-rsi-user-questions-protocol = { path = "../../crates/rsi-user-questions/protocol" }
-rsi-workspace-protocol = { path = "../../crates/rsi-workspace/protocol" }
-rsi-navigation = { path = "../../crates/rsi/navigation" }
-rsi-navigation-api = { path = "../../crates/rsi/navigation-api" }
-rsi-workspace-default-api = { path = "../../crates/rsi/workspace-default-api" }
-rsi-workspace-review-api = { path = "../../crates/rsi/workspace-review-api" }
-rsi-agent-session-protocol = { path = "../../crates/rsi-agent/session-protocol" }
-rsi-agent-store-protocol = { path = "../../crates/rsi-agent/store-protocol" }
-rsi-agent-turn-protocol = { path = "../../crates/rsi-agent/turn-protocol" }
-rsi-agent-composition-protocol = { path = "../../crates/rsi-agent/composition-protocol" }
-rsi-agent-composition = { path = "../../crates/rsi-agent/composition" }
-rsi-agent-model-selection = { path = "../../crates/rsi-agent/model-selection" }
-rsi-agent-goal = { path = "../../crates/rsi-agent/goal" }
-rsi-tools-protocol = { path = "../../crates/rsi-tools/protocol" }
-reqwest.workspace = true
-tokio-tungstenite.workspace = true
-rsi-execution = { path = "../../crates/rsi-execution/core" }
-rsi-execution-protocol = { path = "../../crates/rsi-execution/protocol" }
-rsi-files-protocol = { path = "../../crates/rsi-files/protocol" }
-rsi-media-protocol = { path = "../../crates/rsi-media/protocol" }
 rsi-host = { path = "../../crates/rsi-host/core" }
-async-stream.workspace = true
 async-trait.workspace = true
-base64.workspace = true
-dirs.workspace = true
-flate2.workspace = true
+bytes.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
 http.workspace = true
-percent-encoding.workspace = true
 rsi-application = { path = "../../crates/rsi/application" }
 rsi-api-http = { path = "../../crates/rsi-api/http" }
 rsi-api-protocol = { path = "../../crates/rsi-api/protocol" }
-rsi-configuration-api = { path = "../../crates/rsi/configuration-api" }
-rsi-configuration-access = { path = "../../crates/rsi/configuration-access" }
-rsi-settings-protocol = { path = "../../crates/rsi-settings/protocol" }
-rsi-ai-protocol = { path = "../../crates/rsi-ai/protocol" }
-rsi-ai-deepseek = { path = "../../crates/rsi-ai/deepseek" }
-rsi-ai-transport = { path = "../../crates/rsi-ai/transport" }
-bytes.workspace = true
-rsi-meta = { path = "../../crates/rsi-meta/core" }
-serde_json.workspace = true
-serde.workspace = true
-getrandom.workspace = true
-hex.workspace = true
-sha2.workspace = true
 rsi-credentials-protocol = { path = "../../crates/rsi-credentials/protocol" }
+rsi-meta = { path = "../../crates/rsi-meta/core" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["fs", "sync", "signal", "process", "time"] }
 tokio-util.workspace = true
-url.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true

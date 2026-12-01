@@ -336,10 +336,6 @@ struct ShortCircuitToolEffect {
     cold_receipt: Option<Arc<dyn rsi_tools_protocol::ColdToolReceiptSink>>,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "This transient decision moves preparation directly into its existing owner without another per-call allocation."
-)]
 enum ToolPreparation {
     Ready(PendingToolEffect),
     ShortCircuit(ShortCircuitToolEffect),

@@ -1,11 +1,18 @@
-import { paired } from '../web-product/paired-env.mjs';
+import { closePaired, paired } from '../web-product/paired-env.mjs';
 import { liveLimits, readDeepseekKey, deepseekProfile } from '../web-product/live-limits.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { startService, boundedRun, waitUntil } from '../web-product/service.mjs';
-import { connectWithDeviceReceipt, typertRpc } from '../web-product/dsh-browser.mjs';
+import {
+  connectWithDeviceReceipt,
+  createWorkspaceSession,
+  isSessionSettled,
+  launchBrowserOptions,
+  readWorkspaceReviewDiff,
+  submitSessionPrompt,
+} from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
 const { chromium, firefox } = require('playwright');
@@ -42,45 +49,34 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     },
   });
 
-  const browser = await engine.launch({ headless: true });
-  let page;
+  const browser = await engine.launch(launchBrowserOptions());
+  let context, page;
   const errors = [];
   try {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 980 } });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 980 } });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
     page.on('pageerror', e => errors.push(e.message));
 
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} workspace review`));
-    const created = await typertRpc(page, 'session/create', { cwd: service.workspace });
-    assert.equal(created.result?.ok, true, JSON.stringify(created));
-    const sessionId = created.result.value.sessionId ?? created.result.value.id;
+    const { sessionId, workspace } = await createWorkspaceSession(page, service.workspace);
 
     const promptText = liveFile
       ? 'This is a workspace review integration test. Use apply_patch exactly once to replace the only line before in card.txt with after · 界 followed by a newline. Do not use any other tool and do not create other files. Then reply REVIEW_LIVE_DONE.'
       : 'Please record an inline patch';
-    await typertRpc(page, 'chat/prompt', { sessionId, prompt: promptText, attachments: [] });
+    await submitSessionPrompt(page, sessionId, promptText);
 
     await waitUntil(
-      async () => (await readFile(join(service.workspace, 'card.txt'), 'utf8').catch(() => '')) === 'after · 界\n',
+      async () =>
+        (await readFile(join(service.workspace, 'card.txt'), 'utf8').catch(() => '')) === 'after · 界\n' &&
+        (await isSessionSettled(page, sessionId)),
       'native patch settlement',
       liveFile ? 180_000 : 30_000,
     );
 
-    const changes = await page.evaluate(async id => {
-      const summary = await fetch(`/api/changes.summary?sessionId=${encodeURIComponent(id)}`, { credentials: 'same-origin' });
-      const diff = await fetch(`/api/changes.diff?sessionId=${encodeURIComponent(id)}&path=card.txt`, { credentials: 'same-origin' });
-      return {
-        summaryStatus: summary.status,
-        summaryJson: await summary.json(),
-        diffStatus: diff.status,
-        diffText: await diff.text(),
-      };
-    }, sessionId);
+    const review = await readWorkspaceReviewDiff(page, workspace.workspaceKey, sessionId, 'card.txt');
+    assert.match(review.diff?.text ?? '', /after · 界/);
 
-    assert.equal(changes.summaryStatus, 200);
-    assert.equal(changes.diffStatus, 200);
-    assert.match(changes.diffText, /after · 界/);
     await page.screenshot({ path: join(report, 'diff.png') });
     await page.setViewportSize({ width: 430, height: 900 });
     await page.screenshot({ path: join(report, 'diff-narrow.png') });
@@ -93,12 +89,13 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
       model: model ?? null,
       mock_provider_requests: service.provider.requests.length,
       dirty_baseline: true,
-      diff: changes.diffText,
+      diff: review.diff?.text ?? '',
     });
   } catch (error) {
     if (page) await page.screenshot({ path: join(report, 'failure.png') }).catch(() => {});
     throw error;
   } finally {
+    await context?.close().catch(() => {});
     await browser.close();
     await service.close();
   }
@@ -106,3 +103,4 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
 
 await writeFile(join(output, 'result.json'), JSON.stringify(results, null, 2));
 console.log(JSON.stringify(results));
+await closePaired();

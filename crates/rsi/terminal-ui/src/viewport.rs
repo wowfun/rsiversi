@@ -102,8 +102,10 @@ fn viewport_retry_outcome_uses_only_the_reserved_start_in_the_owning_turn() {
             .restore()
             .unwrap();
         assert!(view.blocks.iter().any(|row| {
-            row.role == Role::Notice && row.title
-                .contains(&format!("retry 1 {outcome} (planned wait 3000 ms"))
+            row.role == Role::Notice
+                && row
+                    .title
+                    .contains(&format!("retry 1 {outcome} (planned wait 3000 ms"))
         }));
     }
 }
@@ -254,9 +256,10 @@ impl Viewport {
             }
             let (elapsed_ms, running) = block.clock.display(activity);
             let (role, title) = match block.tool.as_ref().filter(|_| !block.completed && !running) {
-                Some(tool) if tool.phase == rsi_conversation::ToolPhase::Running => {
-                    (block.role, crate::terminal_text(&super::tool_title(tool, true)))
-                }
+                Some(tool) if tool.phase == rsi_conversation::ToolPhase::Running => (
+                    block.role,
+                    crate::terminal_text(&super::tool_title(tool, true)),
+                ),
                 _ => match retry_title(transcript, block) {
                     Some(title) => (Role::Notice, title),
                     None => (block.role, block.title.clone()),

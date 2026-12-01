@@ -85,13 +85,13 @@ pub mod html;
 
 pub mod utils;
 
+#[cfg(feature = "conversation")]
+mod conversation;
 mod entities;
 mod firstpass;
 mod linklabel;
 mod parse;
 mod puncttable;
-#[cfg(feature = "conversation")]
-mod conversation;
 mod scanners;
 mod strings;
 mod tree;

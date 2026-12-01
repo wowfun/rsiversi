@@ -93,10 +93,12 @@ impl AgentKernel {
         }
         let mut baseline = DomainBaseline::new(composition.domains().clone())
             .map_err(|error| turn_composition_error(error.into()))?;
-        let latest_plugin_records = if !matches!(
+        let latest_plugin_records = if matches!(
             selection,
             rsi_agent_session_protocol::ForkTurnSelection::None
         ) {
+            None
+        } else {
             observation::read_domain_state_page_bounded(
                 &self.inner,
                 source.session_id(),
@@ -109,8 +111,6 @@ impl AgentKernel {
             .into_iter()
             .next()
             .map(|state| state.snapshot)
-        } else {
-            None
         };
         if boundary.resolved_terminal_control_seq == 0
             && (matches!(

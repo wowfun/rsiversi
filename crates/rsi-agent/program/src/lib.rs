@@ -281,9 +281,10 @@ impl PluginFactory for ProgramRuntimeFactory {
         let encoded_bytes = serde_json::to_vec(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?
             .len();
-        let mut prepared = PreparedActivation::with_state(desired.clone(), source.clone(), encoded_bytes)
-            .requiring_local::<JobsContract>()
-            .requiring_local::<DuplexProcessContract>();
+        let mut prepared =
+            PreparedActivation::with_state(desired.clone(), source.clone(), encoded_bytes)
+                .requiring_local::<JobsContract>()
+                .requiring_local::<DuplexProcessContract>();
         if matches!(source, ProgramRuntimeSource::Shared { .. }) {
             prepared = prepared.requiring_local::<NodeRuntimeContract>();
         }

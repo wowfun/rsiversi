@@ -32,17 +32,11 @@ impl PluginFactory for MediaApiFactory {
             files.clone(),
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let upload_supply = if let Some(files) = files {
-            match plan
-                .context()
+        let upload_supply = files.and_then(|files| {
+            plan.context()
                 .provide_local::<StreamingUploadContract>(MediaApi::streaming_upload_handler(files))
-            {
-                Ok(supply) => Some(supply),
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
+                .ok()
+        });
         plan.defer(
             "retire Media API",
             Box::new(move || {

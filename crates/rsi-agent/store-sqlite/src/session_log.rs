@@ -278,9 +278,8 @@ pub(super) fn locate_in_segments_fact(
     segments: &[LogSegmentMeta],
     seq: u64,
 ) -> Option<(FactEntryMeta, usize)> {
-    let idx = segments.partition_point(|seg| {
-        seg.first_fact_seq.saturating_add(seg.facts.len() as u64) <= seq
-    });
+    let idx = segments
+        .partition_point(|seg| seg.first_fact_seq.saturating_add(seg.facts.len() as u64) <= seq);
     let seg = segments.get(idx)?;
     if seg.facts.is_empty() || seq < seg.first_fact_seq {
         return None;
@@ -908,9 +907,9 @@ pub(super) fn ensure_child_directory(
                     ensure_existing_directory_private(parent, name, &dir)?;
                     Ok(dir)
                 }
-                Err(DirectoryCreationError::NotCreated(err) | DirectoryCreationError::Created(err)) => {
-                    Err(io_error(err))
-                }
+                Err(
+                    DirectoryCreationError::NotCreated(err) | DirectoryCreationError::Created(err),
+                ) => Err(io_error(err)),
             }
         }
         Err(error) => Err(io_error(error)),
@@ -958,7 +957,8 @@ fn ensure_shard_directory(
     root: &Path,
     session_id: &SessionId,
 ) -> Result<(Directory, PathBuf, String)> {
-    let root_dir = rsi_files_native_fs::open_absolute_directory_no_follow(root).map_err(io_error)?;
+    let root_dir =
+        rsi_files_native_fs::open_absolute_directory_no_follow(root).map_err(io_error)?;
     let sessions_dir = ensure_child_directory(&root_dir, "sessions", "Sessions directory")?;
     let digest = session_digest_hex(session_id);
     let shard = &digest[..2];
@@ -1049,15 +1049,11 @@ impl LogRollbackJournal {
 
     fn ensure_staging(&mut self) -> Result<&(Directory, PathBuf)> {
         if self.staging_dir.is_none() {
-            let root_dir =
-                rsi_files_native_fs::open_absolute_directory_no_follow(&self.root).map_err(io_error)?;
-            let sessions_dir =
-                ensure_child_directory(&root_dir, "sessions", "Sessions directory")?;
-            let staging_dir = ensure_child_directory(
-                &sessions_dir,
-                "staging",
-                "Session staging directory",
-            )?;
+            let root_dir = rsi_files_native_fs::open_absolute_directory_no_follow(&self.root)
+                .map_err(io_error)?;
+            let sessions_dir = ensure_child_directory(&root_dir, "sessions", "Sessions directory")?;
+            let staging_dir =
+                ensure_child_directory(&sessions_dir, "staging", "Session staging directory")?;
             let staging_path = self.root.join("sessions").join("staging");
             self.staging_dir = Some((staging_dir, staging_path));
         }
@@ -1153,7 +1149,8 @@ impl Drop for LogRollbackJournal {
 /// Reconciles any crash-orphaned `sessions/staging/*.intent` files against committed `sessions.log_bytes`
 /// under an exclusive writer lease (`SqliteStore::open` and `SqliteStore::compact`).
 pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection) -> Result<()> {
-    let root_dir = rsi_files_native_fs::open_absolute_directory_no_follow(root).map_err(io_error)?;
+    let root_dir =
+        rsi_files_native_fs::open_absolute_directory_no_follow(root).map_err(io_error)?;
     let sessions_dir = match rsi_files_native_fs::open_relative_directory_no_follow(
         &root_dir,
         Path::new("sessions"),
@@ -1268,11 +1265,9 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
                         open_writable_private_file(&shard_dir, &shard_path, &log_name, false)
                             .map_err(|error| match error {
                                 StoreError::Io(_)
-                                    if shard_dir
-                                        .child_kind(Path::new(&log_name))
-                                        .is_err_and(|e| {
-                                            e.kind() == std::io::ErrorKind::NotFound
-                                        }) =>
+                                    if shard_dir.child_kind(Path::new(&log_name)).is_err_and(
+                                        |e| e.kind() == std::io::ErrorKind::NotFound,
+                                    ) =>
                                 {
                                     StoreError::Corrupt("missing committed session .log.zst".into())
                                 }
@@ -1372,9 +1367,7 @@ fn load_session_log_state_inner(
                 let index = match row.get_ref(5)? {
                     rusqlite::types::ValueRef::Blob(bytes) => Some(decode_session_index(bytes)),
                     rusqlite::types::ValueRef::Null => None,
-                    _ => Some(Err(StoreError::Corrupt(
-                        "session_index is not BLOB".into(),
-                    ))),
+                    _ => Some(Err(StoreError::Corrupt("session_index is not BLOB".into()))),
                 };
                 Ok((
                     row.get::<_, Option<String>>(0)?,
@@ -1406,9 +1399,7 @@ fn load_session_log_state_inner(
     let has_tail = row.6;
     let tail_frame = row.7;
     if has_tail && tail_frame.is_none() {
-        return Err(StoreError::Corrupt(
-            "tail_frame exceeds byte bound".into(),
-        ));
+        return Err(StoreError::Corrupt("tail_frame exceeds byte bound".into()));
     }
     validate_tail_meta(&index.tail, tail_frame.as_deref())?;
     Ok(SessionLogState {
@@ -1501,11 +1492,7 @@ pub(super) struct PendingLogWrite {
 }
 
 impl PendingLogWrite {
-    pub(super) fn flush_to_disk(
-        self,
-        root: &Path,
-        journal: &mut LogRollbackJournal,
-    ) -> Result<()> {
+    pub(super) fn flush_to_disk(self, root: &Path, journal: &mut LogRollbackJournal) -> Result<()> {
         if self.frames.is_empty() {
             return Ok(());
         }
@@ -1514,9 +1501,11 @@ impl PendingLogWrite {
         let existing_len = match shard_dir.child_kind(Path::new(&log_name)) {
             Ok(EntryKind::File) => {
                 #[cfg(unix)]
-                let f =
-                    rsi_files_native_fs::open_relative_file_no_follow(&shard_dir, Path::new(&log_name))
-                        .map_err(io_error)?;
+                let f = rsi_files_native_fs::open_relative_file_no_follow(
+                    &shard_dir,
+                    Path::new(&log_name),
+                )
+                .map_err(io_error)?;
                 #[cfg(windows)]
                 let f = rsi_files_native_fs::open_relative_private_file_no_follow(
                     &shard_dir,
@@ -1704,11 +1693,10 @@ pub(super) fn append_records_to_state(
         iter_frame_records(&raw, |start, end, record| {
             match record {
                 BorrowedFrameRecord::Fact { seq, .. } => {
-                    let meta = *index
-                        .tail
-                        .facts
-                        .get(fact_idx)
-                        .ok_or_else(|| StoreError::Corrupt("tail Fact metadata mismatch".into()))?;
+                    let meta =
+                        *index.tail.facts.get(fact_idx).ok_or_else(|| {
+                            StoreError::Corrupt("tail Fact metadata mismatch".into())
+                        })?;
                     fact_idx += 1;
                     items.push(ChunkItem {
                         bytes: raw[start..end].to_vec(),
@@ -1884,7 +1872,9 @@ pub(super) fn seal_all_open_tails(connection: &mut Connection, root: &Path) -> R
                      LIMIT 64",
                 )
                 .map_err(sql_error)?;
-            let mut rows = stmt.query(params![after.as_str(), max_id]).map_err(sql_error)?;
+            let mut rows = stmt
+                .query(params![after.as_str(), max_id])
+                .map_err(sql_error)?;
             let mut out = Vec::new();
             while let Some(row) = rows.next().map_err(sql_error)? {
                 let raw = row
@@ -1894,8 +1884,7 @@ pub(super) fn seal_all_open_tails(connection: &mut Connection, root: &Path) -> R
                         StoreError::Corrupt("session_id exceeds identifier byte bound".into())
                     })?;
                 out.push(
-                    SessionId::new(raw)
-                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    SessionId::new(raw).map_err(|error| StoreError::Corrupt(error.to_string()))?,
                 );
             }
             out
@@ -2055,8 +2044,9 @@ fn extract_claim_acceptance_json<'a>(raw: &'a [u8], target_seq: u64) -> Result<&
                     "claim acceptance control exceeds byte bound".into(),
                 ));
             }
-            let text = std::str::from_utf8(json)
-                .map_err(|error| StoreError::Corrupt(format!("invalid acceptance UTF-8: {error}")))?;
+            let text = std::str::from_utf8(json).map_err(|error| {
+                StoreError::Corrupt(format!("invalid acceptance UTF-8: {error}"))
+            })?;
             found = Some(text);
         }
         Ok(())
@@ -2197,8 +2187,10 @@ pub(super) fn read_facts_admitted(
     if seqs.is_empty() {
         return Ok(Vec::new());
     }
-    let mut fact_by_source: BTreeMap<SegmentSource, BTreeMap<u64, (FactEntryMeta, Option<String>)>> =
-        BTreeMap::new();
+    let mut fact_by_source: BTreeMap<
+        SegmentSource,
+        BTreeMap<u64, (FactEntryMeta, Option<String>)>,
+    > = BTreeMap::new();
     let mut needed_acceptances: BTreeMap<SegmentSource, BTreeSet<u64>> = BTreeMap::new();
 
     for &seq in seqs {
@@ -2210,12 +2202,7 @@ pub(super) fn read_facts_admitted(
         }
         let expected_turn = match meta.turn_ord() {
             None => None,
-            Some(ord) => Some(cache.turn_id_for_ord(
-                connection,
-                session_id,
-                &state.index,
-                ord,
-            )?),
+            Some(ord) => Some(cache.turn_id_for_ord(connection, session_id, &state.index, ord)?),
         };
         if let Some(acc_seq) = meta.acceptance_control_seq() {
             let (ctrl_meta, ctrl_source) =
@@ -2492,7 +2479,10 @@ pub(super) fn stream_controls(
                 let seg = &state.index.segments[idx];
                 (seg.first_control_seq, &seg.controls)
             }
-            SegmentSource::Tail => (state.index.tail.first_control_seq, &state.index.tail.controls),
+            SegmentSource::Tail => (
+                state.index.tail.first_control_seq,
+                &state.index.tail.controls,
+            ),
             SegmentSource::Paged { .. } => unreachable!(),
         };
         if metas.is_empty() {
@@ -2542,9 +2532,8 @@ fn decode_streamed_control_frame(
                     "control stream coordinates disagree with segment metadata".into(),
                 ));
             }
-            let text = std::str::from_utf8(json).map_err(|error| {
-                StoreError::Corrupt(format!("invalid control UTF-8: {error}"))
-            })?;
+            let text = std::str::from_utf8(json)
+                .map_err(|error| StoreError::Corrupt(format!("invalid control UTF-8: {error}")))?;
             let parsed: AgentControlRecord = cas::decode_projected_json(
                 "Agent control record",
                 (
@@ -2594,13 +2583,7 @@ impl ControlSegmentLru {
             return Ok(self.entries.back().expect("pushed entry").1.as_slice());
         }
         let raw = read_decompressed_segment(
-            root,
-            connection,
-            session_id,
-            state,
-            cache,
-            source,
-            log_file,
+            root, connection, session_id, state, cache, source, log_file,
         )?;
         let len = raw.len();
         while !self.entries.is_empty()
@@ -2744,9 +2727,9 @@ fn decode_streamed_fact_frame(
             json,
         } = record
         {
-            let meta = *metas.get(cursor).ok_or_else(|| {
-                StoreError::Corrupt("extra Fact record in segment frame".into())
-            })?;
+            let meta = *metas
+                .get(cursor)
+                .ok_or_else(|| StoreError::Corrupt("extra Fact record in segment frame".into()))?;
             let expected_seq = first_seq + cursor as u64;
             cursor += 1;
             if seq != expected_seq {
@@ -2756,12 +2739,9 @@ fn decode_streamed_fact_frame(
             }
             let expected_turn = match meta.turn_ord() {
                 None => None,
-                Some(ord) => Some(cache.turn_id_for_ord(
-                    connection,
-                    session_id,
-                    &state.index,
-                    ord,
-                )?),
+                Some(ord) => {
+                    Some(cache.turn_id_for_ord(connection, session_id, &state.index, ord)?)
+                }
             };
             let fact = if let Some(acc_seq) = meta.acceptance_control_seq() {
                 let (ctrl_meta, ctrl_source) =
@@ -2852,9 +2832,9 @@ pub(super) fn verify_session_log_file(
             Err(error) => return Err(io_error(error)),
         }
     }
-    let first_seg = all_segments.first().ok_or_else(|| {
-        StoreError::Corrupt("positive log_bytes has no sealed segments".into())
-    })?;
+    let first_seg = all_segments
+        .first()
+        .ok_or_else(|| StoreError::Corrupt("positive log_bytes has no sealed segments".into()))?;
     let expected_raw = header_frame_raw(expected_header_json);
     let frame0_len = usize::try_from(first_seg.byte_offset)
         .ok()

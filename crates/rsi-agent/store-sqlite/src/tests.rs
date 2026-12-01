@@ -36,6 +36,9 @@ mod claim_storage;
 #[path = "tests/claim_storage_bench.rs"]
 mod claim_storage_bench;
 #[cfg(any(unix, windows))]
+#[path = "tests/durability_hardening.rs"]
+mod durability_hardening;
+#[cfg(any(unix, windows))]
 #[path = "tests/log_tamper.rs"]
 mod log_tamper;
 #[cfg(any(unix, windows))]
@@ -44,9 +47,6 @@ mod mailbox_summary;
 #[cfg(any(unix, windows))]
 #[path = "tests/maintenance.rs"]
 mod maintenance;
-#[cfg(any(unix, windows))]
-#[path = "tests/durability_hardening.rs"]
-mod durability_hardening;
 
 #[tokio::test]
 async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
@@ -63,23 +63,58 @@ async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
             match case {
                 1 => {
                     controls[1].fact_seq = 0;
-                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                    log_tamper::rewrite_raw_records(
+                        root.path(),
+                        &connection,
+                        id,
+                        true,
+                        facts,
+                        controls,
+                    );
                 }
                 2 => {
                     controls[1].fact_seq = 3;
-                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                    log_tamper::rewrite_raw_records(
+                        root.path(),
+                        &connection,
+                        id,
+                        true,
+                        facts,
+                        controls,
+                    );
                 }
                 3 => {
                     controls.remove(0);
-                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                    log_tamper::rewrite_raw_records(
+                        root.path(),
+                        &connection,
+                        id,
+                        true,
+                        facts,
+                        controls,
+                    );
                 }
                 4 => {
                     controls.remove(1);
-                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                    log_tamper::rewrite_raw_records(
+                        root.path(),
+                        &connection,
+                        id,
+                        true,
+                        facts,
+                        controls,
+                    );
                 }
                 5 => {
                     controls.remove(2);
-                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                    log_tamper::rewrite_raw_records(
+                        root.path(),
+                        &connection,
+                        id,
+                        true,
+                        facts,
+                        controls,
+                    );
                 }
                 6 => {
                     connection
@@ -92,11 +127,19 @@ async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
                         .unwrap();
                 }
                 _ => {
-                    let mut c3: serde_json::Value = serde_json::from_str(&controls[2].json).unwrap();
+                    let mut c3: serde_json::Value =
+                        serde_json::from_str(&controls[2].json).unwrap();
                     c3["seq"] = serde_json::json!(4);
                     controls[2].json = serde_json::to_string(&c3).unwrap();
                     controls[2].encoded_bytes = controls[2].json.len() as u32;
-                    log_tamper::rewrite_raw_records(root.path(), &connection, id, true, facts, controls);
+                    log_tamper::rewrite_raw_records(
+                        root.path(),
+                        &connection,
+                        id,
+                        true,
+                        facts,
+                        controls,
+                    );
                 }
             }
         }
@@ -121,10 +164,7 @@ async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
                 );
             }
             assert!(
-                matches!(
-                    store.prepare_session(id).await,
-                    Err(StoreError::Corrupt(_))
-                ),
+                matches!(store.prepare_session(id).await, Err(StoreError::Corrupt(_))),
                 "prepared case {case}"
             );
         } else {
@@ -1187,7 +1227,14 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
         let references = reference_index::Writer::new(&transaction, &batch.session_id).unwrap();
         admit_append(&transaction, &batch, &references).unwrap();
         let mut journal = crate::session_log::LogRollbackJournal::new(&writer_root);
-        append_facts(&writer_root, &transaction, &batch, &references, &mut journal).unwrap();
+        append_facts(
+            &writer_root,
+            &transaction,
+            &batch,
+            &references,
+            &mut journal,
+        )
+        .unwrap();
         entered_tx.send(()).unwrap();
         release_rx.recv().unwrap();
         transaction.commit().unwrap();
@@ -1514,7 +1561,9 @@ async fn cold_subtree_and_quiescence_reject_a_descendant_missing_its_indexes() {
         assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 2);
         drop(store);
         let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-        connection.pragma_update(None, "foreign_keys", false).unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .unwrap();
         connection
             .execute(
                 &format!("DELETE FROM {table} WHERE session_id=?1"),
@@ -3626,8 +3675,12 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    let raw_bytes =
-        std::fs::read(session_log::session_checkpoint_path(root.path(), &id, next_gen as u64)).unwrap();
+    let raw_bytes = std::fs::read(session_log::session_checkpoint_path(
+        root.path(),
+        &id,
+        next_gen as u64,
+    ))
+    .unwrap();
     assert_eq!(encoded_len, 3);
     assert_eq!(raw_bytes, b"raw");
     assert_eq!(length, None);
@@ -4036,7 +4089,9 @@ async fn domain_reads_batch_distinct_controls_and_reject_missing_canonical_rows(
                 controls[1].encoded_bytes = controls[1].json.len() as u32;
             }
             _ => {
-                controls[1].json.extend(std::iter::repeat_n(' ', 2 * 1024 * 1024));
+                controls[1]
+                    .json
+                    .extend(std::iter::repeat_n(' ', 2 * 1024 * 1024));
                 controls[1].encoded_bytes = controls[1].json.len() as u32;
             }
         }
@@ -4143,9 +4198,9 @@ async fn recent_page_uses_one_bounded_header_query() {
 #[cfg(any(unix, windows))]
 #[expect(
     clippy::too_many_lines,
-    reason = "Full 45-turn session simulation measures exact closed Store directory footprint against DSH"
+    reason = "Full 45-turn session simulation measures exact closed Store directory footprint"
 )]
-async fn closed_45_turn_session_store_root_stays_under_dsh_byte_budget() {
+async fn closed_45_turn_session_store_root_stays_under_80_kib_budget() {
     use rsi_agent_session_protocol::{
         ActivationOutcome, AgentMessageContent, EffectId, EvidenceUnavailable, MessageDelivery,
         MessageOptions, ModelAttemptLog, ModelEventPurpose, ModelPurpose, RequestEvidence,
@@ -4172,7 +4227,7 @@ async fn closed_45_turn_session_store_root_stays_under_dsh_byte_budget() {
 
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let header = test_header("dsh-45-turn-budget");
+    let header = test_header("store-45-turn-budget");
     let id = header.session_id().clone();
     let mut fact_seq = 0_u64;
     let mut control_seq = 0_u64;
@@ -4187,7 +4242,7 @@ async fn closed_45_turn_session_store_root_stays_under_dsh_byte_budget() {
             "Turn {turn_num}: explain how Zstandard frame coalescing and 512-byte SQLite pages minimize session persistence."
         );
         let assistant_text = format!(
-            "Turn {turn_num} response: By coalescing active records into tail_frame up to 32 KiB and sealing checksummed Zstandard frames into <sha256>.log.zst while keeping sessions.sqlite3 on 512-byte pages with only active operational indexes, the 45-turn session stays far under DSH."
+            "Turn {turn_num} response: By coalescing active records into tail_frame up to 32 KiB and sealing checksummed Zstandard frames into <sha256>.log.zst while keeping sessions.sqlite3 on 512-byte pages with only active operational indexes, the 45-turn session stays compact."
         );
 
         let message = AgentMessage {
@@ -4450,6 +4505,6 @@ async fn closed_45_turn_session_store_root_stays_under_dsh_byte_budget() {
     eprintln!("45-turn closed Store: sessions.sqlite3={sqlite_bytes} B, total={total_bytes} B");
     assert!(
         total_bytes < 80 * 1024,
-        "45-turn closed Store root ({total_bytes} B) must stay strictly below DSH (~93 KB) and < 80 KiB"
+        "45-turn closed Store root ({total_bytes} B) must stay strictly < 80 KiB"
     );
 }

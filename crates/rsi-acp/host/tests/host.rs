@@ -25,12 +25,7 @@ impl CredentialsResolve for Credentials {
     ) -> rsi_credentials_protocol::Result<ResolvedCredential> {
         assert_eq!(reference.owner.as_str(), "rsi.acp");
         Ok(ResolvedCredential {
-            secret: SecretValue::new(if reference.slot == "dsh-live" {
-                std::env::var("RSI_DSH_LIVE_KEY").expect("explicit opt-in DSH live credential")
-            } else {
-                "private-fixture-secret".into()
-            })
-            .unwrap(),
+            secret: SecretValue::new("private-fixture-secret").unwrap(),
             source: CredentialSource::File,
         })
     }
@@ -402,9 +397,6 @@ async fn independent_sdk_agent_new_permissions_resume_full_load_and_cancel() {
         json!({"sdk":"@agentclientprotocol/sdk@1.4.0","role":"independent-agent-to-rsi-host-client","new":true,"permission_options":4,"resume_replay_records":0,"load_records":count,"processes_reaped":true})
     );
 }
-
-#[path = "host/dsh.rs"]
-mod dsh;
 
 #[tokio::test]
 #[ignore = "opt-in real-process phase timing regression; takes about 90 seconds"]

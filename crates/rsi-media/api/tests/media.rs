@@ -418,6 +418,7 @@ async fn reply_loss_does_not_replay_and_bad_read_metadata_or_bytes_never_escape(
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn publish_file_quotas_and_cleanup() {
     use rsi_media_local::{
         LocalAttachmentReader, LocalAttachmentWriter, LocalAttachmentWriterConfig,
@@ -447,7 +448,10 @@ async fn publish_file_quotas_and_cleanup() {
     let reader = LocalAttachmentReader::open(att_root.clone()).await.unwrap();
 
     // Startup sweep must have removed the orphaned `.tmp` file under exclusive lock.
-    assert!(!orphan.exists(), "startup sweep must remove orphaned staging file");
+    assert!(
+        !orphan.exists(),
+        "startup sweep must remove orphaned staging file"
+    );
 
     // 1. Mid-stream abort/drop leaves zero `.tmp` residue and zero reserved bytes.
     {
@@ -461,7 +465,10 @@ async fn publish_file_quotas_and_cleanup() {
             )
             .await
             .unwrap();
-        aborted_sink.write_chunk(&vec![0xab; 64 * 1024]).await.unwrap();
+        aborted_sink
+            .write_chunk(&vec![0xab; 64 * 1024])
+            .await
+            .unwrap();
         drop(aborted_sink);
     }
     let tmp_count = std::fs::read_dir(&staging_dir)
@@ -482,8 +489,8 @@ async fn publish_file_quotas_and_cleanup() {
         .unwrap();
     let registrar = rt.root().lookup_local::<ApiRegistrarContract>().unwrap();
     let dispatch = rt.root().lookup_local::<ApiDispatchContract>().unwrap();
-    let api = MediaApi::register_with_files(registrar.as_ref(), media_svc, Some(writer.clone()))
-        .unwrap();
+    let api =
+        MediaApi::register_with_files(registrar.as_ref(), media_svc, Some(writer.clone())).unwrap();
     let client = MediaClient::new(Arc::new(Connection::new(dispatch, Corruption::None)));
 
     // Single file > 32 MiB declared length rejects as InvalidInput.

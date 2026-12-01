@@ -8,6 +8,7 @@
     "architecture/2026-09-11-persistent-web-submissions.md": "508a6392af1212c3d2ebfb4d11b920bc9d3c7475136a7d04756d6eea42208fe4",
     "architecture/2026-09-11-plugin-composed-gui.md": "efc9eb26134002851cc8e088aa9afeb2930904551c34f6f3b4083a84539f0bd5",
     "architecture/2026-10-27-dsh-aligned-react-workbench.md": "0fe44326b94b3801c0b120b0d0121d004e478ec9f5bcb46089cd2e33b9eca8cd",
+    "architecture/2026-11-29-native-dsh-web-gateway-and-on-demand-sidecar.md": "ea15a3402ad7d6b00f9b3c6302e131b6a1852f2acac22e2fab65bb203dee897e",
     "process/2026-08-19-rsi-ai-native-conformance.md": "f764bebec5b0714080d3db51adb07c631d2d77dadda8e498709bff8ffaa07ae3",
     "process/2026-10-20-wire-contract-gates.md": "25394ade2043d8494cb9f575f11c713425ccfc556423475ddb289e6975058748"
   }

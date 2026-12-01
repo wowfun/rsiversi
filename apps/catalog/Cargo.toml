@@ -61,6 +61,7 @@ rsi-service-host = { path = "../../crates/rsi/service-host" }
 rsi-tools = { path = "../../crates/rsi-tools/core" }
 rsi-tools-protocol = { path = "../../crates/rsi-tools/protocol" }
 serde_json.workspace = true
+sha2.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
 

@@ -5,7 +5,12 @@ import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { startService, waitUntil } from './service.mjs';
 import { configureProgram, nativePrograms, programEvidence } from './program-fixture.mjs';
-import { connectWithLocalLaunch, typertRpc } from './dsh-browser.mjs';
+import {
+  cancelSession,
+  connectWithLocalLaunch,
+  createWorkspaceSession,
+  submitSessionPrompt,
+} from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 import { cleanupAll } from './cleanup.mjs';
 
@@ -41,16 +46,8 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     page.on('pageerror', error => errors.push(error.message));
 
     await connectWithLocalLaunch(page, service.launchUrl);
-    const created = await typertRpc(page, 'session/create', { cwd: service.workspace });
-    assert.equal(created.result?.ok, true, JSON.stringify(created));
-    const sessionId = created.result.value.sessionId ?? created.result.value.id;
-
-    const firstPrompt = await typertRpc(page, 'chat/prompt', {
-      sessionId,
-      prompt: 'WORKFLOW_FIXTURE_COMPLETE',
-      attachments: [],
-    });
-    assert.equal(firstPrompt.result?.ok, true, JSON.stringify(firstPrompt));
+    const { sessionId } = await createWorkspaceSession(page, service.workspace);
+    await submitSessionPrompt(page, sessionId, 'WORKFLOW_FIXTURE_COMPLETE');
 
     await waitUntil(
       () => programEvidence(service.workspace).controls.some(({ record }) => record.type === 'program_run' && record.event.event === 'terminal'),
@@ -62,18 +59,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await service.restart();
     await connectWithLocalLaunch(page, service.launchUrl);
 
-    const cancelPrompt = await typertRpc(page, 'chat/prompt', {
-      sessionId,
-      prompt: 'WORKFLOW_FIXTURE_CANCEL',
-      attachments: [],
-    });
-    assert.equal(cancelPrompt.result?.ok, true, JSON.stringify(cancelPrompt));
+    await submitSessionPrompt(page, sessionId, 'WORKFLOW_FIXTURE_CANCEL');
 
     await waitUntil(async () => (await nativePrograms(service)).length === 1, 'one live Node');
     const identity = (await nativePrograms(service))[0];
 
-    // Interrupt / stop the session or close service to reap live workflow Node child cleanly.
-    const stopped = await typertRpc(page, 'chat/stop', { sessionId });
+    const stopped = await cancelSession(page, sessionId);
     assert.equal(stopped.status, 200);
     await service.close();
     service = undefined;

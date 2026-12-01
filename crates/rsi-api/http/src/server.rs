@@ -614,7 +614,8 @@ impl State {
         {
             return Err(ApiError::ShuttingDown);
         }
-        if one(&parts.headers, "x-rsi-wire-version")? != Some(rsi_api_protocol::API_WIRE_VERSION_STR)
+        if one(&parts.headers, "x-rsi-wire-version")?
+            != Some(rsi_api_protocol::API_WIRE_VERSION_STR)
         {
             return Err(ApiError::Unavailable);
         }

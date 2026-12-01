@@ -878,7 +878,10 @@ fn assemble_standalone_named_sections(
         -2000.0,
         header.settings().system_prompt().to_owned(),
     ));
-    if let Some(persona) = header.delegation_policy().and_then(|policy| policy.persona()) {
+    if let Some(persona) = header
+        .delegation_policy()
+        .and_then(|policy| policy.persona())
+    {
         rows.push((
             ContributionId::new("rsi.delegation").expect("static name"),
             -1000.0,
@@ -906,8 +909,7 @@ fn assemble_standalone_named_sections(
                 "external prompt section order must be finite".into(),
             ));
         }
-        if external.text.len()
-            > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES
+        if external.text.len() > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES
         {
             return Err(ContributionError::Invalid(
                 "prompt section exceeds 256 KiB".into(),

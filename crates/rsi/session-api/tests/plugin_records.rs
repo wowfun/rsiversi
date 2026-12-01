@@ -339,7 +339,8 @@ impl Stack {
         );
         let workers = kernel.start_workers();
         let execution = rsi_meta::Execution::native(tokio::runtime::Handle::current());
-        let ws_canon = rsi_workspace_protocol::canonical_native_path(ws_dir.canonicalize().unwrap());
+        let ws_canon =
+            rsi_workspace_protocol::canonical_native_path(ws_dir.canonicalize().unwrap());
         let service = Arc::new(LocalSessionService::new(
             execution.clone(),
             kernel.clone(),
@@ -600,7 +601,7 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
     ));
 
     // 2. Idle `append-plugin-records` (no active Turn!) for ActionCard + `/feedback` note + idempotent retry.
-    let producer = PluginProducerId::new("rsiversi.dsh").unwrap();
+    let producer = PluginProducerId::new("ext.cards").unwrap();
     let cut_1 = stack.store.read_watermarks(&session_id).await.unwrap();
     let append_1 = AppendPluginRecordsRequest {
         request_id: DomainRequestId::new("req-idle-1").unwrap(),
@@ -621,7 +622,10 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
         sessions: vec![],
         checkpoint: Some(DomainStateValue::new(json!({"cursor": 2})).unwrap()),
     };
-    let out_1 = handle.append_plugin_records(append_1.clone()).await.unwrap();
+    let out_1 = handle
+        .append_plugin_records(append_1.clone())
+        .await
+        .unwrap();
     let rev_1 = match &out_1 {
         PluginRecordsAppendOutcome::Committed { view, .. } => view.revision,
         other => panic!("expected Committed, got {other:?}"),
@@ -663,7 +667,10 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
         })
         .await
         .unwrap();
-    assert!(matches!(out_2, PluginRecordsAppendOutcome::Committed { .. }));
+    assert!(matches!(
+        out_2,
+        PluginRecordsAppendOutcome::Committed { .. }
+    ));
     drop(handle);
 
     // 3. Stop everything (sidecar offline, cold restart) and reopen from SQLite + CAS!

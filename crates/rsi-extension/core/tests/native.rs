@@ -7,17 +7,13 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 #[ignore = "opt-in installed Node executable via RSI_EXTENSION_NODE"]
 async fn native_process_handshake_multiplex_cancellation_and_cleanup() {
-    run_native(None).await;
+    run_native(false).await;
 }
 
 #[tokio::test]
-#[ignore = "opt-in installed Node and actual RSI_DSH_INSTALLED_COHORT"]
-async fn actual_dsh_peer_preserves_control_progress_at_capacity() {
-    let cohort = std::path::PathBuf::from(
-        std::env::var("RSI_DSH_INSTALLED_COHORT").expect("explicit installed DSH cohort"),
-    );
-    assert!(cohort.is_absolute(), "installed cohort must be absolute");
-    run_native(Some(cohort)).await;
+#[ignore = "opt-in installed Node executable via RSI_EXTENSION_NODE"]
+async fn minimal_peer_preserves_control_progress_and_paged_bodies_at_capacity() {
+    run_native(true).await;
 }
 
 #[derive(Debug, Default)]
@@ -57,7 +53,7 @@ impl Handler for Callbacks {
 }
 
 #[allow(clippy::too_many_lines)] // One process lifetime proves admission, wire progress and owned teardown.
-async fn run_native(dsh: Option<std::path::PathBuf>) {
+async fn run_native(saturate_and_paged: bool) {
     let node = std::env::var("RSI_EXTENSION_NODE").expect("explicit installed Node path");
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::default();
@@ -93,10 +89,10 @@ async fn run_native(dsh: Option<std::path::PathBuf>) {
     #[cfg(not(windows))]
     let environment = std::collections::BTreeMap::<String, String>::new();
     let callbacks = Arc::new(Callbacks::default());
-    let mut arguments = vec![
+    let arguments = vec![
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(if dsh.is_some() {
-                "tests/fixtures/dsh-peer.mjs"
+            .join(if saturate_and_paged {
+                "tests/fixtures/minimal-peer.mjs"
             } else {
                 "tests/fixtures/peer.mjs"
             })
@@ -105,16 +101,6 @@ async fn run_native(dsh: Option<std::path::PathBuf>) {
             .to_owned(),
         "native-test".into(),
     ];
-    if let Some(cohort) = &dsh {
-        for relative in [
-            "node_modules/rsi-dsh-cordis/src/runtime/transport.mjs",
-            "node_modules/rsi-dsh-plugin-bridge/src/request-body.mjs",
-        ] {
-            let module = cohort.join(relative);
-            assert!(module.is_file(), "installed cohort is missing {relative}");
-            arguments.push(module.to_string_lossy().into_owned());
-        }
-    }
     let extension = runtime.root().apply(ResolvedFactory::linked("extension", "test", UpdateMode::Replayable,
         Arc::new(ExtensionFactory::new(callbacks.clone()))), json!({
             "program": node, "cwd": root.path(), "generation": "native-test", "environment": environment,
@@ -153,7 +139,7 @@ async fn run_native(dsh: Option<std::path::PathBuf>) {
         .request("echo", json!(null), CancellationToken::new())
         .await
         .unwrap();
-    if dsh.is_some() {
+    if saturate_and_paged {
         for (expected, text, maximum) in [
             ("message", "\n".repeat(1024 * 1024), 8 * 1024 * 1024),
             ("tool", "界".repeat(1024 * 1024), 4 * 1024 * 1024),
@@ -228,6 +214,7 @@ async fn run_native(dsh: Option<std::path::PathBuf>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)]
 async fn v3_body_slots_no_deadlock() {
     use rsi_extension::{
         Connection, Error, MAXIMUM_BODY_TRANSFER_REQUESTS, MAXIMUM_PENDING_REQUESTS,
@@ -241,11 +228,6 @@ async fn v3_body_slots_no_deadlock() {
     };
     use std::collections::BTreeMap;
     use tokio::sync::{Mutex, Semaphore, mpsc};
-
-    assert!(verify_handshake_reply(&json!({"protocol": 3})).is_ok());
-    let v2_err = verify_handshake_reply(&json!({"protocol": 2})).unwrap_err();
-    assert!(v2_err.contains("rsi.extension.transport v3 is required"), "{v2_err}");
-    assert!(v2_err.contains("reinstall"), "{v2_err}");
 
     #[derive(Debug)]
     struct EmptyStderr;
@@ -320,11 +302,7 @@ async fn v3_body_slots_no_deadlock() {
             self.pid
         }
         fn stdin(&self) -> Arc<dyn DuplexInput> {
-            self.stdin
-                .lock()
-                .unwrap()
-                .clone()
-                .expect("stdin active")
+            self.stdin.lock().unwrap().clone().expect("stdin active")
         }
         fn stdout(&self) -> Arc<dyn DuplexOutput> {
             self.stdout.clone()
@@ -378,8 +356,9 @@ async fn v3_body_slots_no_deadlock() {
             match method {
                 "body.read" => {
                     let token = payload["token"].as_str().ok_or(Error::Protocol)?;
-                    let offset = usize::try_from(payload["offset"].as_u64().ok_or(Error::Protocol)?)
-                        .map_err(|_| Error::Protocol)?;
+                    let offset =
+                        usize::try_from(payload["offset"].as_u64().ok_or(Error::Protocol)?)
+                            .map_err(|_| Error::Protocol)?;
                     let bytes = self
                         .bodies
                         .lock()
@@ -432,6 +411,14 @@ async fn v3_body_slots_no_deadlock() {
         }
     }
 
+    assert!(verify_handshake_reply(&json!({"protocol": 3})).is_ok());
+    let v2_err = verify_handshake_reply(&json!({"protocol": 2})).unwrap_err();
+    assert!(
+        v2_err.contains("rsi.extension.transport v3 is required"),
+        "{v2_err}"
+    );
+    assert!(v2_err.contains("reinstall"), "{v2_err}");
+
     let (h2p_tx, h2p_rx) = mpsc::channel(512);
     let (p2h_tx, p2h_rx) = mpsc::channel(512);
     let host_proc = ManagedDuplexProcess::new(Arc::new(PipeDuplex {
@@ -449,19 +436,16 @@ async fn v3_body_slots_no_deadlock() {
 
     let host_side = PagedSide::new();
     let peer_side = PagedSide::new();
-    let host = Arc::new(
-        Connection::new(host_proc, "v3-deadlock".into(), host_side.clone()).unwrap(),
-    );
-    let peer = Arc::new(
-        Connection::new(peer_proc, "v3-deadlock".into(), peer_side.clone()).unwrap(),
-    );
+    let host =
+        Arc::new(Connection::new(host_proc, "v3-deadlock".into(), host_side.clone()).unwrap());
+    let peer =
+        Arc::new(Connection::new(peer_proc, "v3-deadlock".into(), peer_side.clone()).unwrap());
     host_side.connection.set(host.clone()).unwrap();
     peer_side.connection.set(peer.clone()).unwrap();
 
     // 600 KiB > FRAGMENT_BYTES (512 KiB), so each of the 128 calls pulls 2 fragments!
-    let large_payload = Arc::new(
-        serde_json::to_vec(&json!({ "blob": "a".repeat(600 * 1024) })).unwrap(),
-    );
+    let large_payload =
+        Arc::new(serde_json::to_vec(&json!({ "blob": "a".repeat(600 * 1024) })).unwrap());
     let mut tasks = tokio::task::JoinSet::new();
     for idx in 0..MAXIMUM_PENDING_REQUESTS {
         let h_tok = format!("host-body-{idx:02}");
@@ -535,7 +519,9 @@ async fn v3_body_slots_no_deadlock() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let mut completed = 0usize;
         while let Some(joined) = tasks.join_next().await {
-            let reply = joined.unwrap().expect("paged request succeeded without deadlock");
+            let reply = joined
+                .unwrap()
+                .expect("paged request succeeded without deadlock");
             assert_eq!(reply, json!({ "len": 600 * 1024 }));
             completed += 1;
         }

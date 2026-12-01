@@ -1534,6 +1534,7 @@ impl StandardComposition {
                 )),
             ],
         ))?;
+        builder.register_local_contract::<rsi_plugin_host::PluginHttpIngressContract>()?;
         register(
             &mut builder,
             rsi_plugin_host::PLUGIN_HOST_ID,

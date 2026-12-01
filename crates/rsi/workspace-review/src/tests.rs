@@ -225,7 +225,10 @@ async fn scenario(native: bool) {
     );
     drop(held);
     let before_calls = process_calls.load(std::sync::atomic::Ordering::Relaxed);
-    let before = git.capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None).await.unwrap();
+    let before = git
+        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .await
+        .unwrap();
     assert_eq!(
         process_calls.load(std::sync::atomic::Ordering::Relaxed) - before_calls,
         4,
@@ -233,15 +236,30 @@ async fn scenario(native: bool) {
     );
     assert!(before.omissions.is_empty(), "{:?}", before.omissions);
     let captured_calls = process_calls.load(std::sync::atomic::Ordering::Relaxed);
-    assert!(git.compare(&scratch, &before, &before, &stop).await.unwrap().is_none());
-    assert_eq!(process_calls.load(std::sync::atomic::Ordering::Relaxed), captured_calls);
+    assert!(
+        git.compare(&scratch, &before, &before, &stop)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        process_calls.load(std::sync::atomic::Ordering::Relaxed),
+        captured_calls
+    );
     std::fs::write(workspace.join("tracked.txt"), "after 中文🦀\n").unwrap();
     std::fs::rename(workspace.join("rename.txt"), workspace.join("renamed.txt")).unwrap();
     std::fs::remove_file(workspace.join("deleted.txt")).unwrap();
     std::fs::write(workspace.join(":(glob)literal.txt"), "independent writer\n").unwrap();
-    let after = git.capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None).await.unwrap();
+    let after = git
+        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .await
+        .unwrap();
     assert!(after.omissions.is_empty(), "{:?}", after.omissions);
-    let comparison = git.compare(&scratch, &before, &after, &stop).await.unwrap().unwrap();
+    let comparison = git
+        .compare(&scratch, &before, &after, &stop)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(comparison.files.len(), 4, "{:?}", comparison.files);
     let file = comparison
         .files
@@ -275,7 +293,10 @@ async fn scenario(native: bool) {
         "private captures must not change the user's index, objects, refs or config"
     );
     std::fs::write(workspace.join("tracked.txt"), [0, 1, 2]).unwrap();
-    let binary = git.capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None).await.unwrap();
+    let binary = git
+        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .await
+        .unwrap();
     assert!(
         binary
             .omissions
@@ -284,12 +305,18 @@ async fn scenario(native: bool) {
     );
     let partial = git.compare(&scratch, &after, &binary, &stop).await.unwrap();
     assert!(
-        !partial.iter().flat_map(|c| &c.files).any(|f| f.path == "tracked.txt"),
+        !partial
+            .iter()
+            .flat_map(|c| &c.files)
+            .any(|f| f.path == "tracked.txt"),
         "an unreadable/binary original cannot be represented as a deletion"
     );
     std::fs::write(workspace.join("large.txt"), vec![b'x'; 4 * 1024 * 1024 + 1]).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", workspace.join("linked.txt")).unwrap();
-    let limited = git.capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None).await.unwrap();
+    let limited = git
+        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .await
+        .unwrap();
     assert!(
         limited
             .omissions
@@ -307,17 +334,27 @@ async fn scenario(native: bool) {
         .await
         .unwrap();
     assert!(
-        !safe.iter().flat_map(|c| &c.files)
+        !safe
+            .iter()
+            .flat_map(|c| &c.files)
             .any(|f| matches!(f.path.as_str(), "large.txt" | "linked.txt" | "tracked.txt"))
     );
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(
-        git.capture(&workspace, &root.path, &mut scratch, &cancelled, None, &|| None)
-            .await.unwrap()
-            .omissions
-            .iter()
-            .any(|r| r.kind == OmissionKind::Deadline)
+        git.capture(
+            &workspace,
+            &root.path,
+            &mut scratch,
+            &cancelled,
+            None,
+            &|| None
+        )
+        .await
+        .unwrap()
+        .omissions
+        .iter()
+        .any(|r| r.kind == OmissionKind::Deadline)
     );
     assert_eq!(metadata(&workspace.join(".git")), original);
     drop((comparison, partial, before, after, binary, scratch, git));

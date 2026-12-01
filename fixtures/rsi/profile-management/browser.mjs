@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { mkdir, readFile, appendFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { startService } from '../web-product/service.mjs';
-import { connectWithDeviceReceipt, disconnectBrowser, protocols, readCallerIdentity, rsiApi } from '../web-product/dsh-browser.mjs';
+import { connectWithDeviceReceipt, disconnectBrowser, protocols, readCallerIdentity, rsiApi } from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
 const { chromium, firefox } = require('playwright');

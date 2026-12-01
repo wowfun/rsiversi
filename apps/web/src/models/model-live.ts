@@ -257,11 +257,7 @@ class PrefixAccumulator {
     this.#raw = merged;
   }
 
-  decodeToExpectedEvents(expectedEvents: number): {
-    events: TimedModelEvent[];
-    blocks: DecodedLiveBlock[];
-    encodedBytes: number;
-  } {
+  decodeAvailableBlocks(): DecodedLiveBlock[] {
     while (this.#parsedOffset < this.#raw.byteLength) {
       const d = readVarint(this.#raw, this.#parsedOffset);
       this.#elapsedMs += d.value;
@@ -310,21 +306,39 @@ class PrefixAccumulator {
       this.#events.push({ elapsedMs: this.#elapsedMs, event });
       this.#parsedOffset = pos;
     }
+    return [...this.#blocks.values()]
+      .sort((a, b) => a.index - b.index)
+      .map(b => ({ ...b }));
+  }
 
+  decodeToExpectedEvents(expectedEvents: number): {
+    events: TimedModelEvent[];
+    blocks: DecodedLiveBlock[];
+    encodedBytes: number;
+  } {
+    const blocks = this.decodeAvailableBlocks();
     if (this.#events.length !== expectedEvents) {
       throw new Error(
         `Model prefix event count mismatch: decoded ${this.#events.length}, expected ${expectedEvents}`,
       );
     }
-
-    const blocks = [...this.#blocks.values()]
-      .sort((a, b) => a.index - b.index)
-      .map(b => ({ ...b }));
     return {
       events: [...this.#events],
       blocks,
       encodedBytes: computeEncodedLengthFromRaw(this.#raw.byteLength),
     };
+  }
+}
+
+export class ModelPrefixDecoder {
+  readonly #acc = new PrefixAccumulator();
+
+  appendChunk(b64Chunk: string): void {
+    this.#acc.appendPage(b64Chunk);
+  }
+
+  blocks(): DecodedLiveBlock[] {
+    return this.#acc.decodeAvailableBlocks();
   }
 }
 

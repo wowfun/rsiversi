@@ -1,15 +1,13 @@
 # Renderer hosting
 
-The `/document/` shell boots client modules through `window.__ModuleLoader__`
-and the precomputed `WebBootGraph` injected into `globalThis.__DSH_BOOT__`.
+The `/document/` shell boots client modules through
+[`WebModuleGraph`](../../../crates/rsi/web-assets/README.md) (`rsi-web-assets-api`
+v4) using the non-executing JSON manifest injected into
+`<script id="rsi-web-boot" type="application/json">`.
 
-Bootstrap and application client bundles are concatenated into immutable
-`/plugins/??...&rev=...` combo scripts bounded to at most 3,072 URL bytes per
-batch, accompanied by offset-adjusted v3 index source maps. Pre-plugin theme
-CSS variables and font-family rules are injected synchronously into `<head>` and
-`<body>` before module activation so light/dark palettes render without a flash
-of unstyled content.
-
-Live `pluginEvents/follow` streams deliver updated `WebBootGraph` revisions
-whenever synced UI settings change or when third-party Cordis client bundles are
-enabled or disabled through the on-demand plugin sidecar.
+Only `HostProfileDocument`-enabled `web_module` exports enter the leased module
+graph under immutable `/document/modules/<revision>/<package>/<file>` URLs
+(`abi: "rsi-esm-v1"` or synchronous `abi: "rsi-cjs-v1"`). Pre-boot theme CSS
+tokens apply synchronously so light and dark palettes render without a flash of
+unstyled content. Disabling an already-executed main-realm module sets
+`reload_required: true` so active documents perform a clean page reload.

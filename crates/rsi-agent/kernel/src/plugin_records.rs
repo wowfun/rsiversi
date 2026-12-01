@@ -40,11 +40,10 @@ impl AgentKernel {
         request: PluginRecordSegmentRequest,
     ) -> TurnResult<PluginRecordSegmentPage> {
         let view = self.read_plugin_records_view(id).await?;
-        let producer_state = view
-            .state
-            .producers
-            .get(&request.producer)
-            .ok_or_else(|| TurnError::SessionNotFound(format!("producer {}", request.producer)))?;
+        let producer_state =
+            view.state.producers.get(&request.producer).ok_or_else(|| {
+                TurnError::SessionNotFound(format!("producer {}", request.producer))
+            })?;
         let segment = producer_state
             .segments
             .iter()
@@ -73,8 +72,8 @@ impl AgentKernel {
         )
         .await
         .map_err(turn_store_error)?;
-        let records = decode_plugin_record_segment(&segment, bytes.as_ref())
-            .map_err(TurnError::Invalid)?;
+        let records =
+            decode_plugin_record_segment(&segment, bytes.as_ref()).map_err(TurnError::Invalid)?;
         Ok(PluginRecordSegmentPage {
             producer: request.producer,
             segment,
@@ -208,9 +207,7 @@ impl AgentKernel {
                     sha256,
                     byte_len,
                 });
-                next_first = next_first
-                    .checked_add(count)
-                    .ok_or_else(|| TurnError::Capacity)?;
+                next_first = next_first.checked_add(count).ok_or(TurnError::Capacity)?;
             }
         }
 

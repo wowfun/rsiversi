@@ -34,9 +34,8 @@ When enabled, policy abstains only for an exact allowlisted name and denies all
 other Tools before intent/start. Existing approval and sandbox requirements still
 apply. The projection exposes `enabled` and the frozen ordered allowlist.
 
-DSH plan mode informed the command/state/context composition. RSI deliberately
-uses the approved allowlist contract: plan mode constrains available Tool calls,
-while DSH's mode is advisory. The allowlist grants no missing Tool capability;
+RSI deliberately uses an enforced allowlist contract: plan mode constrains
+available Tool calls rather than acting only as advisory prompt text. The allowlist grants no missing Tool capability;
 this plugin does not classify arbitrary shell
 commands as read-only.
 

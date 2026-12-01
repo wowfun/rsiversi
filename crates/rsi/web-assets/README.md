@@ -143,7 +143,7 @@ The ordinary `WebAssetsFactory` remains a generic library provider.
 
 `WebModuleGraph` owns the verified `/document/` workbench asset tree (`RSITREE1`
 `workbench.tree`) together with explicitly enabled `HostProfile` `web_module`
-package exports (`abi: "rsi-esm-v1" | "dsh-cjs-v1"`). Installed packages that are
+package exports (`abi: "rsi-esm-v1" | "rsi-cjs-v1"`). Installed packages that are
 not enabled in the active `HostProfile` are never loaded or leased. All retained
 workbench and module bytes share the 64 MiB `ByteBudget` across `1 current +
 1 retiring + 1 candidate` generation slots, pinning each enabled package's

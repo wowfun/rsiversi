@@ -9,7 +9,10 @@ mod bootstrap;
 pub use bootstrap::{BrowserBootstrap, BrowserOwner, BrowserOwnerContract};
 mod assets;
 mod upstream;
-pub use assets::{AssetType, DocumentPolicy, HttpAsset, HttpAssets, HttpAssetsContract};
+pub use assets::{
+    AssetType, DocumentPolicy, HttpAsset, HttpAssets, HttpAssetsContract,
+    response as http_asset_response,
+};
 pub use upstream::{
     ApplicationBody, ApplicationCallback, ApplicationHandler, ApplicationRequestBody,
     ApplicationRequestContext, ApplicationRoutes, ApplicationUpstream, ApplicationWebSocket,
@@ -17,10 +20,10 @@ pub use upstream::{
 };
 mod bounded_io;
 mod browser_stream;
-mod mux_stream;
-mod streaming_upload;
 #[cfg(any(unix, windows))]
 mod local;
+mod mux_stream;
+mod streaming_upload;
 #[cfg(any(unix, windows))]
 pub use local::LocalHttpService;
 mod delivery;

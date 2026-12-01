@@ -79,7 +79,10 @@ impl FieldPreparation for GenerationFieldPreparation {
         stop: &CancellationToken,
     ) -> Result<PreparedFields, TransportError> {
         if stop.is_cancelled() {
-            return Err(TransportError::new("http.cancelled", "Model call cancelled"));
+            return Err(TransportError::new(
+                "http.cancelled",
+                "Model call cancelled",
+            ));
         }
         let _call = self
             .generation
@@ -141,7 +144,8 @@ impl fmt::Debug for V3FieldReceipt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("V3FieldReceipt")
             .field("receipt_id", &self.receipt_id)
-            .finish()
+            .field("settled", &self.settled)
+            .finish_non_exhaustive()
     }
 }
 
@@ -180,9 +184,11 @@ impl Drop for V3FieldReceipt {
                     let stop = generation.retired_token().child_token();
                     let _ = tokio::time::timeout(
                         Duration::from_millis(500),
-                        generation
-                            .peer()
-                            .request("deepseek.fields.abandon", json!({ "receipt_id": receipt_id }), stop),
+                        generation.peer().request(
+                            "deepseek.fields.abandon",
+                            json!({ "receipt_id": receipt_id }),
+                            stop,
+                        ),
                     )
                     .await;
                 }

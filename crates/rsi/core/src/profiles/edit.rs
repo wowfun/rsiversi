@@ -315,7 +315,10 @@ impl<'host> ProfileEdit<'host> {
         }
         #[cfg(windows)]
         {
-            let current_id = current.version().map_err(|_| ProfileEditError::Conflict)?.identity;
+            let current_id = current
+                .version()
+                .map_err(|_| ProfileEditError::Conflict)?
+                .identity;
             let opened_id = self
                 .directory
                 .version()
@@ -365,7 +368,13 @@ fn strip_verbatim_disk_prefix(path: &Path) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
     let units: Vec<u16> = path.as_os_str().encode_wide().collect();
     let is_verbatim_drive = units.len() >= 7
-        && units[0..4] == [u16::from(b'\\'), u16::from(b'\\'), u16::from(b'?'), u16::from(b'\\')]
+        && units[0..4]
+            == [
+                u16::from(b'\\'),
+                u16::from(b'\\'),
+                u16::from(b'?'),
+                u16::from(b'\\'),
+            ]
         && ((u16::from(b'A')..=u16::from(b'Z')).contains(&units[4])
             || (u16::from(b'a')..=u16::from(b'z')).contains(&units[4]))
         && units[5] == u16::from(b':')
@@ -418,15 +427,14 @@ pub(super) fn read_root(
         }
         Err(error) => return Err(ProfileEditError::Io(error)),
     }
-    let file = rsi_files_native_fs::open_relative_file_no_follow(directory, name).map_err(
-        |error| {
+    let file =
+        rsi_files_native_fs::open_relative_file_no_follow(directory, name).map_err(|error| {
             if rsi_files_native_fs::is_link_rejection(&error) {
                 ProfileEditError::InvalidSource
             } else {
                 ProfileEditError::Io(error)
             }
-        },
-    )?;
+        })?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(ProfileEditError::InvalidSource);
@@ -466,8 +474,10 @@ impl<'directory> Staged<'directory> {
         .map(File::from)
         .map_err(std::io::Error::from)?;
         #[cfg(windows)]
-        let file =
-            rsi_files_native_fs::create_relative_private_file_no_follow(directory, Path::new(&name))?;
+        let file = rsi_files_native_fs::create_relative_private_file_no_follow(
+            directory,
+            Path::new(&name),
+        )?;
         Ok(Self {
             directory,
             name,

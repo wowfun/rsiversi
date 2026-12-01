@@ -194,7 +194,9 @@ impl LocalContract for HttpAssetsContract {
     type Service = dyn HttpAssets;
 }
 
-pub(crate) fn response(
+/// Builds a standard asset HTTP response with CSP, `Referrer-Policy`, `X-Content-Type-Options: nosniff`,
+/// and range/encoding rejection.
+pub fn response(
     asset: Option<HttpAsset>,
     headers: &HeaderMap,
     origin: &str,

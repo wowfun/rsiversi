@@ -5,7 +5,14 @@ import { createReadStream } from 'node:fs';
 import { mkdir, readFile, writeFile, copyFile, chmod } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { startService, boundedRun, waitUntil } from '../web-product/service.mjs';
-import { connectWithDeviceReceipt, protocols, rsiApi, typertRpc } from '../web-product/dsh-browser.mjs';
+import {
+  connectWithDeviceReceipt,
+  createWorkspaceSession,
+  isSessionSettled,
+  protocols,
+  rsiApi,
+  submitSessionPrompt,
+} from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
 const { chromium, firefox } = require('playwright');
@@ -73,18 +80,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
 
     await connectWithDeviceReceipt(page, service.origin, service.registration);
 
-    const created = await typertRpc(page, 'session/create', { cwd: service.workspace });
-    assert.equal(created.result?.ok, true, JSON.stringify(created));
-    const sessionId = created.result.value.sessionId ?? created.result.value.id;
-
-    await typertRpc(page, 'chat/prompt', { sessionId, prompt: 'Please record a typed addon result', attachments: [] });
+    const { sessionId } = await createWorkspaceSession(page, service.workspace);
+    await submitSessionPrompt(page, sessionId, 'Please record a typed addon result');
     await waitUntil(() => requests.length >= 1, 'independent addon tool declaration');
     assert.equal(requests[0].independentTool, true, 'preset must include Independent workbench A');
 
-    await waitUntil(async () => {
-      const state = await typertRpc(page, 'session/state', { sessionId });
-      return state.result?.ok && state.result.value?.running === false;
-    }, 'typed addon turn settled');
+    await waitUntil(() => isSessionSettled(page, sessionId), 'typed addon turn settled');
 
     for (const [width, height, label] of [[1440, 900, 'typed-result'], [430, 900, 'typed-result-narrow']]) {
       await page.setViewportSize({ width, height });

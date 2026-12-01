@@ -140,9 +140,7 @@ async fn cold_domain_reads_and_offline_verify_reject_corrupted_canonical_indexes
             }
             2 => {
                 connection
-                    .execute_batch(
-                        "UPDATE domain_heads SET update_index = 1 WHERE domain_id = 'a'",
-                    )
+                    .execute_batch("UPDATE domain_heads SET update_index = 1 WHERE domain_id = 'a'")
                     .unwrap();
             }
             3 => {
@@ -163,7 +161,10 @@ async fn cold_domain_reads_and_offline_verify_reject_corrupted_canonical_indexes
                 idx["domain_versions"]["a"][0]["update_index"] = serde_json::json!(1);
             }),
             7 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
-                idx["domain_versions"]["a"].as_array_mut().unwrap().remove(0);
+                idx["domain_versions"]["a"]
+                    .as_array_mut()
+                    .unwrap()
+                    .remove(0);
             }),
             8 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
                 for (_, req) in idx["domain_requests"].as_object_mut().unwrap().iter_mut() {

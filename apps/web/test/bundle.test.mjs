@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
+import {
+  MAXIMUM_WORKBENCH_GZIP_BYTES,
+  MAXIMUM_WORKBENCH_TREE_BYTES,
+  compileOwnedWorkbenchAssets,
+  packWorkbenchTree,
+} from "../scripts/build-workbench.mjs";
 import { desktopBridgeDescriptor } from "../wire-descriptors.mjs";
 
 const webDir = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 
-test("desktop bridge descriptor matches rsi.desktop.bridge wire contract", async () => {
+test("desktop bridge descriptor matches rsi.desktop.bridge v6 wire contract", async () => {
   const descriptor = await desktopBridgeDescriptor();
   assert.equal(descriptor.name, "rsi.desktop.bridge");
-  assert.equal(typeof descriptor.version, "number");
-  assert.ok(descriptor.version >= 1);
+  assert.equal(descriptor.version, 6);
 });
 
 test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft storage and supports Serve login", async () => {
@@ -42,24 +45,17 @@ test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft sto
   assert.match(logo, /<svg\b/);
 });
 
-test("vendored DSH workbench payload tree matches provenance digests and contains frontend index", async () => {
-  const vendorDir = join(webDir, "vendor/dsh");
-  const provenance = JSON.parse(await readFile(join(vendorDir, "provenance.json"), "utf8"));
-  const gz = await readFile(join(vendorDir, "workbench.tree.gz"));
-  const sha = buf => createHash("sha256").update(buf).digest("hex");
-  assert.equal(sha(gz), provenance.archive_sha256);
-  const tree = gunzipSync(gz);
-  assert.equal(tree.length, provenance.uncompressed_bytes);
-  assert.equal(sha(tree), provenance.tree_sha256);
-  assert.equal(tree.subarray(0, 8).toString("ascii"), "RSITREE1");
-  const headerLen = tree.readUInt32LE(8);
-  assert.equal(sha(tree.subarray(0, 12 + headerLen)), provenance.index_digest);
-  const header = JSON.parse(tree.subarray(12, 12 + headerLen).toString("utf8"));
-  assert.equal(header.files.length, provenance.file_count);
-  assert.ok(
-    header.files.some(f => f.path === "node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html"),
-  );
-  assert.ok(
-    header.files.some(f => f.path === "node_modules/@deepseek-ai/dsh-client-modules/package.json"),
-  );
+test("owned workbench tree contains index.html, stylesheet, and module entry within size budgets", async () => {
+  const files = await compileOwnedWorkbenchAssets({ minify: true });
+  const packed = packWorkbenchTree(files);
+  assert.equal(packed.tree.subarray(0, 8).toString("ascii"), "RSITREE1");
+  assert.ok(packed.uncompressedBytes <= MAXIMUM_WORKBENCH_TREE_BYTES);
+  assert.ok(packed.gzipBytes <= MAXIMUM_WORKBENCH_GZIP_BYTES);
+
+  const headerLen = packed.tree.readUInt32LE(8);
+  const header = JSON.parse(packed.tree.subarray(12, 12 + headerLen).toString("utf8"));
+  assert.equal(header.format, 1);
+  assert.ok(header.files.some(f => f.path === "index.html"));
+  assert.ok(header.files.some(f => f.path.endsWith(".css")));
+  assert.ok(header.files.some(f => f.path.endsWith(".js")));
 });

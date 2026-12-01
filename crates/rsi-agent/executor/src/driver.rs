@@ -1503,22 +1503,20 @@ impl Driver {
                 },
                 additional_contexts,
             ),
-            (
-                _,
-                Some(ToolDecision::ReadyWithVerifiedDigest {
-                    request_sha256,
-                    ..
-                }),
-            ) if request_sha256 != identity.request_sha256() => (
-                rsi_agent_session_protocol::ToolRejection::PolicyDenied {
-                    contribution_id: rsi_agent_session_protocol::ContributionId::new(
-                        "rsi.application.tool-policy",
-                    )
-                    .map_err(fatal)?,
-                    reason: "Tool request digest changed after approval review".into(),
-                },
-                Vec::new(),
-            ),
+            (_, Some(ToolDecision::ReadyWithVerifiedDigest { request_sha256, .. }))
+                if request_sha256 != identity.request_sha256() =>
+            {
+                (
+                    rsi_agent_session_protocol::ToolRejection::PolicyDenied {
+                        contribution_id: rsi_agent_session_protocol::ContributionId::new(
+                            "rsi.application.tool-policy",
+                        )
+                        .map_err(fatal)?,
+                        reason: "Tool request digest changed after approval review".into(),
+                    },
+                    Vec::new(),
+                )
+            }
             (
                 approval,
                 Some(ToolDecision::ShortCircuit {
@@ -1546,9 +1544,7 @@ impl Driver {
                 }
                 result.validate().map_err(|error| tool_failure(&error))?;
                 let deciding_id = rsi_agent_session_protocol::ContributionId::new(contribution_id)
-                    .map_err(|error| {
-                        failed("tool.policy_invalid", bounded(&error.to_string()))
-                    })?;
+                    .map_err(|error| failed("tool.policy_invalid", bounded(&error.to_string())))?;
                 let identity = identity
                     .with_short_circuit(deciding_id.as_str())
                     .map_err(|error| tool_failure(&error))?;

@@ -202,7 +202,7 @@ impl fmt::Debug for ScopedReaderHandle {
         f.debug_struct("ScopedReaderHandle")
             .field("reader_id", &self.device.id)
             .field("allowed_sessions", &self.allowed_sessions.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -276,19 +276,22 @@ impl ScopedReaderHandle {
             ApiOutput::Reply(reply) => ApiOutput::Reply(reply),
             ApiOutput::Stream(inner) => {
                 let revoked = self.device.revoked.clone();
-                let gated = stream::unfold((inner, revoked, false), |(mut inner, revoked, done)| async move {
-                    if done {
-                        return None;
-                    }
-                    if revoked.is_cancelled() {
-                        return Some((Err(ApiError::Unauthorized), (inner, revoked, true)));
-                    }
-                    tokio::select! {
-                        biased;
-                        () = revoked.cancelled() => Some((Err(ApiError::Unauthorized), (inner, revoked, true))),
-                        next = inner.next() => next.map(|item| (item, (inner, revoked, false))),
-                    }
-                });
+                let gated = stream::unfold(
+                    (inner, revoked, false),
+                    |(mut inner, revoked, done)| async move {
+                        if done {
+                            return None;
+                        }
+                        if revoked.is_cancelled() {
+                            return Some((Err(ApiError::Unauthorized), (inner, revoked, true)));
+                        }
+                        tokio::select! {
+                            biased;
+                            () = revoked.cancelled() => Some((Err(ApiError::Unauthorized), (inner, revoked, true))),
+                            next = inner.next() => next.map(|item| (item, (inner, revoked, false))),
+                        }
+                    },
+                );
                 ApiOutput::Stream(Box::pin(gated))
             }
         })

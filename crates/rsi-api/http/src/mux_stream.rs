@@ -28,7 +28,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -332,7 +332,7 @@ impl PendingMux {
                     let _ = ping_tx.try_send(payload);
                 }
                 Message::Pong(_) => {}
-                Message::Close(_) => break,
+                Message::Close(_) | Message::Text(_) | Message::Frame(_) => break,
                 Message::Binary(raw) => {
                     if session
                         .handle_frame(&raw, &mut pending_inputs)
@@ -342,7 +342,6 @@ impl PendingMux {
                         break;
                     }
                 }
-                Message::Text(_) | Message::Frame(_) => break,
             }
         }
 
@@ -408,7 +407,7 @@ impl MuxSession {
         let _ = tx.send(frame).await;
     }
 
-    async fn admit_mux_call(
+    fn admit_mux_call(
         &self,
         path: &str,
     ) -> std::result::Result<
@@ -445,19 +444,16 @@ impl MuxSession {
                 if self.id_in_use(frame.mux_id, pending_inputs) {
                     return Err(ApiError::Invalid("duplicate mux_id".into()));
                 }
-                let header: MuxCallHeader = match serde_json::from_slice(frame.json) {
-                    Ok(h) => h,
-                    Err(_) => {
-                        self.send_reply_error(
-                            None,
-                            frame.mux_id,
-                            ApiError::Invalid("invalid mux call header".into()),
-                        )
-                        .await;
-                        return Ok(());
-                    }
+                let Ok(header) = serde_json::from_slice::<MuxCallHeader>(frame.json) else {
+                    self.send_reply_error(
+                        None,
+                        frame.mux_id,
+                        ApiError::Invalid("invalid mux call header".into()),
+                    )
+                    .await;
+                    return Ok(());
                 };
-                let (invocation, spec, mux_permit) = match self.admit_mux_call(&header.path).await {
+                let (invocation, spec, mux_permit) = match self.admit_mux_call(&header.path) {
                     Ok(v) => v,
                     Err((class, err)) => {
                         self.send_reply_error(class, frame.mux_id, err).await;
@@ -492,26 +488,23 @@ impl MuxSession {
                         return Ok(());
                     }
                 };
-                self.spawn_dispatched(frame.mux_id, invocation, spec, input, mux_permit);
+                self.spawn_dispatched(frame.mux_id, invocation, &spec, input, mux_permit);
                 Ok(())
             }
             MuxFrameKind::BeginCall => {
                 if self.id_in_use(frame.mux_id, pending_inputs) {
                     return Err(ApiError::Invalid("duplicate mux_id".into()));
                 }
-                let header: MuxBeginHeader = match serde_json::from_slice(frame.json) {
-                    Ok(h) => h,
-                    Err(_) => {
-                        self.send_reply_error(
-                            None,
-                            frame.mux_id,
-                            ApiError::Invalid("invalid mux begin header".into()),
-                        )
-                        .await;
-                        return Ok(());
-                    }
+                let Ok(header) = serde_json::from_slice::<MuxBeginHeader>(frame.json) else {
+                    self.send_reply_error(
+                        None,
+                        frame.mux_id,
+                        ApiError::Invalid("invalid mux begin header".into()),
+                    )
+                    .await;
+                    return Ok(());
                 };
-                let (invocation, spec, mux_permit) = match self.admit_mux_call(&header.path).await {
+                let (invocation, spec, mux_permit) = match self.admit_mux_call(&header.path) {
                     Ok(v) => v,
                     Err((class, err)) => {
                         self.send_reply_error(class, frame.mux_id, err).await;
@@ -599,7 +592,7 @@ impl MuxSession {
                 self.spawn_dispatched(
                     frame.mux_id,
                     pending.invocation,
-                    pending.spec,
+                    &pending.spec,
                     input,
                     pending.mux_permit,
                 );
@@ -630,7 +623,9 @@ impl MuxSession {
                 let header: MuxCreditHeader = serde_json::from_slice(frame.json)
                     .map_err(|_| ApiError::Invalid("invalid GrantCredit header".into()))?;
                 if header.credits == 0 || !frame.binary.is_empty() {
-                    return Err(ApiError::Invalid("GrantCredit requires positive credits".into()));
+                    return Err(ApiError::Invalid(
+                        "GrantCredit requires positive credits".into(),
+                    ));
                 }
                 let stream = self
                     .active_streams
@@ -671,7 +666,7 @@ impl MuxSession {
         self: &Arc<Self>,
         mux_id: u32,
         invocation: Box<dyn ApiInvocation>,
-        spec: OperationSpec,
+        spec: &OperationSpec,
         input: RetainedBytes,
         mux_permit: OwnedSemaphorePermit,
     ) {
@@ -686,36 +681,34 @@ impl MuxSession {
                 },
             );
         let session = self.clone();
-        let non_control_guard = if spec.class != OperationClass::Control {
+        let mutation = spec.effect == OperationEffect::Mutation;
+        let op_class = spec.class;
+        let is_control = op_class == OperationClass::Control;
+        let non_control_guard = if is_control {
+            None
+        } else {
             self.active_non_control.fetch_add(1, Ordering::AcqRel);
             Some(ActiveCounterGuard(self.active_non_control.clone()))
-        } else {
-            None
         };
         drop(self.state.execution.spawn(async move {
             let _non_control = non_control_guard;
             let admission = invocation.retain_admission();
-            let mutation = spec.effect == OperationEffect::Mutation;
-            let is_control = spec.class == OperationClass::Control;
             let tx = if is_control {
                 session.control_tx.clone()
             } else {
                 session.data_tx.clone()
             };
             let future = invocation.invoke(input);
-            let detached = AtomicBool::new(false);
             let output = if mutation {
                 tokio::pin!(future);
                 tokio::select! {
                     biased;
                     res = &mut future => Some(res),
                     () = cancel.cancelled() => {
-                        detached.store(true, Ordering::Release);
                         let _ = future.await;
                         None
                     }
                     () = session.stop.cancelled() => {
-                        detached.store(true, Ordering::Release);
                         let _ = future.await;
                         None
                     }
@@ -738,10 +731,6 @@ impl MuxSession {
                 drop(mux_permit);
                 return;
             };
-            if detached.load(Ordering::Acquire) {
-                drop(mux_permit);
-                return;
-            }
             match output {
                 Ok(ApiOutput::Reply(message)) => {
                     drop(mux_permit);
@@ -906,7 +895,7 @@ impl MuxSession {
                 }
                 Err(err) => {
                     drop(mux_permit);
-                    session.send_reply_error(Some(spec.class), mux_id, err).await;
+                    session.send_reply_error(Some(op_class), mux_id, err).await;
                 }
             }
         }));

@@ -20,9 +20,11 @@ function sha256Hex(bytes) {
 function resolveOptionalEsbuild() {
   const searchBases = [
     join(webDir, "package.json"),
-    join(repoRoot, ".references/rsi/deepseek-harness/node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/package.json"),
-    join(repoRoot, ".references/rsiversi-dsh/package.json"),
+    join(repoRoot, "package.json"),
   ];
+  if (process.env.HOME) {
+    searchBases.push(join(process.env.HOME, ".cache/esbuild-0.28.1/node_modules/esbuild/package.json"));
+  }
   const out = [];
   for (const base of searchBases) {
     if (!existsSync(base)) continue;
@@ -73,7 +75,7 @@ async function buildWithNativeStrip(srcRoot) {
   for (const [rel, jsSource] of strippedByRel) {
     const jsRel = rel.replace(/\.ts$/, ".js");
     const rewritten = jsSource.replace(
-      /(from\s+["'])(\.\.?\/[^"']+?)\.ts(["'])/g,
+      /(from\s+["']|import\s+["'])(\.\.?\/[^"']+?)\.ts(["'])/g,
       "$1$2.js$3",
     );
     outputFiles.set(`assets/${jsRel}`, Buffer.from(rewritten, "utf8"));
@@ -200,11 +202,6 @@ export async function writeOwnedWorkbenchToDirectory(destination, options = {}) 
   const packed = packWorkbenchTree(files);
   await mkdir(destination, { recursive: true });
   await writeFile(join(destination, "workbench.tree"), packed.tree, { mode: 0o600 });
-  for (const [rel, buf] of files) {
-    const outPath = join(destination, "workbench", ...rel.split("/"));
-    await mkdir(dirname(outPath), { recursive: true });
-    await writeFile(outPath, buf, { mode: 0o600 });
-  }
   return packed;
 }
 

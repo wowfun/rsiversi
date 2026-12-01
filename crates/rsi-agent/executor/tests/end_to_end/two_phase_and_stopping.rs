@@ -210,7 +210,7 @@ impl ToolMiddleware for TwoPhaseMiddleware {
                     false,
                 )?;
                 Ok(ToolGate::Decided(ToolDecision::ShortCircuit {
-                    contribution_id: "dsh.short-circuit".into(),
+                    contribution_id: "ext.short-circuit".into(),
                     result,
                     cold_receipt: Some(sink.clone()),
                 }))
@@ -486,7 +486,7 @@ async fn two_phase_tool_policy_and_continuation() {
         assert_eq!(receipts[0].0, submitted.session_id.as_str());
         assert_eq!(
             receipts[0].2.short_circuit_contribution(),
-            Some("dsh.short-circuit")
+            Some("ext.short-circuit")
         );
         drop(receipts);
         let facts = stack
@@ -498,7 +498,7 @@ async fn two_phase_tool_policy_and_continuation() {
         assert!(facts.iter().any(|f| matches!(
             f.body(),
             SessionFactBody::ToolResult { identity, result, .. }
-                if identity.short_circuit_contribution() == Some("dsh.short-circuit")
+                if identity.short_circuit_contribution() == Some("ext.short-circuit")
                     && result.value == json!({"cached": true})
         )));
         drop(lease);
@@ -562,7 +562,11 @@ async fn two_phase_tool_policy_and_continuation() {
         .await;
         let language = Arc::new(LanguageFixture {
             outcomes: Mutex::new(VecDeque::from([
-                StartOutcome::Stream(tool_calls_script(&[("call-ok", "probe", r#"{"b":1,"a":2}"#)])),
+                StartOutcome::Stream(tool_calls_script(&[(
+                    "call-ok",
+                    "probe",
+                    r#"{"b":1,"a":2}"#,
+                )])),
                 StartOutcome::Stream(answer_script()),
             ])),
             requests: Mutex::new(vec![]),
@@ -579,7 +583,13 @@ async fn two_phase_tool_policy_and_continuation() {
         assert_eq!(body_calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             *trace.lock().unwrap(),
-            ["outer:enter", "inner:enter", "body", "inner:exit", "outer:exit"]
+            [
+                "outer:enter",
+                "inner:enter",
+                "body",
+                "inner:exit",
+                "outer:exit"
+            ]
         );
         drop(lease);
         assert!(worker.dispose().await.is_clean());
@@ -644,7 +654,7 @@ impl RequestCallbacks for AssembledSteerCallbacks {
                 message_id: self.steer_message_id.clone(),
                 source: AgentMessageSource::Application {
                     attribution: Some(MessageAttribution {
-                        id: "dsh.turn-stopping".into(),
+                        id: "ext.turn-stopping".into(),
                         source: json!({"hook": "turn-stopping"}),
                     }),
                 },
@@ -717,20 +727,20 @@ async fn assembled_step_proof_and_stopping_steer() {
     // 1. Reject oversized (> 256 KiB) and duplicate NamedPromptSection names before model dispatch.
     for invalid_sections in [
         vec![NamedPromptSection {
-            producer: ContributionId::new("dsh.oversized").unwrap(),
+            producer: ContributionId::new("ext.oversized").unwrap(),
             name: "oversized".into(),
             order: 10.0,
             text: "x".repeat(257 * 1024),
         }],
         vec![
             NamedPromptSection {
-                producer: ContributionId::new("dsh.dup1").unwrap(),
+                producer: ContributionId::new("ext.dup1").unwrap(),
                 name: "colliding-section".into(),
                 order: 10.0,
                 text: "first".into(),
             },
             NamedPromptSection {
-                producer: ContributionId::new("dsh.dup2").unwrap(),
+                producer: ContributionId::new("ext.dup2").unwrap(),
                 name: "colliding-section".into(),
                 order: 20.0,
                 text: "second".into(),
@@ -824,13 +834,13 @@ async fn assembled_step_proof_and_stopping_steer() {
     let callbacks = Arc::new(AssembledSteerCallbacks {
         sections: vec![
             NamedPromptSection {
-                producer: ContributionId::new("dsh.alpha").unwrap(),
+                producer: ContributionId::new("ext.alpha").unwrap(),
                 name: "alpha.rules".into(),
                 order: 10.0,
                 text: "alpha external section".into(),
             },
             NamedPromptSection {
-                producer: ContributionId::new("dsh.beta").unwrap(),
+                producer: ContributionId::new("ext.beta").unwrap(),
                 name: "beta.rules".into(),
                 order: -5.0,
                 text: "beta external section".into(),
@@ -899,10 +909,13 @@ async fn assembled_step_proof_and_stopping_steer() {
         })
         .await
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), turns.wait_idle(&session_id))
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        turns.wait_idle(&session_id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let initial_receipt = turns
         .message_status(&session_id, &initial_msg_id)
         .await
@@ -912,7 +925,10 @@ async fn assembled_step_proof_and_stopping_steer() {
         ..
     } = initial_receipt.state
     else {
-        panic!("expected claimed initial message, got {:?}", initial_receipt.state);
+        panic!(
+            "expected claimed initial message, got {:?}",
+            initial_receipt.state
+        );
     };
     let outcome = turns
         .outcome(&session_id, &claimed_turn_id)
@@ -971,8 +987,8 @@ async fn assembled_step_proof_and_stopping_steer() {
         "sections must sort by finite order (-2000.0, -5.0, 0.0, 10.0)"
     );
     assert!(
-        attributed_digests.contains_key(&ContributionId::new("dsh.alpha").unwrap())
-            && attributed_digests.contains_key(&ContributionId::new("dsh.beta").unwrap())
+        attributed_digests.contains_key(&ContributionId::new("ext.alpha").unwrap())
+            && attributed_digests.contains_key(&ContributionId::new("ext.beta").unwrap())
             && attributed_digests.contains_key(&ContributionId::new("native.base").unwrap()),
         "attributed_digests must record SHA-256 attribution per contributor: {attributed_digests:?}"
     );

@@ -745,9 +745,7 @@ impl DomainBaseline {
                 && !self.catalog.contains(PLUGIN_RECORDS_DOMAIN)
             {
                 self.catalog.validate_snapshot(proposal.snapshot())?;
-                match snapshots.binary_search_by(|s| {
-                    s.identity().id().cmp(PLUGIN_RECORDS_DOMAIN)
-                }) {
+                match snapshots.binary_search_by(|s| s.identity().id().cmp(PLUGIN_RECORDS_DOMAIN)) {
                     Ok(idx) => snapshots[idx] = proposal.snapshot().clone(),
                     Err(idx) => snapshots.insert(idx, proposal.snapshot().clone()),
                 }

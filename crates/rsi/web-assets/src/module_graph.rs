@@ -25,12 +25,12 @@ const MAXIMUM_ENABLED_MODULES: usize = 64;
 /// Supported client module ABIs governed by `WebModuleGraph`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum WebModuleAbi {
-    /// Native RSIversi ES module (`abi: "rsi-esm-v1"`).
+    /// Native `RSIversi` ES module (`abi: "rsi-esm-v1"`).
     #[serde(rename = "rsi-esm-v1")]
     RsiEsmV1,
-    /// Synchronous CommonJS shim for DSH client modules (`abi: "dsh-cjs-v1"`).
-    #[serde(rename = "dsh-cjs-v1")]
-    DshCjsV1,
+    /// Synchronous `CommonJS` shim for external client modules (`abi: "rsi-cjs-v1"`).
+    #[serde(rename = "rsi-cjs-v1")]
+    SyncCjsV1,
 }
 
 /// Declarative specification of one `HostProfile`-enabled `web_module` package export.
@@ -41,7 +41,7 @@ pub struct EnabledWebModuleSpec {
     pub package: String,
     /// Named `web_assets` export inside the package manifest.
     pub export: String,
-    /// Client module ABI (`rsi-esm-v1` or `dsh-cjs-v1`).
+    /// Client module ABI (`rsi-esm-v1` or `rsi-cjs-v1`).
     pub abi: WebModuleAbi,
     /// Relative JavaScript entry path inside the `web_assets` export directory.
     pub entry: String,
@@ -133,6 +133,7 @@ pub struct ModuleGraphGeneration {
     reload_required: bool,
     workbench_files: BTreeMap<String, HttpAsset>,
     modules: BTreeMap<String, LoadedModule>,
+    rendered_html: Mutex<Option<(ProtocolDescriptor, HttpAsset)>>,
     leases: AtomicUsize,
 }
 
@@ -209,9 +210,9 @@ fn validate_portable_rel(path: &str) -> AssetResult<()> {
                 || seg == "."
                 || seg == ".."
                 || seg.starts_with('.')
-                || seg.bytes().any(|b| {
-                    !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-                })
+                || seg
+                    .bytes()
+                    .any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
         })
     {
         return Err(AssetError::Invalid(format!(
@@ -235,9 +236,7 @@ fn admit_bytes(
     {
         return Ok(prev.clone());
     }
-    let retained = budget
-        .copy(raw)
-        .map_err(|_| AssetError::Capacity)?;
+    let retained = budget.copy(raw).map_err(|_| AssetError::Capacity)?;
     Ok(HttpAsset {
         kind: asset_kind,
         bytes: retained,
@@ -254,36 +253,41 @@ fn parse_workbench_tree(
     if tree_bytes.len() < 12 || &tree_bytes[..8] != WORKBENCH_TREE_MAGIC {
         return Err(AssetError::Invalid("invalid workbench.tree magic".into()));
     }
-    let header_len = u32::from_le_bytes(
-        tree_bytes[8..12]
-            .try_into()
-            .expect("4-byte slice"),
-    ) as usize;
+    let header_len =
+        u32::from_le_bytes(tree_bytes[8..12].try_into().expect("4-byte slice")) as usize;
     let index_end = 12usize
         .checked_add(header_len)
         .filter(|end| *end <= tree_bytes.len())
         .ok_or_else(|| AssetError::Invalid("truncated workbench.tree header".into()))?;
     let header: TreeHeader = serde_json::from_slice(&tree_bytes[12..index_end])
         .map_err(|_| AssetError::Invalid("malformed workbench.tree JSON header".into()))?;
-    if header.format != 1
-        || header.files.is_empty()
-        || header.files.len() > MAXIMUM_WORKBENCH_FILES
+    if header.format != 1 || header.files.is_empty() || header.files.len() > MAXIMUM_WORKBENCH_FILES
     {
-        return Err(AssetError::Invalid("workbench.tree file count or format out of bounds".into()));
+        return Err(AssetError::Invalid(
+            "workbench.tree file count or format out of bounds".into(),
+        ));
     }
     let mut offset = index_end;
     let mut out = BTreeMap::new();
     for entry in &header.files {
         if entry.executable {
-            return Err(AssetError::Invalid("workbench.tree cannot contain executables".into()));
+            return Err(AssetError::Invalid(
+                "workbench.tree cannot contain executables".into(),
+            ));
         }
         validate_portable_rel(&entry.path)?;
-        let asset_kind = kind(&entry.path)
-            .ok_or_else(|| AssetError::Invalid(format!("unsupported workbench asset extension: {}", entry.path)))?;
+        let asset_kind = kind(&entry.path).ok_or_else(|| {
+            AssetError::Invalid(format!(
+                "unsupported workbench asset extension: {}",
+                entry.path
+            ))
+        })?;
         let end = offset
             .checked_add(entry.bytes)
             .filter(|end| *end <= tree_bytes.len())
-            .ok_or_else(|| AssetError::Invalid("workbench.tree payload slice out of bounds".into()))?;
+            .ok_or_else(|| {
+                AssetError::Invalid("workbench.tree payload slice out of bounds".into())
+            })?;
         let slice = &tree_bytes[offset..end];
         offset = end;
         if hex::encode(Sha256::digest(slice)) != entry.digest {
@@ -300,14 +304,20 @@ fn parse_workbench_tree(
             previous.and_then(|map| map.get(&entry.path)),
         )?;
         if out.insert(entry.path.clone(), asset).is_some() {
-            return Err(AssetError::Invalid("duplicate path in workbench.tree".into()));
+            return Err(AssetError::Invalid(
+                "duplicate path in workbench.tree".into(),
+            ));
         }
     }
     if offset != tree_bytes.len() {
-        return Err(AssetError::Invalid("trailing bytes in workbench.tree".into()));
+        return Err(AssetError::Invalid(
+            "trailing bytes in workbench.tree".into(),
+        ));
     }
     if !out.contains_key("index.html") {
-        return Err(AssetError::Invalid("workbench.tree must contain index.html".into()));
+        return Err(AssetError::Invalid(
+            "workbench.tree must contain index.html".into(),
+        ));
     }
     Ok(out)
 }
@@ -320,7 +330,9 @@ fn load_enabled_modules(
     previous: Option<&BTreeMap<String, LoadedModule>>,
 ) -> AssetResult<BTreeMap<String, LoadedModule>> {
     if specs.len() > MAXIMUM_ENABLED_MODULES {
-        return Err(AssetError::Invalid("enabled web_module count exceeds 64".into()));
+        return Err(AssetError::Invalid(
+            "enabled web_module count exceeds 64".into(),
+        ));
     }
     if specs.is_empty() {
         return Ok(BTreeMap::new());
@@ -359,7 +371,9 @@ fn load_enabled_modules(
             let encoded = serde_json::to_vec(cfg)
                 .map_err(|_| AssetError::Invalid("invalid web_module config".into()))?;
             if encoded.len() > 64 * 1024 {
-                return Err(AssetError::Invalid("web_module config exceeds 64 KiB".into()));
+                return Err(AssetError::Invalid(
+                    "web_module config exceeds 64 KiB".into(),
+                ));
             }
         }
 
@@ -370,11 +384,14 @@ fn load_enabled_modules(
         );
         let export_dir = lease
             .export(&spec.export, ExportKind::WebAssets)
-            .map_err(|e| AssetError::Invalid(format!("export {}.{}: {e}", spec.package, spec.export)))?;
+            .map_err(|e| {
+                AssetError::Invalid(format!("export {}.{}: {e}", spec.package, spec.export))
+            })?;
 
         let prev_mod = previous.and_then(|m| m.get(&spec.package));
         let mut files = BTreeMap::new();
-        let entry_bytes = read_verified_export_file(&lease, &spec.export, &export_dir, &spec.entry)?;
+        let entry_bytes =
+            read_verified_export_file(&lease, &spec.export, &export_dir, &spec.entry)?;
         let entry_sha256 = hex::encode(Sha256::digest(&entry_bytes));
         let entry_asset = admit_bytes(
             budget,
@@ -395,7 +412,9 @@ fn load_enabled_modules(
                 prev_mod.and_then(|m| m.files.get(style)),
             )?;
             if files.insert(style.clone(), style_asset).is_some() {
-                return Err(AssetError::Invalid(format!("duplicate style path: {style}")));
+                return Err(AssetError::Invalid(format!(
+                    "duplicate style path: {style}"
+                )));
             }
         }
 
@@ -563,7 +582,8 @@ impl WebModuleGraph {
             &policy,
             previous.as_ref().map(|g| &g.modules),
         )?;
-        let revision = compute_generation_revision(trusted_inline_styles, &workbench_files, &modules);
+        let revision =
+            compute_generation_revision(trusted_inline_styles, &workbench_files, &modules);
 
         let mut guard = self
             .state
@@ -580,6 +600,7 @@ impl WebModuleGraph {
             reload_required: false,
             workbench_files,
             modules,
+            rendered_html: Mutex::new(None),
             leases: AtomicUsize::new(0),
         });
         guard.candidate = Some((id, generation));
@@ -643,12 +664,24 @@ impl WebModuleGraph {
         })
     }
 
-    /// Renders `/document/` HTML with `<script id="rsi-web-boot" type="application/json">` injected safely.
+    /// Renders `/document/` HTML with `<script id="rsi-web-boot" type="application/json">` injected safely,
+    /// caching the single admitted `HttpAsset` per generation so repeated document loads are zero-allocation.
     pub fn render_document_html(
         &self,
         desktop_bridge: &ProtocolDescriptor,
     ) -> rsi_api_protocol::Result<HttpAsset> {
         let current = self.current().ok_or(ApiError::Unavailable)?;
+        {
+            let cached = current
+                .rendered_html
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((desc, asset)) = cached.as_ref()
+                && desc == desktop_bridge
+            {
+                return Ok(asset.clone());
+            }
+        }
         let index_asset = current
             .workbench_files
             .get("index.html")
@@ -659,7 +692,8 @@ impl WebModuleGraph {
         let json_str = serde_json::to_string(&manifest)
             .map_err(|_| ApiError::Backend("boot manifest serialize".into()))?
             .replace("</", "<\\/");
-        let boot_tag = format!(r#"<script id="rsi-web-boot" type="application/json">{json_str}</script>"#);
+        let boot_tag =
+            format!(r#"<script id="rsi-web-boot" type="application/json">{json_str}</script>"#);
         let raw_html = std::str::from_utf8(index_asset.bytes.as_bytes())
             .map_err(|_| ApiError::Backend("workbench index.html must be UTF-8".into()))?;
         let rendered = if let Some((before, after)) = raw_html.split_once("</head>") {
@@ -668,11 +702,17 @@ impl WebModuleGraph {
             format!("{boot_tag}{raw_html}")
         };
         let retained = self.budget.copy(rendered.as_bytes())?;
-        Ok(HttpAsset {
+        let asset = HttpAsset {
             kind: AssetType::Html,
             bytes: retained,
             policy: index_asset.policy.clone(),
-        })
+        };
+        *current
+            .rendered_html
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((desktop_bridge.clone(), asset.clone()));
+        Ok(asset)
     }
 
     /// Resolves workbench assets (`/document/<file>`) or version-leased module assets (`/document/modules/<rev>/<pkg>/<file>`).
@@ -773,31 +813,15 @@ impl ModuleGraphCandidate {
             }
         }
 
-        let published_gen = Arc::new(ModuleGraphGeneration {
-            revision: cand_arc.revision.clone(),
-            trusted_inline_styles: cand_arc.trusted_inline_styles,
-            reload_required,
-            workbench_files: cand_arc.workbench_files.clone(),
-            modules: cand_arc
-                .modules
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        LoadedModule {
-                            abi: v.abi,
-                            entry_rel: v.entry_rel.clone(),
-                            entry_sha256: v.entry_sha256.clone(),
-                            style_rels: v.style_rels.clone(),
-                            config: v.config.clone(),
-                            files: v.files.clone(),
-                            _lease: Arc::clone(&v._lease),
-                        },
-                    )
-                })
-                .collect(),
-            leases: AtomicUsize::new(0),
-        });
+        let published_gen = if reload_required {
+            let Some(mut generation) = Arc::into_inner(cand_arc) else {
+                return Err(AssetError::Conflict);
+            };
+            generation.reload_required = true;
+            Arc::new(generation)
+        } else {
+            cand_arc
+        };
 
         for (id, m) in &published_gen.modules {
             guard.executed_modules.insert(id.clone(), m.abi);
@@ -830,7 +854,11 @@ impl Drop for ModuleGraphCandidate {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.candidate.as_ref().is_some_and(|(id, _)| *id == self.id) {
+            if guard
+                .candidate
+                .as_ref()
+                .is_some_and(|(id, _)| *id == self.id)
+            {
                 guard.candidate = None;
             }
         }

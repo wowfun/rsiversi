@@ -112,7 +112,7 @@ fn revocation_preserves_another_capability_and_its_low_label() {
     );
 }
 
-fn legacy_dsh_write_sid(path: &Path) -> String {
+fn peer_unprefixed_write_sid(path: &Path) -> String {
     let mut hash = Sha256::new();
     hash.update(path.to_str().unwrap().as_bytes());
     let bytes = hash.finalize();
@@ -144,31 +144,31 @@ fn assert_restricted_token_can_write(capability_sid: &str, directory: &Path, fil
 }
 
 #[test]
-fn rsi_write_sid_is_domain_separated_from_legacy_dsh_sid() {
+fn rsi_write_sid_is_domain_separated_from_unprefixed_peer_sid() {
     let sample = Path::new(r"C:\Workspaces\SampleProject");
-    let dsh = legacy_dsh_write_sid(sample);
+    let peer = peer_unprefixed_write_sid(sample);
     let rsi_ws = write_sid(sample, false).unwrap();
     let rsi_tmp = write_sid(sample, true).unwrap();
-    assert_ne!(rsi_ws, dsh);
+    assert_ne!(rsi_ws, peer);
     assert_ne!(rsi_ws, rsi_tmp);
     assert!(rsi_ws.starts_with("S-1-4-"));
     assert!(rsi_tmp.ends_with("-1"));
 }
 
 #[test]
-#[ignore = "native Windows ACL integration; spawns two child processes sharing dsh-acl-locks"]
-fn windows_concurrent_dsh_and_rsi_acl_lock() {
+#[ignore = "native Windows ACL integration; spawns two child processes sharing cross-process ACL locks"]
+fn windows_concurrent_peer_and_rsi_acl_lock() {
     if let Ok(role) = std::env::var("RSI_ACL_CHILD_ROLE") {
         let dir = PathBuf::from(std::env::var("RSI_ACL_CHILD_DIR").unwrap());
         let cap_str = match role.as_str() {
-            "dsh" => legacy_dsh_write_sid(&dir),
+            "peer" => peer_unprefixed_write_sid(&dir),
             "rsi" => write_sid(&dir, false).unwrap(),
             other => panic!("unexpected child role: {other}"),
         };
         let cap = sid(&cap_str).unwrap();
         for round in 0..12 {
-            // Grant under `%TEMP%\dsh-acl-locks` byte-zero lock, and on intermediate rounds
-            // also revoke + re-grant under the shared lock to force real cross-process RMW contention.
+            // Grant under byte-zero lock, and on intermediate rounds also revoke + re-grant
+            // under the shared lock to force real cross-process RMW contention.
             let _ = grant_workspace(&dir, &cap).unwrap();
             if round < 11 {
                 let _guard = lock(&dir).unwrap();
@@ -180,16 +180,16 @@ fn windows_concurrent_dsh_and_rsi_acl_lock() {
 
     let directory = fixture();
     let path = canonical(directory.path().canonicalize().unwrap());
-    let dsh_sid_str = legacy_dsh_write_sid(&path);
+    let peer_sid_str = peer_unprefixed_write_sid(&path);
     let rsi_sid_str = write_sid(&path, false).unwrap();
-    assert_ne!(dsh_sid_str, rsi_sid_str);
+    assert_ne!(peer_sid_str, rsi_sid_str);
 
     let exe = std::env::current_exe().unwrap();
     let spawn_worker = |role: &str| {
         std::process::Command::new(&exe)
             .args([
                 "--exact",
-                "windows::acl::tests::windows_concurrent_dsh_and_rsi_acl_lock",
+                "windows::acl::tests::windows_concurrent_peer_and_rsi_acl_lock",
                 "--ignored",
                 "--nocapture",
             ])
@@ -199,15 +199,15 @@ fn windows_concurrent_dsh_and_rsi_acl_lock() {
             .unwrap()
     };
 
-    let (dsh_status, rsi_status) = std::thread::scope(|scope| {
-        let dsh = scope.spawn(|| spawn_worker("dsh"));
+    let (peer_status, rsi_status) = std::thread::scope(|scope| {
+        let peer = scope.spawn(|| spawn_worker("peer"));
         let rsi = scope.spawn(|| spawn_worker("rsi"));
-        (dsh.join().unwrap(), rsi.join().unwrap())
+        (peer.join().unwrap(), rsi.join().unwrap())
     });
-    assert!(dsh_status.success(), "dsh worker failed: {dsh_status}");
+    assert!(peer_status.success(), "peer worker failed: {peer_status}");
     assert!(rsi_status.success(), "rsi worker failed: {rsi_status}");
 
-    let dsh_sid = sid(&dsh_sid_str).unwrap();
+    let peer_sid = sid(&peer_sid_str).unwrap();
     let rsi_sid = sid(&rsi_sid_str).unwrap();
     let low_sid = sid("S-1-16-4096").unwrap();
     let current = Security::read(&path).unwrap();
@@ -218,10 +218,10 @@ fn windows_concurrent_dsh_and_rsi_acl_lock() {
             ACCESS_ALLOWED_ACE_TYPE,
             INHERIT,
             GRANT_MASK,
-            dsh_sid.0
+            peer_sid.0
         )
         .unwrap(),
-        "legacy DSH capability ACE was lost under concurrent lock contention"
+        "peer capability ACE was lost under concurrent lock contention"
     );
     assert!(
         exact(
@@ -249,6 +249,6 @@ fn windows_concurrent_dsh_and_rsi_acl_lock() {
     );
 
     // Verify effective restricted-token write access for BOTH capability SIDs!
-    assert_restricted_token_can_write(&dsh_sid_str, &path, "dsh-child.txt");
+    assert_restricted_token_can_write(&peer_sid_str, &path, "peer-child.txt");
     assert_restricted_token_can_write(&rsi_sid_str, &path, "rsi-child.txt");
 }

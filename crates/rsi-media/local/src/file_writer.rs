@@ -94,7 +94,7 @@ impl PluginFactory for LocalAttachmentWriterFactory {
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<LocalAttachmentWriterConfig>()?;
-        let writer = tokio::task::spawn_blocking(move || LocalAttachmentWriter::open_sync(config))
+        let writer = tokio::task::spawn_blocking(move || LocalAttachmentWriter::open_sync(&config))
             .await
             .map_err(|e| MetaError::Activation(e.to_string()))?
             .map(Arc::new)
@@ -117,24 +117,22 @@ impl PluginFactory for LocalAttachmentWriterFactory {
 impl LocalAttachmentWriter {
     /// Opens the attachment writer root, sweeping orphaned `.staging/` files if no writer is live.
     pub async fn open(root: PathBuf) -> Result<Self> {
-        Self::open_with_limits(
-            LocalAttachmentWriterConfig {
-                root,
-                maximum_store_bytes: None,
-                maximum_objects: None,
-            },
-        )
+        Self::open_with_limits(LocalAttachmentWriterConfig {
+            root,
+            maximum_store_bytes: None,
+            maximum_objects: None,
+        })
         .await
     }
 
     /// Opens with explicit quota overrides (bounded by protocol maxima) for deterministic tests.
     pub async fn open_with_limits(config: LocalAttachmentWriterConfig) -> Result<Self> {
-        tokio::task::spawn_blocking(move || Self::open_sync(config))
+        tokio::task::spawn_blocking(move || Self::open_sync(&config))
             .await
             .map_err(|e| super::join_error(&e))?
     }
 
-    fn open_sync(config: LocalAttachmentWriterConfig) -> Result<Self> {
+    fn open_sync(config: &LocalAttachmentWriterConfig) -> Result<Self> {
         std::fs::create_dir_all(&config.root).map_err(super::native::io_error)?;
         let root = native::resolve_absolute_root_alias(&config.root, false)
             .map_err(super::native::io_error)?;
@@ -185,7 +183,11 @@ fn sweep_orphaned_staging(staging_dir: &native::Directory) -> Result<()> {
         if name.to_str() == Some(STAGING_LOCK_NAME) {
             continue;
         }
-        if entry.file_type().map_err(super::native::io_error)?.is_file() {
+        if entry
+            .file_type()
+            .map_err(super::native::io_error)?
+            .is_file()
+        {
             let _ = staging_dir.remove_child(Path::new(&name));
         }
     }
@@ -466,8 +468,7 @@ impl FilePublishSink for StagingSink {
                 }
             }
 
-            let shard_dir =
-                super::native::create_directory(&files_dir, digest_hex[..2].as_ref())?;
+            let shard_dir = super::native::create_directory(&files_dir, digest_hex[..2].as_ref())?;
             let digest_dir =
                 super::native::create_directory(&shard_dir, digest_hex.as_str().as_ref())?;
 
@@ -487,12 +488,7 @@ impl FilePublishSink for StagingSink {
                         Path::new(ref_for_link.name()),
                     )
                     .map_err(super::native::io_error)?;
-                    if existing
-                        .metadata()
-                        .map_err(super::native::io_error)?
-                        .len()
-                        != written
-                    {
+                    if existing.metadata().map_err(super::native::io_error)?.len() != written {
                         return Err(MediaError::Corrupt(
                             "existing verbatim file alias differs in length".into(),
                         ));

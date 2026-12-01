@@ -90,7 +90,10 @@ pub struct ColdReceiptStore {
 
 impl ColdReceiptStore {
     /// Creates a validated receipt store for `host_id` under `state_root`.
-    pub fn new(state_root: impl Into<PathBuf>, host_id: impl Into<String>) -> Result<Self, ToolError> {
+    pub fn new(
+        state_root: impl Into<PathBuf>,
+        host_id: impl Into<String>,
+    ) -> Result<Self, ToolError> {
         let host_id = host_id.into();
         validate_identifier("plugin host id", &host_id)?;
         Ok(Self {
@@ -119,8 +122,8 @@ impl ColdReceiptStore {
             identity: identity.clone(),
             result: result.clone(),
         };
-        let bytes = serde_json::to_vec(&envelope)
-            .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec(&envelope).map_err(|e| ToolError::InvalidInput(e.to_string()))?;
         if bytes.len() > MAXIMUM_COLD_RECEIPT_BYTES {
             return Err(ToolError::Capacity);
         }
@@ -195,22 +198,25 @@ impl PluginHostReceiptReader {
                 )));
             }
         };
-        let receipts_dir = match open_relative_directory_no_follow(&state_dir, Path::new("plugin-receipts")) {
-            Ok(dir) => dir,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => {
-                return Err(KernelError::Invariant(format!(
-                    "open plugin-receipts directory: {err}"
-                )));
-            }
-        };
+        let receipts_dir =
+            match open_relative_directory_no_follow(&state_dir, Path::new("plugin-receipts")) {
+                Ok(dir) => dir,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(err) => {
+                    return Err(KernelError::Invariant(format!(
+                        "open plugin-receipts directory: {err}"
+                    )));
+                }
+            };
         let target_file = receipt_file_name(query.session_id.as_str(), query.effect_id.as_str());
         let entries = receipts_dir
             .entries()
             .map_err(|e| KernelError::Invariant(format!("enumerate plugin-receipts: {e}")))?;
         for entry in entries {
             let entry = entry.map_err(|e| KernelError::Invariant(e.to_string()))?;
-            if entry.file_type().map_err(|e| KernelError::Invariant(e.to_string()))?
+            if entry
+                .file_type()
+                .map_err(|e| KernelError::Invariant(e.to_string()))?
                 != EntryKind::Directory
             {
                 continue;
@@ -222,7 +228,9 @@ impl PluginHostReceiptReader {
             if validate_identifier("plugin host id", host_str).is_err() {
                 continue;
             }
-            let Ok(host_dir) = open_relative_directory_no_follow(&receipts_dir, Path::new(host_str)) else {
+            let Ok(host_dir) =
+                open_relative_directory_no_follow(&receipts_dir, Path::new(host_str))
+            else {
                 continue;
             };
             let Ok(kind) = host_dir.child_kind(Path::new(&target_file)) else {

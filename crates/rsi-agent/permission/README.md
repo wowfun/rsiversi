@@ -7,12 +7,12 @@ Host owner's configured default permission at creation. Changing that default
 affects future Sessions across clients. With no configured permission preset,
 a Session uses its existing sandbox configuration and can ask for approval.
 
-The native composer accepts the standard DSH names `read-only`,
+The native composer accepts the standard preset names `read-only`,
 `workspace-write` and `danger-full-access` through `/permission`. The
 Workbench passes the resolved name and knob values from the installed preset
 catalog through the same owner command.
 
-The DSH Full access preset selects `danger-full-access` and `never`.
+The Full access preset selects `danger-full-access` and `never`.
 When a Tool would require approval, `never` returns a denial before an answerer
 runs. The Tool body does not start. Session and Tool rules still determine
 which calls require approval. The `ask` policy delegates to the configured

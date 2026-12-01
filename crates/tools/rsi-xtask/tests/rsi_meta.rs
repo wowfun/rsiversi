@@ -451,16 +451,11 @@ fn windows_clippy_checks_the_workspace_once_and_keeps_native_behavior_checks() {
     assert!(worker.contains("exit $result"));
     assert!(worker.contains("-ExecutionTimeLimit"));
     assert!(worker.contains("Unregister-ScheduledTask -TaskName $taskName -Confirm:$false"));
-    for step in job["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|step| {
-            step["run"].is_string()
-                && step["id"] != "native_architecture"
-                && step["name"] != "Enable Git long paths before checkout"
-        })
-    {
+    for step in job["steps"].as_array().unwrap().iter().filter(|step| {
+        step["run"].is_string()
+            && step["id"] != "native_architecture"
+            && step["name"] != "Enable Git long paths before checkout"
+    }) {
         let prerequisite = if step["name"] == "Exercise ordinary Windows frontend watch" {
             "native_cli_tests"
         } else {

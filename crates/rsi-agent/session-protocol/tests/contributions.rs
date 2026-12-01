@@ -43,7 +43,11 @@ fn assembled_prompt_retains_all_existing_default_budgets() {
         full_sections.iter().map(|s| s.text.len()).sum::<usize>(),
         MAXIMUM_ASSEMBLED_PROMPT_BYTES
     );
-    assert!(StepPrompt::assembled(full_sections.clone()).validate().is_ok());
+    assert!(
+        StepPrompt::assembled(full_sections.clone())
+            .validate()
+            .is_ok()
+    );
 
     let mut over_total = full_sections;
     over_total.push(StepInstruction {

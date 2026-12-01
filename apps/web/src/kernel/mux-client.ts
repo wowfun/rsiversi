@@ -38,6 +38,37 @@ export interface DecodedMuxFrame {
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    const buf = new Uint8Array(bytes.byteLength);
+    buf.set(bytes);
+    const digest = await crypto.subtle.digest("SHA-256", buf);
+    const view = new Uint8Array(digest);
+    let out = "";
+    for (let i = 0; i < view.length; i += 1) {
+      out += view[i]!.toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+  throw new Error("WebCrypto subtle SHA-256 unavailable in non-secure context");
+}
+
+export function randomHex(byteCount = 16): string {
+  const bytes = new Uint8Array(byteCount);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteCount; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i]!.toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
 export function encodeMuxFrame(
   kind: MuxFrameKindByte,
   muxId: number,
@@ -79,15 +110,11 @@ export function decodeMuxFrame(raw: ArrayBuffer | Uint8Array): DecodedMuxFrame {
   };
 }
 
-/**
- * Encodes a payload to UTF-8 JSON bytes while preserving `JSON.rawJSON` tokens when present,
- * or accepts pre-encoded raw `Uint8Array` directly without re-serializing.
- */
 export function encodeJsonPayload(payload: unknown): Uint8Array {
   if (payload instanceof Uint8Array) {
     return payload;
   }
-  return utf8Encoder.encode(JSON.stringify(payload ?? {}));
+  return utf8Encoder.encode(JSON.stringify(payload === undefined ? {} : payload));
 }
 
 export function decodeJsonPayload<T = unknown>(bytes: Uint8Array): T {
@@ -147,6 +174,10 @@ export class MuxClient {
     return this.#hostEpoch;
   }
 
+  get deviceId(): string | null {
+    return this.#deviceId;
+  }
+
   onStatusChange(listener: (connected: boolean) => void): () => void {
     this.#statusListeners.add(listener);
     return () => {
@@ -161,24 +192,30 @@ export class MuxClient {
   }
 
   async bootstrapIdentity(): Promise<{ deviceId: string; hostEpoch: string }> {
-    const [callerRes, descRes] = await Promise.all([
-      this.httpCall<Record<string, unknown>>(
-        "/api/v2/rsi-api-protocol/6/connection/caller/1/read",
-        {},
-      ),
-      this.httpCall<{ host_epoch: string; endpoint_id: string }>(
-        "/api/v2/rsi-api-protocol/6/connection/describe/1/read",
-        {},
-      ),
-    ]);
-    const callerObj = (callerRes.caller ?? callerRes) as Record<string, unknown>;
-    const deviceId = String(callerObj.id ?? callerObj.device_id ?? "");
-    const hostEpoch = String(descRes.host_epoch ?? "");
-    if (!deviceId || !hostEpoch) {
-      throw new Error("Failed to resolve authenticated browser device or host_epoch");
+    const descRes = await this.httpCall<{ host_epoch: string; endpoint_id: string }>(
+      "/api/v2/rsi-api-protocol/6/connection/describe/1/read",
+      { wire_version: 2 },
+      undefined,
+      false,
+    );
+    const hostEpoch = String(descRes?.host_epoch ?? "");
+    if (!hostEpoch) {
+      throw new Error("Failed to resolve running host_epoch");
+    }
+    this.#hostEpoch = hostEpoch;
+
+    const callerRes = await this.httpCall<Record<string, unknown>>(
+      "/api/v2/rsi-api-protocol/6/connection/caller/1/read",
+      {},
+      undefined,
+      true,
+    );
+    const callerObj = (callerRes?.caller ?? callerRes) as Record<string, unknown>;
+    const deviceId = String(callerObj?.id ?? callerObj?.device_id ?? "");
+    if (!deviceId) {
+      throw new Error("Failed to resolve authenticated browser device");
     }
     this.#deviceId = deviceId;
-    this.#hostEpoch = hostEpoch;
     return { deviceId, hostEpoch };
   }
 
@@ -257,7 +294,9 @@ export class MuxClient {
         const detail = decodeJsonPayload(frame.jsonBytes);
         pending.reject(new MuxCallError("domain", "Domain operation failed", detail));
       } else {
-        const detail = frame.jsonBytes.byteLength ? decodeJsonPayload<{ code?: string }>(frame.jsonBytes) : {};
+        const detail = frame.jsonBytes.byteLength
+          ? decodeJsonPayload<{ code?: string }>(frame.jsonBytes)
+          : {};
         const code = detail?.code ?? "api_error";
         pending.reject(
           new MuxCallError(
@@ -325,29 +364,24 @@ export class MuxClient {
     }
   }
 
-  async call<T = unknown>(
+  async callRaw(
     path: string,
     payload: unknown = {},
     signal?: AbortSignal,
-  ): Promise<T> {
+  ): Promise<{ jsonBytes: Uint8Array; binaryBytes: Uint8Array }> {
     const isMutation = path.endsWith("/mutation");
     if (!this.connected) {
-      return this.httpCall<T>(path, payload, signal);
+      const jsonBytes = await this.httpCallRaw(path, payload, signal, true);
+      return { jsonBytes, binaryBytes: new Uint8Array(0) };
     }
     const muxId = this.#allocId();
     const headerBytes = encodeJsonPayload({ path });
     const bodyBytes = encodeJsonPayload(payload);
-    return new Promise<T>((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       const entry: PendingCall = {
         isMutation,
         dispatched: true,
-        resolve: ({ jsonBytes }) => {
-          try {
-            resolve(decodeJsonPayload<T>(jsonBytes));
-          } catch (err) {
-            reject(new MuxCallError("api", String(err)));
-          }
-        },
+        resolve,
         reject,
       };
       this.#pending.set(muxId, entry);
@@ -365,6 +399,16 @@ export class MuxClient {
       }
       this.#sendRaw(encodeMuxFrame(MuxFrameKind.OpenCall, muxId, headerBytes, bodyBytes));
     });
+  }
+
+  async call<T = unknown>(
+    path: string,
+    payload: unknown = {},
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const { jsonBytes } = await this.callRaw(path, payload, signal);
+    if (jsonBytes.byteLength === 0) return null as T;
+    return decodeJsonPayload<T>(jsonBytes);
   }
 
   subscribe<T = unknown>(
@@ -395,32 +439,37 @@ export class MuxClient {
     };
   }
 
-  async httpCall<T = unknown>(
+  async httpCallRaw(
     path: string,
     payload: unknown = {},
     signal?: AbortSignal,
-  ): Promise<T> {
+    includeEpoch = true,
+  ): Promise<Uint8Array> {
     const bodyBytes = encodeJsonPayload(payload);
     const bodyInit = new Uint8Array(bodyBytes.byteLength);
     bodyInit.set(bodyBytes);
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      "x-rsi-csrf": "1",
+      "x-rsi-wire-version": "2",
+    };
+    if (includeEpoch && this.#hostEpoch) {
+      headers["x-rsi-host-epoch"] = this.#hostEpoch;
+    }
     const res = await fetch(path, {
       method: "POST",
       credentials: "same-origin",
-      headers: {
-        "content-type": "application/json",
-        "x-rsi-csrf": "1",
-        "x-rsi-wire-version": "2",
-      },
+      headers,
       body: bodyInit,
       signal,
     });
-    const rawText = await res.text();
+    const rawBuf = new Uint8Array(await res.arrayBuffer());
     if (!res.ok) {
-      let parsed: unknown = rawText;
+      let parsed: unknown = null;
       try {
-        parsed = rawText ? JSON.parse(rawText) : null;
+        parsed = rawBuf.byteLength ? decodeJsonPayload(rawBuf) : null;
       } catch {
-        // keep text
+        parsed = utf8Decoder.decode(rawBuf);
       }
       throw new MuxCallError(
         res.status === 502 || res.status === 504 ? "outcome_unknown" : "api",
@@ -428,7 +477,17 @@ export class MuxClient {
         parsed,
       );
     }
-    return (rawText ? JSON.parse(rawText) : null) as T;
+    return rawBuf;
+  }
+
+  async httpCall<T = unknown>(
+    path: string,
+    payload: unknown = {},
+    signal?: AbortSignal,
+    includeEpoch = true,
+  ): Promise<T> {
+    const rawBuf = await this.httpCallRaw(path, payload, signal, includeEpoch);
+    return (rawBuf.byteLength ? decodeJsonPayload<T>(rawBuf) : null) as T;
   }
 
   close(): void {

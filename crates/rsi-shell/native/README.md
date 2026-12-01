@@ -21,7 +21,7 @@ names and proxy values are dropped; ordinary values remain byte-exact. Windows
 drive-directory entries such as `=D:` are excluded.
 
 Bash receives `--noprofile --norc -c <command>`. PowerShell receives
-`-NoLogo -NoProfile -NonInteractive -Command <command>` with DSH's UTF-8 output
+`-NoLogo -NoProfile -NonInteractive -Command <command>` with an explicit UTF-8 output
 preamble. The exact Sandbox plan is used for every process. A Local lease seals
 that explicit invocation and environment before approval; a target lease resolves
 the selected shell's selector on the target. A prepared plan is single-use.

@@ -15,12 +15,12 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[path = "common/log_tamper.rs"]
-mod log_tamper;
 #[path = "persistence/domains.rs"]
 mod domains;
 #[path = "persistence/execution.rs"]
 mod execution;
+#[path = "common/log_tamper.rs"]
+mod log_tamper;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -466,8 +466,7 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
     let intent_row = raw_facts
         .iter()
         .find(|f| {
-            f.json.contains("\"type\":\"model_intent\"")
-                && (256..=1023).contains(&f.logical_bytes)
+            f.json.contains("\"type\":\"model_intent\"") && (256..=1023).contains(&f.logical_bytes)
         })
         .unwrap();
     let intent_seq = intent_row.seq;
@@ -509,7 +508,14 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
         serde_json::from_str(&damaged_facts[settled_pos].json).unwrap();
     settled_val["effect_id"] = serde_json::json!("incorrect");
     damaged_facts[settled_pos].json = serde_json::to_string(&settled_val).unwrap();
-    log_tamper::rewrite_raw_records(&path, &db, id.as_str(), false, damaged_facts, raw_controls.clone());
+    log_tamper::rewrite_raw_records(
+        &path,
+        &db,
+        id.as_str(),
+        false,
+        damaged_facts,
+        raw_controls.clone(),
+    );
     let store = SqliteStore::open(&path).unwrap();
     assert!(matches!(
         store.read_facts(&id, after, 1, logical).await,
@@ -754,7 +760,10 @@ async fn retained_writer_corpus() {
                             .await
                             .unwrap();
                         cpage.validate().unwrap();
-                        let caught_up = cpage.records.last().map_or(true, |r| r.seq() == cpage.durable_seq);
+                        let caught_up = cpage
+                            .records
+                            .last()
+                            .map_or(true, |r| r.seq() == cpage.durable_seq);
                         for ctrl in &cpage.records {
                             let val = serde_json::to_value(ctrl).unwrap();
                             assert!(control_validator.is_valid(&val));

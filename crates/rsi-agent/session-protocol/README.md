@@ -568,7 +568,7 @@ result or history scan is authoritative. The complete encoded Completion message
 must fit the existing 8 KiB reservation.
 
 Output schemas use the local Draft 7 validator with remote resolution disabled
-and the DSH finite, object-root subset. Schemas are at most 64 KiB, values 256 KiB;
+and the finite, object-root JSON Schema subset. Schemas are at most 64 KiB, values 256 KiB;
 refs and unrecognized keywords are rejected. Missing valid output at natural
 completion fails with `structured_output.missing`, without a synthetic retry.
 

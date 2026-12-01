@@ -655,7 +655,7 @@ async fn prepare(
     if options.surface == "tui" {
         prepare_tui(dev, &target, signals).await
     } else {
-        prepare_web(dev, options.watch, signals).await
+        prepare_web(dev)
     }
 }
 async fn prepare_tui(dev: &Development, target: &str, signals: &mut Signals) -> Result<(), String> {
@@ -671,10 +671,10 @@ async fn prepare_tui(dev: &Development, target: &str, signals: &mut Signals) -> 
     dev.addon("terminal.toml", "dev.terminal", signals).await?;
     dev.profile("dev-tui",true,vec![step("connection","rsi.application.connection",Some(json!({"host_profile":"dev"}))),step("ui","rsi.ui",None),step("target","rsi.ui.target",Some(json!("application"))),step("session-ui","rsi.session.ui",None),step("tree-ui","rsi.session.tree.ui",None),step("files-ui","rsi.session.files.ui",None),step("application","rsi.application.tui",Some(json!({"presentation":[{"id":"native","plugin":"rsi.terminal.native"},{"id":"adapter","plugin":"rsi.terminal.portable"}]})))])
 }
-async fn prepare_web(dev: &Development, _watch: bool, _signals: &mut Signals) -> Result<(), String> {
+fn prepare_web(dev: &Development) -> Result<(), String> {
     let _family = dev.web_family()?;
     eprintln!(
-        "Development Web listener: zero-WASM launcher redirects authenticated browsers to native Rust DSH /document/."
+        "Development Web listener: zero-WASM launcher redirects authenticated browsers to owned /document/."
     );
     dev.profile(
         "dev-web",

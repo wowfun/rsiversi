@@ -24,7 +24,10 @@ async fn reading_a_fresh_journal_keeps_it_empty_until_the_first_mutation() {
         .await
         .unwrap();
     let generation = create(&journal).await;
-    journal.append(&id(), generation, RecordKind::User, json!("first")).await.unwrap();
+    journal
+        .append(&id(), generation, RecordKind::User, json!("first"))
+        .await
+        .unwrap();
     journal.close().await.unwrap();
     assert!(std::fs::metadata(&path).unwrap().len() > 0);
     let reopened = Journal::open(root.path().to_owned(), Limits::default())

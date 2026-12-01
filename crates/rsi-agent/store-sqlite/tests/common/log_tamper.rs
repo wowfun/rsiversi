@@ -112,8 +112,7 @@ fn parse_raw_chunk(
             b'F' => {
                 let seq = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
                 let acceptance = u64::from_le_bytes(raw[pos + 8..pos + 16].try_into().unwrap());
-                let logical_bytes =
-                    u32::from_le_bytes(raw[pos + 16..pos + 20].try_into().unwrap());
+                let logical_bytes = u32::from_le_bytes(raw[pos + 16..pos + 20].try_into().unwrap());
                 let body_len =
                     u32::from_le_bytes(raw[pos + 20..pos + 24].try_into().unwrap()) as usize;
                 pos += 24;
@@ -132,8 +131,7 @@ fn parse_raw_chunk(
             b'C' => {
                 let seq = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
                 let fact_seq = u64::from_le_bytes(raw[pos + 8..pos + 16].try_into().unwrap());
-                let encoded_bytes =
-                    u32::from_le_bytes(raw[pos + 16..pos + 20].try_into().unwrap());
+                let encoded_bytes = u32::from_le_bytes(raw[pos + 16..pos + 20].try_into().unwrap());
                 pos += 20;
                 let len = encoded_bytes as usize;
                 let json = String::from_utf8(raw[pos..pos + len].to_vec()).unwrap();
@@ -179,11 +177,7 @@ pub fn load_raw_records(
             let turn_ords: Vec<u32> = seg
                 .get("facts")
                 .and_then(serde_json::Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .map(|f| f[1].as_u64().unwrap() as u32)
-                        .collect()
-                })
+                .map(|arr| arr.iter().map(|f| f[1].as_u64().unwrap() as u32).collect())
                 .unwrap_or_default();
             parse_raw_chunk(&raw, &turn_ords, &mut facts, &mut controls);
         }
@@ -195,11 +189,7 @@ pub fn load_raw_records(
         let turn_ords: Vec<u32> = tail
             .get("facts")
             .and_then(serde_json::Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .map(|f| f[1].as_u64().unwrap() as u32)
-                    .collect()
-            })
+            .map(|arr| arr.iter().map(|f| f[1].as_u64().unwrap() as u32).collect())
             .unwrap_or_default();
         parse_raw_chunk(&raw, &turn_ords, &mut facts, &mut controls);
     }
@@ -241,7 +231,8 @@ pub fn rewrite_raw_records(
                     root.join("sessions"),
                     std::fs::Permissions::from_mode(0o700),
                 );
-                let _ = std::fs::set_permissions(&shard_dir, std::fs::Permissions::from_mode(0o700));
+                let _ =
+                    std::fs::set_permissions(&shard_dir, std::fs::Permissions::from_mode(0o700));
             }
         }
     }
@@ -319,8 +310,7 @@ pub fn rewrite_raw_records(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
-                let _ =
-                    std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600));
+                let _ = std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600));
             }
         }
         out_bytes.len() as u64

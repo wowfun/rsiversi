@@ -33,7 +33,7 @@ unneeded branded assets and unrelated vendor changes.
 
 ## Consequences
 
-The [native DSH Web gateway decision](2026-11-29-native-dsh-web-gateway-and-on-demand-sidecar.md)
+The [owned Web workbench decision](2026-11-30-owned-web-workbench-and-shared-plugin-host.md)
 supersedes the earlier Worker-backed React workbench while preserving
 these platform boundaries and shared interaction principles.
 

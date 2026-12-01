@@ -625,7 +625,9 @@ pub async fn assert_domain_store_contract(
         .await
         .unwrap();
     assert!(edited.sessions.contains(session));
-    let excluded = rsi_agent_store_protocol::ExecutionLocations::only(std::collections::BTreeSet::new()).unwrap();
+    let excluded =
+        rsi_agent_store_protocol::ExecutionLocations::only(std::collections::BTreeSet::new())
+            .unwrap();
     assert!(
         store
             .list_recent_sessions(&excluded, None, 256, Some("a"))

@@ -25,6 +25,7 @@ pub fn run(root: &Path) -> Result<(), String> {
             errors.push(error);
         }
     }
+    check_external_coupling(&root, &mut errors)?;
     errors.sort();
     errors.dedup();
     if errors.is_empty() {
@@ -32,6 +33,149 @@ pub fn run(root: &Path) -> Result<(), String> {
     } else {
         Err(format!("verify-architecture:\n{}", errors.join("\n")))
     }
+}
+
+const COUPLING_ALLOWLIST: &[&str] = &[
+    "crates/rsi-meta/README.md",
+    "crates/rsi-sandbox/local/README.md",
+    "crates/rsi-sandbox/local/src/windows/acl.rs",
+    "vendor/pulldown-cmark/LICENSE-DSH",
+    "vendor/pulldown-cmark/README.md",
+    "vendor/pulldown-cmark/src/conversation.rs",
+];
+
+fn is_coupling_exempt(rel_path: &str) -> bool {
+    rel_path == "Cargo.lock"
+        || rel_path == ".github/workflows/rsi-integration.yml"
+        || rel_path == "crates/tools/rsi-xtask/src/architecture.rs"
+        || rel_path.starts_with(".agents/notes/")
+        || rel_path.starts_with("crates/rsi-agent/store-sqlite/tests/fixtures/persistence/")
+        || COUPLING_ALLOWLIST.contains(&rel_path)
+}
+
+fn contains_forbidden_coupling_token(text: &str) -> Option<&'static str> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    for i in 0..len {
+        if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        if i + 16 <= len
+            && bytes[i..i + 16].eq_ignore_ascii_case(b"deepseek-harness")
+            && (i + 16 == len || !bytes[i + 16].is_ascii_alphanumeric())
+        {
+            return Some("deepseek-harness");
+        }
+        if i + 6 <= len
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"cordis")
+            && (i + 6 == len || !bytes[i + 6].is_ascii_alphanumeric())
+        {
+            return Some("cordis");
+        }
+        if i + 3 <= len && bytes[i..i + 3].eq_ignore_ascii_case(b"dsh") {
+            if i + 3 == len || !bytes[i + 3].is_ascii_alphanumeric() {
+                return Some("dsh");
+            }
+            if (&bytes[i..i + 3] == b"Dsh" || &bytes[i..i + 3] == b"DSH")
+                && bytes[i + 3].is_ascii_uppercase()
+            {
+                return Some("Dsh*");
+            }
+        }
+    }
+    None
+}
+
+fn walk_plain(base: &Path, current: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    for entry in fs::read_dir(current).map_err(|e| format!("{}: {e}", current.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if matches!(
+            name.to_str(),
+            Some("target" | "node_modules" | ".git" | ".local" | ".references")
+        ) {
+            continue;
+        }
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            walk_plain(base, &path, out)?;
+        } else if meta.is_file() {
+            let rel = path
+                .strip_prefix(base)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(rel);
+        }
+    }
+    Ok(())
+}
+
+fn collect_scan_files(root: &Path) -> Result<Vec<String>, String> {
+    if root.join(".git").exists() {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["ls-files", "-z"])
+            .output()
+            .map_err(|e| format!("git ls-files: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "git ls-files failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        return output
+            .stdout
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|raw| {
+                std::str::from_utf8(raw)
+                    .map(|s| s.replace('\\', "/"))
+                    .map_err(|e| e.to_string())
+            })
+            .collect();
+    }
+
+    let mut out = Vec::new();
+    walk_plain(root, root, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
+    for rel in collect_scan_files(root)? {
+        if is_coupling_exempt(&rel) {
+            continue;
+        }
+        if let Some(token) = contains_forbidden_coupling_token(&rel) {
+            errors.push(format!(
+                "{rel}: path contains unallowlisted external coupling token `{token}`"
+            ));
+            continue;
+        }
+        let full = root.join(&rel);
+        let Ok(bytes) = fs::read(&full) else {
+            continue;
+        };
+        let Ok(content) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        for (idx, line) in content.lines().enumerate() {
+            if let Some(token) = contains_forbidden_coupling_token(line) {
+                errors.push(format!(
+                    "{rel}:{}: unallowlisted external coupling token `{token}`",
+                    idx + 1
+                ));
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_manifest(
@@ -437,5 +581,34 @@ mod tests {
                 .unwrap_err()
                 .contains("points from crates to apps")
         );
+    }
+    #[test]
+    fn rejects_unallowlisted_dsh_or_cordis_coupling_and_permits_allowlist() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("crates/rsi-meta")).unwrap();
+        fs::create_dir_all(root.path().join("crates/product/core/src")).unwrap();
+        fs::create_dir_all(root.path().join("apps/web")).unwrap();
+        fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers=[]\n").unwrap();
+        // Allowlisted file + normal English word containing `dsh` substring ("handshake") pass.
+        fs::write(
+            root.path().join("crates/rsi-meta/README.md"),
+            "Cordis architectural lineage.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("crates/product/core/src/lib.rs"),
+            "pub fn tcp_handshake() {}\n",
+        )
+        .unwrap();
+        run(root.path()).unwrap();
+
+        // Unallowlisted coupling token fails.
+        fs::write(
+            root.path().join("apps/web/leak.ts"),
+            "export const legacy = 'dsh_gateway';\n",
+        )
+        .unwrap();
+        let err = run(root.path()).unwrap_err();
+        assert!(err.contains("apps/web/leak.ts:1: unallowlisted external coupling token `dsh`"));
     }
 }

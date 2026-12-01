@@ -46,7 +46,7 @@ impl TryFrom<String> for FeedbackNote {
     fn try_from(text: String) -> Result<Self> {
         if text.len() > 8192
             || text.chars().all(|c| {
-                // The Web and DSH use ECMAScript WhiteSpace and LineTerminator for blank notes.
+                // Browser clients use ECMAScript WhiteSpace and LineTerminator for blank notes.
                 (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
             })
         {

@@ -23,10 +23,7 @@ async fn damaged_store(
 
 #[tokio::test]
 async fn metadata_reads_use_the_header_while_execution_and_audit_check_streams() {
-    for (case, label) in [
-        (0_u8, "Fact-prefix digest"),
-        (1_u8, "control Fact anchors"),
-    ] {
+    for (case, label) in [(0_u8, "Fact-prefix digest"), (1_u8, "control Fact anchors")] {
         let (root, store, id) = damaged_store(|root, db, id| {
             if case == 0 {
                 db.execute("UPDATE sessions SET fact_prefix_sha256 = 'bad'", [])

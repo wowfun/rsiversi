@@ -414,6 +414,7 @@ impl Manager {
         }
         Ok(Reply::Refreshed { restart_required })
     }
+    #[allow(clippy::too_many_lines)]
     async fn start(
         &self,
         source: Option<Assets>,
@@ -475,35 +476,18 @@ impl Manager {
             let requires_workbench = directory
                 .as_deref()
                 .is_some_and(bundle_requires_application_document);
-            let mut explicit_roots = Vec::new();
-            let mut workbench_leases = Vec::new();
-            if let Some(lease) = &package {
-                match lease.payload("workbench") {
-                    Ok(payload) => {
-                        explicit_roots.push(payload.path().to_path_buf());
-                        workbench_leases.push(lease.clone());
-                    }
-                    Err(error) if requires_workbench => {
-                        return Err(failure(format!(
-                            "Web package is missing its verified workbench payload: {error}"
-                        )));
-                    }
-                    Err(_) => {}
-                }
-            }
             let lifetime = CancellationToken::new();
-            match crate::dsh_gateway::DshGateway::try_new(
+            match crate::workbench::WorkbenchDocumentHandler::try_new(
                 &self.context,
                 &self.paths,
                 directory.as_deref(),
-                &explicit_roots,
-                workbench_leases,
-                lifetime.clone(),
+                package.clone(),
+                false,
             ) {
-                Ok(gateway) if gateway.has_boot_assets() => {
+                Ok(Some(handler)) => {
                     let in_proc = rsi_api_http::ApplicationUpstream::in_process(
-                        gateway,
-                        crate::dsh_gateway::DshGateway::route_prefixes(),
+                        handler,
+                        crate::workbench::WorkbenchDocumentHandler::route_prefixes(),
                         lifetime.child_token(),
                     )
                     .map_err(failure)?;
@@ -512,7 +496,7 @@ impl Manager {
                     ))));
                     gateway_lifetime = Some(lifetime);
                 }
-                Ok(_) if requires_workbench => {
+                Ok(None) if requires_workbench => {
                     return Err(failure(
                         "Web bundle requires verified workbench runtime assets; rebuild or reinstall the web package",
                     ));
@@ -522,7 +506,7 @@ impl Manager {
                         "Web workbench runtime failed to initialize: {error}"
                     )));
                 }
-                Ok(_) | Err(_) => {}
+                Ok(None) | Err(_) => {}
             }
         }
         let fiber = context
@@ -579,6 +563,35 @@ impl Manager {
             gateway_lifetime,
         })
     }
+    async fn attach_desktop(
+        &self,
+        assets: Assets,
+        desktop_bridge: rsi_api_protocol::ProtocolDescriptor,
+    ) -> rsi_meta::Result<(Listener, Reply)> {
+        let expected_bridge = rsi_desktop_bridge::protocol_descriptor();
+        if desktop_bridge != expected_bridge {
+            return Err(failure(format!(
+                "Desktop client declares {} v{}; Host requires {} v{}. Reinstall or update the Desktop package before launching.",
+                desktop_bridge.name,
+                desktop_bridge.version,
+                expected_bridge.name,
+                expected_bridge.version,
+            )));
+        }
+        let listener = self.desktop(assets).await?;
+        let actual_bridge = listener
+            .assets
+            .as_ref()
+            .and_then(|a| a.control.desktop_bridge().ok().flatten());
+        if let Err(bridge_err) = rsi_desktop_bridge::admit_frontend(actual_bridge.as_ref()) {
+            let _ = listener.close().await;
+            return Err(failure(bridge_err));
+        }
+        let ticket = self.ticket(&listener).await?;
+        let reply = listener.ready(Some(ticket));
+        Ok((listener, reply))
+    }
+
     async fn serve(&self, mut stream: Box<dyn LocalStream>, stop: CancellationToken) {
         let request = tokio::select! {
             () = stop.cancelled() => return,
@@ -633,41 +646,13 @@ impl Manager {
                 Command::Desktop {
                     assets,
                     desktop_bridge,
-                } => {
-                    let expected_bridge = rsi_desktop_bridge::protocol_descriptor();
-                    if desktop_bridge != expected_bridge {
-                        Err(failure(format!(
-                            "Desktop client declares {} v{}; Host requires {} v{}. Reinstall or update the Desktop package before launching.",
-                            desktop_bridge.name,
-                            desktop_bridge.version,
-                            expected_bridge.name,
-                            expected_bridge.version,
-                        )))
-                    } else {
-                        match self.desktop(assets).await {
-                            Ok(listener) => {
-                                let actual_bridge = listener
-                                    .assets
-                                    .as_ref()
-                                    .and_then(|a| a.control.desktop_bridge().ok().flatten());
-                                if let Err(bridge_err) =
-                                    rsi_desktop_bridge::admit_frontend(actual_bridge.as_ref())
-                                {
-                                    let _ = listener.close().await;
-                                    Err(failure(bridge_err))
-                                } else {
-                                    let reply = self
-                                        .ticket(&listener)
-                                        .await
-                                        .map(|ticket| listener.ready(Some(ticket)));
-                                    attachment = Some(listener);
-                                    reply
-                                }
-                            }
-                            Err(error) => Err(error),
-                        }
+                } => match self.attach_desktop(assets, desktop_bridge).await {
+                    Ok((listener, reply)) => {
+                        attachment = Some(listener);
+                        Ok(reply)
                     }
-                }
+                    Err(error) => Err(error),
+                },
                 Command::Watch {
                     assets,
                     frontend_origin,

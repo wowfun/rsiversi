@@ -11,8 +11,8 @@ use hyper::body::Incoming;
 use rsi_api_protocol::{
     API_WIRE_VERSION_STR, ApiAdmission, ApiContext, ApiError, CallOrigin,
     DEVICE_STREAMING_UPLOAD_SLOTS, DeviceId, FiniteResponseCapacity, HOST_STREAMING_UPLOAD_SLOTS,
-    MAXIMUM_STREAMING_UPLOAD_BYTES, OperationClass, OperationEffect, Result,
-    STREAMING_UPLOAD_CHUNK_BYTES, StreamingUploadMetadata,
+    MAXIMUM_STREAMING_UPLOAD_BYTES, OperationClass, Result, STREAMING_UPLOAD_CHUNK_BYTES,
+    StreamingUploadMetadata,
 };
 use std::{
     collections::BTreeMap,
@@ -147,7 +147,10 @@ pub(crate) async fn handle(
         .ok_or_else(|| ApiError::Invalid("missing X-Rsi-Upload-Name header".into()))?;
     let file_name = decode_upload_name(raw_name)?;
     let session_id = one(headers, "x-rsi-session-id")?.map(str::to_owned);
-    if session_id.as_ref().is_some_and(|s| s.is_empty() || s.len() > 128) {
+    if session_id
+        .as_ref()
+        .is_some_and(|s| s.is_empty() || s.len() > 128)
+    {
         return Err(ApiError::Invalid("invalid X-Rsi-Session-Id header".into()));
     }
     let content_length = one(headers, "content-length")?
@@ -198,7 +201,7 @@ pub(crate) async fn handle(
 
     let mut total = 0_u64;
     loop {
-        let chunk_deadline = state.execution.deadline_after(Duration::from_secs(60));
+        let chunk_deadline = state.execution.deadline_after(Duration::from_mins(1));
         let next = tokio::select! {
             biased;
             () = caller.revoked.cancelled() => return Err(ApiError::Unauthorized),
@@ -234,13 +237,10 @@ pub(crate) async fn handle(
     if content_length.is_some_and(|declared| declared != total) {
         return Err(ApiError::Invalid("incomplete upload body".into()));
     }
-    let committed = sink
-        .finish()
-        .await
-        .map_err(|err| match err {
-            ApiError::Backend(_) => err.after_dispatch(OperationEffect::Mutation == OperationEffect::Mutation),
-            other => other,
-        })?;
+    let committed = sink.finish().await.map_err(|err| match err {
+        ApiError::Backend(_) => err.after_dispatch(true),
+        other => other,
+    })?;
     let length = committed.len();
     let mut response = Response::new(full(committed.into_bytes()));
     response.headers_mut().insert(

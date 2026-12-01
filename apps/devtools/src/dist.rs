@@ -17,6 +17,10 @@ use std::{
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+pub(crate) fn app_cache_root(root: &Path) -> PathBuf {
+    root.join("target/rsi-app")
+}
+
 pub fn run(arguments: &[String]) -> std::result::Result<(), String> {
     execute(arguments).map_err(|error| format!("paired distribution: {error}"))
 }
@@ -27,7 +31,7 @@ pub fn fixture_path(target: &str) -> std::result::Result<(), String> {
     }
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
     crate::require_repository_root(&root)?;
-    let cache = root.join("target/rsi-app").join(kind.name());
+    let cache = app_cache_root(&root).join(kind.name());
     let id = publication::current(&cache)
         .map_err(|error| error.to_string())?
         .ok_or("no fixture publication")?;
@@ -49,10 +53,10 @@ fn execute(arguments: &[String]) -> Result<()> {
     }
     let options = Options::parse(arguments)?;
     if !cfg!(any(target_os = "linux", windows)) {
-        return Err("paired publication requires Linux or Windows".into());
+        return Err("paired distribution requires Linux or Windows".into());
     }
     if options.kind == Kind::AddonWorkbench {
-        let cache = root.join("target/rsi-app");
+        let cache = app_cache_root(&root);
         let lock = build_lock(&cache)?;
         return addon::run(&root, &cache, &options, lock);
     }
@@ -61,7 +65,7 @@ fn execute(arguments: &[String]) -> Result<()> {
 }
 
 fn produce(root: &Path, options: &Options) -> Result<()> {
-    let cache = root.join("target/rsi-app");
+    let cache = app_cache_root(root);
     let started = std::time::Instant::now();
     describe(options);
     let _lock = build_lock(&cache)?;
@@ -275,7 +279,7 @@ pub fn fixture_build(arguments: &[String]) -> std::result::Result<(), String> {
         }
         let root = command_path(std::env::current_dir()?.canonicalize()?);
         crate::require_repository_root(&root)?;
-        let cache = root.join("target/rsi-app");
+        let cache = app_cache_root(&root);
         let _lock = build_lock(&cache)?;
         addon::build_probe(&cache, Path::new(report))
     })()
@@ -297,7 +301,7 @@ fn collect_selected(arguments: &[String]) -> Result<()> {
     };
     let root = command_path(std::env::current_dir()?.canonicalize()?);
     crate::require_repository_root(&root)?;
-    let cache = root.join("target/rsi-app");
+    let cache = app_cache_root(&root);
     let _lock = build_lock(&cache)?;
     let mut removed = BTreeMap::new();
     for kind in kinds {

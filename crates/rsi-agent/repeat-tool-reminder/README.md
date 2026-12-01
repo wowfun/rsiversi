@@ -32,8 +32,8 @@ current batch's bounded name/digest tuples are retained. Missing or inconsistent
 intents fail before proposing changes. Cursor/state and any advice are committed
 together by the framework. The framework's deadline/cancellation bound the scan.
 
-DSH informed exact matching, thresholds, per-agent separation, transparent
-excluded calls and advice without Tool-result rewriting. RSI binds the heuristic
+Exact matching, thresholds, per-agent separation, transparent excluded calls and
+advice apply without Tool-result rewriting. RSI binds the heuristic
 to a durable Turn cursor for bounded incremental reads and atomic advice. RSI's
 current policy/approval refusals produce ToolRejected and terminate that Turn,
 so its driver does not deliver those refusals to the ordinary post-tool batch.

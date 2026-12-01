@@ -884,7 +884,11 @@ async fn tree_search_and_reference_completion_recheck_live_grants_before_cache_h
     std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
     std::fs::write(root.join("ignored.log"), "needle in ignored file\n").unwrap();
     std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
-    std::fs::write(root.join("node_modules/pkg/index.js"), "needle in node_modules\n").unwrap();
+    std::fs::write(
+        root.join("node_modules/pkg/index.js"),
+        "needle in node_modules\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(
         root.join("src/app.rs"),

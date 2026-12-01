@@ -721,7 +721,8 @@ impl Transcript {
             false
         };
         if let SessionFactBody::ManualCompaction { command_id, .. } = fact.body() {
-            let outcome = rsi_agent_turn_protocol::CompactionOutcome::recorded(fact).expect("command fact");
+            let outcome =
+                rsi_agent_turn_protocol::CompactionOutcome::recorded(fact).expect("command fact");
             let key = rsi_conversation::compaction_key(command_id);
             let index = self.block_index(key, outcome.message(), Role::Status, fact.seq());
             let block = &mut self.blocks[index];
@@ -1133,9 +1134,18 @@ impl Transcript {
     }
 
     /// Displays an unpaid command outcome in its current session window.
-    pub fn command_feedback(&mut self, command: &rsi_agent_session_protocol::DomainRequestId, outcome: rsi_agent_turn_protocol::CompactionOutcome) {
+    pub fn command_feedback(
+        &mut self,
+        command: &rsi_agent_session_protocol::DomainRequestId,
+        outcome: rsi_agent_turn_protocol::CompactionOutcome,
+    ) {
         let key = rsi_conversation::compaction_key(command);
-        let seq = self.blocks.iter().map(|block| block.last).max().unwrap_or(0);
+        let seq = self
+            .blocks
+            .iter()
+            .map(|block| block.last)
+            .max()
+            .unwrap_or(0);
         self.block_index(key, outcome.message(), Role::Status, seq);
         self.trim(false);
     }

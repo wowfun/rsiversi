@@ -27,10 +27,12 @@ impl ProgramGraphRead for Graph<'_> {
         session: &SessionId,
         query: ProgramGraphQuery<'_>,
     ) -> Result<AgentControlRecord> {
-        let state = session_log::load_any_session_log_state(self.connection, session)
-            .map_err(|error| match error {
-                StoreError::NotFound(_) => missing(),
-                other => other,
+        let state =
+            session_log::load_any_session_log_state(self.connection, session).map_err(|error| {
+                match error {
+                    StoreError::NotFound(_) => missing(),
+                    other => other,
+                }
             })?;
         let mut cache = PagedIndexCache::default();
         match query {

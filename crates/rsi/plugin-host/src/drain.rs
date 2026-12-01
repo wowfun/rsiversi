@@ -46,7 +46,7 @@ impl HostPeer for Connection {
 /// Maximum pending asynchronous step-view release retries retained during drain.
 pub const MAXIMUM_PENDING_VIEW_RELEASES: usize = 256;
 /// Default model-step view retention ceiling before automatic expiry (`300s`).
-pub const DEFAULT_CAPTURED_VIEW_TIMEOUT: Duration = Duration::from_secs(300);
+pub const DEFAULT_CAPTURED_VIEW_TIMEOUT: Duration = Duration::from_mins(5);
 /// Default drain grace ceiling for `pending_view_releases` once all other five counters hit zero (`5s`).
 pub const DEFAULT_DRAIN_GRACE: Duration = Duration::from_secs(5);
 /// Retry backoff schedule for idempotent `plugin_host.release_view` notifications.
@@ -67,7 +67,7 @@ pub struct DrainCounters {
     pub active_streams_and_upgrades: usize,
     /// Retained per-step request catalogs (`CapturedStepView`).
     pub captured_step_views: usize,
-    /// Unsettled mutations or pending DeepSeek field receipts awaiting HTTP 2xx / abandon.
+    /// Unsettled mutations or pending `DeepSeek` field receipts awaiting HTTP 2xx / abandon.
     pub unresolved_operations: usize,
     /// View-release notifications awaiting peer acknowledgement (`<= 256`).
     pub pending_view_releases: usize,
@@ -135,7 +135,7 @@ impl fmt::Debug for HostGeneration {
             .field("desired_active", &snap.0)
             .field("draining", &snap.1)
             .field("counters", &snap.2)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -347,7 +347,7 @@ impl HostGeneration {
         })
     }
 
-    /// Acquires an `unresolved_operations` guard (for mutations or pending DeepSeek field receipts).
+    /// Acquires an `unresolved_operations` guard (for mutations or pending `DeepSeek` field receipts).
     pub fn enter_unresolved_operation(self: &Arc<Self>) -> Result<CounterGuard, DrainError> {
         let mut guard = self
             .inner
@@ -384,7 +384,8 @@ impl HostGeneration {
                 break false;
             }
             if counters.primary_five_zero() {
-                let deadline = *grace_deadline.get_or_insert_with(|| tokio::time::Instant::now() + grace);
+                let deadline =
+                    *grace_deadline.get_or_insert_with(|| tokio::time::Instant::now() + grace);
                 tokio::select! {
                     biased;
                     () = &mut notified => {}
@@ -485,7 +486,8 @@ impl CapturedViewInner {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.counters.captured_step_views =
                 guard.counters.captured_step_views.saturating_sub(1);
-            if guard.terminated || guard.counters.pending_view_releases >= MAXIMUM_PENDING_VIEW_RELEASES
+            if guard.terminated
+                || guard.counters.pending_view_releases >= MAXIMUM_PENDING_VIEW_RELEASES
             {
                 false
             } else {
@@ -502,10 +504,7 @@ impl CapturedViewInner {
         let backoffs = generation.release_backoffs;
         tokio::spawn(async move {
             let payload = json!({ "view_id": view_id });
-            for (attempt, delay) in std::iter::once(Duration::ZERO)
-                .chain(backoffs.into_iter())
-                .enumerate()
-            {
+            for (attempt, delay) in std::iter::once(Duration::ZERO).chain(backoffs).enumerate() {
                 if attempt > 0 {
                     tokio::select! {
                         biased;

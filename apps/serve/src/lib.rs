@@ -5,7 +5,6 @@
 mod application;
 mod arguments;
 mod desktop_port;
-pub(crate) mod dsh_gateway;
 mod local_web;
 pub use local_web::HELP as WEB_HELP;
 pub use local_web::{
@@ -18,6 +17,7 @@ mod resident;
 mod service;
 mod tickets;
 mod web;
+mod workbench;
 pub use remote::{RemoteFactory, request as request_listener};
 pub use resident::{service_addons, supported_protocols};
 use rsi::application_services::{
@@ -195,26 +195,25 @@ impl PluginFactory for ServeFactory {
             if let Some(application) = context.lookup_local::<application::ApplicationContract>() {
                 Some(application.upstream.clone())
             } else {
-                let assets_dir = plan
-                    .local::<rsi_web_assets::WebAssetControlContract>()?
+                let assets_control = plan.local::<rsi_web_assets::WebAssetControlContract>()?;
+                let assets_dir = assets_control
                     .directory()
                     .map_err(|error| self.failure(error))?;
                 let requires_workbench =
                     resident::bundle_requires_application_document(&assets_dir);
                 let paths = rsi::standard_paths().map_err(|error| self.failure(error))?;
                 let lifetime = CancellationToken::new();
-                match dsh_gateway::DshGateway::try_new(
+                match workbench::WorkbenchDocumentHandler::try_new(
                     &context,
                     &paths,
                     Some(&assets_dir),
-                    &[],
-                    Vec::new(),
-                    lifetime.clone(),
+                    None,
+                    false,
                 ) {
-                    Ok(gateway) if gateway.has_boot_assets() => {
+                    Ok(Some(handler)) => {
                         let in_proc = rsi_api_http::ApplicationUpstream::in_process(
-                            gateway,
-                            dsh_gateway::DshGateway::route_prefixes(),
+                            handler,
+                            workbench::WorkbenchDocumentHandler::route_prefixes(),
                             lifetime.child_token(),
                         )
                         .map_err(|error| self.failure(error))?;
@@ -222,7 +221,7 @@ impl PluginFactory for ServeFactory {
                             Arc::new(rsi_api_http::ApplicationRoutes::new(Arc::new(in_proc)));
                         let retiring_routes = routes.clone();
                         plan.defer(
-                            "retire Serve DSH gateway",
+                            "retire Serve workbench document routes",
                             Box::new(move || {
                                 Box::pin(async move {
                                     lifetime.cancel();
@@ -233,7 +232,7 @@ impl PluginFactory for ServeFactory {
                         )?;
                         Some(routes)
                     }
-                    Ok(_) if requires_workbench => {
+                    Ok(None) if requires_workbench => {
                         return Err(self.failure(
                             "Web bundle requires verified workbench runtime assets; rebuild or reinstall the web package",
                         ));
@@ -243,7 +242,7 @@ impl PluginFactory for ServeFactory {
                             "Web workbench runtime failed to initialize: {error}"
                         )));
                     }
-                    Ok(_) | Err(_) => None,
+                    Ok(None) | Err(_) => None,
                 }
             }
         } else {

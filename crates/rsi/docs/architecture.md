@@ -13,7 +13,7 @@ owns native application parsing, terminal interaction and application signals.
 Its resident TUI keeps Session controllers and the terminal descriptor while an
 ordinary child Profile selects linked or independently built native presentation
 code. Both consume the same pure scene and cell-frame contracts.
-The [Serve application](../../../apps/serve/README.md) owns authenticated HTTP configuration, the native DeepSeek Harness Web/Typert gateway, and on-demand third-party Cordis plugin sidecar supervision, consuming a connection-owned listener in the selected resident Service Host.
+The [Serve application](../../../apps/serve/README.md) owns authenticated HTTP configuration, `WebModuleGraph` document serving, `/api/v2/mux` WebSocket multiplexing, and `/plugins-http` ingress forwarding, consuming a connection-owned listener in the selected resident Service Host.
 The [Web document](../../../apps/web/README.md) supplies the static zero-WASM browser and Desktop workbench bundle.
 The [Web assets plugin](../web-assets/README.md) verifies each independent bundle
 and supplies retained resource bytes and renderer graphs to the HTTP listener.

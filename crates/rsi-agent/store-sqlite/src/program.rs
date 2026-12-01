@@ -343,11 +343,7 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    pub(super) fn apply(
-        &mut self,
-        session: &SessionId,
-        record: &AgentControlRecord,
-    ) -> Result<()> {
+    pub(super) fn apply(&mut self, session: &SessionId, record: &AgentControlRecord) -> Result<()> {
         let AgentControlRecordBody::ProgramRun { run_id, event } = record.body() else {
             return Ok(());
         };

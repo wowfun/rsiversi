@@ -55,7 +55,7 @@ pub enum GoalCompleter {
     Owner,
     /// A participant with access to the addressed Session requested completion.
     Participant,
-    /// A trusted application identifies the Cordis entry invoking the public Goal service.
+    /// A trusted application identifies the external plugin entry invoking the public Goal service.
     Plugin {
         /// Loader package or module name.
         name: String,

@@ -417,10 +417,7 @@ async fn normalized_claim_rejects_broken_references_and_false_byte_projections()
             // Routing is execution state; changing it does not change the claimed payload.
             assert_eq!(page.unwrap().facts.len(), 4);
             assert!(
-                matches!(
-                    store.prepare_session(id).await,
-                    Err(StoreError::Corrupt(_))
-                ),
+                matches!(store.prepare_session(id).await, Err(StoreError::Corrupt(_))),
                 "prepared case {case}"
             );
         } else {

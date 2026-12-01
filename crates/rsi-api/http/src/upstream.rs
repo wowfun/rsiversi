@@ -96,7 +96,8 @@ impl ApplicationRequestBody {
             let Some(frame) = frame else {
                 return Ok(None);
             };
-            let frame = frame.map_err(|_| ApiError::Invalid("invalid application request body".into()))?;
+            let frame =
+                frame.map_err(|_| ApiError::Invalid("invalid application request body".into()))?;
             if let Ok(data) = frame.into_data()
                 && !data.is_empty()
             {
@@ -142,7 +143,10 @@ impl futures_util::Stream for ApplicationWebSocket {
 impl futures_util::Sink<Message> for ApplicationWebSocket {
     type Error = tokio_tungstenite::tungstenite::Error;
 
-    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+    fn poll_ready(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::result::Result<(), Self::Error>> {
         Pin::new(&mut self.0).poll_ready(cx)
     }
 
@@ -150,11 +154,17 @@ impl futures_util::Sink<Message> for ApplicationWebSocket {
         Pin::new(&mut self.0).start_send(item)
     }
 
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::result::Result<(), Self::Error>> {
         Pin::new(&mut self.0).poll_flush(cx)
     }
 
-    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+    fn poll_close(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::result::Result<(), Self::Error>> {
         Pin::new(&mut self.0).poll_close(cx)
     }
 }
@@ -397,10 +407,7 @@ impl ApplicationUpstream {
         Ok(upstream)
     }
     /// Allows declared application requests to wait while an in-process handler prepares.
-    pub fn preparing_in_process(
-        prefixes: Vec<String>,
-        retired: CancellationToken,
-    ) -> Result<Self> {
+    pub fn preparing_in_process(prefixes: Vec<String>, retired: CancellationToken) -> Result<Self> {
         if prefixes.len() > 64 || prefixes.iter().any(|p| !valid_prefix(p)) {
             return Err(ApiError::Invalid(
                 "invalid in-process application routes".into(),
@@ -739,7 +746,8 @@ impl ApplicationUpstream {
             .application_device(incoming.headers(), safe_read, upgrade)?;
         let principal = state.browser_principal().await?;
         let is_owner = state.browser_owner.is_some() && device.id == principal;
-        let slot = Arc::new(self.open_browser_callback(&device, Some(principal.clone()), !upgrade)?);
+        let slot =
+            Arc::new(self.open_browser_callback(&device, Some(principal.clone()), !upgrade)?);
         delivery.admit(rsi_api_protocol::ApiAdmission::new(slot.clone()));
         let mut endpoint = self.endpoint.subscribe();
         let target = tokio::select! {biased;
@@ -750,30 +758,14 @@ impl ApplicationUpstream {
         match target {
             EndpointTarget::InProcess(handler) => {
                 self.forward_in_process(
-                    state,
-                    incoming,
-                    peer,
-                    upgrade,
-                    safe_read,
-                    device,
-                    principal,
-                    is_owner,
-                    slot,
+                    state, incoming, peer, upgrade, safe_read, device, principal, is_owner, slot,
                     handler,
                 )
                 .await
             }
             EndpointTarget::Loopback(address) => {
                 self.forward_loopback(
-                    state,
-                    incoming,
-                    peer,
-                    upgrade,
-                    safe_read,
-                    device,
-                    is_owner,
-                    slot,
-                    address,
+                    state, incoming, peer, upgrade, safe_read, device, is_owner, slot, address,
                 )
                 .await
             }

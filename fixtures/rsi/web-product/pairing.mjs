@@ -46,7 +46,6 @@ export async function verifyPairing(binary, source) {
       else if (variant === 'bootstrap' || variant === 'custom-profile') await writeFile(join(assets, 'app.js'), 'foreign bootstrap');
       else if (variant === 'stylesheet') await writeFile(join(assets, 'launcher.css'), 'body { color: red; }');
       else if (variant === 'missing-workbench') {
-        await rm(join(assets, 'dsh'), { recursive: true, force: true });
         await rm(join(assets, 'workbench.tree'), { force: true });
       }
       else {

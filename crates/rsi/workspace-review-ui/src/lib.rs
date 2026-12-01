@@ -120,9 +120,7 @@ fn cover(context: &Context) -> Result<UiView> {
         .lookup_local::<SessionControllerContract>()
         .ok_or(UiError::Retired)?;
     Ok(view(vec![
-        text(
-            "Changes observed during an execution interval; concurrent edits may be included.",
-        ),
+        text("Changes observed during an execution interval; concurrent edits may be included."),
         text(
             "Scope: Git tracked and non-ignored untracked text files. Ignored files and nested repository contents are outside coverage; omissions are reported per interval.",
         ),

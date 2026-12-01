@@ -4,7 +4,13 @@ import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { startService, waitUntil } from '../web-product/service.mjs';
-import { connectWithDeviceReceipt, typertRpc } from '../web-product/dsh-browser.mjs';
+import {
+  connectWithDeviceReceipt,
+  createWorkspaceSession,
+  isSessionSettled,
+  searchConversationHistory,
+  submitSessionPrompt,
+} from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
 const { chromium, firefox } = require('playwright');
@@ -28,19 +34,17 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     page.on('pageerror', e => errors.push(e.message));
 
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} history`));
-    const created = await typertRpc(page, 'session/create', { cwd: service.workspace });
-    assert.equal(created.result?.ok, true, JSON.stringify(created));
-    const source = created.result.value.sessionId ?? created.result.value.id;
+    const { sessionId: source, workspace } = await createWorkspaceSession(page, service.workspace);
 
     const text = 'archived anchor 中文🦀材料';
-    await typertRpc(page, 'chat/prompt', { sessionId: source, prompt: text, attachments: [] });
+    await submitSessionPrompt(page, source, text);
     await waitUntil(async () => {
-      const state = await typertRpc(page, 'session/state', { sessionId: source });
-      return state.result?.ok && state.result.value?.running === false && service.provider.requests.length >= 1;
+      return service.provider.requests.length >= 1 && (await isSessionSettled(page, source));
     }, 'history turn settled');
 
-    const hits = await typertRpc(page, 'session/searchMessages', { query: 'anchor', limit: 10 });
-    assert.equal(hits.result?.ok, true, JSON.stringify(hits));
+    const searchResult = await searchConversationHistory(page, workspace.workspaceKey, source, 'anchor');
+    assert.equal(searchResult?.kind, 'hits', JSON.stringify(searchResult));
+    assert((searchResult?.hits ?? []).length > 0, 'expected lexical history hit');
     await page.screenshot({ path: join(report, 'matches.png') });
     await page.setViewportSize({ width: 430, height: 900 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

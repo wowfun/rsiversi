@@ -26,7 +26,8 @@ pub struct StoreFootprint {
 /// Measures the durable physical byte footprint of an existing Store root without following links.
 pub fn store_footprint(root: impl AsRef<Path>) -> Result<StoreFootprint> {
     let root = filesystem::existing_root(root.as_ref())?;
-    let root_dir = rsi_files_native_fs::open_absolute_directory_no_follow(&root).map_err(io_error)?;
+    let root_dir =
+        rsi_files_native_fs::open_absolute_directory_no_follow(&root).map_err(io_error)?;
     let db_bytes = optional_regular_file_len(&root_dir, "sessions.sqlite3")?;
     let wal_bytes = optional_regular_file_len(&root_dir, "sessions.sqlite3-wal")?;
     let mut log_bytes = 0_u64;
@@ -37,8 +38,7 @@ pub fn store_footprint(root: impl AsRef<Path>) -> Result<StoreFootprint> {
             for shard_entry in sessions_dir.entries().map_err(io_error)? {
                 let shard_entry = shard_entry.map_err(io_error)?;
                 let shard_name = shard_entry.file_name();
-                if shard_name == "staging"
-                    || (cfg!(windows) && shard_name == ".rsi-namespace-pin")
+                if shard_name == "staging" || (cfg!(windows) && shard_name == ".rsi-namespace-pin")
                 {
                     continue;
                 }
@@ -145,8 +145,7 @@ pub fn backup_closed_store(
             for shard_entry in src_sessions.entries().map_err(io_error)? {
                 let shard_entry = shard_entry.map_err(io_error)?;
                 let shard_name = shard_entry.file_name();
-                if shard_name == "staging"
-                    || (cfg!(windows) && shard_name == ".rsi-namespace-pin")
+                if shard_name == "staging" || (cfg!(windows) && shard_name == ".rsi-namespace-pin")
                 {
                     continue;
                 }
@@ -184,8 +183,7 @@ pub fn backup_closed_store(
                     let name_str = file_name.to_str().ok_or_else(|| {
                         StoreError::Corrupt("session shard file name is not UTF-8".into())
                     })?;
-                    let copied =
-                        copy_private_file(&src_shard, &dst_shard, Path::new(&file_name))?;
+                    let copied = copy_private_file(&src_shard, &dst_shard, Path::new(&file_name))?;
                     copied_in_shard = true;
                     if name_str.ends_with(".log.zst") {
                         log_bytes = log_bytes.saturating_add(copied);
@@ -246,10 +244,7 @@ pub fn backup_closed_store(
     })
 }
 
-fn optional_regular_file_len(
-    dir: &rsi_files_native_fs::Directory,
-    name: &str,
-) -> Result<u64> {
+fn optional_regular_file_len(dir: &rsi_files_native_fs::Directory, name: &str) -> Result<u64> {
     let rel = Path::new(name);
     match dir.child_kind(rel) {
         Ok(EntryKind::File) => regular_file_len(dir, rel),
@@ -288,9 +283,8 @@ fn copy_private_file(
     let mut src = rsi_files_native_fs::open_relative_private_file_no_follow(src_dir, name)
         .map_err(io_error)?;
     let expected = src.metadata().map_err(io_error)?.len();
-    let mut dst =
-        rsi_files_native_fs::create_relative_private_file_no_follow(dst_dir, name)
-            .map_err(io_error)?;
+    let mut dst = rsi_files_native_fs::create_relative_private_file_no_follow(dst_dir, name)
+        .map_err(io_error)?;
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut copied = 0_u64;
     loop {

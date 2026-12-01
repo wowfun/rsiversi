@@ -1,4 +1,7 @@
+#![allow(clippy::too_many_lines)]
+
 use async_trait::async_trait;
+use base64::Engine as _;
 use futures_util::{StreamExt as _, stream};
 use rsi_agent_composition_protocol::{
     AgentComposition, AgentCompositionPin, ContributionCatalog, DomainCatalog,
@@ -15,9 +18,9 @@ use rsi_agent_store_protocol::{AppendBatch, MAXIMUM_STORE_FACT_PAGE_BYTES};
 use rsi_agent_store_sqlite::SqliteStore;
 use rsi_ai_deepseek::DeepSeekFieldSource as _;
 use rsi_ai_protocol::{
-    AiCapability, ContentDelta, ContentStart, FinishReason, LanguageEvent, LanguageProfile,
-    ModelRef, PreparedCallSnapshot, RetryPolicy, ToolCallKind, ToolDialect,
-    ImageToolResultCapability,
+    AiCapability, ContentDelta, ContentStart, FinishReason, ImageToolResultCapability,
+    LanguageEvent, LanguageProfile, ModelRef, PreparedCallSnapshot, RetryPolicy, ToolCallKind,
+    ToolDialect,
 };
 use rsi_api::ApiRegistry;
 use rsi_api_protocol::{
@@ -272,7 +275,7 @@ async fn multi_principal_authority_and_reader_revocation() {
     );
     assert_eq!(
         ordinary_handle
-            .invoke(&local_spec.call(), br#"{}"#, None)
+            .invoke(&local_spec.call(), b"{}", None)
             .await
             .unwrap_err(),
         ApiError::UnknownOperation
@@ -311,7 +314,7 @@ async fn multi_principal_authority_and_reader_revocation() {
     );
     assert_eq!(
         bg_handle
-            .invoke(&local_spec.call(), br#"{}"#, None)
+            .invoke(&local_spec.call(), b"{}", None)
             .await
             .unwrap_err(),
         ApiError::Unauthorized
@@ -509,7 +512,11 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
         disconnect_trigger.cancel();
     });
     let err = handle
-        .invoke(&mutation_spec.call(), br#"{"msg":"once"}"#, Some(&peer_disconnected))
+        .invoke(
+            &mutation_spec.call(),
+            br#"{"msg":"once"}"#,
+            Some(&peer_disconnected),
+        )
         .await
         .unwrap_err();
     assert_eq!(err, ApiError::OutcomeUnknown);
@@ -555,7 +562,7 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
 
     let call = ToolCall {
         id: "call-plugin-1".into(),
-        name: "dsh_echo".into(),
+        name: "ext_echo".into(),
         arguments: json!({"query": "hello"}),
     };
     let request_sha256 = canonical_tool_request_sha256(&call).unwrap();
@@ -649,11 +656,11 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
         SessionFactBody::StepPrepared {
             turn_id: turn_id.clone(),
             step_id: step_id.clone(),
-            names: vec!["dsh_echo".into()],
+            names: vec!["ext_echo".into()],
             application: Some(ApplicationToolView::Ready {
                 generation: "gen-1".into(),
                 tools: vec![ApplicationToolBinding {
-                    name: "dsh_echo".into(),
+                    name: "ext_echo".into(),
                     owner: "tool-c1-r1".into(),
                     registration: "reg-echo-1".into(),
                 }],
@@ -712,7 +719,9 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
     let facts: Vec<Arc<SessionFact>> = bodies
         .into_iter()
         .enumerate()
-        .map(|(idx, body)| Arc::new(SessionFact::new((idx + 1) as u64, 1_000 + idx as u64, body).unwrap()))
+        .map(|(idx, body)| {
+            Arc::new(SessionFact::new((idx + 1) as u64, 1_000 + idx as u64, body).unwrap())
+        })
         .collect();
     store
         .append(AppendBatch {
@@ -826,7 +835,6 @@ impl HostPeer for MockPluginPeer {
                         }
                     }
                 }
-                use base64::Engine as _;
                 Ok(json!({
                     "status": 200,
                     "headers": [["content-type", "application/json"]],
@@ -834,7 +842,7 @@ impl HostPeer for MockPluginPeer {
                 }))
             }
             "deepseek.fields.prepare" => Ok(json!({
-                "fields": r#"{"dsh_plugin_trace":{"seq":1}}"#,
+                "fields": r#"{"ext_plugin_trace":{"seq":1}}"#,
                 "receipt_id": "rcpt-1",
             })),
             "deepseek.fields.accept" => {
@@ -856,7 +864,9 @@ impl HostPeer for MockPluginPeer {
     }
 }
 
-fn install_dummy_package_and_lease(root: &std::path::Path) -> (PackageStore, Arc<rsi_packages::PackageLease>, String) {
+fn install_dummy_package_and_lease(
+    root: &std::path::Path,
+) -> (PackageStore, Arc<rsi_packages::PackageLease>, String) {
     let pkg_src = root.join("src-pkg");
     std::fs::create_dir_all(pkg_src.join("web")).unwrap();
     #[cfg(unix)]
@@ -878,7 +888,7 @@ fn install_dummy_package_and_lease(root: &std::path::Path) -> (PackageStore, Arc
     );
     let manifest = Manifest {
         format: 2,
-        name: "dsh.sample".into(),
+        name: "ext.sample".into(),
         version: "0.1.0".into(),
         target: "portable".into(),
         dependencies: vec![],
@@ -912,8 +922,8 @@ fn install_dummy_package_and_lease(root: &std::path::Path) -> (PackageStore, Arc
             "portable",
         )
         .unwrap();
-    let digest = resolution.packages["dsh.sample"].digest.clone();
-    let lease = Arc::new(store.acquire("dsh.sample").unwrap());
+    let digest = resolution.packages["ext.sample"].digest.clone();
+    let lease = Arc::new(store.acquire("ext.sample").unwrap());
     (store, lease, digest)
 }
 
@@ -968,7 +978,7 @@ async fn six_counter_drain_fences_new_captures_and_pins_package_lease() {
     );
 
     // Uninstall package and run GC while Draining: pinned PackageLease keeps the object alive!
-    pkg_store.uninstall(&["dsh.sample".into()]).unwrap();
+    pkg_store.uninstall(&["ext.sample".into()]).unwrap();
     let collected_while_pinned = pkg_store.collect().unwrap();
     assert!(
         collected_while_pinned.is_empty(),
@@ -985,10 +995,11 @@ async fn six_counter_drain_fences_new_captures_and_pins_package_lease() {
 
     // Wait for model/view timeout (120ms) + 50ms backoff retry while draining to quiescence!
     let gen_for_drain = Arc::clone(&generation);
-    let clean = gen_for_drain
-        .drain_and_retire(Duration::from_secs(5))
-        .await;
-    assert!(clean, "drain_and_retire must finish cleanly via backoff retry");
+    let clean = gen_for_drain.drain_and_retire(Duration::from_secs(5)).await;
+    assert!(
+        clean,
+        "drain_and_retire must finish cleanly via backoff retry"
+    );
     assert!(
         release_attempts.load(Ordering::SeqCst) >= 2,
         "view release must retry after initial failure"

@@ -129,7 +129,8 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
                     });
                 }
                 "marker-missing" => {
-                    let (raw_facts, _) = log_tamper::load_raw_records(root.path(), &connection, name);
+                    let (raw_facts, _) =
+                        log_tamper::load_raw_records(root.path(), &connection, name);
                     log_tamper::rewrite_raw_records(
                         root.path(),
                         &connection,
@@ -872,10 +873,7 @@ async fn clean_close_makes_the_main_database_a_complete_store() {
         copy.path().join("sessions.sqlite3"),
     )
     .unwrap();
-    log_tamper::copy_dir_recursive(
-        &root.path().join("sessions"),
-        &copy.path().join("sessions"),
-    );
+    log_tamper::copy_dir_recursive(&root.path().join("sessions"), &copy.path().join("sessions"));
     let copied = SqliteStore::open(copy.path()).unwrap();
     assert_eq!(
         copied.header(&session).await.unwrap(),
@@ -1092,8 +1090,7 @@ async fn oversized_fact_rows_are_rejected_by_sql_length_before_json_decode() {
         {
             tail_facts[0][0] = serde_json::json!(MAXIMUM_SESSION_FACT_BYTES + 1);
         } else {
-            idx["segments"][0]["facts"][0][0] =
-                serde_json::json!(MAXIMUM_SESSION_FACT_BYTES + 1);
+            idx["segments"][0]["facts"][0][0] = serde_json::json!(MAXIMUM_SESSION_FACT_BYTES + 1);
         }
     });
     drop(connection);
@@ -1295,7 +1292,9 @@ fn mailbox_read_rejects_an_oversized_acceptance_before_loading_its_json() {
         .unwrap();
     drop(connection);
     assert!(matches!(
-        runtime.block_on(store.read_agent_mailbox(&session, MailboxRead::WithMessage(message.clone()))),
+        runtime.block_on(
+            store.read_agent_mailbox(&session, MailboxRead::WithMessage(message.clone()))
+        ),
         Err(StoreError::Corrupt(_))
     ));
 }
@@ -1382,7 +1381,10 @@ fn verify_rejects_a_fabricated_claim_for_a_never_claimed_message() {
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
-        .execute("DELETE FROM ready_messages WHERE session_id = ?1", [session.as_str()])
+        .execute(
+            "DELETE FROM ready_messages WHERE session_id = ?1",
+            [session.as_str()],
+        )
         .unwrap();
     connection
         .execute(

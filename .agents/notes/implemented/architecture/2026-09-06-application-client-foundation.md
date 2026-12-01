@@ -75,7 +75,7 @@ bypass a live owner. Host Profile launch hashing retains the
 key hashes that launch key and the product build under `rsi.local.api.v1`;
 it gates this transport generation and does not replace process ownership.
 
-The [Web application](2026-11-29-native-dsh-web-gateway-and-on-demand-sidecar.md) serves the static browser workbench directly from [`rsi-serve`](../../../../apps/serve/README.md); its earlier Dedicated Worker topology is superseded. Assets are a separate plugin consumed by the Serve application. Production uses TLS with HTTP/2: actual
+The [Web application](2026-11-30-owned-web-workbench-and-shared-plugin-host.md) serves the static browser workbench directly from [`rsi-serve`](../../../../apps/serve/README.md); its earlier Dedicated Worker topology is superseded. Assets are a separate plugin consumed by the Serve application. Production uses TLS with HTTP/2: actual
 browser tests show that idle HTTP/1 subscriptions can exhaust the browser pool
 and block controls despite independent API admission. HTTP/2 idle sockets also
 need explicit ownership after a rejected request: stream admission alone cannot

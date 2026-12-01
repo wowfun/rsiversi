@@ -311,9 +311,9 @@ and terminal lifecycle. The [presentation contract](../../../crates/rsi/terminal
 owns Scene validation, bounded caches and source-map publication. Individual
 architecture decisions live under Agent Notes, with independent lifecycles.
 
-Source comparisons use pinned local checkouts: DSH TUI's dock and process
-summaries, Codex's bottom pane and thread navigation, pi's user-message styling,
-and DSH Web's Step-scoped model settings. These are evidence for choices, not a
+Source comparisons use pinned local checkouts: Codex's bottom pane and thread
+navigation, pi's user-message styling, dock and process summaries, and
+Step-scoped model settings. These are evidence for choices, not a
 claim of feature or behavior equivalence. The [development guide](tui-development.md)
 defines capture and isolated execution; Linux deterministic, PTY, visual and live
 provider results are recorded separately.

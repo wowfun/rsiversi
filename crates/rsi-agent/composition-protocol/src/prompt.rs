@@ -2,9 +2,7 @@
 
 use crate::ContributionResult;
 use async_trait::async_trait;
-use rsi_agent_session_protocol::{
-    ContributionId, ModelSelection, SessionHeader, StepInstruction,
-};
+use rsi_agent_session_protocol::{ContributionId, ModelSelection, SessionHeader, StepInstruction};
 use rsi_meta::LocalContract;
 use rsi_meta_scope::{ScopeKey, ScopeRoot};
 use std::fmt;

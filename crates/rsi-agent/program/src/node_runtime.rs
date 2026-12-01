@@ -236,7 +236,7 @@ impl NodeRuntime {
             ));
         }
         let mut resolved = configuration.clone();
-        resolved.node = canonical.clone();
+        resolved.node.clone_from(&canonical);
         Ok(Self {
             configuration: resolved,
             verified: VerifiedNodeBinary {
@@ -304,7 +304,9 @@ impl PluginFactory for NodeRuntimeFactory {
                 .await
                 .map_err(MetaError::Activation)?,
         );
-        let supply = plan.context().provide_local::<NodeRuntimeContract>(runtime)?;
+        let supply = plan
+            .context()
+            .provide_local::<NodeRuntimeContract>(runtime)?;
         plan.defer(
             "withdraw shared node runtime",
             Box::new(move || {
@@ -404,7 +406,10 @@ mod tests {
         };
         assert!(cfg.validate().is_err());
         assert_eq!(parse_node_version("22.18.0").unwrap(), (22, 18, 0));
-        assert_eq!(parse_node_version("v26.13.1-nightly.1").unwrap(), (26, 13, 1));
+        assert_eq!(
+            parse_node_version("v26.13.1-nightly.1").unwrap(),
+            (26, 13, 1)
+        );
         assert!(parse_node_version("22.17.9").unwrap() < MINIMUM_NODE_VERSION);
     }
 }

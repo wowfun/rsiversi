@@ -75,7 +75,7 @@ exchange lock lies in the request path.
 The ordinary factory consumes an exact executable, arguments, working directory
 and complete environment from its caller. It selects trusted full-access Sandbox
 execution explicitly. There is no executable discovery, credential inheritance,
-DSH logic, package installation, or Store access in this core package. A generation
+external framework logic, package installation, or Store access in this core package. A generation
 handshake must succeed before publishing the connection to other plugins.
 Product factories may retain immutable launch resources with the connection.
 Those resources are also held by a Process-settlement waiter, so cancelling
@@ -91,13 +91,7 @@ live generations from publishing into the same slot; consumers inside each
 group resolve the connection for their own generation.
 
 The opt-in `native` target uses `RSI_EXTENSION_NODE` as an absolute installed
-Node executable. Its DSH interoperability test additionally requires the absolute
-`RSI_DSH_INSTALLED_COHORT` directory. It selects the Cordis transport and bridge
-body codec by their package-relative paths inside that same installed cohort;
-neither module's location is inferred by walking the other module's parents.
-It exercises the actual peer through native pipes, including
-partial writes, callbacks, cancellation, and heartbeat/close at 64 business calls.
-The same installed cohort supplies the bridge body codec for a 1 MiB escaped
-input, 3 MiB Unicode Tool arguments and an exact 8 MiB Application body.
-The manual `extension-generations` workflow provisions that exact installed
-source cohort and runs this interoperability test alongside Agent replacement.
+Node executable and the repository's zero-dependency `minimal-peer.mjs` fixture.
+It exercises the actual peer through native pipes, including partial writes,
+callbacks, cancellation, dedicated `BodyTransfer` slots (`16` slots alongside
+`64` business slots), and `ping`/`close` control slots at capacity.

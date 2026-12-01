@@ -209,6 +209,7 @@ fn install_legacy_v3_web_package(paths: &HostPaths, scratch: &Path) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
 async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     let temp = tempfile::Builder::new()
         .prefix("rsi-vf-")
@@ -218,8 +219,8 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     let data = temp.path().join("dat");
     let state = temp.path().join("st");
     let cache = temp.path().join("cch");
-    let tmp = temp.path().join("tmp");
-    for d in [&config, &data, &state, &cache, &tmp] {
+    let scratch = temp.path().join("tmp");
+    for d in [&config, &data, &state, &cache, &scratch] {
         std::fs::create_dir_all(d).unwrap();
         #[cfg(unix)]
         {
@@ -227,7 +228,7 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
-    let paths = HostPaths::new(config, data, state, cache, tmp).unwrap();
+    let paths = HostPaths::new(config, data, state, cache, scratch).unwrap();
     install_legacy_v3_web_package(&paths, temp.path());
 
     let sh_paths = ServiceHostPaths::from_host_paths(&paths).unwrap();
@@ -309,7 +310,10 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
         .await
         .unwrap();
 
-    let owner = sh_paths.read_metadata().unwrap().expect("active host owner");
+    let owner = sh_paths
+        .read_metadata()
+        .unwrap()
+        .expect("active host owner");
 
     // 1. Pre-upgrade `rsi-web-assets-api` v3 package is rejected BEFORE HTTP Listener Ready with reinstall diagnostic!
     let msg1 = rsi_serve::request_listener(

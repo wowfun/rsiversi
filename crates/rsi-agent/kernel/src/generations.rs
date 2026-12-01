@@ -565,7 +565,8 @@ pub(super) fn adoption_states(
         removed: current
             .iter()
             .filter(|state| {
-                state.snapshot.identity() != &rsi_agent_session_protocol::PluginRecords::domain_identity()
+                state.snapshot.identity()
+                    != &rsi_agent_session_protocol::PluginRecords::domain_identity()
                     && !baseline
                         .iter()
                         .any(|initial| initial.identity().id() == state.snapshot.identity().id())

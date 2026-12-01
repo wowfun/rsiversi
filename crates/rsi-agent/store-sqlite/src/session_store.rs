@@ -180,20 +180,13 @@ impl SessionStore for SqliteStore {
                 Err(StoreError::NotFound(_)) => return Ok(None),
                 Err(error) => return Err(error),
             };
-            let Some(seq) =
-                latest_command_fact_seq(&tx, &id, &state.index, command.as_str())?
+            let Some(seq) = latest_command_fact_seq(&tx, &id, &state.index, command.as_str())?
             else {
                 return Ok(None);
             };
             let mut cache = PagedIndexCache::default();
-            let mut facts = session_log::read_facts_admitted(
-                &root,
-                &tx,
-                &id,
-                &state,
-                &mut cache,
-                &[seq],
-            )?;
+            let mut facts =
+                session_log::read_facts_admitted(&root, &tx, &id, &state, &mut cache, &[seq])?;
             Ok(facts.pop())
         })
         .await
@@ -754,8 +747,8 @@ impl SessionStore for SqliteStore {
 
             let entry = match chosen_id {
                 Some(id) => {
-                    let msg_id =
-                        MessageId::new(id).map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                    let msg_id = MessageId::new(id)
+                        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
                     append::read_message_in_state(
                         &root,
                         &transaction,
@@ -989,9 +982,10 @@ impl SessionStore for SqliteStore {
                                 "Agent control exceeds its byte bound".into(),
                             ));
                         }
-                        let projected = encoded_bytes
-                            .checked_add(encoded_len)
-                            .ok_or_else(|| StoreError::Corrupt("control page size overflow".into()))?;
+                        let projected =
+                            encoded_bytes.checked_add(encoded_len).ok_or_else(|| {
+                                StoreError::Corrupt("control page size overflow".into())
+                            })?;
                         if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
                             return Ok(ControlFlow::Break(()));
                         }
@@ -1278,8 +1272,7 @@ impl SessionStore for SqliteStore {
             let accepted = facts
                 .pop()
                 .ok_or_else(|| StoreError::Corrupt("missing turn acceptance Fact".into()))?;
-            let boundary =
-                StoreTurnBoundary::new(turn_id, accepted, terminal, state.durable_seq)?;
+            let boundary = StoreTurnBoundary::new(turn_id, accepted, terminal, state.durable_seq)?;
             transaction.commit().map_err(sql_error)?;
             Ok(boundary)
         })
@@ -1333,8 +1326,12 @@ impl SessionStore for SqliteStore {
                 return Ok(boundary);
             }
             let state = session_log::load_any_session_log_state(transaction, &session_id)?;
-            let Some((_, invoking)) =
-                find_turn_anywhere(transaction, &session_id, &state.index, invoking_turn_id.as_str())?
+            let Some((_, invoking)) = find_turn_anywhere(
+                transaction,
+                &session_id,
+                &state.index,
+                invoking_turn_id.as_str(),
+            )?
             else {
                 return Err(StoreError::TurnNotFound {
                     session: session_id.to_string(),
@@ -1380,11 +1377,10 @@ impl SessionStore for SqliteStore {
             let effective_turns = match selection {
                 ForkTurnSelection::None => unreachable!(),
                 ForkTurnSelection::All => completed.len() as u64,
-                ForkTurnSelection::Last(count) => {
-                    completed
-                        .len()
-                        .min(usize::try_from(count).unwrap_or(usize::MAX)) as u64
-                }
+                ForkTurnSelection::Last(count) => completed
+                    .len()
+                    .min(usize::try_from(count).unwrap_or(usize::MAX))
+                    as u64,
             };
             let (
                 resolved_after_seq,
@@ -1434,7 +1430,12 @@ impl SessionStore for SqliteStore {
                     ));
                 }
                 validate_sha256("terminal-prefix digest", &digest)?;
-                (resolved_after_seq, resolved_terminal_seq, digest, control_seq)
+                (
+                    resolved_after_seq,
+                    resolved_terminal_seq,
+                    digest,
+                    control_seq,
+                )
             };
             Ok(StoreForkBoundary {
                 resolved_terminal_control_seq,
@@ -2945,7 +2946,9 @@ impl SessionStore for SqliteStore {
                 )
             })
             .await
-            .map_err(|error| StoreError::Io(format!("checkpoint reclamation worker failed: {error}")))??;
+            .map_err(|error| {
+                StoreError::Io(format!("checkpoint reclamation worker failed: {error}"))
+            })??;
 
             self.with_writer(move |connection| {
                 connection

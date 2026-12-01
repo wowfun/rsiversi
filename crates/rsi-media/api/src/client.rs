@@ -103,10 +103,7 @@ impl FilePublishSink for BufferedClientFileSink {
     }
 
     async fn finish(self: Box<Self>) -> rsi_media_protocol::Result<FileRef> {
-        if self
-            .declared
-            .is_some_and(|d| d != self.buffer.len() as u64)
-        {
+        if self.declared.is_some_and(|d| d != self.buffer.len() as u64) {
             return Err(MediaError::InvalidInput(
                 "incomplete verbatim file upload".into(),
             ));
@@ -144,11 +141,8 @@ impl FilePublish for MediaClient {
         bytes: &[u8],
     ) -> rsi_media_protocol::Result<FileRef> {
         let spec = Operation::PublishFile.spec();
-        let input = crate::wire::publish_file_frame(
-            &self.api.input_budget(spec.class),
-            bytes,
-            &options,
-        )?;
+        let input =
+            crate::wire::publish_file_frame(&self.api.input_budget(spec.class), bytes, &options)?;
         match self.api.call(&spec, input).await {
             Ok(ApiOutput::Reply(message)) if message.binary.is_none() => {
                 let reference: FileRef = serde_json::from_slice(message.json.as_bytes())

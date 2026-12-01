@@ -1,4 +1,4 @@
-//! DSH-compatible single-pass variable interpolation and presentation ordering.
+//! Single-pass variable interpolation and presentation ordering.
 
 use crate::{PresentedText, invalid};
 use rsi_agent_composition_protocol::ContributionResult;

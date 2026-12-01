@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { startService } from './service.mjs';
 import { paired } from './paired-env.mjs';
-import { connectWithDeviceReceipt, protocols, readCallerIdentity, rsiApi } from './dsh-browser.mjs';
+import { connectWithDeviceReceipt, protocols, readCallerIdentity, rsiApi } from './workbench-browser.mjs';
 
 const report = resolve(process.env.RSI_AUTOMATION_WEB_REPORT);
 const seed = resolve(process.env.RSI_AUTOMATION_WEB_SEED);

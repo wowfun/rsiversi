@@ -301,7 +301,7 @@ test('Windows forced termination records its outcome without masking a bad readi
 
 
 test('manual receipt connection submits JSON receipt and verifies HttpOnly session cookie', async () => {
-  const {connectWithDeviceReceipt} = await import('./dsh-browser.mjs');
+  const {connectWithDeviceReceipt} = await import('./workbench-browser.mjs');
   const actions = [];
   const page = {
     goto: async origin => actions.push(['goto', origin]),

@@ -112,13 +112,7 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
         }
         assert!(
             matches!(
-                validation::validate_indexed_message(
-                    root.path(),
-                    writer,
-                    &id,
-                    &mutated,
-                    &expected
-                ),
+                validation::validate_indexed_message(root.path(), writer, &id, &mutated, &expected),
                 Err(StoreError::Corrupt(_))
             ),
             "case {case}"

@@ -123,11 +123,10 @@ fn map_streaming_error(error: MediaError) -> ApiError {
         MediaError::Api(api) => api,
         MediaError::InvalidInput(msg) => ApiError::Invalid(msg),
         MediaError::AdmissionFull(_) => ApiError::Capacity,
-        MediaError::Unsupported(_) => ApiError::Unavailable,
+        MediaError::Unsupported(_) | MediaError::NotFound(_) => ApiError::Unavailable,
         MediaError::Io(msg) | MediaError::Corrupt(msg) | MediaError::Codec(msg) => {
             ApiError::Backend(msg)
         }
-        MediaError::NotFound(_) => ApiError::Unavailable,
     }
 }
 
@@ -145,7 +144,10 @@ struct HttpFileUploadSink {
 #[async_trait]
 impl StreamingUploadSink for HttpFileUploadSink {
     async fn write_chunk(&mut self, chunk: &[u8]) -> rsi_api_protocol::Result<()> {
-        self.sink.write_chunk(chunk).await.map_err(map_streaming_error)
+        self.sink
+            .write_chunk(chunk)
+            .await
+            .map_err(map_streaming_error)
     }
 
     async fn finish(self: Box<Self>) -> rsi_api_protocol::Result<RetainedBytes> {
@@ -190,6 +192,7 @@ impl MediaApi {
     }
 
     /// Registers domain-owned Media operations along with an optional verbatim file publisher.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn register_with_files(
         registrar: &dyn ApiRegistrar,
         media: Arc<dyn Media>,
@@ -213,7 +216,9 @@ impl MediaApi {
 
     /// Constructs the chunked HTTP upload adapter for `POST /api/v2/media/publish-file`.
     #[must_use]
-    pub fn streaming_upload_handler(files: Arc<dyn FilePublish>) -> Arc<dyn StreamingUploadHandler> {
+    pub fn streaming_upload_handler(
+        files: Arc<dyn FilePublish>,
+    ) -> Arc<dyn StreamingUploadHandler> {
         Arc::new(HttpFileUploadHandler { files })
     }
 

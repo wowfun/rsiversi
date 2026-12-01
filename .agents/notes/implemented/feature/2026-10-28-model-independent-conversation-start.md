@@ -37,7 +37,7 @@ identity avoids deriving this policy from English labels or opaque block keys.
 Activity preserves chronological evidence. This partially supersedes the
 [turn presentation decision](2026-09-26-turn-presentation-index.md), whose
 partial-history, failure and candidate visibility rules remain.
-This aligns with the [native DSH Web gateway decision](../architecture/2026-11-29-native-dsh-web-gateway-and-on-demand-sidecar.md)
+This aligns with the [owned Web workbench decision](../architecture/2026-11-30-owned-web-workbench-and-shared-plugin-host.md)
 for DSH-style navigation and native Host commit ownership. Current UI behavior lives in the
 [presentation contract](../../../../apps/web/docs/presentation.md).
 

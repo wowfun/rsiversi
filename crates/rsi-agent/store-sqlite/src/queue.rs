@@ -86,8 +86,7 @@ pub(super) fn read(
     operation: &QueueOperationId,
 ) -> Result<Option<QueueMutationReceipt>> {
     let state = session_log::load_any_session_log_state(connection, session)?;
-    let Some(seq) =
-        find_queue_mutation_seq(connection, session, &state.index, operation.as_str())?
+    let Some(seq) = find_queue_mutation_seq(connection, session, &state.index, operation.as_str())?
     else {
         return Ok(None);
     };

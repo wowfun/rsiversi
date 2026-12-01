@@ -9,3 +9,4 @@ export const paired = await verifyPairedBundle(selected).catch(async error=>{
 process.env.RSI_WEB_BINARY = paired.binary;
 process.env.RSI_WEB_ASSETS = paired.assets;
 if(process.env.RSI_PAIRED_BUNDLE)process.env.RSI_PAIRED_BUNDLE=selected.bundle;
+export const closePaired = () => lease.close();

@@ -100,7 +100,8 @@ pub struct FilePublishOptions {
 impl FilePublishOptions {
     /// Validates options and ensures `name` satisfies [`FileRef`] portable leaf rules.
     pub fn validate(&self) -> Result<()> {
-        let dummy = MediaId::new("0".repeat(64)).expect("valid zero digest");
+        let dummy =
+            MediaId::new("0000000000000000000000000000000000000000000000000000000000000000")?;
         FileRef::new(dummy, &self.name, 0)?;
         if let Some(ref sid) = self.session_id
             && (sid.is_empty() || sid.len() > 128 || sid.chars().any(char::is_control))

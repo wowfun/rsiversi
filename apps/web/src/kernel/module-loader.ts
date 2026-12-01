@@ -1,6 +1,6 @@
 import { createStore } from "./store.ts";
 
-export type WebModuleAbi = "rsi-esm-v1" | "dsh-cjs-v1";
+export type WebModuleAbi = "rsi-esm-v1" | "rsi-cjs-v1";
 
 export interface WebBootModuleEntry {
   id: string;
@@ -19,7 +19,7 @@ export interface WebBootManifest {
   modules: WebBootModuleEntry[];
 }
 
-export interface DshCjsModuleDescriptor {
+export interface SyncCjsModuleDescriptor {
   id: string;
   factory: (requireFn: (specifier: string) => unknown) => unknown;
 }
@@ -27,7 +27,7 @@ export interface DshCjsModuleDescriptor {
 export interface GlobalModuleLoaderShim {
   define(id: string, exportsValue: unknown): void;
   require(id: string): unknown;
-  load(descriptor: DshCjsModuleDescriptor): unknown;
+  load(descriptor: SyncCjsModuleDescriptor): unknown;
   has(id: string): boolean;
 }
 
@@ -62,7 +62,7 @@ export class GovernedModuleLoader {
     reloadRequired: false,
   });
 
-  installDshShim(targetWindow: Window = window): GlobalModuleLoaderShim {
+  installCjsShim(targetWindow: Window = window): GlobalModuleLoaderShim {
     const shim: GlobalModuleLoaderShim = {
       define: (id: string, exportsValue: unknown) => {
         this.#cjsRegistry.set(id, exportsValue);
@@ -74,7 +74,7 @@ export class GovernedModuleLoader {
         }
         return this.#cjsRegistry.get(id);
       },
-      load: (descriptor: DshCjsModuleDescriptor) => {
+      load: (descriptor: SyncCjsModuleDescriptor) => {
         const modExports = descriptor.factory(shim.require);
         this.#cjsRegistry.set(descriptor.id, modExports);
         return modExports;
@@ -94,9 +94,9 @@ export class GovernedModuleLoader {
       return;
     }
 
-    const hasDshModules = manifest.modules.some(m => m.abi === "dsh-cjs-v1");
-    if (hasDshModules && typeof window !== "undefined" && !window.__ModuleLoader__) {
-      this.installDshShim(window);
+    const hasCjsModules = manifest.modules.some(m => m.abi === "rsi-cjs-v1");
+    if (hasCjsModules && typeof window !== "undefined" && !window.__ModuleLoader__) {
+      this.installCjsShim(window);
     }
 
     for (const mod of manifest.modules) {

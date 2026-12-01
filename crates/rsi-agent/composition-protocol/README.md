@@ -73,7 +73,7 @@ An empty chain does not allocate a wrapper.
 
 The native chain wraps the request application's existing execution continuation,
 if present; application-provided Tool bodies retain their own JS pipeline. This
-is an explicit native/application boundary, not a merged Cordis listener order.
+is an explicit native/application boundary, not a merged external listener order.
 Porting a JS listener with mixed ordering dependencies requires preserving that
 position separately. Withdrawal cannot alter an admitted composition pin; a new
 generation observes removal or replacement. Recovery observes the final retained

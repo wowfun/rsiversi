@@ -375,10 +375,7 @@ pub(super) fn read_turn_usage(
 }
 
 fn source_turn(commit: &DomainStateCommit) -> Option<String> {
-    commit
-        .source()
-        .turn_id()
-        .map(|id| id.as_str().to_owned())
+    commit.source().turn_id().map(|id| id.as_str().to_owned())
 }
 
 pub(super) fn insert(
@@ -520,12 +517,7 @@ impl Projection {
                 let seqs: Vec<u64> = (span.first_seq()..=span.last_seq()).collect();
                 let mut cache = PagedIndexCache::default();
                 let facts = session_log::read_facts_admitted(
-                    root,
-                    connection,
-                    session,
-                    state,
-                    &mut cache,
-                    &seqs,
+                    root, connection, session, state, &mut cache, &seqs,
                 )?;
                 for fact in &facts {
                     if fact.body().turn_id() != Some(turn_id) {

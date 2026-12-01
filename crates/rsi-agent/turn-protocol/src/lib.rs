@@ -549,7 +549,7 @@ pub struct CreatePluginChild {
     pub session_id: SessionId,
     /// Name within this parent's tree.
     pub task_name: String,
-    /// Cordis or native package identity obtained by the hosting runtime.
+    /// External or native package identity obtained by the hosting runtime.
     pub plugin: String,
     /// Optional composition for this child.
     pub preset: Option<rsi_agent_session_protocol::AgentPresetId>,

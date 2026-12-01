@@ -37,9 +37,15 @@ pub(crate) const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
 
 #[derive(Clone, Debug)]
 enum GlobToken {
-    Literal { bytes: [u8; 4], len: u8 },
+    Literal {
+        bytes: [u8; 4],
+        len: u8,
+    },
     AnyNonSlash,
-    CharClass { negated: bool, ranges: Vec<(u8, u8)> },
+    CharClass {
+        negated: bool,
+        ranges: Vec<(u8, u8)>,
+    },
     Star,
     GlobStar,
     GlobStarSlash,
@@ -77,7 +83,8 @@ impl IgnoreStack {
         }
         let mut layers = Vec::new();
         if let Ok(exclude_path) = RelativePath::new(b".git/info/exclude")
-            && let Some(text) = read_confined_ignore_file(files, binding, exclude_path, cancellation).await
+            && let Some(text) =
+                read_confined_ignore_file(files, binding, exclude_path, cancellation).await
         {
             push_layer(&mut layers, String::new(), &text);
         }
@@ -341,7 +348,10 @@ fn compile_glob(pat: &[u8]) -> Vec<GlobToken> {
                 next_pi += 1;
             }
             if next_pi < pat.len() && pat[next_pi] == b'/' {
-                if !matches!(tokens.last(), Some(GlobToken::GlobStarSlash | GlobToken::GlobStar)) {
+                if !matches!(
+                    tokens.last(),
+                    Some(GlobToken::GlobStarSlash | GlobToken::GlobStar)
+                ) {
                     tokens.push(GlobToken::GlobStarSlash);
                 }
                 pi = next_pi + 1;
@@ -369,7 +379,7 @@ fn compile_glob(pat: &[u8]) -> Vec<GlobToken> {
                     tokens.push(token);
                     pi = pi + 1 + after;
                 } else {
-                    push_literal_unit(&mut tokens, &pat[pi..pi + 1]);
+                    push_literal_unit(&mut tokens, &pat[pi..=pi]);
                     pi += 1;
                 }
             }
@@ -479,11 +489,11 @@ impl StateSet {
 }
 
 fn epsilon_close(states: &mut StateSet, tokens: &[GlobToken], at_segment_start: bool) {
-    for idx in 0..tokens.len() {
+    for (idx, token) in tokens.iter().enumerate() {
         if !states.contains(idx) {
             continue;
         }
-        match tokens[idx] {
+        match token {
             GlobToken::Star | GlobToken::GlobStar => states.set(idx + 1),
             GlobToken::GlobStarSlash if at_segment_start => states.set(idx + 1),
             _ => {}
@@ -503,11 +513,11 @@ fn glob_match_tokens(tokens: &[GlobToken], text: &[u8]) -> bool {
         let is_slash = unit == b"/";
         let mut next = StateSet::empty();
 
-        for idx in 0..tokens.len() {
+        for (idx, token) in tokens.iter().enumerate() {
             if !current.contains(idx) {
                 continue;
             }
-            match &tokens[idx] {
+            match token {
                 GlobToken::Literal { bytes, len } => {
                     if unit == &bytes[..usize::from(*len)] {
                         next.set(idx + 1);
@@ -601,10 +611,8 @@ mod tests {
 
     #[test]
     fn adversarial_multi_wildcard_glob_runs_in_linear_bitset_time() {
-        let stack = IgnoreStack::from_texts(&[(
-            "",
-            "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b\n",
-        )]);
+        let stack =
+            IgnoreStack::from_texts(&[("", "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b\n")]);
         let candidate = "a".repeat(256);
         let started = Instant::now();
         for _ in 0..100 {

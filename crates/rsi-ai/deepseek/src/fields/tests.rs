@@ -23,10 +23,7 @@ async fn official_endpoints_accept_the_native_segmented_request_body() {
         .expect("valid credential");
     let transport = ReqwestTransport::new().unwrap();
     let message = json!({"role":"user","content":"Reply OK."});
-    let fields = Bytes::from(serde_json::to_vec(&json!({"dsh_session_log":{
-        "version":1,"sessionFormatVersion":4,"session":{"version":4,"id":"synthetic","createdAt":0},
-        "afterSeq":-1,"throughSeq":0,"events":[{"seq":0,"time":0,"type":"turn/start","data":{"turn":1}}]
-    }})).unwrap());
+    let fields = Bytes::from(serde_json::to_vec(&json!({"user":"rsi-segmented-probe"})).unwrap());
     for (path, mut body, output) in [
         (
             "/responses",

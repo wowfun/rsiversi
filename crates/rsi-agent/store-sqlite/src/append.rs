@@ -287,12 +287,19 @@ pub(super) fn apply_atomic_sqlite_append(
                     claim.message_id,
                 )?
                 .ok_or_else(|| {
-                    if message_exists_in_state(transaction, &append.session_id, &state.index, claim.message_id)
-                        .unwrap_or(false)
+                    if message_exists_in_state(
+                        transaction,
+                        &append.session_id,
+                        &state.index,
+                        claim.message_id,
+                    )
+                    .unwrap_or(false)
                     {
                         StoreError::Corrupt("claim acceptance is not pending".into())
                     } else {
-                        StoreError::Corrupt("canonical mailbox control has no indexed message".into())
+                        StoreError::Corrupt(
+                            "canonical mailbox control has no indexed message".into(),
+                        )
                     }
                 })?;
                 entry.validate_claim_turn(claim.turn_id)?;
@@ -318,24 +325,22 @@ pub(super) fn apply_atomic_sqlite_append(
         )?;
         references.fact(fact)?;
 
-        let (encoded_json, next_digest) = if matches!(
-            fact.body(),
-            SessionFactBody::InputMessageClaimed { .. }
-        ) {
-            let next = advance_fact_prefix_digest(fact_digest, fact)
-                .map_err(|error| StoreError::Invalid(error.to_string()))?;
-            let pre_encoded = if acceptance.is_some() {
-                Some(session_log::claim_json(fact, acceptance)?)
-            } else {
-                None
-            };
-            (pre_encoded, next)
-        } else {
-            let (json, next) =
-                rsi_agent_session_protocol::encode_fact_with_prefix_digest(fact_digest, fact)
+        let (encoded_json, next_digest) =
+            if matches!(fact.body(), SessionFactBody::InputMessageClaimed { .. }) {
+                let next = advance_fact_prefix_digest(fact_digest, fact)
                     .map_err(|error| StoreError::Invalid(error.to_string()))?;
-            (Some(json), next)
-        };
+                let pre_encoded = if acceptance.is_some() {
+                    Some(session_log::claim_json(fact, acceptance)?)
+                } else {
+                    None
+                };
+                (pre_encoded, next)
+            } else {
+                let (json, next) =
+                    rsi_agent_session_protocol::encode_fact_with_prefix_digest(fact_digest, fact)
+                        .map_err(|error| StoreError::Invalid(error.to_string()))?;
+                (Some(json), next)
+            };
         fact_digest = next_digest;
 
         let turn_ord = update_turn_index(
@@ -944,7 +949,9 @@ impl ControlIndexer<'_, '_> {
         claimed_fact_seq: u64,
     ) -> Result<(u64, u64)> {
         let pending_row = read_pending_row(self.transaction, self.session_id, message_id)?
-            .ok_or_else(|| StoreError::Corrupt("mailbox claim has no pending indexed message".into()))?;
+            .ok_or_else(|| {
+                StoreError::Corrupt("mailbox claim has no pending indexed message".into())
+            })?;
         let accepted_control_seq =
             if let Some(acceptance) = self.resolved_claims.get(&claimed_fact_seq) {
                 *acceptance
@@ -988,7 +995,10 @@ impl ControlIndexer<'_, '_> {
             )
             .map_err(sql_error)?;
         ensure_changed(changed, "message claim disagrees with the mailbox index")?;
-        self.state.index.settled_messages.push(pending_row.into_settled(self.record.seq(), None));
+        self.state
+            .index
+            .settled_messages
+            .push(pending_row.into_settled(self.record.seq(), None));
         let changed = self
             .transaction
             .execute(
@@ -1015,7 +1025,9 @@ impl ControlIndexer<'_, '_> {
         reason: MessageDiscardReason,
     ) -> Result<()> {
         let pending_row = read_pending_row(self.transaction, self.session_id, message_id)?
-            .ok_or_else(|| StoreError::Corrupt("message discard disagrees with the mailbox index".into()))?;
+            .ok_or_else(|| {
+                StoreError::Corrupt("message discard disagrees with the mailbox index".into())
+            })?;
         self.transaction
             .execute(
                 "DELETE FROM ready_messages WHERE session_id = ?1 AND message_id = ?2",
@@ -1456,7 +1468,8 @@ fn build_store_agent_message(
             "mailbox source discriminator differs from its typed message".into(),
         ));
     }
-    if has_turn_options != (message.options != rsi_agent_session_protocol::MessageOptions::default())
+    if has_turn_options
+        != (message.options != rsi_agent_session_protocol::MessageOptions::default())
     {
         return Err(StoreError::Corrupt(
             "mailbox option presence differs from its typed message".into(),
@@ -1883,13 +1896,8 @@ pub(super) fn append_facts(
             rsi_agent_session_protocol::encode_fact_with_prefix_digest(fact_prefix_digest, fact)
                 .map_err(|error| StoreError::Invalid(error.to_string()))?;
         fact_prefix_digest = next;
-        let turn_ord = update_turn_index(
-            transaction,
-            &batch.session_id,
-            &mut state.index,
-            fact,
-            None,
-        )?;
+        let turn_ord =
+            update_turn_index(transaction, &batch.session_id, &mut state.index, fact, None)?;
         let logical_bytes =
             u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
         records.push(RawLogRecord::Fact {

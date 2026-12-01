@@ -106,20 +106,28 @@ test('Web requires the exact zero-WASM launcher Host interfaces and packages a v
     );
 
     const complete = join(root, 'complete');
-    await mkdir(join(complete, 'dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist'), {recursive: true});
+    await mkdir(complete, {recursive: true});
     await writeFile(join(complete, 'rsi-build.json'), '{}');
     await writeFile(join(complete, 'index.html'), '<!doctype html>');
-    await writeFile(
-      join(complete, 'dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html'),
-      '<!doctype html><title>Workbench</title>',
+    const wbHtml = Buffer.from('<!doctype html><title>Workbench</title>', 'utf8');
+    const wbHeader = Buffer.from(
+      JSON.stringify({
+        format: 1,
+        files: [{path: 'index.html', bytes: wbHtml.length, digest: createHash('sha256').update(wbHtml).digest('hex'), executable: false}],
+      }),
+      'utf8',
     );
+    const wbPrefix = Buffer.alloc(12);
+    wbPrefix.write('RSITREE1', 0, 'ascii');
+    wbPrefix.writeUInt32LE(wbHeader.length, 8);
+    await writeFile(join(complete, 'workbench.tree'), Buffer.concat([wbPrefix, wbHeader, wbHtml]));
     const manifest = await assemble('web', join(root, 'web-out'), complete);
     assert.deepEqual(manifest.exports.web, {kind: 'web_assets', path: 'assets'});
     assert.equal(manifest.exports.workbench?.kind, 'payload_tree');
     assert.equal(manifest.exports.workbench?.path, 'workbench.tree');
     assert.match(manifest.exports.workbench?.index_digest ?? '', /^[a-f0-9]{64}$/);
     assert.ok(manifest.files.some(file => file.path === 'workbench.tree'));
-    assert.ok(!manifest.files.some(file => file.path.startsWith('assets/dsh')));
+    assert.ok(!manifest.files.some(file => file.path === 'assets/workbench.tree'));
   } finally {
     await cleanup(root);
   }

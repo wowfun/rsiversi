@@ -89,7 +89,7 @@ pub struct AgentPresetList {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentPresetFormat {
-    /// RSI Profile TOML, not a DSH plugin entry list.
+    /// RSI Profile TOML preset document.
     Toml,
 }
 

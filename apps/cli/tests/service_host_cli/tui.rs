@@ -1122,8 +1122,12 @@ async fn fullscreen_retry_wait_can_be_cancelled_and_reopened() {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let fixture = CliFixture::new(&endpoint);
     std::fs::write(
-        fixture.temporary.path().join("config/rsiversi/host-profiles/fixture/host.profile.toml"),
-        format!(r#"format = 1
+        fixture
+            .temporary
+            .path()
+            .join("config/rsiversi/host-profiles/fixture/host.profile.toml"),
+        format!(
+            r#"format = 1
 [[steps]]
 kind = "plugin"
 id = "fixture-provider"
@@ -1137,26 +1141,44 @@ credential = {{ owner = "rsi.ai.provider.deepseek", slot = "default" }}
 context_window_tokens = 128000
 default_output_reserve_tokens = 4096
 max_output_reserve_tokens = 16384
-"#),
-    ).unwrap();
+"#
+        ),
+    )
+    .unwrap();
     let handler = {
         let calls = calls.clone();
         move |axum::Json(_): axum::Json<serde_json::Value>| {
             calls.fetch_add(1, Ordering::SeqCst);
             async {
-                Response::builder().status(StatusCode::TOO_MANY_REQUESTS)
-                    .header("content-type", "application/json").header("retry-after", "6")
-                    .body(Body::from(r#"{"error":{"message":"controlled rate limit"}}"#)).unwrap()
+                Response::builder()
+                    .status(StatusCode::TOO_MANY_REQUESTS)
+                    .header("content-type", "application/json")
+                    .header("retry-after", "6")
+                    .body(Body::from(
+                        r#"{"error":{"message":"controlled rate limit"}}"#,
+                    ))
+                    .unwrap()
             }
         }
     };
     let provider = tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/chat/completions", post(handler))).await.unwrap();
+        axum::serve(
+            listener,
+            Router::new().route("/chat/completions", post(handler)),
+        )
+        .await
+        .unwrap();
     });
     let session = "tui-retry-outcome";
     TerminalClient::write_profile(&fixture, false);
-    let launch = |args: &[&str]| TerminalClient::launch_environment(&fixture, args, &["run", "test-tui"],
-        &[("DEEPSEEK_API_KEY", Some("isolated-loopback-fixture"))]);
+    let launch = |args: &[&str]| {
+        TerminalClient::launch_environment(
+            &fixture,
+            args,
+            &["run", "test-tui"],
+            &[("DEEPSEEK_API_KEY", Some("isolated-loopback-fixture"))],
+        )
+    };
     let mut terminal = launch(&["--session-id", session]);
     terminal.until("Ctrl+J adds a line").await;
     terminal.send(b"Exercise the retry wait\r");
@@ -1194,13 +1216,20 @@ async fn fullscreen_compact_refuses_busy_work_then_installs_an_eligible_prefix()
         }
     };
     let provider = tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/v1/chat/completions", post(handler))).await.unwrap();
+        axum::serve(
+            listener,
+            Router::new().route("/v1/chat/completions", post(handler)),
+        )
+        .await
+        .unwrap();
     });
     let id = "tui-compact-busy";
     let mut terminal = TerminalClient::start(&fixture, &["--session-id", id]);
     terminal.until("Ctrl+J adds a line").await;
     terminal.send(b"hold the first reply\r");
-    tokio::time::timeout(Duration::from_secs(20), waiting.notified()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), waiting.notified())
+        .await
+        .unwrap();
     terminal.send(b"/compact\r");
     terminal.until("Session is busy").await;
     release.notify_one();

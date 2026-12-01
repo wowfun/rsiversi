@@ -29,7 +29,11 @@ impl MuxPreface {
     /// Encodes the canonical `rsi-mux-v1.<device>.<epoch>` subprotocol token.
     #[must_use]
     pub fn encode(&self) -> String {
-        format!("rsi-mux-v1.{}.{}", self.device.as_str(), self.epoch.as_str())
+        format!(
+            "rsi-mux-v1.{}.{}",
+            self.device.as_str(),
+            self.epoch.as_str()
+        )
     }
 
     /// Parses the closed subprotocol token; malformed inputs uniformly fail as unauthorized.
@@ -203,11 +207,15 @@ pub fn decode_mux_frame(bytes: &[u8]) -> Result<MuxRawFrame<'_>> {
         .checked_add(bin_len)
         .ok_or_else(|| ApiError::Invalid("mux frame length overflow".into()))?;
     if total != bytes.len() {
-        return Err(ApiError::Invalid("mux frame payload length mismatch".into()));
+        return Err(ApiError::Invalid(
+            "mux frame payload length mismatch".into(),
+        ));
     }
     let json = &bytes[MUX_HEADER_BYTES..json_end];
     if std::str::from_utf8(json).is_err() {
-        return Err(ApiError::Invalid("mux JSON slice must be valid UTF-8".into()));
+        return Err(ApiError::Invalid(
+            "mux JSON slice must be valid UTF-8".into(),
+        ));
     }
     Ok(MuxRawFrame {
         kind,

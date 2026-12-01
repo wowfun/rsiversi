@@ -54,7 +54,7 @@ test("SlotRegistry isolates multi-instance contributions and invalidates stale a
 
   const validTokens = [];
   slots.register({
-    id: "dsh.card",
+    id: "plugin.card",
     slot: "conversation.turn.renderer",
     pluginId: "sample-plugin",
     order: 10,
@@ -93,4 +93,28 @@ test("sanitizeLinkHref blocks javascript: and data: URIs while admitting https: 
   assert.equal(sanitizeLinkHref("data:text/html,<script>alert(1)</script>"), null);
   assert.equal(sanitizeLinkHref("https://example.com/docs"), "https://example.com/docs");
   assert.equal(sanitizeLinkHref("mailto:dev@example.com"), "mailto:dev@example.com");
+});
+
+test("compiled ESM workbench modules link cleanly with zero missing exports", async () => {
+  const { mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { dirname, join } = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+
+  const temp = await mkdtemp(join(tmpdir(), "rsi-web-esm-link-"));
+  try {
+    const files = await compileOwnedWorkbenchAssets({ minify: false });
+    for (const [rel, buf] of files) {
+      const dest = join(temp, rel);
+      await mkdir(dirname(dest), { recursive: true });
+      await writeFile(dest, buf);
+    }
+    for (const [rel] of files) {
+      if (!rel.endsWith(".js") || rel === "assets/main.js") continue;
+      const mod = await import(pathToFileURL(join(temp, rel)).href);
+      assert.ok(mod && typeof mod === "object", `linked ${rel}`);
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 });

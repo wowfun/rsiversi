@@ -887,9 +887,8 @@ impl SessionHandle for Handle {
         &self,
         request: rsi_agent_session_protocol::PluginRecordSegmentRequest,
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::PluginRecordSegmentPage> {
-        let page: rsi_agent_session_protocol::PluginRecordSegmentPage = self
-            .call(Operation::PluginRecordSegment, &request)
-            .await?;
+        let page: rsi_agent_session_protocol::PluginRecordSegmentPage =
+            self.call(Operation::PluginRecordSegment, &request).await?;
         page.validate_for(&request)
             .map_err(|_| malformed(Operation::PluginRecordSegment))?;
         Ok(page)
@@ -901,9 +900,8 @@ impl SessionHandle for Handle {
         request
             .validate()
             .map_err(|error| rsi_session_protocol::SessionError::Invalid(error.to_string()))?;
-        let outcome: rsi_agent_session_protocol::PluginRecordsAppendOutcome = self
-            .call(Operation::AppendPluginRecords, &request)
-            .await?;
+        let outcome: rsi_agent_session_protocol::PluginRecordsAppendOutcome =
+            self.call(Operation::AppendPluginRecords, &request).await?;
         outcome
             .validate()
             .map_err(|_| malformed(Operation::AppendPluginRecords))?;

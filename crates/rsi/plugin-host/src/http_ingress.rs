@@ -64,13 +64,13 @@ impl WebhookRateLimiter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if buckets.len() > 4096 {
-            buckets.retain(|_, b| now.duration_since(b.window_started) < Duration::from_secs(60));
+            buckets.retain(|_, b| now.duration_since(b.window_started) < Duration::from_mins(1));
         }
         let entry = buckets.entry(ip).or_insert(IpRateBucket {
             tokens: WEBHOOK_REQUESTS_PER_MINUTE,
             window_started: now,
         });
-        if now.duration_since(entry.window_started) >= Duration::from_secs(60) {
+        if now.duration_since(entry.window_started) >= Duration::from_mins(1) {
             entry.tokens = WEBHOOK_REQUESTS_PER_MINUTE;
             entry.window_started = now;
         }
@@ -180,7 +180,9 @@ impl PluginHttpIngress {
             MAXIMUM_PLUGIN_HTTP_BODY_BYTES
         };
         if raw_body.len() > max_body {
-            return Err(ApiError::Invalid("plugin HTTP body exceeds route ceiling".into()));
+            return Err(ApiError::Invalid(
+                "plugin HTTP body exceeds route ceiling".into(),
+            ));
         }
 
         let mut headers = Vec::new();

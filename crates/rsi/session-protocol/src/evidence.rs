@@ -115,23 +115,63 @@ impl EvidencePage {
     /// Concise operator-facing description shared by attached Session clients.
     pub fn tool_summary_text(&self) -> Option<String> {
         use std::fmt::Write as _;
-        let EvidencePageContent::ToolSummary { names, hosted, choice, comparison } = &self.content else { return None };
-        let mut text = format!("Request {} · {} advertised functions\n{}", self.intent_seq, names.len(), names.join(", "));
+        let EvidencePageContent::ToolSummary {
+            names,
+            hosted,
+            choice,
+            comparison,
+        } = &self.content
+        else {
+            return None;
+        };
+        let mut text = format!(
+            "Request {} · {} advertised functions\n{}",
+            self.intent_seq,
+            names.len(),
+            names.join(", ")
+        );
         let _ = write!(text, "\nTool choice: {choice:?}");
-        if !hosted.is_empty() { let _ = write!(text, "\nHosted tools: {hosted:?}"); }
+        if !hosted.is_empty() {
+            let _ = write!(text, "\nHosted tools: {hosted:?}");
+        }
         match comparison {
             ToolComparison::First => text.push_str("\nFirst recorded request of this kind."),
-            ToolComparison::Unavailable { intent_seq, reason } => { let _ = write!(text, "\nRequest {intent_seq}: comparison unavailable ({reason:?})."); }
-            ToolComparison::Compared { intent_seq, added, removed, changed, hosted_changed, choice_changed } => {
+            ToolComparison::Unavailable { intent_seq, reason } => {
+                let _ = write!(
+                    text,
+                    "\nRequest {intent_seq}: comparison unavailable ({reason:?})."
+                );
+            }
+            ToolComparison::Compared {
+                intent_seq,
+                added,
+                removed,
+                changed,
+                hosted_changed,
+                choice_changed,
+            } => {
                 let _ = write!(text, "\nCompared with request {intent_seq}");
-                if added.is_empty() && removed.is_empty() && changed.is_empty() && !hosted_changed && !choice_changed {
+                if added.is_empty()
+                    && removed.is_empty()
+                    && changed.is_empty()
+                    && !hosted_changed
+                    && !choice_changed
+                {
                     text.push_str(": same tool definitions and choice.");
                 } else {
-                    for (label, list) in [("Added", added), ("Removed", removed), ("Changed", changed)] {
-                        if !list.is_empty() { let _ = write!(text, "\n{label}: {}", list.join(", ")); }
+                    for (label, list) in
+                        [("Added", added), ("Removed", removed), ("Changed", changed)]
+                    {
+                        if !list.is_empty() {
+                            let _ = write!(text, "\n{label}: {}", list.join(", "));
+                        }
                     }
-                    if *hosted_changed { text.push_str("\nHosted tools changed."); }
-                    if *choice_changed { text.push_str("\nTool choice changed."); }
+                    if *hosted_changed {
+                        text.push_str("\nHosted tools changed.");
+                    }
+                    if *choice_changed {
+                        text.push_str("\nTool choice changed.");
+                    }
                 }
             }
         }
@@ -146,18 +186,45 @@ impl EvidencePage {
                 "request evidence response identity mismatch".into(),
             ));
         }
-        let validate_names = |names: &[String]| names.len() <= rsi_ai_protocol::MAX_TOOLS
-            && names.iter().all(|name| !name.is_empty() && name.len() <= 256);
+        let validate_names = |names: &[String]| {
+            names.len() <= rsi_ai_protocol::MAX_TOOLS
+                && names
+                    .iter()
+                    .all(|name| !name.is_empty() && name.len() <= 256)
+        };
         let valid = match &self.content {
-            EvidencePageContent::ToolSummary { names, comparison, .. } => request.tool_summary && validate_names(names) && match comparison {
-                ToolComparison::First => true,
-                ToolComparison::Unavailable { intent_seq, .. } => (1..request.intent_seq).contains(intent_seq),
-                ToolComparison::Compared { intent_seq, added, removed, changed, .. } => (1..request.intent_seq).contains(intent_seq) && [added, removed, changed].into_iter().all(|list| validate_names(list)),
-            },
+            EvidencePageContent::ToolSummary {
+                names, comparison, ..
+            } => {
+                request.tool_summary
+                    && validate_names(names)
+                    && match comparison {
+                        ToolComparison::First => true,
+                        ToolComparison::Unavailable { intent_seq, .. } => {
+                            (1..request.intent_seq).contains(intent_seq)
+                        }
+                        ToolComparison::Compared {
+                            intent_seq,
+                            added,
+                            removed,
+                            changed,
+                            ..
+                        } => {
+                            (1..request.intent_seq).contains(intent_seq)
+                                && [added, removed, changed]
+                                    .into_iter()
+                                    .all(|list| validate_names(list))
+                        }
+                    }
+            }
             EvidencePageContent::Available { .. } => !request.tool_summary,
             EvidencePageContent::Unavailable { .. } => true,
         };
-        if !valid { return Err(SessionError::Invalid("invalid tool inspection response".into())); }
+        if !valid {
+            return Err(SessionError::Invalid(
+                "invalid tool inspection response".into(),
+            ));
+        }
         if let EvidencePageContent::Available {
             sha256,
             total_bytes,

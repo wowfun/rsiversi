@@ -1,10 +1,18 @@
-import { paired } from './paired-env.mjs';
+import { closePaired, paired } from './paired-env.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { startService } from './service.mjs';
-import { connectWithDeviceReceipt, disconnectBrowser, typertRpc } from './dsh-browser.mjs';
+import {
+  closeSessionTerminal,
+  connectWithDeviceReceipt,
+  createWorkspaceSession,
+  disconnectBrowser,
+  launchBrowserOptions,
+  openSessionTerminal,
+  writeSessionTerminal,
+} from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 
 const report = process.env.RSI_WEB_REPORT, assets = process.env.RSI_WEB_ASSETS, binary = process.env.RSI_WEB_BINARY;
@@ -16,12 +24,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   if (!browserNames(process.env.RSI_WEB_BROWSER).includes(name)) continue;
   const directory = join(report, name);
   await mkdir(directory, { recursive: true });
-  const browser = await engine.launch({ headless: true });
-  let service, page;
+  const browser = await engine.launch(launchBrowserOptions());
+  let service, context, page;
   const errors = [];
   try {
     service = await startService({ binary, assets, report: directory });
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
     page.on('pageerror', error => errors.push(error.message));
@@ -37,20 +45,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} terminal verification`));
     const requestsBefore = service.provider.requests.length;
 
-    const created = await typertRpc(page, 'session/create', { cwd: service.workspace });
-    assert.equal(created.result?.ok, true, JSON.stringify(created));
-    const sessionId = created.result.value.sessionId ?? created.result.value.id;
-
-    const opened = await typertRpc(page, 'terminal/create', {
-      sessionId,
-      cwd: service.workspace,
-      cols: 80,
-      rows: 24,
-    });
-    if (opened.result?.ok && opened.result.value?.terminalId) {
-      const terminalId = opened.result.value.terminalId;
-      await typertRpc(page, 'terminal/write', { terminalId, data: "printf 'isolated-pty-ok\\n'\n" });
-      await typertRpc(page, 'terminal/close', { terminalId });
+    const { sessionId } = await createWorkspaceSession(page, service.workspace);
+    const opened = await openSessionTerminal(page, sessionId, 80, 24);
+    const attached = opened.body?.attached ?? opened.body;
+    if (opened.status === 200 && attached?.id && attached?.terminal?.id) {
+      await writeSessionTerminal(page, sessionId, attached, "printf 'isolated-pty-ok\\n'\n");
+      await closeSessionTerminal(page, sessionId, opened.key);
     }
 
     assert.equal(service.provider.requests.length, requestsBefore, 'terminal operation must not invoke the model');
@@ -66,7 +66,9 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await recordTaskFailure(page, directory, { error: String(error), errors });
     throw error;
   } finally {
+    await context?.close().catch(() => {});
     await browser.close();
     await service?.close();
   }
 }
+await closePaired();

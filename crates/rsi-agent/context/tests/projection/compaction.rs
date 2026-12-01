@@ -1206,7 +1206,7 @@ fn a_plugin_checkpoint_keeps_its_user_message_and_needs_no_model_attempt() {
     ])
     .unwrap();
     let checkpoint = PluginCheckpoint {
-        plugin: "dsh-template".into(),
+        plugin: "ext-template".into(),
         through_seq: facts.last().unwrap().seq(),
         start: 1,
         end: 1,

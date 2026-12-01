@@ -1,12 +1,12 @@
 # Document persistence
 
-The browser document stores only lightweight client view preferences (such as
-selected Session navigation route and panel layout) and creates zero IndexedDB
-draft journals (`0 B` `rsi-web-drafts` storage).
+The browser document stores only lightweight client view preferences (`localStorage`
+for theme preference and locale selection) and creates zero IndexedDB draft
+journals (`0 B` IndexedDB storage).
 
 Composer input lives in memory on the active document and submits directly to
-the native Host mailbox (`session/prompt`) without per-turn IndexedDB transactions
-or frozen browser request copies. Queued and steered prompts are authoritative
-on the Host immediately upon acceptance, and binary file or image attachments
-stage directly over `POST /api/session/uploadFileBinary` (`application/octet-stream`)
-without base64 JSON inflation.
+the native Host mailbox (`session/submit/7/mutation`) without per-turn IndexedDB
+transactions or frozen browser request copies. Queued and steered prompts are
+authoritative on the Host immediately upon acceptance, and binary file
+attachments stream directly over `POST /api/v2/media/publish-file`
+(`application/octet-stream`) without base64 JSON inflation.

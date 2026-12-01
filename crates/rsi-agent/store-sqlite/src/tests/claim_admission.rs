@@ -153,10 +153,7 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
         .store(0, Ordering::Relaxed);
     store.commit_agent(commit(append)).await.unwrap();
     assert_eq!(
-        store
-            .inner
-            .admitted_control_decodes
-            .load(Ordering::Relaxed),
+        store.inner.admitted_control_decodes.load(Ordering::Relaxed),
         1,
         "one canonical body read per claim"
     );

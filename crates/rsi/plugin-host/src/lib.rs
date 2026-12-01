@@ -30,9 +30,19 @@ use rsi_agent_kernel::PluginToolReceiptReaderContract;
 use rsi_agent_program::NodeRuntimeContract;
 use rsi_ai_deepseek::DeepSeekFieldSourceContract;
 use rsi_api_protocol::ProtocolDescriptor;
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+
+/// Local contract exposing active `/plugins-http/<host_id>/<plugin_slug>` ingress to HTTP listeners.
+#[derive(Debug)]
+pub struct PluginHttpIngressContract;
+impl LocalContract for PluginHttpIngressContract {
+    const KEY: &'static str = "rsi.plugin.http_ingress";
+    type Service = PluginHttpIngress;
+}
 
 /// Canonical plugin ID registered in `StandardComposition` and `HostProfileDocument`.
 pub const PLUGIN_HOST_ID: &str = "rsi.plugin.host";

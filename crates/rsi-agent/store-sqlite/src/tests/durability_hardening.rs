@@ -527,10 +527,7 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
         .unwrap();
 
     // R12: `begin_purge` seals ONLY `id_target`, leaving `id_other`'s `tail_frame` unsealed!
-    let wm = store
-        .read_watermarks(&id_target)
-        .await
-        .unwrap();
+    let wm = store.read_watermarks(&id_target).await.unwrap();
     let request = PurgeRequest {
         operation_id: MaintenanceOperationId::new("purge-op-r8").unwrap(),
         targets: vec![PurgeTarget {

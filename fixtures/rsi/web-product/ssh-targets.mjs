@@ -3,7 +3,7 @@ import { verifyTargetIsolation } from './ssh-contention.mjs';
 import { assemble } from '../../../apps/devtools/packages.mjs';
 import { wireDescriptor } from '../../../apps/devtools/wire-descriptors.mjs';
 import { startService, waitUntil, boundedRun } from './service.mjs';
-import { connectWithDeviceReceipt, readCallerIdentity } from './dsh-browser.mjs';
+import { connectWithDeviceReceipt, readCallerIdentity } from './workbench-browser.mjs';
 import { chromium, request as requests } from 'playwright';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';

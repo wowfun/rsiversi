@@ -1,31 +1,31 @@
 # Web Product Verification
 
 This fixture suite exercises the shipped zero-WASM static launcher (`/`),
-the native in-process DeepSeek Harness workbench gateway (`/document/` and `/api/*`),
-and authenticated public RSI protocols (`/api/v2/*`) against isolated temporary
-Service Host homes in Chromium and Firefox.
+the repository-owned Web workbench (`/document/` over `WebModuleGraph`),
+and authenticated public RSI protocols (`/api/v2/*` and `/api/v2/mux`) against
+isolated temporary Service Host homes in Chromium.
 
 ## Architecture & Invariants
 
 - **Paired Publication Admission (`pairing.mjs`, `paired-bundle.mjs`, `generation-lease.mjs`)**:
   Verifies that `rsi web` and `rsi serve --assets` enforce exact `rsi-build.json`
-  digests, family identity, and non-empty verified workbench boot assets (`dsh/` or
-  package `workbench` payload) before binding a listener or announcing readiness.
+  digests, family identity, and non-empty verified workbench boot assets
+  (`workbench.tree` or package `workbench` payload) before binding a listener or
+  announcing readiness.
 - **Local Launch & Recovery (`local-launch.mjs`)**:
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
   fragment stripping before `/document/` navigation, `HttpOnly` cookie session reuse,
   actionable `#recovery-panel` guidance on `401` / `409` / `429`, and device-receipt
   fallback login (`POST /api/v2/login`).
-- **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `dsh-browser.mjs`)**:
+- **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `workbench-browser.mjs`)**:
   Exercises device-receipt login on a TLS listener, responsive desktop (`1440×900`)
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
-  and selective fork lineage (`atSeq` preserving `parentSessionId` without marking
-  ordinary forks as `subagent`).
+  and selective fork lineage (`atSeq` preserving `parentSessionId`).
 - **Domain Acceptance Probes**:
   - `workflow-verify.mjs`: Canonical `run_workflow` completion, restart durability, and Node child reaping on cancellation.
   - `terminal-verify.mjs`: Isolated PTY lifecycle and CSP compliance without invoking the model.
-  - `export-verify.mjs`: Authenticated `/api/session.markdown` and `/api/session.export` ZIP downloads.
-  - `automation-verify.mjs` & `ssh-targets.mjs`: Local operator grants, SSH `sshd` + musl helper lifecycle, and revocation enforcement.
+  - `export-verify.mjs`: Authenticated `session/export/1/stream` conversation export downloads.
+  - `automation-verify.mjs` & `ssh-targets.mjs`: Local operator grants, SSH `sshd` + helper lifecycle, and revocation enforcement.
 - **Canonical Fact Evidence (`fact-evidence.mjs`, `program-fixture.mjs`)**:
   Reads the fixture-owned SQLite snapshot, validates logical byte bounds, and expands
   checksummed zstd session log frames (`session-log/*.log.zst`).

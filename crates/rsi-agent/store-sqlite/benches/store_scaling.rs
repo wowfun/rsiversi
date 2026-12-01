@@ -456,7 +456,11 @@ async fn benchmark_metadata(sessions: usize) {
                     2,
                     terminal.timestamp_ms(),
                     AgentControlRecordBody::TurnBoundaryRecorded {
-                        turn_id: terminal.body().turn_id().expect("turn-owned fixture fact").clone(),
+                        turn_id: terminal
+                            .body()
+                            .turn_id()
+                            .expect("turn-owned fixture fact")
+                            .clone(),
                         terminal_fact_seq: terminal.seq(),
                     },
                 )

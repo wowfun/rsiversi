@@ -5,7 +5,7 @@ an application source. They verify nested await order, single body invocation,
 short-circuit results, scoped execution authority and final durable output.
 Composition tests retain the old callback catalog across replacement and removal;
 admitted invocations keep that pin. Mixed native/application tests exercise the
-explicit nesting boundary rather than assuming global Cordis event order.
+explicit nesting boundary rather than assuming a merged external event order.
 
 Program validation spans the closest protocol, Kernel, Store, Context and executor
 targets because origin and ownership change durable replay. Kernel workflow tests
@@ -22,16 +22,10 @@ curated-result bounds without Node. Native Node tests require explicit `RSI_TEST
 and are opt-in locally; the Linux Agent CI job supplies pinned Node and runs them; they join cancelled RPC handlers and verify direct-process reaping.
 Live browser probes and provider usage belong to the standard product fixtures;
 deterministic suites do not resolve developer credentials or call live providers.
-The manually dispatched [extension-generations workflow](../../../.github/workflows/extension-generations.yml)
-accepts an immutable rsiversi-dsh commit. Its upstream checkout uses the same
-DSH source revision as the Web comparison. It builds the original Todo/Plan
-packages and runs the process-generation and peer-capacity tests
-with `RSI_EXTENSION_NODE` and `RSI_DSH_INSTALLED_COHORT`. The replacement
-probe observes the committed events delivered to each process. It uses the
-installed bridge's request-body reader for both inline and paged loads.
-The workflow records package receipts and test logs. Dispatch
-requires a published bridge commit containing the tested protocol; a dirty local
-bridge checkout is local acceptance evidence, not proof of a runnable CI revision.
+Self-contained Node extension tests (`minimal-peer.mjs`) exercise `rsi.extension.transport` v3
+(`64` business + `16` `BodyTransfer` + `1` `ping` + `1` `close` slots), generation replacement,
+and paged body transfers using `RSI_EXTENSION_NODE` with zero external repository dependencies.
+Companion cross-repository plugin verification runs in [rsi-integration](../../../.github/workflows/rsi-integration.yml).
 The native-sized Tool body publication/reload acceptance uses a two-worker Tokio
 runtime, matching the CLI and Desktop runtime shape. Large synchronous
 serialization and reconstruction must not occupy the only thread servicing

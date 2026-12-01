@@ -54,9 +54,10 @@ impl PluginRecord {
             || self.kind.starts_with('/')
             || self.kind.ends_with('/')
             || self.kind.contains("//")
-            || !self.kind.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/')
-            })
+            || !self
+                .kind
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/'))
         {
             return Err("plugin record kind must be 1..=128 ASCII [A-Za-z0-9._:-/] bytes without empty segments".into());
         }

@@ -24,7 +24,7 @@ Require separate explicit Local grants scoped to principal, source root,
 Profile, leaf and operation. UI and model tools share that owner; neither a
 configuration grant nor an Agent's tool invocation supplies this grant.
 This narrowly extends the source-only management boundary now carried forward by the
-[native Web gateway decision](2026-11-29-native-dsh-web-gateway-and-on-demand-sidecar.md):
+[owned Web workbench decision](2026-11-30-owned-web-workbench-and-shared-plugin-host.md):
 explicit leaf grants authorize this reviewed source operation. The existing
 closed Settings namespace policy remains authoritative for Settings writes;
 no Device gains general Profile authoring or addon Settings authority.

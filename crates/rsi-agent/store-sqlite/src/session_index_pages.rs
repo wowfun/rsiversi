@@ -11,7 +11,9 @@ use super::{
     Connection, OptionalExtension, Result, SessionId, StoreError, TurnId, bounded_text, decode_u64,
     params, sql_error, sqlite_u64,
 };
-use rsi_agent_session_protocol::{DomainIdentity, DomainRevision, MAXIMUM_SESSION_DOMAINS, ProgramRunId};
+use rsi_agent_session_protocol::{
+    DomainIdentity, DomainRevision, MAXIMUM_SESSION_DOMAINS, ProgramRunId,
+};
 use rsi_agent_store_protocol::StoreDomainHead;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -50,7 +52,9 @@ impl Drop for TestSpillThresholdGuard {
     }
 }
 
-fn current_spill_threshold(#[cfg_attr(not(test), allow(unused_variables))] session_id: &SessionId) -> usize {
+fn current_spill_threshold(
+    #[cfg_attr(not(test), allow(unused_variables))] session_id: &SessionId,
+) -> usize {
     #[cfg(test)]
     {
         let guard = TEST_SPILL_OVERRIDE
@@ -505,12 +509,7 @@ pub(super) struct PagedIndexCache {
 }
 
 impl PagedIndexCache {
-    fn insert_page(
-        &mut self,
-        page_seq: u64,
-        bounds: (u64, u64, u64, u64),
-        page: SessionIndexPage,
-    ) {
+    fn insert_page(&mut self, page_seq: u64, bounds: (u64, u64, u64, u64), page: SessionIndexPage) {
         if let std::collections::btree_map::Entry::Occupied(mut existing) =
             self.pages.entry(page_seq)
         {
@@ -546,7 +545,8 @@ impl PagedIndexCache {
             ));
         }
         if !self.pages.contains_key(&page_seq) {
-            let (ff, ef, fc, ec, page) = query_single_page_by_seq(connection, session_id, page_seq)?;
+            let (ff, ef, fc, ec, page) =
+                query_single_page_by_seq(connection, session_id, page_seq)?;
             self.insert_page(page_seq, (ff, ef, fc, ec), page);
         }
         Ok(&self.pages.get(&page_seq).expect("cached index page").4)
@@ -646,12 +646,8 @@ impl PagedIndexCache {
         let mut hi = index.page_count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let page = self.get_or_load_page_by_seq(
-                connection,
-                session_id,
-                index.page_count,
-                mid,
-            )?;
+            let page =
+                self.get_or_load_page_by_seq(connection, session_id, index.page_count, mid)?;
             let start = page.first_turn_ord as usize;
             let end = start.saturating_add(page.turns.len());
             if global_ord < start {
@@ -835,12 +831,8 @@ pub(super) fn visit_fact_metas_forward(
         while let Some(row) = rows.next().map_err(sql_error)? {
             super::cold_validation::check()?;
             let (pseq, bounds, page) = decode_page_row(row)?;
-            let broken = visit_segments_fact_slice(
-                &page.segments,
-                &mut expected,
-                paged_end,
-                &mut visit,
-            )?;
+            let broken =
+                visit_segments_fact_slice(&page.segments, &mut expected, paged_end, &mut visit)?;
             cache.insert_page(pseq, bounds, page);
             if broken {
                 return Ok(());
@@ -894,7 +886,9 @@ fn visit_segments_fact_slice(
             break;
         }
         if *expected < seg.first_fact_seq {
-            return Err(StoreError::Corrupt("noncontiguous Fact segment range".into()));
+            return Err(StoreError::Corrupt(
+                "noncontiguous Fact segment range".into(),
+            ));
         }
         let start_off = usize::try_from(*expected - seg.first_fact_seq)
             .map_err(|_| StoreError::Corrupt("Fact segment offset overflow".into()))?;
@@ -1023,7 +1017,9 @@ fn visit_segments_fact_slice_rev(
         }
         let seg_last = seg.first_fact_seq + seg.facts.len() as u64 - 1;
         if *cursor > seg_last {
-            return Err(StoreError::Corrupt("noncontiguous Fact segment range".into()));
+            return Err(StoreError::Corrupt(
+                "noncontiguous Fact segment range".into(),
+            ));
         }
         let max_off = usize::try_from(*cursor - seg.first_fact_seq)
             .map_err(|_| StoreError::Corrupt("Fact segment offset overflow".into()))?;
@@ -1084,12 +1080,8 @@ pub(super) fn visit_control_metas_forward(
         while let Some(row) = rows.next().map_err(sql_error)? {
             super::cold_validation::check()?;
             let (pseq, bounds, page) = decode_page_row(row)?;
-            let broken = visit_segments_control_slice(
-                &page.segments,
-                &mut expected,
-                paged_end,
-                &mut visit,
-            )?;
+            let broken =
+                visit_segments_control_slice(&page.segments, &mut expected, paged_end, &mut visit)?;
             cache.insert_page(pseq, bounds, page);
             if broken {
                 return Ok(());
@@ -1219,13 +1211,24 @@ pub(super) fn find_turn_anywhere(
         return Ok(None);
     }
     let mut found = None;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some((local_idx, turn)) = page.turns.iter().enumerate().find(|(_, t)| t.turn_id == turn_id) {
-            found = Some((page.first_turn_ord as usize + local_idx, turn.clone()));
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some((local_idx, turn)) = page
+                .turns
+                .iter()
+                .enumerate()
+                .find(|(_, t)| t.turn_id == turn_id)
+            {
+                found = Some((page.first_turn_ord as usize + local_idx, turn.clone()));
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(found)
 }
 
@@ -1246,15 +1249,21 @@ pub(super) fn turn_contains_model_effect(
     }
     let ord_u32 = u32::try_from(turn_ord).unwrap_or(u32::MAX);
     let mut matched = false;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some(effects) = page.turn_model_effects.get(&ord_u32)
-            && (effects.get(effect_id).copied().unwrap_or(0) & bit) != 0
-        {
-            matched = true;
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some(effects) = page.turn_model_effects.get(&ord_u32)
+                && (effects.get(effect_id).copied().unwrap_or(0) & bit) != 0
+            {
+                matched = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(matched)
 }
 
@@ -1332,19 +1341,25 @@ pub(super) fn latest_command_fact_seq(
         return Ok(None);
     }
     let mut found = None;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some(seq) = page
-            .command_facts
-            .iter()
-            .filter(|entry| entry.command_id == command_id)
-            .map(|entry| entry.seq)
-            .max()
-        {
-            found = Some(seq);
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some(seq) = page
+                .command_facts
+                .iter()
+                .filter(|entry| entry.command_id == command_id)
+                .map(|entry| entry.seq)
+                .max()
+            {
+                found = Some(seq);
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(found)
 }
 
@@ -1366,17 +1381,23 @@ pub(super) fn command_stage_exists(
         return Ok(false);
     }
     let mut exists = false;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if page
-            .command_facts
-            .iter()
-            .any(|entry| entry.command_id == command_id && entry.stage == stage)
-        {
-            exists = true;
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if page
+                .command_facts
+                .iter()
+                .any(|entry| entry.command_id == command_id && entry.stage == stage)
+            {
+                exists = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(exists)
 }
 
@@ -1397,17 +1418,23 @@ pub(super) fn find_settled_message(
         return Ok(None);
     }
     let mut found = None;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some(entry) = page
-            .settled_messages
-            .iter()
-            .find(|entry| entry.message_id == message_id)
-        {
-            found = Some(entry.clone());
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some(entry) = page
+                .settled_messages
+                .iter()
+                .find(|entry| entry.message_id == message_id)
+            {
+                found = Some(entry.clone());
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(found)
 }
 
@@ -1426,22 +1453,28 @@ pub(super) fn latest_settled_for_slot(
     if index.page_count == 0 {
         return Ok(best);
     }
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some(candidate) = page
-            .settled_messages
-            .iter()
-            .filter(|entry| entry.queue_slot_id == slot_id)
-            .max_by_key(|entry| entry.accepted_control_seq)
-        {
-            if best
-                .as_ref()
-                .is_none_or(|b| candidate.accepted_control_seq > b.accepted_control_seq)
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some(candidate) = page
+                .settled_messages
+                .iter()
+                .filter(|entry| entry.queue_slot_id == slot_id)
+                .max_by_key(|entry| entry.accepted_control_seq)
             {
-                best = Some(candidate.clone());
+                if best
+                    .as_ref()
+                    .is_none_or(|b| candidate.accepted_control_seq > b.accepted_control_seq)
+                {
+                    best = Some(candidate.clone());
+                }
             }
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(best)
 }
 
@@ -1458,13 +1491,19 @@ pub(super) fn find_queue_mutation_seq(
         return Ok(None);
     }
     let mut found = None;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some(&seq) = page.queue_mutations.get(operation_id) {
-            found = Some(seq);
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some(&seq) = page.queue_mutations.get(operation_id) {
+                found = Some(seq);
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(found)
 }
 
@@ -1528,13 +1567,19 @@ pub(super) fn find_domain_request(
         return Ok(None);
     }
     let mut found = None;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some(req) = page.domain_requests.get(request_id) {
-            found = Some(req.clone());
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some(req) = page.domain_requests.get(request_id) {
+                found = Some(req.clone());
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(found)
 }
 
@@ -1555,17 +1600,25 @@ pub(super) fn turn_domain_usage(
         }
     }
     if index.page_count > 0 && index.find_turn(turn_id).is_none() {
-        stream_index_pages(connection, session_id, index.page_count, false, |_, _, page| {
-            for entry in page.domain_requests.values() {
-                if entry.source_turn_id.as_deref() == Some(turn_id) {
-                    records += 1;
-                    bytes = bytes
-                        .checked_add(entry.control_bytes as u64)
-                        .ok_or_else(|| StoreError::Corrupt("domain usage bytes overflow".into()))?;
+        stream_index_pages(
+            connection,
+            session_id,
+            index.page_count,
+            false,
+            |_, _, page| {
+                for entry in page.domain_requests.values() {
+                    if entry.source_turn_id.as_deref() == Some(turn_id) {
+                        records += 1;
+                        bytes = bytes
+                            .checked_add(entry.control_bytes as u64)
+                            .ok_or_else(|| {
+                                StoreError::Corrupt("domain usage bytes overflow".into())
+                            })?;
+                    }
                 }
-            }
-            Ok(ControlFlow::Continue(()))
-        })?;
+                Ok(ControlFlow::Continue(()))
+            },
+        )?;
     }
     Ok((records, bytes))
 }
@@ -1750,21 +1803,15 @@ pub(super) fn read_generation_position_at(
     if pos > 0 {
         return Ok(Some(index.generation_selections[pos - 1]));
     }
-    query_pages_through_control_desc(
-        connection,
-        session_id,
-        index.page_count,
-        horizon,
-        |page| {
-            let p = page
-                .generation_selections
-                .partition_point(|&seq| seq <= horizon);
-            if p > 0 {
-                return Ok(ControlFlow::Break(page.generation_selections[p - 1]));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )
+    query_pages_through_control_desc(connection, session_id, index.page_count, horizon, |page| {
+        let p = page
+            .generation_selections
+            .partition_point(|&seq| seq <= horizon);
+        if p > 0 {
+            return Ok(ControlFlow::Break(page.generation_selections[p - 1]));
+        }
+        Ok(ControlFlow::Continue(()))
+    })
 }
 
 pub(super) fn max_domain_seq_at(
@@ -1838,17 +1885,23 @@ pub(super) fn find_program_run(
         return Ok(None);
     }
     let mut found = None;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some(entry) = page
-            .program_runs
-            .iter()
-            .find(|candidate| &candidate.head.run_id == run_id)
-        {
-            found = Some(entry.clone());
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some(entry) = page
+                .program_runs
+                .iter()
+                .find(|candidate| &candidate.head.run_id == run_id)
+            {
+                found = Some(entry.clone());
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(found)
 }
 
@@ -1869,17 +1922,23 @@ pub(super) fn find_program_for_creator(
         return Ok(None);
     }
     let mut found = None;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some(entry) = page
-            .program_runs
-            .iter()
-            .find(|entry| &entry.head.creator_turn_id == creator_turn)
-        {
-            found = Some(entry.head.run_id.clone());
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some(entry) = page
+                .program_runs
+                .iter()
+                .find(|entry| &entry.head.creator_turn_id == creator_turn)
+            {
+                found = Some(entry.head.run_id.clone());
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(found)
 }
 
@@ -1897,14 +1956,20 @@ pub(super) fn visit_program_runs_reverse(
     if index.page_count == 0 {
         return Ok(());
     }
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        for entry in page.program_runs.iter().rev() {
-            if visit(entry)?.is_break() {
-                return Ok(ControlFlow::Break(()));
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            for entry in page.program_runs.iter().rev() {
+                if visit(entry)?.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
             }
-        }
-        Ok(ControlFlow::Continue(()))
-    })
+            Ok(ControlFlow::Continue(()))
+        },
+    )
 }
 
 pub(super) fn find_activation_controls(
@@ -1920,13 +1985,19 @@ pub(super) fn find_activation_controls(
         return Ok(None);
     }
     let mut found = None;
-    stream_index_pages(connection, session_id, index.page_count, true, |_, _, page| {
-        if let Some(seqs) = page.activation_controls.get(activation_id) {
-            found = Some(seqs.clone());
-            return Ok(ControlFlow::Break(()));
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    stream_index_pages(
+        connection,
+        session_id,
+        index.page_count,
+        true,
+        |_, _, page| {
+            if let Some(seqs) = page.activation_controls.get(activation_id) {
+                found = Some(seqs.clone());
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(found)
 }
 
@@ -2051,7 +2122,9 @@ pub(super) fn load_merged_session_index(
                 *slot |= mask;
             }
         }
-        merged.conversation_intents.extend(page.conversation_intents);
+        merged
+            .conversation_intents
+            .extend(page.conversation_intents);
         merged.compaction_intents.extend(page.compaction_intents);
         merged.settled_messages.extend(page.settled_messages);
         observed_spilled_queue =
@@ -2077,7 +2150,9 @@ pub(super) fn load_merged_session_index(
                 ));
             }
         }
-        merged.generation_selections.extend(page.generation_selections);
+        merged
+            .generation_selections
+            .extend(page.generation_selections);
         merged.program_runs.extend(page.program_runs);
         for (k, seqs) in page.activation_controls {
             if merged.activation_controls.insert(k, seqs).is_some() {
@@ -2108,10 +2183,9 @@ pub(super) fn load_merged_session_index(
     merged.tail = hot.tail.clone();
     merged.turns.extend(hot.turns.iter().cloned());
     for (ord, effects) in pending_turn_effects {
-        let turn = merged
-            .turns
-            .get_mut(ord as usize)
-            .ok_or_else(|| StoreError::Corrupt("spilled turn effect ordinal out of range".into()))?;
+        let turn = merged.turns.get_mut(ord as usize).ok_or_else(|| {
+            StoreError::Corrupt("spilled turn effect ordinal out of range".into())
+        })?;
         for (eff_id, mask) in effects {
             let slot = turn.model_effects.entry(eff_id).or_insert(0);
             if (*slot & mask) != 0 {
@@ -2157,7 +2231,11 @@ pub(super) fn load_merged_session_index(
         .domain_memberships
         .extend(hot.domain_memberships.iter().cloned());
     for (k, req) in &hot.domain_requests {
-        if merged.domain_requests.insert(k.clone(), req.clone()).is_some() {
+        if merged
+            .domain_requests
+            .insert(k.clone(), req.clone())
+            .is_some()
+        {
             return Err(StoreError::Corrupt(
                 "duplicate domain request across page and hot index".into(),
             ));
@@ -2166,9 +2244,7 @@ pub(super) fn load_merged_session_index(
     merged
         .generation_selections
         .extend(hot.generation_selections.iter().copied());
-    merged
-        .program_runs
-        .extend(hot.program_runs.iter().cloned());
+    merged.program_runs.extend(hot.program_runs.iter().cloned());
     for (k, seqs) in &hot.activation_controls {
         if merged
             .activation_controls

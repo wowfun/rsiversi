@@ -694,8 +694,10 @@ pub(super) fn validate_database_observed(
             )
             .map_err(sql_error)?;
         let mut rows = stmt
-            .query([i64::try_from(session_log::MAXIMUM_SESSION_INDEX_BLOB_BYTES)
-                .expect("bounded session_index")])
+            .query(
+                [i64::try_from(session_log::MAXIMUM_SESSION_INDEX_BLOB_BYTES)
+                    .expect("bounded session_index")],
+            )
             .map_err(sql_error)?;
         while let Some(row) = rows.next().map_err(sql_error)? {
             let blob = row
@@ -1461,122 +1463,115 @@ pub(super) fn validate_canonical_fact_prefix(
     let mut observed_conv_intents = Vec::new();
     let mut observed_comp_intents = Vec::new();
 
-    session_log::stream_facts(
-        root,
-        connection,
-        session_id,
-        &state,
-        |fact| {
-            observer.checkpoint()?;
-            if fact.seq() != next_sequence {
-                return Err(StoreError::Corrupt(
-                    "session Fact sequence differs from its contiguous durable row".into(),
-                ));
-            }
-            if let Some((role, turn_id)) =
-                rsi_agent_store_protocol::store_fact_turn_role(fact.body())
-            {
-                let (turn_ord, turn) = state.index.find_turn(turn_id.as_str()).ok_or_else(|| {
-                    StoreError::Corrupt("canonical Fact references unindexed Turn".into())
-                })?;
-                match role {
-                    StoreFactTurnRole::Acceptance if turn.accepted_seq != fact.seq() => {
-                        return Err(StoreError::Corrupt(
-                            "TurnAccepted disagrees with turn index".into(),
-                        ));
-                    }
-                    StoreFactTurnRole::Terminal if turn.terminal_seq != Some(fact.seq()) => {
-                        return Err(StoreError::Corrupt(
-                            "TurnTerminal disagrees with turn index".into(),
-                        ));
-                    }
-                    StoreFactTurnRole::Event
-                        if fact.seq() <= turn.accepted_seq
-                            || turn.terminal_seq.is_some_and(|tseq| fact.seq() >= tseq) =>
-                    {
-                        return Err(StoreError::Corrupt(
-                            "Turn event lies outside its indexed Turn interval".into(),
-                        ));
-                    }
-                    _ => {}
-                }
-                if let Some((bit, effect_id)) = session_log::model_effect_bit(fact.body()) {
-                    let slot = observed_turn_effects
-                        .entry(turn_ord)
-                        .or_default()
-                        .entry(effect_id.to_owned())
-                        .or_insert(0);
-                    if (*slot & bit) != 0 {
-                        return Err(StoreError::Corrupt(
-                            "duplicate model effect coordinate in Fact stream".into(),
-                        ));
-                    }
-                    *slot |= bit;
-                }
-            }
-            match session_log::intent_purpose(fact.body()) {
-                Some("conversation") => observed_conv_intents.push(fact.seq()),
-                Some("context_compaction") => observed_comp_intents.push(fact.seq()),
-                _ => {}
-            }
-            previous_command = match fact.body() {
-                SessionFactBody::ManualCompaction {
-                    command_id,
-                    effect_id,
-                    event,
-                } => {
-                    let valid = match event {
-                        rsi_agent_session_protocol::ManualCompactionEvent::Prepared(prepared) => {
-                            &prepared.plan.session == session_id
-                        }
-                        _ => previous_command.as_ref().is_some_and(
-                            |(command, effect, stage): &(
-                                rsi_agent_session_protocol::DomainRequestId,
-                                rsi_agent_session_protocol::EffectId,
-                                &'static str,
-                            )| {
-                                command == command_id
-                                    && effect == effect_id
-                                    && Some(*stage) == event.predecessor()
-                            },
-                        ),
-                    };
-                    if !valid {
-                        return Err(StoreError::Corrupt(
-                            "invalid standalone compaction boundary".into(),
-                        ));
-                    }
-                    observed_commands.push(session_log::IndexedCommandFact {
-                        command_id: command_id.to_string(),
-                        stage: event.stage().to_owned(),
-                        effect_id: effect_id.to_string(),
-                        seq: fact.seq(),
-                    });
-                    Some((command_id.clone(), effect_id.clone(), event.stage()))
-                }
-                _ => None,
-            };
-            observer.fact(session_id, &fact)?;
-            activity.observe_fact(&fact);
-            digest = advance_fact_prefix_digest(digest, &fact).map_err(|error| {
-                StoreError::Corrupt(format!("stored session Fact is invalid: {error}"))
+    session_log::stream_facts(root, connection, session_id, &state, |fact| {
+        observer.checkpoint()?;
+        if fact.seq() != next_sequence {
+            return Err(StoreError::Corrupt(
+                "session Fact sequence differs from its contiguous durable row".into(),
+            ));
+        }
+        if let Some((role, turn_id)) = rsi_agent_store_protocol::store_fact_turn_role(fact.body()) {
+            let (turn_ord, turn) = state.index.find_turn(turn_id.as_str()).ok_or_else(|| {
+                StoreError::Corrupt("canonical Fact references unindexed Turn".into())
             })?;
-            if let SessionFactBody::TurnTerminal { turn_id, .. } = fact.body() {
-                let (_, turn) = state.index.find_turn(turn_id.as_str()).ok_or_else(|| {
-                    StoreError::Corrupt("terminal turn missing from index".into())
-                })?;
-                if turn.terminal_prefix_sha256.as_deref() != Some(&hex::encode(digest)) {
+            match role {
+                StoreFactTurnRole::Acceptance if turn.accepted_seq != fact.seq() => {
                     return Err(StoreError::Corrupt(
-                        "terminal-prefix digest differs from the canonical Fact stream".into(),
+                        "TurnAccepted disagrees with turn index".into(),
                     ));
                 }
+                StoreFactTurnRole::Terminal if turn.terminal_seq != Some(fact.seq()) => {
+                    return Err(StoreError::Corrupt(
+                        "TurnTerminal disagrees with turn index".into(),
+                    ));
+                }
+                StoreFactTurnRole::Event
+                    if fact.seq() <= turn.accepted_seq
+                        || turn.terminal_seq.is_some_and(|tseq| fact.seq() >= tseq) =>
+                {
+                    return Err(StoreError::Corrupt(
+                        "Turn event lies outside its indexed Turn interval".into(),
+                    ));
+                }
+                _ => {}
             }
-            next_sequence = next_sequence.checked_add(1).ok_or_else(|| {
-                StoreError::Corrupt("session Fact sequence overflowed during audit".into())
-            })?;
-            Ok(())
-        },
-    )?;
+            if let Some((bit, effect_id)) = session_log::model_effect_bit(fact.body()) {
+                let slot = observed_turn_effects
+                    .entry(turn_ord)
+                    .or_default()
+                    .entry(effect_id.to_owned())
+                    .or_insert(0);
+                if (*slot & bit) != 0 {
+                    return Err(StoreError::Corrupt(
+                        "duplicate model effect coordinate in Fact stream".into(),
+                    ));
+                }
+                *slot |= bit;
+            }
+        }
+        match session_log::intent_purpose(fact.body()) {
+            Some("conversation") => observed_conv_intents.push(fact.seq()),
+            Some("context_compaction") => observed_comp_intents.push(fact.seq()),
+            _ => {}
+        }
+        previous_command = match fact.body() {
+            SessionFactBody::ManualCompaction {
+                command_id,
+                effect_id,
+                event,
+            } => {
+                let valid = match event {
+                    rsi_agent_session_protocol::ManualCompactionEvent::Prepared(prepared) => {
+                        &prepared.plan.session == session_id
+                    }
+                    _ => previous_command.as_ref().is_some_and(
+                        |(command, effect, stage): &(
+                            rsi_agent_session_protocol::DomainRequestId,
+                            rsi_agent_session_protocol::EffectId,
+                            &'static str,
+                        )| {
+                            command == command_id
+                                && effect == effect_id
+                                && Some(*stage) == event.predecessor()
+                        },
+                    ),
+                };
+                if !valid {
+                    return Err(StoreError::Corrupt(
+                        "invalid standalone compaction boundary".into(),
+                    ));
+                }
+                observed_commands.push(session_log::IndexedCommandFact {
+                    command_id: command_id.to_string(),
+                    stage: event.stage().to_owned(),
+                    effect_id: effect_id.to_string(),
+                    seq: fact.seq(),
+                });
+                Some((command_id.clone(), effect_id.clone(), event.stage()))
+            }
+            _ => None,
+        };
+        observer.fact(session_id, &fact)?;
+        activity.observe_fact(&fact);
+        digest = advance_fact_prefix_digest(digest, &fact).map_err(|error| {
+            StoreError::Corrupt(format!("stored session Fact is invalid: {error}"))
+        })?;
+        if let SessionFactBody::TurnTerminal { turn_id, .. } = fact.body() {
+            let (_, turn) = state
+                .index
+                .find_turn(turn_id.as_str())
+                .ok_or_else(|| StoreError::Corrupt("terminal turn missing from index".into()))?;
+            if turn.terminal_prefix_sha256.as_deref() != Some(&hex::encode(digest)) {
+                return Err(StoreError::Corrupt(
+                    "terminal-prefix digest differs from the canonical Fact stream".into(),
+                ));
+            }
+        }
+        next_sequence = next_sequence.checked_add(1).ok_or_else(|| {
+            StoreError::Corrupt("session Fact sequence overflowed during audit".into())
+        })?;
+        Ok(())
+    })?;
     if next_sequence - 1 != state.durable_seq {
         return Err(StoreError::Corrupt(
             "session Fact stream length differs from durable_seq".into(),
@@ -1915,7 +1910,9 @@ fn validate_agent_indexes_observed(
                         "queue receipt index differs from canonical controls".into(),
                     ));
                 }
-                super::queue::validate_receipt_boundary(root, connection, selected, state, &record)?;
+                super::queue::validate_receipt_boundary(
+                    root, connection, selected, state, &record,
+                )?;
             }
             let slot = if matches!(
                 record.body(),

@@ -277,12 +277,7 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
             let seqs: Vec<u64> = ((purged_fact + 1)..=state.durable_seq).collect();
             for chunk in seqs.chunks(256) {
                 let facts = session_log::read_facts_admitted(
-                    root,
-                    connection,
-                    &id,
-                    &state,
-                    &mut cache,
-                    chunk,
+                    root, connection, &id, &state, &mut cache, chunk,
                 )?;
                 for fact in &facts {
                     edges += verify_fact(connection, &id, fact)?;

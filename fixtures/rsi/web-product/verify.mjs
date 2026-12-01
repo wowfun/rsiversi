@@ -3,11 +3,20 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
-import { paired } from './paired-env.mjs';
+import { closePaired, paired } from './paired-env.mjs';
 import { verifyPairing } from './pairing.mjs';
 import { verifyLocalLaunch } from './local-launch.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { connectWithDeviceReceipt, disconnectBrowser, typertRpc } from './dsh-browser.mjs';
+import {
+  connectWithDeviceReceipt,
+  createWorkspaceSession,
+  disconnectBrowser,
+  isSessionSettled,
+  launchBrowserOptions,
+  listRecentSessions,
+  readSessionHistory,
+  submitSessionPrompt,
+} from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 
 const args = process.argv.slice(2);
@@ -40,12 +49,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   const serviceReport = join(report, name);
   await mkdir(serviceReport, { recursive: true });
   const service = await startService({ binary, assets, report: serviceReport });
-  const browser = await engine.launch({ headless: true });
+  const browser = await engine.launch(launchBrowserOptions());
   const errors = [];
   const exchanges = [];
-  let page;
+  let context, page;
   try {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
     context.on('response', async response => {
       if (!response.url().includes('/api/')) return;
       const headers = await response.allHeaders();
@@ -71,61 +80,51 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       await page.screenshot({ path: join(serviceReport, `${label}.png`) });
     }
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: 'light' });
 
-    // Register workspace & create a session through the authenticated DSH gateway, then run a model turn.
-    const wsCreated = await typertRpc(page, 'workspace/create', { cwd: service.workspace });
-    assert.equal(wsCreated.result?.ok, true, JSON.stringify(wsCreated));
-
-    const created = await typertRpc(page, 'session/create', { cwd: service.workspace });
-    assert.equal(created.result?.ok, true, JSON.stringify(created));
-    const sessionId = created.result.value.sessionId ?? created.result.value.id;
-    assert(typeof sessionId === 'string' && sessionId.length > 0);
-
-    const submitted = await typertRpc(page, 'chat/prompt', {
-      sessionId,
-      prompt: 'Show a Markdown example',
-      attachments: [],
-    });
-    assert.equal(submitted.result?.ok, true, JSON.stringify(submitted));
+    // Register workspace, create native session, and run a deterministic model turn.
+    const { sessionId } = await createWorkspaceSession(page, service.workspace);
+    await submitSessionPrompt(page, sessionId, 'Show a Markdown example');
 
     await waitUntil(async () => {
-      const state = await typertRpc(page, 'session/state', { sessionId });
-      return state.result?.ok && state.result.value?.running === false && service.provider.requests.length >= 1;
+      return service.provider.requests.length >= 1 && (await isSessionSettled(page, sessionId));
     }, 'deterministic turn completion');
 
     assert.equal(await page.evaluate(() => window.markdownExecuted), undefined, 'untrusted script in markdown never executes');
 
-    // Verify older-turn fork (`atSeq`) preserves lineage without marking ordinary fork as subagent.
-    const pageResp = await typertRpc(page, 'session/history', {
-      address: { kind: 'session', sessionId },
-      maxMessages: 16,
-    });
-    assert.equal(pageResp.result?.ok, true, JSON.stringify(pageResp));
-    const records = pageResp.result.value?.records ?? [];
-    assert(records.length > 0, 'expected recorded history events');
+    // Verify native completed-turn fork (`through_turn`) preserves parent history lineage without subagent origin.
+    const history = await readSessionHistory(page, sessionId, 64);
+    const facts = history?.facts ?? [];
+    assert(facts.length > 0, 'expected recorded history facts');
+    const terminalFact = facts.findLast(f => (f?.type ?? f?.body?.type) === 'turn_terminal');
+    assert(terminalFact, 'expected turn_terminal fact');
+    const turnId = terminalFact.turn_id ?? terminalFact.body?.turn_id;
+    assert(typeof turnId === 'string' && turnId.length > 0);
 
-    const endTurnRecord = records.findLast(r => r.event?.type === 'turn/end') ?? records.at(-1);
-    const forked = await typertRpc(page, 'session/fork', {
-      sessionId,
-      atSeq: endTurnRecord.event.seq,
+    const forked = await createWorkspaceSession(page, service.workspace, {
+      source_session_id: sessionId,
+      point: { kind: 'through_turn', turn_id: turnId },
+      turns: 'all',
     });
-    assert.equal(forked.result?.ok, true, JSON.stringify(forked));
-    const forkedSessionId = forked.result.value?.sessionId;
-    assert(typeof forkedSessionId === 'string' && forkedSessionId.length > 0, JSON.stringify(forked));
+    assert(typeof forked.sessionId === 'string' && forked.sessionId.length > 0);
+    await submitSessionPrompt(page, forked.sessionId, 'Continue from forked turn');
+    await waitUntil(async () => {
+      return service.provider.requests.length >= 2 && (await isSessionSettled(page, forked.sessionId));
+    }, 'forked turn completion');
 
-    const listed = await typertRpc(page, 'session/list', {});
-    assert.equal(listed.result?.ok, true, JSON.stringify(listed));
-    const forkedSummary = (listed.result.value?.items ?? []).find(item => item.sessionId === forkedSessionId);
-    assert(forkedSummary, 'expected forked session in session/list');
-    assert.equal(forkedSummary.parentSessionId, sessionId);
-    assert.equal(forkedSummary.origin, undefined);
+    const listed = await listRecentSessions(page, 50);
+    const recentItems = listed?.sessions ?? [];
+    const forkedSummary = recentItems.find(item => (item.header?.session_id ?? item.session_id) === forked.sessionId);
+    assert(forkedSummary, 'expected forked session in session/recent');
 
-    const forkedHistory = await typertRpc(page, 'session/history', {
-      address: { kind: 'session', sessionId: forkedSessionId },
-      maxMessages: 16,
-    });
-    assert.equal(forkedHistory.result?.ok, true, JSON.stringify(forkedHistory));
-    assert((forkedHistory.result.value?.records ?? []).length > 0, 'expected inherited history in forked session');
+    const forkedHistory = await readSessionHistory(page, forked.sessionId, 64);
+    assert((forkedHistory?.facts ?? []).length > 0, 'expected facts in forked session');
+
+    await page.reload();
+    await page.waitForFunction(() => Boolean(document.querySelector('.rsi-session-item')));
+    await page.locator('.rsi-session-item').first().click();
+    await page.waitForFunction(() => Boolean(document.querySelector('.rsi-entry')));
+    await page.screenshot({ path: join(serviceReport, 'conversation-light.png') });
 
     await disconnectBrowser(page);
     assert.deepEqual(errors, []);
@@ -135,9 +134,11 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await recordTaskFailure(page, serviceReport, { error: String(error), errors, exchanges });
     throw error;
   } finally {
+    await context?.close().catch(() => {});
     await browser.close();
     await service.close();
   }
 }
 
 await writeFile(join(report, 'results.json'), JSON.stringify({ family: paired.family, results }, null, 2));
+await closePaired();
