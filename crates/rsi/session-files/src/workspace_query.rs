@@ -1,11 +1,12 @@
 //! Workspace directory tree paging, bounded full-text streaming search, and
 //! authority-gated `@file` / `@dir` fuzzy completion.
 
-use crate::ignore_rules::{DEFAULT_EXCLUDED_DIRS, IgnoreStack, VCS_METADATA_DIRS, decode_hex};
+use crate::ignore_rules::{DEFAULT_EXCLUDED_DIRS, IgnoreStack, VCS_METADATA_DIRS};
 use rsi_execution::ExecutionLocation;
 use rsi_files_protocol::{
-    FileKind, Files, FilesBinding, FilesError, MAXIMUM_DIRECTORY_PAGE_ENTRIES,
-    MAXIMUM_FILE_PAGE_BYTES, MAXIMUM_FILE_PATH_BYTES, RelativePath, Result,
+    FileKind, Files, FilesBinding, FilesError, MAXIMUM_DIRECTORY_ENTRIES,
+    MAXIMUM_DIRECTORY_PAGE_ENTRIES, MAXIMUM_FILE_PAGE_BYTES, MAXIMUM_FILE_PATH_BYTES, RelativePath,
+    Result,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -37,7 +38,6 @@ pub const MAXIMUM_CACHED_REFERENCE_ROOTS: usize = 16;
 /// Lifetime of one cached workspace reference snapshot.
 pub const REFERENCE_CACHE_TTL: Duration = Duration::from_secs(2);
 
-const MAX_DIR_ENUMERATION_ENTRIES: usize = 20_000;
 const MAX_VISITED_ENTRIES: usize = 50_000;
 const MAX_INDEXED_CANDIDATES: usize = 20_000;
 const MAX_LINE_SCAN_BYTES: usize = 256 * 1024;
@@ -70,7 +70,7 @@ impl TreeOptions {
     pub fn validate(&self) -> Result<()> {
         if self.maximum == 0
             || self.maximum > MAXIMUM_TREE_PAGE_ENTRIES
-            || self.offset > MAX_DIR_ENUMERATION_ENTRIES
+            || self.offset > MAXIMUM_DIRECTORY_ENTRIES
         {
             return Err(FilesError::Invalid);
         }
@@ -108,7 +108,7 @@ impl TreePage {
     /// Client-side structural validation against the originating request.
     pub fn validate_for(&self, request: &TreeOptions) -> Result<()> {
         if self.offset != request.offset
-            || self.total > MAX_DIR_ENUMERATION_ENTRIES
+            || self.total > MAXIMUM_DIRECTORY_ENTRIES
             || self.offset > self.total
             || self.entries.len() > request.maximum
             || self.offset.saturating_add(self.entries.len()) > self.total
@@ -381,7 +381,7 @@ async fn list_confined_directory(
     binding: &FilesBinding,
     path: &RelativePath,
     cancellation: &CancellationToken,
-) -> Result<(Vec<rsi_files_protocol::DirectoryEntry>, bool)> {
+) -> Result<Vec<rsi_files_protocol::DirectoryEntry>> {
     let opened = files
         .open(
             binding.clone(),
@@ -397,7 +397,6 @@ async fn list_confined_directory(
     };
     let mut entries = Vec::new();
     let mut offset = 0usize;
-    let mut truncated = false;
     loop {
         if cancellation.is_cancelled() {
             return Err(FilesError::Cancelled);
@@ -418,19 +417,13 @@ async fn list_confined_directory(
         if count == 0 {
             break;
         }
-        for entry in page.entries {
-            if entries.len() >= MAX_DIR_ENUMERATION_ENTRIES {
-                truncated = true;
-                break;
-            }
-            entries.push(entry);
-        }
+        entries.extend(page.entries);
         offset += count;
-        if offset >= page.total || truncated {
+        if offset >= page.total {
             break;
         }
     }
-    Ok((entries, truncated))
+    Ok(entries)
 }
 
 async fn build_ignore_stack_for_dir(
@@ -488,8 +481,7 @@ pub(crate) async fn execute_tree(
         &cancellation,
     )
     .await;
-    let (raw_entries, dir_truncated) =
-        list_confined_directory(files, &binding, &options.path, &cancellation).await?;
+    let raw_entries = list_confined_directory(files, &binding, &options.path, &cancellation).await?;
     let base_str = String::from_utf8_lossy(options.path.as_bytes()).into_owned();
 
     let mut filtered = Vec::with_capacity(raw_entries.len());
@@ -523,7 +515,6 @@ pub(crate) async fn execute_tree(
         });
     }
 
-    filtered.sort_by(|a, b| a.path.cmp(&b.path));
     let total = filtered.len();
     if options.offset > total {
         return Err(FilesError::Invalid);
@@ -537,7 +528,7 @@ pub(crate) async fn execute_tree(
     Ok(TreePage {
         offset: options.offset,
         total,
-        truncated: dir_truncated,
+        truncated: false,
         entries,
     })
 }
@@ -581,16 +572,16 @@ pub(crate) async fn execute_search(
         let (dir_path, dir_str, dir_stack) = queue[cursor].clone();
         cursor += 1;
 
-        let (mut children, dir_trunc) =
-            match list_confined_directory(files, &binding, &dir_path, &cancellation).await {
-                Ok(v) => v,
-                Err(FilesError::Missing) if cursor == 1 => return Err(FilesError::Missing),
-                Err(_) => continue,
-            };
-        if dir_trunc {
-            incomplete = true;
-        }
-        children.sort_by(|a, b| a.path.cmp(&b.path));
+        let children = match list_confined_directory(files, &binding, &dir_path, &cancellation).await
+        {
+            Ok(v) => v,
+            Err(err) if cursor == 1 => return Err(err),
+            Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
+        };
 
         let has_gitignore = options.respect_gitignore
             && !dir_str.is_empty()
@@ -696,7 +687,7 @@ pub(crate) async fn execute_search(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn scan_single_file(
     files: &dyn Files,
     binding: &FilesBinding,
@@ -709,7 +700,7 @@ async fn scan_single_file(
     matches: &mut Vec<SearchMatch>,
     cancellation: &CancellationToken,
 ) -> Result<bool> {
-    let Ok(opened) = files
+    let opened = match files
         .open(
             binding.clone(),
             path.clone(),
@@ -717,8 +708,10 @@ async fn scan_single_file(
             cancellation.clone(),
         )
         .await
-    else {
-        return Ok(false);
+    {
+        Ok(opened) => opened,
+        Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
+        Err(_) => return Ok(false),
     };
     let guard = TokenReleaseGuard {
         files,
@@ -729,6 +722,9 @@ async fn scan_single_file(
         return Ok(false);
     }
 
+    let match_budget = MAXIMUM_SEARCH_MATCHES.saturating_sub(matches.len());
+    let mut file_matches = Vec::new();
+    let mut hit_match_cap = false;
     let mut offset = 0_u64;
     let mut line_no = 1_u64;
     let mut utf8_carry = [0u8; 4];
@@ -744,10 +740,10 @@ async fn scan_single_file(
         if remaining_budget == 0 {
             return Ok(true);
         }
-        let step = ((opened.length - offset) as usize)
-            .min(MAXIMUM_FILE_PAGE_BYTES)
-            .min(remaining_budget as usize);
-        let Ok(page) = files
+        let step = usize::try_from((opened.length - offset).min(remaining_budget))
+            .unwrap_or(MAXIMUM_FILE_PAGE_BYTES)
+            .min(MAXIMUM_FILE_PAGE_BYTES);
+        let page = match files
             .read(
                 guard.binding.clone(),
                 guard.token.clone(),
@@ -756,10 +752,12 @@ async fn scan_single_file(
                 cancellation.clone(),
             )
             .await
-        else {
-            return Ok(false);
+        {
+            Ok(page) => page,
+            Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
+            Err(_) => return Ok(false),
         };
-        let Ok(chunk) = decode_hex(&page.bytes_hex) else {
+        let Ok(chunk) = hex::decode(&page.bytes_hex) else {
             return Ok(false);
         };
         if chunk.is_empty() {
@@ -768,7 +766,7 @@ async fn scan_single_file(
         *scanned_bytes = scanned_bytes.saturating_add(chunk.len() as u64);
         offset += chunk.len() as u64;
 
-        // Skip binary files containing NUL immediately.
+        // Reject binary files containing NUL on any page, discarding earlier page candidates.
         if chunk.contains(&0) {
             return Ok(false);
         }
@@ -788,7 +786,6 @@ async fn scan_single_file(
             Ok(valid) => valid,
             Err(err) => {
                 if err.error_len().is_some() || offset >= opened.length {
-                    // Non-UTF-8 binary content; skip file cleanly.
                     return Ok(false);
                 }
                 let valid_up_to = err.valid_up_to();
@@ -802,30 +799,34 @@ async fn scan_single_file(
             }
         };
 
-        let mut pos = 0usize;
-        while pos < text.len() {
-            if let Some(nl_rel) = text[pos..].find('\n') {
-                let seg = &text[pos..pos + nl_rel];
-                append_bounded_line(&mut line_buf, &mut line_overflow, seg);
-                if check_line_match(
-                    &line_buf,
-                    path,
-                    display_path,
-                    line_no,
-                    needle,
-                    needle_is_ascii,
-                    case_sensitive,
-                    matches,
-                ) {
-                    return Ok(true);
+        if !hit_match_cap {
+            let mut pos = 0usize;
+            while pos < text.len() {
+                if let Some(nl_rel) = text[pos..].find('\n') {
+                    let seg = &text[pos..pos + nl_rel];
+                    append_bounded_line(&mut line_buf, &mut line_overflow, seg);
+                    if record_file_match(
+                        &line_buf,
+                        path,
+                        display_path,
+                        line_no,
+                        needle,
+                        needle_is_ascii,
+                        case_sensitive,
+                        match_budget,
+                        &mut file_matches,
+                    ) {
+                        hit_match_cap = true;
+                        break;
+                    }
+                    line_buf.clear();
+                    line_overflow = false;
+                    line_no += 1;
+                    pos += nl_rel + 1;
+                } else {
+                    append_bounded_line(&mut line_buf, &mut line_overflow, &text[pos..]);
+                    break;
                 }
-                line_buf.clear();
-                line_overflow = false;
-                line_no += 1;
-                pos += nl_rel + 1;
-            } else {
-                append_bounded_line(&mut line_buf, &mut line_overflow, &text[pos..]);
-                break;
             }
         }
 
@@ -834,9 +835,13 @@ async fn scan_single_file(
         }
     }
 
-    if utf8_carry_len == 0
+    if utf8_carry_len != 0 {
+        return Ok(false);
+    }
+
+    if !hit_match_cap
         && !line_buf.is_empty()
-        && check_line_match(
+        && record_file_match(
             &line_buf,
             path,
             display_path,
@@ -844,13 +849,15 @@ async fn scan_single_file(
             needle,
             needle_is_ascii,
             case_sensitive,
-            matches,
+            match_budget,
+            &mut file_matches,
         )
     {
-        return Ok(true);
+        hit_match_cap = true;
     }
 
-    Ok(false)
+    matches.extend(file_matches);
+    Ok(hit_match_cap)
 }
 
 fn append_bounded_line(line_buf: &mut String, overflow: &mut bool, segment: &str) {
@@ -871,7 +878,7 @@ fn append_bounded_line(line_buf: &mut String, overflow: &mut bool, segment: &str
 }
 
 #[allow(clippy::too_many_arguments)]
-fn check_line_match(
+fn record_file_match(
     raw_line: &str,
     path: &RelativePath,
     display_path: &str,
@@ -879,7 +886,8 @@ fn check_line_match(
     needle: &str,
     needle_is_ascii: bool,
     case_sensitive: bool,
-    matches: &mut Vec<SearchMatch>,
+    match_budget: usize,
+    file_matches: &mut Vec<SearchMatch>,
 ) -> bool {
     let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
     let Some((byte_idx, char_col)) =
@@ -887,10 +895,10 @@ fn check_line_match(
     else {
         return false;
     };
-    if matches.len() >= MAXIMUM_SEARCH_MATCHES {
+    if file_matches.len() >= match_budget {
         return true;
     }
-    matches.push(SearchMatch {
+    file_matches.push(SearchMatch {
         path: path.clone(),
         display_path: display_path.to_owned(),
         line: line_no,
@@ -997,15 +1005,16 @@ async fn scan_workspace_candidates(
         let (dir_path, dir_str, dir_stack) = queue[cursor].clone();
         cursor += 1;
 
-        let Ok((mut children, dir_trunc)) =
-            list_confined_directory(files, binding, &dir_path, cancellation).await
-        else {
-            continue;
+        let children = match list_confined_directory(files, binding, &dir_path, cancellation).await
+        {
+            Ok(v) => v,
+            Err(err) if cursor == 1 => return Err(err),
+            Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
         };
-        if dir_trunc {
-            incomplete = true;
-        }
-        children.sort_by(|a, b| a.path.cmp(&b.path));
 
         let has_gitignore = !dir_str.is_empty()
             && children
@@ -1250,4 +1259,141 @@ fn subsequence_score_utf8(target_lower: &str, needle_lower: &str) -> Option<i32>
         remainder = &remainder[byte_idx + ch.len_utf8()..];
     }
     Some((100 - gap).max(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_files::LocalFiles;
+    use rsi_files_protocol::{FilesCaller, MAXIMUM_DIRECTORY_ENTRIES};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::too_many_lines)]
+    async fn search_and_completion_distinguish_overlimit_root_descendants_and_multipage_binary_files()
+    {
+        let files = LocalFiles::new().unwrap();
+        let cancel = CancellationToken::new();
+
+        // 1. Over-limit root (> 4,096 entries) fails with `FilesError::Capacity` instead of returning empty success.
+        let over_root = tempfile::tempdir().unwrap();
+        for idx in 0..=MAXIMUM_DIRECTORY_ENTRIES {
+            std::fs::write(over_root.path().join(format!("f-{idx:04}.txt")), b"needle").unwrap();
+        }
+        let root_canonical = std::fs::canonicalize(over_root.path()).unwrap();
+        let over_binding =
+            FilesBinding::new(FilesCaller::default(), "sess-over", "rev-1", root_canonical.clone())
+                .unwrap();
+        let root_search_err = execute_search(
+            &files,
+            over_binding.clone(),
+            SearchOptions {
+                query: "needle".into(),
+                path_prefix: RelativePath::default(),
+                case_sensitive: true,
+                include_hidden: false,
+                respect_gitignore: true,
+            },
+            cancel.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(root_search_err, FilesError::Capacity);
+
+        let cache = ReferenceIndexCache::default();
+        let root_complete_err = execute_complete_reference(
+            &cache,
+            ReferenceCacheKey {
+                location: ExecutionLocation::Local,
+                provider_generation: 1,
+                canonical_root: root_canonical.to_string_lossy().into_owned(),
+            },
+            &files,
+            over_binding,
+            "f-".into(),
+            cancel.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(root_complete_err, FilesError::Capacity);
+
+        // 2. Valid root with:
+        //    - over-limit descendant `big_sub/` (reports `incomplete: true` while preserving sibling results),
+        //    - `mixed_nul.bin` with matching UTF-8 text on page 1 (64 KiB) and a NUL byte on page 2 (must withhold matches),
+        //    - `mixed_invalid.bin` with matching UTF-8 text on page 1 (64 KiB) and invalid UTF-8 `0xff` on page 2 (must withhold matches),
+        //    - `valid_two_page.txt` with matching UTF-8 text across two pages (must publish matches).
+        let ws = tempfile::tempdir().unwrap();
+        let big_sub = ws.path().join("big_sub");
+        std::fs::create_dir(&big_sub).unwrap();
+        for idx in 0..=MAXIMUM_DIRECTORY_ENTRIES {
+            std::fs::write(big_sub.join(format!("s-{idx:04}.txt")), b"needle").unwrap();
+        }
+
+        let mut page1 = b"alpha needle line one\n".to_vec();
+        page1.resize(MAXIMUM_FILE_PAGE_BYTES, b'x');
+        page1[MAXIMUM_FILE_PAGE_BYTES - 1] = b'\n';
+
+        let mut nul_tail = page1.clone();
+        nul_tail.extend_from_slice(b"second page\0binary");
+        std::fs::write(ws.path().join("mixed_nul.bin"), &nul_tail).unwrap();
+
+        let mut bad_utf8_tail = page1.clone();
+        bad_utf8_tail.extend_from_slice(&[b'b', b'a', b'd', 0xff, 0xfe]);
+        std::fs::write(ws.path().join("mixed_invalid.bin"), &bad_utf8_tail).unwrap();
+
+        let mut valid_two_page = page1;
+        valid_two_page.extend_from_slice(b"omega needle line two\n");
+        std::fs::write(ws.path().join("valid_two_page.txt"), &valid_two_page).unwrap();
+
+        let ws_canonical = std::fs::canonicalize(ws.path()).unwrap();
+        let ws_binding =
+            FilesBinding::new(FilesCaller::default(), "sess-ws", "rev-1", ws_canonical.clone())
+                .unwrap();
+
+        let search_res = execute_search(
+            &files,
+            ws_binding.clone(),
+            SearchOptions {
+                query: "needle".into(),
+                path_prefix: RelativePath::default(),
+                case_sensitive: true,
+                include_hidden: false,
+                respect_gitignore: true,
+            },
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            search_res.incomplete,
+            "skipped over-limit descendant must mark search incomplete"
+        );
+        assert_eq!(search_res.matches.len(), 2);
+        assert!(
+            search_res
+                .matches
+                .iter()
+                .all(|m| m.display_path == "valid_two_page.txt"),
+            "binary/invalid-UTF8 second page must withhold page-1 matches: {:?}",
+            search_res.matches
+        );
+
+        let complete_res = execute_complete_reference(
+            &cache,
+            ReferenceCacheKey {
+                location: ExecutionLocation::Local,
+                provider_generation: 1,
+                canonical_root: ws_canonical.to_string_lossy().into_owned(),
+            },
+            &files,
+            ws_binding,
+            "valid_two".into(),
+            cancel,
+        )
+        .await
+        .unwrap();
+        assert!(complete_res.incomplete);
+        assert_eq!(complete_res.items[0].display_path, "valid_two_page.txt");
+
+        files.close().await;
+    }
 }

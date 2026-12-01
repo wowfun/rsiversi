@@ -13,6 +13,8 @@ pub const MUX_STREAM_INITIAL_CREDITS: u32 = 8;
 pub const MUX_MAX_STREAM_CREDITS: u32 = 64;
 /// Maximum coalesced outbound Data/Subscription batch size before immediate flush.
 pub const MUX_COALESCE_BYTES: usize = 64 * 1024;
+/// Maximum single inbound client WebSocket message/frame size (`128 KiB`, within 256 KiB socket scratch).
+pub const MUX_MAX_CLIENT_FRAME_BYTES: usize = 128 * 1024;
 /// Maximum outbound Data/Subscription coalescing window in milliseconds.
 pub const MUX_COALESCE_WINDOW_MS: u64 = 2;
 

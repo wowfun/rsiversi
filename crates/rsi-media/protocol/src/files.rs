@@ -92,9 +92,6 @@ pub const MAXIMUM_FILE_ATTACHMENT_OBJECTS: usize = 4_096;
 pub struct FilePublishOptions {
     /// Portable leaf filename for display and storage.
     pub name: String,
-    /// Optional target Session identifier for caller diagnostics/scoping.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
 }
 
 impl FilePublishOptions {
@@ -103,13 +100,6 @@ impl FilePublishOptions {
         let dummy =
             MediaId::new("0000000000000000000000000000000000000000000000000000000000000000")?;
         FileRef::new(dummy, &self.name, 0)?;
-        if let Some(ref sid) = self.session_id
-            && (sid.is_empty() || sid.len() > 128 || sid.chars().any(char::is_control))
-        {
-            return Err(MediaError::InvalidInput(
-                "invalid file publish session_id".into(),
-            ));
-        }
         Ok(())
     }
 }

@@ -1,11 +1,11 @@
 //! Confined `.gitignore`, `.ignore` and `.git/info/exclude` evaluation with
 //! zero-allocation stack-bitset glob matching and flat `Arc<[IgnoreLayer]>` chains.
 
-use rsi_files_protocol::{FileKind, Files, FilesBinding, MAXIMUM_FILE_PAGE_BYTES, RelativePath};
+use rsi_files_protocol::{BodyPath, Files, FilesBinding, RelativePath};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-const MAX_IGNORE_FILE_BYTES: u64 = 128 * 1024;
+const MAX_IGNORE_FILE_BYTES: usize = 128 * 1024;
 const MAX_RULES_PER_FILE: usize = 2048;
 const MAX_PATTERN_BYTES: usize = 512;
 const BITSET_WORDS: usize = (MAX_PATTERN_BYTES + 2).div_ceil(64);
@@ -192,73 +192,16 @@ async fn read_confined_ignore_file(
     path: RelativePath,
     cancellation: &CancellationToken,
 ) -> Option<String> {
-    let opened = files
-        .open(binding.clone(), path, FileKind::File, cancellation.clone())
+    let bytes = files
+        .read_body(
+            binding.clone(),
+            BodyPath::Workspace(path),
+            MAX_IGNORE_FILE_BYTES,
+            cancellation.clone(),
+        )
         .await
         .ok()?;
-    let total = opened.length;
-    if total == 0 {
-        let _ = files.release(binding, &opened.token);
-        return Some(String::new());
-    }
-    if total > MAX_IGNORE_FILE_BYTES {
-        let _ = files.release(binding, &opened.token);
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(total as usize);
-    let mut offset = 0_u64;
-    while offset < total {
-        let step = ((total - offset) as usize).min(MAXIMUM_FILE_PAGE_BYTES);
-        let Ok(page) = files
-            .read(
-                binding.clone(),
-                opened.token.clone(),
-                offset,
-                step,
-                cancellation.clone(),
-            )
-            .await
-        else {
-            let _ = files.release(binding, &opened.token);
-            return None;
-        };
-        let Ok(decoded) = decode_hex(&page.bytes_hex) else {
-            let _ = files.release(binding, &opened.token);
-            return None;
-        };
-        if decoded.is_empty() {
-            break;
-        }
-        offset += decoded.len() as u64;
-        bytes.extend_from_slice(&decoded);
-    }
-    let _ = files.release(binding, &opened.token);
     String::from_utf8(bytes).ok()
-}
-
-pub(crate) fn decode_hex(hex_str: &str) -> Result<Vec<u8>, ()> {
-    if !hex_str.len().is_multiple_of(2) {
-        return Err(());
-    }
-    let mut out = Vec::with_capacity(hex_str.len() / 2);
-    let raw = hex_str.as_bytes();
-    let mut idx = 0;
-    while idx < raw.len() {
-        let hi = hex_nibble(raw[idx])?;
-        let lo = hex_nibble(raw[idx + 1])?;
-        out.push((hi << 4) | lo);
-        idx += 2;
-    }
-    Ok(out)
-}
-
-fn hex_nibble(b: u8) -> Result<u8, ()> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(()),
-    }
 }
 
 fn push_layer(layers: &mut Vec<IgnoreLayer>, base_rel: String, text: &str) {

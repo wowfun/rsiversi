@@ -212,16 +212,11 @@ loopback-only transport.
 CONNECT) using the closed `rsi-mux-v1` subprotocol. It enforces exact Host/Origin,
 same-origin Fetch Metadata when present, the HttpOnly (`Secure` under TLS) device
 cookie, and HostEpoch fencing, and preserves `ApiContext { origin, credential_id, retiring }`
-through `admit_with_browser_owner`. Each multiplexed socket admits at most 4 Control,
-8 Data, and 12 Subscription operations concurrently, maintains an 8-item pull-credit
-window per subscription, drains Control frames at priority before Data/Subscription
-frames, coalesces ready Data/Subscription frames within 64 KiB / 2 ms, cancels
-incomplete pre-dispatch calls on `AbortPending` while reporting post-dispatch lost
-mutations as `OutcomeUnknown`, and carries raw UTF-8 JSON and binary slices verbatim.
+through `admit_with_browser_owner`. Each multiplexed socket reserves 256 KiB of transport scratch before upgrade, bounds individual inbound WebSocket messages and frames to 128 KiB (larger requests stream incrementally via `BeginCall` / `CallData` / `CallFinish` under domain byte admission), admits at most 4 Control, 8 Data, and 12 Subscription operations concurrently, maintains an 8-item pull-credit window per subscription, drains Control frames at priority before Data/Subscription frames, permits outbound frames up to `MAXIMUM_API_BYTES` while coalescing small Data/Subscription frames within 64 KiB / 2 ms, cancels all active calls and subscriptions immediately if the writer exits, cancels incomplete pre-dispatch calls on `AbortPending` while reporting post-dispatch lost mutations as `OutcomeUnknown`, and carries raw UTF-8 JSON and binary slices verbatim.
 
 When `StreamingUploadContract` is supplied, `POST /api/v2/media/publish-file` accepts
 authenticated `application/octet-stream` uploads (`X-Rsi-Csrf: 1` for cookie callers,
-`X-Rsi-Upload-Name`, optional `X-Rsi-Session-Id`) streamed in 64 KiB chunks with a
+`X-Rsi-Upload-Name`) streamed in 64 KiB chunks with a
 32 MiB ceiling, 60-second chunk progress deadline, and concurrent active stream limits
 of 8 per Host and 2 per `credential_origin()` device.
 

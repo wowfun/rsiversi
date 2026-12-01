@@ -19,9 +19,9 @@ use rsi_api_protocol::{
     MAXIMUM_API_BYTES, MUX_PATH, OperationClass, OperationEffect, OperationSpec, Result,
     RetainedBytes,
     mux::{
-        MUX_COALESCE_BYTES, MUX_COALESCE_WINDOW_MS, MUX_MAX_STREAM_CREDITS,
-        MUX_STREAM_INITIAL_CREDITS, MuxBeginHeader, MuxCallHeader, MuxCreditHeader, MuxFrameKind,
-        MuxPreface, decode_mux_frame, encode_mux_frame,
+        MUX_COALESCE_BYTES, MUX_COALESCE_WINDOW_MS, MUX_MAX_CLIENT_FRAME_BYTES,
+        MUX_MAX_STREAM_CREDITS, MUX_STREAM_INITIAL_CREDITS, MuxBeginHeader, MuxCallHeader,
+        MuxCreditHeader, MuxFrameKind, MuxPreface, decode_mux_frame, encode_mux_frame,
     },
 };
 use std::{
@@ -274,9 +274,9 @@ impl PendingMux {
         let config = WebSocketConfig::default()
             .read_buffer_size(8 * 1024)
             .write_buffer_size(0)
-            .max_write_buffer_size(2 * MUX_COALESCE_BYTES)
-            .max_message_size(Some(MAXIMUM_API_BYTES + 4096))
-            .max_frame_size(Some(MAXIMUM_API_BYTES + 4096))
+            .max_write_buffer_size(MAXIMUM_API_BYTES + MUX_COALESCE_BYTES + 4096)
+            .max_message_size(Some(MUX_MAX_CLIENT_FRAME_BYTES))
+            .max_frame_size(Some(MUX_MAX_CLIENT_FRAME_BYTES))
             .accept_unmasked_frames(false);
         let socket =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config))
@@ -927,6 +927,13 @@ async fn feed_frame(
     Ok(len)
 }
 
+struct StopOnDrop(CancellationToken);
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 async fn writer_loop(
     mut sink: futures_util::stream::SplitSink<Socket, Message>,
     mut control_rx: mpsc::Receiver<OutFrame>,
@@ -936,6 +943,7 @@ async fn writer_loop(
     stop: CancellationToken,
     revoked: CancellationToken,
 ) {
+    let _stop_on_exit = StopOnDrop(stop.clone());
     let mut retained = Vec::new();
     loop {
         while let Ok(ctrl) = control_rx.try_recv() {

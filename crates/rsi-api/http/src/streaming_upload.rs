@@ -146,13 +146,6 @@ pub(crate) async fn handle(
     let raw_name = one(headers, "x-rsi-upload-name")?
         .ok_or_else(|| ApiError::Invalid("missing X-Rsi-Upload-Name header".into()))?;
     let file_name = decode_upload_name(raw_name)?;
-    let session_id = one(headers, "x-rsi-session-id")?.map(str::to_owned);
-    if session_id
-        .as_ref()
-        .is_some_and(|s| s.is_empty() || s.len() > 128)
-    {
-        return Err(ApiError::Invalid("invalid X-Rsi-Session-Id header".into()));
-    }
     let content_length = one(headers, "content-length")?
         .map(|v| {
             v.parse::<u64>()
@@ -192,7 +185,6 @@ pub(crate) async fn handle(
             context,
             StreamingUploadMetadata {
                 file_name,
-                session_id,
                 content_length,
             },
             output,

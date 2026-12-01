@@ -19,8 +19,6 @@ pub const DEVICE_STREAMING_UPLOAD_SLOTS: usize = 2;
 pub struct StreamingUploadMetadata {
     /// Caller-supplied leaf filename before domain sanitization/validation.
     pub file_name: String,
-    /// Optional associated Session identifier header (`X-Rsi-Session-Id`).
-    pub session_id: Option<String>,
     /// Optional declared HTTP `Content-Length`.
     pub content_length: Option<u64>,
 }

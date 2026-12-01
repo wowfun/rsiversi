@@ -166,7 +166,6 @@ impl StreamingUploadHandler for HttpFileUploadHandler {
     ) -> rsi_api_protocol::Result<Box<dyn StreamingUploadSink>> {
         let options = FilePublishOptions {
             name: metadata.file_name,
-            session_id: metadata.session_id,
         };
         let sink = self
             .files

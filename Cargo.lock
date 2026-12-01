@@ -7099,6 +7099,7 @@ dependencies = [
  "rsi-media",
  "rsi-media-protocol",
  "rsi-meta",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

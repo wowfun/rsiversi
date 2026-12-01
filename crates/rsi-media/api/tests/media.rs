@@ -459,7 +459,6 @@ async fn publish_file_quotas_and_cleanup() {
             .begin_publish(
                 FilePublishOptions {
                     name: "partial.bin".into(),
-                    session_id: Some("sess-1".into()),
                 },
                 None,
             )
@@ -499,7 +498,6 @@ async fn publish_file_quotas_and_cleanup() {
             .begin_publish(
                 FilePublishOptions {
                     name: "too_large.bin".into(),
-                    session_id: None,
                 },
                 Some(rsi_media_protocol::MAXIMUM_FILE_ATTACHMENT_BYTES + 1),
             )
@@ -513,7 +511,6 @@ async fn publish_file_quotas_and_cleanup() {
         .publish_bytes(
             FilePublishOptions {
                 name: "report.pdf".into(),
-                session_id: Some("sess-1".into()),
             },
             &payload_one,
         )
@@ -530,7 +527,6 @@ async fn publish_file_quotas_and_cleanup() {
             .publish_bytes(
                 FilePublishOptions {
                     name: "overflow.bin".into(),
-                    session_id: None,
                 },
                 &too_big_for_store,
             )
@@ -544,7 +540,6 @@ async fn publish_file_quotas_and_cleanup() {
         .publish_bytes(
             FilePublishOptions {
                 name: "notes.txt".into(),
-                session_id: None,
             },
             &payload_two,
         )
@@ -557,7 +552,6 @@ async fn publish_file_quotas_and_cleanup() {
         .publish_bytes(
             FilePublishOptions {
                 name: "report-copy.pdf".into(),
-                session_id: None,
             },
             &payload_one,
         )
@@ -572,7 +566,6 @@ async fn publish_file_quotas_and_cleanup() {
             .publish_bytes(
                 FilePublishOptions {
                     name: "third.txt".into(),
-                    session_id: None,
                 },
                 b"distinct third digest",
             )

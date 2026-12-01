@@ -862,3 +862,239 @@ async fn streaming_upload_http_quotas_and_32mib_ceiling() {
     connection.close().await;
     registry.close().await;
 }
+
+#[derive(Debug)]
+struct LargeEchoHandler(usize);
+
+#[async_trait]
+impl ApiHandler for LargeEchoHandler {
+    async fn invoke(
+        &self,
+        _: ApiContext,
+        input: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> Result<ApiOutput> {
+        let cap = output.into_finite()?;
+        let body = vec![b'R'; self.0];
+        let meta = serde_json::json!({ "in_len": input.len(), "out_len": body.len() });
+        let json = cap.encode(&meta)?;
+        let bin = rsi_api_protocol::ByteBudget::default()
+            .copy(&body)
+            .unwrap();
+        Ok(ApiOutput::Reply(ApiMessage {
+            json,
+            binary: Some(bin),
+        }))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
+async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellation() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let execution = Execution::native(tokio::runtime::Handle::current());
+    let registry = Arc::new(ApiRegistry::new(execution.clone()));
+    let epoch = HostEpoch::from_bytes([9; 16]);
+    let connection = rsi_api::ConnectionApi::register(
+        registry.clone(),
+        registry.as_ref(),
+        EndpointId::from_bytes([9; 16]),
+        epoch.clone(),
+    )
+    .unwrap();
+
+    let mut ctrl_spec = spec("ctrl_ping", OperationClass::Control, OperationEffect::Read);
+    ctrl_spec.maximum_request_bytes = 1024;
+    ctrl_spec.maximum_response_bytes = 1024;
+
+    let mut large_spec = spec("large_data", OperationClass::Data, OperationEffect::Read);
+    large_spec.encoding = RequestEncoding::Binary;
+    large_spec.maximum_request_bytes = 512 * 1024;
+    large_spec.maximum_response_bytes = 1024 * 1024;
+
+    let mut hold_spec = spec("hold_read", OperationClass::Data, OperationEffect::Read);
+    hold_spec.maximum_request_bytes = 1024;
+    hold_spec.maximum_response_bytes = 1024;
+
+    struct DropCounter(Arc<AtomicUsize>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[derive(Debug)]
+    struct HoldRead {
+        entered: Arc<tokio::sync::Notify>,
+        cancelled: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl ApiHandler for HoldRead {
+        async fn invoke(
+            &self,
+            ctx: ApiContext,
+            _: RetainedBytes,
+            output: ApiResponseCapacity,
+        ) -> Result<ApiOutput> {
+            let _on_drop = DropCounter(self.cancelled.clone());
+            self.entered.notify_one();
+            ctx.retiring.cancelled().await;
+            let cap = output.into_finite()?;
+            Ok(ApiOutput::Reply(ApiMessage {
+                json: cap.encode(&serde_json::json!({"ok": false}))?,
+                binary: None,
+            }))
+        }
+    }
+
+    let hold_entered = Arc::new(tokio::sync::Notify::new());
+    let hold_cancelled = Arc::new(AtomicUsize::new(0));
+    let _r1 = registry
+        .register(ctrl_spec.clone(), Arc::new(LargeEchoHandler(32)))
+        .unwrap();
+    let _r2 = registry
+        .register(large_spec.clone(), Arc::new(LargeEchoHandler(320 * 1024)))
+        .unwrap();
+    let _r3 = registry
+        .register(
+            hold_spec.clone(),
+            Arc::new(HoldRead {
+                entered: hold_entered.clone(),
+                cancelled: hold_cancelled.clone(),
+            }),
+        )
+        .unwrap();
+
+    let server = HttpServer::from_listener(
+        execution,
+        listener,
+        HttpConfig {
+            bind: address,
+            public_origin: origin.clone(),
+            tls: None,
+            allow_loopback_http: true,
+        },
+        HttpServices {
+            dispatch: registry.clone(),
+            authentication: Arc::new(MultiAuth::default()),
+            endpoint: EndpointId::from_bytes([9; 16]),
+            epoch: epoch.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let stop = CancellationToken::new();
+    let server_task = tokio::spawn(server.serve(stop.clone()));
+
+    // 1. Incremental >128 KiB request (200 KiB via BeginCall + CallData + CallFinish)
+    //    succeeds AND returns a >128 KiB response (320 KiB), followed by a Control reply!
+    let (mut ws, _) = tokio_tungstenite::client_async(
+        mux_ws_request(&origin, address, &epoch),
+        TcpStream::connect(address).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    let large_path = large_spec.call().to_path();
+    let ctrl_path = ctrl_spec.call().to_path();
+    let req_body = vec![0x42_u8; 200 * 1024];
+    let begin_hdr = serde_json::to_vec(&serde_json::json!({
+        "path": large_path,
+        "content_length": req_body.len(),
+    }))
+    .unwrap();
+    ws.send(Message::Binary(
+        encode_mux_frame(MuxFrameKind::BeginCall, 1, &begin_hdr, &req_body[..64 * 1024])
+            .unwrap()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    for chunk in req_body[64 * 1024..].chunks(64 * 1024) {
+        ws.send(Message::Binary(
+            encode_mux_frame(MuxFrameKind::CallData, 1, &[], chunk)
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    }
+    ws.send(Message::Binary(
+        encode_mux_frame(MuxFrameKind::CallFinish, 1, &[], &[])
+            .unwrap()
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    let raw_large = match ws.next().await.unwrap().unwrap() {
+        Message::Binary(b) => b,
+        other => panic!("unexpected ws message: {other:?}"),
+    };
+    let decoded_large = decode_mux_frame(&raw_large).unwrap();
+    assert_eq!(decoded_large.kind, MuxFrameKind::ReplyOk);
+    assert_eq!(decoded_large.mux_id, 1);
+    assert_eq!(decoded_large.binary.len(), 320 * 1024);
+    let meta: serde_json::Value = serde_json::from_slice(decoded_large.json).unwrap();
+    assert_eq!(meta["in_len"], 200 * 1024);
+
+    // Subsequent small Control call on the same socket succeeds cleanly!
+    let ctrl_hdr = serde_json::to_vec(&serde_json::json!({ "path": ctrl_path })).unwrap();
+    ws.send(Message::Binary(
+        encode_mux_frame(MuxFrameKind::OpenCall, 2, &ctrl_hdr, b"{}")
+            .unwrap()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let raw_ctrl = match ws.next().await.unwrap().unwrap() {
+        Message::Binary(b) => b,
+        other => panic!("unexpected ws message: {other:?}"),
+    };
+    let decoded_ctrl = decode_mux_frame(&raw_ctrl).unwrap();
+    assert_eq!(decoded_ctrl.kind, MuxFrameKind::ReplyOk);
+    assert_eq!(decoded_ctrl.mux_id, 2);
+
+    // 2. Single unfragmented frame > 128 KiB is rejected at the transport boundary before admission,
+    //    AND dropping/failing the peer cancels in-flight calls cleanly!
+    let hold_hdr =
+        serde_json::to_vec(&serde_json::json!({ "path": hold_spec.call().to_path() })).unwrap();
+    ws.send(Message::Binary(
+        encode_mux_frame(MuxFrameKind::OpenCall, 3, &hold_hdr, b"{}")
+            .unwrap()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    hold_entered.notified().await;
+
+    let oversized_frame =
+        encode_mux_frame(MuxFrameKind::OpenCall, 4, &begin_hdr, &vec![0u8; 140 * 1024]).unwrap();
+    let _ = ws.send(Message::Binary(oversized_frame.into())).await;
+    // Server must close the socket and cancel the in-flight `HoldRead` call!
+    let closed_or_err = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(msg) = ws.next().await {
+            match msg {
+                Ok(Message::Close(_)) | Err(_) => return true,
+                _ => {}
+            }
+        }
+        true
+    })
+    .await
+    .unwrap();
+    assert!(closed_or_err);
+    drop(ws);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while hold_cancelled.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    stop.cancel();
+    server_task.await.unwrap().unwrap();
+    connection.close().await;
+    registry.close().await;
+}

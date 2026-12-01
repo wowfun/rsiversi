@@ -95,10 +95,12 @@ same Session read lease and fresh `ExecutionLease` check:
   paths outside the workspace. Every page continuation re-verifies the caller's
   Session and execution target grants.
 - `files/search` streams workspace text files up to `64 MiB` and `20,000` files,
-  skipping symlinks and binary or non-UTF-8 content, and returns at most `200`
-  exact line/column match snippets.
+  propagating root enumeration errors, marking skipped descendants as `incomplete`,
+  withholding a file's candidate matches until its full non-NUL UTF-8 classification
+  succeeds, and returning at most `200` exact line/column match snippets.
 - `files/complete-reference` returns at most `20` fuzzy `@file` and `@dir`
-  completions with hidden paths down-ranked. Its bounded directory index cache
+  completions with hidden paths down-ranked, propagating root enumeration errors and
+  reporting `incomplete` when descendant directories exceed enumeration limits. Its bounded directory index cache
   retains at most `16` roots for `2s`, keyed strictly by
   `(ExecutionLocation, provider_generation, canonical_cwd)`, and checks live
   Session and SSH `Use` permissions before consulting any cached entry.

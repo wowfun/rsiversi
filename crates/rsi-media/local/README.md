@@ -28,11 +28,14 @@ namespace pin used by the image publisher below, and never changes permissions.
 
 `LocalAttachmentWriterFactory` (`LocalAttachmentWriter`) publishes verbatim files
 into that same `files/<first two digest characters>/<digest>/<portable filename>`
-namespace via private `.staging/` temporary files in 64 KiB chunks while computing
-SHA-256 incrementally, enforcing a 32 MiB per-file limit and a 2 GiB / 4,096-digest
-store limit, cleaning orphaned `.staging/` files under an exclusive lock at startup
-and immediately unlinking incomplete files on drop or cancellation, then fsyncing
-and atomically hard-linking completed files into place to return `FileRef`.
+namespace via private `.staging/` temporary files, coalescing incoming slices into a
+reusable 512 KiB write buffer and computing SHA-256 on the blocking worker, enforcing
+a 32 MiB per-file limit, a 64-alias limit per digest, and an atomic cross-instance
+2 GiB / 4,096-digest physical store limit (hard-linking additional filename aliases to
+the existing published digest inode), cleaning orphaned `.staging/` files under an
+exclusive lock at startup and immediately unlinking incomplete files on drop or
+cancellation, then fsyncing and atomically hard-linking completed files into place to
+return `FileRef`.
 
 Factory preparation preserves malformed configuration as `MetaError::InvalidInput`
 and reports unavailable native capability as `MetaError::Activation`, the Meta
