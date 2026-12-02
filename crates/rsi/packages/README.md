@@ -35,13 +35,11 @@ The index and expanded
 files together reserve the container's logical byte length once. The materialized payload retains
 its complete PackageLease, so selection changes and GC cannot remove a live tree.
 There is no second expansion cache or installation registry.
-Ordinary acquisition authenticates each bounded retained index against the export's
-commitment. That index owns the expanded files' names, lengths and digests.
-It walks the expanded tree once, matching each
-exact name and type to that header and hashing each file through its retained
-parent directory. A missing, extra, changed or substituted entry fails the
-acquisition. A missing index commitment is inadmissible; no legacy archive fallback
-or in-place object conversion is provided. Windows excludes the filesystem-owned `.rsi-namespace-pin` guard
+Ordinary acquisition validates each package's manifest metadata and admitted
+`payloads/<export>` directory roots in `O(1)` without repeating installation's
+full-tree SHA-256 disk walk. Installation and candidate object reuse verify every
+file's exact length and SHA-256 against the manifest and payload index before
+publishing the immutable object. Windows excludes the filesystem-owned `.rsi-namespace-pin` guard
 of each pinned directory.
 Installation writes in archive order and holds only the current ancestor chain.
 For large payloads, completed files may sync concurrently while the installer
@@ -176,7 +174,7 @@ When that releases an old object, it retries staging once under the same
 writer lease, before the producer's publication check.
 
 Limits are enforced before parsing or allocation: manifests and repository
-payloads at most 1 MiB; at most 128 selected packages, 256 objects, 4,096 files
+payloads at most 1 MiB; at most 4,096 selected packages, 8,192 objects, 4,096 files
 per package, 4 GiB per file and 16 GiB across installed payload files.
 File hashing and copying stream bounded chunks; these disk limits are not
 allocation sizes. The file limit admits ordinary unstripped debug executables,

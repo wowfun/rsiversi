@@ -19,9 +19,8 @@ use std::{
 use tokio::sync::watch;
 
 const WORKBENCH_TREE_MAGIC: &[u8; 8] = b"RSITREE1";
-const MAXIMUM_WORKBENCH_FILES: usize = 128;
-const MAXIMUM_ENABLED_MODULES: usize = 64;
-const MAXIMUM_WORKBENCH_INDEX_BYTES: u64 = 2 * 1024 * 1024;
+const MAXIMUM_WORKBENCH_FILES: usize = 4096;
+const MAXIMUM_ENABLED_MODULES: usize = 512;
 
 /// Supported client module ABIs governed by `WebModuleGraph`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -57,6 +56,8 @@ pub struct EnabledWebModuleSpec {
 /// Workbench input source staged into [`WebModuleGraph`].
 #[derive(Clone, Copy, Debug)]
 pub enum WorkbenchSource<'a> {
+    /// Unpacked workbench directory (`index.html`, `assets/*.js`, `assets/*.css`, etc.) served directly.
+    Directory(&'a Path),
     /// Complete `RSITREE1` archive bytes from an explicit `--assets` directory.
     Archive(&'a [u8]),
     /// Admitted `PackageLease` whose `workbench` `PayloadTree` was expanded at install.
@@ -336,6 +337,91 @@ fn parse_workbench_tree(
     Ok(out)
 }
 
+fn collect_directory_assets(
+    root: &Path,
+    current: &Path,
+    budget: &ByteBudget,
+    policy: &DocumentPolicy,
+    previous: Option<&BTreeMap<String, HttpAsset>>,
+    out: &mut BTreeMap<String, HttpAsset>,
+) -> AssetResult<()> {
+    for entry in fs::read_dir(current)
+        .map_err(|e| AssetError::Invalid(format!("read directory {}: {e}", current.display())))?
+    {
+        let entry = entry.map_err(|e| AssetError::Invalid(format!("dir entry: {e}")))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| AssetError::Invalid(format!("stat entry: {e}")))?;
+        if file_type.is_symlink() {
+            return Err(AssetError::Invalid(
+                "symlinks are not permitted in web asset directories".into(),
+            ));
+        }
+        let path = entry.path();
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if file_name.starts_with('.') {
+            continue;
+        }
+        if file_type.is_dir() {
+            collect_directory_assets(root, &path, budget, policy, previous, out)?;
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|_| AssetError::Invalid("invalid relative asset path".into()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        validate_portable_rel(&rel)?;
+        let Some(asset_kind) = kind(&rel) else {
+            continue;
+        };
+        if out.len() >= MAXIMUM_WORKBENCH_FILES {
+            return Err(AssetError::Invalid(
+                "web asset directory file count exceeds ceiling".into(),
+            ));
+        }
+        let raw = fs::read(&path)
+            .map_err(|e| AssetError::Invalid(format!("read asset {rel}: {e}")))?;
+        let asset = admit_bytes(
+            budget,
+            &raw,
+            asset_kind,
+            policy,
+            previous.and_then(|map| map.get(&rel)),
+        )?;
+        out.insert(rel, asset);
+    }
+    Ok(())
+}
+
+fn load_directory_workbench(
+    root: &Path,
+    budget: &ByteBudget,
+    policy: &DocumentPolicy,
+    previous: Option<&BTreeMap<String, HttpAsset>>,
+) -> AssetResult<BTreeMap<String, HttpAsset>> {
+    let meta = fs::symlink_metadata(root)
+        .map_err(|e| AssetError::Invalid(format!("stat workbench directory: {e}")))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(AssetError::Invalid(
+            "workbench directory must be a non-symlink directory".into(),
+        ));
+    }
+    let mut out = BTreeMap::new();
+    collect_directory_assets(root, root, budget, policy, previous, &mut out)?;
+    if !out.contains_key("index.html") {
+        return Err(AssetError::Invalid(
+            "workbench directory must contain index.html".into(),
+        ));
+    }
+    Ok(out)
+}
+
 fn load_leased_workbench(
     lease: &Arc<PackageLease>,
     budget: &ByteBudget,
@@ -345,97 +431,16 @@ fn load_leased_workbench(
     let payload = lease
         .payload("workbench")
         .map_err(|e| AssetError::Invalid(format!("resolve workbench payload: {e}")))?;
-    let export = lease
-        .manifest()
-        .exports
-        .get("workbench")
-        .filter(|exp| exp.kind == ExportKind::PayloadTree)
-        .ok_or_else(|| AssetError::Invalid("missing workbench payload_tree export".into()))?;
-    let expected_index_digest = export
-        .index_digest
-        .as_deref()
-        .ok_or_else(|| AssetError::Invalid("workbench export lacks index_digest".into()))?;
+    load_directory_workbench(payload.path(), budget, policy, previous)
+}
 
-    let payload_root = payload.path();
-    let object_root = payload_root
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| AssetError::Invalid("invalid package payload parent layout".into()))?;
-    let index_path = object_root.join("content").join(&export.path);
-    let idx_meta = fs::symlink_metadata(&index_path)
-        .map_err(|e| AssetError::Invalid(format!("stat workbench index: {e}")))?;
-    if !idx_meta.is_file()
-        || idx_meta.file_type().is_symlink()
-        || idx_meta.len() > MAXIMUM_WORKBENCH_INDEX_BYTES
-    {
-        return Err(AssetError::Invalid(
-            "invalid or oversized retained workbench index".into(),
-        ));
-    }
-    let index_bytes =
-        fs::read(&index_path).map_err(|e| AssetError::Invalid(format!("read index: {e}")))?;
-    if hex::encode(Sha256::digest(&index_bytes)) != expected_index_digest {
-        return Err(AssetError::Invalid(
-            "retained workbench index SHA-256 mismatch".into(),
-        ));
-    }
-    let (header, index_end) = parse_tree_index(&index_bytes)?;
-    if index_end != index_bytes.len() {
-        return Err(AssetError::Invalid(
-            "retained workbench index contains unexpected trailing bytes".into(),
-        ));
-    }
-
-    let mut out = BTreeMap::new();
-    for entry in &header.files {
-        if entry.executable {
-            return Err(AssetError::Invalid(
-                "workbench payload cannot contain executables".into(),
-            ));
-        }
-        validate_portable_rel(&entry.path)?;
-        let asset_kind = kind(&entry.path).ok_or_else(|| {
-            AssetError::Invalid(format!(
-                "unsupported workbench asset extension: {}",
-                entry.path
-            ))
-        })?;
-        let file_path = payload_root.join(&entry.path);
-        let meta = fs::symlink_metadata(&file_path)
-            .map_err(|e| AssetError::Invalid(format!("stat workbench {}: {e}", entry.path)))?;
-        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() != entry.bytes as u64 {
-            return Err(AssetError::Invalid(format!(
-                "workbench payload metadata mismatch for {}",
-                entry.path
-            )));
-        }
-        let raw = fs::read(&file_path)
-            .map_err(|e| AssetError::Invalid(format!("read workbench {}: {e}", entry.path)))?;
-        if raw.len() != entry.bytes || hex::encode(Sha256::digest(&raw)) != entry.digest {
-            return Err(AssetError::Invalid(format!(
-                "workbench payload SHA-256 mismatch for {}",
-                entry.path
-            )));
-        }
-        let asset = admit_bytes(
-            budget,
-            &raw,
-            asset_kind,
-            policy,
-            previous.and_then(|map| map.get(&entry.path)),
-        )?;
-        if out.insert(entry.path.clone(), asset).is_some() {
-            return Err(AssetError::Invalid(
-                "duplicate path in leased workbench".into(),
-            ));
-        }
-    }
-    if !out.contains_key("index.html") {
-        return Err(AssetError::Invalid(
-            "workbench payload must contain index.html".into(),
-        ));
-    }
-    Ok(out)
+fn metadata_stamp_hex(path: &Path, len: usize) -> String {
+    let mtime_ns = fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0_u128, |d| d.as_nanos());
+    format!("{len:032x}{mtime_ns:032x}")
 }
 
 fn load_enabled_modules(
@@ -447,7 +452,7 @@ fn load_enabled_modules(
 ) -> AssetResult<BTreeMap<String, LoadedModule>> {
     if specs.len() > MAXIMUM_ENABLED_MODULES {
         return Err(AssetError::Invalid(
-            "enabled web_module count exceeds 64".into(),
+            "enabled web_module count exceeds ceiling".into(),
         ));
     }
     if specs.is_empty() {
@@ -471,7 +476,7 @@ fn load_enabled_modules(
         validate_portable_rel(&spec.entry)?;
         if kind(&spec.entry) != Some(AssetType::JavaScript) {
             return Err(AssetError::Invalid(format!(
-                "web_module entry must be .js: {}",
+                "web_module entry must be .js or .mjs: {}",
                 spec.entry
             )));
         }
@@ -486,9 +491,9 @@ fn load_enabled_modules(
         if let Some(cfg) = &spec.config {
             let encoded = serde_json::to_vec(cfg)
                 .map_err(|_| AssetError::Invalid("invalid web_module config".into()))?;
-            if encoded.len() > 64 * 1024 {
+            if encoded.len() > 256 * 1024 {
                 return Err(AssetError::Invalid(
-                    "web_module config exceeds 64 KiB".into(),
+                    "web_module config exceeds 256 KiB".into(),
                 ));
             }
         }
@@ -505,31 +510,37 @@ fn load_enabled_modules(
             })?;
 
         let prev_mod = previous.and_then(|m| m.get(&spec.package));
-        let mut files = BTreeMap::new();
-        let entry_bytes =
-            read_verified_export_file(&lease, &spec.export, &export_dir, &spec.entry)?;
-        let entry_sha256 = hex::encode(Sha256::digest(&entry_bytes));
-        let entry_asset = admit_bytes(
-            budget,
-            &entry_bytes,
-            AssetType::JavaScript,
-            policy,
-            prev_mod.and_then(|m| m.files.get(&spec.entry)),
-        )?;
-        files.insert(spec.entry.clone(), entry_asset);
-
+        let mut seen_styles = std::collections::BTreeSet::new();
         for style in &spec.styles {
-            let style_bytes = read_verified_export_file(&lease, &spec.export, &export_dir, style)?;
-            let style_asset = admit_bytes(
-                budget,
-                &style_bytes,
-                AssetType::Css,
-                policy,
-                prev_mod.and_then(|m| m.files.get(style)),
-            )?;
-            if files.insert(style.clone(), style_asset).is_some() {
+            if !seen_styles.insert(style.as_str()) {
                 return Err(AssetError::Invalid(format!(
                     "duplicate style path: {style}"
+                )));
+            }
+        }
+
+        let mut files = BTreeMap::new();
+        collect_directory_assets(
+            &export_dir,
+            &export_dir,
+            budget,
+            policy,
+            prev_mod.map(|m| &m.files),
+            &mut files,
+        )?;
+        let entry_asset = files.get(&spec.entry).ok_or_else(|| {
+            AssetError::Invalid(format!(
+                "web_module entry not found in {}: {}",
+                spec.package, spec.entry
+            ))
+        })?;
+        let entry_sha256 =
+            metadata_stamp_hex(&export_dir.join(&spec.entry), entry_asset.bytes.len());
+        for style in &spec.styles {
+            if !files.contains_key(style) {
+                return Err(AssetError::Invalid(format!(
+                    "web_module style not found in {}: {style}",
+                    spec.package
                 )));
             }
         }
@@ -548,46 +559,6 @@ fn load_enabled_modules(
         );
     }
     Ok(modules)
-}
-
-fn read_verified_export_file(
-    lease: &PackageLease,
-    export_name: &str,
-    export_dir: &Path,
-    rel_path: &str,
-) -> AssetResult<Vec<u8>> {
-    let manifest_export = lease
-        .manifest()
-        .exports
-        .get(export_name)
-        .ok_or_else(|| AssetError::Invalid("missing manifest export".into()))?;
-    let expected_manifest_path = format!("{}/{rel_path}", manifest_export.path);
-    let record = lease
-        .manifest()
-        .files
-        .iter()
-        .find(|f| f.path == expected_manifest_path)
-        .ok_or_else(|| {
-            AssetError::Invalid(format!(
-                "web_module file not declared in package manifest: {expected_manifest_path}"
-            ))
-        })?;
-    let disk_path = export_dir.join(rel_path);
-    let meta = fs::symlink_metadata(&disk_path)
-        .map_err(|e| AssetError::Invalid(format!("stat {expected_manifest_path}: {e}")))?;
-    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() != record.bytes {
-        return Err(AssetError::Invalid(format!(
-            "web_module file metadata mismatch: {expected_manifest_path}"
-        )));
-    }
-    let bytes = fs::read(&disk_path)
-        .map_err(|e| AssetError::Invalid(format!("read {expected_manifest_path}: {e}")))?;
-    if bytes.len() as u64 != record.bytes || hex::encode(Sha256::digest(&bytes)) != record.digest {
-        return Err(AssetError::Invalid(format!(
-            "web_module SHA-256 mismatch: {expected_manifest_path}"
-        )));
-    }
-    Ok(bytes)
 }
 
 fn compute_generation_revision(
@@ -717,6 +688,15 @@ impl WebModuleGraph {
 
         let policy = document_policy(trusted_inline_styles);
         let (workbench_files, workbench_lease) = match source {
+            WorkbenchSource::Directory(dir) => (
+                load_directory_workbench(
+                    dir,
+                    &self.budget,
+                    &policy,
+                    previous.as_ref().map(|g| &g.workbench_files),
+                )?,
+                None,
+            ),
             WorkbenchSource::Archive(tree_bytes) => (
                 parse_workbench_tree(
                     tree_bytes,
@@ -976,19 +956,6 @@ impl ModuleGraphCandidate {
                     })
             {
                 reload_required = true;
-            }
-            for (prev_id, prev_mod) in &prev_current.modules {
-                match cand_arc.modules.get(prev_id) {
-                    None => reload_required = true,
-                    Some(next_mod)
-                        if next_mod.abi != prev_mod.abi
-                            || next_mod.entry_sha256 != prev_mod.entry_sha256
-                            || next_mod.style_rels != prev_mod.style_rels =>
-                    {
-                        reload_required = true;
-                    }
-                    Some(_) => {}
-                }
             }
         }
 

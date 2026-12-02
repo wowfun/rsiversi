@@ -32,12 +32,13 @@ The headless core does not depend on either runtime.
 
 The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) is independent of
 the application transport. Tauri grants only its single product command, to the main
-window and the loopback Origin chosen for this attachment. Navigation
-admits that root (`/`), the authenticated workbench document (`/document/`), and the two same-Origin sandbox preview bootstrap paths;
-WebKit applies this navigation gate to child frames too. Tauri capabilities apply to the Origin, not a document path. Preview documents
-have an opaque Origin enforced by their HTTP sandbox CSP, which denies native IPC
-and parent-document access. That mandatory CSP and the opaque-frame channel own preview
-isolation. Each
+window and the loopback Origin chosen for this attachment. Navigation admits
+same-Origin application paths and query parameters without embedded URL
+credentials; WebKit applies this navigation gate to child frames too. Tauri
+capabilities apply to the Origin, not a document path. Preview documents
+(`/preview-local.html` and `/preview-online.html`) have an opaque Origin enforced
+by their HTTP sandbox CSP and are explicitly excluded from `admits_root` native
+bridge admission. Each
 request also checks the main window, current URL and generated descriptor.
 At most eight native requests run concurrently; excess requests fail with a busy
 diagnostic before admission, including export chunks.
@@ -59,7 +60,7 @@ watchdog deadline.
 Window-manager close, Host listener loss, and the document’s Close action settle
 active workbench requests, then acknowledge native close. A failed document can acknowledge once cleanup settles; an unresponsive
 document reports a timeout and drains native work before exit.
-Clipboard authority is write-only, with a 64 KiB UTF-8 bound.
+Clipboard authority is write-only, with a 16 MiB UTF-8 bound matching the native bridge request limit.
 
 The native build embeds `icons/icon.ico`; `icons/icon.png` contains the same
 artwork. The [Web logo](../web/public/logo.svg) is the artwork source. To

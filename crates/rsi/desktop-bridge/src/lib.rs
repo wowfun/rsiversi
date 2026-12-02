@@ -6,10 +6,10 @@ use rsi_api_protocol::ProtocolDescriptor;
 use rsi_session_protocol::export::ExportEvent;
 use serde::{Deserialize, Serialize};
 
-/// Includes worst-case JSON escaping for one 64 KiB export chunk.
-pub const MAX_REQUEST: usize = 512 * 1024;
+/// Maximum JSON request payload over the Desktop native bridge.
+pub const MAX_REQUEST: usize = 16 * 1024 * 1024;
 /// Maximum UTF-8 clipboard content.
-pub const MAX_CLIPBOARD: usize = 64 * 1024;
+pub const MAX_CLIPBOARD: usize = 16 * 1024 * 1024;
 
 /// Exact interface offered by this native bridge.
 pub fn protocol_descriptor() -> ProtocolDescriptor {

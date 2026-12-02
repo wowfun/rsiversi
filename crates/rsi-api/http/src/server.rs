@@ -674,8 +674,7 @@ fn request_content_type(headers: &http::HeaderMap) -> Result<Option<&str>> {
     if !matches!(
         content_type,
         Some("application/json" | "application/octet-stream")
-    ) || one(headers, "content-encoding")?.is_some()
-    {
+    ) {
         return Err(ApiError::Invalid("unsupported request encoding".into()));
     }
     Ok(content_type)

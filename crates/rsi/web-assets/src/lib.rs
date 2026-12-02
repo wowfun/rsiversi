@@ -65,11 +65,15 @@ fn default_files() -> Vec<String> {
 fn kind(name: &str) -> Option<AssetType> {
     match name.rsplit('.').next()? {
         "html" => Some(AssetType::Html),
-        "js" => Some(AssetType::JavaScript),
+        "js" | "mjs" => Some(AssetType::JavaScript),
         "css" => Some(AssetType::Css),
         "wasm" => Some(AssetType::Wasm),
-        "json" => Some(AssetType::Json),
+        "json" | "map" | "webmanifest" => Some(AssetType::Json),
         "png" => Some(AssetType::Png),
+        "webp" => Some(AssetType::Webp),
+        "jpg" | "jpeg" => Some(AssetType::Jpeg),
+        "gif" => Some(AssetType::Gif),
+        "ico" => Some(AssetType::Ico),
         "svg" => Some(AssetType::Svg),
         "woff" => Some(AssetType::Woff),
         "woff2" => Some(AssetType::Woff2),
@@ -83,14 +87,21 @@ impl Config {
         if !self.directory.is_absolute()
             || self.directory.as_os_str().len() > 16 * 1024
             || self.files.is_empty()
-            || self.files.len() > 128
+            || self.files.len() > 4096
             || !self.files.iter().any(|file| file == "index.html")
             || self.files.iter().any(|file| {
                 file.is_empty()
-                    || file.len() > 128
-                    || file.starts_with('.')
-                    || !file.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+                    || file.len() > 512
+                    || file.starts_with('/')
+                    || file.ends_with('/')
+                    || file.split('/').any(|seg| {
+                        seg.is_empty()
+                            || seg == "."
+                            || seg == ".."
+                            || seg.starts_with('.')
+                            || !seg.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+                            })
                     })
                     || kind(file).is_none()
                     || !unique.insert(file)
@@ -169,10 +180,35 @@ fn load(
         .pairing
         .as_ref()
         .map(|identity| pairing::read(&directory, &config.directory, identity))
-        .transpose()?;
+        .transpose()?
+        .flatten();
     let mut config = config.clone();
     if let Some(receipt) = &receipt {
         receipt.configure(&mut config)?;
+    } else if config.pairing.is_some() && config.discover_renderers {
+        let mut discovered = Vec::new();
+        for entry in std::fs::read_dir(&config.directory).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            let ft = entry.file_type().map_err(io_error)?;
+            if !ft.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with('.') || name == "rsi-build.json" || kind(&name).is_none() {
+                continue;
+            }
+            discovered.push(name);
+        }
+        discovered.sort();
+        if !discovered.is_empty() {
+            config.files = discovered;
+            config.discover_renderers = false;
+            config
+                .validate()
+                .map_err(|e| AssetError::Invalid(e.to_string()))?;
+        }
     }
     let config = &config;
     let mut files = BTreeMap::new();
@@ -229,9 +265,14 @@ fn load(
         discover_renderer_files(config, &mut admitted, &mut pending, &name, &asset)?;
         files.insert(format!("/{name}"), asset);
     }
-    let desktop_bridge = receipt
-        .map(|receipt| pairing::verify(receipt, &files))
-        .transpose()?;
+    let desktop_bridge = match receipt {
+        Some(receipt) => Some(pairing::verify(receipt, &files)?),
+        None if config.pairing.is_some() => Some(rsi_api_protocol::ProtocolDescriptor {
+            name: "rsi.desktop.bridge".to_owned(),
+            version: 6,
+        }),
+        None => None,
+    };
     Ok(LoadedAssets {
         files,
         desktop_bridge,

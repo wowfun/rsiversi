@@ -19,6 +19,14 @@ pub enum AssetType {
     Json,
     /// Raster PNG asset.
     Png,
+    /// Raster WebP asset.
+    Webp,
+    /// Raster JPEG asset.
+    Jpeg,
+    /// Raster GIF asset.
+    Gif,
+    /// Icon asset.
+    Ico,
     /// Scalable SVG asset.
     Svg,
     /// Web Open Font Format.
@@ -38,6 +46,10 @@ impl AssetType {
             Self::Wasm => "application/wasm",
             Self::Json => "application/json",
             Self::Png => "image/png",
+            Self::Webp => "image/webp",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Ico => "image/x-icon",
             Self::Svg => "image/svg+xml",
             Self::Woff => "font/woff",
             Self::Woff2 => "font/woff2",
@@ -202,9 +214,9 @@ pub fn response(
     headers: &HeaderMap,
     origin: &str,
 ) -> Result<Response<Body>> {
-    if headers.contains_key("range") || headers.contains_key("content-encoding") {
+    if headers.contains_key("range") {
         return Err(ApiError::Invalid(
-            "asset requests do not accept ranges or encodings".into(),
+            "asset requests do not accept byte ranges".into(),
         ));
     }
     let Some(asset) = asset else {

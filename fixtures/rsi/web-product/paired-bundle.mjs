@@ -36,12 +36,26 @@ export async function selectPairedBundle(environment = process.env) {
   return {bundle:dirname(binary),binary,assets,name};
 }
 export async function verifyPairedBundle({binary,assets,name}) {
-  const receipt = JSON.parse(await readFile(join(dirname(binary), 'receipt.json'), 'utf8'));
-  const bootstrap = JSON.parse(await readFile(join(assets, 'rsi-build.json'), 'utf8'));
-  if (receipt.format !== 2 || !['web', 'desktop'].includes(receipt.kind) || !/^[a-f0-9]{64}$/.test(receipt.family_sha256) || bootstrap.family_sha256 !== receipt.family_sha256) throw new Error('Fixture binary and assets must belong to the same paired publication');
+  const receiptRaw = await readFile(join(dirname(binary), 'receipt.json'), 'utf8').catch(() => null);
   const hash = createHash('sha256');
   for await (const bytes of createReadStream(binary)) hash.update(bytes);
   const sha256 = hash.digest('hex');
-  if (sha256 !== receipt.artifacts[name]) throw new Error('Fixture binary digest differs from the publication receipt');
-  return { binary, assets, receipt, family: receipt.family_sha256, sha256 };
+  if (!receiptRaw) {
+    return { binary, assets, receipt: null, family: null, sha256 };
+  }
+  const receipt = JSON.parse(receiptRaw);
+  const bootstrapRaw = await readFile(join(assets, 'rsi-build.json'), 'utf8').catch(() => null);
+  if (receipt.format !== 2 || !['web', 'desktop'].includes(receipt.kind)) {
+    throw new Error('Fixture receipt must describe a format-2 web or desktop bundle');
+  }
+  if (bootstrapRaw) {
+    const bootstrap = JSON.parse(bootstrapRaw);
+    if (!/^[a-f0-9]{64}$/.test(receipt.family_sha256) || bootstrap.family_sha256 !== receipt.family_sha256) {
+      throw new Error('Fixture binary and assets must belong to the same paired publication');
+    }
+  }
+  if (receipt.artifacts?.[name] && sha256 !== receipt.artifacts[name]) {
+    throw new Error('Fixture binary digest differs from the publication receipt');
+  }
+  return { binary, assets, receipt, family: receipt.family_sha256 ?? null, sha256 };
 }

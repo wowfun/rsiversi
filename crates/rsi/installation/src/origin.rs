@@ -1,4 +1,4 @@
-use crate::{Layout, Result, error, filesystem as fs};
+use crate::{Layout, Result, error};
 use rsi_service_host::InstallationOrigin;
 use std::path::Path;
 
@@ -7,8 +7,11 @@ pub fn current() -> Result<Option<InstallationOrigin>> {
     for_executable(&std::env::current_exe()?)
 }
 
-/// Resolves the installation that recorded this executable.
+/// Resolves the installation that recorded this executable via O(1) layout metadata.
 pub fn for_executable(executable: &Path) -> Result<Option<InstallationOrigin>> {
+    if executable.file_name().is_none_or(|name| name != crate::record::CORE) {
+        return Ok(None);
+    }
     let Some(bin) = executable
         .parent()
         .filter(|dir| dir.file_name().is_some_and(|name| name == "bin"))
@@ -22,8 +25,9 @@ pub fn for_executable(executable: &Path) -> Result<Option<InstallationOrigin>> {
     let Some(record) = layout.record()? else {
         return Ok(None);
     };
-    if record.core != fs::digest_file(fs::source(executable)?)? {
-        return Err(error("installation origin does not match this executable"));
+    let meta = std::fs::symlink_metadata(executable)?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(error("installed core executable must be a nonempty regular file"));
     }
     let origin = InstallationOrigin {
         id: record.id,

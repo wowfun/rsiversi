@@ -292,8 +292,9 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     // Release Gen 1 lease; now `retiring` slot is free while `lease2` pins Gen 2 (`pkg.enabled` + `pkg.cjs`).
     drop(lease1);
 
-    // 4. Disable `pkg.enabled` (which has already been executed) and uninstall it from PackageStore:
-    //    - Publishing Gen 3 sets `reload_required == true`!
+    // 4. Disable `pkg.enabled` and uninstall it from PackageStore:
+    //    - Publishing Gen 3 keeps `reload_required == false` for live in-place hot-disposal!
+    //    - Changing `trusted_inline_styles` document CSP sets `reload_required == true`!
     //    - While `lease2` is alive, `PackageStore::collect()` CANNOT reclaim `pkg.enabled`!
     //    - Dropping `lease2` releases the `PackageLease` so `PackageStore::collect()` reclaims `pkg.enabled`!
     let pub3 = graph
@@ -307,8 +308,8 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         .publish(Some(&pub2.revision))
         .unwrap();
     assert!(
-        pub3.reload_required,
-        "disabling an executed web_module must set reload_required = true"
+        !pub3.reload_required,
+        "disabling a web_module hot-disposes in place without requiring full page reload"
     );
 
     store.uninstall(&["pkg.enabled".into()]).unwrap();
@@ -519,8 +520,8 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         "LeasedPackage workbench must serve unpacked payload files directly"
     );
 
-    // Reordering `[a.css, b.css]` -> `[b.css, a.css]` must produce a distinct revision AND set transition `reload_required == true`,
-    // while a freshly served `/document/` boot manifest still has `reload_required == false`!
+    // Reordering `[a.css, b.css]` -> `[b.css, a.css]` must produce a distinct revision with live hot-swap (`reload_required == false`),
+    // while changing `trusted_inline_styles` sets `reload_required == true` on the transition and keeps `reload_required == false` on fresh `/document/` HTML!
     let spec_ba = EnabledWebModuleSpec {
         styles: vec!["b.css".into(), "a.css".into()],
         ..spec_ab
@@ -539,10 +540,59 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         pub_ab.revision, pub_ba.revision,
         "stylesheet cascade reorder must change generation revision"
     );
-    assert!(pub_ba.reload_required);
+    assert!(!pub_ba.reload_required);
+    let pub_policy = graph
+        .stage_workbench(
+            WorkbenchSource::LeasedPackage(&web_lease),
+            Some(&store),
+            std::slice::from_ref(&spec_ba),
+            true,
+        )
+        .unwrap()
+        .publish(Some(&pub_ba.revision))
+        .unwrap();
+    assert!(
+        pub_policy.reload_required,
+        "document CSP change (trusted_inline_styles) must set reload_required = true"
+    );
     let fresh_boot = graph.boot_manifest(&bridge).unwrap();
     assert!(
         !fresh_boot.reload_required,
         "freshly served HTML boot manifest must have reload_required = false to prevent infinite reload loops"
+    );
+
+    // Verify open directory workbench (`WorkbenchSource::Directory`) serves nested ES modules without RSITREE1!
+    let open_dir = temp.path().join("open-document");
+    std::fs::create_dir_all(open_dir.join("plugins")).unwrap();
+    std::fs::write(
+        open_dir.join("index.html"),
+        b"<!doctype html><html><head></head><body><script type=\"module\" src=\"/document/main.js\"></script></body></html>",
+    )
+    .unwrap();
+    std::fs::write(
+        open_dir.join("main.js"),
+        b"import './plugins/view.js';\n",
+    )
+    .unwrap();
+    std::fs::write(
+        open_dir.join("plugins/view.js"),
+        b"export const ok = true;\n",
+    )
+    .unwrap();
+    let dir_graph = Arc::new(WebModuleGraph::with_budget(
+        ByteBudget::new(1024 * 1024).unwrap(),
+    ));
+    let pub_dir = dir_graph
+        .stage_workbench(WorkbenchSource::Directory(&open_dir), None, &[], false)
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    assert!(!pub_dir.reload_required);
+    assert!(
+        dir_graph
+            .get_asset("/document/plugins/view.js")
+            .unwrap()
+            .is_some(),
+        "WorkbenchSource::Directory must serve nested ES modules directly without RSITREE1"
     );
 }

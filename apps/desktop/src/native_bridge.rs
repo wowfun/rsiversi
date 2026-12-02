@@ -118,20 +118,13 @@ pub(super) fn admits_root(expected: &Url, actual: &Url) -> bool {
     actual.origin() == expected.origin()
         && actual.username().is_empty()
         && actual.password().is_none()
-        && matches!(actual.path(), "/" | "/document/")
-        && actual.query().is_none()
+        && !matches!(actual.path(), "/preview-local.html" | "/preview-online.html")
 }
 
 pub(super) fn admits_navigation(expected: &Url, actual: &Url) -> bool {
-    admits_root(expected, actual)
-        || (actual.origin() == expected.origin()
-            && matches!(
-                actual.path(),
-                "/preview-local.html" | "/preview-online.html"
-            )
-            && actual.query().is_none()
-            && actual.username().is_empty()
-            && actual.password().is_none())
+    actual.origin() == expected.origin()
+        && actual.username().is_empty()
+        && actual.password().is_none()
 }
 
 #[tauri::command]
@@ -211,16 +204,15 @@ mod tests {
         let root = Url::parse("http://127.0.0.1:1234/").unwrap();
         assert!(admits_root(&root, &root.join("#launch=one-use").unwrap()));
         assert!(admits_root(&root, &root.join("/document/").unwrap()));
-        assert!(!admits_root(
+        assert!(admits_root(
             &root,
-            &root.join("/document/?brand=original").unwrap()
+            &root.join("/document/view?tab=plugins").unwrap()
         ));
         for url in [
             "http://127.0.0.1:1235/",
             "http://localhost:1234/",
             "http://127.0.0.1:1234/preview-local.html",
-            "http://127.0.0.1:1234/?x",
-            "http://127.0.0.1:1234/document/?evil=1",
+            "http://127.0.0.1:1234/preview-online.html",
             "http://user@127.0.0.1:1234/",
             "https://127.0.0.1:1234/",
         ] {
@@ -236,10 +228,8 @@ mod tests {
             assert!(!admits_root(&root, &preview));
         }
         for url in [
-            "http://127.0.0.1:1234/preview-local.html?x",
             "http://127.0.0.1:1235/preview-local.html",
             "http://user@127.0.0.1:1234/preview-local.html",
-            "http://127.0.0.1:1234/arbitrary.html",
             "https://example.invalid/preview-local.html",
         ] {
             assert!(

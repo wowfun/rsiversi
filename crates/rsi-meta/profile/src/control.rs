@@ -55,9 +55,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(not(target_family = "wasm"))]
-const WATCH_INTERVAL: Duration = Duration::from_millis(100);
-#[cfg(not(target_family = "wasm"))]
-const FULL_CONTENT_AUDIT_TICKS: usize = 50;
+const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 #[cfg(not(target_family = "wasm"))]
 const MINIMUM_AUTOMATIC_RELOAD_BACKOFF: Duration = Duration::from_secs(1);
 #[cfg(not(target_family = "wasm"))]
@@ -1620,7 +1618,6 @@ impl Controller {
 
     #[cfg(not(target_family = "wasm"))]
     async fn poll_sources(self: &Arc<Self>, mut stop: watch::Receiver<bool>) {
-        let mut ticks_since_content_audit = 0_usize;
         let mut policy = self.source_watch.subscribe();
         loop {
             if *stop.borrow() {
@@ -1647,7 +1644,6 @@ impl Controller {
             }
             tokio::select! {
                 _ = policy.changed() => {
-                    ticks_since_content_audit = 0;
                     if !self.source_watch.enabled() { self.dirty.store(false, Ordering::Release); }
                 }
                 changed = stop.changed() => {
@@ -1656,14 +1652,6 @@ impl Controller {
                     }
                 }
                 () = self.execution.sleep(WATCH_INTERVAL), if enabled => {
-                    ticks_since_content_audit = ticks_since_content_audit
-                        .checked_add(1)
-                        .unwrap_or(FULL_CONTENT_AUDIT_TICKS);
-                    let force_periodic_audit =
-                        ticks_since_content_audit >= FULL_CONTENT_AUDIT_TICKS;
-                    if force_periodic_audit {
-                        ticks_since_content_audit = 0;
-                    }
                     let baseline = {
                         self.state.lock().expect("Profile state poisoned")
                             .as_ref().map(|state| {
@@ -1680,7 +1668,7 @@ impl Controller {
                         WatchPlan::probe(
                             &probed_plan,
                             &limits,
-                            force_periodic_audit || was_faulted,
+                            was_faulted,
                         )
                     }).await;
                     match current {

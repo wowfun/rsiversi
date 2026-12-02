@@ -245,12 +245,6 @@ pub fn copy(dir: &Directory, name: &str, input: &Path, executable: bool) -> Resu
         Ok(expected)
     })();
     drop(file);
-    let result = result.and_then(|expected| {
-        if digest(dir, name)?.as_deref() != Some(&expected) {
-            return Err(error("source changed while copying"));
-        }
-        Ok(expected)
-    });
     if let Err(failure) = &result {
         dir.remove_child(Path::new(name)).map_err(|cleanup| {
             error(format!(

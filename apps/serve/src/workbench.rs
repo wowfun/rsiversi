@@ -78,7 +78,10 @@ impl WorkbenchDocumentHandler {
             }
             RetainedWorkbenchInput::Package(lease)
         } else if let Some(dir) = assets_dir {
-            if read_directory_workbench_tree(dir)?.is_none() {
+            let doc_dir = dir.join("document");
+            let has_doc_dir = fs::symlink_metadata(&doc_dir)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir());
+            if !has_doc_dir && read_directory_workbench_tree(dir)?.is_none() {
                 return Ok(None);
             }
             RetainedWorkbenchInput::Directory(dir.to_path_buf())
@@ -154,12 +157,20 @@ impl WorkbenchDocumentHandler {
 
         let expected_prev = self.graph.current().map(|c| c.revision().to_owned());
         let archive_buf;
+        let doc_dir;
         let source = match &candidate_input {
             RetainedWorkbenchInput::Package(lease) => WorkbenchSource::LeasedPackage(lease),
             RetainedWorkbenchInput::Directory(dir) => {
-                archive_buf = read_directory_workbench_tree(dir)?
-                    .ok_or_else(|| format!("missing workbench.tree in {}", dir.display()))?;
-                WorkbenchSource::Archive(&archive_buf)
+                doc_dir = dir.join("document");
+                if fs::symlink_metadata(&doc_dir)
+                    .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+                {
+                    WorkbenchSource::Directory(&doc_dir)
+                } else {
+                    archive_buf = read_directory_workbench_tree(dir)?
+                        .ok_or_else(|| format!("missing document/ or workbench.tree in {}", dir.display()))?;
+                    WorkbenchSource::Archive(&archive_buf)
+                }
             }
         };
 

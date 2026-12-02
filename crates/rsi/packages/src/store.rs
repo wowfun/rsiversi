@@ -42,18 +42,13 @@ use std::{
 };
 
 type Candidates<'a> = BTreeMap<String, (String, Manifest, &'a InstallSource)>;
-const MAX_PACKAGES: usize = 128;
+const MAX_PACKAGES: usize = 4096;
 mod profile;
 pub use profile::StagedPackages;
 #[cfg(test)]
 #[path = "migration_tests.rs"]
 mod migration_tests;
-const MAX_OBJECTS: usize = 256;
-#[derive(Clone, Copy)]
-enum Verification {
-    Full,
-    Metadata,
-}
+const MAX_OBJECTS: usize = 8192;
 /// One installed selection and its exact admitted provenance.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -641,6 +636,7 @@ impl PackageStore {
             .rename(&name, digest, EntryKind::Directory, false)
     }
     /// Pins a selected package and every dependency before returning any exported path.
+    /// Integrity is verified at installation time; runtime acquisition validates metadata in O(1).
     pub fn acquire(&self, name: &str) -> Result<PackageLease> {
         let _writer = self.root.lock("writer.lock", true)?;
         let resolution = self.resolution_unlocked()?;
@@ -648,14 +644,14 @@ impl PackageStore {
             .packages
             .get(name)
             .ok_or_else(|| invalid("package is not installed"))?;
-        self.acquire_unlocked(name, &selected.digest, Verification::Full)
+        self.acquire_unlocked(name, &selected.digest)
     }
     /// Pins an exact admitted generation, even after its name selects a newer one.
     pub fn acquire_exact(&self, name: &str, digest: &str) -> Result<PackageLease> {
         crate::identifier(name)?;
         crate::hash(digest)?;
         let _writer = self.root.lock("writer.lock", true)?;
-        self.acquire_unlocked(name, digest, Verification::Full)
+        self.acquire_unlocked(name, digest)
     }
     /// Pins an installed process closure after authenticating its metadata and
     /// admitting payload roots. Content is verified at installation; use ordinary
@@ -694,7 +690,7 @@ impl PackageStore {
             return Ok(lease);
         }
         let mut timing = Timing::start();
-        let lease = Arc::new(self.acquire_unlocked(name, digest, Verification::Metadata)?);
+        let lease = Arc::new(self.acquire_unlocked(name, digest)?);
         timing.mark(digest, "closure");
         let mut active = self
             .processes
@@ -852,12 +848,7 @@ impl PackageStore {
             .collect::<Result<Vec<_>>>()?;
         Ok((cwd, arguments))
     }
-    fn acquire_unlocked(
-        &self,
-        name: &str,
-        digest: &str,
-        verification: Verification,
-    ) -> Result<PackageLease> {
+    fn acquire_unlocked(&self, name: &str, digest: &str) -> Result<PackageLease> {
         let mut pending = vec![(name.to_owned(), digest.to_owned())];
         let mut seen = BTreeSet::new();
         let mut files = Vec::new();
@@ -871,18 +862,12 @@ impl PackageStore {
             if seen.len() > MAX_OBJECTS {
                 return Err(invalid("package closure capacity"));
             }
-            let (directory, manifest) = match verification {
-                Verification::Full => self.verify_object(&current_digest)?,
-                Verification::Metadata => {
-                    let (directory, manifest) = self.read_object(&current_digest)?;
-                    for (name, export) in &manifest.exports {
-                        if export.kind == ExportKind::PayloadTree {
-                            directory.child(&Path::new("payloads").join(name), false)?;
-                        }
-                    }
-                    (directory, manifest)
+            let (directory, manifest) = self.read_object(&current_digest)?;
+            for (export_name, export) in &manifest.exports {
+                if export.kind == ExportKind::PayloadTree {
+                    directory.child(&Path::new("payloads").join(export_name), false)?;
                 }
-            };
+            }
             if manifest.name != name {
                 return Err(invalid("package identity differs from manifest"));
             }

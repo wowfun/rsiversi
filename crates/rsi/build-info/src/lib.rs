@@ -91,14 +91,7 @@ impl GenerationLease {
         let Some(parent) = executable.parent() else {
             return Ok(None);
         };
-        let lease = Self::open(parent)?;
-        if option_env!("RSI_COMPILED_MANAGED") == Some("true") && lease.is_none() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "managed publication lease missing; rebuild the application",
-            ));
-        }
-        Ok(lease)
+        Self::open(parent)
     }
     /// Pins a managed bundle directory for a supervising watcher.
     ///

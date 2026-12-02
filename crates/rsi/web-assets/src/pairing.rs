@@ -139,15 +139,13 @@ impl ApplicationDiagnostic for PairedWebAssetsFactory {
 #[async_trait]
 impl PluginFactory for PairedWebAssetsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let family = self.family.ok_or_else(|| {
-            self.diagnosed(format!(
-                "Web pairing: native executable has no build family. {REBUILD}"
-            ))
-        })?;
         let mut config: Config = serde_json::from_value(desired.clone())
             .map_err(|_| self.diagnosed("invalid Web assets configuration"))?;
         config.validate().map_err(|e| self.diagnosed(e))?;
-        config.pairing = Some(Identity::Exact(family.to_owned()));
+        config.pairing = Some(match self.family {
+            Some(family) => Identity::Exact(family.to_owned()),
+            None => Identity::Internal,
+        });
         config.discover_renderers = desired.get("files").is_none();
         Ok(PreparedActivation::with_state(
             ConfigValue::Null,
@@ -167,10 +165,13 @@ pub(super) fn read(
     directory: &AssetDirectory,
     path: &Path,
     identity: &Identity,
-) -> AssetResult<Receipt> {
+) -> AssetResult<Option<Receipt>> {
     let failure = |detail: String| AssetError::Invalid(format!("Web bundle: {detail}. {REBUILD}"));
-    let file = open_file(directory, path, RECEIPT)
-        .map_err(|_| failure(format!("missing or unreadable {RECEIPT}")))?;
+    let file = match open_file(directory, path, RECEIPT) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(failure(format!("missing or unreadable {RECEIPT}"))),
+    };
     let info = file
         .metadata()
         .map_err(|_| failure("cannot inspect receipt".into()))?;
@@ -205,7 +206,7 @@ pub(super) fn read(
     if matches!(identity, Identity::Exact(_)) && receipt.native_bootstrap().is_empty() {
         return Err(failure("expected a native bootstrap receipt".into()));
     }
-    Ok(receipt)
+    Ok(Some(receipt))
 }
 
 pub(super) fn verify(

@@ -6,15 +6,15 @@ it never redirects those operations to a colliding parent service registration.
 
 ## Resident product listeners
 
-Serve natively hosts the RSIversi browser workbench (`workbench.tree`),
+Serve natively hosts the RSIversi browser workbench (`document/` or `workbench`),
 [`WebModuleGraph`](../../crates/rsi/web-assets/README.md) (`/document/` and
 `/document/modules/<revision>/...`), `/api/v2/*` HTTP operations, `/api/v2/mux`
 binary WebSocket multiplexing, `POST /api/v2/media/publish-file` streaming file
 uploads, and optional [`PluginHttpIngress`](../../crates/rsi/plugin-host/README.md)
-(`/plugins-http/...`) directly inside `rsi` / `rsi.exe` using the verified
-`workbench` payload bundled with the selected Web assets. If the selected Web
+(`/plugins-http/...`) directly inside `rsi` / `rsi.exe` using the open `<assets>/document/`
+tree or leased `workbench` payload bundled with the selected Web assets. If the selected Web
 source has neither an explicit custom `rsi.web.application` owning `/document`
-nor a verified `workbench.tree` bundle, listener activation fails before issuing
+nor a workbench asset tree, listener activation fails before issuing
 launch tickets or reporting ready. Native HTTP, WebSocket and plugin-forwarded
 routes preserve the caller's actual authenticated device and revocation lifetime
 alongside the shared Session principal: owner, configuration, credential and
@@ -67,10 +67,8 @@ HTTP Origin and TLS policy remain unchanged.
 An Application Profile may configure `rsi.application.web` with
 `assets = { kind = "package", package = "NAME", export = "EXPORT" }` (or an
 explicit absolute directory). The resident listener acquires and retains the
-selected package closure. Package-backed listener creation has a five-minute
-readiness deadline for complete archive and expanded-tree verification; other
-Web control commands retain the thirty-second deadline. No hash, file-type or
-path check is skipped when starting a listener. An invocation's `--assets` and
+selected package closure using `O(1)` metadata validation under the shared
+thirty-second Web control readiness deadline. An invocation's `--assets` and
 configured assets are mutually exclusive. Port and browser-opening options
 remain invocation-owned.
 

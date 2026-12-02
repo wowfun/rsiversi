@@ -544,8 +544,13 @@ fn launch_provenance_validates_the_selected_source_artifact() {
     let origin = crate::origin::for_executable(&executable).unwrap().unwrap();
     assert_eq!(origin.prefix, f.layout.prefix);
     assert_eq!(origin.id, f.layout.record().unwrap().unwrap().id);
-    std::fs::write(executable, "unrecorded replacement").unwrap();
+    std::fs::write(&executable, "").unwrap();
     assert!(crate::origin::for_executable(&f.layout.target(Role::Core)).is_err());
+    assert!(
+        crate::origin::for_executable(&f.layout.bin.join("other-tool"))
+            .unwrap()
+            .is_none()
+    );
     assert!(
         crate::origin::for_executable(&f.input("unowned-copy"))
             .unwrap()

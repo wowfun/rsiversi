@@ -64,14 +64,20 @@ impl ByteBudget {
     pub fn copy(&self, source: &[u8]) -> Result<RetainedBytes> {
         self.reserve(source.len())?.copy(source)
     }
-    /// Counts, reserves and encodes JSON without a speculative payload allocation.
+    /// Encodes JSON in a single bounded pass without a counting dry-run.
     pub fn encode<T: Serialize + ?Sized>(
         &self,
         value: &T,
         maximum: usize,
     ) -> Result<RetainedBytes> {
-        self.reserve(measure_json(value, maximum)?)?
-            .encode_admitted(value)
+        let mut writer = AccumulatorWriter {
+            accumulator: ByteAccumulator::new(self, maximum)?,
+            error: None,
+        };
+        if let Err(err) = serde_json::to_writer(&mut writer, value) {
+            return Err(writer.error.take().unwrap_or_else(|| ApiError::Invalid(err.to_string())));
+        }
+        writer.accumulator.finish_compact()
     }
 }
 
@@ -241,20 +247,15 @@ impl ByteReservation {
             None,
         ))
     }
-    /// Encodes within an already admitted maximum, then retains its exact byte charge.
+    /// Encodes within an already admitted maximum in a single pass, then retains its exact byte charge.
     pub fn encode<T: Serialize + ?Sized>(mut self, value: &T) -> Result<RetainedBytes> {
-        self.shrink(measure_json(value, self.bytes)?)?;
-        self.encode_admitted(value)
-    }
-    fn encode_admitted<T: Serialize + ?Sized>(mut self, value: &T) -> Result<RetainedBytes> {
         let mut writer = Encoder {
-            bytes: Vec::with_capacity(self.bytes),
+            bytes: Vec::new(),
             maximum: self.bytes,
         };
         serde_json::to_writer(&mut writer, value)
             .map_err(|error| ApiError::Invalid(error.to_string()))?;
-        // Keep the reservation for the retained allocation, including unused capacity.
-        // Exact measurement in ByteBudget::encode normally makes these equal.
+        writer.bytes.shrink_to_fit();
         self.shrink(writer.bytes.capacity())?;
         let capacity = writer.bytes.capacity();
         Ok(RetainedBytes(
@@ -529,6 +530,22 @@ impl Write for Counter {
             .checked_add(bytes.len())
             .filter(|next| *next <= self.maximum)
             .ok_or_else(|| io::Error::other("encoded API payload exceeds its bound"))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+struct AccumulatorWriter {
+    accumulator: ByteAccumulator,
+    error: Option<ApiError>,
+}
+impl Write for AccumulatorWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Err(err) = self.accumulator.append(bytes) {
+            self.error = Some(err);
+            return Err(io::Error::other("API payload encoding failed"));
+        }
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {

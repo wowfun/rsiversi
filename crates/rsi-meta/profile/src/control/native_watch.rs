@@ -86,23 +86,22 @@ impl WatchPlan {
     }
 
     pub(super) fn establish(candidate: &ProfileCandidate, limits: &ProfileLimits) -> Result<Self> {
-        // Source/edit admission still fences compilation races when observation is disabled.
+        if candidate.watch_paths().is_empty() {
+            return Ok(Self {
+                fingerprints: BTreeMap::new(),
+                stamps: BTreeMap::new(),
+            });
+        }
         let sources = candidate
             .source_fingerprints
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        let mut plan = Self::capture(&sources, limits)?;
-        if plan.fingerprints != candidate.source_fingerprints {
-            return Err(ProfileError::Source {
-                message: "a required source changed after Profile compilation".to_owned(),
-            });
-        }
-        if candidate.watch_paths().is_empty() {
-            plan.fingerprints.clear();
-            plan.stamps.clear();
-        }
-        Ok(plan)
+        let stamps = capture_stamps(&sources, limits)?;
+        Ok(Self {
+            fingerprints: candidate.source_fingerprints.clone(),
+            stamps,
+        })
     }
 }
 

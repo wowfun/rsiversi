@@ -15,11 +15,14 @@ an explicit absolute bundle directory and a closed list of flat filenames at
 activation. The compiled [bundle manifest](bundle.json) owns the fixed bootstrap set, each
 file's production stage, and initial renderer filenames. Rust admission, the
 frontend producer and development proxy consume that same source. It is build
-input, never a receipt- or renderer-supplied override. Only HTML, JavaScript, CSS, WASM, JSON, PNG, SVG, WOFF, WOFF2 and TTF
-extensions are accepted; names contain ASCII letters, digits, dot, dash or
-underscore and cannot begin with dot. At most 128 files, 128 bytes per name and
-64 MiB of aggregate retained file capacity are admitted. The root document must
-be index.html and is also served at `/`.
+input, never a receipt- or renderer-supplied override. Only HTML, JavaScript (`.js`, `.mjs`), CSS, WASM, JSON, source maps, PNG, JPEG,
+GIF, WebP, SVG, ICO, WOFF, WOFF2 and TTF extensions are accepted; names contain
+ASCII letters, digits, dot, dash, underscore or relative `/` subpaths and cannot
+begin with dot. At most 4,096 files, 128 bytes per name and 64 MiB of aggregate
+retained file capacity are admitted. When `rsi-build.json` is absent, top-level
+bundle files are discovered directly from the directory and paired with the
+current `rsi.desktop.bridge` v6 descriptor. The root document must be `index.html`
+and is also served at `/`.
 
 An explicitly selected application may set `trusted_inline_styles = true` for
 its root document. This selects the closed TrustedExtensionApplication policy;
@@ -141,21 +144,21 @@ The ordinary `WebAssetsFactory` remains a generic library provider.
 
 ## Governed `WebModuleGraph`
 
-`WebModuleGraph` owns the verified `/document/` workbench asset tree—loaded
-either directly from an installed `PackageLease`'s materialized `workbench`
-payload (`WorkbenchSource::LeasedPackage`, verifying every file against the
-admitted index without re-packing an intermediate archive) or from a bounded
-`RSITREE1` `workbench.tree` archive in an explicit `--assets` directory—together
-with explicitly enabled `HostProfile` `web_module` package exports
-(`abi: "rsi-esm-v1" | "rsi-cjs-v1"`). Installed packages that are not enabled
-in the active `HostProfile` are never loaded or leased. All retained workbench
-and module bytes share the 64 MiB `ByteBudget` across `1 current + 1 retiring +
-1 candidate` generation slots, pinning both the workbench `Arc<PackageLease>`
-and each enabled module's `Arc<PackageLease>` until the generation has no
-remaining leases. Generation revision hashes bind `trusted_inline_styles`,
-sorted workbench files, and each module's ABI, entry path/digest, ordered
-`styles` declarations, file bytes, and config. Disabling an active module or
-changing document style policy reports `reload_required = true` on the
-transition outcome for already-open tabs while freshly served `/document/`
+`WebModuleGraph` owns the `/document/` workbench asset tree—loaded directly from
+an open `<assets>/document/` directory (`WorkbenchSource::Directory`), an
+installed `PackageLease`'s materialized `workbench` payload
+(`WorkbenchSource::LeasedPackage`), or an `RSITREE1` `workbench.tree` archive—
+together with explicitly enabled `HostProfile` `web_module` package exports
+(`abi: "rsi-esm-v1" | "rsi-cjs-v1"`), admitting all regular module files,
+stylesheets, chunks, and static assets under each export directory. Installed
+packages that are not enabled in the active `HostProfile` are never loaded or
+leased. All retained workbench and module bytes share the 64 MiB `ByteBudget`
+across `1 current + 1 retiring + 1 candidate` generation slots, pinning both the
+workbench `Arc<PackageLease>` and each enabled module's `Arc<PackageLease>`
+until the generation has no remaining leases. Adding, updating, reordering, or
+disabling `web_module` entries keeps `reload_required = false` so active browser
+and Desktop tabs hot-mount and hot-dispose modules and stylesheets in place
+without a page reload; changing `trusted_inline_styles` document CSP sets
+`reload_required = true` on the transition while freshly served `/document/`
 HTML boots immediately (`reload_required: false`) under strict
 `script-src 'self'; object-src 'none'` CSP.

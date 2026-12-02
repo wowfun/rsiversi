@@ -211,20 +211,8 @@ impl ApplicationRun for Runner {
         Box::pin(async move { receiver.await.map_err(|_| ApplicationError::TaskStopped) })
     }
 }
-fn readiness_deadline(command: &Command) -> Duration {
-    if matches!(command, Command::Launch { assets: None, .. }) {
-        return Duration::from_mins(5);
-    }
-    let assets = match command {
-        Command::Launch { assets, .. } | Command::Serve { assets, .. } => assets.as_ref(),
-        Command::Desktop { assets, .. } | Command::Watch { assets, .. } => Some(assets),
-        _ => None,
-    };
-    if matches!(assets, Some(Assets::Package { .. })) {
-        Duration::from_mins(5)
-    } else {
-        Duration::from_secs(30)
-    }
+fn readiness_deadline(_command: &Command) -> Duration {
+    Duration::from_secs(30)
 }
 
 /// Connects to an exact native Host identity and negotiates only Web control.
