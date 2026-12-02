@@ -132,7 +132,7 @@ pub(crate) async fn handle(
         .ok_or(ApiError::Unavailable)?;
     let caller = state.access.authenticate(headers)?;
     if one(headers, "x-rsi-host-epoch")? != Some(state.epoch.as_str()) {
-        return Err(ApiError::ShuttingDown);
+        return Err(ApiError::EpochStale);
     }
     if one(headers, "x-rsi-wire-version")? != Some(API_WIRE_VERSION_STR) {
         return Err(ApiError::Unavailable);

@@ -2302,6 +2302,68 @@ async fn browser_bootstrap_revocation_during_launch_never_restores_device_author
     harness.close().await;
 }
 
+#[tokio::test]
+async fn pre_admission_epoch_mismatch_returns_epoch_stale_distinct_from_generation_retired() {
+    #[derive(Debug)]
+    struct CountingRetiringHandler(std::sync::atomic::AtomicUsize);
+    #[async_trait]
+    impl ApiHandler for CountingRetiringHandler {
+        async fn invoke(
+            &self,
+            _context: ApiContext,
+            _input: RetainedBytes,
+            _output: ApiResponseCapacity,
+        ) -> Result<ApiOutput> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(ApiError::ShuttingDown)
+        }
+    }
+
+    let harness = Harness::start().await;
+    let handler = Arc::new(CountingRetiringHandler(std::sync::atomic::AtomicUsize::new(0)));
+    let mutation_spec = spec("mutate_probe", OperationClass::Data, OperationEffect::Mutation);
+    let _registration = harness
+        .registry
+        .register(mutation_spec, handler.clone())
+        .unwrap();
+
+    let stale_response = Harness::client()
+        .post(format!("{}{}", harness.origin, harness.path("test/mutate_probe")))
+        .bearer_auth(TOKEN)
+        .header("content-type", "application/json")
+        .header("x-rsi-wire-version", "2")
+        .header("x-rsi-host-epoch", HostEpoch::from_bytes([9; 16]).as_str())
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale_response.status(), 409);
+    assert_eq!(
+        stale_response.bytes().await.unwrap().as_ref(),
+        br#"{"code":"epoch_stale"}"#
+    );
+    assert_eq!(
+        handler.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "stale HostEpoch must fail before admitting the mutation handler"
+    );
+
+    let retired_response = harness
+        .request("test/mutate_probe")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retired_response.status(), 409);
+    assert_eq!(
+        retired_response.bytes().await.unwrap().as_ref(),
+        br#"{"code":"generation_retired"}"#
+    );
+    assert_eq!(handler.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    harness.close().await;
+}
+
 fn small_window_http2_client() -> reqwest::Client {
     let certificate = reqwest::Certificate::from_pem(include_bytes!(
         "../../../../fixtures/rsi-api/tls/server-cert.pem"

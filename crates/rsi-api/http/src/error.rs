@@ -10,6 +10,7 @@ pub(crate) fn json(error: &ApiError) -> Bytes {
         ApiError::OutcomeUnknown => b"{\"code\":\"outcome_unknown\"}",
         ApiError::Unauthorized => b"{\"code\":\"unauthorized\"}",
         ApiError::Capacity => b"{\"code\":\"capacity\"}",
+        ApiError::EpochStale => b"{\"code\":\"epoch_stale\"}",
         ApiError::ShuttingDown => b"{\"code\":\"generation_retired\"}",
         ApiError::Unavailable => b"{\"code\":\"unavailable\"}",
         ApiError::Invalid(_) => b"{\"code\":\"invalid\"}",
@@ -62,6 +63,11 @@ mod tests {
                 ApiError::Capacity,
                 StatusCode::TOO_MANY_REQUESTS,
                 "capacity",
+            ),
+            (
+                ApiError::EpochStale,
+                StatusCode::CONFLICT,
+                "epoch_stale",
             ),
             (
                 ApiError::ShuttingDown,

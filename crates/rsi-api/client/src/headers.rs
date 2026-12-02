@@ -78,6 +78,7 @@ pub fn validate_error_status(status: u16, error: &ApiError) -> Result<()> {
         ApiError::OperationRetiring
         | ApiError::ProtocolMismatch
         | ApiError::CallShapeMismatch
+        | ApiError::EpochStale
         | ApiError::ShuttingDown => 409,
         ApiError::Unauthorized => 401,
         ApiError::Capacity => 429,

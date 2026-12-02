@@ -225,7 +225,10 @@ operations owned by the independent API connection plugin. The HTTP listener
 consumes them and never registers or retires them. The former negotiates wire
 version and endpoint/generation identity; the single-key policy query stays available
 on Control when Data directory reads cannot be admitted;
-all other domain calls require the negotiated `X-Rsi-Host-Epoch`. Operation versions
+all other domain calls require the negotiated `X-Rsi-Host-Epoch`. Pre-admission
+`X-Rsi-Host-Epoch` mismatches return `409 {"code":"epoch_stale"}` (`ApiError::EpochStale`),
+distinct from `409 {"code":"generation_retired"}` (`ApiError::ShuttingDown`) for
+retiring or shut-down generations. Operation versions
 describe wire compatibility, not executable equality. Local automatic owner reuse
 retains its independent home authority, process identity, Host epoch and
 launch-key checks; executable build identity does not substitute for interfaces.

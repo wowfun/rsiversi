@@ -484,6 +484,10 @@ fn common_error_codes_are_closed_and_never_accept_remote_diagnostics() {
         ApiError::OutcomeUnknown
     );
     assert_eq!(
+        decode_error(br#"{"code":"epoch_stale"}"#).unwrap(),
+        ApiError::EpochStale
+    );
+    assert_eq!(
         decode_error(br#"{"code":"generation_retired"}"#).unwrap(),
         ApiError::ShuttingDown
     );

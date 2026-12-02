@@ -73,6 +73,7 @@ fn transport_status_must_agree_with_a_closed_common_error() {
     for (status, error) in [
         (401, ApiError::Unauthorized),
         (429, ApiError::Capacity),
+        (409, ApiError::EpochStale),
         (409, ApiError::ShuttingDown),
         (404, ApiError::Unavailable),
         (404, ApiError::UnknownOperation),

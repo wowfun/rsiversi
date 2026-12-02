@@ -70,6 +70,9 @@ pub enum ApiError {
     /// A bounded resource is temporarily full.
     #[error("API capacity is exhausted")]
     Capacity,
+    /// The caller supplied a `HostEpoch` that does not match the running Host generation before admission.
+    #[error("API Host epoch is stale")]
+    EpochStale,
     /// The operation or service generation has retired.
     #[error("API service is shutting down")]
     ShuttingDown,

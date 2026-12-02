@@ -21,6 +21,7 @@ pub(crate) async fn send(
         ApiError::Backend(_) | ApiError::Domain(_) => (ErrorCode::Backend, None),
         ApiError::Invalid(_) => (ErrorCode::Invalid, None),
         ApiError::Capacity => (ErrorCode::Capacity, None),
+        ApiError::EpochStale => (ErrorCode::EpochStale, None),
         ApiError::ShuttingDown => (ErrorCode::ShuttingDown, None),
         ApiError::Unavailable => (ErrorCode::Unavailable, None),
     };
@@ -68,6 +69,7 @@ pub(crate) async fn receive(
         ErrorCode::Backend => ApiError::Backend("Portable API provider failed".into()),
         ErrorCode::Invalid => ApiError::Invalid("Portable API request was rejected".into()),
         ErrorCode::Capacity => ApiError::Capacity,
+        ErrorCode::EpochStale => ApiError::EpochStale,
         ErrorCode::ShuttingDown => ApiError::ShuttingDown,
         ErrorCode::Unavailable => ApiError::Unavailable,
         ErrorCode::Domain => unreachable!("domain handled above"),

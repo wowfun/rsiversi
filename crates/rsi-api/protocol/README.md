@@ -99,7 +99,10 @@ EndpointId names a persisted deployment across restarts and code upgrades.
 HostEpoch names one running Host generation. DeviceId names one authenticated
 device. Their equal-sized representations are distinct Rust types, validated on
 decode; they are not interchangeable with an operation version or local launch
-key. The shared protocol can construct identities from explicitly supplied entropy;
+key. A transport fence that rejects a stale caller `HostEpoch` before operation
+admission reports `ApiError::EpochStale`, distinct from `ApiError::ShuttingDown`
+when an admitted or registered generation retires. The shared protocol can
+construct identities from explicitly supplied entropy;
 native callers may use OS generation without making browser parsing depend on it.
 
 `ApiClientContract` exposes one negotiated connection generation, its bounded

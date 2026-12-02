@@ -94,6 +94,8 @@ pub enum ErrorCode {
     Invalid,
     /// A bounded API lane or byte pool is full.
     Capacity,
+    /// Caller `HostEpoch` mismatched before admission.
+    EpochStale,
     /// The supplying generation is shutting down.
     ShuttingDown,
     /// The selected operation is unavailable.

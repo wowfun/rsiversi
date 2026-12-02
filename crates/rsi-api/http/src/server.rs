@@ -613,7 +613,7 @@ impl State {
         if operation != rsi_api_protocol::describe_operation().call()
             && one(&parts.headers, "x-rsi-host-epoch")? != Some(self.epoch.as_str())
         {
-            return Err(ApiError::ShuttingDown);
+            return Err(ApiError::EpochStale);
         }
         if one(&parts.headers, "x-rsi-wire-version")?
             != Some(rsi_api_protocol::API_WIRE_VERSION_STR)
@@ -777,6 +777,7 @@ pub(crate) fn failure(error: ApiError) -> Response<Body> {
         ApiError::OperationRetiring
         | ApiError::ProtocolMismatch
         | ApiError::CallShapeMismatch
+        | ApiError::EpochStale
         | ApiError::ShuttingDown => StatusCode::CONFLICT,
         ApiError::OutcomeUnknown | ApiError::Backend(_) => StatusCode::INTERNAL_SERVER_ERROR,
         ApiError::Unauthorized => StatusCode::UNAUTHORIZED,
