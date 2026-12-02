@@ -6,19 +6,26 @@
 
 [English](README.md) | 简体中文
 
-RSIversi 是基于 Rust 的可扩展 Agentic Harness（智能体任务运行框架），
-采用 Everything is a plugin（一切皆插件）的架构。
+RSIversi 是基于 Rust 构建的**可塑、自演进智能体运行环境（Malleable, Self-Evolving Agentic Operating Environment）**，
+底层采用 **Everything is a plugin（一切皆插件）** 的动态能力内核。
 
-接入模型服务，在项目中与 Agent（智能体）协作，并按任务调整工具、上下文和运行时组合。
-你可以使用现成应用，也可以用可独立使用的 Rust 组件组合自己的产品。
+接入模型服务，在工作区中与 Agent（智能体）深度协作，并在**运行过程中实时扩展工具、工作流、运行时组合与定制化 UI 界面**，无需重启会话或受制于静态前端配对锁。你可以直接使用内置的多端应用，也可以用职责独立、边界清晰的 Rust 组件组装自己的智能体产品。
 
-RSIversi 目前处于**预发布阶段**。API、插件契约和保存格式都可能变化，不保证兼容性。
+RSIversi 目前处于**预发布阶段**。API、插件契约和保存格式都可能变化，不保证向后兼容性。
+
+## 项目定位与愿景
+
+传统编码代理往往在编译期固化提示词循环、工具集与单一聊天窗口；RSIversi 则面向**运行时动态可塑性与闭环能力自演进（Recursive Self-Improvement）**而设计：
+
+- **可热扩展的插件化能力内核**：模型适配器、Agent 内核、上下文构建器、工具提供方、工作流引擎乃至前端插槽贡献，全部是受 [`rsi-meta`](crates/rsi-meta/README.md) 生命周期代数管理的普通插件。
+- **外严内简的边界哲学**：在真实的系统安全边界（OS 沙箱、进程组隔离、HTTP/WebSocket Origin 鉴权、凭据零化存储）实施强约束；在进程内组合、开放式 ES 模块加载与运行时 UI 热挂载路径剔除冗余哈希与静态锁，保持极低延迟与最小存储开销。
+- **面向自演进的闭环工作台**：依托同一常驻 Host 的多端同步与实时插槽（`SlotRegistry`）热插拔能力，人类与 Agent 可以将高频工程摩擦沉淀为经验证的原生工具、技能、工作流与专属交互面板。
 
 ## 在工作区中与 Agent 协作
 
-- 通过模型调用和工具完成任务，包括文件访问、编辑和命令执行，具体取决于所选权限和平台支持。
-- 用项目指令和可复用的 Skills（技能）指导 Agent，按角色定义和工具配置向子 Agent 分派任务。
-- 持久保存对话历史，恢复已保存的会话。模型上下文由已持久化的会话记录构建。
+- 通过流式模型调用与原生编码检索工具（`read`、`write`、`edit`、`glob`、`grep`、`apply_patch`、`file_read`、`directory_list`、`present`）以及受限 Shell 和后台任务完成复杂研发工作，行为严格受所选沙箱模式和平台能力约束。
+- 用项目指令和可复用的 Skills（技能）指导 Agent，支持多层子 Agent 树并发委派与最多 1,024 个注册工具的动态装配。
+- 持久保存对话轨迹，支持从任意轮次分叉（Fork）会话、流式导出 Markdown 或 JSON 记录，并在多端无缝恢复上下文。
 
 你可以选择 [Web 界面](apps/serve/README.md#local-web-launch)、
 [全屏 TUI](apps/terminal/README.md) 或

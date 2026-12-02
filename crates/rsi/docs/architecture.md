@@ -13,10 +13,9 @@ owns native application parsing, terminal interaction and application signals.
 Its resident TUI keeps Session controllers and the terminal descriptor while an
 ordinary child Profile selects linked or independently built native presentation
 code. Both consume the same pure scene and cell-frame contracts.
-The [Serve application](../../../apps/serve/README.md) owns authenticated HTTP configuration, `WebModuleGraph` document serving, `/api/v2/mux` WebSocket multiplexing, and `/plugins-http` ingress forwarding, consuming a connection-owned listener in the selected resident Service Host.
-The [Web document](../../../apps/web/README.md) supplies the static zero-WASM browser and Desktop workbench bundle.
-The [Web assets plugin](../web-assets/README.md) verifies each independent bundle
-and supplies retained resource bytes and renderer graphs to the HTTP listener.
+The [Serve application](../../../apps/serve/README.md) owns authenticated HTTP configuration, `WebModuleGraph` document serving (from either leased package payloads or open `<assets>/document/` ES module directories), `/api/v2/mux` WebSocket multiplexing, and `/plugins-http` ingress forwarding, consuming a connection-owned listener in the selected resident Service Host.
+The [Web document](../../../apps/web/README.md) supplies the static zero-WASM browser and Desktop workbench bundle with live `SlotRegistry` hot-mounting and hot-disposal.
+The [Web assets plugin](../web-assets/README.md) admits static and open directory bundles and supplies retained resource bytes and renderer graphs to the HTTP listener without coupling Web builds to native Cargo build-family digests.
 The [UI contribution plugin](../ui/README.md) owns bounded, generation-bound
 surfaces, actions and presentation models consumed by native TUI and service adapters.
 Its protocol is renderer-neutral; API and Portable adapters preserve the owning

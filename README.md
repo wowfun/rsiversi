@@ -6,24 +6,50 @@
 
 English | [简体中文](README.zh-CN.md)
 
-RSIversi is an extensible agentic harness built in Rust, with an
-everything-is-a-plugin architecture.
+RSIversi is a **malleable, self-evolving agentic operating environment** built in
+Rust on an **everything-is-a-plugin** capability runtime.
 
-Bring a model provider, work with an agent in your project, and adapt its tools,
-context and runtime composition to the task. Use the shipped applications or
-compose your own product from independently usable Rust components.
+Bring a model provider, collaborate with agents in your workspace, and extend
+tools, workflows, runtime composition, and bespoke UI surfaces **live at runtime**
+without restarting your session or rebuilding static frontend locks. Use the
+shipped multi-surface applications or compose your own agentic product from
+independently usable Rust components.
 
 RSIversi is **pre-release**. APIs, plugin contracts and saved formats can change
 without compatibility guarantees.
 
+## Positioning & Vision
+
+Most coding harnesses freeze a static prompt loop, a fixed tool list, and a rigid
+chat UI at compile time. RSIversi is architected for **runtime malleability and
+closed-loop capability evolution**:
+
+- **Live-extensible capability kernel**: Every model adapter, Agent Kernel
+  service, context builder, tool provider, workflow engine, and UI surface is an
+  ordinary [`rsi-meta`](crates/rsi-meta/README.md) plugin governed by live
+  generation-fenced scopes rather than ad-hoc global state.
+- **Hard boundaries outside, zero ceremony inside**: Security and isolation are
+  enforced strictly at genuine trust boundaries—OS sandboxes, process groups,
+  authenticated HTTP/WebSocket origins, and zeroized credential stores—while
+  internal composition, Web ESM loading, and capability hot-swapping stay open,
+  fast, and friction-free.
+- **Recursive self-improvement trajectory**: Because capabilities, Skills,
+  Workflows, and Web UI slot contributions mount dynamically on one resident
+  Host, agents and operators can turn recurring project friction into verified
+  tools, domain-specific views, and standing automations inside the workspace.
+
 ## Agentic work in your workspace
 
-- Work through tasks with model calls and tools for file access, editing and
-  command execution, subject to the selected permissions and platform support.
-- Give agents project instructions and reusable Skills, and delegate work to
-  subagents with their own definitions and tool selections.
-- Keep durable conversation history and resume saved sessions. Model context is
-  built from recorded session facts.
+- Work through engineering tasks with streaming model calls and native coding
+  tools (`read`, `write`, `edit`, `glob`, `grep`, `apply_patch`, `file_read`,
+  `directory_list`, `present`) alongside restricted shell and background job
+  execution, subject to the selected sandbox mode and platform support.
+- Give agents project instructions and reusable Skills, and delegate work across
+  deep subagent trees with scoped tool selections and up to 1,024 registered
+  tools.
+- Keep durable conversation history, fork trajectories from any turn, export
+  verified Markdown or JSON transcripts, and resume saved sessions across all
+  connected surfaces.
 
 Choose the [Web interface](apps/serve/README.md#local-web-launch),
 [fullscreen TUI](apps/terminal/README.md), or
