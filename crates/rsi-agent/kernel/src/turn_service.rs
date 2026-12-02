@@ -463,6 +463,19 @@ impl TurnService for AgentKernel {
             .clone()
     }
 
+    fn activity_observer_health(&self) -> rsi_agent_turn_protocol::ActivityObserverHealth {
+        rsi_agent_turn_protocol::ActivityObserverHealth {
+            failures: self
+                .inner
+                .activity_observer_failures
+                .load(std::sync::atomic::Ordering::Acquire),
+            payload_drop_panics: self
+                .inner
+                .activity_observer_drop_panics
+                .load(std::sync::atomic::Ordering::Acquire),
+        }
+    }
+
     async fn prepare_resume(&self, session_id: &SessionId) -> TurnResult<PreparedResumeSession> {
         self.prepare_resume_session(session_id).await
     }

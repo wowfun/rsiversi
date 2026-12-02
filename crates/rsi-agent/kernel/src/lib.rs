@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -287,6 +287,8 @@ struct KernelInner {
     flush_requested: Notify,
     settlement_requested: Notify,
     settlement_health: Mutex<SettlementHealth>,
+    activity_observer_failures: AtomicU64,
+    activity_observer_drop_panics: AtomicU64,
     stop_settlement: CancellationToken,
     stop_worker: CancellationToken,
     limits: KernelLimits,

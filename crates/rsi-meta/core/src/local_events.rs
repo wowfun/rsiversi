@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::EventListenerId;
-use crate::runtime::{Runtime, drop_catching_unwind};
+use crate::runtime::{Runtime, contain_panic_result, drop_catching_unwind};
 
 /// Maximum [`Parallel`] callback futures polled at once by one dispatch.
 pub const MAXIMUM_PARALLEL_EVENT_CALLBACKS: usize = 64;
@@ -43,6 +43,28 @@ pub struct LocalEventOptions {
 #[derive(Clone, Copy, Debug)]
 pub struct Emit;
 
+/// Panic-contained synchronous ordered broadcast mode for post-commit notifications.
+#[derive(Clone, Copy, Debug)]
+pub struct ContainedEmit;
+
+/// One listener failure captured during [`ContainedEmit`] dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ContainedListenerFailure {
+    /// Runtime-local listener identity that panicked.
+    pub listener: EventListenerId,
+    /// Whether destroying the panic payload itself panicked.
+    pub payload_drop_panicked: bool,
+}
+
+/// Summary returned by [`ContainedEmit`] dispatch.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ContainedEmitReport {
+    /// Listeners that completed without panicking.
+    pub delivered: usize,
+    /// Listeners whose callback panicked, in dispatch order.
+    pub failed: Vec<ContainedListenerFailure>,
+}
+
 /// Concurrent asynchronous all-settled broadcast mode.
 #[derive(Clone, Copy, Debug)]
 pub struct Parallel;
@@ -62,6 +84,14 @@ pub struct Waterfall;
 /// Synchronous listener for an [`Emit`] event.
 pub trait EmitEventHandler<E: LocalEvent<Mode = Emit>>: fmt::Debug + Send + Sync + 'static {
     /// Observes one immutable dispatch value.
+    fn handle(&self, value: &E::Value);
+}
+
+/// Synchronous listener for a [`ContainedEmit`] event.
+pub trait ContainedEmitEventHandler<E: LocalEvent<Mode = ContainedEmit>>:
+    fmt::Debug + Send + Sync + 'static
+{
+    /// Observes one immutable post-commit dispatch value.
     fn handle(&self, value: &E::Value);
 }
 
@@ -107,6 +137,7 @@ mod sealed {
 }
 
 impl sealed::Sealed for Emit {}
+impl sealed::Sealed for ContainedEmit {}
 impl sealed::Sealed for Parallel {}
 impl sealed::Sealed for Serial {}
 impl sealed::Sealed for Bail {}
@@ -238,6 +269,39 @@ impl<E: LocalEvent<Mode = Emit>> LocalEventMode<E> for Emit {
                 binding.handler::<Self::Handler>().handle(&value);
             }
         }
+    }
+}
+
+impl<E: LocalEvent<Mode = ContainedEmit>> LocalEventMode<E> for ContainedEmit {
+    type Handler = dyn ContainedEmitEventHandler<E>;
+    type Dispatch = ContainedEmitReport;
+
+    fn dispatch(snapshot: LocalEventSnapshot, value: E::Value) -> Self::Dispatch {
+        let mut report = ContainedEmitReport::default();
+        for binding in snapshot.bindings() {
+            if binding.claim() {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    binding.handler::<Self::Handler>().handle(&value);
+                }));
+                match contain_panic_result(outcome) {
+                    Ok(()) => {
+                        report.delivered += 1;
+                    }
+                    Err(payload_drop_panicked) => {
+                        if payload_drop_panicked {
+                            snapshot.runtime.mark_terminal_owned(
+                                "Contained Local event panic payload destructor panicked",
+                            );
+                        }
+                        report.failed.push(ContainedListenerFailure {
+                            listener: binding.id,
+                            payload_drop_panicked,
+                        });
+                    }
+                }
+            }
+        }
+        report
     }
 }
 

@@ -34,9 +34,10 @@ pub use ids::{
     LocalIsolationId, LocalSupplyId, ServiceKey, SupplyId,
 };
 pub use local_events::{
-    Bail, BailEventHandler, Emit, EmitEventHandler, LocalEvent, LocalEventMode, LocalEventOptions,
-    LocalEventSnapshot, MAXIMUM_PARALLEL_EVENT_CALLBACKS, Parallel, ParallelEventHandler, Serial,
-    SerialEventHandler, Waterfall, WaterfallEventHandler,
+    Bail, BailEventHandler, ContainedEmit, ContainedEmitEventHandler, ContainedEmitReport,
+    ContainedListenerFailure, Emit, EmitEventHandler, LocalEvent, LocalEventMode,
+    LocalEventOptions, LocalEventSnapshot, MAXIMUM_PARALLEL_EVENT_CALLBACKS, Parallel,
+    ParallelEventHandler, Serial, SerialEventHandler, Waterfall, WaterfallEventHandler,
 };
 pub use plugin::{
     ActivationPlan, Cleanup, CleanupFuture, ConfigValue, FactoryIdentity, InstanceId,

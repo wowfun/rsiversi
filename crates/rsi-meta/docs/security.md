@@ -206,7 +206,12 @@ terminalizes because safe continued execution is no longer provable.
 Each event marker fixes one typed dispatch mode. Parallel callbacks are
 caller-owned Futures and are consumed all-settled; the other modes preserve
 their documented ordering and typed break behavior. Panic and Drop semantics
-are ordinary safe-Rust semantics rather than a serialized foreign boundary.
+are ordinary safe-Rust semantics rather than a serialized foreign boundary:
+`Emit` propagates a listener panic to the dispatching caller, whereas
+`ContainedEmit` isolates each listener panic through the recursive panic-payload
+destructor boundary, continues delivering to remaining snapshotted listeners,
+marks the Runtime terminal if a panic payload's own destructor panics, and
+returns a `ContainedEmitReport` of delivered and failed listener identities.
 Parallel claims a once listener only as that callback enters the bounded
 polling window, so cancellation cannot spend unpolled once authority.
 

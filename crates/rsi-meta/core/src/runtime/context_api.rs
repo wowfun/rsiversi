@@ -199,6 +199,22 @@ impl Context {
             .add_local_listener::<E, _>(self, handler, options)
     }
 
+    /// Registers one effect-owned panic-contained synchronous [`crate::ContainedEmit`] listener.
+    pub fn on_contained_emit<E, H>(
+        &self,
+        handler: Arc<H>,
+        options: LocalEventOptions,
+    ) -> Result<LocalEventHandle>
+    where
+        E: LocalEvent<Mode = crate::ContainedEmit>,
+        H: crate::ContainedEmitEventHandler<E>,
+    {
+        self.validate_local_event_key::<E>()?;
+        let handler: Arc<dyn crate::ContainedEmitEventHandler<E>> = handler;
+        self.runtime
+            .add_local_listener::<E, _>(self, handler, options)
+    }
+
     /// Registers one effect-owned asynchronous [`crate::Parallel`] listener.
     pub fn on_parallel<E, H>(
         &self,

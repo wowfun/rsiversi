@@ -200,6 +200,8 @@ impl AgentKernel {
                 flush_requested: Notify::new(),
                 settlement_requested: Notify::new(),
                 settlement_health: Mutex::new(SettlementHealth::default()),
+                activity_observer_failures: AtomicU64::new(0),
+                activity_observer_drop_panics: AtomicU64::new(0),
                 stop_settlement: CancellationToken::new(),
                 stop_worker: CancellationToken::new(),
                 limits,

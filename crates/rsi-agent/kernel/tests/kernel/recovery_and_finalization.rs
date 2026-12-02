@@ -1229,3 +1229,132 @@ async fn uncertain_effect_wins_over_earlier_finalizer_failure_after_all_hooks_se
     assert!(owner.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
 }
+
+#[derive(Debug)]
+struct PanickingActivityObserver;
+
+impl rsi_meta::ContainedEmitEventHandler<rsi_agent_turn_protocol::SessionActivityEvent>
+    for PanickingActivityObserver
+{
+    fn handle(&self, _event: &rsi_agent_turn_protocol::SessionActivityEvent) {
+        panic!("post-commit activity observer panic");
+    }
+}
+
+#[derive(Debug)]
+struct CountingActivityObserver(std::sync::atomic::AtomicUsize);
+
+impl rsi_meta::ContainedEmitEventHandler<rsi_agent_turn_protocol::SessionActivityEvent>
+    for CountingActivityObserver
+{
+    fn handle(&self, _event: &rsi_agent_turn_protocol::SessionActivityEvent) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+#[tokio::test]
+async fn panicking_activity_observer_neither_starves_later_observers_nor_fails_durable_commit() {
+    let store = Arc::new(MemoryStore::new());
+    let runtime = Runtime::default();
+    let root = runtime.root();
+    let _store = root
+        .apply(
+            ResolvedFactory::linked(
+                "fixture.store",
+                "store",
+                UpdateMode::Replayable,
+                Arc::new(MemoryStoreFactory::new(store.clone())),
+            ),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let _composition = root
+        .apply(
+            ResolvedFactory::linked(
+                "fixture.composition",
+                "composition",
+                UpdateMode::Replayable,
+                Arc::new(TestCompositionFactory),
+            ),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let (observer_owner, observer_ctx) = rsi_agent_testkit::activate_contribution_owner(&root)
+        .await
+        .unwrap();
+    let _panicking = observer_ctx
+        .on_contained_emit::<rsi_agent_turn_protocol::SessionActivityEvent, _>(
+            Arc::new(PanickingActivityObserver),
+            rsi_meta::LocalEventOptions::default(),
+        )
+        .unwrap();
+    let delivered = Arc::new(CountingActivityObserver(
+        std::sync::atomic::AtomicUsize::new(0),
+    ));
+    let _healthy = observer_ctx
+        .on_contained_emit::<rsi_agent_turn_protocol::SessionActivityEvent, _>(
+            Arc::clone(&delivered),
+            rsi_meta::LocalEventOptions::default(),
+        )
+        .unwrap();
+    let kernel_fiber = root
+        .apply(
+            ResolvedFactory::linked(
+                "fixture.kernel",
+                "kernel",
+                UpdateMode::Replayable,
+                Arc::new(KernelFactory),
+            ),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let _ = kernel_fiber.wait_settled().await;
+    let turn_service = root
+        .lookup_local::<rsi_agent_turn_protocol::TurnServiceContract>()
+        .expect("Kernel published TurnService");
+
+    let session_id = SessionId::new("contained-activity-commit").unwrap();
+    let submitted = turn_service
+        .submit(SubmitTurn {
+            session: fresh(header("contained-activity-commit")),
+            turn_id: TurnId::new("turn-1").unwrap(),
+            text: "verify post-commit observer isolation".into(),
+            model: None,
+            reasoning_effort: None,
+            sandbox: None,
+        })
+        .await
+        .expect("post-commit observer panic must not fail durable Turn submission");
+    assert_eq!(submitted.session_id, session_id);
+    assert_eq!(delivered.0.load(std::sync::atomic::Ordering::Acquire), 1);
+    assert_eq!(
+        turn_service.activity_observer_health(),
+        rsi_agent_turn_protocol::ActivityObserverHealth {
+            failures: 1,
+            payload_drop_panics: 0,
+        }
+    );
+
+    let page = store
+        .read_facts(
+            &session_id,
+            0,
+            16,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    let accepted_count = page
+        .facts
+        .iter()
+        .filter(|fact| matches!(fact.body(), SessionFactBody::TurnAccepted { .. }))
+        .count();
+    assert_eq!(accepted_count, 1, "Turn must be committed exactly once");
+
+    drop(observer_ctx);
+    assert!(observer_owner.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}

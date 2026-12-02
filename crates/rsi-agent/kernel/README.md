@@ -855,4 +855,4 @@ The guard holds those keys through the Store retirement commit. Only after that
 commit may it release the selected resident composition pins; shared generations
 and unselected Sessions remain owned normally. Unknown capability means refusal.
 
-A confirmed new Turn admission wakes local activity observers. A confirmed terminal also carries the Session ID, terminal Fact sequence and failure classification. Startup replay and historical reads emit no completions. The event conveys no Session access.
+A confirmed new Turn admission wakes local activity observers. A confirmed terminal also carries the Session ID, terminal Fact sequence and failure classification. Startup replay and historical reads emit no completions. The event conveys no Session access. Activity notifications use `ContainedEmit`: a panicking observer cannot starve later observers, unwind the caller, or convert an already-durable commit into an error, and failed listener counts accumulate in `activity_observer_health`.

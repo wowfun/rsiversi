@@ -28,7 +28,7 @@ impl rsi_meta::LocalEvent for SessionActivityEvent {
     const KEY: &'static str = "rsi.agent.session.activity";
     type Value = Self;
     type Error = std::convert::Infallible;
-    type Mode = rsi_meta::Emit;
+    type Mode = rsi_meta::ContainedEmit;
 }
 
 /// An instantaneous observation that never resolves a cold generation.

@@ -14,7 +14,7 @@ use rsi_api_protocol::{
     json_handler, measure_json,
 };
 use rsi_conversation::ConversationIdentity;
-use rsi_meta::{ActivationPlan, EmitEventHandler};
+use rsi_meta::{ActivationPlan, ContainedEmitEventHandler};
 use rsi_navigation_api::{
     attention::{
         Entry, MAXIMUM_ENTRIES, MAXIMUM_PAGE_BYTES, Mark, Operation, Page, Position, ReadAction,
@@ -58,7 +58,7 @@ struct Records {
     changes: tokio::sync::watch::Sender<()>,
 }
 
-impl EmitEventHandler<SessionActivityEvent> for Records {
+impl ContainedEmitEventHandler<SessionActivityEvent> for Records {
     fn handle(&self, event: &SessionActivityEvent) {
         match event {
             SessionActivityEvent::TurnStarted => {
@@ -419,7 +419,7 @@ impl PluginFactory for AttentionFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let records = Arc::new(Records::default());
         plan.context()
-            .on_emit::<SessionActivityEvent, _>(records.clone(), Default::default())?;
+            .on_contained_emit::<SessionActivityEvent, _>(records.clone(), Default::default())?;
         let owner = Arc::new(Attention {
             session: plan.local::<SessionIngressContract>()?,
             external: plan.local::<ExternalConversationsContract>()?,

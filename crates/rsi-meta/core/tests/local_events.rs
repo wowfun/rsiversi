@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 use rsi_meta::{
-    ActivationPlan, Bail, BailEventHandler, Emit, EmitEventHandler, LocalEvent, LocalEventOptions,
-    MAXIMUM_PARALLEL_EVENT_CALLBACKS, MetaError, Parallel, ParallelEventHandler, PluginFactory,
-    PreparedActivation, Result, Runtime, RuntimeLimits, Serial, SerialEventHandler, TopologyLimits,
-    Waterfall, WaterfallEventHandler,
+    ActivationPlan, Bail, BailEventHandler, ContainedEmit, ContainedEmitEventHandler,
+    ContainedEmitReport, ContainedListenerFailure, Emit, EmitEventHandler, LocalEvent,
+    LocalEventOptions, MAXIMUM_PARALLEL_EVENT_CALLBACKS, MetaError, Parallel, ParallelEventHandler,
+    PluginFactory, PreparedActivation, Result, Runtime, RuntimeLimits, Serial, SerialEventHandler,
+    TopologyLimits, Waterfall, WaterfallEventHandler,
 };
 use serde_json::Value;
 use std::convert::Infallible;
@@ -1106,4 +1107,148 @@ async fn parallel_reuses_completed_slots_before_the_first_callback_finishes() {
         result.expect("completed callbacks must free polling slots"),
         Err(vec![0, MAXIMUM_PARALLEL_EVENT_CALLBACKS])
     );
+}
+
+struct ContainedActivity;
+
+impl LocalEvent for ContainedActivity {
+    const KEY: &'static str = "test.contained.activity";
+    type Value = u32;
+    type Error = Infallible;
+    type Mode = ContainedEmit;
+}
+
+#[derive(Debug)]
+struct PanickingContainedEmit;
+
+impl ContainedEmitEventHandler<ContainedActivity> for PanickingContainedEmit {
+    fn handle(&self, _value: &u32) {
+        panic!("contained observer panic");
+    }
+}
+
+#[derive(Debug)]
+struct RecordContainedEmit(Arc<Mutex<Vec<u32>>>);
+
+impl ContainedEmitEventHandler<ContainedActivity> for RecordContainedEmit {
+    fn handle(&self, value: &u32) {
+        self.0.lock().expect("contained log poisoned").push(*value);
+    }
+}
+
+struct HostilePanicPayload;
+
+impl Drop for HostilePanicPayload {
+    fn drop(&mut self) {
+        panic!("panic payload destructor panicked");
+    }
+}
+
+#[derive(Debug)]
+struct HostileContainedEmit;
+
+impl ContainedEmitEventHandler<ContainedActivity> for HostileContainedEmit {
+    fn handle(&self, _value: &u32) {
+        std::panic::panic_any(HostilePanicPayload);
+    }
+}
+
+#[tokio::test]
+async fn contained_emit_isolates_panicking_observer_and_delivers_to_subsequent_listeners() {
+    let runtime = Runtime::default();
+    let capture = Arc::new(Mutex::new(None));
+    let owner = runtime
+        .root()
+        .apply(
+            crate::resolved(Arc::new(CaptureContext(Arc::clone(&capture)))),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let context = capture.lock().unwrap().clone().unwrap();
+    let failing = context
+        .on_contained_emit::<ContainedActivity, _>(
+            Arc::new(PanickingContainedEmit),
+            LocalEventOptions::default(),
+        )
+        .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let healthy = context
+        .on_contained_emit::<ContainedActivity, _>(
+            Arc::new(RecordContainedEmit(Arc::clone(&received))),
+            LocalEventOptions::default(),
+        )
+        .unwrap();
+
+    let report = runtime
+        .root()
+        .dispatch_local::<ContainedActivity>(42)
+        .unwrap();
+    assert_eq!(
+        report,
+        ContainedEmitReport {
+            delivered: 1,
+            failed: vec![ContainedListenerFailure {
+                listener: failing.id(),
+                payload_drop_panicked: false,
+            }],
+        }
+    );
+    assert_eq!(&*received.lock().unwrap(), &[42]);
+    assert!(runtime.snapshot().terminal.is_none());
+
+    drop(context);
+    assert!(failing.dispose().await.is_clean());
+    assert!(healthy.dispose().await.is_clean());
+    assert!(owner.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_complete());
+}
+
+#[tokio::test]
+async fn contained_emit_contains_hostile_panic_payload_destructor_and_marks_runtime_terminal() {
+    let runtime = Runtime::default();
+    let capture = Arc::new(Mutex::new(None));
+    let owner = runtime
+        .root()
+        .apply(
+            crate::resolved(Arc::new(CaptureContext(Arc::clone(&capture)))),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let context = capture.lock().unwrap().clone().unwrap();
+    let hostile = context
+        .on_contained_emit::<ContainedActivity, _>(
+            Arc::new(HostileContainedEmit),
+            LocalEventOptions::default(),
+        )
+        .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let _healthy = context
+        .on_contained_emit::<ContainedActivity, _>(
+            Arc::new(RecordContainedEmit(Arc::clone(&received))),
+            LocalEventOptions::default(),
+        )
+        .unwrap();
+
+    let report = runtime
+        .root()
+        .dispatch_local::<ContainedActivity>(7)
+        .unwrap();
+    assert_eq!(
+        report,
+        ContainedEmitReport {
+            delivered: 1,
+            failed: vec![ContainedListenerFailure {
+                listener: hostile.id(),
+                payload_drop_panicked: true,
+            }],
+        }
+    );
+    assert_eq!(&*received.lock().unwrap(), &[7]);
+    assert!(runtime.snapshot().terminal.is_some());
+
+    drop(context);
+    let _ = owner.dispose().await;
+    let _ = runtime.shutdown().await;
 }

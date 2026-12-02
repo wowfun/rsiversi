@@ -502,6 +502,8 @@ final flush. A terminal Turn cannot start a human wait.
 `ready_health` reports cumulative ready-scheduler failures and the latest bounded
 diagnostic without Store I/O. The diagnostic remains available after recovery;
 transient enumeration and per-root failures retry without withdrawing executors.
+`activity_observer_health` reports cumulative post-commit `SessionActivityEvent`
+listener panics and hostile panic-payload destructor panics without Store I/O.
 
 `SessionProjections::watch_projection_changes` subscribes to coalesced Session
 commit hints before capture, including an unpublished identity. Hints contain no

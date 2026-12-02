@@ -159,7 +159,32 @@ impl KernelInner {
     pub(super) fn emit_activity(&self, event: rsi_agent_turn_protocol::SessionActivityEvent) {
         if let Some(context) = &self.event_context {
             // Retirement can close delivery after the Store has already committed.
-            let _ = context.dispatch_local::<rsi_agent_turn_protocol::SessionActivityEvent>(event);
+            if let Ok(report) =
+                context.dispatch_local::<rsi_agent_turn_protocol::SessionActivityEvent>(event)
+                && !report.failed.is_empty()
+            {
+                let failures = u64::try_from(report.failed.len()).unwrap_or(u64::MAX);
+                let drop_panics = u64::try_from(
+                    report
+                        .failed
+                        .iter()
+                        .filter(|entry| entry.payload_drop_panicked)
+                        .count(),
+                )
+                .unwrap_or(u64::MAX);
+                let _ = self.activity_observer_failures.fetch_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |prev| Some(prev.saturating_add(failures)),
+                );
+                if drop_panics > 0 {
+                    let _ = self.activity_observer_drop_panics.fetch_update(
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                        |prev| Some(prev.saturating_add(drop_panics)),
+                    );
+                }
+            }
         }
     }
 

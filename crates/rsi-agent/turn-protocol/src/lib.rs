@@ -584,6 +584,15 @@ pub struct ReadySchedulerHealth {
     pub last_error: Option<String>,
 }
 
+/// Read-only evidence of contained post-commit `SessionActivityEvent` observer panics.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ActivityObserverHealth {
+    /// Cumulative observer callback panics caught during post-commit delivery, saturating at `u64::MAX`.
+    pub failures: u64,
+    /// Subset of observer panics whose panic payload destructor also panicked, saturating at `u64::MAX`.
+    pub payload_drop_panics: u64,
+}
+
 /// One bounded session-local settlement diagnostic.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SettlementSessionError {
@@ -1015,6 +1024,10 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
     /// Reads ready-scheduler failure evidence without triggering Store I/O.
     fn ready_health(&self) -> ReadySchedulerHealth {
         ReadySchedulerHealth::default()
+    }
+    /// Reads post-commit activity-observer panic counts without triggering Store I/O.
+    fn activity_observer_health(&self) -> ActivityObserverHealth {
+        ActivityObserverHealth::default()
     }
     /// Pins the authoritative resident or current-cold generation for resume.
     ///
