@@ -278,7 +278,7 @@ async fn ordinary_factory_owns_disabled_defaults_commands_projection_and_preset_
     assert_eq!(draft.composition().contributions().entries().len(), 5);
     assert_eq!(
         view(&draft).await,
-        serde_json::json!({"enabled":false,"allow_tools":["ask_user","directory_list","file_read","output_read","plan_write","request_plan_execution","todo_write","workflow_cancel","workflow_read"],"review":{"plan":null,"last_review":null}})
+        serde_json::json!({"enabled":false,"allow_tools":["ask_user","directory_list","file_read","glob","grep","output_read","plan_write","read","request_plan_execution","todo_write","workflow_cancel","workflow_read"],"review":{"plan":null,"last_review":null}})
     );
     for (id, argument, expected) in [
         ("enter", "", true),
@@ -596,7 +596,7 @@ fn configuration_rejects_duplicates_unknown_fields_invalid_names_and_overflow() 
         serde_json::json!({"allow_tools":["bash","bash"]}),
         serde_json::json!({"allow_tools":["has space"]}),
         serde_json::json!({"allow_tools":[],"enabled":true}),
-        serde_json::json!({"allow_tools":(0..65).map(|n| format!("tool{n}")).collect::<Vec<_>>()}),
+        serde_json::json!({"allow_tools":(0..1025).map(|n| format!("tool{n}")).collect::<Vec<_>>()}),
     ] {
         assert!(PlanPolicyFactory.prepare(&value).is_err());
     }

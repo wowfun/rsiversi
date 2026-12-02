@@ -10,7 +10,7 @@ use crate::{
     ProviderExtension, ToolCall, validation,
 };
 
-pub const MAX_MESSAGES: usize = 256;
+pub const MAX_MESSAGES: usize = 16_384;
 pub const MAX_BLOCKS_PER_MESSAGE: usize = 256;
 const MAX_TOOL_RESULT_BLOCKS: usize = rsi_tools_protocol::MAXIMUM_TOOL_CONTENT_ITEMS + 1;
 pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
@@ -23,7 +23,7 @@ pub const MAX_LANGUAGE_MEDIA_BYTES: u64 = 256 * 1024 * 1024;
 /// Maximum provider-extension formats one language profile may accept.
 pub const MAX_ACCEPTED_PROVIDER_EXTENSIONS: usize = 64;
 /// Maximum exact model-capacity profiles retained by one adapter configuration.
-pub const MAX_LANGUAGE_MODEL_PROFILES: usize = 256;
+pub const MAX_LANGUAGE_MODEL_PROFILES: usize = 4_096;
 
 /// Provider wire family used to project caller-owned tools and rich results.
 #[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

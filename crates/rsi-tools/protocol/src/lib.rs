@@ -46,7 +46,7 @@ pub const MAXIMUM_TOOL_DESCRIPTION_BYTES: usize = 4 * 1024;
 /// Maximum provider-neutral freeform grammar bytes.
 pub const MAXIMUM_FREEFORM_GRAMMAR_BYTES: usize = 64 * 1024;
 /// Maximum active definitions in one Tool Runtime generation.
-pub const MAXIMUM_REGISTERED_TOOLS: usize = 64;
+pub const MAXIMUM_REGISTERED_TOOLS: usize = 1_024;
 /// Maximum timeout accepted by the Portable Tool wire contract, in milliseconds.
 pub const MAXIMUM_PORTABLE_TOOL_TIMEOUT_MS: u64 = 600_000;
 /// Maximum active-or-retained invocations across one Tool catalog provider.
@@ -1637,13 +1637,24 @@ pub fn validate_json(kind: &str, value: &Value) -> Result<()> {
         }
     }
 
-    let bytes =
-        serde_json::to_vec(value).map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-    if bytes.len() > MAXIMUM_TOOL_JSON_BYTES {
-        return Err(ToolError::InvalidInput(format!(
-            "{kind} exceeds {MAXIMUM_TOOL_JSON_BYTES} bytes"
-        )));
+    struct ByteCounter(usize);
+    impl std::io::Write for ByteCounter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(buf.len())
+                .filter(|total| *total <= MAXIMUM_TOOL_JSON_BYTES)
+                .ok_or_else(|| std::io::Error::other("exceeds JSON byte limit"))?;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value).map_err(|_| {
+        ToolError::InvalidInput(format!("{kind} exceeds {MAXIMUM_TOOL_JSON_BYTES} bytes"))
+    })?;
     Ok(())
 }
 

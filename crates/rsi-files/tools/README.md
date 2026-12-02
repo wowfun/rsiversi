@@ -1,8 +1,9 @@
 # rsi-files-tools
 
-`FilesToolsFactory` is an ordinary Agent contribution. It registers `file_read`
-and `directory_list`, plus `present`, through the staged Tool registrar and consumes the independent
-Files reader. It does not call the human Files API.
+`FilesToolsFactory` is an ordinary Agent contribution. It registers `file_read`,
+`directory_list`, `present`, and the native workspace coding tools `read`, `glob`,
+`grep`, `write`, and `edit` through the staged Tool registrar and consumes the
+independent Files reader. It does not call the human Files API.
 The existing Tool catalog gate, resolved Turn policy and approval owner remain
 in force. A read-only operation does not imply approval exemption.
 
@@ -39,5 +40,14 @@ token is released before opening the next file, so one invocation retains at mos
 one token while inspecting its declaration. It declares
 current files; it neither snapshots contents nor grants later human access.
 
-`file_read` and `directory_list` opt into Local program calls. Program dispatch
-retains the same execution tuple and sealed Tool admission as model calls.
+`file_read`, `directory_list`, `read`, `glob`, `grep`, `write`, and `edit` opt
+into Local program calls. Program dispatch retains the same execution tuple and
+sealed Tool admission as model calls.
+
+`read` formats bounded line-numbered slices (`offset`, `limit`, up to 2,000 lines
+and 50 KiB of UTF-8 output) while rejecting binary samples upfront. `glob` and
+`grep` walk bounded workspace directory snapshots while skipping ignored build/VCS
+directories. `write` and `edit` require `SandboxMode::WorkspaceWrite` or
+`DangerFullAccess`, confine `WorkspaceWrite` targets to non-symlink paths inside
+the pinned workspace root, preserve CRLF/LF line endings on `edit`, and commit
+through temporary-file sync plus atomic rename.

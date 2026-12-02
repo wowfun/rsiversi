@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 /// Default ceiling for delta-oriented SSE provider frames.
-pub const DEFAULT_SSE_FRAME_BYTES: usize = 256 * 1024;
+pub const DEFAULT_SSE_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum bytes in one production HTTP response stream item.
 pub const MAX_HTTP_RESPONSE_ITEM_BYTES: usize = 256 * 1024;
 /// Absolute ceiling a concrete provider may select for one SSE frame.

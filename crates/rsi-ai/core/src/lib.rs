@@ -104,11 +104,10 @@ impl Router {
         let media_admission_bytes = language_media_admission_bytes(&request)?;
         validate_media_admission_bytes(media_admission_bytes)
             .map_err(|error| artifact(error.to_string()))?;
-        let request_sha256 = hex::encode(Sha256::digest(
-            request
-                .canonical_bytes()
-                .map_err(|error| invalid(error.to_string()))?,
-        ));
+        let mut request_hasher = Sha256::new();
+        serde_json::to_writer(&mut request_hasher, &request)
+            .map_err(|error| invalid(error.to_string()))?;
+        let request_sha256 = hex::encode(request_hasher.finalize());
         let call_number = self
             .next_call_id
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 /// Maximum persona bytes in a configured role and frozen child policy.
 pub const MAXIMUM_DELEGATION_PERSONA_BYTES: usize = 32 * 1024;
 /// Maximum exact Tool names in a role or frozen policy.
-pub const MAXIMUM_DELEGATION_TOOLS: usize = 64;
+pub const MAXIMUM_DELEGATION_TOOLS: usize = 1_024;
 
 /// Trusted configuration selected by a model-facing role name.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

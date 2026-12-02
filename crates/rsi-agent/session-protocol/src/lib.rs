@@ -176,11 +176,11 @@ pub const MAXIMUM_WORKSPACE_TOUCH_PATHS: usize = 64;
 /// Maximum UTF-8 bytes in one Agent-to-Agent message.
 pub const MAXIMUM_AGENT_MESSAGE_BYTES: usize = 64 * 1024;
 /// Maximum child edges below one Agent-tree root.
-pub const MAXIMUM_AGENT_TREE_DEPTH: usize = 3;
+pub const MAXIMUM_AGENT_TREE_DEPTH: usize = 8;
 /// Maximum durable sessions retained by one Agent tree.
-pub const MAXIMUM_DURABLE_AGENT_TREE_NODES: usize = 256;
+pub const MAXIMUM_DURABLE_AGENT_TREE_NODES: usize = 4_096;
 /// Maximum simultaneously running Turns below one Agent-tree scheduler.
-pub const MAXIMUM_RUNNING_AGENT_TREE_NODES: usize = 3;
+pub const MAXIMUM_RUNNING_AGENT_TREE_NODES: usize = 8;
 
 macro_rules! string_identity {
     ($name:ident, $kind:literal) => {

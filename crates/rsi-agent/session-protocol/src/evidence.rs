@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 pub const MAXIMUM_REQUEST_EVIDENCE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Maximum occurrences of one content kind in the inspection manifest.
-pub const MAXIMUM_EVIDENCE_CONTENT_COUNT: usize = 131_072;
+pub const MAXIMUM_EVIDENCE_CONTENT_COUNT: usize = 8_388_608;
 
 /// One of the three independently reusable request sections.
 #[derive(

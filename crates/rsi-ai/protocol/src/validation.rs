@@ -60,9 +60,7 @@ pub(crate) fn safe_text(
 ) -> Result<(), String> {
     if (!allow_empty && value.is_empty())
         || value.len() > maximum_bytes
-        || value
-            .chars()
-            .any(|character| character == '\0' || character == '\u{7f}')
+        || value.as_bytes().contains(&0)
     {
         return Err(format!(
             "{field} must contain {}..={maximum_bytes} safe UTF-8 bytes",

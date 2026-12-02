@@ -40,8 +40,11 @@ impl Default for Config {
                 "ask_user".into(),
                 "directory_list".into(),
                 "file_read".into(),
+                "glob".into(),
+                "grep".into(),
                 "output_read".into(),
                 "plan_write".into(),
+                "read".into(),
                 "request_plan_execution".into(),
                 "todo_write".into(),
                 "workflow_read".into(),
@@ -58,9 +61,9 @@ impl Config {
             serde_json::from_value(value.clone())
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
-        if config.allow_tools.len() > 64 {
+        if config.allow_tools.len() > rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS {
             return Err(MetaError::InvalidInput(
-                "plan allowlist exceeds 64 Tool names".into(),
+                "plan allowlist exceeds registered Tool ceiling".into(),
             ));
         }
         let mut names = BTreeSet::new();

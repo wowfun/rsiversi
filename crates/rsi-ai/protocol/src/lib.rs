@@ -83,7 +83,7 @@ pub const MAX_JSON_NODES: usize = 65_536;
 /// Maximum canonical bytes in one language request.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum tools in one language request.
-pub const MAX_TOOLS: usize = 128;
+pub const MAX_TOOLS: usize = 1_024;
 /// Maximum aggregate canonical bytes in tool schemas.
 pub const MAX_TOOL_SCHEMA_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum raw bytes in one normalized binary chunk.

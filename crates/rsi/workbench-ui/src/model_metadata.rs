@@ -23,6 +23,16 @@ pub fn supplement_model(request: &DiscoveryRequest, model: &mut DiscoveredModel)
             "https://api.deepseek.com",
             "deepseek-flash" | "deepseek-v4-pro",
         ) => Some((1_000_000, 384_000)),
+        (
+            ProviderKind::Deepseek,
+            "https://api.deepseek.com",
+            "deepseek-chat",
+        ) => Some((128_000, 8_192)),
+        (
+            ProviderKind::Deepseek,
+            "https://api.deepseek.com",
+            "deepseek-reasoner",
+        ) => Some((128_000, 65_536)),
         _ => None,
     };
     if let Some((context, output)) = known {
@@ -87,5 +97,25 @@ mod tests {
         model.context_window_tokens = None;
         supplement_model(&request, &mut model);
         assert_eq!(model.context_window_tokens, None);
+
+        let ds_request = DiscoveryRequest {
+            provider: ProviderKind::Deepseek,
+            endpoint: "https://api.deepseek.com/".into(),
+            slot: "default".into(),
+        };
+        for (id, expected_ctx, expected_out) in [
+            ("deepseek-chat", 128_000, 8_192),
+            ("deepseek-reasoner", 128_000, 65_536),
+        ] {
+            let mut ds_model = DiscoveredModel {
+                id: id.into(),
+                name: None,
+                context_window_tokens: None,
+                max_output_tokens: None,
+            };
+            supplement_model(&ds_request, &mut ds_model);
+            assert_eq!(ds_model.context_window_tokens, Some(expected_ctx));
+            assert_eq!(ds_model.max_output_tokens, Some(expected_out));
+        }
     }
 }

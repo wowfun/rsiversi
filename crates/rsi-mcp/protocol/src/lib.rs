@@ -18,7 +18,7 @@ pub use templates::*;
 /// MCP-owned Credentials address space.
 pub const CREDENTIAL_OWNER: &str = "rsi.mcp";
 /// Maximum enabled or disabled configured server identities.
-pub const MAXIMUM_SERVERS: usize = 8;
+pub const MAXIMUM_SERVERS: usize = 64;
 
 /// Validates an exact server identity without interpreting it as an endpoint or program.
 pub fn validate_server_id(id: &str) -> Result<()> {
@@ -33,11 +33,11 @@ pub fn validate_server_id(id: &str) -> Result<()> {
     Ok(())
 }
 /// Maximum complete RPC request or response frame before JSON materialization.
-pub const MAXIMUM_FRAME_BYTES: usize = 1024 * 1024;
+pub const MAXIMUM_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// Complete discovery/manifest tool ceiling, also constrained by the shared registrar.
 pub const MAXIMUM_TOOLS: usize = rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS;
 /// Complete resource catalog ceiling.
-pub const MAXIMUM_RESOURCES: usize = 256;
+pub const MAXIMUM_RESOURCES: usize = 4_096;
 /// Integration-owned result; diagnostics contain no external transport text.
 pub type Result<T> = std::result::Result<T, String>;
 /// Hashes exact JSON number text and insertion order under repository policy.

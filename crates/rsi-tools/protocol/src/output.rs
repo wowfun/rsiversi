@@ -9,7 +9,7 @@ use std::{fmt, io::Write, marker::PhantomData, sync::Arc};
 /// Maximum encoded bytes of one complete output declaration.
 pub const MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES: usize = 64 * 1024;
 /// Maximum declaration bytes, including names, in one immutable Tool catalog.
-pub const MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES: usize = 256 * 1024;
+pub const MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 
 /// Immutable successful-output contract. Construction and decoding validate it.
 #[derive(schemars::JsonSchema, Clone)]
@@ -221,6 +221,15 @@ fn validate_schema(schema: &Value) -> Result<()> {
                 }
             }
             "items" | "additionalProperties" => validate_schema(value)?,
+            "oneOf" | "anyOf" => {
+                let variants = value
+                    .as_array()
+                    .filter(|arr| !arr.is_empty())
+                    .ok_or_else(|| invalid("invalid tool output schema union"))?;
+                for variant in variants {
+                    validate_schema(variant)?;
+                }
+            }
             _ => return Err(invalid("unsupported tool output schema keyword")),
         }
     }

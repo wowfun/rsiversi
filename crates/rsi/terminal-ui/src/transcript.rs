@@ -164,7 +164,10 @@ pub(crate) fn tool_title(tool: &ToolState, interrupted: bool) -> String {
     let (prepared, running, settled, subject) = match (name, tool.argument_summary.as_deref()) {
         ("bash" | "pwsh", Some(command)) => ("Run", "Running", "Ran", command.to_owned()),
         ("directory_list", Some(path)) => ("List", "Listing", "Listed", path.to_owned()),
-        ("file_read", Some(path)) => ("Read", "Reading", "Read", path.to_owned()),
+        ("file_read" | "read", Some(path)) => ("Read", "Reading", "Read", path.to_owned()),
+        ("write", Some(path)) => ("Write", "Writing", "Wrote", path.to_owned()),
+        ("edit", Some(path)) => ("Edit", "Editing", "Edited", path.to_owned()),
+        ("glob" | "grep", Some(pat)) => ("Search", "Searching", "Searched", pat.to_owned()),
         (_, summary) => (
             "Call",
             "Calling",

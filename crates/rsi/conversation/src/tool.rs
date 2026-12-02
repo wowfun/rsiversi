@@ -332,9 +332,11 @@ fn argument_summary(name: &str, arguments: &serde_json::Value) -> Option<String>
     let string = |key| arguments.get(key).and_then(serde_json::Value::as_str);
     let text = match name {
         "bash" | "pwsh" => string("command")?,
-        "file_read" | "directory_list" => {
-            string("path").or_else(|| string("path_hex")).unwrap_or(".")
-        }
+        "file_read" | "directory_list" | "read" | "write" | "edit" => string("file_path")
+            .or_else(|| string("path"))
+            .or_else(|| string("path_hex"))
+            .unwrap_or("."),
+        "glob" | "grep" => string("pattern")?,
         "spawn_agent" => string("task_name")?,
         "send_message" | "followup_task" | "interrupt_agent" => string("target")?,
         "todo_write" => {

@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+mod coding;
 mod present;
 pub use present::{MAXIMUM_PRESENTED_FILES_BYTES, PresentedFile, PresentedFilesV1};
 
@@ -69,6 +70,7 @@ fn registrations(files: &Arc<dyn Files>) -> rsi_tools_protocol::Result<Vec<ToolR
         Ok(ToolRegistration { output: None, definition: ToolDefinition::new(name, description, schema)?.with_scheduling(ToolScheduling::ParallelSafe).with_program_role(rsi_tools_protocol::ToolProgramRole::Callable), run_policy: ToolRunPolicy::execution(std::time::Duration::from_secs(30)), executor: Arc::new(ReadTool { files: files.clone(), kind }) })
     }).collect::<rsi_tools_protocol::Result<Vec<_>>>()?;
     entries.push(present::registration(files.clone())?);
+    entries.extend(coding::registrations(files)?);
     Ok(entries)
 }
 
