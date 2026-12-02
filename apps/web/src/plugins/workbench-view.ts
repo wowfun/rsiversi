@@ -1,15 +1,17 @@
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import { createDockStore, type RightDockTab } from "../kernel/dockkit.ts";
-import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
+import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import { SlotRegistry } from "../kernel/slots.ts";
-import { setThemePreference, themeStore, type ThemePreference } from "../kernel/theme.ts";
+import { themeStore } from "../kernel/theme.ts";
 import {
   WorkbenchController,
   type ConversationEntry,
   type SandboxMode,
 } from "../models/session-store.ts";
+import { modelRouteKey, parseModelRouteKey } from "../models/setup-store.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
+import { createSettingsDialogController } from "./settings-view.ts";
 
 export interface MountedWorkbench {
   controller: WorkbenchController;
@@ -38,12 +40,13 @@ export function mountWorkbenchApp(
   const controller = options?.controller ?? new WorkbenchController();
   const slots = options?.slots ?? new SlotRegistry();
   const bridge = options?.bridge ?? new DesktopBridgeClient();
+  controller.attachDesktopBridge(bridge);
   const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440);
   const shortcuts = new ShortcutRegistry();
 
-  let settingsOpen = false;
   let previouslyFocusedElement: HTMLElement | null = null;
   let draftText = "";
+  let scopeTurnOverride = false;
   const questionDraftAnswers = new Map<string, string[]>();
 
   const shell = doc.createElement("div");
@@ -136,7 +139,84 @@ export function mountWorkbenchApp(
     controller.store.setState(s => ({ ...s, sandboxMode: val }));
   });
 
-  leftComposerActions.append(attachBtn, sandboxSelect, fileInput);
+  const modelSelect = doc.createElement("select");
+  modelSelect.className = "rsi-select";
+  modelSelect.dataset.action = "select-model";
+  modelSelect.setAttribute("aria-label", "Model Route");
+
+  const effortSelect = doc.createElement("select");
+  effortSelect.className = "rsi-select";
+  effortSelect.dataset.action = "select-effort";
+  effortSelect.setAttribute("aria-label", "Reasoning Effort");
+
+  const scopeSelect = doc.createElement("select");
+  scopeSelect.className = "rsi-select";
+  scopeSelect.dataset.action = "select-model-scope";
+  scopeSelect.setAttribute("aria-label", "Model Selection Scope");
+
+  const configureModelBtn = doc.createElement("button");
+  configureModelBtn.type = "button";
+  configureModelBtn.className = "rsi-btn";
+  configureModelBtn.dataset.action = "configure-models";
+
+  const applyComposerModelChange = () => {
+    const parsed = parseModelRouteKey(modelSelect.value);
+    if (!parsed) return;
+    const effort = effortSelect.value || null;
+    if (scopeTurnOverride) {
+      controller.setTurnModelOverride({ model: parsed, reasoning_effort: effort });
+    } else {
+      controller.setTurnModelOverride(null);
+      void controller.selectSessionModel({ model: parsed, reasoning_effort: effort });
+    }
+  };
+
+  modelSelect.addEventListener("change", () => {
+    effortSelect.value = "";
+    applyComposerModelChange();
+  });
+  effortSelect.addEventListener("change", () => {
+    applyComposerModelChange();
+  });
+  scopeSelect.addEventListener("change", () => {
+    scopeTurnOverride = scopeSelect.value === "turn";
+    if (!scopeTurnOverride) {
+      controller.setTurnModelOverride(null);
+    }
+    renderTopbarAndComposer();
+  });
+
+  const composerPluginOutlet = doc.createElement("div");
+  composerPluginOutlet.className = "rsi-composer-group";
+  composerPluginOutlet.dataset.slot = "conversation.composer.toolbar";
+  let composerSlotDisposers: Array<() => void> = [];
+  let rightDockSlotDisposers: Array<() => void> = [];
+
+  const renderComposerPluginSlots = () => {
+    for (const d of composerSlotDisposers) d();
+    composerSlotDisposers = [];
+    composerPluginOutlet.replaceChildren();
+    const items = slots.contributionsFor("conversation.composer.toolbar");
+    composerPluginOutlet.hidden = items.length === 0;
+    for (const item of items) {
+      const host = doc.createElement("span");
+      composerPluginOutlet.appendChild(host);
+      composerSlotDisposers.push(
+        slots.mountContribution(item, host, `composer:${item.id}`),
+      );
+    }
+  };
+
+  leftComposerActions.append(
+    attachBtn,
+    sandboxSelect,
+    modelSelect,
+    effortSelect,
+    scopeSelect,
+    configureModelBtn,
+    composerPluginOutlet,
+    fileInput,
+  );
 
   const rightComposerActions = doc.createElement("div");
   rightComposerActions.className = "rsi-composer-group";
@@ -186,16 +266,17 @@ export function mountWorkbenchApp(
   const reconciledEntries = new Map<string, { el: HTMLElement; sig: string }>();
   let emptyPlaceholderEl: HTMLElement | null = null;
 
-  const closeSettingsModal = () => {
-    if (!settingsOpen) return;
-    settingsOpen = false;
-    settingsModal.hidden = true;
-    settingsModal.replaceChildren();
+  const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, () => {
     if (previouslyFocusedElement && typeof previouslyFocusedElement.focus === "function") {
       previouslyFocusedElement.focus();
     }
     previouslyFocusedElement = null;
-  };
+  });
+
+  configureModelBtn.addEventListener("click", () => {
+    previouslyFocusedElement = configureModelBtn;
+    settingsDialog.open("models", true);
+  });
 
   const renderDrawerScrim = () => {
     const dockState = dock.store.getSnapshot();
@@ -321,9 +402,7 @@ export function mountWorkbenchApp(
     settingsBtn.textContent = t("nav.settings");
     settingsBtn.addEventListener("click", () => {
       previouslyFocusedElement = settingsBtn;
-      settingsOpen = true;
-      void controller.loadProfileCatalog();
-      renderSettingsModal(true);
+      settingsDialog.open("models", true);
     });
 
     const logoutBtn = doc.createElement("button");
@@ -440,6 +519,97 @@ export function mountWorkbenchApp(
       opt.textContent = t(key);
       opt.selected = state.sandboxMode === val;
       sandboxSelect.appendChild(opt);
+    }
+
+    const setupSnap = controller.setup.store.getSnapshot();
+    const configuredModels = setupSnap.configuredModels;
+    const effectiveSelection =
+      state.turnModelOverride ??
+      state.sessionModelSelection ??
+      (setupSnap.defaultModel
+        ? {
+            model: setupSnap.defaultModel,
+            reasoning_effort: setupSnap.defaultReasoningEffort,
+          }
+        : null);
+    const activeRouteKey = effectiveSelection ? modelRouteKey(effectiveSelection.model) : "";
+
+    if (configuredModels.length === 0) {
+      modelSelect.hidden = true;
+      effortSelect.hidden = true;
+      scopeSelect.hidden = true;
+      configureModelBtn.hidden = false;
+      configureModelBtn.textContent = t("composer.model.configure");
+    } else {
+      configureModelBtn.hidden = true;
+      modelSelect.hidden = false;
+      modelSelect.replaceChildren();
+
+      const seenKeys = new Set<string>();
+      if (!activeRouteKey) {
+        const placeholderOpt = doc.createElement("option");
+        placeholderOpt.value = "";
+        placeholderOpt.textContent = t("composer.model.empty");
+        placeholderOpt.selected = true;
+        modelSelect.appendChild(placeholderOpt);
+      }
+      for (const route of configuredModels) {
+        const rk = modelRouteKey(route);
+        seenKeys.add(rk);
+        const opt = doc.createElement("option");
+        opt.value = rk;
+        opt.textContent = rk;
+        opt.selected = rk === activeRouteKey;
+        modelSelect.appendChild(opt);
+      }
+      if (activeRouteKey && !seenKeys.has(activeRouteKey)) {
+        const unavailOpt = doc.createElement("option");
+        unavailOpt.value = activeRouteKey;
+        unavailOpt.textContent = `${activeRouteKey} (!)` ;
+        unavailOpt.selected = true;
+        modelSelect.prepend(unavailOpt);
+      }
+
+      if (effectiveSelection?.model && !setupSnap.descriptionsByRoute[activeRouteKey]) {
+        void controller.setup.describeModel(effectiveSelection.model);
+      }
+      const desc = activeRouteKey ? setupSnap.descriptionsByRoute[activeRouteKey] : undefined;
+      const supportedEfforts = desc?.profile?.reasoning_efforts?.supported ?? [];
+
+      effortSelect.replaceChildren();
+      effortSelect.hidden = supportedEfforts.length === 0;
+      if (supportedEfforts.length > 0) {
+        const defOpt = doc.createElement("option");
+        defOpt.value = "";
+        const defName = desc?.profile?.reasoning_efforts?.default;
+        defOpt.textContent = defName
+          ? `${t("composer.effort.default")} (${defName})`
+          : t("composer.effort.default");
+        defOpt.selected = !effectiveSelection?.reasoning_effort;
+        effortSelect.appendChild(defOpt);
+        for (const eff of supportedEfforts) {
+          const opt = doc.createElement("option");
+          opt.value = eff;
+          opt.textContent = eff;
+          opt.selected = effectiveSelection?.reasoning_effort === eff;
+          effortSelect.appendChild(opt);
+        }
+      }
+
+      scopeSelect.replaceChildren();
+      scopeSelect.hidden = !state.activeSessionId;
+      for (const [val, key] of [
+        ["session", "composer.scope.session"],
+        ["turn", "composer.scope.turn"],
+      ] as const) {
+        const opt = doc.createElement("option");
+        opt.value = val;
+        opt.textContent = t(key);
+        opt.selected = (scopeTurnOverride || Boolean(state.turnModelOverride))
+          ? val === "turn"
+          : val === "session";
+        scopeSelect.appendChild(opt);
+      }
     }
 
     attachmentStrip.replaceChildren();
@@ -582,7 +752,11 @@ export function mountWorkbenchApp(
       transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 48;
 
     const visibleEntries =
-      state.viewMode === "chat" ? state.entries.filter(e => e.role !== "tool") : state.entries;
+      state.viewMode === "chat"
+        ? state.entries.filter(
+            e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming),
+          )
+        : state.entries;
 
     if (visibleEntries.length === 0) {
       for (const [, rec] of reconciledEntries) {
@@ -757,6 +931,8 @@ export function mountWorkbenchApp(
   };
 
   const renderRightDock = () => {
+    for (const d of rightDockSlotDisposers) d();
+    rightDockSlotDisposers = [];
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     rightAside.hidden = !dockState.rightOpen;
@@ -927,172 +1103,25 @@ export function mountWorkbenchApp(
     }
 
     rightAside.append(header, content);
-  };
 
-  const renderSettingsModal = (autoFocusFirst = false) => {
-    settingsModal.hidden = !settingsOpen;
-    settingsModal.replaceChildren();
-    if (!settingsOpen) return;
-
-    const snap = controller.store.getSnapshot();
-    const dialog = doc.createElement("form");
-    dialog.className = "rsi-modal";
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-modal", "true");
-    dialog.setAttribute("aria-label", t("settings.title"));
-
-    const heading = doc.createElement("h2");
-    heading.textContent = t("settings.title");
-
-    const securityAlert = doc.createElement("p");
-    securityAlert.className = "rsi-security-banner";
-    securityAlert.textContent = t("settings.securityNotice");
-
-    const makeField = (id: string, labelText: string, control: HTMLElement) => {
-      const wrap = doc.createElement("div");
-      wrap.className = "rsi-field";
-      const lbl = doc.createElement("label");
-      lbl.htmlFor = id;
-      lbl.textContent = labelText;
-      control.id = id;
-      wrap.append(lbl, control);
-      return wrap;
-    };
-
-    const langSelect = doc.createElement("select");
-    langSelect.className = "rsi-select";
-    for (const code of ["en", "zh-CN"] as LocaleCode[]) {
-      const opt = doc.createElement("option");
-      opt.value = code;
-      opt.textContent = code === "zh-CN" ? "简体中文 (zh-CN)" : "English (en)";
-      opt.selected = localeStore.getSnapshot() === code;
-      langSelect.appendChild(opt);
-    }
-    langSelect.addEventListener("change", () => {
-      setLocale(langSelect.value as LocaleCode);
-      renderSettingsModal(false);
-    });
-
-    const themeSelect = doc.createElement("select");
-    themeSelect.className = "rsi-select";
-    for (const pref of ["system", "light", "dark"] as ThemePreference[]) {
-      const opt = doc.createElement("option");
-      opt.value = pref;
-      opt.textContent = t(`settings.theme.${pref}`);
-      opt.selected = themeStore.getSnapshot().preference === pref;
-      themeSelect.appendChild(opt);
-    }
-    themeSelect.addEventListener("change", () => {
-      setThemePreference(themeSelect.value as ThemePreference);
-    });
-
-    dialog.append(
-      heading,
-      securityAlert,
-      makeField("rsi-setting-lang", t("settings.language"), langSelect),
-      makeField("rsi-setting-theme", t("settings.theme"), themeSelect),
-    );
-
-    const leafCheckboxes = new Map<string, HTMLInputElement>();
-    if (snap.writableProfiles.length === 0 || !snap.selectedProfile) {
-      const note = doc.createElement("p");
-      note.className = "rsi-muted-note";
-      note.textContent = t("settings.noProfile");
-      dialog.appendChild(note);
-    } else {
-      const profileSelect = doc.createElement("select");
-      profileSelect.className = "rsi-select";
-      for (const prof of snap.writableProfiles) {
-        const opt = doc.createElement("option");
-        opt.value = prof;
-        opt.textContent = prof;
-        opt.selected = prof === snap.selectedProfile;
-        profileSelect.appendChild(opt);
+    const pluginTabs = slots.contributionsFor("sidebar.right.tab");
+    if (pluginTabs.length > 0) {
+      const pluginBox = doc.createElement("div");
+      pluginBox.dataset.slot = "sidebar.right.tab";
+      for (const item of pluginTabs) {
+        const card = doc.createElement("section");
+        card.className = "rsi-card";
+        pluginBox.appendChild(card);
+        rightDockSlotDisposers.push(
+          slots.mountContribution(item, card, `right-tab:${item.id}`),
+        );
       }
-      profileSelect.addEventListener("change", () => {
-        void controller.loadProfileCatalog(profileSelect.value);
-      });
-      dialog.appendChild(makeField("rsi-setting-profile", t("settings.profile"), profileSelect));
-
-      for (const leaf of snap.profileLeaves) {
-        const row = doc.createElement("label");
-        row.className = "rsi-leaf-toggle";
-        const cb = doc.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = leaf.enabled;
-        cb.disabled = leaf.enabled ? !leaf.canDisable : !leaf.canEnable;
-        leafCheckboxes.set(leaf.leaf, cb);
-        const span = doc.createElement("span");
-        span.textContent = `${t("settings.leafEnable", { leaf: leaf.leaf })} (${leaf.plugin})`;
-        row.append(cb, span);
-        dialog.appendChild(row);
-      }
-    }
-
-    const btnRow = doc.createElement("div");
-    btnRow.className = "rsi-modal-actions";
-
-    const closeBtn = doc.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "rsi-btn";
-    closeBtn.textContent = t("settings.close");
-    closeBtn.addEventListener("click", () => {
-      closeSettingsModal();
-    });
-
-    btnRow.appendChild(closeBtn);
-
-    if (leafCheckboxes.size > 0) {
-      const saveBtn = doc.createElement("button");
-      saveBtn.type = "submit";
-      saveBtn.className = "rsi-btn rsi-btn-primary";
-      saveBtn.textContent = t("settings.save");
-      btnRow.appendChild(saveBtn);
-    }
-
-    dialog.addEventListener("submit", ev => {
-      ev.preventDefault();
-      if (leafCheckboxes.size === 0) {
-        closeSettingsModal();
-        return;
-      }
-      const desired: Record<string, boolean> = {};
-      for (const [leaf, cb] of leafCheckboxes) {
-        desired[leaf] = cb.checked;
-      }
-      void controller.applyProfileLeafToggles(desired).then(ok => {
-        if (ok) closeSettingsModal();
-      });
-    });
-
-    dialog.addEventListener("keydown", ev => {
-      if (ev.key !== "Tab") return;
-      const focusables = Array.from(
-        dialog.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-      if (focusables.length === 0) return;
-      const first = focusables[0]!;
-      const last = focusables[focusables.length - 1]!;
-      if (ev.shiftKey && doc.activeElement === first) {
-        ev.preventDefault();
-        last.focus();
-      } else if (!ev.shiftKey && doc.activeElement === last) {
-        ev.preventDefault();
-        first.focus();
-      }
-    });
-
-    dialog.appendChild(btnRow);
-    settingsModal.appendChild(dialog);
-
-    if (autoFocusFirst && typeof langSelect.focus === "function") {
-      langSelect.focus();
+      rightAside.appendChild(pluginBox);
     }
   };
 
   let prevModel = controller.store.getSnapshot();
+  let prevSetup = controller.setup.store.getSnapshot();
   let prevDock = dock.store.getSnapshot();
 
   const unsubModel = controller.store.subscribe(() => {
@@ -1110,11 +1139,17 @@ export function mountWorkbenchApp(
       next.activeSessionId !== prevModel.activeSessionId ||
       next.viewMode !== prevModel.viewMode ||
       next.sandboxMode !== prevModel.sandboxMode ||
+      next.sessionModelSelection !== prevModel.sessionModelSelection ||
+      next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
+      next.turnModelOverride !== prevModel.turnModelOverride ||
       next.uploadingCount !== prevModel.uploadingCount ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
       next.pendingAttachments !== prevModel.pendingAttachments ||
       next.autocompleteSuggestions !== prevModel.autocompleteSuggestions
     ) {
+      if (!next.turnModelOverride && prevModel.turnModelOverride) {
+        scopeTurnOverride = false;
+      }
       renderTopbarAndComposer();
     }
     if (next.lastError !== prevModel.lastError) {
@@ -1143,14 +1178,30 @@ export function mountWorkbenchApp(
       renderRightDock();
     }
     if (
-      settingsOpen &&
+      settingsDialog.isOpen &&
       (next.writableProfiles !== prevModel.writableProfiles ||
         next.selectedProfile !== prevModel.selectedProfile ||
         next.profileLeaves !== prevModel.profileLeaves)
     ) {
-      renderSettingsModal(false);
+      settingsDialog.rerender();
     }
     prevModel = next;
+  });
+
+  const unsubSetup = controller.setup.store.subscribe(() => {
+    const nextSetup = controller.setup.store.getSnapshot();
+    if (
+      nextSetup.configuredModels !== prevSetup.configuredModels ||
+      nextSetup.descriptionsByRoute !== prevSetup.descriptionsByRoute ||
+      nextSetup.defaultModel !== prevSetup.defaultModel ||
+      nextSetup.defaultReasoningEffort !== prevSetup.defaultReasoningEffort
+    ) {
+      renderTopbarAndComposer();
+    }
+    if (settingsDialog.isOpen) {
+      settingsDialog.rerender();
+    }
+    prevSetup = nextSetup;
   });
 
   const unsubDock = dock.store.subscribe(() => {
@@ -1180,11 +1231,16 @@ export function mountWorkbenchApp(
     renderTranscript();
     renderInteractions();
     renderRightDock();
-    if (settingsOpen) renderSettingsModal(false);
+    if (settingsDialog.isOpen) settingsDialog.rerender();
   });
 
   const unsubTheme = themeStore.subscribe(() => {
-    if (settingsOpen) renderSettingsModal(false);
+    if (settingsDialog.isOpen) settingsDialog.rerender();
+  });
+
+  const unsubSlots = slots.store.subscribe(() => {
+    renderComposerPluginSlots();
+    renderRightDock();
   });
 
   const unsubBridge = bridge.bindLifecycle();
@@ -1212,8 +1268,8 @@ export function mountWorkbenchApp(
       combo: "Escape",
       allowInInput: true,
       handler: () => {
-        if (settingsOpen) {
-          closeSettingsModal();
+        if (settingsDialog.isOpen) {
+          settingsDialog.close();
         } else {
           dock.closeCompactDrawers();
         }
@@ -1230,6 +1286,7 @@ export function mountWorkbenchApp(
 
   renderLeftSidebar();
   renderTopbarAndComposer();
+  renderComposerPluginSlots();
   renderErrorBanner();
   renderTranscript();
   renderInteractions();
@@ -1240,11 +1297,15 @@ export function mountWorkbenchApp(
     slots,
     bridge,
     dispose() {
+      for (const d of composerSlotDisposers) d();
+      for (const d of rightDockSlotDisposers) d();
       unsubKey();
       unsubBridge();
+      unsubSlots();
       unsubTheme();
       unsubLocale();
       unsubDock();
+      unsubSetup();
       unsubModel();
       controller.dispose();
     },

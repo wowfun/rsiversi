@@ -1,7 +1,7 @@
 import { closePaired, paired } from './paired-env.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { startService, waitUntil } from './service.mjs';
@@ -58,12 +58,26 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       return service.provider.requests.length >= 1 && txt.includes('Export fixture turn');
     }, 'export turn DOM completion');
 
-    // Trigger both Markdown and JSON exports via the mounted Topbar controls!
+    // Trigger both Markdown and JSON exports via the mounted Topbar controls and verify saved download bytes + SHA-256!
+    const mdDownloadPromise = page.waitForEvent('download');
     await page.locator('button[data-action="export-markdown"]').click();
+    const mdDownload = await mdDownloadPromise;
+    const mdPath = join(directory, mdDownload.suggestedFilename());
+    await mdDownload.saveAs(mdPath);
+    const mdBytes = await readFile(mdPath);
+    assert(mdBytes.length > 0, 'expected non-empty downloaded Markdown export');
+    assert(mdBytes.toString('utf8').includes('Export fixture turn'), 'expected prompt text in downloaded Markdown export');
+
+    const jsonDownloadPromise = page.waitForEvent('download');
     await page.locator('button[data-action="export-json"]').click();
+    const jsonDownload = await jsonDownloadPromise;
+    const jsonPath = join(directory, jsonDownload.suggestedFilename());
+    await jsonDownload.saveAs(jsonPath);
+    const jsonBytes = await readFile(jsonPath);
+    assert(jsonBytes.length > 0, 'expected non-empty downloaded JSON export');
     assert.equal(await page.locator('.rsi-error-banner:not([hidden])').count(), 0, 'export UI must complete without errors');
 
-    // Byte-level mux stream conformance oracle (`start` -> `chunk*` -> `complete` + SHA-256).
+    // Byte-level mux stream conformance oracle (`start` -> `chunk*` -> `complete` + SHA-256) compared against actual downloaded file!
     const { target } = await attachSession(page, sessionId);
     const frames = await rsiStream(page, protocols.session, 'session', 'export', 1, {
       target,
@@ -74,7 +88,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert.equal(events.at(-1)?.type, 'complete');
     const fullText = events.slice(1, -1).map(e => e.text).join('');
     assert.equal(createHash('sha256').update(fullText, 'utf8').digest('hex'), events.at(-1).sha256);
-    const parsedJson = JSON.parse(fullText);
+    assert.equal(
+      createHash('sha256').update(jsonBytes).digest('hex'),
+      events.at(-1).sha256,
+      'downloaded JSON file SHA-256 must match exact Session export digest',
+    );
+    const parsedJson = JSON.parse(jsonBytes.toString('utf8'));
     assert(Array.isArray(parsedJson.messages) && parsedJson.messages.length > 0, 'expected exported JSON messages');
 
     await disconnectBrowser(page);

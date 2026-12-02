@@ -1,0 +1,700 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import { DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
+import {
+  MuxCallError,
+  MuxClient,
+  MuxFrameKind,
+  decodeJsonPayload,
+  decodeMuxFrame,
+  encodeJsonPayload,
+  encodeMuxFrame,
+  sha256Hex,
+} from "../src/kernel/mux-client.ts";
+import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
+import { SlotRegistry } from "../src/kernel/slots.ts";
+import {
+  MAXIMUM_BROWSER_EXPORT_BYTES,
+  WorkbenchController,
+} from "../src/models/session-store.ts";
+import {
+  formatCapacity,
+  parseCapacity,
+  supplementDiscoveredModel,
+} from "../src/models/setup-store.ts";
+
+test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS work without page reload", async () => {
+  for (const sample of ["", "abc", "RSIversi live capability 🚀\n".repeat(50)]) {
+    const raw = Buffer.from(sample, "utf8");
+    const expected = createHash("sha256").update(raw).digest("hex");
+    assert.equal(await sha256Hex(raw), expected);
+  }
+
+  const slots = new SlotRegistry();
+  const loader = new GovernedModuleLoader({ slots });
+  const fakeWin = {};
+  const shim = loader.installCjsShim(fakeWin);
+
+  // 3-arg CJS whole-export reassignment + duplicate ID rejection!
+  const cjsExport = shim.load({
+    id: "pkg/reassigned",
+    factory: (_req, module) => {
+      module.exports = { answer: 42 };
+    },
+  });
+  assert.deepEqual(cjsExport, { answer: 42 });
+  assert.equal(shim.require("@rsiversi/client").slots, slots);
+  assert.throws(() => shim.define("pkg/reassigned", {}), /Duplicate module/);
+
+  // Live ESM plugin activation + hot-disposal without reload!
+  let disposedCount = 0;
+  let reloads = 0;
+  const esmCode = `export function activate(ctx, cfg) {
+    return ctx.slots.register({
+      id: "dyn.btn",
+      slot: "conversation.composer.toolbar",
+      pluginId: "dyn",
+      order: 1,
+      render: (el) => { el.textContent = cfg.label; }
+    });
+  }`;
+  const dataUrl = `data:text/javascript;base64,${Buffer.from(esmCode).toString("base64")}`;
+  await loader.applyBootManifest(
+    {
+      revision: "r1",
+      reload_required: false,
+      trusted_inline_styles: false,
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 6 },
+      modules: [
+        {
+          id: "dyn-plugin",
+          abi: "rsi-esm-v1",
+          entry_url: dataUrl,
+          entry_sha256: "stamp-1",
+          style_urls: [],
+          config: { label: "Run Live Tool" },
+        },
+      ],
+    },
+    () => {
+      reloads += 1;
+    },
+  );
+  assert.equal(reloads, 0);
+  assert.equal(slots.contributionsFor("conversation.composer.toolbar").length, 1);
+
+  // Removing `dyn-plugin` in r2 hot-disposes its slot contribution without reloading!
+  await loader.applyBootManifest(
+    {
+      revision: "r2",
+      reload_required: false,
+      trusted_inline_styles: false,
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 6 },
+      modules: [],
+    },
+    () => {
+      reloads += 1;
+    },
+  );
+  assert.equal(reloads, 0);
+  assert.equal(disposedCount, 0);
+  assert.equal(slots.contributionsFor("conversation.composer.toolbar").length, 0);
+});
+
+test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never replays generation_retired or outcome_unknown", async () => {
+  const origFetch = globalThis.fetch;
+  const seenEpochs = [];
+  let describeCount = 0;
+  let mode = "epoch_stale_once";
+  let callCount = 0;
+
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (path.includes("connection/describe")) {
+      describeCount += 1;
+      return new Response(
+        JSON.stringify({ host_epoch: `epoch-${describeCount}`, endpoint_id: "ep-1" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    callCount += 1;
+    seenEpochs.push(init?.headers?.["x-rsi-host-epoch"]);
+    if (mode === "epoch_stale_once" && callCount === 1) {
+      return new Response(JSON.stringify({ code: "epoch_stale" }), {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (mode === "generation_retired") {
+      return new Response(JSON.stringify({ code: "generation_retired" }), {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (mode === "outcome_unknown_500") {
+      return new Response(JSON.stringify({ code: "outcome_unknown" }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  try {
+    const client = new MuxClient();
+    const okRes = await client.httpCall(
+      "/api/v2/rsi-configuration-api/6/provider-credentials/set/2/mutation",
+      { provider: "deepseek", slot: "default", secret: "sk-test" },
+    );
+    assert.deepEqual(okRes, { ok: true });
+    assert.deepEqual(seenEpochs, ["epoch-1", "epoch-2"], "epoch_stale must refresh epoch and retry once");
+
+    // Non-retryable 409 (`generation_retired`) MUST NOT retry!
+    mode = "generation_retired";
+    callCount = 0;
+    await assert.rejects(
+      () =>
+        client.httpCall(
+          "/api/v2/rsi-configuration-api/6/providers/replace/1/mutation",
+          {},
+        ),
+      err => err instanceof MuxCallError && err.kind === "api",
+    );
+    assert.equal(callCount, 1, "generation_retired must never trigger a retry");
+
+    // 500 `outcome_unknown` maps to MuxCallError("outcome_unknown") without retry!
+    mode = "outcome_unknown_500";
+    callCount = 0;
+    await assert.rejects(
+      () =>
+        client.httpCall(
+          "/api/v2/rsi-configuration-api/6/providers/replace/1/mutation",
+          {},
+        ),
+      err => err instanceof MuxCallError && err.kind === "outcome_unknown",
+    );
+    assert.equal(callCount, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("MuxClient.subscribe gates GrantCredit on async onItem completion and serializes StreamEnd", async () => {
+  const origWebSocket = globalThis.WebSocket;
+  const origLocation = globalThis.location;
+  const origFetch = globalThis.fetch;
+  let serverSocket = null;
+  const sentFrames = [];
+
+  class FakeWebSocket extends EventTarget {
+    static OPEN = 1;
+    readyState = 1;
+    binaryType = "arraybuffer";
+    constructor() {
+      super();
+      serverSocket = this;
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+    send(buf) {
+      sentFrames.push(decodeMuxFrame(buf));
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  globalThis.WebSocket = FakeWebSocket;
+  globalThis.location = { protocol: "http:", host: "127.0.0.1:8787" };
+  globalThis.fetch = async url => {
+    if (String(url).includes("describe")) {
+      return new Response(JSON.stringify({ host_epoch: "ep-h", endpoint_id: "ep-id" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ principal: { kind: "device", id: "dev-1" } }), { status: 200 });
+  };
+
+  try {
+    const client = new MuxClient();
+    await client.connect();
+
+    const trace = [];
+    const resolvers = [];
+    let streamEnded = false;
+
+    client.subscribe("/api/v2/rsi-session-api/43/session/export/1/stream", {}, {
+      onItem: item => {
+        trace.push(`start:${item.seq}`);
+        return new Promise(resolve => {
+          resolvers.push(() => {
+            trace.push(`done:${item.seq}`);
+            resolve();
+          });
+        });
+      },
+      onEnd: () => {
+        trace.push("end");
+        streamEnded = true;
+      },
+    });
+
+    // Push 4 StreamItem frames + StreamEnd synchronously while item 1 is still awaiting sink write!
+    for (let seq = 1; seq <= 4; seq += 1) {
+      const f = encodeMuxFrame(MuxFrameKind.StreamItem, 1, encodeJsonPayload({ seq }));
+      const ev = new Event("message");
+      Object.defineProperty(ev, "data", { value: f.buffer });
+      serverSocket.dispatchEvent(ev);
+    }
+    const endFrame = encodeMuxFrame(MuxFrameKind.StreamEnd, 1, new Uint8Array(0));
+    const endEv = new Event("message");
+    Object.defineProperty(endEv, "data", { value: endFrame.buffer });
+    serverSocket.dispatchEvent(endEv);
+
+    assert.deepEqual(trace, ["start:1"], "item 2 must not start before item 1 resolves");
+    assert.equal(
+      sentFrames.filter(f => f.kind === MuxFrameKind.GrantCredit).length,
+      0,
+      "GrantCredit must not be sent before async onItem completes",
+    );
+    assert.equal(streamEnded, false);
+
+    while (resolvers.length > 0) {
+      const next = resolvers.shift();
+      next();
+      await new Promise(r => setTimeout(r, 5));
+    }
+
+    assert.deepEqual(trace, [
+      "start:1",
+      "done:1",
+      "start:2",
+      "done:2",
+      "start:3",
+      "done:3",
+      "start:4",
+      "done:4",
+      "end",
+    ]);
+    const creditFrames = sentFrames.filter(f => f.kind === MuxFrameKind.GrantCredit);
+    assert.equal(creditFrames.length, 1);
+    assert.deepEqual(decodeJsonPayload(creditFrames[0].jsonBytes), { credits: 4 });
+    assert.equal(streamEnded, true);
+    client.close();
+  } finally {
+    globalThis.WebSocket = origWebSocket;
+    globalThis.location = origLocation;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("SetupController & WorkbenchController handle multi-page models, revisioned setup, no secret replay, and session vs turn model selection", async () => {
+  assert.equal(parseCapacity("128K"), 128_000);
+  assert.equal(parseCapacity("1M"), 1_000_000);
+  assert.equal(formatCapacity(128_000), "128K");
+  assert.equal(formatCapacity(1_000_000), "1M");
+  assert.deepEqual(
+    supplementDiscoveredModel(
+      { provider: "deepseek", endpoint: "https://api.deepseek.com/", slot: "default" },
+      { id: "deepseek-chat" },
+    ),
+    { id: "deepseek-chat", context_window_tokens: 128_000, max_output_tokens: 8_192 },
+  );
+  assert.deepEqual(
+    supplementDiscoveredModel(
+      { provider: "deepseek", endpoint: "https://custom.example.org", slot: "default" },
+      { id: "deepseek-chat" },
+    ),
+    { id: "deepseek-chat" },
+  );
+
+  const calls = [];
+  let credSetMode = "unknown";
+  let providersApplying = false;
+
+  const page1Models = Array.from({ length: 256 }, (_, i) => ({
+    deployment: "deepseek",
+    model: `m-${String(i).padStart(3, "0")}`,
+  }));
+  const page2Models = [{ deployment: "deepseek", model: "m-256" }];
+
+  const fakeMux = {
+    connected: false,
+    hostEpoch: "ep-1",
+    deviceId: "dev-1",
+    onStatusChange: () => () => {},
+    ensureHostEpoch: async () => "ep-1",
+    bootstrapIdentity: async () => ({ deviceId: "dev-1", hostEpoch: "ep-1" }),
+    connect: async () => {},
+    close: () => {},
+    subscribe: () => () => {},
+    callRaw: async (_path, payload) => ({
+      jsonBytes: new TextEncoder().encode(JSON.stringify({ session_id: payload.session_id })),
+      binaryBytes: new Uint8Array(0),
+    }),
+    call: async (path, payload) => {
+      calls.push({ path, payload });
+      if (path.includes("models/list/1")) {
+        if (!payload.after) {
+          return { models: page1Models, has_more: true };
+        }
+        return { models: page2Models, has_more: false };
+      }
+      if (path.includes("models/describe/1")) {
+        return {
+          model: payload,
+          profile: {
+            context_window_tokens: 128_000,
+            default_output_reserve_tokens: 4_096,
+            max_output_reserve_tokens: 8_192,
+            tool_dialect: "chat_completions",
+            supports_freeform_tools: false,
+            image_tool_result: "no",
+            accepted_provider_extensions: [],
+            reasoning_efforts: { supported: ["off", "low", "high", "max"], default: "high" },
+          },
+          config_generation: 1,
+          endpoint_fingerprint: "sha256-test",
+          protocol: "chat-completions",
+          transport: "http",
+          provider_family: "deepseek",
+        };
+      }
+      if (path.includes("configuration/status/1")) {
+        return { allowed: true };
+      }
+      if (path.includes("providers/read/1")) {
+        return {
+          desired_revision: "3",
+          applied_revision: "3",
+          deployments: [],
+          applying: false,
+          diagnostic: null,
+        };
+      }
+      if (path.includes("provider-credentials/status/2")) {
+        return {
+          availability: { kind: "configured", source: { kind: "file" } },
+          editable: true,
+          store_path: null,
+        };
+      }
+      if (path.includes("provider-credentials/set/2")) {
+        if (credSetMode === "unknown") {
+          throw new MuxCallError("outcome_unknown", "Lost reply");
+        }
+        return { operation: "set" };
+      }
+      if (path.includes("providers/replace/1")) {
+        return {
+          desired_revision: "4",
+          applied_revision: providersApplying ? "3" : "4",
+          deployments: payload.deployments,
+          applying: providersApplying,
+          diagnostic: providersApplying ? "Applying new route generation" : null,
+        };
+      }
+      if (path.includes("settings/read/1")) {
+        return {
+          scope_id: "a".repeat(32),
+          revision: 7,
+          value: { default_model: null, default_reasoning_effort: null },
+        };
+      }
+      if (path.includes("settings/set_fields/1")) {
+        return {
+          scope_id: "a".repeat(32),
+          revision: 8,
+          value: payload.fields,
+        };
+      }
+      if (path.includes("session/commands/2")) {
+        return { body: { revision: { kind: "durable", control_seq: 11 }, commands: [] } };
+      }
+      if (path.includes("session/metrics/1")) {
+        return {
+          body: {
+            current_model: {
+              selection: {
+                model: { deployment: "deepseek", model: "m-256" },
+                reasoning_effort: null,
+              },
+              availability: { status: "unavailable", reason: "warming" },
+            },
+          },
+        };
+      }
+      if (path.includes("session/select-model/1")) {
+        return { ok: true };
+      }
+      if (path.includes("session/submit/7")) {
+        return { ok: true };
+      }
+      return {};
+    },
+  };
+
+  const controller = new WorkbenchController(fakeMux);
+  await controller.setup.refreshAll();
+
+  // Multi-page models/list/1 collected all 257 models!
+  assert.equal(controller.setup.store.getSnapshot().configuredModels.length, 257);
+
+  // Bare ModelRef describeModel caches result
+  const d1 = await controller.setup.describeModel({ deployment: "deepseek", model: "m-256" });
+  const d2 = await controller.setup.describeModel({ deployment: "deepseek", model: "m-256" });
+  assert.equal(d1?.profile.reasoning_efforts.default, "high");
+  assert.equal(d1, d2);
+  assert.equal(calls.filter(c => c.path.includes("models/describe/1")).length, 1);
+
+  // Credential outcome_unknown NEVER replays!
+  const credOk = await controller.setup.saveCredential("deepseek", "default", "sk-secret-1");
+  assert.equal(credOk, false);
+  assert.equal(calls.filter(c => c.path.includes("provider-credentials/set/2")).length, 1);
+  assert.equal(controller.setup.store.getSnapshot().receipts.at(-1)?.outcome, "unknown");
+
+  // Provider replace with `applying: true` blocks auto-setting default model
+  providersApplying = true;
+  const provPending = await controller.setup.saveProviderDeployment(
+    {
+      provider: "deepseek",
+      config: {
+        deployment: "deepseek",
+        endpoint: "https://api.deepseek.com",
+        credential: { owner: "rsi.ai.provider.deepseek", slot: "default" },
+        protocol: "chat-completions",
+        language_models: {
+          "deepseek-chat": {
+            context_window_tokens: 128_000,
+            default_output_reserve_tokens: 4_096,
+            max_output_reserve_tokens: 8_192,
+          },
+        },
+      },
+    },
+    { setDefaultModel: { deployment: "deepseek", model: "deepseek-chat" } },
+  );
+  assert.equal(provPending, false);
+  assert.equal(calls.filter(c => c.path.includes("settings/set_fields/1")).length, 0);
+
+  // Active Session model selection vs inherited Turn submission vs explicit single-Turn override!
+  await controller.selectSession("sess_m1", "hk_m1");
+  const selOk = await controller.selectSessionModel({
+    model: { deployment: "deepseek", model: "m-256" },
+    reasoning_effort: "high",
+  });
+  assert.equal(selOk, true);
+  const selectCall = calls.findLast(c => c.path.includes("session/select-model/1"));
+  assert.deepEqual(selectCall.payload.input.expected_revision, {
+    kind: "durable",
+    control_seq: 11,
+  });
+  assert.deepEqual(selectCall.payload.input.selection, {
+    model: { deployment: "deepseek", model: "m-256" },
+    reasoning_effort: "high",
+  });
+
+  // Ordinary submitPrompt sends `model: null, reasoning_effort: null` (inheriting Session selection)
+  await controller.submitPrompt("Hello inherited model");
+  const subInherited = calls.findLast(c => c.path.includes("session/submit/7"));
+  assert.equal(subInherited.payload.input.model, null);
+  assert.equal(subInherited.payload.input.reasoning_effort, null);
+
+  // Explicit single-Turn override sends `{ model, reasoning_effort }` once and resets!
+  controller.setTurnModelOverride({
+    model: { deployment: "deepseek", model: "m-001" },
+    reasoning_effort: "low",
+  });
+  await controller.submitPrompt("Hello overridden turn");
+  const subOverridden = calls.findLast(c => c.path.includes("session/submit/7"));
+  assert.deepEqual(subOverridden.payload.input.model, {
+    deployment: "deepseek",
+    model: "m-001",
+  });
+  assert.equal(subOverridden.payload.input.reasoning_effort, "low");
+  assert.equal(controller.store.getSnapshot().turnModelOverride, null);
+});
+
+test("WorkbenchController.exportActiveSession streams verified Browser exports, rejects SHA/offset tampering & >32MiB Blobs, and drives Desktop Bridge v6", async () => {
+  let exportFrames = [];
+
+  const fakeMux = {
+    connected: true,
+    hostEpoch: "ep-exp",
+    deviceId: "dev-exp",
+    onStatusChange: () => () => {},
+    ensureHostEpoch: async () => "ep-exp",
+    bootstrapIdentity: async () => ({ deviceId: "dev-exp", hostEpoch: "ep-exp" }),
+    connect: async () => {},
+    close: () => {},
+    callRaw: async () => ({
+      jsonBytes: new TextEncoder().encode('{"session_id":"sess_exp"}'),
+      binaryBytes: new Uint8Array(0),
+    }),
+    call: async () => ({}),
+    subscribe: (path, _payload, handlers) => {
+      if (path.includes("session/export/1/stream")) {
+        void (async () => {
+          try {
+            for (const f of exportFrames) {
+              await handlers.onItem(f);
+            }
+            await handlers.onEnd?.();
+          } catch (err) {
+            handlers.onError?.(
+              err instanceof MuxCallError
+                ? err
+                : new MuxCallError("api", String(err?.message ?? err), err),
+            );
+          }
+        })();
+      }
+      return () => {};
+    },
+  };
+
+  const controller = new WorkbenchController(fakeMux);
+  controller.store.setState(s => ({
+    ...s,
+    activeSessionId: "sess_exp",
+    activeHeaderKey: "hk_exp",
+  }));
+
+  // 1. Valid multi-chunk UTF-8 Browser export -> Blob download without retaining `text` in state!
+  const part1 = "# Session Export\n\n";
+  const part2 = "Assistant: 你好，验证流式 SHA-256! 🎯\n";
+  const b1 = Buffer.from(part1, "utf8");
+  const b2 = Buffer.from(part2, "utf8");
+  const validDigest = createHash("sha256").update(Buffer.concat([b1, b2])).digest("hex");
+
+  exportFrames = [
+    { type: "start", format: "markdown", filename: "sess_exp.md" },
+    { type: "chunk", offset: 0, text: part1 },
+    { type: "chunk", offset: b1.length, text: part2 },
+    { type: "complete", bytes: b1.length + b2.length, sha256: validDigest },
+  ];
+
+  let downloaded = null;
+  const receipt = await controller.exportActiveSession("markdown", {
+    triggerDownload: (blob, filename) => {
+      downloaded = { blob, filename };
+    },
+  });
+  assert.ok(receipt);
+  assert.equal(receipt.filename, "sess_exp.md");
+  assert.equal(receipt.bytes, b1.length + b2.length);
+  assert.equal(receipt.sha256, validDigest);
+  assert.equal("text" in controller.store.getSnapshot().lastExport, false, "transcript text must not be retained in store");
+  assert.equal(downloaded.filename, "sess_exp.md");
+  assert.equal(await downloaded.blob.text(), part1 + part2);
+
+  // 2. Truncated stream (missing complete event) aborts writable stream and returns null without committing!
+  let writableAborted = false;
+  let writableClosed = false;
+  exportFrames = [
+    { type: "start", format: "markdown", filename: "truncated.md" },
+    { type: "chunk", offset: 0, text: part1 },
+  ];
+  const incompleteRes = await controller.exportActiveSession("markdown", {
+    writable: {
+      write: async () => {},
+      close: async () => {
+        writableClosed = true;
+      },
+      abort: async () => {
+        writableAborted = true;
+      },
+    },
+  });
+  assert.equal(incompleteRes, null);
+  assert.equal(writableAborted, true);
+  assert.equal(writableClosed, false);
+  assert.match(controller.store.getSnapshot().lastError ?? "", /Incomplete export stream/);
+
+  // 3. Upfront >32 MiB Browser Blob cap rejects before OOM!
+  const oneMiB = "x".repeat(1024 * 1024);
+  exportFrames = [
+    { type: "start", format: "json", filename: "huge.json" },
+    ...Array.from({ length: 33 }, (_, idx) => ({
+      type: "chunk",
+      offset: idx * 1024 * 1024,
+      text: oneMiB,
+    })),
+  ];
+  assert.equal(33 * 1024 * 1024 > MAXIMUM_BROWSER_EXPORT_BYTES, true);
+  const hugeRes = await controller.exportActiveSession("json", {
+    triggerDownload: () => {
+      throw new Error("must not download oversized unverified blob");
+    },
+  });
+  assert.equal(hugeRes, null);
+  assert.match(controller.store.getSnapshot().lastError ?? "", /32 MiB/);
+
+  // 4. Desktop Bridge v6 (`export_open` -> `export_write` -> `export_finish` + `export_cancel` on error)!
+  const origWindow = globalThis.window;
+  const bridgeCalls = [];
+  const validToken = "a1".repeat(32);
+  globalThis.window = {
+    __RSI_DESKTOP__: true,
+    __TAURI_INTERNALS__: {
+      invoke: async (cmd, args) => {
+        assert.equal(cmd, "rsi_bridge");
+        const parsed = JSON.parse(args.payload);
+        assert.deepEqual(parsed.protocol, { name: "rsi.desktop.bridge", version: 6 });
+        bridgeCalls.push(parsed.operation);
+        if (parsed.operation.kind === "export_open") {
+          return { token: validToken };
+        }
+        if (parsed.operation.kind === "export_finish") {
+          return { filename: "sess_exp.json", bytes: String(b1.length + b2.length) };
+        }
+        return null;
+      },
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  try {
+    const desktopBridge = new DesktopBridgeClient();
+    assert.equal(desktopBridge.isDesktop, true);
+    controller.attachDesktopBridge(desktopBridge);
+
+    exportFrames = [
+      { type: "start", format: "json", filename: "sess_exp.json" },
+      { type: "chunk", offset: 0, text: part1 },
+      { type: "chunk", offset: b1.length, text: part2 },
+      { type: "complete", bytes: b1.length + b2.length, sha256: validDigest },
+    ];
+    const desktopRes = await controller.exportActiveSession("json");
+    assert.deepEqual(desktopRes, {
+      format: "json",
+      filename: "sess_exp.json",
+      bytes: b1.length + b2.length,
+      sha256: validDigest,
+    });
+    assert.deepEqual(
+      bridgeCalls.map(op => op.kind),
+      ["export_open", "export_write", "export_write", "export_write", "export_finish"],
+    );
+
+    // Mid-stream failure calls `export_cancel` with the exact 64-hex token!
+    bridgeCalls.length = 0;
+    exportFrames = [
+      { type: "start", format: "json", filename: "broken.json" },
+      { type: "chunk", offset: 0, text: "partial" },
+    ];
+    // Missing `complete` frame triggers Incomplete Desktop export framing -> `export_cancel`!
+    const failedDesktop = await controller.exportActiveSession("json");
+    assert.equal(failedDesktop, null);
+    assert.deepEqual(
+      bridgeCalls.map(op => op.kind),
+      ["export_open", "export_write", "export_cancel"],
+    );
+    assert.equal(bridgeCalls[2].token, validToken);
+  } finally {
+    globalThis.window = origWindow;
+    controller.dispose();
+  }
+});

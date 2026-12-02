@@ -6,6 +6,8 @@ export const DESKTOP_BRIDGE_PROTOCOL = {
   version: 6,
 } as const;
 
+const EXPORT_TOKEN_RE = /^[0-9a-fA-F]{64}$/;
+
 interface TauriInternals {
   invoke?: (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
 }
@@ -19,7 +21,7 @@ declare global {
 
 export class DesktopBridgeClient {
   readonly isDesktop: boolean;
-  #beforeCloseHook: (() => Promise<void>) | null = null;
+  readonly #beforeCloseHooks = new Set<() => Promise<void>>();
 
   constructor() {
     this.isDesktop = Boolean(
@@ -28,8 +30,11 @@ export class DesktopBridgeClient {
     );
   }
 
-  onBeforeClose(hook: () => Promise<void>): void {
-    this.#beforeCloseHook = hook;
+  onBeforeClose(hook: () => Promise<void>): () => void {
+    this.#beforeCloseHooks.add(hook);
+    return () => {
+      this.#beforeCloseHooks.delete(hook);
+    };
   }
 
   async invoke(operation: Record<string, unknown>): Promise<unknown> {
@@ -43,6 +48,43 @@ export class DesktopBridgeClient {
     });
   }
 
+  async exportOpen(event: Record<string, unknown>): Promise<{ token: string }> {
+    const res = (await this.invoke({ kind: "export_open", event })) as { token?: unknown } | null;
+    const token = typeof res?.token === "string" ? res.token : "";
+    if (!EXPORT_TOKEN_RE.test(token)) {
+      throw new Error("Invalid native export reservation token");
+    }
+    return { token };
+  }
+
+  async exportWrite(token: string, event: Record<string, unknown>): Promise<void> {
+    if (!EXPORT_TOKEN_RE.test(token)) {
+      throw new Error("Invalid native export token");
+    }
+    await this.invoke({ kind: "export_write", token, event });
+  }
+
+  async exportFinish(token: string): Promise<{ filename: string; bytes: number }> {
+    if (!EXPORT_TOKEN_RE.test(token)) {
+      throw new Error("Invalid native export token");
+    }
+    const res = (await this.invoke({ kind: "export_finish", token })) as {
+      filename?: unknown;
+      bytes?: unknown;
+    } | null;
+    const filename = typeof res?.filename === "string" ? res.filename : "";
+    const bytes = Number(res?.bytes ?? NaN);
+    if (!filename || !Number.isFinite(bytes) || bytes < 0) {
+      throw new Error("Invalid native export completion receipt");
+    }
+    return { filename, bytes };
+  }
+
+  async exportCancel(token: string): Promise<void> {
+    if (!EXPORT_TOKEN_RE.test(token)) return;
+    await this.invoke({ kind: "export_cancel", token }).catch(() => {});
+  }
+
   bindLifecycle(): () => void {
     if (typeof window === "undefined" || typeof window.__TAURI_INTERNALS__?.invoke !== "function") {
       return () => {};
@@ -52,8 +94,8 @@ export class DesktopBridgeClient {
       if (typeof detail !== "number") return;
       void (async () => {
         try {
-          if (this.#beforeCloseHook) {
-            await this.#beforeCloseHook();
+          for (const hook of this.#beforeCloseHooks) {
+            await hook();
           }
         } finally {
           await this.invoke({ kind: "close", attempt: detail, ready: true }).catch(() => {});

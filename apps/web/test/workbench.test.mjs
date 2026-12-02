@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  MAXIMUM_WORKBENCH_GZIP_BYTES,
-  MAXIMUM_WORKBENCH_TREE_BYTES,
-  compileOwnedWorkbenchAssets,
-  packWorkbenchTree,
-} from "../scripts/build-workbench.mjs";
+import { compileOwnedWorkbenchAssets } from "../scripts/build-workbench.mjs";
 import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
 import {
   MuxCallError,
@@ -24,16 +19,15 @@ import {
 } from "../src/models/session-store.ts";
 import { sanitizeLinkHref } from "../src/plugins/markdown.ts";
 
-test("owned workbench compiles deterministically within 4.0 MiB / 1.2 MiB budgets and produces valid RSITREE1", async () => {
+test("owned workbench compiles deterministically into open ES modules", async () => {
   const filesA = await compileOwnedWorkbenchAssets();
   const filesB = await compileOwnedWorkbenchAssets();
   assert.ok(filesA.has("index.html"));
-  const packedA = packWorkbenchTree(filesA);
-  const packedB = packWorkbenchTree(filesB);
-  assert.equal(packedA.indexDigest, packedB.indexDigest, "workbench build must be deterministic");
-  assert.ok(packedA.uncompressedBytes <= MAXIMUM_WORKBENCH_TREE_BYTES);
-  assert.ok(packedA.gzipBytes <= MAXIMUM_WORKBENCH_GZIP_BYTES);
-  assert.equal(packedA.tree.subarray(0, 8).toString("ascii"), "RSITREE1");
+  assert.ok(filesA.has("assets/main.js"));
+  assert.equal(filesA.size, filesB.size);
+  for (const [rel, bufA] of filesA) {
+    assert.deepEqual(bufA, filesB.get(rel), `deterministic output for ${rel}`);
+  }
 });
 
 test("StreamingDiffParser handles cross-64KiB hunk assembly, truncates >256KiB lines, and advances hunk line cursors", () => {

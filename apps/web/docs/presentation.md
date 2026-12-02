@@ -16,3 +16,12 @@ Session's authorized workspace, ranking exact filename and prefix matches ahead
 of path substrings while excluding hidden dot-segments (unless explicitly
 queried) and ignored build/dependency directories (`node_modules`, `.git`,
 `target`).
+
+The Settings dialog (`Models & Access`, `Appearance`, and `Plugins & Host Profile`)
+drives revision-fenced [Configuration](../../../crates/rsi/configuration-api/README.md),
+[Settings](../../../crates/rsi-settings/api/README.md), and paginated `models/list/1`
+operations: credential writes wipe password inputs immediately before awaiting
+the Host and keep receipts distinct from provider convergence diagnostics and
+default model selection. The composer distinguishes persistent Session model
+selection (`session/select-model/1`) from single-Turn overrides (`session/submit/7`),
+populating reasoning-effort choices from `models/describe/1`.

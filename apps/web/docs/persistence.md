@@ -1,8 +1,9 @@
 # Document persistence
 
 The browser document stores only lightweight client view preferences (`localStorage`
-for theme preference and locale selection) and creates zero IndexedDB draft
-journals (`0 B` IndexedDB storage).
+for theme preference and locale selection), creates zero IndexedDB draft
+journals (`0 B` IndexedDB storage), and never retains API credentials or full
+exported Session transcripts in client state.
 
 Composer input lives in memory on the active document and submits directly to
 the native Host mailbox (`session/submit/7/mutation`) without per-turn IndexedDB

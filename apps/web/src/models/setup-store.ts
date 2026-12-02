@@ -1,0 +1,861 @@
+import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { createStore } from "../kernel/store.ts";
+
+export const CONFIG_API = "rsi-configuration-api/6";
+export const MODELS_API = "rsi-ai-models-api/3";
+export const SETTINGS_API = "rsi-settings-api/4";
+
+export type ProviderKind = "deepseek" | "openai" | "openai-compatible";
+
+export const PROVIDER_OWNER_BY_KIND: Record<ProviderKind, string> = {
+  deepseek: "rsi.ai.provider.deepseek",
+  openai: "rsi.ai.provider.openai",
+  "openai-compatible": "rsi.ai.provider.openai-compatible",
+};
+
+export const DEFAULT_ENDPOINT_BY_KIND: Record<ProviderKind, string> = {
+  deepseek: "https://api.deepseek.com",
+  openai: "https://api.openai.com",
+  "openai-compatible": "",
+};
+
+export interface ModelRefWire {
+  deployment: string;
+  model: string;
+}
+
+export interface ModelSelectionWire {
+  model: ModelRefWire;
+  reasoning_effort: string | null;
+}
+
+export interface LanguageModelLimitsWire {
+  context_window_tokens: number;
+  default_output_reserve_tokens: number;
+  max_output_reserve_tokens: number;
+}
+
+export interface ReasoningEffortProfileWire {
+  supported: string[];
+  default: string | null;
+}
+
+export interface LanguageProfileWire {
+  context_window_tokens: number;
+  default_output_reserve_tokens: number;
+  max_output_reserve_tokens: number;
+  tool_dialect: string;
+  supports_freeform_tools: boolean;
+  image_tool_result: unknown;
+  accepted_provider_extensions: unknown[];
+  reasoning_efforts: ReasoningEffortProfileWire;
+  default_output_tokens?: number | null;
+}
+
+export interface LanguageModelDescriptionWire {
+  model: ModelRefWire;
+  profile: LanguageProfileWire;
+  config_generation: number;
+  endpoint_fingerprint: string;
+  protocol: string;
+  transport: string;
+  provider_family: string;
+}
+
+export interface DiscoveredModelWire {
+  id: string;
+  name?: string | null;
+  context_window_tokens?: number | null;
+  max_output_tokens?: number | null;
+}
+
+export interface DiscoveryRequestWire {
+  provider: ProviderKind;
+  endpoint: string;
+  slot: string;
+}
+
+export interface CredentialStatusWire {
+  availability:
+    | { kind: "configured"; source: { kind: "keyring" | "file" } | { kind: "environment"; variable: string } }
+    | { kind: "missing" }
+    | { kind: "unavailable"; reason: string };
+  editable: boolean;
+  store_path?: string | null;
+}
+
+export interface ManagedProviderWire {
+  provider: ProviderKind;
+  config: Record<string, unknown>;
+}
+
+export interface ProvidersSnapshotWire {
+  desired_revision: string;
+  applied_revision: string;
+  deployments: ManagedProviderWire[];
+  applying: boolean;
+  diagnostic: string | null;
+}
+
+export interface SettingsVersionWire {
+  scope_id: string;
+  revision: number;
+}
+
+export interface SetupReceipt {
+  id: number;
+  operation: string;
+  outcome: "confirmed" | "failed" | "unknown";
+  message: string;
+}
+
+export interface HostPluginRow {
+  id: string;
+  plugin: string;
+  origin: string;
+  state: string;
+  diagnostics: string[];
+}
+
+export interface SetupModelState {
+  loading: boolean;
+  busyOperation: string | null;
+  allowed: boolean;
+  providersSnapshot: ProvidersSnapshotWire | null;
+  credentialByKey: Record<string, CredentialStatusWire>;
+  configuredModels: ModelRefWire[];
+  descriptionsByRoute: Record<string, LanguageModelDescriptionWire>;
+  agentSettingsVersion: SettingsVersionWire | null;
+  defaultModel: ModelRefWire | null;
+  defaultReasoningEffort: string | null;
+  discoveryRequest: DiscoveryRequestWire | null;
+  discoveredModels: DiscoveredModelWire[];
+  hostPlugins: HostPluginRow[];
+  receipts: SetupReceipt[];
+  lastDiagnostic: string | null;
+}
+
+const CAPACITY_PATTERN = /^(\d+(?:\.\d+)?)([km])?$/i;
+const CAPACITY_SCALE: Record<string, number> = { k: 1_000, m: 1_000_000 };
+const IDENTIFIER_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+export function modelRouteKey(ref: ModelRefWire): string {
+  return `${ref.deployment}/${ref.model}`;
+}
+
+export function parseModelRouteKey(key: string): ModelRefWire | null {
+  const slash = key.indexOf("/");
+  if (slash <= 0 || slash >= key.length - 1) return null;
+  const deployment = key.slice(0, slash);
+  const model = key.slice(slash + 1);
+  if (!IDENTIFIER_RE.test(deployment) || !IDENTIFIER_RE.test(model)) return null;
+  return { deployment, model };
+}
+
+export function parseCapacity(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const match = CAPACITY_PATTERN.exec(trimmed);
+  if (!match) return Number.NaN;
+  const suffix = match[2]?.toLowerCase();
+  const scale = suffix ? (CAPACITY_SCALE[suffix] ?? 1) : 1;
+  const scaled = Number(match[1]) * scale;
+  const rounded = Math.round(scaled);
+  const value = Math.abs(scaled - rounded) < 1e-6 ? rounded : scaled;
+  if (!Number.isInteger(value) || value <= 0 || value > 0xffff_ffff) {
+    return Number.NaN;
+  }
+  return value;
+}
+
+export function formatCapacity(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return "";
+  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`;
+  if (value % 1_000 === 0) return `${value / 1_000}K`;
+  return String(value);
+}
+
+/**
+ * Supplements missing official model capacities without overriding online-reported values
+ * or matching custom non-official endpoints.
+ */
+export function supplementDiscoveredModel(
+  request: DiscoveryRequestWire,
+  model: DiscoveredModelWire,
+): DiscoveredModelWire {
+  const endpoint = request.endpoint.replace(/\/+$/, "");
+  let known: [number, number] | null = null;
+  if (
+    request.provider === "openai" &&
+    (endpoint === "https://api.openai.com" || endpoint === "https://api.openai.com/v1") &&
+    (model.id === "gpt-5" || model.id === "gpt-5-mini")
+  ) {
+    known = [400_000, 128_000];
+  } else if (request.provider === "deepseek" && endpoint === "https://api.deepseek.com") {
+    if (model.id === "deepseek-flash" || model.id === "deepseek-v4-pro") {
+      known = [1_000_000, 384_000];
+    } else if (model.id === "deepseek-chat") {
+      known = [128_000, 8_192];
+    } else if (model.id === "deepseek-reasoner") {
+      known = [128_000, 65_536];
+    }
+  }
+  if (!known) return model;
+  return {
+    ...model,
+    context_window_tokens: model.context_window_tokens ?? known[0],
+    max_output_tokens: model.max_output_tokens ?? known[1],
+  };
+}
+
+export function credentialMapKey(provider: ProviderKind, slot: string): string {
+  return `${provider}:${slot}`;
+}
+
+export function buildNewProviderDefinition(
+  provider: ProviderKind,
+  deploymentName?: string,
+  existingDeployments: ManagedProviderWire[] = [],
+): ManagedProviderWire {
+  const baseName =
+    deploymentName?.trim() ||
+    (provider === "deepseek" ? "deepseek" : provider === "openai" ? "openai" : "compatible");
+  const hasSameFamily = existingDeployments.some(d => d.provider === provider);
+  const slot = hasSameFamily ? baseName : "default";
+  const endpoint = DEFAULT_ENDPOINT_BY_KIND[provider];
+  const config: Record<string, unknown> = {
+    deployment: baseName,
+    endpoint,
+    credential: {
+      owner: PROVIDER_OWNER_BY_KIND[provider],
+      slot,
+    },
+    language_models: {},
+  };
+  if (provider === "openai") {
+    config.language = true;
+    config.image = false;
+  } else if (provider === "openai-compatible") {
+    config.path = "/v1/chat/completions";
+    config.allow_image_input = false;
+  } else {
+    config.protocol = "responses";
+  }
+  return { provider, config };
+}
+
+export class SetupController {
+  readonly mux: MuxClient;
+  readonly store = createStore<SetupModelState>({
+    loading: false,
+    busyOperation: null,
+    allowed: false,
+    providersSnapshot: null,
+    credentialByKey: {},
+    configuredModels: [],
+    descriptionsByRoute: {},
+    agentSettingsVersion: null,
+    defaultModel: null,
+    defaultReasoningEffort: null,
+    discoveryRequest: null,
+    discoveredModels: [],
+    hostPlugins: [],
+    receipts: [],
+    lastDiagnostic: null,
+  });
+
+  #receiptSeq = 1;
+  #describeInFlight = new Map<string, Promise<LanguageModelDescriptionWire | null>>();
+
+  constructor(mux: MuxClient) {
+    this.mux = mux;
+  }
+
+  #pushReceipt(
+    operation: string,
+    outcome: "confirmed" | "failed" | "unknown",
+    message: string,
+  ): void {
+    const id = this.#receiptSeq++;
+    this.store.setState(s => ({
+      ...s,
+      receipts: [...s.receipts.slice(-5), { id, operation, outcome, message }],
+      lastDiagnostic: outcome === "confirmed" ? null : message,
+    }));
+  }
+
+  async refreshConfiguredModels(): Promise<ModelRefWire[]> {
+    const routes: ModelRefWire[] = [];
+    let after: ModelRefWire | null = null;
+    for (let pageIdx = 0; pageIdx < 16; pageIdx += 1) {
+      const page = await this.mux.call<{ models?: ModelRefWire[]; has_more?: boolean }>(
+        `/api/v2/${MODELS_API}/models/list/1/read`,
+        { after, limit: 256 },
+      );
+      const batch = Array.isArray(page?.models) ? page.models : [];
+      for (const item of batch) {
+        if (
+          item &&
+          typeof item.deployment === "string" &&
+          typeof item.model === "string"
+        ) {
+          routes.push({ deployment: item.deployment, model: item.model });
+        }
+      }
+      if (!page?.has_more || batch.length === 0) {
+        break;
+      }
+      after = routes[routes.length - 1] ?? null;
+    }
+    this.#describeInFlight.clear();
+    this.store.setState(s => ({
+      ...s,
+      configuredModels: routes,
+      descriptionsByRoute: {},
+    }));
+    return routes;
+  }
+
+  async describeModel(model: ModelRefWire): Promise<LanguageModelDescriptionWire | null> {
+    const key = modelRouteKey(model);
+    const cached = this.store.getSnapshot().descriptionsByRoute[key];
+    if (cached) return cached;
+    const inflight = this.#describeInFlight.get(key);
+    if (inflight) return inflight;
+
+    const promise = (async () => {
+      try {
+        const desc = await this.mux.call<LanguageModelDescriptionWire>(
+          `/api/v2/${MODELS_API}/models/describe/1/read`,
+          { deployment: model.deployment, model: model.model },
+        );
+        if (!desc?.model || !desc?.profile) return null;
+        this.store.setState(s => {
+          const entries = Object.entries(s.descriptionsByRoute);
+          const trimmed =
+            entries.length >= 128 ? Object.fromEntries(entries.slice(-96)) : s.descriptionsByRoute;
+          return {
+            ...s,
+            descriptionsByRoute: { ...trimmed, [key]: desc },
+          };
+        });
+        return desc;
+      } catch {
+        return null;
+      } finally {
+        this.#describeInFlight.delete(key);
+      }
+    })();
+
+    this.#describeInFlight.set(key, promise);
+    return promise;
+  }
+
+  async refreshAgentDefaults(): Promise<void> {
+    try {
+      const snap = await this.mux.call<{
+        scope_id?: string;
+        revision?: number;
+        value?: Record<string, unknown>;
+      }>(`/api/v2/${SETTINGS_API}/settings/read/1/read`, { namespace: "rsi.agent" });
+      if (snap && typeof snap.scope_id === "string" && typeof snap.revision === "number") {
+        const rawModel = snap.value?.default_model as Record<string, unknown> | null | undefined;
+        const defaultModel =
+          rawModel &&
+          typeof rawModel.deployment === "string" &&
+          typeof rawModel.model === "string"
+            ? { deployment: rawModel.deployment, model: rawModel.model }
+            : null;
+        const defaultReasoningEffort =
+          typeof snap.value?.default_reasoning_effort === "string"
+            ? snap.value.default_reasoning_effort
+            : null;
+        this.store.setState(s => ({
+          ...s,
+          agentSettingsVersion: { scope_id: snap.scope_id!, revision: snap.revision! },
+          defaultModel,
+          defaultReasoningEffort,
+        }));
+        if (defaultModel) {
+          void this.describeModel(defaultModel);
+        }
+      }
+    } catch {
+      // Optional settings surface when ungranted or absent.
+    }
+  }
+
+  async refreshAll(): Promise<void> {
+    this.store.setState(s => ({ ...s, loading: true, lastDiagnostic: null }));
+    try {
+      const [statusRes, modelsRes] = await Promise.all([
+        this.mux
+          .call<{ allowed?: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {})
+          .catch(() => ({ allowed: false })),
+        this.refreshConfiguredModels().catch(() => [] as ModelRefWire[]),
+        this.refreshAgentDefaults(),
+      ]);
+      void modelsRes;
+      const allowed = Boolean(statusRes?.allowed);
+
+      let providersSnapshot: ProvidersSnapshotWire | null = null;
+      const credentialByKey: Record<string, CredentialStatusWire> = {
+        ...this.store.getSnapshot().credentialByKey,
+      };
+      let hostPlugins: HostPluginRow[] = [];
+
+      if (allowed) {
+        const [provSnap, pluginsPage] = await Promise.all([
+          this.mux
+            .call<ProvidersSnapshotWire>(`/api/v2/${CONFIG_API}/providers/read/1/read`, {})
+            .catch(() => null),
+          this.mux
+            .call<{
+              plugins?: Array<{
+                id?: string;
+                plugin?: string;
+                origin?: string;
+                state?: string;
+                diagnostics?: string[];
+              }>;
+            }>(`/api/v2/${CONFIG_API}/configuration/plugins/3/read`, {
+              target: { kind: "host" },
+              offset: 0,
+              limit: 32,
+            })
+            .catch(() => null),
+        ]);
+        providersSnapshot = provSnap;
+        if (Array.isArray(pluginsPage?.plugins)) {
+          hostPlugins = pluginsPage.plugins.map(row => ({
+            id: String(row.id ?? ""),
+            plugin: String(row.plugin ?? ""),
+            origin: String(row.origin ?? "unresolved"),
+            state: String(row.state ?? "unobserved"),
+            diagnostics: Array.isArray(row.diagnostics) ? row.diagnostics.map(String) : [],
+          }));
+        }
+
+        const credTargets = new Map<string, { provider: ProviderKind; slot: string }>();
+        credTargets.set("deepseek:default", { provider: "deepseek", slot: "default" });
+        for (const dep of providersSnapshot?.deployments ?? []) {
+          const cred = (dep.config?.credential ?? {}) as Record<string, unknown>;
+          const slot = typeof cred.slot === "string" && cred.slot ? cred.slot : "default";
+          credTargets.set(credentialMapKey(dep.provider, slot), { provider: dep.provider, slot });
+        }
+        await Promise.all(
+          Array.from(credTargets.entries()).map(async ([key, target]) => {
+            const st = await this.mux
+              .call<CredentialStatusWire>(
+                `/api/v2/${CONFIG_API}/provider-credentials/status/2/read`,
+                target,
+              )
+              .catch(() => null);
+            if (st) {
+              credentialByKey[key] = st;
+            }
+          }),
+        );
+      }
+
+      this.store.setState(s => ({
+        ...s,
+        loading: false,
+        allowed,
+        providersSnapshot,
+        credentialByKey,
+        hostPlugins,
+      }));
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        loading: false,
+        lastDiagnostic: String(err instanceof Error ? err.message : err),
+      }));
+    }
+  }
+
+  async checkCredentialStatus(
+    provider: ProviderKind,
+    slot: string,
+  ): Promise<CredentialStatusWire | null> {
+    try {
+      const status = await this.mux.call<CredentialStatusWire>(
+        `/api/v2/${CONFIG_API}/provider-credentials/status/2/read`,
+        { provider, slot },
+      );
+      if (status) {
+        this.store.setState(s => ({
+          ...s,
+          credentialByKey: {
+            ...s.credentialByKey,
+            [credentialMapKey(provider, slot)]: status,
+          },
+        }));
+      }
+      return status;
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        lastDiagnostic: String(err instanceof Error ? err.message : err),
+      }));
+      return null;
+    }
+  }
+
+  async saveCredential(provider: ProviderKind, slot: string, rawSecret: string): Promise<boolean> {
+    const trimmed = rawSecret.trim();
+    if (!trimmed || trimmed.length > 65_536 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+      this.#pushReceipt(
+        "credential-set",
+        "failed",
+        "API key must be a single non-empty line without control characters (at most 64 KiB).",
+      );
+      return false;
+    }
+    this.store.setState(s => ({ ...s, busyOperation: "credential-set", lastDiagnostic: null }));
+    try {
+      const receipt = await this.mux.call<{ operation?: string; removed?: unknown }>(
+        `/api/v2/${CONFIG_API}/provider-credentials/set/2/mutation`,
+        { provider, slot, secret: trimmed },
+      );
+      if (receipt?.operation !== "set" || receipt.removed !== undefined && receipt.removed !== null) {
+        this.#pushReceipt(
+          "credential-set",
+          "unknown",
+          "Credential write outcome is unknown; refresh status before retrying. Secret was not replayed.",
+        );
+        return false;
+      }
+      await this.checkCredentialStatus(provider, slot);
+      this.store.setState(s => ({ ...s, busyOperation: null }));
+      this.#pushReceipt("credential-set", "confirmed", `Saved API key in ${provider}/${slot}.`);
+      return true;
+    } catch (err) {
+      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
+        this.#pushReceipt(
+          "credential-set",
+          "unknown",
+          "Credential write outcome is unknown; refresh status before retrying. Secret was not replayed.",
+        );
+      } else {
+        this.#pushReceipt(
+          "credential-set",
+          "failed",
+          String(err instanceof Error ? err.message : err),
+        );
+      }
+      return false;
+    } finally {
+      this.store.setState(s => ({ ...s, busyOperation: null }));
+    }
+  }
+
+  async unsetCredential(provider: ProviderKind, slot: string): Promise<boolean> {
+    this.store.setState(s => ({ ...s, busyOperation: "credential-unset", lastDiagnostic: null }));
+    try {
+      await this.mux.call(`/api/v2/${CONFIG_API}/provider-credentials/unset/2/mutation`, {
+        provider,
+        slot,
+      });
+      await this.checkCredentialStatus(provider, slot);
+      this.store.setState(s => ({ ...s, busyOperation: null }));
+      this.#pushReceipt("credential-unset", "confirmed", `Removed stored key in ${provider}/${slot}.`);
+      return true;
+    } catch (err) {
+      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
+        this.#pushReceipt(
+          "credential-unset",
+          "unknown",
+          "Credential removal outcome is unknown; refresh status before retrying.",
+        );
+      } else {
+        this.#pushReceipt(
+          "credential-unset",
+          "failed",
+          String(err instanceof Error ? err.message : err),
+        );
+      }
+      return false;
+    } finally {
+      this.store.setState(s => ({ ...s, busyOperation: null }));
+    }
+  }
+
+  async discoverModels(
+    request: DiscoveryRequestWire,
+    transientSecret?: string,
+  ): Promise<DiscoveredModelWire[]> {
+    const cleanEndpoint = request.endpoint.trim();
+    const cleanSlot = request.slot.trim() || "default";
+    const normalizedReq: DiscoveryRequestWire = {
+      provider: request.provider,
+      endpoint: cleanEndpoint,
+      slot: cleanSlot,
+    };
+    this.store.setState(s => ({
+      ...s,
+      busyOperation: "providers-discover",
+      discoveryRequest: normalizedReq,
+      discoveredModels: [],
+      lastDiagnostic: null,
+    }));
+    try {
+      const payload: Record<string, unknown> = { request: normalizedReq };
+      const trimmedSecret = transientSecret?.trim();
+      if (trimmedSecret) {
+        payload.secret = trimmedSecret;
+      }
+      const reply = await this.mux.call<{
+        request?: DiscoveryRequestWire;
+        models?: DiscoveredModelWire[];
+      }>(`/api/v2/${CONFIG_API}/providers/discover/2/read`, payload);
+
+      if (
+        !reply?.request ||
+        reply.request.provider !== normalizedReq.provider ||
+        reply.request.endpoint !== normalizedReq.endpoint ||
+        reply.request.slot !== normalizedReq.slot
+      ) {
+        throw new Error("Discovery reply mismatched the requested provider endpoint.");
+      }
+      const enriched = (reply.models ?? []).map(m =>
+        supplementDiscoveredModel(normalizedReq, m),
+      );
+      this.store.setState(s => ({
+        ...s,
+        discoveryRequest: normalizedReq,
+        discoveredModels: enriched,
+      }));
+      return enriched;
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        lastDiagnostic: String(err instanceof Error ? err.message : err),
+      }));
+      return [];
+    } finally {
+      this.store.setState(s => ({ ...s, busyOperation: null }));
+    }
+  }
+
+  async saveProviderDeployment(
+    definition: ManagedProviderWire,
+    options?: {
+      previousDeploymentName?: string | null;
+      setDefaultModel?: ModelRefWire | null;
+      defaultEffort?: string | null;
+    },
+  ): Promise<boolean> {
+    const currentProviders = this.store.getSnapshot().providersSnapshot;
+    if (!currentProviders) {
+      this.#pushReceipt("providers-replace", "failed", "Refresh model setup before saving providers.");
+      return false;
+    }
+    const deploymentName = String(definition.config.deployment ?? "").trim();
+    if (!IDENTIFIER_RE.test(deploymentName)) {
+      this.#pushReceipt(
+        "providers-replace",
+        "failed",
+        "Deployment name must be 1..=128 ASCII letters, digits, '.', '_', or '-'.",
+      );
+      return false;
+    }
+
+    const nextDeployments = [...currentProviders.deployments];
+    const replaceKey = options?.previousDeploymentName || deploymentName;
+    const existingIdx = nextDeployments.findIndex(
+      d => String(d.config?.deployment ?? "") === replaceKey,
+    );
+    if (
+      replaceKey !== deploymentName &&
+      nextDeployments.some(d => String(d.config?.deployment ?? "") === deploymentName)
+    ) {
+      this.#pushReceipt(
+        "providers-replace",
+        "failed",
+        `Deployment "${deploymentName}" already exists.`,
+      );
+      return false;
+    }
+    if (existingIdx >= 0) {
+      nextDeployments[existingIdx] = definition;
+    } else {
+      nextDeployments.push(definition);
+    }
+
+    this.store.setState(s => ({ ...s, busyOperation: "providers-replace", lastDiagnostic: null }));
+    try {
+      const updated = await this.mux.call<ProvidersSnapshotWire>(
+        `/api/v2/${CONFIG_API}/providers/replace/1/mutation`,
+        {
+          expected_revision: currentProviders.desired_revision,
+          deployments: nextDeployments,
+        },
+      );
+      this.store.setState(s => ({ ...s, providersSnapshot: updated }));
+      await this.refreshConfiguredModels();
+
+      if (
+        updated.applying ||
+        updated.applied_revision !== updated.desired_revision ||
+        updated.diagnostic
+      ) {
+        const detail =
+          updated.diagnostic ??
+          "Provider configuration saved, while runtime routes are still converging.";
+        this.#pushReceipt("providers-replace", "confirmed", detail);
+        this.store.setState(s => ({ ...s, lastDiagnostic: detail }));
+        return false;
+      }
+
+      this.#pushReceipt(
+        "providers-replace",
+        "confirmed",
+        `Saved and converged provider deployment "${deploymentName}" (rev ${updated.applied_revision}).`,
+      );
+
+      if (options?.setDefaultModel) {
+        return await this.setDefaultConversationModel(
+          options.setDefaultModel,
+          options.defaultEffort ?? null,
+        );
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
+        this.#pushReceipt(
+          "providers-replace",
+          "unknown",
+          "Provider update outcome is unknown; refresh setup before making further edits.",
+        );
+      } else {
+        this.#pushReceipt(
+          "providers-replace",
+          "failed",
+          String(err instanceof Error ? err.message : err),
+        );
+      }
+      return false;
+    } finally {
+      this.store.setState(s => ({ ...s, busyOperation: null }));
+    }
+  }
+
+  async removeProviderDeployment(deploymentName: string): Promise<boolean> {
+    const currentProviders = this.store.getSnapshot().providersSnapshot;
+    if (!currentProviders) return false;
+    const nextDeployments = currentProviders.deployments.filter(
+      d => String(d.config?.deployment ?? "") !== deploymentName,
+    );
+    if (nextDeployments.length === currentProviders.deployments.length) return true;
+
+    this.store.setState(s => ({ ...s, busyOperation: "providers-remove", lastDiagnostic: null }));
+    try {
+      const updated = await this.mux.call<ProvidersSnapshotWire>(
+        `/api/v2/${CONFIG_API}/providers/replace/1/mutation`,
+        {
+          expected_revision: currentProviders.desired_revision,
+          deployments: nextDeployments,
+        },
+      );
+      this.store.setState(s => ({ ...s, providersSnapshot: updated }));
+      await this.refreshConfiguredModels();
+      this.#pushReceipt(
+        "providers-remove",
+        "confirmed",
+        `Removed provider deployment "${deploymentName}".`,
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
+        this.#pushReceipt(
+          "providers-remove",
+          "unknown",
+          "Provider removal outcome is unknown; refresh setup before retrying.",
+        );
+      } else {
+        this.#pushReceipt(
+          "providers-remove",
+          "failed",
+          String(err instanceof Error ? err.message : err),
+        );
+      }
+      return false;
+    } finally {
+      this.store.setState(s => ({ ...s, busyOperation: null }));
+    }
+  }
+
+  async setDefaultConversationModel(
+    model: ModelRefWire | null,
+    reasoningEffort: string | null,
+  ): Promise<boolean> {
+    let expected = this.store.getSnapshot().agentSettingsVersion;
+    if (!expected) {
+      await this.refreshAgentDefaults();
+      expected = this.store.getSnapshot().agentSettingsVersion;
+    }
+    if (!expected) {
+      this.#pushReceipt(
+        "default-model",
+        "failed",
+        "Agent settings namespace is not writable on this connection.",
+      );
+      return false;
+    }
+
+    this.store.setState(s => ({ ...s, busyOperation: "default-model", lastDiagnostic: null }));
+    try {
+      const snap = await this.mux.call<{
+        scope_id: string;
+        revision: number;
+        value: Record<string, unknown>;
+      }>(`/api/v2/${SETTINGS_API}/settings/set_fields/1/mutation`, {
+        namespace: "rsi.agent",
+        expected,
+        fields: {
+          default_model: model,
+          default_reasoning_effort: reasoningEffort,
+        },
+      });
+      this.store.setState(s => ({
+        ...s,
+        agentSettingsVersion: { scope_id: snap.scope_id, revision: snap.revision },
+        defaultModel: model,
+        defaultReasoningEffort: reasoningEffort,
+      }));
+      if (model) {
+        void this.describeModel(model);
+      }
+      this.#pushReceipt(
+        "default-model",
+        "confirmed",
+        model
+          ? `Default conversation model set to ${model.deployment}/${model.model}.`
+          : "Cleared default conversation model.",
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
+        this.#pushReceipt(
+          "default-model",
+          "unknown",
+          "Default model write outcome is unknown; refresh settings before retrying.",
+        );
+      } else {
+        if (err instanceof MuxCallError && err.kind === "domain") {
+          await this.refreshAgentDefaults();
+        }
+        this.#pushReceipt(
+          "default-model",
+          "failed",
+          String(err instanceof Error ? err.message : err),
+        );
+      }
+      return false;
+    } finally {
+      this.store.setState(s => ({ ...s, busyOperation: null }));
+    }
+  }
+}

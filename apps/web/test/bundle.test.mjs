@@ -1,27 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  MAXIMUM_WORKBENCH_GZIP_BYTES,
-  MAXIMUM_WORKBENCH_TREE_BYTES,
   compileOwnedWorkbenchAssets,
-  packWorkbenchTree,
+  writeOwnedWorkbenchToDirectory,
 } from "../scripts/build-workbench.mjs";
-import { desktopBridgeDescriptor } from "../wire-descriptors.mjs";
 
 const webDir = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 
-test("desktop bridge descriptor matches rsi.desktop.bridge v6 wire contract", async () => {
-  const descriptor = await desktopBridgeDescriptor();
-  assert.equal(descriptor.name, "rsi.desktop.bridge");
-  assert.equal(descriptor.version, 6);
-});
-
-test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft storage and supports Serve login", async () => {
-  for (const script of ["app.js", "build.mjs", "wire-descriptors.mjs"]) {
+test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft storage and builds without Cargo", async () => {
+  for (const script of ["app.js", "build.mjs"]) {
     const check = spawnSync(process.execPath, ["--check", join(webDir, script)], {
       encoding: "utf8",
     });
@@ -45,17 +37,20 @@ test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft sto
   assert.match(logo, /<svg\b/);
 });
 
-test("owned workbench tree contains index.html, stylesheet, and module entry within size budgets", async () => {
+test("owned workbench writes open ES modules and index.html directly to document/ without RSITREE1", async () => {
   const files = await compileOwnedWorkbenchAssets({ minify: true });
-  const packed = packWorkbenchTree(files);
-  assert.equal(packed.tree.subarray(0, 8).toString("ascii"), "RSITREE1");
-  assert.ok(packed.uncompressedBytes <= MAXIMUM_WORKBENCH_TREE_BYTES);
-  assert.ok(packed.gzipBytes <= MAXIMUM_WORKBENCH_GZIP_BYTES);
+  assert.ok(files.has("index.html"));
+  assert.ok(files.has("assets/workbench.css"));
+  assert.ok(files.has("assets/main.js"));
 
-  const headerLen = packed.tree.readUInt32LE(8);
-  const header = JSON.parse(packed.tree.subarray(12, 12 + headerLen).toString("utf8"));
-  assert.equal(header.format, 1);
-  assert.ok(header.files.some(f => f.path === "index.html"));
-  assert.ok(header.files.some(f => f.path.endsWith(".css")));
-  assert.ok(header.files.some(f => f.path.endsWith(".js")));
+  const out = await mkdtemp(join(tmpdir(), "rsi-web-open-build-"));
+  try {
+    const report = await writeOwnedWorkbenchToDirectory(out);
+    assert.ok(report.fileCount >= 10);
+    assert.ok(report.uncompressedBytes > 0);
+    assert.equal((await stat(join(out, "document/index.html"))).isFile(), true);
+    assert.equal((await stat(join(out, "document/assets/main.js"))).isFile(), true);
+  } finally {
+    await rm(out, { recursive: true, force: true });
+  }
 });

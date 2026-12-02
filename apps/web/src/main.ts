@@ -9,13 +9,18 @@ export async function bootOwnedWorkbench(): Promise<void> {
   const root = document.getElementById("root") ?? document.body;
   const mounted = mountWorkbenchApp(root);
 
+  await mounted.controller.initialize();
+
   const bootManifest = readBootManifestFromDocument(document);
   if (bootManifest) {
-    const loader = new GovernedModuleLoader();
+    const loader = new GovernedModuleLoader({
+      slots: mounted.slots,
+      controller: mounted.controller,
+      mux: mounted.controller.mux,
+      bridge: mounted.bridge,
+    });
     await loader.applyBootManifest(bootManifest);
   }
-
-  await mounted.controller.initialize();
 }
 
 if (typeof document !== "undefined" && typeof window !== "undefined") {

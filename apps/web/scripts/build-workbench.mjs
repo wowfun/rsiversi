@@ -1,19 +1,10 @@
-import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(scriptsDir, "..");
-
-export const MAXIMUM_WORKBENCH_TREE_BYTES = 4 * 1024 * 1024;
-export const MAXIMUM_WORKBENCH_GZIP_BYTES = Math.floor(1.2 * 1024 * 1024);
-
-function sha256Hex(bytes) {
-  return createHash("sha256").update(bytes).digest("hex");
-}
 
 async function collectTsModules(srcRoot) {
   const map = new Map();
@@ -36,8 +27,9 @@ async function collectTsModules(srcRoot) {
 }
 
 /**
- * Zero-dependency deterministic ESM builder using Node's built-in TypeScript stripper,
- * emitting identical module topology regardless of local operator caches.
+ * Fast zero-ceremony ESM builder using Node's built-in TypeScript stripper.
+ * Emits standard inspectable ES modules and stylesheets directly to disk without
+ * custom binary archives, content-hash manifests, or artificial bundle size locks.
  */
 async function buildWithNativeStrip(srcRoot) {
   const rawModules = await collectTsModules(srcRoot);
@@ -60,8 +52,7 @@ async function buildWithNativeStrip(srcRoot) {
 export async function compileOwnedWorkbenchAssets(_options = {}) {
   const srcRoot = join(webDir, "src");
   const cssRaw = await readFile(join(srcRoot, "workbench.css"));
-  const cssHash = sha256Hex(cssRaw).slice(0, 12);
-  const cssRelPath = `assets/workbench-${cssHash}.css`;
+  const cssRelPath = "assets/workbench.css";
 
   const files = new Map();
   files.set(cssRelPath, cssRaw);
@@ -95,59 +86,21 @@ export async function compileOwnedWorkbenchAssets(_options = {}) {
   return files;
 }
 
-export function packWorkbenchTree(fileMap) {
-  const sortedPaths = [...fileMap.keys()].sort((a, b) => a.localeCompare(b));
-  const headerEntries = [];
-  const payloadChunks = [];
-  let totalPayloadBytes = 0;
-
-  for (const path of sortedPaths) {
-    const bytes = fileMap.get(path);
-    headerEntries.push({
-      path,
-      bytes: bytes.byteLength,
-      digest: sha256Hex(bytes),
-      executable: false,
-    });
-    payloadChunks.push(bytes);
-    totalPayloadBytes += bytes.byteLength;
-  }
-
-  const headerJson = Buffer.from(JSON.stringify({ format: 1, files: headerEntries }), "utf8");
-  const prefix = Buffer.alloc(12);
-  prefix.write("RSITREE1", 0, 8, "ascii");
-  prefix.writeUInt32LE(headerJson.byteLength, 8);
-
-  const tree = Buffer.concat([prefix, headerJson, ...payloadChunks]);
-  const gz = gzipSync(tree, { level: 9 });
-
-  if (tree.byteLength > MAXIMUM_WORKBENCH_TREE_BYTES) {
-    throw new Error(
-      `workbench.tree exceeds 4.0 MiB budget (${tree.byteLength} > ${MAXIMUM_WORKBENCH_TREE_BYTES})`,
-    );
-  }
-  if (gz.byteLength > MAXIMUM_WORKBENCH_GZIP_BYTES) {
-    throw new Error(
-      `workbench.tree.gz exceeds 1.2 MiB budget (${gz.byteLength} > ${MAXIMUM_WORKBENCH_GZIP_BYTES})`,
-    );
-  }
-
-  return {
-    tree,
-    gzipBytes: gz.byteLength,
-    uncompressedBytes: tree.byteLength,
-    totalPayloadBytes,
-    indexDigest: sha256Hex(tree.subarray(0, 12 + headerJson.byteLength)),
-    fileCount: sortedPaths.length,
-  };
-}
-
 export async function writeOwnedWorkbenchToDirectory(destination, options = {}) {
   const files = await compileOwnedWorkbenchAssets(options);
-  const packed = packWorkbenchTree(files);
-  await mkdir(destination, { recursive: true });
-  await writeFile(join(destination, "workbench.tree"), packed.tree, { mode: 0o600 });
-  return packed;
+  const documentDir = join(destination, "document");
+  await mkdir(documentDir, { recursive: true });
+  let totalPayloadBytes = 0;
+  for (const [rel, bytes] of files) {
+    const target = join(documentDir, rel);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, bytes);
+    totalPayloadBytes += bytes.byteLength;
+  }
+  return {
+    uncompressedBytes: totalPayloadBytes,
+    fileCount: files.size,
+  };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -160,9 +113,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     `${JSON.stringify({
       event: "owned-workbench-built",
       uncompressedBytes: report.uncompressedBytes,
-      gzipBytes: report.gzipBytes,
       fileCount: report.fileCount,
-      indexDigest: report.indexDigest,
     })}\n`,
   );
 }

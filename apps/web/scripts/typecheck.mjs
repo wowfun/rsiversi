@@ -22,7 +22,7 @@ async function collectTsFiles(dir) {
   return out.sort();
 }
 
-for (const jsFile of ["app.js", "build.mjs", "wire-descriptors.mjs"]) {
+for (const jsFile of ["app.js", "build.mjs"]) {
   const res = spawnSync(process.execPath, ["--check", join(webDir, jsFile)], { encoding: "utf8" });
   if (res.status !== 0) {
     process.stderr.write(res.stderr || `Syntax check failed for ${jsFile}\n`);

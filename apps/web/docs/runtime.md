@@ -23,8 +23,17 @@ verifies an existing device cookie or accepts a device registration receipt via
 
 Inside `/document/`, the workbench connects directly to
 [Serve](../../serve/README.md) over native `/api/v2/*` HTTP operations and
-multiplexed binary WebSocket frames (`/api/v2/mux`). When running inside the
-[Desktop adapter](../../desktop/README.md), the injected Desktop bridge script
-announces `hello` under `rsi.desktop.bridge` v6 (`ready` handshake) and
-coordinates `close_requested` lifecycle events cleanly without browser draft
-persistence.
+multiplexed binary WebSocket frames (`/api/v2/mux`). HTTP calls refresh
+`x-rsi-host-epoch` and retry once only on pre-admission `409 epoch_stale`,
+surfacing `500 outcome_unknown` without replaying mutations. Binary `/api/v2/mux`
+subscriptions execute synchronous handlers inline and defer `GrantCredit`
+replenishment across asynchronous item promises for end-to-end backpressure.
+
+Session exports (`session/export/1`) verify contiguous byte offsets and
+incremental SHA-256 digests while streaming: Browser exports write to
+`FileSystemWritableFileStream` or trigger a verified `<= 32 MiB` `Blob` download
+without retaining transcript text in document state, while the
+[Desktop adapter](../../desktop/README.md) forwards frames through
+`rsi.desktop.bridge` v6 (`export_open`, `export_write`, `export_finish`,
+`export_cancel`) and coordinates `close_requested` lifecycle events cleanly
+without browser draft persistence.

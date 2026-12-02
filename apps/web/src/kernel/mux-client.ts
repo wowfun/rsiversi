@@ -39,18 +39,14 @@ const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  if (typeof crypto !== "undefined" && crypto.subtle) {
-    const buf = new Uint8Array(bytes.byteLength);
-    buf.set(bytes);
-    const digest = await crypto.subtle.digest("SHA-256", buf);
-    const view = new Uint8Array(digest);
-    let out = "";
-    for (let i = 0; i < view.length; i += 1) {
-      out += view[i]!.toString(16).padStart(2, "0");
-    }
-    return out;
+  const buf = new Uint8Array(bytes.byteLength);
+  buf.set(bytes);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+  let hex = "";
+  for (let i = 0; i < digest.length; i += 1) {
+    hex += digest[i]!.toString(16).padStart(2, "0");
   }
-  throw new Error("WebCrypto subtle SHA-256 unavailable in non-secure context");
+  return hex;
 }
 
 export function randomHex(byteCount = 16): string {
@@ -140,9 +136,9 @@ export class MuxCallError extends Error {
 
 export interface MuxSubscriptionHandlers<T = unknown> {
   onReady?: () => void;
-  onItem: (item: T, rawJsonBytes: Uint8Array, binaryBytes: Uint8Array) => void;
+  onItem: (item: T, rawJsonBytes: Uint8Array, binaryBytes: Uint8Array) => void | Promise<void>;
   onError?: (err: MuxCallError) => void;
-  onEnd?: () => void;
+  onEnd?: () => void | Promise<void>;
 }
 
 interface PendingCall {
@@ -154,6 +150,9 @@ interface PendingCall {
 
 interface ActiveStream {
   deliveredSinceReplenish: number;
+  pendingAsync: number;
+  chain: Promise<void>;
+  closed: boolean;
   handlers: MuxSubscriptionHandlers<unknown>;
 }
 
@@ -324,6 +323,7 @@ export class MuxClient {
       }
       this.#pending.clear();
       for (const [, stream] of this.#streams) {
+        stream.closed = true;
         stream.handlers.onError?.(new MuxCallError("disconnected", "Mux stream disconnected"));
       }
       this.#streams.clear();
@@ -338,6 +338,35 @@ export class MuxClient {
     const id = this.#nextId;
     this.#nextId = id >= 0x7fff_fffe ? 1 : id + 1;
     return id;
+  }
+
+  #replenishStreamCredit(muxId: number, stream: ActiveStream): void {
+    if (stream.closed) return;
+    stream.deliveredSinceReplenish += 1;
+    if (stream.deliveredSinceReplenish >= Math.floor(MUX_STREAM_INITIAL_CREDITS / 2)) {
+      const credits = stream.deliveredSinceReplenish;
+      stream.deliveredSinceReplenish = 0;
+      this.#sendRaw(
+        encodeMuxFrame(
+          MuxFrameKind.GrantCredit,
+          muxId,
+          encodeJsonPayload({ credits }),
+        ),
+      );
+    }
+  }
+
+  #failStream(muxId: number, stream: ActiveStream, err: unknown): void {
+    if (stream.closed) return;
+    stream.closed = true;
+    if (this.#streams.delete(muxId)) {
+      this.#sendRaw(encodeMuxFrame(MuxFrameKind.CloseStream, muxId, new Uint8Array(0)));
+    }
+    stream.handlers.onError?.(
+      err instanceof MuxCallError
+        ? err
+        : new MuxCallError("api", String(err instanceof Error ? err.message : err), err),
+    );
   }
 
   #handleFrame(frame: DecodedMuxFrame): void {
@@ -357,7 +386,9 @@ export class MuxClient {
               ? detail.reason
               : typeof detail?.kind === "string"
                 ? detail.kind
-                : null;
+                : typeof detail?.code === "string"
+                  ? detail.code
+                  : null;
         pending.reject(
           new MuxCallError(
             "domain",
@@ -382,55 +413,140 @@ export class MuxClient {
     }
 
     const stream = this.#streams.get(frame.muxId);
-    if (!stream) return;
+    if (!stream || stream.closed) return;
+    const muxId = frame.muxId;
+    const rawJson = frame.jsonBytes;
+    const rawBin = frame.binaryBytes;
+
     switch (frame.kind) {
       case MuxFrameKind.StreamReady:
-        stream.handlers.onReady?.();
+        if (stream.pendingAsync === 0) {
+          stream.handlers.onReady?.();
+        } else {
+          stream.chain = stream.chain.then(() => {
+            if (!stream.closed) stream.handlers.onReady?.();
+          });
+        }
         break;
       case MuxFrameKind.StreamItem: {
-        const decoded = decodeJsonPayload(frame.jsonBytes);
-        stream.handlers.onItem(decoded, frame.jsonBytes, frame.binaryBytes);
-        stream.deliveredSinceReplenish += 1;
-        if (stream.deliveredSinceReplenish >= Math.floor(MUX_STREAM_INITIAL_CREDITS / 2)) {
-          const credits = stream.deliveredSinceReplenish;
-          stream.deliveredSinceReplenish = 0;
-          this.#sendRaw(
-            encodeMuxFrame(
-              MuxFrameKind.GrantCredit,
-              frame.muxId,
-              encodeJsonPayload({ credits }),
-            ),
-          );
+        if (stream.pendingAsync === 0) {
+          try {
+            const decoded = decodeJsonPayload(rawJson);
+            const maybePromise = stream.handlers.onItem(decoded, rawJson, rawBin);
+            if (maybePromise && typeof (maybePromise as PromiseLike<void>).then === "function") {
+              stream.pendingAsync += 1;
+              stream.chain = stream.chain
+                .then(() => maybePromise)
+                .then(() => {
+                  stream.pendingAsync -= 1;
+                  this.#replenishStreamCredit(muxId, stream);
+                })
+                .catch(err => {
+                  stream.pendingAsync = Math.max(0, stream.pendingAsync - 1);
+                  this.#failStream(muxId, stream, err);
+                });
+            } else {
+              this.#replenishStreamCredit(muxId, stream);
+            }
+          } catch (err) {
+            this.#failStream(muxId, stream, err);
+          }
+        } else {
+          stream.pendingAsync += 1;
+          stream.chain = stream.chain
+            .then(async () => {
+              if (stream.closed) return;
+              const decoded = decodeJsonPayload(rawJson);
+              await stream.handlers.onItem(decoded, rawJson, rawBin);
+              this.#replenishStreamCredit(muxId, stream);
+            })
+            .catch(err => {
+              this.#failStream(muxId, stream, err);
+            })
+            .finally(() => {
+              stream.pendingAsync = Math.max(0, stream.pendingAsync - 1);
+            });
         }
         break;
       }
       case MuxFrameKind.ReplyDomainError:
       case MuxFrameKind.StreamDomainError: {
-        this.#streams.delete(frame.muxId);
-        stream.handlers.onError?.(
-          new MuxCallError(
-            "domain",
-            "Subscription domain error",
-            frame.jsonBytes.byteLength ? decodeJsonPayload(frame.jsonBytes) : null,
-          ),
+        this.#streams.delete(muxId);
+        const err = new MuxCallError(
+          "domain",
+          "Subscription domain error",
+          rawJson.byteLength ? decodeJsonPayload(rawJson) : null,
         );
+        if (stream.pendingAsync === 0) {
+          stream.closed = true;
+          stream.handlers.onError?.(err);
+        } else {
+          stream.chain = stream.chain.then(() => {
+            if (stream.closed) return;
+            stream.closed = true;
+            stream.handlers.onError?.(err);
+          });
+        }
         break;
       }
       case MuxFrameKind.ReplyApiError:
       case MuxFrameKind.StreamApiError: {
-        this.#streams.delete(frame.muxId);
-        stream.handlers.onError?.(
-          new MuxCallError(
-            "api",
-            "Subscription API error",
-            frame.jsonBytes.byteLength ? decodeJsonPayload(frame.jsonBytes) : null,
-          ),
+        this.#streams.delete(muxId);
+        const detail = rawJson.byteLength ? decodeJsonPayload<{ code?: string }>(rawJson) : null;
+        const err = new MuxCallError(
+          detail?.code === "outcome_unknown" ? "outcome_unknown" : "api",
+          "Subscription API error",
+          detail,
         );
+        if (stream.pendingAsync === 0) {
+          stream.closed = true;
+          stream.handlers.onError?.(err);
+        } else {
+          stream.chain = stream.chain.then(() => {
+            if (stream.closed) return;
+            stream.closed = true;
+            stream.handlers.onError?.(err);
+          });
+        }
         break;
       }
       case MuxFrameKind.StreamEnd: {
-        this.#streams.delete(frame.muxId);
-        stream.handlers.onEnd?.();
+        this.#streams.delete(muxId);
+        if (stream.pendingAsync === 0) {
+          stream.closed = true;
+          try {
+            const maybeEnd = stream.handlers.onEnd?.();
+            if (maybeEnd && typeof (maybeEnd as PromiseLike<void>).then === "function") {
+              void Promise.resolve(maybeEnd).catch(err => {
+                stream.handlers.onError?.(
+                  err instanceof MuxCallError
+                    ? err
+                    : new MuxCallError("api", String(err instanceof Error ? err.message : err), err),
+                );
+              });
+            }
+          } catch (err) {
+            stream.handlers.onError?.(
+              err instanceof MuxCallError
+                ? err
+                : new MuxCallError("api", String(err instanceof Error ? err.message : err), err),
+            );
+          }
+        } else {
+          stream.chain = stream.chain
+            .then(async () => {
+              if (stream.closed) return;
+              stream.closed = true;
+              await stream.handlers.onEnd?.();
+            })
+            .catch(err => {
+              stream.handlers.onError?.(
+                err instanceof MuxCallError
+                  ? err
+                  : new MuxCallError("api", String(err instanceof Error ? err.message : err), err),
+              );
+            });
+        }
         break;
       }
       default:
@@ -453,7 +569,7 @@ export class MuxClient {
   ): Promise<{ jsonBytes: Uint8Array; binaryBytes: Uint8Array }> {
     const isMutation = path.endsWith("/mutation");
     if (!this.connected) {
-      const jsonBytes = await this.httpCallRaw(path, payload, signal, true);
+      const jsonBytes = await this.httpCallRaw(path, payload, signal, true, isMutation);
       return { jsonBytes, binaryBytes: new Uint8Array(0) };
     }
     const muxId = this.#allocId();
@@ -502,10 +618,14 @@ export class MuxClient {
       throw new MuxCallError("disconnected", "Mux WebSocket must be connected before subscribing");
     }
     const muxId = this.#allocId();
-    this.#streams.set(muxId, {
+    const entry: ActiveStream = {
       deliveredSinceReplenish: 0,
+      pendingAsync: 0,
+      chain: Promise.resolve(),
+      closed: false,
       handlers: handlers as MuxSubscriptionHandlers<unknown>,
-    });
+    };
+    this.#streams.set(muxId, entry);
     this.#sendRaw(
       encodeMuxFrame(
         MuxFrameKind.OpenCall,
@@ -515,6 +635,7 @@ export class MuxClient {
       ),
     );
     return () => {
+      entry.closed = true;
       if (this.#streams.delete(muxId)) {
         this.#sendRaw(encodeMuxFrame(MuxFrameKind.CloseStream, muxId, new Uint8Array(0)));
       }
@@ -526,12 +647,13 @@ export class MuxClient {
     payload: unknown = {},
     signal?: AbortSignal,
     includeEpoch = true,
+    isMutation = path.endsWith("/mutation"),
   ): Promise<Uint8Array> {
     if (includeEpoch && !this.#hostEpoch) {
       await this.ensureHostEpoch(signal);
     }
     const bodyBytes = encodeJsonPayload(payload);
-    const sendOnce = async (): Promise<Response> => {
+    const sendOnce = async (): Promise<{ res: Response; rawBuf: Uint8Array; parsed: unknown }> => {
       const bodyInit = new Uint8Array(bodyBytes.byteLength);
       bodyInit.set(bodyBytes);
       const headers: Record<string, string> = {
@@ -542,36 +664,74 @@ export class MuxClient {
       if (includeEpoch && this.#hostEpoch) {
         headers["x-rsi-host-epoch"] = this.#hostEpoch;
       }
-      return fetch(path, {
-        method: "POST",
-        credentials: "same-origin",
-        headers,
-        body: bodyInit,
-        signal,
-      });
+      let res: Response;
+      try {
+        res = await fetch(path, {
+          method: "POST",
+          credentials: "same-origin",
+          headers,
+          body: bodyInit,
+          signal,
+        });
+      } catch (err) {
+        if (signal?.aborted) {
+          throw new MuxCallError("api", "Call aborted", err);
+        }
+        throw new MuxCallError(
+          isMutation ? "outcome_unknown" : "disconnected",
+          isMutation
+            ? "HTTP transport failed after mutation dispatch; reconcile domain state before retrying."
+            : `HTTP transport failed on ${path}`,
+          err,
+        );
+      }
+      const rawBuf = new Uint8Array(await res.arrayBuffer());
+      let parsed: unknown = null;
+      if (!res.ok && rawBuf.byteLength > 0) {
+        try {
+          parsed = decodeJsonPayload(rawBuf);
+        } catch {
+          parsed = utf8Decoder.decode(rawBuf);
+        }
+      }
+      return { res, rawBuf, parsed };
     };
 
-    let res = await sendOnce();
-    if (res.status === 409 && includeEpoch) {
+    let attempt = await sendOnce();
+    const firstCode = (attempt.parsed as { code?: unknown } | null)?.code;
+    if (attempt.res.status === 409 && includeEpoch && firstCode === "epoch_stale") {
       this.#hostEpoch = null;
       await this.ensureHostEpoch(signal);
-      res = await sendOnce();
+      attempt = await sendOnce();
     }
-    const rawBuf = new Uint8Array(await res.arrayBuffer());
-    if (!res.ok) {
-      let parsed: unknown = null;
-      try {
-        parsed = rawBuf.byteLength ? decodeJsonPayload(rawBuf) : null;
-      } catch {
-        parsed = utf8Decoder.decode(rawBuf);
+    if (!attempt.res.ok) {
+      const detail = attempt.parsed as Record<string, unknown> | null;
+      const code = typeof detail?.code === "string" ? detail.code : undefined;
+      if (attempt.res.status === 422) {
+        const msg =
+          typeof detail?.message === "string"
+            ? detail.message
+            : typeof detail?.reason === "string"
+              ? detail.reason
+              : code ?? null;
+        throw new MuxCallError(
+          "domain",
+          msg ? `Domain operation failed: ${msg}` : `HTTP 422 on ${path}`,
+          attempt.parsed,
+        );
       }
+      const isUnknown =
+        attempt.res.status === 502 ||
+        attempt.res.status === 504 ||
+        (attempt.res.status === 500 && code === "outcome_unknown") ||
+        (isMutation && attempt.res.status === 503);
       throw new MuxCallError(
-        res.status === 502 || res.status === 504 ? "outcome_unknown" : "api",
-        `HTTP ${res.status} on ${path}`,
-        parsed,
+        isUnknown ? "outcome_unknown" : "api",
+        code ? `API failure: ${code}` : `HTTP ${attempt.res.status} on ${path}`,
+        attempt.parsed,
       );
     }
-    return rawBuf;
+    return attempt.rawBuf;
   }
 
   async httpCall<T = unknown>(

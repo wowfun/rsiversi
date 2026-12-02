@@ -1,4 +1,10 @@
-import { MuxCallError, MuxClient, randomHex, sha256Hex } from "../kernel/mux-client.ts";
+import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
+import {
+  MuxCallError,
+  MuxClient,
+  randomHex,
+  sha256Hex,
+} from "../kernel/mux-client.ts";
 import { createStore } from "../kernel/store.ts";
 import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
 import {
@@ -8,6 +14,13 @@ import {
   type ModelLivePage,
 } from "./model-live.ts";
 import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
+import {
+  CONFIG_API,
+  SetupController,
+  modelRouteKey,
+  type LanguageModelDescriptionWire,
+  type ModelSelectionWire,
+} from "./setup-store.ts";
 
 export interface WorkspaceItem {
   id: string;
@@ -94,10 +107,23 @@ export interface TaskSummaryItem {
   status: string;
 }
 
+export const MAXIMUM_BROWSER_EXPORT_BYTES = 32 * 1024 * 1024;
+
 export interface ExportResultSnapshot {
   format: "markdown" | "json";
+  filename: string;
+  bytes: number;
   sha256: string;
-  text: string;
+}
+
+export type CommandRevisionWire =
+  | { kind: "draft"; revision: number }
+  | { kind: "durable"; control_seq: number };
+
+export interface BrowserExportWritable {
+  write(data: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+  abort(reason?: unknown): Promise<void>;
 }
 
 export type SandboxMode = "" | "read-only" | "workspace-write" | "danger-full-access";
@@ -113,7 +139,10 @@ export interface WorkbenchModelState {
   activeSessionRunning: boolean;
   viewMode: "chat" | "trajectory";
   sandboxMode: SandboxMode;
-  selectedModel: string;
+  sessionModelSelection: ModelSelectionWire | null;
+  sessionModelUnavailableReason: string | null;
+  sessionCommandRevision: CommandRevisionWire | null;
+  turnModelOverride: ModelSelectionWire | null;
   entries: ConversationEntry[];
   pendingAttachments: PublishedFileRef[];
   uploadingCount: number;
@@ -141,7 +170,6 @@ const FILES_API = "rsi-session-files/7";
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
 const REVIEW_API = "rsi-workspace-review-api/6";
-const CONFIG_API = "rsi-configuration-api/6";
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
@@ -409,6 +437,7 @@ interface UncertainSubmission {
 
 export class WorkbenchController {
   readonly mux: MuxClient;
+  readonly setup: SetupController;
   readonly store = createStore<WorkbenchModelState>({
     connected: false,
     workspaces: [],
@@ -420,7 +449,10 @@ export class WorkbenchController {
     activeSessionRunning: false,
     viewMode: "chat",
     sandboxMode: "",
-    selectedModel: "deepseek/deepseek-chat",
+    sessionModelSelection: null,
+    sessionModelUnavailableReason: null,
+    sessionCommandRevision: null,
+    turnModelOverride: null,
     entries: [],
     pendingAttachments: [],
     uploadingCount: 0,
@@ -451,10 +483,15 @@ export class WorkbenchController {
   #sessionUnsubs: Array<() => void> = [];
   #terminal: ActiveTerminalBinding | null = null;
   #uncertainSubmission: UncertainSubmission | null = null;
+  #uncertainModelCommand: { sessionId: string; requestId: string; selection: ModelSelectionWire } | null = null;
+  #bridge: DesktopBridgeClient | null = null;
+  #unsubBridgeClose: (() => void) | null = null;
+  #activeDesktopExportToken: string | null = null;
   #wasDisconnected = false;
 
   constructor(mux: MuxClient = new MuxClient()) {
     this.mux = mux;
+    this.setup = new SetupController(mux);
     this.mux.onStatusChange(connected => {
       const prevConnected = this.store.getSnapshot().connected;
       this.store.setState(s => ({ ...s, connected }));
@@ -470,6 +507,18 @@ export class WorkbenchController {
     });
   }
 
+  attachDesktopBridge(bridge: DesktopBridgeClient): void {
+    this.#unsubBridgeClose?.();
+    this.#bridge = bridge;
+    this.#unsubBridgeClose = bridge.onBeforeClose(async () => {
+      const token = this.#activeDesktopExportToken;
+      if (token) {
+        this.#activeDesktopExportToken = null;
+        await bridge.exportCancel(token);
+      }
+    });
+  }
+
   clearError(): void {
     this.store.setState(s => (s.lastError === null ? s : { ...s, lastError: null }));
   }
@@ -480,8 +529,11 @@ export class WorkbenchController {
     } catch {
       // HTTP fallback remains operational while WebSocket reconnects.
     }
-    await this.refreshWorkspaces();
-    await this.refreshRecentSessions();
+    await Promise.all([
+      this.refreshWorkspaces(),
+      this.refreshRecentSessions(),
+      this.setup.refreshAll(),
+    ]);
   }
 
   async refreshWorkspaces(): Promise<void> {
@@ -566,6 +618,10 @@ export class WorkbenchController {
         activeSessionId: null,
         activeHeaderKey: null,
         activeSessionRunning: false,
+        sessionModelSelection: null,
+        sessionModelUnavailableReason: null,
+        sessionCommandRevision: null,
+        turnModelOverride: null,
         entries: [],
         approvals: [],
         questions: [],
@@ -742,6 +798,9 @@ export class WorkbenchController {
       ...s,
       activeSessionId: sessionId,
       activeHeaderKey: headerKey,
+      sessionModelSelection: null,
+      sessionModelUnavailableReason: null,
+      sessionCommandRevision: null,
       entries: [],
       approvals: [],
       questions: [],
@@ -767,6 +826,7 @@ export class WorkbenchController {
     if (seq !== this.#selectionSeq) return;
 
     void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
+    void this.refreshSessionModelAndRevision(sessionId, resolvedHeaderKey, seq);
 
     if (this.mux.connected && resolvedHeaderKey) {
       const target = { session_id: sessionId, header_key: resolvedHeaderKey };
@@ -796,7 +856,15 @@ export class WorkbenchController {
           onItem: wrapper => {
             if (seq !== this.#selectionSeq) return;
             const obs = (wrapper?.body ?? wrapper) as Record<string, unknown>;
-            if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
+            if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
+              this.store.setState(s => ({
+                ...s,
+                sessionCommandRevision: {
+                  kind: "durable",
+                  control_seq: obs.durable_control_seq as number,
+                },
+              }));
+            } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
               const horizon = Number(obs.durable_fact_seq ?? 0);
               const added: ConversationEntry[] = [];
               const signals = parseFactIntoEntries(
@@ -1080,6 +1148,9 @@ export class WorkbenchController {
       ? { session_id: activeSessionId, header_key: activeHeaderKey }
       : { session_id: activeSessionId };
 
+    const submitSnap = this.store.getSnapshot();
+    const override = submitSnap.turnModelOverride;
+
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/submit/7/mutation`, {
         target,
@@ -1088,12 +1159,15 @@ export class WorkbenchController {
           delivery: "steer",
           message_id: messageId,
           content: contentBlocks,
-          model: null,
-          reasoning_effort: null,
-          sandbox: this.store.getSnapshot().sandboxMode || null,
+          model: override ? override.model : null,
+          reasoning_effort: override ? override.reasoning_effort : null,
+          sandbox: submitSnap.sandboxMode || null,
         },
       });
       this.#uncertainSubmission = null;
+      if (override) {
+        this.store.setState(s => ({ ...s, turnModelOverride: null }));
+      }
       const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
       if (updatedHeaderKey && updatedHeaderKey !== activeHeaderKey) {
         await this.selectSession(activeSessionId, updatedHeaderKey);
@@ -1756,8 +1830,194 @@ export class WorkbenchController {
     this.store.setState(s => ({ ...s, tasks }));
   }
 
+  async refreshSessionModelAndRevision(
+    sessionId: string,
+    headerKey: string | null,
+    expectedSeq = this.#selectionSeq,
+  ): Promise<void> {
+    if (!headerKey) return;
+    const target = { session_id: sessionId, header_key: headerKey };
+    try {
+      const [metricsRes, commandsRes] = await Promise.all([
+        this.mux
+          .call<{ body?: Record<string, unknown> }>(
+            `/api/v2/${SESSION_API}/session/metrics/1/read`,
+            { target, input: null },
+          )
+          .catch(() => null),
+        this.mux
+          .call<{ body?: { revision?: CommandRevisionWire } }>(
+            `/api/v2/${SESSION_API}/session/commands/2/read`,
+            { target, input: null },
+          )
+          .catch(() => null),
+      ]);
+      if (expectedSeq !== this.#selectionSeq) return;
+
+      const metricsBody = (metricsRes?.body ?? metricsRes ?? {}) as Record<string, unknown>;
+      const currentModel = (metricsBody.current_model ?? null) as {
+        selection?: ModelSelectionWire;
+        availability?:
+          | { status: "available"; description?: LanguageModelDescriptionWire }
+          | { status: "unavailable"; reason?: string };
+      } | null;
+
+      if (
+        currentModel?.availability?.status === "available" &&
+        currentModel.availability.description?.model
+      ) {
+        const desc = currentModel.availability.description;
+        this.setup.store.setState(s => ({
+          ...s,
+          descriptionsByRoute: {
+            ...s.descriptionsByRoute,
+            [modelRouteKey(desc.model)]: desc,
+          },
+        }));
+      }
+
+      const cmdBody = (commandsRes?.body ?? commandsRes ?? {}) as {
+        revision?: CommandRevisionWire;
+      };
+      this.store.setState(s => ({
+        ...s,
+        sessionModelSelection: currentModel?.selection ?? s.sessionModelSelection,
+        sessionModelUnavailableReason:
+          currentModel?.availability?.status === "unavailable"
+            ? String(currentModel.availability.reason ?? "Selected route is unavailable")
+            : null,
+        sessionCommandRevision: cmdBody.revision ?? s.sessionCommandRevision,
+      }));
+    } catch {
+      // Optional read surface when running against minimal mock harnesses.
+    }
+  }
+
+  setTurnModelOverride(override: ModelSelectionWire | null): void {
+    this.store.setState(s => ({ ...s, turnModelOverride: override }));
+    if (override) {
+      void this.setup.describeModel(override.model);
+    }
+  }
+
+  async selectSessionModel(selection: ModelSelectionWire): Promise<boolean> {
+    const snap = this.store.getSnapshot();
+    const { activeSessionId } = snap;
+    if (!activeSessionId) {
+      const ok = await this.setup.setDefaultConversationModel(
+        selection.model,
+        selection.reasoning_effort,
+      );
+      if (!ok && this.setup.store.getSnapshot().lastDiagnostic) {
+        this.store.setState(s => ({
+          ...s,
+          lastError: this.setup.store.getSnapshot().lastDiagnostic,
+        }));
+      }
+      return ok;
+    }
+
+    const headerKey = snap.activeHeaderKey ?? (await this.resolveHeaderKey(activeSessionId));
+    if (!headerKey) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: "Unable to resolve active Session header key before selecting model.",
+      }));
+      return false;
+    }
+
+    let expectedRevision = this.store.getSnapshot().sessionCommandRevision;
+    if (!expectedRevision) {
+      await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
+      expectedRevision = this.store.getSnapshot().sessionCommandRevision;
+    }
+    if (!expectedRevision) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: "Session command revision is unavailable; refresh Session before selecting model.",
+      }));
+      return false;
+    }
+
+    const target = { session_id: activeSessionId, header_key: headerKey };
+    const reused =
+      this.#uncertainModelCommand &&
+      this.#uncertainModelCommand.sessionId === activeSessionId &&
+      this.#uncertainModelCommand.selection.model.deployment === selection.model.deployment &&
+      this.#uncertainModelCommand.selection.model.model === selection.model.model &&
+      this.#uncertainModelCommand.selection.reasoning_effort === selection.reasoning_effort
+        ? this.#uncertainModelCommand.requestId
+        : `model_sel_${randomHex(16)}`;
+
+    try {
+      await this.mux.call(`/api/v2/${SESSION_API}/session/select-model/1/mutation`, {
+        target,
+        input: {
+          request_id: reused,
+          expected_revision: expectedRevision,
+          selection,
+        },
+      });
+      this.#uncertainModelCommand = null;
+      this.store.setState(s => ({
+        ...s,
+        sessionModelSelection: selection,
+        sessionModelUnavailableReason: null,
+        turnModelOverride: null,
+      }));
+      void this.setup.describeModel(selection.model);
+      await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
+      if (this.setup.store.getSnapshot().agentSettingsVersion) {
+        void this.setup.setDefaultConversationModel(selection.model, selection.reasoning_effort);
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
+        try {
+          const statusRes = await this.mux.call<{ body?: unknown }>(
+            `/api/v2/${SESSION_API}/session/command-status/1/read`,
+            { target, input: reused },
+          );
+          const found = statusRes?.body ?? statusRes;
+          if (found) {
+            this.#uncertainModelCommand = null;
+            this.store.setState(s => ({
+              ...s,
+              sessionModelSelection: selection,
+              sessionModelUnavailableReason: null,
+              turnModelOverride: null,
+            }));
+            await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
+            return true;
+          }
+          this.#uncertainModelCommand = null;
+        } catch {
+          this.#uncertainModelCommand = {
+            sessionId: activeSessionId,
+            requestId: reused,
+            selection,
+          };
+        }
+      } else {
+        this.#uncertainModelCommand = null;
+        if (err instanceof MuxCallError && err.kind === "domain") {
+          await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
+        }
+      }
+      this.store.setState(s => ({
+        ...s,
+        lastError: String(err instanceof Error ? err.message : err),
+      }));
+      return false;
+    }
+  }
+
   async exportActiveSession(
     format: "markdown" | "json" = "markdown",
+    options?: {
+      writable?: BrowserExportWritable;
+      triggerDownload?: (blob: Blob, filename: string) => void;
+    },
   ): Promise<ExportResultSnapshot | null> {
     const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
     if (!activeSessionId) return null;
@@ -1767,44 +2027,194 @@ export class WorkbenchController {
       await this.mux.connect();
     }
     const target = { session_id: activeSessionId, header_key: headerKey };
+    const bridge = this.#bridge;
+
+    if (bridge?.isDesktop) {
+      let token: string | null = null;
+      let filename = `${activeSessionId}.${format === "json" ? "json" : "md"}`;
+      let expectedSha = "";
+      let sawComplete = false;
+
+      try {
+        const snapshot = await new Promise<ExportResultSnapshot>((resolve, reject) => {
+          const unsub = this.mux.subscribe<Record<string, unknown>>(
+            `/api/v2/${SESSION_API}/session/export/1/stream`,
+            { target, input: { format, include: ["header", "messages"] } },
+            {
+              onItem: async frame => {
+                const ev = (frame?.body ?? frame) as Record<string, unknown>;
+                if (ev.type === "start") {
+                  if (token !== null) {
+                    throw new Error("Duplicate export start event");
+                  }
+                  if (typeof ev.filename === "string" && ev.filename) {
+                    filename = ev.filename;
+                  }
+                  const opened = await bridge.exportOpen(ev);
+                  token = opened.token;
+                  this.#activeDesktopExportToken = token;
+                  return;
+                }
+                if (!token) {
+                  throw new Error("Export stream did not begin with start metadata");
+                }
+                if (ev.type === "complete") {
+                  sawComplete = true;
+                  expectedSha = typeof ev.sha256 === "string" ? ev.sha256 : "";
+                }
+                await bridge.exportWrite(token, ev);
+              },
+              onError: err => {
+                unsub();
+                reject(err);
+              },
+              onEnd: async () => {
+                if (!token || !sawComplete) {
+                  throw new Error("Incomplete Desktop export stream framing");
+                }
+                const finishToken = token;
+                token = null;
+                this.#activeDesktopExportToken = null;
+                const finished = await bridge.exportFinish(finishToken);
+                resolve({
+                  format,
+                  filename: finished.filename || filename,
+                  bytes: finished.bytes,
+                  sha256: expectedSha,
+                });
+              },
+            },
+          );
+        });
+        this.store.setState(s => ({ ...s, lastExport: snapshot }));
+        return snapshot;
+      } catch (err) {
+        const cancelToken = token ?? this.#activeDesktopExportToken;
+        token = null;
+        this.#activeDesktopExportToken = null;
+        if (cancelToken) {
+          await bridge.exportCancel(cancelToken);
+        }
+        this.store.setState(s => ({
+          ...s,
+          lastError: String(err instanceof Error ? err.message : err),
+        }));
+        return null;
+      }
+    }
+
+    const writable = options?.writable;
+    const chunks: Uint8Array[] = [];
+    let sawStart = false;
+    let sawComplete = false;
+    let filename = `${activeSessionId}.${format === "json" ? "json" : "md"}`;
+    let totalBytes = 0;
+    let serverSha256 = "";
+
     try {
-      const events = await new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
-        const collected: Array<Record<string, unknown>> = [];
+      await new Promise<void>((resolve, reject) => {
         const unsub = this.mux.subscribe<Record<string, unknown>>(
           `/api/v2/${SESSION_API}/session/export/1/stream`,
           { target, input: { format, include: ["header", "messages"] } },
           {
-            onItem: frame => {
-              collected.push((frame?.body ?? frame) as Record<string, unknown>);
+            onItem: async frame => {
+              const ev = (frame?.body ?? frame) as Record<string, unknown>;
+              if (ev.type === "start") {
+                if (sawStart || sawComplete) {
+                  throw new Error("Unexpected export start event");
+                }
+                sawStart = true;
+                if (typeof ev.filename === "string" && ev.filename) {
+                  filename = ev.filename;
+                }
+                return;
+              }
+              if (!sawStart || sawComplete) {
+                throw new Error("Malformed export event sequence");
+              }
+              if (ev.type === "chunk") {
+                if (typeof ev.text !== "string") {
+                  throw new Error("Malformed export chunk text");
+                }
+                const chunkBytes = utf8Encoder.encode(ev.text);
+                const nextBytes = totalBytes + chunkBytes.byteLength;
+                if (!writable && nextBytes > MAXIMUM_BROWSER_EXPORT_BYTES) {
+                  throw new Error(
+                    "Browser export exceeds 32 MiB memory limit; use Desktop or CLI for larger exports",
+                  );
+                }
+                totalBytes = nextBytes;
+                if (writable) {
+                  await writable.write(chunkBytes);
+                } else {
+                  chunks.push(chunkBytes);
+                }
+                return;
+              }
+              if (ev.type === "complete") {
+                sawComplete = true;
+                serverSha256 = typeof ev.sha256 === "string" ? ev.sha256 : "";
+                return;
+              }
+              throw new Error(`Unknown export event type: ${String(ev.type)}`);
             },
             onError: err => {
               unsub();
               reject(err);
             },
-            onEnd: () => {
-              resolve(collected);
+            onEnd: async () => {
+              if (!sawStart || !sawComplete) {
+                throw new Error("Incomplete export stream framing");
+              }
+              if (writable) {
+                await writable.close();
+              } else {
+                const mime =
+                  format === "json"
+                    ? "application/json;charset=utf-8"
+                    : "text/markdown;charset=utf-8";
+                const blob = new Blob(chunks as BlobPart[], { type: mime });
+                chunks.length = 0;
+                if (options?.triggerDownload) {
+                  options.triggerDownload(blob, filename);
+                } else if (
+                  typeof document !== "undefined" &&
+                  typeof URL !== "undefined" &&
+                  typeof URL.createObjectURL === "function"
+                ) {
+                  const url = URL.createObjectURL(blob);
+                  const anchor = document.createElement("a");
+                  anchor.href = url;
+                  anchor.download = filename;
+                  anchor.rel = "noopener";
+                  anchor.hidden = true;
+                  document.body.appendChild(anchor);
+                  anchor.click();
+                  anchor.remove();
+                  setTimeout(() => {
+                    URL.revokeObjectURL(url);
+                  }, 1_000);
+                }
+              }
+              resolve();
             },
           },
         );
       });
-      if (events.length < 2 || events[0]?.type !== "start" || events.at(-1)?.type !== "complete") {
-        throw new Error("Incomplete export stream framing");
-      }
-      let text = "";
-      for (const ev of events.slice(1, -1)) {
-        if (ev.type === "chunk" && typeof ev.text === "string") {
-          text += ev.text;
-        }
-      }
-      const expectedSha = String(events.at(-1)?.sha256 ?? "");
-      const actualSha = await sha256Hex(utf8Encoder.encode(text));
-      if (expectedSha && actualSha !== expectedSha) {
-        throw new Error(`Export SHA-256 mismatch: expected ${expectedSha}, computed ${actualSha}`);
-      }
-      const snapshot: ExportResultSnapshot = { format, sha256: actualSha, text };
+
+      const snapshot: ExportResultSnapshot = {
+        format,
+        filename,
+        bytes: totalBytes,
+        sha256: serverSha256,
+      };
       this.store.setState(s => ({ ...s, lastExport: snapshot }));
       return snapshot;
     } catch (err) {
+      chunks.length = 0;
+      if (writable) {
+        await writable.abort(err).catch(() => {});
+      }
       this.store.setState(s => ({
         ...s,
         lastError: String(err instanceof Error ? err.message : err),
@@ -1940,6 +2350,13 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    const token = this.#activeDesktopExportToken;
+    this.#activeDesktopExportToken = null;
+    if (token && this.#bridge) {
+      void this.#bridge.exportCancel(token);
+    }
+    this.#unsubBridgeClose?.();
+    this.#unsubBridgeClose = null;
     this.#disposeSessionStreams();
     this.mux.close();
   }
