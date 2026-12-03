@@ -28,11 +28,9 @@ closed-loop capability evolution**:
   service, context builder, tool provider, workflow engine, and UI surface is an
   ordinary [`rsi-meta`](crates/rsi-meta/README.md) plugin governed by live
   generation-fenced scopes rather than ad-hoc global state.
-- **Hard boundaries outside, zero ceremony inside**: Security and isolation are
-  enforced strictly at genuine trust boundaries—OS sandboxes, process groups,
-  authenticated HTTP/WebSocket origins, and zeroized credential stores—while
-  internal composition, Web ESM loading, and capability hot-swapping stay open,
-  fast, and friction-free.
+- Choose a sandbox and approval policy for the work you grant to the Agent.
+  The developer preview runs tools and plugins with access to your workspace.
+  Read the [safety guidance](SAFETY.md) before connecting credentials.
 - **Recursive self-improvement trajectory**: Because capabilities, Skills,
   Workflows, and Web UI slot contributions mount dynamically on one resident
   Host, agents and operators can turn recurring project friction into verified

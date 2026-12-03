@@ -2,6 +2,9 @@
 
 RSIversi is a malleable, self-evolving agentic operating environment organized as a family of independently usable Rust products over a single capability runtime. Each product owns its public contract, trust boundary, and verification policy; the root owns only one-way dependency direction and workspace governance. Hard confinement and cryptographic verification live strictly at genuine external, OS, network, and durable-blob boundaries; in-process composition and runtime capability/UI extension avoid redundant re-hashing, two-pass counting serialization, or static build-family pairing locks.
 
+The [developer preview safety guide](../SAFETY.md) describes operator choices
+for tools, plugins and paired devices.
+
 Repository tooling owns deterministic format-test mechanics in
 [`rsi-persistence-testkit`](../crates/tools/rsi-persistence-testkit/README.md).
 It is a development dependency; format versions, codecs, writer evidence and
