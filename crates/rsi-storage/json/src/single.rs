@@ -1,7 +1,7 @@
 use super::{
-    Address, BTreeMap, Deserialize, EncodedValue, JSON_STORAGE_FORMAT, MAXIMUM_STORAGE_RECORDS,
-    Mutation, Path, RecordObjectSize, Serialize, StorageError, UnitOwner, UnitSnapshot, UnitState,
-    check_size, corrupt, read_optional, sync_parent_directory,
+    Address, BTreeMap, Deserialize, DomainRecordAccounting, EncodedValue, JSON_STORAGE_FORMAT,
+    MAXIMUM_STORAGE_RECORDS, Mutation, Path, Serialize, StorageError, UnitOwner, UnitSnapshot,
+    UnitState, check_size, corrupt, read_optional, sync_parent_directory,
 };
 use serde::{
     de::{SeqAccess, Visitor},
@@ -76,7 +76,7 @@ pub(super) fn load(
     path: &Path,
 ) -> Result<(UnitSnapshot, UnitState), StorageError> {
     let mut snapshot = UnitSnapshot::default();
-    let mut size = RecordObjectSize::default();
+    let mut size = DomainRecordAccounting::default();
     if let Some(bytes) = read_optional(path, owner.backend.config.maximum_document_bytes)? {
         let input: Input<'_> = serde_json::from_slice(&bytes).map_err(corrupt)?;
         if input.format != JSON_STORAGE_FORMAT {
@@ -94,7 +94,7 @@ pub(super) fn load(
                 .map_err(corrupt)?;
             let value = EncodedValue::copy_raw(record.value).map_err(corrupt)?;
             size = size
-                .with_entry(None, record.address.entry_bytes(value.encoded_len())?)
+                .with_entry(None, record.address.raw_entry_bytes(value.encoded_len())?)
                 .map_err(corrupt)?;
             check_size(size).map_err(corrupt)?;
             if snapshot.records.insert(record.address, value).is_some() {
@@ -114,7 +114,7 @@ pub(super) fn write<P>(
     owner: &UnitOwner,
     path: &Path,
     current: &mut BTreeMap<Address, EncodedValue>,
-    size: &mut RecordObjectSize,
+    size: &mut DomainRecordAccounting,
     mut changes: Vec<Mutation>,
     persist: P,
 ) -> Result<(), StorageError>
@@ -131,10 +131,10 @@ where
     for change in &changes {
         let old = current
             .get(&change.address)
-            .map(|value| change.address.entry_bytes(value.encoded_len()))
+            .map(|value| change.address.raw_entry_bytes(value.encoded_len()))
             .transpose()?;
         if let Some(value) = &change.value {
-            next = next.with_entry(old, change.address.entry_bytes(value.encoded_len())?)?;
+            next = next.with_entry(old, change.address.raw_entry_bytes(value.encoded_len())?)?;
         } else if let Some(old) = old {
             next = next.without_entry(old)?;
         }

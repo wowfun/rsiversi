@@ -195,9 +195,17 @@ impl Address {
             format!("{}/{}", self.table, self.key)
         }
     }
-    /// Exact size in the logical record object defined by the core contract.
+    /// Exact size in the logical compact-JSON record object used by business document sizers.
     pub fn entry_bytes(&self, value_bytes: usize) -> Result<usize> {
         encoded_entry_bytes(&self.accounting_key(), value_bytes)
+    }
+    /// Direct raw byte weight (`table.len() + key.len() + value_bytes`) used by `DomainRecordAccounting`.
+    pub fn raw_entry_bytes(&self, value_bytes: usize) -> Result<usize> {
+        self.table
+            .len()
+            .checked_add(self.key.len())
+            .and_then(|bytes| bytes.checked_add(value_bytes))
+            .ok_or_else(|| StorageError::InvalidInput("domain entry byte count overflowed".into()))
     }
 }
 

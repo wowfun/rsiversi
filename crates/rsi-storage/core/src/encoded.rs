@@ -39,11 +39,11 @@ impl EncodedValue {
         Ok(Self(Arc::new(raw)))
     }
 
-    /// Copies an already parsed borrowed JSON value only after admitting its
+    ///Copies an already parsed borrowed JSON value only after admitting its
     /// byte/depth bounds. Document readers can borrow their bounded input buffer
     /// without allocating an oversized per-record value or parsing syntax twice.
     pub fn copy_raw(raw: &RawValue) -> Result<Self> {
-        if raw.get().len() > MAXIMUM_STORAGE_VALUE_BYTES {
+        if raw.get().is_empty() || raw.get().len() > MAXIMUM_STORAGE_VALUE_BYTES {
             return Err(invalid("stored value exceeds its encoded byte bound"));
         }
         compact_depth(raw.get())?;
@@ -79,13 +79,22 @@ fn invalid(error: impl fmt::Display) -> StorageError {
     StorageError::InvalidInput(error.to_string())
 }
 
-// Syntax is checked by RawValue. This scan only enforces compact framing and
-// the family depth budget, including a scalar child of the deepest container.
+// Syntax is checked by RawValue. This scan rejects exterior ASCII whitespace,
+// permits unquoted interior ASCII whitespace verbatim, and enforces the family
+// depth budget, including a scalar child of the deepest container.
 fn compact_depth(text: &str) -> Result<()> {
+    let bytes = text.as_bytes();
+    if bytes.first().is_some_and(u8::is_ascii_whitespace)
+        || bytes.last().is_some_and(u8::is_ascii_whitespace)
+    {
+        return Err(invalid(
+            "stored value must not have leading or trailing ASCII whitespace",
+        ));
+    }
     let mut depth = 0_usize;
     let mut quoted = false;
     let mut escaped = false;
-    for byte in text.bytes() {
+    for byte in bytes.iter().copied() {
         if quoted {
             if escaped {
                 escaped = false;
@@ -97,7 +106,7 @@ fn compact_depth(text: &str) -> Result<()> {
             continue;
         }
         if byte.is_ascii_whitespace() {
-            return Err(invalid("stored value must use compact JSON framing"));
+            continue;
         }
         if depth == MAXIMUM_STORAGE_VALUE_DEPTH && !matches!(byte, b']' | b'}') {
             return Err(invalid("stored value exceeds its JSON depth bound"));
@@ -148,14 +157,24 @@ mod tests {
     }
 
     #[test]
-    fn borrowed_document_values_keep_their_exact_compact_lexemes() {
+    fn borrowed_document_values_keep_exact_lexemes_and_interior_whitespace_verbatim() {
         let text = r#"{"z":"\u4e2d","a":1e+09}"#;
         let raw: &RawValue = serde_json::from_str(text).unwrap();
         let value = EncodedValue::copy_raw(raw).unwrap();
         assert_eq!(value.as_bytes(), text.as_bytes());
         assert_eq!(value.decode::<Value>().unwrap()["z"], "中");
-        let pretty: &RawValue = serde_json::from_str("[true, false]").unwrap();
-        assert!(EncodedValue::copy_raw(pretty).is_err());
+
+        let pretty_text = "{\n  \"flags\": [true, false]\n}";
+        let pretty: &RawValue = serde_json::from_str(pretty_text).unwrap();
+        let kept = EncodedValue::copy_raw(pretty).unwrap();
+        assert_eq!(kept.as_bytes(), pretty_text.as_bytes());
+        assert_eq!(kept.encoded_len(), pretty_text.len());
+        assert_eq!(
+            EncodedValue::from_bytes(pretty_text.as_bytes().to_vec())
+                .unwrap()
+                .as_bytes(),
+            pretty_text.as_bytes()
+        );
     }
 
     #[test]
@@ -176,11 +195,25 @@ mod tests {
                 );
             }
         }
+        let deepest_empty_spaced = format!(
+            "{}[ \n\t ]{}",
+            "[".repeat(MAXIMUM_STORAGE_VALUE_DEPTH - 1),
+            "]".repeat(MAXIMUM_STORAGE_VALUE_DEPTH - 1)
+        );
+        assert!(EncodedValue::from_bytes(deepest_empty_spaced.into_bytes()).is_ok());
+        let deepest_scalar_spaced = format!(
+            "{}[ 1 ]{}",
+            "[".repeat(MAXIMUM_STORAGE_VALUE_DEPTH),
+            "]".repeat(MAXIMUM_STORAGE_VALUE_DEPTH)
+        );
+        assert!(EncodedValue::from_bytes(deepest_scalar_spaced.into_bytes()).is_err());
+
         for invalid in [
             "",
             " null",
             "null ",
-            "[true, false]",
+            "\n{}",
+            "{}\t",
             "[",
             "{]",
             "NaN",

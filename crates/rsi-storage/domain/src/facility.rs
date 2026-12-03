@@ -3,7 +3,7 @@ use crate::{
     queue::{self, Authority, Registry},
 };
 use async_trait::async_trait;
-use rsi_storage::{RecordObjectSize, RecordPolicy, StorageHub, UnitDescriptor};
+use rsi_storage::{DomainRecordAccounting, RecordPolicy, StorageHub, UnitDescriptor};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Weak, atomic::Ordering},
@@ -92,12 +92,12 @@ impl Facility {
         }
         let opened = backend.open(authority.descriptor.clone()).await?;
         let stored = opened.snapshot;
-        let mut size = RecordObjectSize::default();
+        let mut size = DomainRecordAccounting::default();
         let mut records = BTreeMap::new();
         let mut recoveries = stored.recoveries;
         for (address, value) in stored.records {
             let projected = size
-                .with_entry(None, address.entry_bytes(value.encoded_len())?)
+                .with_entry(None, address.raw_entry_bytes(value.encoded_len())?)
                 .map_err(corrupt)?;
             if projected.records() > authority.spec.maximum_records
                 || projected.bytes() > authority.spec.maximum_bytes

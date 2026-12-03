@@ -2,9 +2,9 @@
 
 use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
 use rsi_storage::{
-    Address, EncodedValue, KvBackend, Layout, MAXIMUM_STORAGE_DOMAIN_BYTES,
-    MAXIMUM_STORAGE_RECORDS, MAXIMUM_STORAGE_VALUE_BYTES, Mutation, RecordObjectSize, RecordPolicy,
-    StorageError, StorageFactory, StorageHubContract, UnitDescriptor,
+    Address, DomainRecordAccounting, EncodedValue, KvBackend, Layout, MAXIMUM_STORAGE_DOMAIN_BYTES,
+    MAXIMUM_STORAGE_RECORDS, MAXIMUM_STORAGE_VALUE_BYTES, Mutation, RecordPolicy, StorageError,
+    StorageFactory, StorageHubContract, UnitDescriptor,
 };
 use rsi_storage_domain::{DomainFacilityContract, DomainFactory, DomainSpec, Schema};
 use rsi_storage_sqlite::SqliteStorageFactory;
@@ -93,11 +93,21 @@ fn assert_accounting(h: &Harness, expected: &BTreeMap<String, Value>) {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
+    let expected_bytes: usize = expected
+        .iter()
+        .map(|(accounting_key, value)| {
+            let addr = if accounting_key.is_empty() {
+                Address::global()
+            } else {
+                let (table, key) = accounting_key.split_once('/').unwrap();
+                Address::record(table, key).unwrap()
+            };
+            addr.raw_entry_bytes(serde_json::to_vec(value).unwrap().len())
+                .unwrap()
+        })
+        .sum();
     assert_eq!(usize::try_from(count).unwrap(), expected.len());
-    assert_eq!(
-        usize::try_from(bytes).unwrap(),
-        serde_json::to_vec(expected).unwrap().len()
-    );
+    assert_eq!(usize::try_from(bytes).unwrap(), expected_bytes);
 }
 
 #[tokio::test]
@@ -273,12 +283,12 @@ async fn raw_backend_batch_uses_final_geometry_and_rejects_before_mutation() {
 async fn every_acknowledged_byte_boundary_reopens_and_raw_growth_is_rejected_before_mutation() {
     let h = Harness::new().await;
     let opened = h.backend.open(spec(u32::MAX)).await.unwrap();
-    let mut measured = RecordObjectSize::default();
+    let mut measured = DomainRecordAccounting::default();
     let mut final_bytes = 0;
     for index in 0..16 {
         let key = format!("k{index:02}");
         let address = Address::record("rows", &key).unwrap();
-        let overhead = address.entry_bytes(0).unwrap() + usize::from(index != 0);
+        let overhead = address.raw_entry_bytes(0).unwrap();
         let bytes = if index < 15 {
             MAXIMUM_STORAGE_VALUE_BYTES
         } else {
@@ -290,7 +300,7 @@ async fn every_acknowledged_byte_boundary_reopens_and_raw_growth_is_rejected_bef
             .await
             .unwrap();
         measured = measured
-            .with_entry(None, address.entry_bytes(bytes).unwrap())
+            .with_entry(None, address.raw_entry_bytes(bytes).unwrap())
             .unwrap();
         final_bytes = bytes;
     }
@@ -326,8 +336,8 @@ async fn every_acknowledged_byte_boundary_reopens_and_raw_growth_is_rejected_bef
         .snapshot
         .records
         .iter()
-        .fold(RecordObjectSize::default(), |size, (a, v)| {
-            size.with_entry(None, a.entry_bytes(v.encoded_len()).unwrap())
+        .fold(DomainRecordAccounting::default(), |size, (a, v)| {
+            size.with_entry(None, a.raw_entry_bytes(v.encoded_len()).unwrap())
                 .unwrap()
         });
     assert_eq!(size.bytes(), MAXIMUM_STORAGE_DOMAIN_BYTES);
@@ -347,9 +357,10 @@ async fn every_acknowledged_byte_boundary_reopens_and_raw_growth_is_rejected_bef
 }
 
 #[tokio::test]
-async fn noncompact_or_oversized_durable_blobs_are_rejected_on_open() {
+async fn exterior_whitespace_or_oversized_durable_blobs_are_rejected_on_open() {
     for bytes in [
-        b"{\"x\": 1}".to_vec(),
+        b" {\"x\": 1}".to_vec(),
+        b"{\"x\": 1}\n".to_vec(),
         vec![b' '; MAXIMUM_STORAGE_VALUE_BYTES + 1],
     ] {
         let h = Harness::new().await;
@@ -363,12 +374,12 @@ async fn noncompact_or_oversized_durable_blobs_are_rejected_on_open() {
         let db = rusqlite::Connection::open(&h.path).unwrap();
         db.execute("UPDATE rsi_storage_records SET value=?1", [&bytes])
             .unwrap();
-        let size = RecordObjectSize::default()
+        let size = DomainRecordAccounting::default()
             .with_entry(
                 None,
                 Address::record("rows", "bad")
                     .unwrap()
-                    .entry_bytes(bytes.len())
+                    .raw_entry_bytes(bytes.len())
                     .unwrap(),
             )
             .unwrap();

@@ -10,7 +10,7 @@ mod retirement_tests;
 mod directories;
 pub use directories::create_private_directories;
 mod size;
-pub use size::{RecordObjectSize, encoded_entry_bytes};
+pub use size::{DomainRecordAccounting, RecordObjectSize, encoded_entry_bytes};
 
 mod encoded;
 pub use encoded::EncodedValue;

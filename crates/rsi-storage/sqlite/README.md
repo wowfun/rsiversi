@@ -47,47 +47,54 @@ Loads reject an oversized durable BLOB from its
 stored length before materializing it as an owned value. The write transaction
 rejects a new key when its domain already has 65,536 records, so the raw backend
 cannot durably create a domain that its own load boundary must reject.
-The same transaction projects aggregate record-object bytes through the core
-helper and updates count, byte metadata and the current unit version once per
-batch. Per-row count triggers are unnecessary because the transaction already
-computed the final geometry. Final bounds are checked before row mutations, so
-insert-before-delete ordering cannot reject a valid replacement batch. Mutations validate the stored domain
+The same transaction projects aggregate raw entry bytes through
+[`DomainRecordAccounting`](../core/README.md) (`empty == 0`, charging
+`table.len() + key.len() + value.encoded_len()`) and updates count, byte
+metadata and the current unit version once per batch. Per-row count triggers
+are unnecessary because the transaction already computed the final geometry.
+Final bounds are checked before row mutations, so insert-before-delete ordering
+cannot reject a valid replacement batch. Mutations validate the stored domain
 version, accounting and previous record length together before projection.
 Deleting a missing domain or key is a no-op; an existing domain must still match
 the requested current or explicitly compatible older version. Missing-key
 deletes do not advance the version; actual writes stamp current without
-rewriting untouched payloads. Loads check the byte and count metadata
-against the actual compact values before publication. Raw units accept validated `EncodedValue` buffers and bind their exact bytes.
-They neither decode business records nor build or serialize JSON value trees.
-Loaded values admit bounded compact framing, then the Domain decodes its business
-codec once. Exact accounting uses stored lexeme lengths, without requiring a
-second serialization of the decoded business value. Opening verifies domain accounting
-against bounded stored keys and BLOB lengths before mutations can use it, without
-materializing BLOB bodies. Activation also rejects zero or out-of-range domain
-versions and invalid counters as `Corrupt`, retaining the database unchanged.
-Loads additionally validate JSON and compact encoding.
-Activation rejects child records without a domain header, including unopened
-domains. An indexed traversal visits distinct child domains within the domain
-ceiling; absent-header reads and writes also check for existing children before
-treating a domain as empty. Corruption never synthesizes headers or accounting.
-One database retains at most 1,024 distinct domains, including empty domains.
-Creating a new domain checks this ceiling after its row insertion inside the
-mutation transaction and
+rewriting untouched payloads. Raw units accept validated `EncodedValue` buffers
+and bind their exact bytes without decoding business records or building JSON
+trees. Loaded values reject leading/trailing ASCII whitespace, enforce the
+64-level depth limit, preserve interior whitespace verbatim, and verify row
+count and `DomainRecordAccounting` byte totals inside the unit's read
+transaction before `open` returns a writable handle (`rsi-workspace`,
+`rsi-navigation`, `rsi-client-preferences`, `rsi-automation`, and `rsi-history`
+all acquire units through `DomainFacility::open` -> `KvBackend::open`;
+filesystem-level `rsi-installation` `reset-state` / `purge` archive or unlink
+whole state files without opening `SqliteBackend`).
+
+Backend activation (`SqliteBackend::open`) checks the domain count using at
+most 1,025 indexed entries (rejecting excess durable domains as `Corrupt`
+without rewriting the database or scanning records), runs an indexed child-domain
+walk to reject orphan rows in `rsi_storage_records` lacking a header in
+`rsi_storage_domains`, and validates all `<= 1,024` domain headers (`domain`
+identifier, nonzero `u32` `version`, `0 <= record_count <= 65,536`,
+`0 <= record_bytes <= 256 MiB`, and `record_count > 0 || record_bytes == 0`).
+Activation does not scan `rsi_storage_records` rows up front: per-domain row
+accounting and JSON validation execute lazily on first `KvBackend::open`
+(`unit::load`), isolating row-level corruption of an unopened domain from
+healthy sibling domains while still refusing any read or write handle to a
+corrupt domain. One database retains at most 1,024 distinct domains, including
+empty domains (`record_count = 0, record_bytes = 0`). Creating a new domain
+checks this ceiling after its row insertion inside the mutation transaction and
 returns `InvalidInput` without committing when full. Existing-domain updates,
-insertions and deletions remain available at the ceiling; deleting its last record
-preserves the domain's schema version and does not release a domain slot.
-Activation first checks the domain count using at most 1,025 indexed entries and
-rejects excess durable domains as `Corrupt` without rewriting the database or
-scanning their records. Subsequent accounting scans at most 1,024 domains and
-65,537 records per domain, including the overflow sentinel. Startup work grows
-with the accepted persisted domain and record counts; these are cardinality bounds,
-not a startup latency guarantee.
+insertions and deletions remain available at the ceiling; deleting its last
+record preserves the domain's schema version and does not release a domain slot.
+
 Unmanaged edits while a backend generation is active have no coherence guarantee.
-The exact schema includes
-`table_name`, `record_count` and `record_bytes`; the owning format is version 2.
+The exact schema includes `table_name`, `record_count` and
+`record_bytes INTEGER NOT NULL DEFAULT 0 CHECK(record_bytes >= 0 AND record_bytes <= 268435456)`;
+the owning format is version 3 (`SQLITE_STORAGE_FORMAT = 3`).
 The exact owned SQL shape is the runtime format discriminator; the retained
-writer corpus binds it to that version. Older layouts are rejected without
-payload mutation or automatic migration.
+writer corpus binds it to version 3 alongside the untouched version-2 refusal
+corpus. Older layouts (including version-2 `DEFAULT 2` databases) are rejected
+at schema validation without payload mutation or automatic migration.
 Schema admission compares stored SQL byte for byte with the writer's expected
 text, including quoted literals. SQLite returns a match flag, so the backend
 never copies stored SQL into Rust. A different definition is an incompatible

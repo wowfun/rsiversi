@@ -1,8 +1,9 @@
 use super::{
-    BTreeMap, Connection, MAXIMUM_SQLITE_DOMAINS, MAXIMUM_STORAGE_DOMAIN_BYTES,
-    MAXIMUM_STORAGE_IDENTIFIER_BYTES, MAXIMUM_STORAGE_RECORDS, MAXIMUM_STORAGE_VALUE_BYTES,
-    OptionalExtension, RecordObjectSize, StorageError, Transaction, bounded_domain_count,
-    checked_stored_size, insert_domain, params, sqlite_io, validate_identifier,
+    BTreeMap, Connection, DomainRecordAccounting, MAXIMUM_SQLITE_DOMAINS,
+    MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_IDENTIFIER_BYTES, MAXIMUM_STORAGE_RECORDS,
+    MAXIMUM_STORAGE_VALUE_BYTES, OptionalExtension, StorageError, Transaction,
+    bounded_domain_count, checked_stored_size, insert_domain, params, sqlite_io,
+    validate_identifier,
 };
 use rsi_storage::{Address, EncodedValue, Mutation, UnitDescriptor, UnitSnapshot};
 
@@ -19,7 +20,7 @@ pub(super) fn load(
     };
     unit.admit_version(version)?;
     after_header();
-    let mut measured = RecordObjectSize::default();
+    let mut measured = DomainRecordAccounting::default();
     let mut records = BTreeMap::new();
     let mut statement = snapshot
         .prepare_cached(
@@ -41,7 +42,7 @@ pub(super) fn load(
         unit.admit_address(&address).map_err(corrupt)?;
         let length = value_length(row.get(2).map_err(|error| sqlite_io(&error))?)?;
         measured = measured
-            .with_entry(None, address.entry_bytes(length)?)
+            .with_entry(None, address.raw_entry_bytes(length)?)
             .map_err(corrupt)?;
         check_size(unit.name(), measured, true)?;
         // Length admission precedes allocation of the owned BLOB.
@@ -71,7 +72,7 @@ pub(super) fn write(
     if let Some((version, _)) = original {
         unit.admit_version(version)?;
     }
-    let mut size = original.map_or_else(RecordObjectSize::default, |(_, size)| size);
+    let mut size = original.map_or_else(DomainRecordAccounting::default, |(_, size)| size);
     let mut admitted = Vec::with_capacity(changes.len());
     let mut select = transaction.prepare_cached("SELECT length(value) FROM rsi_storage_records WHERE domain=?1 AND table_name=?2 AND key=?3")
         .map_err(|error| sqlite_io(&error))?;
@@ -87,10 +88,10 @@ pub(super) fn write(
         let previous = previous
             .map(value_length)
             .transpose()?
-            .map(|length| address.entry_bytes(length))
+            .map(|length| address.raw_entry_bytes(length))
             .transpose()?;
         if let Some(value) = &change.value {
-            size = size.with_entry(previous, address.entry_bytes(value.encoded_len())?)?;
+            size = size.with_entry(previous, address.raw_entry_bytes(value.encoded_len())?)?;
         } else if let Some(previous) = previous {
             size = size.without_entry(previous)?;
         } else {
@@ -155,8 +156,6 @@ pub(super) fn validate_accounting(connection: &Connection) -> Result<(), Storage
             MAXIMUM_SQLITE_DOMAINS
         ])
         .map_err(|error| sqlite_io(&error))?;
-    let mut records = snapshot.prepare("SELECT CASE WHEN length(CAST(table_name AS BLOB)) <= ?2 THEN table_name END, CASE WHEN length(CAST(key AS BLOB)) <= ?2 THEN key END,length(value) FROM rsi_storage_records WHERE domain=?1 ORDER BY table_name,key LIMIT ?3")
-        .map_err(|error| sqlite_io(&error))?;
     while let Some(row) = rows.next().map_err(|error| sqlite_io(&error))? {
         let domain: String = row
             .get::<_, Option<String>>(0)
@@ -164,32 +163,11 @@ pub(super) fn validate_accounting(connection: &Connection) -> Result<(), Storage
             .ok_or_else(|| corrupt("oversized stored domain"))?;
         validate_identifier("domain", &domain).map_err(corrupt)?;
         stored_version(row.get(1).map_err(|error| sqlite_io(&error))?)?;
-        let expected = checked_stored_size(
+        checked_stored_size(
             &domain,
             row.get(2).map_err(|error| sqlite_io(&error))?,
             row.get(3).map_err(|error| sqlite_io(&error))?,
         )?;
-        let mut measured = RecordObjectSize::default();
-        let mut entries = records
-            .query(params![
-                domain,
-                i64::try_from(MAXIMUM_STORAGE_IDENTIFIER_BYTES)
-                    .expect("identifier bound fits SQLite integer"),
-                i64::try_from(MAXIMUM_STORAGE_RECORDS + 1)
-                    .expect("record bound fits SQLite integer")
-            ])
-            .map_err(|error| sqlite_io(&error))?;
-        while let Some(row) = entries.next().map_err(|error| sqlite_io(&error))? {
-            let address = address(row)?;
-            let length = value_length(row.get(2).map_err(|error| sqlite_io(&error))?)?;
-            measured = measured
-                .with_entry(None, address.entry_bytes(length)?)
-                .map_err(corrupt)?;
-            check_size(&domain, measured, true)?;
-        }
-        if measured != expected {
-            return Err(inconsistent(&domain));
-        }
     }
     Ok(())
 }
@@ -197,7 +175,7 @@ pub(super) fn validate_accounting(connection: &Connection) -> Result<(), Storage
 fn header(
     connection: &Connection,
     domain: &str,
-) -> Result<Option<(u32, RecordObjectSize)>, StorageError> {
+) -> Result<Option<(u32, DomainRecordAccounting)>, StorageError> {
     let stored = connection
         .query_row(
             "SELECT version,record_count,record_bytes FROM rsi_storage_domains WHERE domain=?1",
@@ -293,7 +271,11 @@ fn value_length(length: i64) -> Result<usize, StorageError> {
     Ok(length)
 }
 
-fn check_size(domain: &str, size: RecordObjectSize, durable: bool) -> Result<(), StorageError> {
+fn check_size(
+    domain: &str,
+    size: DomainRecordAccounting,
+    durable: bool,
+) -> Result<(), StorageError> {
     let exceeded = if size.records() > MAXIMUM_STORAGE_RECORDS {
         Some("record count")
     } else if size.bytes() > MAXIMUM_STORAGE_DOMAIN_BYTES {

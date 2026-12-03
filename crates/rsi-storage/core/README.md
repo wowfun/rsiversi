@@ -64,28 +64,31 @@ A [Domain authority](../domain/README.md) can additionally fence its own
 publication task without fencing a healthy backend or its other domains.
 
 Values have at most 64 levels, counting the root as level one, and at most
-16 MiB of compact JSON. Encoding checks limits before growing its output;
-existing out-of-contract durable values are corruption, without migration.
-`EncodedValue` retains validated compact JSON with shared immutable ownership.
+16 MiB of UTF-8 JSON without leading or trailing ASCII whitespace. Encoding
+produces compact JSON and checks limits before growing its output; durable
+readers reject leading/trailing whitespace and depth violations, while
+preserving unquoted interior ASCII whitespace verbatim (`EncodedValue::encoded_len()`
+equals the exact retained byte length).
+`EncodedValue` retains validated JSON bytes with shared immutable ownership.
 Typed producers encode directly through the bounded writer; durable readers
 admit bounded bytes once, and owning Domain codecs decode directly from those
 bytes. JSON syntax and depth belong to this storage boundary. Business schemas
 and semantic constructor invariants belong to the Domain declaration. Safe-Rust
 codecs must serialize values their own decoder accepts; storage does not rerun
 the business decoder on every in-process write.
-`RecordObjectSize` and `encoded_entry_bytes` supply exact compact record-object
-accounting, including encoded keys, braces, colons and commas. Invalid restored
-object geometry reports `Corrupt`; projection arithmetic errors report
-`InvalidInput`. Restored metadata
-uses bounded stored value lengths and must be checked against durable rows at
-the backend boundary; decoding additionally proves that these lengths equal
-compact JSON lengths. Domain specifications
-and backend aggregate ceilings use this definition; version-envelope bytes belong
-only to a medium's separate file limit.
 
-For table/global units the logical accounting object uses the empty key for the
-global and `table/key` for each table record. Table names exclude `/`; business
-keys may contain it, so this projection is injective. Its exact encoded key,
-value, brace and comma lengths determine the limits, independently of SQLite
-columns or JSON envelope framing. Business owners retaining older logical
-payload caps enforce those caps separately when a new layout adds framing.
+`DomainRecordAccounting` (`empty == 0`) and `Address::raw_entry_bytes` supply
+direct raw byte accounting (`table.len() + key.len() + value.encoded_len()`)
+without synthetic JSON object-brace or key-escaping overhead. Invalid restored
+accounting (`records == 0 && bytes != 0`) reports `Corrupt`; projection
+arithmetic errors report `InvalidInput`. Restored metadata uses bounded stored
+value lengths and is verified against durable rows when a unit is opened;
+Domain specifications and backend aggregate ceilings (SQLite `v3` and JSON `v2`)
+use `DomainRecordAccounting`, while version-envelope bytes belong only to a
+medium's separate physical file limit.
+
+`RecordObjectSize` and `encoded_entry_bytes` remain available as a dedicated
+logical compact-JSON object sizer (initially `{}` = `2` bytes, including
+escaped keys, braces, colons and commas) for business owners such as
+[`rsi-navigation`](../../rsi/navigation/README.md) that enforce an exact
+logical JSON document byte cap independently of backend storage framing.

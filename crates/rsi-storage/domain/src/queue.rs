@@ -1,7 +1,9 @@
 use crate::{
     Change, ChangeEvent, ChangeOperation, DomainSpec, Record, Schema, Snapshot, StorageError,
 };
-use rsi_storage::{Address, KvBackend, KvUnit, Mutation, RecordObjectSize, UnitDescriptor};
+use rsi_storage::{
+    Address, DomainRecordAccounting, KvBackend, KvUnit, Mutation, UnitDescriptor,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -234,7 +236,7 @@ pub(crate) struct Loaded {
 #[derive(Debug)]
 struct Published {
     snapshot: Snapshot,
-    size: RecordObjectSize,
+    size: DomainRecordAccounting,
     events: Option<broadcast::Sender<ChangeEvent>>,
 }
 
@@ -242,7 +244,7 @@ pub(crate) fn loaded(
     backend: Arc<dyn KvBackend>,
     unit: Arc<dyn KvUnit>,
     records: BTreeMap<Address, Record>,
-    size: RecordObjectSize,
+    size: DomainRecordAccounting,
     recoveries: Vec<rsi_storage::Recovery>,
     tables: impl IntoIterator<Item = String>,
 ) -> Loaded {
@@ -437,7 +439,10 @@ async fn commit(owner: &Authority, operation: Operation) -> Result<Acknowledgeme
     })
 }
 
-fn admit_changes(owner: &Authority, changes: &mut Vec<Change>) -> Result<(RecordObjectSize, u64)> {
+fn admit_changes(
+    owner: &Authority,
+    changes: &mut Vec<Change>,
+) -> Result<(DomainRecordAccounting, u64)> {
     let mut unique = BTreeSet::new();
     let (snapshot, mut projected) = {
         let state = owner
@@ -455,13 +460,13 @@ fn admit_changes(owner: &Authority, changes: &mut Vec<Change>) -> Result<(Record
             }
             let previous = snapshot
                 .record(&change.address)
-                .map(|record| change.address.entry_bytes(record.encoded.encoded_len()))
+                .map(|record| change.address.raw_entry_bytes(record.encoded.encoded_len()))
                 .transpose()?;
             if let Some(record) = &change.value {
                 codec.check_type(record.type_id())?;
                 projected = projected.with_entry(
                     previous,
-                    change.address.entry_bytes(record.encoded.encoded_len())?,
+                    change.address.raw_entry_bytes(record.encoded.encoded_len())?,
                 )?;
             } else {
                 if change.address.is_global() {

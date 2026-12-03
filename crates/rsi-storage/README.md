@@ -15,7 +15,8 @@ Every backend also enforces the family-wide 65,536-record ceiling at raw commit:
 updating an existing key remains valid at the ceiling, while inserting another
 key fails before commit.
 
-Domain and SQLite use the [core record-object accounting contract](core/README.md)
+Domain, SQLite and JSON use the [`DomainRecordAccounting` contract](core/README.md)
+(`empty == 0`, charging `table.len() + key.len() + value.encoded_len()`)
 for aggregate limits. SQLite raw writes reject projected growth beyond 256 MiB
 before commit, and complete loads reject that ceiling before decoding the body
 that would cross it. JSON also bounds each complete serialized physical document to at most 64 MiB.

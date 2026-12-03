@@ -62,7 +62,8 @@ actual writes stamp the current version without rewriting untouched payloads.
 Business codecs must accept the declared older shapes even in a unit whose
 version has already advanced. Global absence is distinct from a stored null.
 
-The [core accounting contract](../core/README.md) defines exact projections.
+The [core `DomainRecordAccounting` contract](../core/README.md) defines exact
+raw entry projections (`empty == 0`, charging `table.len() + key.len() + value.encoded_len()`).
 Backend failures known to precede commit leave the published snapshot unchanged.
 Unknown outcomes fence the entire backend generation; a lost domain worker also
 fences its own authority before any further publication or read. Recovery opens

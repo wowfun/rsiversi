@@ -36,9 +36,12 @@ interrupted, unacknowledged deletion may be partially visible after reopen.
 Acknowledged deletion remains absent. Consumers requiring crash-atomic batches
 must select single layout or SQLite. Hidden staging residue is never a record.
 
-Each value is admitted as bounded compact raw JSON before copying; business
-codecs run once in Domain. Both layouts enforce the family record and aggregate
-byte bounds. Configuration maximum_document_bytes bounds each complete physical
+Each value is admitted as bounded raw JSON without leading or trailing ASCII
+whitespace before copying (preserving unquoted interior whitespace verbatim);
+business codecs run once in Domain. Both layouts enforce the family record and
+[`DomainRecordAccounting`](../core/README.md) aggregate byte bounds
+(`JSON_STORAGE_FORMAT = 2`, recomputing `DomainRecordAccounting` at open without
+persisting a separate byte counter). Configuration `maximum_document_bytes` bounds each complete physical
 document, including envelopes, at no more than 64 MiB. Reads accept explicitly
 compatible versions without rewriting; writes stamp only their publication unit.
 Single layout stamps the document; per-record stamps each touched envelope.

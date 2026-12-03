@@ -73,12 +73,12 @@ mod native {
         let UnitState::Single { records, size, .. } = &*state else {
             unreachable!()
         };
-        let logical: BTreeMap<_, _> = records
+        let expected_bytes: usize = records
             .iter()
-            .map(|(key, value)| (key.accounting_key(), value))
-            .collect();
-        assert_eq!(size.records(), logical.len());
-        assert_eq!(size.bytes(), serde_json::to_vec(&logical).unwrap().len());
+            .map(|(address, value)| address.raw_entry_bytes(value.encoded_len()).unwrap())
+            .sum();
+        assert_eq!(size.records(), records.len());
+        assert_eq!(size.bytes(), expected_bytes);
     }
 
     #[tokio::test]

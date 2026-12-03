@@ -1,0 +1,62 @@
+{
+  "format": 3,
+  "database_sha256": [
+    214,
+    126,
+    195,
+    251,
+    137,
+    64,
+    163,
+    109,
+    35,
+    70,
+    74,
+    119,
+    223,
+    87,
+    66,
+    145,
+    43,
+    201,
+    92,
+    165,
+    33,
+    146,
+    11,
+    112,
+    185,
+    67,
+    136,
+    46,
+    113,
+    98,
+    81,
+    72
+  ],
+  "schema": [
+    [
+      "table",
+      "rsi_storage_domains",
+      "CREATE TABLE rsi_storage_domains ( domain TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CHECK(version > 0), record_count INTEGER NOT NULL DEFAULT 0 CHECK(record_count >= 0 AND record_count <= 65536), record_bytes INTEGER NOT NULL DEFAULT 0 CHECK(record_bytes >= 0 AND record_bytes <= 268435456) ) STRICT"
+    ],
+    [
+      "table",
+      "rsi_storage_records",
+      "CREATE TABLE rsi_storage_records ( domain TEXT NOT NULL, table_name TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, CHECK(table_name != '' OR key = ''), PRIMARY KEY(domain, table_name, key), FOREIGN KEY(domain) REFERENCES rsi_storage_domains(domain) ON DELETE CASCADE ) STRICT"
+    ]
+  ],
+  "values": {
+    "dynamic": {
+      "z": 1.25,
+      "a": [
+        null,
+        false,
+        18446744073709551615
+      ],
+      "text": "中 🦀\n\"\\"
+    },
+    "null": null,
+    "scalar": true
+  }
+}

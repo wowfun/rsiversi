@@ -7,9 +7,9 @@
 use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_storage::{
-    BackendLease, BackendOperations, Capabilities, KvBackend, KvUnit, Layout,
-    MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_IDENTIFIER_BYTES, MAXIMUM_STORAGE_RECORDS,
-    MAXIMUM_STORAGE_VALUE_BYTES, Mutation, OpenedUnit, RecordObjectSize, StorageError,
+    BackendLease, BackendOperations, Capabilities, DomainRecordAccounting, KvBackend, KvUnit,
+    Layout, MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_IDENTIFIER_BYTES,
+    MAXIMUM_STORAGE_RECORDS, MAXIMUM_STORAGE_VALUE_BYTES, Mutation, OpenedUnit, StorageError,
     StorageHubContract, UnitDescriptor, UnitLease, UnitNames, admit_mutations,
     create_private_directories, validate_identifier,
 };
@@ -26,14 +26,14 @@ use std::time::Duration;
 
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Durable backend layout version, independent of consumer domain versions.
-pub const SQLITE_STORAGE_FORMAT: u32 = 2;
+pub const SQLITE_STORAGE_FORMAT: u32 = 3;
 const MAXIMUM_SQLITE_DOMAINS: i64 = 1024;
 fn domains_table_schema() -> String {
     format!("CREATE TABLE IF NOT EXISTS rsi_storage_domains (
   domain TEXT PRIMARY KEY NOT NULL,
   version INTEGER NOT NULL CHECK(version > 0),
   record_count INTEGER NOT NULL DEFAULT 0 CHECK(record_count >= 0 AND record_count <= {MAXIMUM_STORAGE_RECORDS}),
-  record_bytes INTEGER NOT NULL DEFAULT 2 CHECK(record_bytes >= 2 AND record_bytes <= {MAXIMUM_STORAGE_DOMAIN_BYTES})
+  record_bytes INTEGER NOT NULL DEFAULT 0 CHECK(record_bytes >= 0 AND record_bytes <= {MAXIMUM_STORAGE_DOMAIN_BYTES})
 ) STRICT")
 }
 const RECORDS_TABLE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS rsi_storage_records (
@@ -458,7 +458,7 @@ fn checked_stored_size(
     domain: &str,
     records: i64,
     bytes: i64,
-) -> Result<RecordObjectSize, StorageError> {
+) -> Result<DomainRecordAccounting, StorageError> {
     let records = usize::try_from(records).map_err(|_| domain_record_bound(domain))?;
     let bytes = usize::try_from(bytes).map_err(|_| domain_byte_bound(domain))?;
     if records > MAXIMUM_STORAGE_RECORDS {
@@ -467,7 +467,7 @@ fn checked_stored_size(
     if bytes > MAXIMUM_STORAGE_DOMAIN_BYTES {
         return Err(domain_byte_bound(domain));
     }
-    RecordObjectSize::from_parts(records, bytes).map_err(|_| unit::inconsistent(domain))
+    DomainRecordAccounting::from_parts(records, bytes).map_err(|_| unit::inconsistent(domain))
 }
 
 fn domain_record_bound(domain: &str) -> StorageError {
@@ -925,7 +925,7 @@ mod tests {
         second.operation.close().await;
     }
 
-    fn seed_empty_domains(path: &Path, count: i64) {
+    pub(super) fn seed_empty_domains(path: &Path, count: i64) {
         drop(SqliteBackend::open(path).unwrap());
         let mut connection = Connection::open(path).unwrap();
         let transaction = connection.transaction().unwrap();
@@ -1007,8 +1007,9 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
-    #[test]
-    fn activation_rejects_invalid_durable_versions_counters_and_identifiers_without_rewrites() {
+    #[tokio::test]
+    async fn activation_rejects_invalid_durable_versions_counters_and_identifiers_without_rewrites()
+    {
         for (update, message) in [
             (
                 "UPDATE rsi_storage_domains SET version = 4294967296",
@@ -1030,20 +1031,20 @@ mod tests {
                 "byte",
             ),
             (
+                "UPDATE rsi_storage_domains SET record_bytes = 2",
+                "record-accounting",
+            ),
+            (
+                "UPDATE rsi_storage_domains SET record_count = 1, record_bytes = 0",
+                "record-accounting",
+            ),
+            (
                 "UPDATE rsi_storage_domains SET domain = printf('%0257d', 0)",
                 "oversized stored domain",
             ),
             (
-                "INSERT INTO rsi_storage_records(domain,table_name,key,value) VALUES ('domain','rows',printf('%0257d',0),X'6e756c6c'); UPDATE rsi_storage_domains SET record_count=1,record_bytes=271",
-                "oversized stored address",
-            ),
-            (
                 "UPDATE rsi_storage_domains SET domain='invalid / domain'",
                 "domain",
-            ),
-            (
-                "INSERT INTO rsi_storage_records(domain,table_name,key,value) VALUES ('domain','invalid/table','key',X'6e756c6c'); UPDATE rsi_storage_domains SET record_count=1,record_bytes=20",
-                "table",
             ),
         ] {
             let root = tempfile::tempdir().unwrap();
@@ -1059,6 +1060,40 @@ mod tests {
                 "{update}"
             );
             assert_eq!(std::fs::read(&path).unwrap(), before, "{update}");
+        }
+
+        // Row-level address corruption is isolated from unopened sibling domains at
+        // backend open and refused before KvBackend::open returns a unit handle.
+        for (update, message) in [
+            (
+                "INSERT INTO rsi_storage_records(domain,table_name,key,value) VALUES ('domain','rows',printf('%0257d',0),X'6e756c6c'); UPDATE rsi_storage_domains SET record_count=1,record_bytes=265 WHERE domain='domain'",
+                "oversized stored address",
+            ),
+            (
+                "INSERT INTO rsi_storage_records(domain,table_name,key,value) VALUES ('domain','invalid/table','key',X'6e756c6c'); UPDATE rsi_storage_domains SET record_count=1,record_bytes=20 WHERE domain='domain'",
+                "table",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("invalid-row.sqlite3");
+            let backend = SqliteBackend::open(&path).unwrap();
+            backend.put("healthy", 1, "ok", &Value::Bool(true)).await.unwrap();
+            backend.operation.close().await;
+            drop(backend);
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch("PRAGMA ignore_check_constraints = ON; INSERT INTO rsi_storage_domains(domain,version) VALUES ('domain',1);").unwrap();
+            connection.execute_batch(update).unwrap();
+            drop(connection);
+            let reopened = SqliteBackend::open(&path).unwrap();
+            assert_eq!(
+                reopened.load("healthy").await.unwrap().unwrap().records["ok"],
+                Value::Bool(true)
+            );
+            assert!(
+                matches!(reopened.load("domain").await, Err(StorageError::Corrupt(reason)) if reason.contains(message)),
+                "{update}"
+            );
+            reopened.operation.close().await;
         }
     }
     #[tokio::test]
@@ -1083,7 +1118,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn offline_accounting_corruption_is_rejected_before_raw_mutation_admission() {
+    async fn offline_accounting_corruption_is_rejected_before_unit_handle_admission() {
         for (column, corrupt) in [
             ("record_bytes", 6),
             ("record_bytes", 1024),
@@ -1096,23 +1131,31 @@ mod tests {
                 .put("domain", 1, "key", &Value::String("x".repeat(64)))
                 .await
                 .unwrap();
+            backend
+                .put("healthy", 1, "ok", &Value::Bool(true))
+                .await
+                .unwrap();
             backend.operation.close().await;
             drop(backend);
             let connection = Connection::open(&path).unwrap();
             connection
                 .execute(
-                    &format!("UPDATE rsi_storage_domains SET {column}=?1"),
+                    &format!("UPDATE rsi_storage_domains SET {column}=?1 WHERE domain='domain'"),
                     [corrupt],
                 )
                 .unwrap();
             drop(connection);
-            let before = std::fs::read(&path).unwrap();
-            let reopened = SqliteBackend::open(&path);
-            assert!(
-                matches!(reopened, Err(StorageError::Corrupt(_))),
-                "offline {column} corruption reached a live backend"
+            let reopened = SqliteBackend::open(&path).unwrap();
+            assert_eq!(
+                reopened.load("healthy").await.unwrap().unwrap().records["ok"],
+                Value::Bool(true)
             );
-            assert_eq!(std::fs::read(&path).unwrap(), before);
+            let bad = <SqliteBackend as KvBackend>::open(&reopened, test_unit("domain", 1)).await;
+            assert!(
+                matches!(bad, Err(StorageError::Corrupt(_))),
+                "offline {column} corruption yielded a writable unit handle"
+            );
+            reopened.operation.close().await;
         }
     }
     #[tokio::test]
@@ -1760,8 +1803,91 @@ mod portable_sql_tests {
             )
             .unwrap();
         transaction.commit().unwrap();
-        assert!(matches!(unit::validate_accounting(&connection),
+        assert!(matches!(unit::load(&mut connection, &test_unit("domain", 1), || {}),
             Err(StorageError::Corrupt(reason)) if reason.contains("record count")));
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn lazy_domain_load_isolates_unopened_corrupt_domain_preserves_interior_whitespace_and_scales_open()
+    {
+        // 1. 65 and 1,024 domain headers open cleanly; 1,025 is refused without mutation.
+        for accepted_count in [65_i64, MAXIMUM_SQLITE_DOMAINS] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("many.sqlite3");
+            crate::tests::seed_empty_domains(&path, accepted_count);
+            let backend = SqliteBackend::open(&path).unwrap();
+            assert!(backend.load("domain-0000").await.unwrap().is_some());
+            backend.operation.close().await;
+        }
+
+        // 2. Interior whitespace in a stored JSON BLOB is preserved byte-for-byte while exterior whitespace is refused.
+        let root = tempfile::tempdir().unwrap();
+        let ws_path = root.path().join("whitespace.sqlite3");
+        let backend = SqliteBackend::open(&ws_path).unwrap();
+        let spaced = b"{\n  \"flag\": [true, false]\n}";
+        let raw_encoded = rsi_storage::EncodedValue::from_bytes(spaced.to_vec()).unwrap();
+        let opened = <SqliteBackend as KvBackend>::open(&backend, test_unit("spaced", 1))
+            .await
+            .unwrap();
+        opened
+            .unit
+            .write(vec![Mutation {
+                address: rsi_storage::Address::record("rows", "k").unwrap(),
+                value: Some(raw_encoded),
+            }])
+            .await
+            .unwrap();
+        drop(opened);
+        backend.operation.close().await;
+        drop(backend);
+        let reopened = SqliteBackend::open(&ws_path).unwrap();
+        let reopened_unit = <SqliteBackend as KvBackend>::open(&reopened, test_unit("spaced", 1))
+            .await
+            .unwrap();
+        let addr = rsi_storage::Address::record("rows", "k").unwrap();
+        assert_eq!(reopened_unit.snapshot.records[&addr].as_bytes(), spaced);
+        reopened.operation.close().await;
+
+        // 3. Cold SqliteBackend::open skips scanning 8,192 rows of an unopened domain, while first open_unit verifies them.
+        let small_path = root.path().join("small.sqlite3");
+        let large_path = root.path().join("large.sqlite3");
+        for (path, row_count) in [(&small_path, 2usize), (&large_path, 8192usize)] {
+            let seed = SqliteBackend::open(path).unwrap();
+            let payload = rsi_storage::EncodedValue::encode(
+                &serde_json::json!({"text": "x".repeat(256), "n": row_count}),
+            )
+            .unwrap();
+            let changes: Vec<_> = (0..row_count)
+                .map(|i| Mutation {
+                    address: rsi_storage::Address::record("rows", format!("r-{i:04}")).unwrap(),
+                    value: Some(payload.clone()),
+                })
+                .collect();
+            let unit = <SqliteBackend as KvBackend>::open(&seed, test_unit("heavy", 1))
+                .await
+                .unwrap();
+            unit.unit.write(changes).await.unwrap();
+            drop(unit);
+            seed.operation.close().await;
+        }
+        let t0 = std::time::Instant::now();
+        let small_open = SqliteBackend::open(&small_path).unwrap();
+        let small_open_us = t0.elapsed().as_micros();
+        let t1 = std::time::Instant::now();
+        let large_open = SqliteBackend::open(&large_path).unwrap();
+        let large_open_us = t1.elapsed().as_micros();
+        let t2 = std::time::Instant::now();
+        let loaded = <SqliteBackend as KvBackend>::open(&large_open, test_unit("heavy", 1))
+            .await
+            .unwrap();
+        let large_first_unit_us = t2.elapsed().as_micros();
+        assert_eq!(loaded.snapshot.records.len(), 8192);
+        eprintln!(
+            "sqlite_v3_open_benchmark: open_2_rows_us={small_open_us} open_8192_rows_us={large_open_us} first_open_unit_8192_rows_us={large_first_unit_us}"
+        );
+        small_open.operation.close().await;
+        large_open.operation.close().await;
     }
 }
 

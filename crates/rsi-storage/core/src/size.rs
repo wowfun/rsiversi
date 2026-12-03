@@ -1,5 +1,73 @@
 use crate::StorageError;
 
+/// Raw byte and record count accounting for one storage domain, initially empty (`0` bytes).
+///
+/// Entry sizes come from [`crate::Address::raw_entry_bytes`]
+/// (`table.len() + key.len() + value.encoded_len()`), without synthetic JSON
+/// object braces, commas, or key-escaping passes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DomainRecordAccounting {
+    records: usize,
+    bytes: usize,
+}
+
+impl DomainRecordAccounting {
+    /// Restores domain accounting metadata after checking zero/nonzero consistency.
+    ///
+    /// Empty domains must have zero bytes; nonempty domains require at least one
+    /// byte per stored value (`bytes >= records`).
+    pub fn from_parts(records: usize, bytes: usize) -> Result<Self, StorageError> {
+        if (records == 0 && bytes != 0) || bytes < records {
+            return Err(StorageError::Corrupt(format!(
+                "invalid domain record accounting: {records} records in {bytes} bytes"
+            )));
+        }
+        Ok(Self { records, bytes })
+    }
+
+    /// Number of records in the domain.
+    pub const fn records(self) -> usize {
+        self.records
+    }
+
+    /// Aggregate raw entry bytes (`table.len() + key.len() + value.encoded_len()`).
+    pub const fn bytes(self) -> usize {
+        self.bytes
+    }
+
+    /// Projects insertion (`previous = None`) or replacement of one entry.
+    pub fn with_entry(self, previous: Option<usize>, next: usize) -> Result<Self, StorageError> {
+        let (records, base) = if let Some(previous) = previous {
+            if self.records == 0 {
+                return Err(size_error());
+            }
+            (self.records, self.bytes.checked_sub(previous))
+        } else {
+            (
+                self.records.checked_add(1).ok_or_else(size_error)?,
+                Some(self.bytes),
+            )
+        };
+        let bytes = base
+            .and_then(|bytes| bytes.checked_add(next))
+            .ok_or_else(size_error)?;
+        if bytes < records {
+            return Err(size_error());
+        }
+        Ok(Self { records, bytes })
+    }
+
+    /// Projects removal of one existing entry.
+    pub fn without_entry(self, previous: usize) -> Result<Self, StorageError> {
+        let records = self.records.checked_sub(1).ok_or_else(size_error)?;
+        let bytes = self.bytes.checked_sub(previous).ok_or_else(size_error)?;
+        if (records == 0 && bytes != 0) || bytes < records {
+            return Err(size_error());
+        }
+        Ok(Self { records, bytes })
+    }
+}
+
 /// Exact compact JSON size of a record object, initially `{}`.
 ///
 /// Entry sizes come from [`encoded_entry_bytes`]. Replacements and removals must
@@ -171,5 +239,38 @@ mod tests {
         assert!(one.with_entry(Some(usize::MAX), 4).is_err());
         assert!(one.without_entry(usize::MAX).is_err());
         assert!(encoded_entry_bytes("key", usize::MAX).is_err());
+    }
+
+    #[test]
+    fn domain_record_accounting_starts_at_zero_and_tracks_exact_raw_bytes() {
+        let empty = DomainRecordAccounting::default();
+        assert_eq!((empty.records(), empty.bytes()), (0, 0));
+        assert_eq!(DomainRecordAccounting::from_parts(0, 0).unwrap(), empty);
+        assert!(matches!(
+            DomainRecordAccounting::from_parts(0, 2),
+            Err(StorageError::Corrupt(_))
+        ));
+        assert!(matches!(
+            DomainRecordAccounting::from_parts(1, 0),
+            Err(StorageError::Corrupt(_))
+        ));
+
+        let s1 = empty.with_entry(None, 11).unwrap();
+        assert_eq!((s1.records(), s1.bytes()), (1, 11));
+        let s2 = s1.with_entry(None, 7).unwrap();
+        assert_eq!((s2.records(), s2.bytes()), (2, 18));
+        let replaced = s2.with_entry(Some(11), 20).unwrap();
+        assert_eq!((replaced.records(), replaced.bytes()), (2, 27));
+        let after_first_delete = replaced.without_entry(20).unwrap();
+        assert_eq!(
+            (after_first_delete.records(), after_first_delete.bytes()),
+            (1, 7)
+        );
+        let back_to_empty = after_first_delete.without_entry(7).unwrap();
+        assert_eq!(back_to_empty, empty);
+        assert!(after_first_delete.without_entry(6).is_err());
+        assert!(empty.without_entry(1).is_err());
+        assert!(empty.with_entry(None, 0).is_err());
+        assert!(s1.with_entry(None, usize::MAX).is_err());
     }
 }

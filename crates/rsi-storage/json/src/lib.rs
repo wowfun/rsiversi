@@ -7,9 +7,9 @@ use async_trait::async_trait;
 use io::{atomic_write, read_file_bounded, require_native_platform, sync_parent_directory};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_storage::{
-    Address, BackendLease, BackendOperations, BoundedWriter, Capabilities, EncodedValue, KvBackend,
-    KvUnit, Layout, MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_RECORDS, Mutation, OpenedUnit,
-    RecordObjectSize, RecordPolicy, Recovery, RecoveryCause, StorageError, StorageHubContract,
+    Address, BackendLease, BackendOperations, BoundedWriter, Capabilities, DomainRecordAccounting,
+    EncodedValue, KvBackend, KvUnit, Layout, MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_RECORDS,
+    Mutation, OpenedUnit, RecordPolicy, Recovery, RecoveryCause, StorageError, StorageHubContract,
     UnitDescriptor, UnitLease, UnitNames, UnitSnapshot, admit_mutations,
     create_private_directories, validate_identifier,
 };
@@ -156,12 +156,12 @@ enum UnitState {
     Single {
         path: PathBuf,
         records: BTreeMap<Address, EncodedValue>,
-        size: RecordObjectSize,
+        size: DomainRecordAccounting,
     },
     PerRecord {
         path: PathBuf,
         lengths: BTreeMap<Address, usize>,
-        size: RecordObjectSize,
+        size: DomainRecordAccounting,
     },
 }
 #[async_trait]
@@ -208,7 +208,7 @@ impl KvUnit for JsonUnit {
                 };
                 let backup = records::backup(&owner, &records::record_path(path, &address))?;
                 if let Some(length) = lengths.remove(&address) {
-                    *size = size.without_entry(address.entry_bytes(length)?)?;
+                    *size = size.without_entry(address.raw_entry_bytes(length)?)?;
                 }
                 Ok(backup)
             })
@@ -285,7 +285,7 @@ fn read_optional(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, StorageEr
         Err(e) => Err(io_error(e)),
     }
 }
-fn check_size(size: RecordObjectSize) -> Result<(), StorageError> {
+fn check_size(size: DomainRecordAccounting) -> Result<(), StorageError> {
     if size.records() > MAXIMUM_STORAGE_RECORDS || size.bytes() > MAXIMUM_STORAGE_DOMAIN_BYTES {
         Err(StorageError::InvalidInput(
             "domain exceeds its storage record or byte bound".into(),

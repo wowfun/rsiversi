@@ -320,16 +320,13 @@ async fn exact_bounds_survive_load_replace_delete_and_reopen() {
             .unwrap(),
         2
     );
-    let framing = serde_json::to_vec(&BTreeMap::from([(
-        "rows/two",
-        Value::String(String::new()),
-    )]))
-    .unwrap()
-    .len();
+    let framing = address("two").raw_entry_bytes(2).unwrap();
     let boundary = json!("x".repeat(64 - framing));
     table.put("two", boundary.clone()).await.unwrap();
     assert_eq!(
-        serde_json::to_vec(&backend.values("domain")).unwrap().len(),
+        address("two")
+            .raw_entry_bytes(serde_json::to_vec(&boundary).unwrap().len())
+            .unwrap(),
         64
     );
     assert!(matches!(

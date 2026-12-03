@@ -1,7 +1,7 @@
 use super::{
-    Address, BTreeMap, Deserialize, EncodedValue, JSON_STORAGE_FORMAT, MAXIMUM_STORAGE_RECORDS,
-    Mutation, Path, PathBuf, RecordObjectSize, RecordPolicy, Recovery, RecoveryCause, Serialize,
-    StorageError, UnitOwner, UnitSnapshot, UnitState, atomic_write, check_size, corrupt,
+    Address, BTreeMap, Deserialize, DomainRecordAccounting, EncodedValue, JSON_STORAGE_FORMAT,
+    MAXIMUM_STORAGE_RECORDS, Mutation, Path, PathBuf, RecordPolicy, Recovery, RecoveryCause,
+    Serialize, StorageError, UnitOwner, UnitSnapshot, UnitState, atomic_write, check_size, corrupt,
     directory_exists, ensure_directory, fs, hash, io, io_error, read_optional,
     sync_parent_directory,
 };
@@ -45,7 +45,7 @@ pub(super) fn load(
     root: &Path,
 ) -> Result<(UnitSnapshot, UnitState), StorageError> {
     let mut snapshot = UnitSnapshot::default();
-    let mut size = RecordObjectSize::default();
+    let mut size = DomainRecordAccounting::default();
     let mut lengths = BTreeMap::new();
     if directory_exists(root)? {
         // No record is interpreted without an intact unit identity.
@@ -87,7 +87,7 @@ pub(super) fn load(
             match load_record(owner, root, &path, table) {
                 Ok((address, value)) => {
                     size = size
-                        .with_entry(None, address.entry_bytes(value.encoded_len())?)
+                        .with_entry(None, address.raw_entry_bytes(value.encoded_len())?)
                         .map_err(corrupt)?;
                     check_size(size).map_err(corrupt)?;
                     lengths.insert(address.clone(), value.encoded_len());
@@ -208,7 +208,7 @@ pub(super) fn write(
     owner: &UnitOwner,
     root: &Path,
     lengths: &mut BTreeMap<Address, usize>,
-    size: &mut RecordObjectSize,
+    size: &mut DomainRecordAccounting,
     mut changes: Vec<Mutation>,
 ) -> Result<(), StorageError> {
     changes.retain(|c| c.value.is_some() || lengths.contains_key(&c.address));
@@ -219,10 +219,10 @@ pub(super) fn write(
     for change in &changes {
         let old = lengths
             .get(&change.address)
-            .map(|length| change.address.entry_bytes(*length))
+            .map(|length| change.address.raw_entry_bytes(*length))
             .transpose()?;
         next = if let Some(value) = &change.value {
-            next.with_entry(old, change.address.entry_bytes(value.encoded_len())?)?
+            next.with_entry(old, change.address.raw_entry_bytes(value.encoded_len())?)?
         } else {
             next.without_entry(old.expect("existing deletion"))?
         };
