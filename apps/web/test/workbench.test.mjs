@@ -576,3 +576,40 @@ test("workspace selection distinguishes Host and SSH sessions with the same path
   for (const {id} of workspaces) controller.selectWorkspace(id);
   assert.deepEqual(selections, ["session0", "session1", "session2"]);
 });
+
+test("earlier history joins split turns and tools without losing a concurrent live update", async () => {
+  let finishEarlier;
+  let reads = 0;
+  const fact = (seq, type, fields) => ({seq, body: {type, turn_id: "turn-a", ...fields}});
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    call: async (_path, {input}) => {
+      if (input.before === null) return {body: {durable_seq: 5, has_more: true, facts: [
+        fact(3, "input_message_claimed", {content:[{type:"text",text:"newer claim"}]}),
+        fact(4, "tool_result", {effect_id:"effect-a", result:{}}),
+        fact(5, "turn_terminal", {}),
+      ]}};
+      assert.equal(input.before, 3);
+      reads++;
+      return new Promise(resolve => { finishEarlier = resolve; });
+    },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"session"}));
+  await controller.loadSessionHistory("session", null);
+  const pending = controller.loadEarlierHistory();
+  await controller.loadEarlierHistory();
+  assert.equal(reads, 1);
+  controller.store.setState(s => ({...s, activeSessionRunning:true, entries:[
+    ...s.entries, {id:"new-turn", role:"user", turnId:"turn-b", text:"arrived during paging"},
+  ]}));
+  finishEarlier({body: {durable_seq:6, has_more:false, facts:[
+    fact(1,"turn_accepted",{text:"original prompt"}), fact(2,"tool_intent",{effect_id:"effect-a", name:"read_file"}),
+  ]}});
+  await pending;
+  const state = controller.store.getSnapshot();
+  assert.deepEqual(state.entries.map(e => e.id), ["user-1","tool-4","new-turn"]);
+  assert.equal(state.entries[1].toolName, "read_file");
+  assert.equal(state.activeSessionRunning, true);
+  assert.equal(state.earlierHistoryBefore, null);
+  assert.equal(state.loadingEarlierHistory, false);
+});

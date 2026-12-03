@@ -253,6 +253,8 @@ export interface WorkbenchModelState {
   sessionModelUnavailableReason: string | null;
   sessionCommandRevision: CommandRevisionWire | null;
   turnModelOverride: ModelSelectionWire | null;
+  earlierHistoryBefore: number | null;
+  loadingEarlierHistory: boolean;
   entries: ConversationEntry[];
   liveEntries: ConversationEntry[];
   liveSurfaces: PublishedSurfaceWire[];
@@ -367,7 +369,7 @@ function parseFactIntoEntries(
   factWrapper: Record<string, unknown>,
   entries: ConversationEntry[],
   seenTurnsWithUserText: Set<string>,
-  reconciler: LiveTurnReconciler,
+  reconciler: LiveTurnReconciler | null,
   durableHorizon: number,
   toolIntentsByEffect?: Map<string, { name: string; arguments: unknown }>,
 ): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; sawInteractionHint: boolean } {
@@ -425,7 +427,7 @@ function parseFactIntoEntries(
       typeof factBody.summary_text === "string"
         ? { text: factBody.summary_text, reasoning: "" }
         : decodeSettledAttempt(factBody.attempt);
-    reconciler.markDurableSettled(effectId, Math.max(durableHorizon, seq));
+    reconciler?.markDurableSettled(effectId, Math.max(durableHorizon, seq));
     if (decoded.text || decoded.reasoning) {
       entries.push({
         id: `assistant-${effectId}`,
@@ -647,6 +649,8 @@ export class WorkbenchController {
     sessionCommandRevision: null,
     turnModelOverride: null,
     entries: [],
+    earlierHistoryBefore: null,
+    loadingEarlierHistory: false,
     liveEntries: [],
     liveSurfaces: [],
     workspacePluginsSupported: true,
@@ -1149,6 +1153,8 @@ export class WorkbenchController {
         sessionCommandRevision: null,
         turnModelOverride: null,
         entries: [],
+        earlierHistoryBefore: null,
+        loadingEarlierHistory: false,
         liveEntries: [],
         liveSurfaces: [],
         approvals: [],
@@ -1373,6 +1379,8 @@ export class WorkbenchController {
       sessionCommandRevision: null,
       turnModelOverride: null,
       entries: [],
+      earlierHistoryBefore: null,
+      loadingEarlierHistory: false,
       liveEntries: [],
       liveSurfaces: [],
       approvals: [],
@@ -1551,6 +1559,54 @@ export class WorkbenchController {
     this.#sessionUnsubs.push(unsubSurfaces);
   }
 
+  async #readHistoryPage(sessionId: string, headerKey: string | null, before: number | null) {
+    const target = headerKey ? { session_id: sessionId, header_key: headerKey } : { session_id: sessionId };
+    type Page = { facts?: Record<string, unknown>[]; durable_seq?: number; has_more?: boolean };
+    const reply = await this.mux.call<Page & { body?: Page }>(
+      `/api/v2/${SESSION_API}/session/history/7/read`, { target, input: { before, limit: 128 } },
+    );
+    const page = reply.body ?? reply;
+    const facts = page.facts ?? [];
+    return { facts, durableSeq: page.durable_seq ?? 0, before: page.has_more ? Number(facts[0]!.seq) : null };
+  }
+
+  async loadEarlierHistory(): Promise<void> {
+    const { activeSessionId, activeHeaderKey, earlierHistoryBefore, loadingEarlierHistory } = this.store.getSnapshot();
+    if (!activeSessionId || earlierHistoryBefore === null || loadingEarlierHistory) return;
+    const selection = this.#selectionSeq;
+    this.store.setState(s => ({ ...s, loadingEarlierHistory: true }));
+    try {
+      const page = await this.#readHistoryPage(activeSessionId, activeHeaderKey, earlierHistoryBefore);
+      if (selection !== this.#selectionSeq) return;
+      const older: ConversationEntry[] = [];
+      const userTurns = new Set<string>();
+      const intents = new Map<string, { name: string; arguments: unknown }>();
+      for (const fact of page.facts) parseFactIntoEntries(fact, older, userTurns, null, page.durableSeq, intents);
+      for (const turn of userTurns) this.#seenUserTurns.add(turn);
+      for (const [id, intent] of intents) this.#toolIntentsByEffect.set(id, intent);
+      this.store.setState(s => {
+        for (const entry of s.entries) {
+          if (entry.role === "user" && entry.turnId && userTurns.has(entry.turnId)) continue;
+          const intent = entry.role === "tool" && entry.effectId ? intents.get(entry.effectId) : undefined;
+          if (intent) {
+            const toolName = entry.toolName && entry.toolName !== "tool" ? entry.toolName : intent.name;
+            const historicalSurface = entry.historicalSurface ?? (
+              !entry.isError && toolName === "ui_mount" ? extractHistoricalSurfaceSummary(intent.arguments) : undefined
+            );
+            older.push({ ...entry, toolName, historicalSurface });
+          } else {
+            older.push(entry);
+          }
+        }
+        return { ...s, entries: older, earlierHistoryBefore: page.before, loadingEarlierHistory: false };
+      });
+    } catch (err) {
+      if (selection === this.#selectionSeq) this.store.setState(s => ({
+        ...s, loadingEarlierHistory: false, lastError: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  }
+
   async loadSessionHistory(
     sessionId: string,
     headerKey: string | null,
@@ -1560,17 +1616,8 @@ export class WorkbenchController {
     toolIntentsByEffect = this.#toolIntentsByEffect,
   ): Promise<number> {
     try {
-      const target = headerKey
-        ? { session_id: sessionId, header_key: headerKey }
-        : { session_id: sessionId };
-      const page = await this.mux.call<Record<string, unknown>>(
-        `/api/v2/${SESSION_API}/session/history/7/read`,
-        { target, input: { before: null, limit: 128 } },
-      );
+      const {facts, durableSeq, before} = await this.#readHistoryPage(sessionId, headerKey, null);
       if (expectedSeq !== this.#selectionSeq) return 0;
-      const body = (page?.body ?? page) as Record<string, unknown>;
-      const facts = (body?.facts ?? []) as Array<Record<string, unknown>>;
-      const durableSeq = Number(body?.durable_seq ?? 0);
       const entries: ConversationEntry[] = [];
 
       let running = false;
@@ -1587,7 +1634,7 @@ export class WorkbenchController {
         if (sig.sawTurnTerminal) running = false;
       }
 
-      this.store.setState(s => ({ ...s, entries, activeSessionRunning: running }));
+      this.store.setState(s => ({ ...s, entries, earlierHistoryBefore: before, activeSessionRunning: running }));
       return durableSeq;
     } catch {
       return 0;

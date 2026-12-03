@@ -29,6 +29,9 @@ Receiving a model delta updates the live tail. Settling the attempt replaces
 it with the durable entry in the same store notification.
 The selected Session's observation controls the Stop button. Refreshing
 recent conversations updates their directories and activity order.
+The conversation opens at its latest fact page. Load earlier messages reads
+the preceding page and preserves the reader's position, selected session
+and live turn. An older tool intent can name a result on the following page.
 Matching a conversation to the workspace selector uses its registered
 identity or its original directory on the same execution target. A working
 directory change affects the displayed path. Equal path strings on different

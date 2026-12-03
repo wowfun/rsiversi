@@ -105,6 +105,13 @@ export function mountWorkbenchApp(
   const transcript = doc.createElement("section");
   transcript.className = "rsi-transcript";
   transcript.setAttribute("aria-live", "polite");
+  transcript.tabIndex = -1;
+  const earlierHistory = doc.createElement("button");
+  earlierHistory.type = "button";
+  earlierHistory.className = "rsi-btn-ghost";
+  earlierHistory.dataset.action = "earlier-history";
+  earlierHistory.addEventListener("click", () => { void controller.loadEarlierHistory(); });
+  transcript.append(earlierHistory);
 
   const surfaceStrip = doc.createElement("section");
   surfaceStrip.className = "rsi-surface-strip";
@@ -1048,10 +1055,17 @@ export function mountWorkbenchApp(
   const renderDurableRows = makeTranscriptRows();
   const renderLiveRows = makeTranscriptRows();
 
-  const renderTranscript = () => {
+  const renderTranscript = (prepended = false) => {
     const state = controller.store.getSnapshot();
     const locale = localeStore.getSnapshot();
     const nearBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 48;
+    const anchor = prepended ? transcript.querySelector<HTMLElement>("[data-entry-id]") : null;
+    const anchorTop = anchor?.getBoundingClientRect().top;
+    const previousHeight = prepended ? transcript.scrollHeight : 0;
+    const transferFocus = doc.activeElement === earlierHistory && state.earlierHistoryBefore === null;
+    earlierHistory.hidden = state.earlierHistoryBefore === null;
+    earlierHistory.setAttribute("aria-disabled", String(state.loadingEarlierHistory));
+    earlierHistory.textContent = t("history.earlier");
     const presentationChanged = previousTranscriptMode !== state.viewMode || previousTranscriptLocale !== locale;
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
@@ -1069,8 +1083,12 @@ export function mountWorkbenchApp(
       if (!emptyPlaceholderEl.parentElement) transcript.append(emptyPlaceholderEl);
     } else {
       emptyPlaceholderEl.remove();
-      if (nearBottom) transcript.scrollTop = transcript.scrollHeight;
+      if (prepended) {
+        transcript.scrollTop += anchor?.isConnected && anchorTop !== undefined
+          ? anchor.getBoundingClientRect().top - anchorTop : transcript.scrollHeight - previousHeight;
+      } else if (nearBottom) transcript.scrollTop = transcript.scrollHeight;
     }
+    if (transferFocus) transcript.focus({ preventScroll: true });
   };
 
   const renderInteractions = () => {
@@ -1495,12 +1513,15 @@ export function mountWorkbenchApp(
       sessionChanged ||
       next.entries !== prevModel.entries ||
       next.liveEntries !== prevModel.liveEntries ||
+      next.loadingEarlierHistory !== prevModel.loadingEarlierHistory ||
+      next.earlierHistoryBefore !== prevModel.earlierHistoryBefore ||
       next.viewMode !== prevModel.viewMode ||
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.activeWorkspace !== prevModel.activeWorkspace
     ) {
-      renderTranscript();
+      renderTranscript(!sessionChanged && prevModel.loadingEarlierHistory && next.entries !== prevModel.entries &&
+        next.earlierHistoryBefore !== prevModel.earlierHistoryBefore);
     }
     if (
       sessionChanged ||

@@ -298,6 +298,13 @@ const mockMux = {
       return { ok: true };
     }
     if (path.includes("session/history/7")) {
+      if (req.target.session_id === "paged-fixture") {
+        const start = req.input.before === null ? 33 : 1;
+        if (req.input.before !== null && req.input.before !== 33) throw Error("Unexpected history cursor");
+        return {body:{durable_seq:64, has_more:start === 33, facts:Array.from({length:32}, (_, i) => ({
+          seq:start + i, body:{type:"turn_accepted", turn_id:"t-" + (start + i), text:"Message " + (start + i)},
+        }))}};
+      }
       return { durable_seq: 0, facts: [] };
     }
     return {};
@@ -973,6 +980,16 @@ window.__E2E__ = {
     await picker.waitFor({state:'detached'});
     assert.equal(await compose.inputValue(), 'Keep my text while choosing a workspace');
     assert.equal(await choose.isVisible(), false);
+    await page.evaluate(() => window.__E2E__.controller.selectSession("paged-fixture", "a".repeat(64)));
+    const earlier = page.getByRole('button', {name:locale === 'en' ? 'Load earlier messages' : '加载更早的消息'});
+    await earlier.scrollIntoViewIfNeeded();
+    const firstCurrent = page.locator('[data-entry-id="user-33"]');
+    const before = await firstCurrent.boundingBox();
+    await earlier.click();
+    await page.locator('[data-entry-id="user-1"]').waitFor({state:'attached'});
+    assert.equal(await earlier.isVisible(), false);
+    assert(Math.abs((await firstCurrent.boundingBox()).y - before.y) <= 1);
+    assert.equal(await page.locator('[data-entry-id="user-64"]').count(), 1);
     assert.deepEqual(pageErrors, []);
 
     await context.close();
