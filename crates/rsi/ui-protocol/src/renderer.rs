@@ -130,3 +130,95 @@ pub fn digest_valid(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+
+/// Maximum encoded `WebBootManifest` size on the wire.
+pub const MAXIMUM_BOOT_MANIFEST_BYTES: usize = 256 * 1024;
+/// Maximum enabled `web_module` entries in a `WebBootManifest`.
+pub const MAXIMUM_BOOT_MODULES: usize = 512;
+/// Maximum stylesheets declared by a single `web_module` entry.
+pub const MAXIMUM_BOOT_MODULE_STYLES: usize = 64;
+
+/// Supported client module ABIs governed by `WebModuleGraph`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WebModuleAbi {
+    /// Native `RSIversi` ES module (`abi: "rsi-esm-v1"`).
+    #[serde(rename = "rsi-esm-v1")]
+    RsiEsmV1,
+    /// Synchronous `CommonJS` shim for external client modules (`abi: "rsi-cjs-v1"`).
+    #[serde(rename = "rsi-cjs-v1")]
+    SyncCjsV1,
+}
+
+/// Serialized boot entry inside `<script id="rsi-web-boot" type="application/json">` and live module offers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebBootModuleEntry {
+    /// Package / module identifier.
+    pub id: String,
+    /// Declared client module ABI.
+    pub abi: WebModuleAbi,
+    /// Versioned immutable entry script URL under `/document/modules/<revision>/...`.
+    pub entry_url: String,
+    /// Exact SHA-256 of the entry script bytes.
+    pub entry_sha256: String,
+    /// Exact SHA-256 of the module's ABI, ordered asset paths, file contents, and canonical `config`.
+    pub module_digest: String,
+    /// Versioned immutable stylesheet URLs under `/document/modules/<revision>/...`.
+    #[serde(default)]
+    pub style_urls: Vec<String>,
+    /// Optional JSON module configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<serde_json::Value>,
+}
+
+/// Non-executing JSON boot manifest embedded in `/document/` HTML and delivered over `observe-modules/1`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebBootManifest {
+    /// Exact generation SHA-256 revision.
+    pub revision: String,
+    /// Exact SHA-256 of `trusted_inline_styles` and core workbench files.
+    pub core_sha256: String,
+    /// Always `false` in freshly served HTML; transition reload hints travel via `ModuleGraphOffer`.
+    pub reload_required: bool,
+    /// Active root document inline-style policy.
+    pub trusted_inline_styles: bool,
+    /// Required Desktop native bridge descriptor (`rsi.desktop.bridge` v6).
+    pub desktop_bridge: rsi_api_protocol::ProtocolDescriptor,
+    /// Ordered enabled `web_module` entries.
+    pub modules: Vec<WebBootModuleEntry>,
+}
+
+impl WebBootManifest {
+    /// Validates closed module-graph metadata before client execution or wire publication.
+    pub fn validate(&self) -> Result<()> {
+        let invalid = || ProtocolError("invalid Web boot manifest".into());
+        if !digest_valid(&self.revision)
+            || !digest_valid(&self.core_sha256)
+            || !name_valid(&self.desktop_bridge.name)
+            || self.desktop_bridge.version == 0
+            || self.modules.len() > MAXIMUM_BOOT_MODULES
+        {
+            return Err(invalid());
+        }
+        let mut ids = BTreeSet::new();
+        for module in &self.modules {
+            let prefix = format!("/document/modules/{}/{}/", self.revision, module.id);
+            if !name_valid(&module.id)
+                || !ids.insert(&module.id)
+                || !digest_valid(&module.entry_sha256)
+                || !digest_valid(&module.module_digest)
+                || !module.entry_url.starts_with(&prefix)
+                || module.entry_url.len() <= prefix.len()
+                || module.style_urls.len() > MAXIMUM_BOOT_MODULE_STYLES
+                || module
+                    .style_urls
+                    .iter()
+                    .any(|url| !url.starts_with(&prefix) || url.len() <= prefix.len())
+            {
+                return Err(invalid());
+            }
+        }
+        bounded(self, MAXIMUM_BOOT_MANIFEST_BYTES)
+    }
+}

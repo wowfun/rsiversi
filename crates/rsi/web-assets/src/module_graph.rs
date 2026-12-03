@@ -1,9 +1,10 @@
-//! `HostProfile`- and `PackageLease`-governed `WebModuleGraph` (`1 current + 1 retiring + 1 candidate`).
+//! `HostProfile`- and `PackageLease`-governed `WebModuleGraph` (`1 current + up to 2 retiring + 1 candidate`).
 
 use crate::{AssetError, AssetResult, kind};
 use rsi_api_http::{AssetType, DocumentPolicy, HttpAsset};
 use rsi_api_protocol::{ApiError, ByteBudget, ProtocolDescriptor};
 use rsi_packages::{ExportKind, PackageLease, PackageStore};
+pub use rsi_ui_protocol::{WebBootManifest, WebBootModuleEntry, WebModuleAbi};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -16,22 +17,15 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 const WORKBENCH_TREE_MAGIC: &[u8; 8] = b"RSITREE1";
 const MAXIMUM_WORKBENCH_FILES: usize = 4096;
 const MAXIMUM_ENABLED_MODULES: usize = 512;
+const MAXIMUM_MODULE_STYLES: usize = 64;
 
-/// Supported client module ABIs governed by `WebModuleGraph`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum WebModuleAbi {
-    /// Native `RSIversi` ES module (`abi: "rsi-esm-v1"`).
-    #[serde(rename = "rsi-esm-v1")]
-    RsiEsmV1,
-    /// Synchronous `CommonJS` shim for external client modules (`abi: "rsi-cjs-v1"`).
-    #[serde(rename = "rsi-cjs-v1")]
-    SyncCjsV1,
-}
+/// Maximum leased predecessor generations retained simultaneously alongside `current`.
+pub const MAX_RETIRING_GENERATIONS: usize = 2;
 
 /// Declarative specification of one `HostProfile`-enabled `web_module` package export.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -64,47 +58,13 @@ pub enum WorkbenchSource<'a> {
     LeasedPackage(&'a Arc<PackageLease>),
 }
 
-/// Serialized boot entry inside `<script id="rsi-web-boot" type="application/json">`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WebBootModuleEntry {
-    /// Package / module identifier.
-    pub id: String,
-    /// Declared client module ABI.
-    pub abi: WebModuleAbi,
-    /// Versioned immutable entry script URL under `/document/modules/<revision>/...`.
-    pub entry_url: String,
-    /// Exact SHA-256 of the entry script bytes.
-    pub entry_sha256: String,
-    /// Versioned immutable stylesheet URLs under `/document/modules/<revision>/...`.
-    #[serde(default)]
-    pub style_urls: Vec<String>,
-    /// Optional JSON module configuration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<Value>,
-}
-
-/// Non-executing JSON boot manifest embedded in `<script id="rsi-web-boot" type="application/json">`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WebBootManifest {
-    /// Exact generation SHA-256 revision.
-    pub revision: String,
-    /// Always `false` in freshly served HTML; transition-only reload hints travel via [`PublishedModuleGraph`].
-    pub reload_required: bool,
-    /// Active root document inline-style policy.
-    pub trusted_inline_styles: bool,
-    /// Required Desktop native bridge descriptor (`rsi.desktop.bridge` v6).
-    pub desktop_bridge: ProtocolDescriptor,
-    /// Ordered enabled `web_module` entries.
-    pub modules: Vec<WebBootModuleEntry>,
-}
-
 /// Outcome returned when a staged candidate becomes the active `current` generation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublishedModuleGraph {
     /// Newly published generation revision.
     pub revision: String,
+    /// SHA-256 of `trusted_inline_styles` and core workbench files.
+    pub core_sha256: String,
     /// Whether existing browser documents at the predecessor generation must reload cleanly.
     pub reload_required: bool,
 }
@@ -130,6 +90,7 @@ struct LoadedModule {
     abi: WebModuleAbi,
     entry_rel: String,
     entry_sha256: String,
+    module_digest: String,
     style_rels: Vec<String>,
     config: Option<Value>,
     files: BTreeMap<String, HttpAsset>,
@@ -140,6 +101,7 @@ struct LoadedModule {
 #[derive(Debug)]
 pub struct ModuleGraphGeneration {
     revision: String,
+    core_sha256: String,
     trusted_inline_styles: bool,
     reload_required: bool,
     workbench_files: BTreeMap<String, HttpAsset>,
@@ -156,6 +118,12 @@ impl ModuleGraphGeneration {
         &self.revision
     }
 
+    /// SHA-256 of `trusted_inline_styles` and core workbench files.
+    #[must_use]
+    pub fn core_sha256(&self) -> &str {
+        &self.core_sha256
+    }
+
     /// Whether browsers transitioning from the predecessor generation must reload the page.
     #[must_use]
     pub const fn reload_required(&self) -> bool {
@@ -167,22 +135,60 @@ impl ModuleGraphGeneration {
     pub fn enabled_module_ids(&self) -> Vec<String> {
         self.modules.keys().cloned().collect()
     }
+
+    /// Builds the deterministic `WebBootManifest` from this single immutable generation snapshot.
+    #[must_use]
+    pub fn boot_manifest(&self, desktop_bridge: &ProtocolDescriptor) -> WebBootManifest {
+        let rev = &self.revision;
+        let mut modules = Vec::with_capacity(self.modules.len());
+        for (id, m) in &self.modules {
+            modules.push(WebBootModuleEntry {
+                id: id.clone(),
+                abi: m.abi,
+                entry_url: format!("/document/modules/{rev}/{id}/{}", m.entry_rel),
+                entry_sha256: m.entry_sha256.clone(),
+                module_digest: m.module_digest.clone(),
+                style_urls: m
+                    .style_rels
+                    .iter()
+                    .map(|s| format!("/document/modules/{rev}/{id}/{s}"))
+                    .collect(),
+                config: m.config.clone(),
+            });
+        }
+        WebBootManifest {
+            revision: self.revision.clone(),
+            core_sha256: self.core_sha256.clone(),
+            reload_required: false,
+            trusted_inline_styles: self.trusted_inline_styles,
+            desktop_bridge: desktop_bridge.clone(),
+            modules,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct GraphState {
     current: Option<Arc<ModuleGraphGeneration>>,
-    retiring: Option<Weak<ModuleGraphGeneration>>,
+    retiring: Vec<Weak<ModuleGraphGeneration>>,
     candidate: Option<(u64, Arc<ModuleGraphGeneration>)>,
     next_id: u64,
 }
 
-/// `HostProfile`-governed `WebModuleGraph` sharing a `64 MiB` `ByteBudget` across `current`, `retiring`, and `candidate`.
+fn prune_unleased_retiring(retiring: &mut Vec<Weak<ModuleGraphGeneration>>) {
+    retiring.retain(|weak| {
+        weak.upgrade()
+            .is_some_and(|generation| generation.leases.load(Ordering::Acquire) > 0)
+    });
+}
+
+/// `HostProfile`-governed `WebModuleGraph` sharing a `64 MiB` `ByteBudget` across `current`, up to 2 `retiring` generations, and `candidate`.
 #[derive(Debug)]
 pub struct WebModuleGraph {
     budget: ByteBudget,
     state: Mutex<GraphState>,
     changed: watch::Sender<Option<PublishedModuleGraph>>,
+    lease_released: Arc<Notify>,
 }
 
 impl Default for WebModuleGraph {
@@ -434,13 +440,61 @@ fn load_leased_workbench(
     load_directory_workbench(payload.path(), budget, policy, previous)
 }
 
-fn metadata_stamp_hex(path: &Path, len: usize) -> String {
-    let mtime_ns = fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0_u128, |d| d.as_nanos());
-    format!("{len:032x}{mtime_ns:032x}")
+fn compute_module_digest(
+    abi: WebModuleAbi,
+    entry_rel: &str,
+    style_rels: &[String],
+    files: &BTreeMap<String, HttpAsset>,
+    config_bytes: Option<&[u8]>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"rsi-web-module-entry-v1\0");
+    let abi_tag = match abi {
+        WebModuleAbi::RsiEsmV1 => b"rsi-esm-v1".as_slice(),
+        WebModuleAbi::SyncCjsV1 => b"rsi-cjs-v1".as_slice(),
+    };
+    hasher.update((abi_tag.len() as u64).to_le_bytes());
+    hasher.update(abi_tag);
+    hasher.update((entry_rel.len() as u64).to_le_bytes());
+    hasher.update(entry_rel.as_bytes());
+    hasher.update((style_rels.len() as u64).to_le_bytes());
+    for style_rel in style_rels {
+        hasher.update((style_rel.len() as u64).to_le_bytes());
+        hasher.update(style_rel.as_bytes());
+    }
+    hasher.update((files.len() as u64).to_le_bytes());
+    for (rel, asset) in files {
+        hasher.update((rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update((asset.bytes.len() as u64).to_le_bytes());
+        hasher.update(asset.bytes.as_bytes());
+    }
+    match config_bytes {
+        Some(bytes) => {
+            hasher.update([1]);
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        None => hasher.update([0]),
+    }
+    hex::encode(hasher.finalize())
+}
+
+fn compute_core_sha256(
+    trusted_inline_styles: bool,
+    workbench_files: &BTreeMap<String, HttpAsset>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"rsi-web-core-v1\0");
+    hasher.update([u8::from(trusted_inline_styles)]);
+    hasher.update((workbench_files.len() as u64).to_le_bytes());
+    for (path, asset) in workbench_files {
+        hasher.update((path.len() as u64).to_le_bytes());
+        hasher.update(path.as_bytes());
+        hasher.update((asset.bytes.len() as u64).to_le_bytes());
+        hasher.update(asset.bytes.as_bytes());
+    }
+    hex::encode(hasher.finalize())
 }
 
 fn load_enabled_modules(
@@ -480,6 +534,11 @@ fn load_enabled_modules(
                 spec.entry
             )));
         }
+        if spec.styles.len() > MAXIMUM_MODULE_STYLES {
+            return Err(AssetError::Invalid(
+                "web_module stylesheet count exceeds ceiling".into(),
+            ));
+        }
         for style in &spec.styles {
             validate_portable_rel(style)?;
             if kind(style) != Some(AssetType::Css) {
@@ -488,15 +547,19 @@ fn load_enabled_modules(
                 )));
             }
         }
-        if let Some(cfg) = &spec.config {
-            let encoded = serde_json::to_vec(cfg)
-                .map_err(|_| AssetError::Invalid("invalid web_module config".into()))?;
-            if encoded.len() > 256 * 1024 {
-                return Err(AssetError::Invalid(
-                    "web_module config exceeds 256 KiB".into(),
-                ));
+        let encoded_cfg = match &spec.config {
+            Some(cfg) => {
+                let encoded = serde_json::to_vec(cfg)
+                    .map_err(|_| AssetError::Invalid("invalid web_module config".into()))?;
+                if encoded.len() > 256 * 1024 {
+                    return Err(AssetError::Invalid(
+                        "web_module config exceeds 256 KiB".into(),
+                    ));
+                }
+                Some(encoded)
             }
-        }
+            None => None,
+        };
 
         let lease = Arc::new(
             store
@@ -534,8 +597,7 @@ fn load_enabled_modules(
                 spec.package, spec.entry
             ))
         })?;
-        let entry_sha256 =
-            metadata_stamp_hex(&export_dir.join(&spec.entry), entry_asset.bytes.len());
+        let entry_sha256 = hex::encode(Sha256::digest(entry_asset.bytes.as_bytes()));
         for style in &spec.styles {
             if !files.contains_key(style) {
                 return Err(AssetError::Invalid(format!(
@@ -544,6 +606,13 @@ fn load_enabled_modules(
                 )));
             }
         }
+        let module_digest = compute_module_digest(
+            spec.abi,
+            &spec.entry,
+            &spec.styles,
+            &files,
+            encoded_cfg.as_deref(),
+        );
 
         modules.insert(
             spec.package.clone(),
@@ -551,6 +620,7 @@ fn load_enabled_modules(
                 abi: spec.abi,
                 entry_rel: spec.entry.clone(),
                 entry_sha256,
+                module_digest,
                 style_rels: spec.styles.clone(),
                 config: spec.config.clone(),
                 files,
@@ -562,52 +632,17 @@ fn load_enabled_modules(
 }
 
 fn compute_generation_revision(
-    trusted_inline_styles: bool,
-    workbench_files: &BTreeMap<String, HttpAsset>,
+    core_sha256: &str,
     modules: &BTreeMap<String, LoadedModule>,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"rsi-web-module-graph-v2\0");
-    hasher.update([u8::from(trusted_inline_styles)]);
-    hasher.update((workbench_files.len() as u64).to_le_bytes());
-    for (path, asset) in workbench_files {
-        hasher.update((path.len() as u64).to_le_bytes());
-        hasher.update(path.as_bytes());
-        hasher.update((asset.bytes.len() as u64).to_le_bytes());
-        hasher.update(asset.bytes.as_bytes());
-    }
+    hasher.update(b"rsi-web-module-graph-v3\0");
+    hasher.update(core_sha256.as_bytes());
     hasher.update((modules.len() as u64).to_le_bytes());
     for (pkg, module) in modules {
         hasher.update((pkg.len() as u64).to_le_bytes());
         hasher.update(pkg.as_bytes());
-        let abi_bytes = serde_json::to_vec(&module.abi).expect("closed abi");
-        hasher.update((abi_bytes.len() as u64).to_le_bytes());
-        hasher.update(&abi_bytes);
-        hasher.update((module.entry_rel.len() as u64).to_le_bytes());
-        hasher.update(module.entry_rel.as_bytes());
-        hasher.update(module.entry_sha256.as_bytes());
-        // Ordered stylesheet declarations determine CSS cascade precedence!
-        hasher.update((module.style_rels.len() as u64).to_le_bytes());
-        for style_rel in &module.style_rels {
-            hasher.update((style_rel.len() as u64).to_le_bytes());
-            hasher.update(style_rel.as_bytes());
-        }
-        hasher.update((module.files.len() as u64).to_le_bytes());
-        for (rel, asset) in &module.files {
-            hasher.update((rel.len() as u64).to_le_bytes());
-            hasher.update(rel.as_bytes());
-            hasher.update((asset.bytes.len() as u64).to_le_bytes());
-            hasher.update(asset.bytes.as_bytes());
-        }
-        match &module.config {
-            Some(cfg) => {
-                hasher.update([1]);
-                let bytes = serde_json::to_vec(cfg).expect("validated config");
-                hasher.update((bytes.len() as u64).to_le_bytes());
-                hasher.update(&bytes);
-            }
-            None => hasher.update([0]),
-        }
+        hasher.update(module.module_digest.as_bytes());
     }
     hex::encode(hasher.finalize())
 }
@@ -626,6 +661,7 @@ impl WebModuleGraph {
             budget,
             state: Mutex::new(GraphState::default()),
             changed: watch::channel(None).0,
+            lease_released: Arc::new(Notify::new()),
         }
     }
 
@@ -641,6 +677,12 @@ impl WebModuleGraph {
         self.changed.subscribe()
     }
 
+    /// Notification fired whenever the last active `ModuleGraphLease` on a generation drops.
+    #[must_use]
+    pub fn lease_released(&self) -> Arc<Notify> {
+        Arc::clone(&self.lease_released)
+    }
+
     /// Current generation snapshot, if initialized.
     #[must_use]
     pub fn current(&self) -> Option<Arc<ModuleGraphGeneration>> {
@@ -649,6 +691,24 @@ impl WebModuleGraph {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .current
             .clone()
+    }
+
+    /// Returns `true` if `revision` is currently addressable (`current` or a leased `retiring` generation).
+    #[must_use]
+    pub fn has_retained_revision(&self, revision: &str) -> bool {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        prune_unleased_retiring(&mut guard.retiring);
+        if guard.current.as_ref().is_some_and(|c| c.revision == revision) {
+            return true;
+        }
+        guard
+            .retiring
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|g| g.revision == revision && g.leases.load(Ordering::Acquire) > 0)
     }
 
     /// Stages a validated candidate generation from an archive slice without mutating `current`.
@@ -723,8 +783,8 @@ impl WebModuleGraph {
             &policy,
             previous.as_ref().map(|g| &g.modules),
         )?;
-        let revision =
-            compute_generation_revision(trusted_inline_styles, &workbench_files, &modules);
+        let core_sha256 = compute_core_sha256(trusted_inline_styles, &workbench_files);
+        let revision = compute_generation_revision(&core_sha256, &modules);
 
         let mut guard = self
             .state
@@ -737,6 +797,7 @@ impl WebModuleGraph {
         let id = guard.next_id;
         let generation = Arc::new(ModuleGraphGeneration {
             revision,
+            core_sha256,
             trusted_inline_styles,
             reload_required: false,
             workbench_files,
@@ -772,7 +833,60 @@ impl WebModuleGraph {
             .map_err(|_| AssetError::Capacity)?;
         Ok(ModuleGraphLease {
             generation: Arc::clone(current),
+            lease_released: Arc::clone(&self.lease_released),
         })
+    }
+
+    /// Acquires a lease on `expected_revision` if it is `current` or an already leased `retiring` generation.
+    pub fn acquire_retained_lease(
+        self: &Arc<Self>,
+        expected_revision: &str,
+    ) -> AssetResult<ModuleGraphLease> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        prune_unleased_retiring(&mut guard.retiring);
+        let current = guard.current.as_ref().ok_or(AssetError::Closed)?;
+        let target = if current.revision == expected_revision {
+            Arc::clone(current)
+        } else {
+            guard
+                .retiring
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|g| g.revision == expected_revision && g.leases.load(Ordering::Acquire) > 0)
+                .ok_or(AssetError::Conflict)?
+        };
+        target
+            .leases
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+            .map_err(|_| AssetError::Capacity)?;
+        Ok(ModuleGraphLease {
+            generation: target,
+            lease_released: Arc::clone(&self.lease_released),
+        })
+    }
+
+    /// Atomically snapshots and leases `current` without a lookup race.
+    pub fn acquire_current_lease(
+        self: &Arc<Self>,
+    ) -> AssetResult<(Arc<ModuleGraphGeneration>, ModuleGraphLease)> {
+        let guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = guard.current.as_ref().ok_or(AssetError::Closed)?;
+        current
+            .leases
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+            .map_err(|_| AssetError::Capacity)?;
+        let gen_arc = Arc::clone(current);
+        let lease = ModuleGraphLease {
+            generation: Arc::clone(current),
+            lease_released: Arc::clone(&self.lease_released),
+        };
+        Ok((gen_arc, lease))
     }
 
     /// Builds the deterministic JSON `WebBootManifest` for `current` (fresh documents always boot with `reload_required: false`).
@@ -781,33 +895,11 @@ impl WebModuleGraph {
         desktop_bridge: &ProtocolDescriptor,
     ) -> AssetResult<WebBootManifest> {
         let current = self.current().ok_or(AssetError::Closed)?;
-        let rev = &current.revision;
-        let mut modules = Vec::with_capacity(current.modules.len());
-        for (id, m) in &current.modules {
-            modules.push(WebBootModuleEntry {
-                id: id.clone(),
-                abi: m.abi,
-                entry_url: format!("/document/modules/{rev}/{id}/{}", m.entry_rel),
-                entry_sha256: m.entry_sha256.clone(),
-                style_urls: m
-                    .style_rels
-                    .iter()
-                    .map(|s| format!("/document/modules/{rev}/{id}/{s}"))
-                    .collect(),
-                config: m.config.clone(),
-            });
-        }
-        Ok(WebBootManifest {
-            revision: current.revision.clone(),
-            reload_required: false,
-            trusted_inline_styles: current.trusted_inline_styles,
-            desktop_bridge: desktop_bridge.clone(),
-            modules,
-        })
+        Ok(current.boot_manifest(desktop_bridge))
     }
 
     /// Renders `/document/` HTML with `<script id="rsi-web-boot" type="application/json">` injected safely,
-    /// caching the single admitted `HttpAsset` per generation so repeated document loads are zero-allocation.
+    /// capturing `(HTML, policy, core_sha256, manifest)` from a single generation snapshot and caching one `HttpAsset` per generation.
     pub fn render_document_html(
         &self,
         desktop_bridge: &ProtocolDescriptor,
@@ -828,9 +920,7 @@ impl WebModuleGraph {
             .workbench_files
             .get("index.html")
             .ok_or(ApiError::Unavailable)?;
-        let manifest = self
-            .boot_manifest(desktop_bridge)
-            .map_err(|_| ApiError::Unavailable)?;
+        let manifest = current.boot_manifest(desktop_bridge);
         let json_str = serde_json::to_string(&manifest)
             .map_err(|_| ApiError::Backend("boot manifest serialize".into()))?
             .replace("</", "<\\/");
@@ -859,10 +949,11 @@ impl WebModuleGraph {
 
     /// Resolves workbench assets (`/document/<file>`) or version-leased module assets (`/document/modules/<rev>/<pkg>/<file>`).
     pub fn get_asset(&self, path: &str) -> rsi_api_protocol::Result<Option<HttpAsset>> {
-        let guard = self
+        let mut guard = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        prune_unleased_retiring(&mut guard.retiring);
         let current = guard.current.as_ref().ok_or(ApiError::Unavailable)?;
         if let Some(rest) = path.strip_prefix("/document/modules/") {
             let Some((rev, pkg_and_rel)) = rest.split_once('/') else {
@@ -876,9 +967,9 @@ impl WebModuleGraph {
             } else {
                 guard
                     .retiring
-                    .as_ref()
-                    .and_then(Weak::upgrade)
-                    .filter(|g| g.revision == rev && g.leases.load(Ordering::Acquire) > 0)
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .find(|g| g.revision == rev && g.leases.load(Ordering::Acquire) > 0)
             };
             let Some(gen_ref) = target_gen else {
                 return Ok(None);
@@ -915,6 +1006,7 @@ impl ModuleGraphCandidate {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        prune_unleased_retiring(&mut guard.retiring);
         let current_rev = guard.current.as_ref().map(|c| c.revision.as_str());
         if current_rev != expected_previous {
             return Err(AssetError::Conflict);
@@ -928,36 +1020,19 @@ impl ModuleGraphCandidate {
             return Err(AssetError::Conflict);
         }
 
-        // Check `1 retiring` slot rule before replacing a leased `current` generation.
+        // Enforce at most MAX_RETIRING_GENERATIONS (2) leased retiring generations before replacing a leased `current`.
         if let Some(prev_current) = &guard.current
             && prev_current.leases.load(Ordering::Acquire) > 0
-            && guard
-                .retiring
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_some_and(|ret| ret.leases.load(Ordering::Acquire) > 0)
+            && guard.retiring.len() >= MAX_RETIRING_GENERATIONS
         {
             guard.candidate = Some((cand_id, cand_arc));
             return Err(AssetError::Capacity);
         }
 
-        let mut reload_required = false;
-        if let Some(prev_current) = &guard.current {
-            if prev_current.trusted_inline_styles != cand_arc.trusted_inline_styles {
-                reload_required = true;
-            }
-            if prev_current.workbench_files.len() != cand_arc.workbench_files.len()
-                || prev_current
-                    .workbench_files
-                    .iter()
-                    .zip(cand_arc.workbench_files.iter())
-                    .any(|((lk, lv), (rk, rv))| {
-                        lk != rk || lv.kind != rv.kind || lv.bytes.as_bytes() != rv.bytes.as_bytes()
-                    })
-            {
-                reload_required = true;
-            }
-        }
+        let reload_required = guard
+            .current
+            .as_ref()
+            .is_some_and(|prev_current| prev_current.core_sha256 != cand_arc.core_sha256);
 
         let published_gen = if reload_required {
             let Some(mut generation) = Arc::into_inner(cand_arc) else {
@@ -972,11 +1047,12 @@ impl ModuleGraphCandidate {
         if let Some(old_current) = guard.current.replace(Arc::clone(&published_gen))
             && old_current.leases.load(Ordering::Acquire) > 0
         {
-            guard.retiring = Some(Arc::downgrade(&old_current));
+            guard.retiring.push(Arc::downgrade(&old_current));
         }
 
         let outcome = PublishedModuleGraph {
             revision: published_gen.revision.clone(),
+            core_sha256: published_gen.core_sha256.clone(),
             reload_required,
         };
         self.published = true;
@@ -1011,6 +1087,7 @@ impl Drop for ModuleGraphCandidate {
 #[derive(Debug)]
 pub struct ModuleGraphLease {
     generation: Arc<ModuleGraphGeneration>,
+    lease_released: Arc<Notify>,
 }
 
 impl ModuleGraphLease {
@@ -1019,6 +1096,12 @@ impl ModuleGraphLease {
     pub fn revision(&self) -> &str {
         &self.generation.revision
     }
+
+    /// Pinned generation's `core_sha256`.
+    #[must_use]
+    pub fn core_sha256(&self) -> &str {
+        &self.generation.core_sha256
+    }
 }
 
 impl Clone for ModuleGraphLease {
@@ -1026,12 +1109,15 @@ impl Clone for ModuleGraphLease {
         self.generation.leases.fetch_add(1, Ordering::AcqRel);
         Self {
             generation: Arc::clone(&self.generation),
+            lease_released: Arc::clone(&self.lease_released),
         }
     }
 }
 
 impl Drop for ModuleGraphLease {
     fn drop(&mut self) {
-        self.generation.leases.fetch_sub(1, Ordering::AcqRel);
+        if self.generation.leases.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.lease_released.notify_waiters();
+        }
     }
 }

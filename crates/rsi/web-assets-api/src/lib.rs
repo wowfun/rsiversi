@@ -4,14 +4,16 @@
 #![allow(clippy::missing_errors_doc)]
 
 mod client;
-pub use client::{AssetObservation, AssetsClient};
+pub use client::{AssetObservation, AssetsClient, ModuleGraphObservation};
 #[cfg(not(target_family = "wasm"))]
 mod server;
 use rsi_api_protocol::{
     ApiError, OperationAccess, OperationClass, OperationEffect, OperationId, OperationSpec,
     RequestEncoding, Result,
 };
-use rsi_ui_protocol::{RendererCatalog, digest_valid};
+pub use rsi_ui_protocol::{
+    RendererCatalog, WebBootManifest, WebBootModuleEntry, WebModuleAbi, digest_valid,
+};
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_family = "wasm"))]
 pub use server::WebAssetsApi;
@@ -71,6 +73,87 @@ impl Commit {
         Ok(())
     }
 }
+
+/// Connection-local `WebModuleGraph` observation request for `/document/` tabs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObserveModules {
+    /// Fresh 128-bit lowercase hexadecimal application nonce.
+    pub application: String,
+    /// Generation revision currently displayed in the tab, if already booted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displayed_revision: Option<String>,
+    /// Core workbench SHA-256 currently displayed in the tab, if already booted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displayed_core_sha256: Option<String>,
+}
+impl ObserveModules {
+    /// Checks the bounded application nonce and optional displayed digests.
+    pub fn validate(&self) -> Result<()> {
+        application(&self.application)?;
+        if let Some(rev) = &self.displayed_revision
+            && !digest_valid(rev)
+        {
+            return Err(malformed());
+        }
+        if let Some(core) = &self.displayed_core_sha256
+            && !digest_valid(core)
+        {
+            return Err(malformed());
+        }
+        Ok(())
+    }
+}
+
+/// Leased `WebModuleGraph` generation offered before any module or stylesheet fetch.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleGraphOffer {
+    /// Exact SHA-256 used in every `/document/modules/<revision>/...` URL.
+    pub revision: String,
+    /// Exact SHA-256 of `trusted_inline_styles` and core workbench files.
+    pub core_sha256: String,
+    /// True when core workbench bytes/policy changed or `displayed_revision` was no longer retained.
+    pub reload_required: bool,
+    /// Validated boot manifest for `revision`.
+    pub manifest: WebBootManifest,
+}
+impl ModuleGraphOffer {
+    /// Validates closed wire metadata before client module resolution.
+    pub fn validate(&self) -> Result<()> {
+        if !digest_valid(&self.revision)
+            || !digest_valid(&self.core_sha256)
+            || self.manifest.revision != self.revision
+            || self.manifest.core_sha256 != self.core_sha256
+        {
+            return Err(malformed());
+        }
+        self.manifest.validate().map_err(|_| malformed())
+    }
+}
+
+/// Settles exactly one outstanding `ModuleGraphOffer` after DOM hot-swap or rollback.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitModules {
+    /// Observing application's nonce; origin comes from the trusted transport.
+    pub application: String,
+    /// Exact offered generation revision.
+    pub revision: String,
+    /// True only after successful DOM mount/hot-swap; false after rollback.
+    pub accept: bool,
+}
+impl CommitModules {
+    /// Checks request identities without granting ownership.
+    pub fn validate(&self) -> Result<()> {
+        application(&self.application)?;
+        if !digest_valid(&self.revision) {
+            return Err(malformed());
+        }
+        Ok(())
+    }
+}
+
 fn application(value: &str) -> Result<()> {
     if value.len() != 32
         || !value
@@ -85,14 +168,24 @@ fn malformed() -> ApiError {
     ApiError::Invalid("invalid Web asset lease message".into())
 }
 /// Exact policies negotiated by the typed client and native server.
-pub fn operations() -> [OperationSpec; 2] {
-    [operation(false), operation(true)]
+pub fn operations() -> [OperationSpec; 4] {
+    [
+        operation(false, false),
+        operation(true, false),
+        operation(false, true),
+        operation(true, true),
+    ]
 }
-fn operation(commit: bool) -> OperationSpec {
+pub(crate) fn operation(commit: bool, modules: bool) -> OperationSpec {
+    let name = match (commit, modules) {
+        (false, false) => "observe",
+        (true, false) => "commit",
+        (false, true) => "observe-modules",
+        (true, true) => "commit-modules",
+    };
     OperationSpec {
         protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("web-assets", if commit { "commit" } else { "observe" }, 1)
-            .expect("constant operation"),
+        id: OperationId::new("web-assets", name, 1).expect("constant operation"),
         access: OperationAccess::Authenticated,
         class: if commit {
             OperationClass::Control

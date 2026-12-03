@@ -152,13 +152,27 @@ together with explicitly enabled `HostProfile` `web_module` package exports
 (`abi: "rsi-esm-v1" | "rsi-cjs-v1"`), admitting all regular module files,
 stylesheets, chunks, and static assets under each export directory. Installed
 packages that are not enabled in the active `HostProfile` are never loaded or
-leased. All retained workbench and module bytes share the 64 MiB `ByteBudget`
-across `1 current + 1 retiring + 1 candidate` generation slots, pinning both the
-workbench `Arc<PackageLease>` and each enabled module's `Arc<PackageLease>`
-until the generation has no remaining leases. Adding, updating, reordering, or
-disabling `web_module` entries keeps `reload_required = false` so active browser
-and Desktop tabs hot-mount and hot-dispose modules and stylesheets in place
-without a page reload; changing `trusted_inline_styles` document CSP sets
-`reload_required = true` on the transition while freshly served `/document/`
-HTML boots immediately (`reload_required: false`) under strict
-`script-src 'self'; object-src 'none'` CSP.
+leased.
+
+Every admitted entry script, module closure, and core workbench snapshot uses
+pure content SHA-256 digests (`entry_sha256`, `module_digest` over ABI, ordered
+paths, exact file bytes, and canonical `config`, plus `core_sha256` over
+`trusted_inline_styles` and `workbench_files`) without `fs::metadata` mtime
+stamps. `render_document_html` captures `(HTML, policy, core_sha256, manifest)`
+from a single `Arc<ModuleGraphGeneration>` snapshot.
+
+All retained workbench and module bytes share the 64 MiB `ByteBudget` across
+`1 current + up to 2 leased retiring + 1 candidate` generation slots
+(`MAX_RETIRING_GENERATIONS = 2`), pinning both the workbench `Arc<PackageLease>`
+and each enabled module's `Arc<PackageLease>` until a generation has no
+remaining `ModuleGraphLease`s. Publishing while 2 retiring generations remain
+leased or when the 64 MiB budget is exhausted returns `Err(AssetError::Capacity)`
+without invalidating `current` or either leased predecessor, and releasing the
+last lease on a generation notifies waiting refreshers (`lease_released`).
+Adding, updating, reordering, or disabling `web_module` entries keeps
+`core_sha256` unchanged (`reload_required = false`) so active browser and
+Desktop tabs hot-mount and hot-dispose modules and stylesheets in place without
+a page reload; changing `trusted_inline_styles` document CSP or core workbench
+files changes `core_sha256` (`reload_required = true` on transitions while
+freshly served `/document/` HTML boots immediately with `reload_required: false`
+under strict `script-src 'self'; object-src 'none'` CSP).

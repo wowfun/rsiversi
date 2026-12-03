@@ -183,14 +183,10 @@ impl PluginFactory for ServeFactory {
             .clone()
             .isolate_local_fresh::<HttpListenerContract>()?
             .0;
-        let context = if self.web_assets {
-            web::prepare(&mut plan, context).await?
-        } else {
-            context
-        };
         let mut launch_link = None;
         let mut opener = None;
         let mut local_listener = None;
+        let mut module_graph = None;
         let upstream = if self.web_assets {
             if let Some(application) = context.lookup_local::<application::ApplicationContract>() {
                 Some(application.upstream.clone())
@@ -209,8 +205,10 @@ impl PluginFactory for ServeFactory {
                     Some(&assets_dir),
                     None,
                     false,
+                    lifetime.child_token(),
                 ) {
                     Ok(Some(handler)) => {
+                        module_graph = Some(handler.graph_owner());
                         let in_proc = rsi_api_http::ApplicationUpstream::in_process(
                             handler,
                             workbench::WorkbenchDocumentHandler::route_prefixes(),
@@ -261,6 +259,11 @@ impl PluginFactory for ServeFactory {
                 }),
             )?;
             Some(routes)
+        };
+        let context = if self.web_assets {
+            web::prepare(&mut plan, context, module_graph).await?
+        } else {
+            context
         };
         let factory: Arc<dyn PluginFactory> = if let Some(web) = &self.local_web {
             let options = web.options().map_err(|error| self.failure(error))?;

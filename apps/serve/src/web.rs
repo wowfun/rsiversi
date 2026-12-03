@@ -157,11 +157,16 @@ mod tests {
 pub(super) async fn prepare(
     plan: &mut ActivationPlan,
     context: Context,
+    modules: Option<(
+        Arc<rsi_web_assets::WebModuleGraph>,
+        rsi_api_protocol::ProtocolDescriptor,
+    )>,
 ) -> rsi_meta::Result<Context> {
     let factory = WebApiFactory {
         service: plan.local::<ApiDispatchContract>()?,
         description: plan.local::<ConnectionDescriptionContract>()?,
         assets: plan.local::<WebAssetControlContract>()?,
+        modules,
     };
     let context = context.isolate_local_fresh::<ApiDispatchContract>()?.0;
     let child = context
@@ -191,6 +196,10 @@ pub(super) struct WebApiFactory {
     pub service: Arc<dyn ApiDispatch>,
     pub description: Arc<rsi_api_protocol::ConnectionDescription>,
     pub assets: Arc<rsi_web_assets::WebAssetControl>,
+    pub modules: Option<(
+        Arc<rsi_web_assets::WebModuleGraph>,
+        rsi_api_protocol::ProtocolDescriptor,
+    )>,
 }
 #[async_trait]
 impl PluginFactory for WebApiFactory {
@@ -217,8 +226,13 @@ impl PluginFactory for WebApiFactory {
                 })
             }),
         )?;
-        let assets = WebAssetsApi::register(registry.as_ref(), execution, self.assets.clone())
-            .map_err(failure)?;
+        let assets = WebAssetsApi::register(
+            registry.as_ref(),
+            execution,
+            self.assets.clone(),
+            self.modules.clone(),
+        )
+        .map_err(failure)?;
         plan.defer(
             "join Serve Web asset leases",
             Box::new(move || {

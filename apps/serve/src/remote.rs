@@ -340,20 +340,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn package_creation_allows_bounded_full_verification() {
+    fn package_and_directory_creation_share_thirty_second_readiness_deadline() {
         assert_eq!(
             readiness_deadline(&Command::Launch {
                 port: None,
                 assets: None
             }),
-            Duration::from_mins(5)
+            Duration::from_secs(30)
         );
         assert_eq!(
             readiness_deadline(&Command::Launch {
                 port: None,
                 assets: Some(Assets::default())
             }),
-            Duration::from_mins(5)
+            Duration::from_secs(30)
         );
         assert_eq!(
             readiness_deadline(&Command::Launch {

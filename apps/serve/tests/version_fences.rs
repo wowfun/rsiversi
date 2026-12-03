@@ -151,8 +151,8 @@ fn write_web_bundle_dir(dir: &Path, bridge_version: u32) {
     std::fs::write(dir.join("rsi-build.json"), receipt).unwrap();
 }
 
-fn install_legacy_v3_web_package(paths: &HostPaths, scratch: &Path) {
-    let pkg_src = scratch.join("legacy-v3-web");
+fn install_legacy_v4_web_package(paths: &HostPaths, scratch: &Path) {
+    let pkg_src = scratch.join("legacy-v4-web");
     let assets_dir = pkg_src.join("assets");
     write_web_bundle_dir(&assets_dir, 6);
     #[cfg(unix)]
@@ -191,7 +191,7 @@ fn install_legacy_v3_web_package(paths: &HostPaths, scratch: &Path) {
         exports,
         requires: vec![Interface {
             name: "rsi-web-assets-api".into(),
-            version: 3,
+            version: 4,
         }],
     };
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
@@ -206,7 +206,7 @@ fn install_legacy_v3_web_package(paths: &HostPaths, scratch: &Path) {
             &[],
             &[Interface {
                 name: "rsi-web-assets-api".into(),
-                version: 3,
+                version: 4,
             }],
             "portable",
         )
@@ -234,7 +234,7 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
         }
     }
     let paths = HostPaths::new(config, data, state, cache, scratch).unwrap();
-    install_legacy_v3_web_package(&paths, temp.path());
+    install_legacy_v4_web_package(&paths, temp.path());
 
     let sh_paths = ServiceHostPaths::from_host_paths(&paths).unwrap();
     #[cfg(unix)]
@@ -320,7 +320,7 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
         .unwrap()
         .expect("active host owner");
 
-    // 1. Pre-upgrade `rsi-web-assets-api` v3 package is rejected BEFORE HTTP Listener Ready with reinstall diagnostic!
+    // 1. Pre-upgrade `rsi-web-assets-api` v4 package is rejected BEFORE HTTP Listener Ready with reinstall diagnostic!
     let msg1 = rsi_serve::request_listener(
         &owner,
         Command::Launch {
@@ -335,7 +335,7 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     .unwrap_err();
     assert!(
         msg1.contains("reinstall the web package"),
-        "expected reinstall diagnostic for legacy v3 web package, got: {msg1}"
+        "expected reinstall diagnostic for legacy v4 web package, got: {msg1}"
     );
 
     // 2. Legacy `rsi.web.control` v4 client is rejected BEFORE starting any listener!
@@ -1145,6 +1145,49 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
             && doc_after.contains("ext.live")
             && doc_after.contains(r#""reload_required":false"#),
         "after Command::Refresh, /document/ must serve ext.live in WebModuleGraph with reload_required=false: {doc_after}"
+    );
+
+    // Verify legacy `rsi-web-assets-api` v4 caller is rejected with `protocol_mismatch` (409)!
+    let mut desc_sock = tokio::net::TcpStream::connect(web_addr).await.unwrap();
+    desc_sock
+        .write_all(
+            format!(
+                "POST /api/v2/rsi-api-protocol/6/connection/describe/1/read HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nCookie: {cookie}\r\nx-rsi-csrf: 1\r\nx-rsi-wire-version: 2\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{{\"wire_version\":2}}",
+                web_addr.port(),
+                web_addr.port()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut desc_raw = Vec::new();
+    desc_sock.read_to_end(&mut desc_raw).await.unwrap();
+    let desc_body = String::from_utf8_lossy(&desc_raw);
+    let epoch_json: serde_json::Value =
+        serde_json::from_str(desc_body.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let host_epoch_hex = epoch_json["host_epoch"].as_str().unwrap();
+
+    let v4_body = br#"{"application":"0123456789abcdef0123456789abcdef","revision":"0000000000000000000000000000000000000000000000000000000000000000","accept":false}"#;
+    let mut v4_sock = tokio::net::TcpStream::connect(web_addr).await.unwrap();
+    v4_sock
+        .write_all(
+            format!(
+                "POST /api/v2/rsi-web-assets-api/4/web-assets/commit-modules/1/mutation HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nCookie: {cookie}\r\nx-rsi-csrf: 1\r\nx-rsi-wire-version: 2\r\nx-rsi-host-epoch: {host_epoch_hex}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                web_addr.port(),
+                web_addr.port(),
+                v4_body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    v4_sock.write_all(v4_body).await.unwrap();
+    let mut v4_raw = Vec::new();
+    v4_sock.read_to_end(&mut v4_raw).await.unwrap();
+    let v4_str = String::from_utf8_lossy(&v4_raw);
+    assert!(
+        v4_str.contains("protocol_mismatch"),
+        "legacy rsi-web-assets-api v4 caller must receive protocol_mismatch, got: {v4_str}"
     );
 
     drop(web_stream);

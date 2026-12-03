@@ -511,6 +511,7 @@ impl Manager {
                 directory.as_deref(),
                 package.clone(),
                 false,
+                lifetime.child_token(),
             ) {
                 Ok(Some(handler)) => {
                     workbench_handler = Some(Arc::clone(&handler));
@@ -553,6 +554,7 @@ impl Manager {
             upstream = Some(routes);
             gateway_lifetime = Some(lifetime);
         }
+        let module_graph = workbench_handler.as_ref().map(|h| h.graph_owner());
         let fiber = context
             .apply(
                 linked(
@@ -560,6 +562,7 @@ impl Manager {
                     Arc::new(ListenerFactory {
                         upstream,
                         directory,
+                        module_graph,
                         _package: package.clone(),
                         tickets: tickets.clone(),
                         port,
@@ -744,6 +747,10 @@ pub(super) fn linked(id: &str, factory: Arc<dyn PluginFactory>) -> ResolvedFacto
 struct ListenerFactory {
     upstream: Option<Arc<rsi_api_http::ApplicationRoutes>>,
     directory: Option<PathBuf>,
+    module_graph: Option<(
+        Arc<rsi_web_assets::WebModuleGraph>,
+        rsi_api_protocol::ProtocolDescriptor,
+    )>,
     _package: Option<Arc<rsi_packages::PackageLease>>,
     tickets: Option<Arc<crate::tickets::Tickets>>,
     port: Option<u16>,
@@ -778,6 +785,7 @@ impl PluginFactory for ListenerFactory {
                 service: plan.local::<ApiDispatchContract>()?,
                 description: plan.local::<ConnectionDescriptionContract>()?,
                 assets,
+                modules: self.module_graph.clone(),
             };
             context = context.isolate_local_fresh::<ApiDispatchContract>()?.0;
             apply(

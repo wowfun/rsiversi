@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  GovernedModuleLoader,
+  WEB_ASSETS_COMMIT_MODULES_PATH,
+  WEB_ASSETS_OBSERVE_MODULES_PATH,
+} from "../src/kernel/module-loader.ts";
+import { MuxCallError } from "../src/kernel/mux-client.ts";
+import { SlotRegistry } from "../src/kernel/slots.ts";
+
+const DIGEST_A = "a".repeat(64);
+const DIGEST_B = "b".repeat(64);
+const DIGEST_C = "c".repeat(64);
+const CORE_1 = "1".repeat(64);
+const CORE_2 = "2".repeat(64);
+
+function makeManifest(revision, modules, overrides = {}) {
+  return {
+    revision,
+    core_sha256: CORE_1,
+    reload_required: false,
+    trusted_inline_styles: false,
+    desktop_bridge: { name: "rsi.desktop.bridge", version: 6 },
+    modules,
+    ...overrides,
+  };
+}
+
+test("GovernedModuleLoader FIFO-serializes concurrent manifests and preserves unchanged module_digest entries", async () => {
+  const slots = new SlotRegistry();
+  const orderLog = [];
+  let activateACount = 0;
+  let disposeACount = 0;
+
+  let releaseFirst;
+  let markEnteredFirst;
+  const enteredFirst = new Promise(resolve => {
+    markEnteredFirst = resolve;
+  });
+  const firstGate = new Promise(resolve => {
+    releaseFirst = resolve;
+  });
+
+  const loader = new GovernedModuleLoader(
+    { slots },
+    {
+      importer: async url => {
+        if (url.includes("/pkg.a/")) {
+          return {
+            activate: async ctx => {
+              orderLog.push("activate-a-start");
+              markEnteredFirst();
+              await firstGate;
+              activateACount += 1;
+              ctx.slots.register({
+                id: "btn-a",
+                slot: "conversation.composer.toolbar",
+                order: 1,
+                render() {},
+              });
+              orderLog.push("activate-a-end");
+              return () => {
+                disposeACount += 1;
+              };
+            },
+          };
+        }
+        return {
+          activate: ctx => {
+            orderLog.push("activate-b");
+            ctx.slots.register({
+              id: "btn-b",
+              slot: "conversation.composer.toolbar",
+              order: 2,
+              render() {},
+            });
+          },
+        };
+      },
+    },
+  );
+
+  const m1 = makeManifest(DIGEST_A, [
+    {
+      id: "pkg.a",
+      abi: "rsi-esm-v1",
+      entry_url: `/document/modules/${DIGEST_A}/pkg.a/index.js`,
+      entry_sha256: DIGEST_A,
+      module_digest: DIGEST_A,
+      style_urls: [],
+    },
+  ]);
+  const m2 = makeManifest(DIGEST_B, [
+    {
+      id: "pkg.a",
+      abi: "rsi-esm-v1",
+      // entry_url embeds the new generation revision DIGEST_B, while module_digest stays DIGEST_A!
+      entry_url: `/document/modules/${DIGEST_B}/pkg.a/index.js`,
+      entry_sha256: DIGEST_A,
+      module_digest: DIGEST_A,
+      style_urls: [],
+    },
+    {
+      id: "pkg.b",
+      abi: "rsi-esm-v1",
+      entry_url: `/document/modules/${DIGEST_B}/pkg.b/index.js`,
+      entry_sha256: DIGEST_B,
+      module_digest: DIGEST_B,
+      style_urls: [],
+    },
+  ]);
+
+  const p1 = loader.applyBootManifest(m1);
+  const p2 = loader.applyBootManifest(m2);
+  await enteredFirst;
+  await Promise.resolve();
+  assert.deepEqual(orderLog, ["activate-a-start"], "second manifest must wait in FIFO queue");
+
+  releaseFirst();
+  await Promise.all([p1, p2]);
+
+  assert.deepEqual(orderLog, ["activate-a-start", "activate-a-end", "activate-b"]);
+  assert.equal(activateACount, 1, "unchanged module_digest must NOT re-import or re-activate pkg.a");
+  assert.equal(disposeACount, 0, "unchanged module_digest must NOT dispose pkg.a");
+  assert.deepEqual(
+    slots.contributionsFor("conversation.composer.toolbar").map(c => c.id),
+    ["btn-a", "btn-b"],
+  );
+});
+
+test("GovernedModuleLoader rolls back register-then-throw slots and stylesheets before commit-modules(accept: false)", async () => {
+  const origDoc = globalThis.document;
+  const headLinks = [];
+  globalThis.document = {
+    head: {
+      appendChild(el) {
+        headLinks.push(el);
+      },
+    },
+    createElement(tag) {
+      const el = {
+        tagName: tag.toUpperCase(),
+        rel: "",
+        href: "",
+        remove() {
+          const idx = headLinks.indexOf(el);
+          if (idx >= 0) headLinks.splice(idx, 1);
+        },
+      };
+      return el;
+    },
+  };
+
+  try {
+    const slots = new SlotRegistry();
+    const loader = new GovernedModuleLoader(
+      { slots },
+      {
+        importer: async url => {
+          if (url.includes("/pkg.good/")) {
+            return {
+              activate: ctx => {
+                ctx.slots.register({
+                  id: "good-tab",
+                  slot: "sidebar.right.tab",
+                  order: 1,
+                  title: "Good",
+                  render() {},
+                });
+              },
+            };
+          }
+          return {
+            activate: ctx => {
+              ctx.slots.register({
+                id: "broken-tab",
+                slot: "sidebar.right.tab",
+                order: 2,
+                title: "Broken",
+                render() {},
+              });
+              throw new Error("boom after partial slot registration");
+            },
+          };
+        },
+      },
+    );
+
+    const goodManifest = makeManifest(DIGEST_A, [
+      {
+        id: "pkg.good",
+        abi: "rsi-esm-v1",
+        entry_url: `/document/modules/${DIGEST_A}/pkg.good/index.js`,
+        entry_sha256: DIGEST_A,
+        module_digest: DIGEST_A,
+        style_urls: [`/document/modules/${DIGEST_A}/pkg.good/style.css`],
+      },
+    ]);
+    await loader.applyBootManifest(goodManifest);
+    assert.equal(headLinks.length, 1);
+    assert.deepEqual(
+      slots.contributionsFor("sidebar.right.tab").map(c => c.id),
+      ["good-tab"],
+    );
+
+    // Wire mock MuxClient for live observe-modules/1 + commit-modules/1!
+    let subscribedPayload = null;
+    let streamHandlers = null;
+    const commits = [];
+    let reloads = 0;
+    const fakeMux = {
+      connected: true,
+      onStatusChange() {
+        return () => {};
+      },
+      subscribe(path, payload, handlers) {
+        assert.equal(path, WEB_ASSETS_OBSERVE_MODULES_PATH);
+        subscribedPayload = payload;
+        streamHandlers = handlers;
+        return () => {};
+      },
+      async call(path, payload) {
+        assert.equal(path, WEB_ASSETS_COMMIT_MODULES_PATH);
+        commits.push(payload);
+        return true;
+      },
+    };
+
+    const stop = loader.startLiveObservation(fakeMux, () => {
+      reloads += 1;
+    });
+    assert.equal(subscribedPayload.displayed_revision, DIGEST_A);
+    assert.equal(subscribedPayload.displayed_core_sha256, CORE_1);
+
+    // Deliver broken Gen B (`register-then-throw`): must roll back `broken-tab` & broken CSS, keep `good-tab` & good CSS, and commit `accept: false`!
+    const badManifest = makeManifest(DIGEST_B, [
+      ...goodManifest.modules.map(m => ({
+        ...m,
+        entry_url: `/document/modules/${DIGEST_B}/pkg.good/index.js`,
+        style_urls: [`/document/modules/${DIGEST_B}/pkg.good/style.css`],
+      })),
+      {
+        id: "pkg.broken",
+        abi: "rsi-esm-v1",
+        entry_url: `/document/modules/${DIGEST_B}/pkg.broken/index.js`,
+        entry_sha256: DIGEST_B,
+        module_digest: DIGEST_B,
+        style_urls: [`/document/modules/${DIGEST_B}/pkg.broken/style.css`],
+      },
+    ]);
+    await streamHandlers.onItem({
+      revision: DIGEST_B,
+      core_sha256: CORE_1,
+      reload_required: false,
+      manifest: badManifest,
+    });
+
+    assert.equal(commits.length, 1);
+    assert.equal(commits[0].revision, DIGEST_B);
+    assert.equal(commits[0].accept, false);
+    assert.equal(loader.state.getSnapshot().revision, DIGEST_A);
+    assert.deepEqual(
+      slots.contributionsFor("sidebar.right.tab").map(c => c.id),
+      ["good-tab"],
+      "register-then-throw must discard candidate generation slots while preserving displayed slots",
+    );
+    assert.equal(headLinks.length, 1, "candidate <link> stylesheet must be removed on rollback");
+    assert.ok(headLinks[0].href.includes(DIGEST_A));
+
+    // Deliver stale/core-changed offer (`reload_required: true`) -> triggers clean reload without committing!
+    await streamHandlers.onItem({
+      revision: DIGEST_C,
+      core_sha256: CORE_2,
+      reload_required: true,
+      manifest: makeManifest(DIGEST_C, [], { core_sha256: CORE_2 }),
+    });
+    assert.equal(reloads, 1);
+
+    // Also verify `protocol_mismatch` error triggers reload!
+    const stop2 = loader.startLiveObservation(
+      {
+        ...fakeMux,
+        subscribe(_p, _pl, h) {
+          h.onError(new MuxCallError("api", "API failure: protocol_mismatch", { code: "protocol_mismatch" }));
+          return () => {};
+        },
+      },
+      () => {
+        reloads += 1;
+      },
+    );
+    assert.equal(reloads, 2);
+    stop();
+    stop2();
+  } finally {
+    globalThis.document = origDoc;
+  }
+});

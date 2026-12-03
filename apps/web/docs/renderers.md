@@ -2,17 +2,21 @@
 
 The `/document/` shell boots and hot-swaps client modules through
 [`WebModuleGraph`](../../../crates/rsi/web-assets/README.md) (`rsi-web-assets-api`
-v4) using the non-executing JSON manifest injected into
+v5) using the non-executing JSON manifest injected into
 `<script id="rsi-web-boot" type="application/json">` on initial load and live
-manifest transitions thereafter.
+leased `web-assets/observe-modules/1` / `web-assets/commit-modules/1` offers
+over `/api/v2/mux` thereafter.
 
 Only `HostProfileDocument`-enabled `web_module` exports enter the leased module
 graph under immutable `/document/modules/<revision>/<package>/<file>` URLs
 (`abi: "rsi-esm-v1"` or synchronous `abi: "rsi-cjs-v1"` with 3-argument CommonJS
-`factory(require, module, module.exports)` support). Activated modules receive a
-live `PluginClientContext` (`slots`, `controller`, `mux`, `bridge`) to mount UI
-into `SlotRegistry` outlets (`conversation.composer.toolbar`, `sidebar.right.tab`,
-and transcript/dock extensions). Adding, updating, or disabling `web_module`
-entries disposes module cleanup hooks and `<link rel="stylesheet">` tags in place
-without forcing a page reload; `reload_required: true` is reserved for document
-CSP (`trusted_inline_styles`) transitions.
+`factory(require, module, module.exports)` support). `GovernedModuleLoader`
+serializes `applyBootManifest` transitions in a FIFO queue, preserves already
+mounted modules whose `abi` and content `module_digest` are unchanged across
+generation revisions, and tags each candidate module activation with a fresh
+`pluginGenerationId` so any `register-then-throw` failure rolls back partial
+`SlotRegistry` contributions (`slots.discardGeneration`) and candidate
+`<link rel="stylesheet">` tags before sending `commit-modules(accept: false)`.
+Reconnecting observers send their `displayed_revision` and
+`displayed_core_sha256`; unretained stale revisions or `core_sha256` transitions
+(`trusted_inline_styles` or core workbench changes) trigger a clean reload.

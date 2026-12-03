@@ -86,7 +86,7 @@ fn install_web_module_package(
         exports,
         requires: vec![Interface {
             name: "rsi-web-assets-api".into(),
-            version: 4,
+            version: 5,
         }],
     };
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
@@ -100,7 +100,7 @@ fn install_web_module_package(
             &[],
             &[Interface {
                 name: "rsi-web-assets-api".into(),
-                version: 4,
+                version: 5,
             }],
             "portable",
         )
@@ -266,37 +266,25 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         !pub2.reload_required,
         "additive module activation must not require full page reload"
     );
-
-    // While lease1 is held, Gen 1 remains in `retiring` and a second leased retirement is rejected with Capacity!
-    let lease2 = graph.acquire_lease(&pub2.revision).unwrap();
-    assert!(
-        graph
-            .get_asset(&boot1.modules[0].entry_url)
-            .unwrap()
-            .is_some(),
-        "leased retiring generation must keep serving its versioned module URLs"
+    let boot2 = graph.boot_manifest(&bridge).unwrap();
+    assert_eq!(
+        boot1.core_sha256, boot2.core_sha256,
+        "core_sha256 must stay unchanged across module-only publications"
     );
-    let blocked_cand = graph
-        .stage_candidate(
-            &workbench,
-            Some(&store),
-            std::slice::from_ref(&spec_cjs),
-            false,
-        )
-        .unwrap();
-    assert!(matches!(
-        blocked_cand.publish(Some(&pub2.revision)),
-        Err(AssetError::Capacity)
-    ));
+    let boot2_enabled = boot2.modules.iter().find(|m| m.id == "pkg.enabled").unwrap();
+    assert_eq!(
+        boot1.modules[0].module_digest, boot2_enabled.module_digest,
+        "unchanged module must keep identical content module_digest even when entry_url revision changes"
+    );
+    assert_eq!(
+        boot1.modules[0].entry_sha256,
+        format!("{:x}", Sha256::digest(b"export function mount() { return 'enabled-v1'; }\n")),
+        "entry_sha256 must be pure content SHA-256 rather than an mtime stamp"
+    );
 
-    // Release Gen 1 lease; now `retiring` slot is free while `lease2` pins Gen 2 (`pkg.enabled` + `pkg.cjs`).
-    drop(lease1);
-
-    // 4. Disable `pkg.enabled` and uninstall it from PackageStore:
-    //    - Publishing Gen 3 keeps `reload_required == false` for live in-place hot-disposal!
-    //    - Changing `trusted_inline_styles` document CSP sets `reload_required == true`!
-    //    - While `lease2` is alive, `PackageStore::collect()` CANNOT reclaim `pkg.enabled`!
-    //    - Dropping `lease2` releases the `PackageLease` so `PackageStore::collect()` reclaims `pkg.enabled`!
+    // P1-6 two-predecessor retention:
+    // Tab A stays paused on Gen 1 (`lease1`), Tab B pauses on Gen 2 (`lease2`), and fast Tab C moves to Gen 3!
+    let lease2 = graph.acquire_lease(&pub2.revision).unwrap();
     let pub3 = graph
         .stage_candidate(
             &workbench,
@@ -311,13 +299,90 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         !pub3.reload_required,
         "disabling a web_module hot-disposes in place without requiring full page reload"
     );
+    let lease3 = graph.acquire_lease(&pub3.revision).unwrap();
+    assert!(
+        graph.has_retained_revision(&pub1.revision)
+            && graph.has_retained_revision(&pub2.revision)
+            && graph.has_retained_revision(&pub3.revision),
+        "current + 2 leased retiring generations must all remain retained simultaneously"
+    );
+    assert!(
+        graph
+            .get_asset(&boot1.modules[0].entry_url)
+            .unwrap()
+            .is_some()
+            && graph
+                .get_asset(&boot2.modules[1].entry_url)
+                .unwrap()
+                .is_some(),
+        "both leased retiring generations must keep serving their versioned module URLs"
+    );
 
+    // While 2 retiring generations (`lease1` and `lease2`) AND `current` (`lease3`) are leased,
+    // a 3rd leased retirement (Gen 4) is rejected with Capacity while keeping all 3 readable!
+    let spec_cjs_cfg = EnabledWebModuleSpec {
+        config: Some(json!({"fast": true})),
+        ..spec_cjs.clone()
+    };
+    let blocked_cand = graph
+        .stage_candidate(
+            &workbench,
+            Some(&store),
+            std::slice::from_ref(&spec_cjs_cfg),
+            false,
+        )
+        .unwrap();
+    assert!(matches!(
+        blocked_cand.publish(Some(&pub3.revision)),
+        Err(AssetError::Capacity)
+    ));
+    assert_eq!(graph.current().unwrap().revision(), pub3.revision);
+
+    // Dropping Tab A's lease (`lease1`) frees 1 retiring slot and fires `lease_released`!
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let notify = graph.lease_released();
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), &mut notified)
+                .await
+                .is_err()
+        );
+        drop(lease1);
+        tokio::time::timeout(std::time::Duration::from_millis(200), notified)
+            .await
+            .expect("dropping the last lease on a retiring generation must notify lease_released waiters");
+    });
+    assert!(
+        !graph.has_retained_revision(&pub1.revision),
+        "unleased Gen 1 must no longer report retained"
+    );
+
+    // Now Gen 4 publishes cleanly while `lease2` (Gen 2) and `lease3` (Gen 3) occupy the 2 retiring slots!
+    let pub4 = graph
+        .stage_candidate(
+            &workbench,
+            Some(&store),
+            std::slice::from_ref(&spec_cjs_cfg),
+            false,
+        )
+        .unwrap()
+        .publish(Some(&pub3.revision))
+        .unwrap();
+    assert!(!pub4.reload_required);
+
+    // While `lease2` (Gen 2) is alive in `retiring`, `PackageStore::collect()` CANNOT reclaim `pkg.enabled`!
     store.uninstall(&["pkg.enabled".into()]).unwrap();
     assert!(
         store.collect().unwrap().is_empty(),
         "PackageStore GC must not collect pkg.enabled while Gen 2 lease is held in retiring"
     );
     drop(lease2);
+    drop(lease3);
     assert_eq!(
         store.collect().unwrap(),
         vec![enabled_digest],
@@ -395,7 +460,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         exports,
         requires: vec![Interface {
             name: "rsi-web-assets-api".into(),
-            version: 4,
+            version: 5,
         }],
     };
     store
@@ -408,7 +473,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
             &[],
             &[Interface {
                 name: "rsi-web-assets-api".into(),
-                version: 4,
+                version: 5,
             }],
             "portable",
         )
@@ -466,7 +531,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         exports: mod_exports,
         requires: vec![Interface {
             name: "rsi-web-assets-api".into(),
-            version: 4,
+            version: 5,
         }],
     };
     store
@@ -479,7 +544,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
             &[],
             &[Interface {
                 name: "rsi-web-assets-api".into(),
-                version: 4,
+                version: 5,
             }],
             "portable",
         )

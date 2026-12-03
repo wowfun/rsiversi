@@ -12,15 +12,19 @@ export async function bootOwnedWorkbench(): Promise<void> {
   await mounted.controller.initialize();
 
   const bootManifest = readBootManifestFromDocument(document);
+  const loader = new GovernedModuleLoader({
+    slots: mounted.slots,
+    controller: mounted.controller,
+    mux: mounted.controller.mux,
+    bridge: mounted.bridge,
+  });
   if (bootManifest) {
-    const loader = new GovernedModuleLoader({
-      slots: mounted.slots,
-      controller: mounted.controller,
-      mux: mounted.controller.mux,
-      bridge: mounted.bridge,
-    });
     await loader.applyBootManifest(bootManifest);
   }
+  const stopModuleObservation = loader.startLiveObservation(mounted.controller.mux);
+  mounted.bridge.onBeforeClose(async () => {
+    stopModuleObservation();
+  });
 }
 
 if (typeof document !== "undefined" && typeof window !== "undefined") {

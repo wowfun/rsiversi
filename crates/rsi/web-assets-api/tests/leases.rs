@@ -5,8 +5,12 @@ use rsi_api_protocol::{
     ApiDispatch as _, ApiError, ApiOutput, ApiStream, AuthenticatedDevice, CallOrigin, DeviceId,
 };
 use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
-use rsi_web_assets::{WebAssetControl, WebAssetControlContract, WebAssetsFactory};
-use rsi_web_assets_api::{Commit, Observe, Offer, WebAssetsApi};
+use rsi_web_assets::{
+    WebAssetControl, WebAssetControlContract, WebAssetsFactory, WebModuleGraph, WorkbenchSource,
+};
+use rsi_web_assets_api::{
+    Commit, CommitModules, ModuleGraphOffer, Observe, ObserveModules, Offer, WebAssetsApi,
+};
 use sha2::{Digest as _, Sha256};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -46,11 +50,25 @@ struct Fixture {
     registry: ApiRegistry,
     api: WebAssetsApi,
     assets: Arc<WebAssetControl>,
+    graph: Arc<WebModuleGraph>,
 }
 impl Fixture {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let files = bundle(&root.path().join("a"), b'a');
+        let doc_dir = root.path().join("doc");
+        std::fs::create_dir_all(&doc_dir).unwrap();
+        std::fs::write(doc_dir.join("index.html"), b"<!doctype html><html><head></head><body>v1</body></html>").unwrap();
+        let graph = Arc::new(WebModuleGraph::new());
+        graph
+            .stage_workbench(WorkbenchSource::Directory(&doc_dir), None, &[], false)
+            .unwrap()
+            .publish(None)
+            .unwrap();
+        let bridge = rsi_api_protocol::ProtocolDescriptor {
+            name: "rsi.desktop.bridge".into(),
+            version: 6,
+        };
         let runtime = Runtime::default();
         let plugin = runtime
             .root()
@@ -71,15 +89,35 @@ impl Fixture {
             .lookup_local::<WebAssetControlContract>()
             .unwrap();
         let registry = ApiRegistry::new(runtime.execution().clone());
-        let api =
-            WebAssetsApi::register(&registry, runtime.execution().clone(), assets.clone()).unwrap();
+        let api = WebAssetsApi::register(
+            &registry,
+            runtime.execution().clone(),
+            assets.clone(),
+            Some((graph.clone(), bridge)),
+        )
+        .unwrap();
         Self {
             root,
             runtime,
             registry,
             api,
             assets,
+            graph,
         }
+    }
+    fn call_spec(
+        &self,
+        index: usize,
+        origin: CallOrigin,
+        input: &impl serde::Serialize,
+    ) -> BoxFuture<'static, rsi_api_protocol::Result<ApiOutput>> {
+        let spec = &rsi_web_assets_api::operations()[index];
+        let invocation = self.registry.admit(&spec.call(), origin).unwrap();
+        let bytes = invocation
+            .input_budget()
+            .encode(input, spec.maximum_request_bytes)
+            .unwrap();
+        invocation.invoke(bytes)
     }
     fn call(
         &self,
@@ -87,13 +125,7 @@ impl Fixture {
         origin: CallOrigin,
         input: &impl serde::Serialize,
     ) -> BoxFuture<'static, rsi_api_protocol::Result<ApiOutput>> {
-        let spec = &rsi_web_assets_api::operations()[usize::from(commit)];
-        let invocation = self.registry.admit(&spec.call(), origin).unwrap();
-        let bytes = invocation
-            .input_budget()
-            .encode(input, spec.maximum_request_bytes)
-            .unwrap();
-        invocation.invoke(bytes)
+        self.call_spec(usize::from(commit), origin, input)
     }
     async fn observe(&self, origin: CallOrigin, application: &str) -> ApiStream {
         let ApiOutput::Stream(stream) = self
@@ -295,5 +327,173 @@ async fn publications_coalesce_while_the_first_offer_is_waiting_for_dom_commit()
     fixture.commit(origin, &a.revision, true).await.unwrap();
     assert_eq!(next(&mut stream).await.revision, b);
     drop(stream);
+    fixture.close().await;
+}
+
+async fn next_module_offer(stream: &mut ApiStream) -> ModuleGraphOffer {
+    let message = tokio::time::timeout(Duration::from_secs(3), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let offer: ModuleGraphOffer = serde_json::from_slice(message.json.as_bytes()).unwrap();
+    offer.validate().unwrap();
+    offer
+}
+
+#[tokio::test]
+async fn module_graph_observation_pins_displayed_rolls_back_failed_mounts_and_reloads_stale_reconnects()
+ {
+    let fixture = Fixture::new().await;
+    let origin = device(9);
+    let gen1 = fixture.graph.current().unwrap();
+    let rev1 = gen1.revision().to_owned();
+    let core1 = gen1.core_sha256().to_owned();
+
+    // 1. Connecting with `displayed_revision == current` pins `rev1` immediately without emitting a redundant offer.
+    let ApiOutput::Stream(mut stream) = fixture
+        .call_spec(
+            2,
+            origin.clone(),
+            &ObserveModules {
+                application: APPLICATION.into(),
+                displayed_revision: Some(rev1.clone()),
+                displayed_core_sha256: Some(core1.clone()),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected module stream");
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), stream.next())
+            .await
+            .is_err(),
+        "already-displayed current revision must not emit a redundant offer"
+    );
+
+    // 2. Publish Gen 2 with `trusted_inline_styles = true` -> changes `core_sha256`, so offer has `reload_required = true`;
+    //    rejecting (`accept = false`) preserves `rev1` in `displayed`!
+    let doc_dir = fixture.root.path().join("doc");
+    let pub2 = fixture
+        .graph
+        .stage_workbench(WorkbenchSource::Directory(&doc_dir), None, &[], true)
+        .unwrap()
+        .publish(Some(&rev1))
+        .unwrap();
+    let offer2 = next_module_offer(&mut stream).await;
+    assert_eq!(offer2.revision, pub2.revision);
+    assert!(offer2.reload_required);
+    assert!(
+        fixture.graph.has_retained_revision(&rev1),
+        "displayed rev1 must stay leased in retiring while offer2 is pending"
+    );
+    fixture
+        .call_spec(
+            3,
+            origin.clone(),
+            &CommitModules {
+                application: APPLICATION.into(),
+                revision: offer2.revision.clone(),
+                accept: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture.graph.has_retained_revision(&rev1),
+        "rejecting offer2 must retain rev1 as displayed"
+    );
+
+    // 3. Publish Gen 3 back to `trusted_inline_styles = false` + extra workbench CSS (`core3 != core1`) and accept;
+    //    accepting releases `rev1`!
+    std::fs::write(doc_dir.join("extra.css"), b"body{margin:0}").unwrap();
+    let pub3 = fixture
+        .graph
+        .stage_workbench(WorkbenchSource::Directory(&doc_dir), None, &[], false)
+        .unwrap()
+        .publish(Some(&pub2.revision))
+        .unwrap();
+    let offer3 = next_module_offer(&mut stream).await;
+    assert_eq!(offer3.revision, pub3.revision);
+    assert!(offer3.reload_required);
+    fixture
+        .call_spec(
+            3,
+            origin.clone(),
+            &CommitModules {
+                application: APPLICATION.into(),
+                revision: offer3.revision.clone(),
+                accept: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        !fixture.graph.has_retained_revision(&rev1),
+        "accepting offer3 must release retiring rev1 lease"
+    );
+    drop(stream);
+
+    // 4. Reconnecting observer presenting now-unretained `rev1` immediately receives `reload_required: true`!
+    let ApiOutput::Stream(mut stale_stream) = fixture
+        .call_spec(
+            2,
+            device(10),
+            &ObserveModules {
+                application: APPLICATION.into(),
+                displayed_revision: Some(rev1),
+                displayed_core_sha256: Some(pub3.core_sha256),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected module stream");
+    };
+    let stale_offer = next_module_offer(&mut stale_stream).await;
+    assert_eq!(stale_offer.revision, pub3.revision);
+    assert!(
+        stale_offer.reload_required,
+        "reconnecting with unleased stale revision must immediately receive reload_required = true"
+    );
+    drop(stale_stream);
+
+    // 5. Enforce 16-slot concurrent `observe-modules/1` cap per listener!
+    let mut mod_streams = Vec::new();
+    for idx in 0..16 {
+        let ApiOutput::Stream(s) = fixture
+            .call_spec(
+                2,
+                device(30 + idx),
+                &ObserveModules {
+                    application: APPLICATION.into(),
+                    displayed_revision: None,
+                    displayed_core_sha256: None,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        mod_streams.push(s);
+    }
+    assert!(matches!(
+        fixture
+            .call_spec(
+                2,
+                device(99),
+                &ObserveModules {
+                    application: APPLICATION.into(),
+                    displayed_revision: None,
+                    displayed_core_sha256: None,
+                },
+            )
+            .await,
+        Err(ApiError::Capacity)
+    ));
+    drop(mod_streams);
     fixture.close().await;
 }

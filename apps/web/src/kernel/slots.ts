@@ -17,15 +17,43 @@ export interface SlotRenderContext {
   props?: Record<string, unknown>;
 }
 
-export type SlotRenderer = (container: HTMLElement, context: SlotRenderContext) => void | (() => void);
+export type SlotRenderer = (
+  container: HTMLElement,
+  context: SlotRenderContext,
+) => void | (() => void);
 
 export interface RegisteredSlotContribution {
   id: string;
   slot: SlotName;
   pluginId: string;
+  pluginGenerationId?: string;
   order: number;
   title?: string;
   render: SlotRenderer;
+}
+
+export interface SlotRegistrar {
+  register(
+    contribution: Omit<RegisteredSlotContribution, "pluginId" | "pluginGenerationId"> & {
+      pluginId?: string;
+    },
+  ): () => void;
+}
+
+function contributionKey(c: RegisteredSlotContribution): string {
+  return `${c.pluginGenerationId ?? c.pluginId}\0${c.id}`;
+}
+
+function compareContributions(
+  a: RegisteredSlotContribution,
+  b: RegisteredSlotContribution,
+): number {
+  return (
+    a.order - b.order ||
+    a.pluginId.localeCompare(b.pluginId) ||
+    a.id.localeCompare(b.id) ||
+    (a.pluginGenerationId ?? "").localeCompare(b.pluginGenerationId ?? "")
+  );
 }
 
 export class SlotRegistry {
@@ -37,6 +65,10 @@ export class SlotRegistry {
     return this.#store;
   }
 
+  get activeSessionId(): string | null {
+    return this.#activeSessionId;
+  }
+
   setActiveSession(sessionId: string | null): void {
     if (this.#activeSessionId !== sessionId) {
       this.#activeSessionId = sessionId;
@@ -45,15 +77,36 @@ export class SlotRegistry {
   }
 
   register(contribution: RegisteredSlotContribution): () => void {
+    const normalized: RegisteredSlotContribution = {
+      ...contribution,
+      pluginGenerationId: contribution.pluginGenerationId ?? contribution.pluginId,
+    };
+    const key = contributionKey(normalized);
     this.#store.setState(prev => {
-      const filtered = prev.filter(c => c.id !== contribution.id);
-      return [...filtered, contribution].sort(
-        (a, b) => a.order - b.order || a.id.localeCompare(b.id),
-      );
+      const filtered = prev.filter(c => contributionKey(c) !== key);
+      return [...filtered, normalized].sort(compareContributions);
     });
     return () => {
-      this.#store.setState(prev => prev.filter(c => c.id !== contribution.id));
+      this.#store.setState(prev => prev.filter(c => contributionKey(c) !== key));
     };
+  }
+
+  forGeneration(pluginGenerationId: string, pluginId: string): SlotRegistrar {
+    return {
+      register: contribution =>
+        this.register({
+          ...contribution,
+          pluginId,
+          pluginGenerationId,
+        }),
+    };
+  }
+
+  discardGeneration(pluginGenerationId: string): void {
+    this.#store.setState(prev => {
+      const next = prev.filter(c => c.pluginGenerationId !== pluginGenerationId);
+      return next.length === prev.length ? prev : next;
+    });
   }
 
   contributionsFor(slot: SlotName): RegisteredSlotContribution[] {

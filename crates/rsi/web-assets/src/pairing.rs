@@ -139,13 +139,13 @@ impl ApplicationDiagnostic for PairedWebAssetsFactory {
 #[async_trait]
 impl PluginFactory for PairedWebAssetsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        let Some(family) = self.family else {
+            return Err(self.diagnosed(format!("Web bundle has no build family. {REBUILD}")));
+        };
         let mut config: Config = serde_json::from_value(desired.clone())
             .map_err(|_| self.diagnosed("invalid Web assets configuration"))?;
         config.validate().map_err(|e| self.diagnosed(e))?;
-        config.pairing = Some(match self.family {
-            Some(family) => Identity::Exact(family.to_owned()),
-            None => Identity::Internal,
-        });
+        config.pairing = Some(Identity::Exact(family.to_owned()));
         config.discover_renderers = desired.get("files").is_none();
         Ok(PreparedActivation::with_state(
             ConfigValue::Null,
@@ -169,7 +169,12 @@ pub(super) fn read(
     let failure = |detail: String| AssetError::Invalid(format!("Web bundle: {detail}. {REBUILD}"));
     let file = match open_file(directory, path, RECEIPT) {
         Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                && matches!(identity, Identity::Internal) =>
+        {
+            return Ok(None);
+        }
         Err(_) => return Err(failure(format!("missing or unreadable {RECEIPT}"))),
     };
     let info = file

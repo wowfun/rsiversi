@@ -3,8 +3,10 @@
 Renderer-neutral UI data has a named schema, explicit schema version, a renderer
 identity, bounded JSON model, displayed actions and source descriptors. A model
 may include a standard declarative view for renderers that support those elements.
-The model never chooses an executable module URL. Renderer manifests are admitted
-separately by the presentation owner. Nominal names contain 1–128 ASCII letters,
+The model never chooses an executable module URL. Renderer manifests and governed
+`WebBootManifest` module-graph entries (`WebModuleAbi`: `rsi-esm-v1` or
+`rsi-cjs-v1`, content `entry_sha256`, `module_digest`, and `core_sha256`) are
+admitted separately by the presentation and asset owners. Nominal names contain 1–128 ASCII letters,
 digits, dots, underscores or dashes; a leading dot is valid. Asset filenames
 separately exclude a leading dot.
 Declarative views, elements, bound views and surface descriptors reject unknown

@@ -12,11 +12,14 @@ use rsi_host::HostPaths;
 use rsi_meta::Context;
 use rsi_packages::{PackageLease, PackageStore};
 use rsi_plugin_host::{PluginHttpIngressContract, PluginWebModulesContract};
-use rsi_web_assets::{EnabledWebModuleSpec, WebModuleGraph, WorkbenchSource};
+use rsi_web_assets::{AssetError, EnabledWebModuleSpec, WebModuleGraph, WorkbenchSource};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +37,9 @@ pub(crate) struct WorkbenchDocumentHandler {
     desktop_bridge: ProtocolDescriptor,
     trusted_inline_styles: bool,
     input: Mutex<RetainedWorkbenchInput>,
+    retired: CancellationToken,
+    dirty_refresh: AtomicBool,
+    retry_running: AtomicBool,
 }
 
 fn read_directory_workbench_tree(dir: &Path) -> std::result::Result<Option<Vec<u8>>, String> {
@@ -71,6 +77,7 @@ impl WorkbenchDocumentHandler {
         assets_dir: Option<&Path>,
         package_lease: Option<Arc<PackageLease>>,
         trusted_inline_styles: bool,
+        retired: CancellationToken,
     ) -> std::result::Result<Option<Arc<Self>>, String> {
         let retained_input = if let Some(lease) = package_lease {
             if !lease.manifest().exports.contains_key("workbench") {
@@ -96,8 +103,16 @@ impl WorkbenchDocumentHandler {
             desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
             trusted_inline_styles,
             input: Mutex::new(retained_input),
+            retired,
+            dirty_refresh: AtomicBool::new(false),
+            retry_running: AtomicBool::new(false),
         });
-        handler.stage_and_publish(None)?;
+        match handler.stage_and_publish(None)? {
+            PublishAttempt::Published(_) => {}
+            PublishAttempt::DeferredCapacity => {
+                return Err("initial workbench publication exceeded capacity".into());
+            }
+        }
         handler
             .graph
             .render_document_html(&handler.desktop_bridge)
@@ -105,17 +120,75 @@ impl WorkbenchDocumentHandler {
         Ok(Some(handler))
     }
 
+    pub(crate) fn graph_owner(&self) -> (Arc<WebModuleGraph>, ProtocolDescriptor) {
+        (Arc::clone(&self.graph), self.desktop_bridge.clone())
+    }
+
     /// Re-stages and publishes the workbench and active `HostProfile` `web_module` exports,
-    /// returning `Ok(reload_required)`.
+    /// returning `Ok(reload_required)`. If 2 retiring generations are still leased (`Capacity`),
+    /// marks this handler dirty and auto-retries when a retiring lease drops.
     pub(crate) fn refresh(
-        &self,
+        self: &Arc<Self>,
         updated_lease: Option<Arc<PackageLease>>,
     ) -> std::result::Result<bool, String> {
-        let reload_required = self.stage_and_publish(updated_lease)?;
-        self.graph
-            .render_document_html(&self.desktop_bridge)
-            .map_err(|e| format!("render /document/ HTML after refresh: {e:?}"))?;
-        Ok(reload_required)
+        match self.stage_and_publish(updated_lease)? {
+            PublishAttempt::Published(reload_required) => {
+                self.dirty_refresh.store(false, Ordering::Release);
+                self.graph
+                    .render_document_html(&self.desktop_bridge)
+                    .map_err(|e| format!("render /document/ HTML after refresh: {e:?}"))?;
+                Ok(reload_required)
+            }
+            PublishAttempt::DeferredCapacity => {
+                self.schedule_capacity_retry();
+                Ok(false)
+            }
+        }
+    }
+
+    fn schedule_capacity_retry(self: &Arc<Self>) {
+        self.dirty_refresh.store(true, Ordering::Release);
+        if self.retry_running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let handler = Arc::clone(self);
+        let exec = self.context.runtime().execution().clone();
+        drop(exec.spawn(async move {
+            let notify = handler.graph.lease_released();
+            loop {
+                if !handler.dirty_refresh.load(Ordering::Acquire) {
+                    handler.retry_running.store(false, Ordering::Release);
+                    if !handler.dirty_refresh.load(Ordering::Acquire)
+                        || handler.retry_running.swap(true, Ordering::AcqRel)
+                    {
+                        break;
+                    }
+                }
+                let notified = notify.notified();
+                handler.dirty_refresh.store(false, Ordering::Release);
+                match handler.stage_and_publish(None) {
+                    Ok(PublishAttempt::Published(_)) => {
+                        let _ = handler.graph.render_document_html(&handler.desktop_bridge);
+                        continue;
+                    }
+                    Ok(PublishAttempt::DeferredCapacity) => {
+                        handler.dirty_refresh.store(true, Ordering::Release);
+                    }
+                    Err(_) => {
+                        handler.retry_running.store(false, Ordering::Release);
+                        break;
+                    }
+                }
+                tokio::select! {
+                    biased;
+                    () = handler.retired.cancelled() => {
+                        handler.retry_running.store(false, Ordering::Release);
+                        break;
+                    }
+                    () = notified => {}
+                }
+            }
+        }));
     }
 
     pub(crate) fn references_module_package(&self, package: &str) -> bool {
@@ -134,9 +207,16 @@ impl WorkbenchDocumentHandler {
     fn stage_and_publish(
         &self,
         updated_lease: Option<Arc<PackageLease>>,
-    ) -> std::result::Result<bool, String> {
+    ) -> std::result::Result<PublishAttempt, String> {
         let candidate_input = match updated_lease {
-            Some(lease) => RetainedWorkbenchInput::Package(lease),
+            Some(lease) => {
+                let next = RetainedWorkbenchInput::Package(lease);
+                *self
+                    .input
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
+                next
+            }
             None => self
                 .input
                 .lock()
@@ -174,24 +254,28 @@ impl WorkbenchDocumentHandler {
             }
         };
 
-        let published = self
-            .graph
-            .stage_workbench(
-                source,
-                store.as_ref(),
-                &enabled_specs,
-                self.trusted_inline_styles,
-            )
-            .map_err(|e| format!("stage workbench candidate: {e}"))?
-            .publish(expected_prev.as_deref())
-            .map_err(|e| format!("publish workbench candidate: {e}"))?;
+        let candidate = match self.graph.stage_workbench(
+            source,
+            store.as_ref(),
+            &enabled_specs,
+            self.trusted_inline_styles,
+        ) {
+            Ok(cand) => cand,
+            Err(AssetError::Capacity) => return Ok(PublishAttempt::DeferredCapacity),
+            Err(e) => return Err(format!("stage workbench candidate: {e}")),
+        };
 
-        *self
-            .input
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = candidate_input;
-        Ok(published.reload_required)
+        match candidate.publish(expected_prev.as_deref()) {
+            Ok(published) => Ok(PublishAttempt::Published(published.reload_required)),
+            Err(AssetError::Capacity) => Ok(PublishAttempt::DeferredCapacity),
+            Err(e) => Err(format!("publish workbench candidate: {e}")),
+        }
     }
+}
+
+enum PublishAttempt {
+    Published(bool),
+    DeferredCapacity,
 }
 
 /// `/plugins-http` forwarding handler attached when `/document/` is not served (API-only `Serve`).

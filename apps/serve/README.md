@@ -108,8 +108,13 @@ activation; forwarded headers never select that authority.
 
 After a source package is admitted, `Refresh` re-resolves that package for all
 live listeners using its export. Each listener stages a verified candidate and
-publishes renderer changes, retaining the new package lease. A changed bootstrap
-reports restart-required and leaves the old generation serving.
+publishes renderer changes, retaining the new package lease, and refreshes its
+listener-local `WebModuleGraph` (`rsi-web-assets-api` v5
+`web-assets/observe-modules/1` and `web-assets/commit-modules/1`). If two
+retiring `WebModuleGraph` generations are still leased (`AssetError::Capacity`),
+`WorkbenchDocumentHandler` marks the refresh pending and automatically retries
+when a retiring generation lease drops. A changed bootstrap reports
+restart-required and leaves the old generation serving.
 
 ## Embedded SDK listeners
 
