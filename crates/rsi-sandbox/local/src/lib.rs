@@ -893,6 +893,7 @@ fn stage_backend(
     source: &Path,
     temporary_root: &Path,
 ) -> Result<(SelectedBackend, tempfile::TempDir)> {
+    use std::io::{ErrorKind, Read as _, Write as _};
     std::fs::create_dir_all(temporary_root)
         .map_err(|error| SandboxError::Probe(error.to_string()))?;
     let directory = tempfile::Builder::new()
@@ -902,22 +903,28 @@ fn stage_backend(
     let staged = directory.path().join("wrapper");
     let mut source = open_candidate(source)?;
     let mut destination = create_staged_wrapper(&staged)?;
-    let copied = std::io::copy(
-        &mut std::io::Read::take(
-            &mut source,
-            u64::try_from(MAXIMUM_SANDBOX_WRAPPER_BYTES).expect("wrapper bound fits u64") + 1,
-        ),
-        &mut destination,
-    )
-    .map_err(|error| SandboxError::Probe(error.to_string()))?;
-    if copied > u64::try_from(MAXIMUM_SANDBOX_WRAPPER_BYTES).expect("wrapper bound fits u64") {
-        return Err(SandboxError::Probe(format!(
-            "sandbox wrapper exceeds {MAXIMUM_SANDBOX_WRAPPER_BYTES} bytes"
-        )));
+    let mut digest = Sha256::new();
+    let mut copied = 0;
+    let mut buffer = [0; 8192];
+    loop {
+        let len = match source.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(len) => len,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(SandboxError::Probe(error.to_string())),
+        };
+        copied += len;
+        if copied > MAXIMUM_SANDBOX_WRAPPER_BYTES {
+            return Err(SandboxError::Probe(format!(
+                "sandbox wrapper exceeds {MAXIMUM_SANDBOX_WRAPPER_BYTES} bytes"
+            )));
+        }
+        let chunk = &buffer[..len];
+        destination
+            .write_all(chunk)
+            .map_err(|error| SandboxError::Probe(error.to_string()))?;
+        digest.update(chunk);
     }
-    destination
-        .sync_all()
-        .map_err(|error| SandboxError::Probe(error.to_string()))?;
     drop(destination);
     #[cfg(unix)]
     {
@@ -925,11 +932,10 @@ fn stage_backend(
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o500))
             .map_err(|error| SandboxError::Probe(error.to_string()))?;
     }
-    let bytes = std::fs::read(&staged).map_err(|error| SandboxError::Probe(error.to_string()))?;
     let backend = SelectedBackend {
         kind,
         path: staged,
-        sha256: hex::encode(Sha256::digest(bytes)),
+        sha256: hex::encode(digest.finalize()),
     };
     Ok((backend, directory))
 }
@@ -1062,13 +1068,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let scratch = root.path().join("selected");
         let source = root.path().join("candidate");
-        std::fs::write(&source, b"staging fixture").unwrap();
+        let contents = b"staging fixture".repeat(1800);
+        std::fs::write(&source, &contents).unwrap();
         let (backend, lease) = stage_backend(BackendKind::Landlock, &source, &scratch).unwrap();
         assert_eq!(lease.path().parent(), Some(scratch.as_path()));
-        assert_eq!(
-            std::fs::read(&backend.path).unwrap(),
-            std::fs::read(source).unwrap()
-        );
+        std::fs::write(source, b"replacement").unwrap();
+        assert_eq!(std::fs::read(&backend.path).unwrap(), contents);
+        assert_eq!(backend.sha256, hex::encode(Sha256::digest(&contents)));
         let staged = lease.path().to_owned();
         drop(lease);
         assert!(!staged.exists());

@@ -86,8 +86,9 @@ identifies the staged wrapper bytes by SHA-256 rather than its temporary path.
 The Landlock backend is an external safe runner; the library uses no Unix
 pre-exec hooks. Its narrowly scoped Windows module owns documented native FFI.
 
-Each candidate is first copied into a generation-private temporary directory;
-the feature probe and every later plan execute that same owned copy. Replacement
+Each candidate is copied into a generation-private temporary directory. The
+copy computes its enforcement digest from the bytes written. The closed file
+is used by the feature probe and every later plan in that generation. Replacement
 of the configured source pathname during or after probing therefore cannot
 change the selected wrapper. Wrapper argv uses native `OsString` values so valid non-UTF-8 Unix
 program, cwd, and workspace paths are preserved rather than rewritten.
