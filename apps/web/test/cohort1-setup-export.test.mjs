@@ -495,6 +495,24 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
     model: { deployment: "deepseek", model: "m-256" },
     reasoning_effort: "high",
   });
+  assert.equal(
+    calls.filter(c => c.path.includes("settings/set_fields/1")).length,
+    0,
+    "session-scoped selectSessionModel must not overwrite global rsi.agent defaults",
+  );
+
+  // `turnModelOverride` clears on session switch (`R11`)!
+  controller.setTurnModelOverride({
+    model: { deployment: "deepseek", model: "m-001" },
+    reasoning_effort: "low",
+  });
+  assert.ok(controller.store.getSnapshot().turnModelOverride);
+  await controller.selectSession("sess_m2", "hk_m2");
+  assert.equal(
+    controller.store.getSnapshot().turnModelOverride,
+    null,
+    "switching sessions must clear turnModelOverride",
+  );
 
   // Ordinary submitPrompt sends `model: null, reasoning_effort: null` (inheriting Session selection)
   await controller.submitPrompt("Hello inherited model");
@@ -690,8 +708,192 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
       ["export_open", "export_write", "export_cancel"],
     );
     assert.equal(bridgeCalls[2].token, validToken);
+
+    // R15: Concurrent second Desktop export rejected in `export_open` must NOT cancel first export's active token!
+    bridgeCalls.length = 0;
+    let releaseFirstStream;
+    const firstStreamGate = new Promise(r => {
+      releaseFirstStream = r;
+    });
+    let openCalls = 0;
+    globalThis.window.__RSI_DESKTOP_INVOKE__ = async rawPayload => {
+      const parsed = JSON.parse(rawPayload);
+      bridgeCalls.push(parsed.operation);
+      if (parsed.operation.kind === "export_open") {
+        openCalls += 1;
+        if (openCalls === 1) return { token: validToken };
+        throw new Error("desktop export already in progress");
+      }
+      if (parsed.operation.kind === "export_write" && parsed.operation.event.type === "chunk") {
+        await firstStreamGate;
+      }
+      if (parsed.operation.kind === "export_finish") {
+        return { filename: "sess_exp.json", bytes: String(b1.length + b2.length) };
+      }
+      return null;
+    };
+    exportFrames = [
+      { type: "start", format: "json", filename: "sess_exp.json" },
+      { type: "chunk", offset: "0", text: part1 },
+      { type: "chunk", offset: String(b1.length), text: part2 },
+      { type: "complete", bytes: String(b1.length + b2.length), sha256: validDigest },
+    ];
+    const pFirst = controller.exportActiveSession("json");
+    await new Promise(r => setTimeout(r, 10));
+    const resBusySecond = await controller.exportActiveSession("json");
+    assert.equal(resBusySecond, null);
+    assert.equal(
+      bridgeCalls.some(op => op.kind === "export_cancel"),
+      false,
+      "busy second export must never cancel first export's active token",
+    );
+    releaseFirstStream();
+    const resFirst = await pFirst;
+    assert.equal(resFirst?.sha256, validDigest);
   } finally {
     globalThis.window = origWindow;
-    controller.dispose();
   }
+
+  // 5. Browser export offset/SHA-256 verification + >32 MiB streaming writable (`R9`)!
+  const nonDesktopController = new WorkbenchController(fakeMux);
+  nonDesktopController.store.setState(s => ({
+    ...s,
+    activeSessionId: "sess_exp",
+    activeHeaderKey: "hk_exp",
+  }));
+
+  // Tampered SHA-256 aborts writable without closing!
+  let badShaAborted = false;
+  let badShaClosed = false;
+  exportFrames = [
+    { type: "start", format: "markdown", filename: "tampered.md" },
+    { type: "chunk", offset: "0", text: part1 },
+    { type: "complete", bytes: String(b1.length), sha256: "0".repeat(64) },
+  ];
+  const badShaRes = await nonDesktopController.exportActiveSession("markdown", {
+    writable: {
+      write: async () => {},
+      close: async () => {
+        badShaClosed = true;
+      },
+      abort: async () => {
+        badShaAborted = true;
+      },
+    },
+  });
+  assert.equal(badShaRes, null);
+  assert.equal(badShaAborted, true);
+  assert.equal(badShaClosed, false);
+
+  // Non-contiguous chunk offset aborts writable without closing!
+  let badOffAborted = false;
+  exportFrames = [
+    { type: "start", format: "markdown", filename: "gap.md" },
+    { type: "chunk", offset: "5", text: part1 },
+  ];
+  const badOffRes = await nonDesktopController.exportActiveSession("markdown", {
+    writable: {
+      write: async () => {},
+      close: async () => {
+        throw new Error("must not close on bad offset");
+      },
+      abort: async () => {
+        badOffAborted = true;
+      },
+    },
+  });
+  assert.equal(badOffRes, null);
+  assert.equal(badOffAborted, true);
+
+  // >32 MiB (33 MiB) streaming export WITH `writable` succeeds using incremental `StreamingSha256`!
+  const chunkBuf = Buffer.from(oneMiB, "utf8");
+  const bigHasher = createHash("sha256");
+  for (let i = 0; i < 33; i += 1) bigHasher.update(chunkBuf);
+  const expected33Digest = bigHasher.digest("hex");
+  exportFrames = [
+    { type: "start", format: "json", filename: "streamed33.json" },
+    ...Array.from({ length: 33 }, (_, idx) => ({
+      type: "chunk",
+      offset: String(idx * 1024 * 1024),
+      text: oneMiB,
+    })),
+    {
+      type: "complete",
+      bytes: String(33 * 1024 * 1024),
+      sha256: expected33Digest,
+    },
+  ];
+  let streamedBytes = 0;
+  let streamedClosed = false;
+  const streamed33 = await nonDesktopController.exportActiveSession("json", {
+    writable: {
+      write: async bytes => {
+        streamedBytes += bytes.byteLength;
+      },
+      close: async () => {
+        streamedClosed = true;
+      },
+      abort: async () => {
+        throw new Error("valid 33 MiB stream must not abort");
+      },
+    },
+  });
+  assert.deepEqual(streamed33, {
+    format: "json",
+    filename: "streamed33.json",
+    bytes: 33 * 1024 * 1024,
+    sha256: expected33Digest,
+  });
+  assert.equal(streamedBytes, 33 * 1024 * 1024);
+  assert.equal(streamedClosed, true);
+
+  nonDesktopController.dispose();
+  controller.dispose();
+});
+
+test("outcome_unknown status reconciliation treats { target, body: null } envelopes as absent (`R11`)", async () => {
+  const mux = {
+    connected: false,
+    hostEpoch: "ep-r11",
+    deviceId: "dev-r11",
+    onStatusChange: () => () => {},
+    ensureHostEpoch: async () => "ep-r11",
+    connect: async () => {},
+    close: () => {},
+    subscribe: () => () => {},
+    callRaw: async (_path, req) => ({
+      jsonBytes: new TextEncoder().encode(JSON.stringify({ session_id: req.session_id })),
+      binaryBytes: new Uint8Array(0),
+    }),
+    call: async path => {
+      if (path.includes("session/commands/2")) {
+        return { body: { revision: { kind: "durable", control_seq: 3 }, commands: [] } };
+      }
+      if (path.includes("session/select-model/1") || path.includes("session/submit/7")) {
+        throw new MuxCallError("outcome_unknown", "transport dropped after dispatch");
+      }
+      if (path.includes("session/command-status/1") || path.includes("session/message-status/3")) {
+        return { target: { session_id: "sess_r11", header_key: "hk_r11" }, body: null };
+      }
+      return {};
+    },
+  };
+
+  const controller = new WorkbenchController(mux);
+  await controller.selectSession("sess_r11", "hk_r11");
+
+  const modelOk = await controller.selectSessionModel({
+    model: { deployment: "deepseek", model: "deepseek-chat" },
+    reasoning_effort: null,
+  });
+  assert.equal(modelOk, false, "{ target, body: null } must not report selectSessionModel success");
+  assert.equal(controller.store.getSnapshot().sessionModelSelection, null);
+
+  const subOutcome = await controller.submitPrompt("Unaccepted turn");
+  assert.equal(
+    subOutcome.restoreText,
+    "Unaccepted turn",
+    "{ target, body: null } must restore prompt text rather than falsely reporting acceptance",
+  );
+  controller.dispose();
 });

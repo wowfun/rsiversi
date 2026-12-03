@@ -41,8 +41,6 @@ export interface DockLayoutState {
   rightOpen: boolean;
   rightTab: RightDockTab;
   rightAutoOpenedByPlugin: boolean;
-  leftWidthPx: number;
-  rightWidthPx: number;
   isCompactViewport: boolean;
 }
 
@@ -53,8 +51,6 @@ export function createDockStore(initialViewportWidth = 1440) {
     rightOpen: false,
     rightTab: DEFAULT_RIGHT_DOCK_TAB,
     rightAutoOpenedByPlugin: false,
-    leftWidthPx: 260,
-    rightWidthPx: 360,
     isCompactViewport: compact,
   });
 

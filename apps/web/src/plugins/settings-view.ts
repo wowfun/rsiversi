@@ -27,6 +27,7 @@ interface ModelRowDraft {
 
 interface ProviderEditorDraft {
   editingExistingName: string | null;
+  baseDefinition: ManagedProviderWire | null;
   provider: ProviderKind;
   deployment: string;
   endpoint: string;
@@ -95,9 +96,12 @@ function hydrateDraftFromProvider(entry: ManagedProviderWire): ProviderEditorDra
       rows.push({ id: "", contextText: "128K", outputText: "8192", effortsText: "" });
     }
   }
+  const isExisting = Boolean(entry.config.language_models && Object.keys(rawModels).length > 0);
   return {
-    editingExistingName:
-      entry.config.language_models && Object.keys(rawModels).length > 0 ? deployment : null,
+    editingExistingName: isExisting ? deployment : null,
+    baseDefinition: isExisting
+      ? (JSON.parse(JSON.stringify(entry)) as ManagedProviderWire)
+      : null,
     provider: entry.provider,
     deployment,
     endpoint,
@@ -107,7 +111,7 @@ function hydrateDraftFromProvider(entry: ManagedProviderWire): ProviderEditorDra
     allowImageInput: Boolean(cfg.allow_image_input ?? false),
     openaiImage: Boolean(cfg.image ?? false),
     rows,
-    setAsDefault: true,
+    setAsDefault: !isExisting,
   };
 }
 
@@ -122,14 +126,26 @@ export function createSettingsDialogController(
   let editorOpen = false;
   let editorAutoOpenedOnce = false;
   let draft: ProviderEditorDraft | null = null;
+  let transientSecretDraft = "";
   let pendingDeleteDeployment: string | null = null;
   let localValidationError: string | null = null;
+  let dialogEl: HTMLElement | null = null;
+  let headingEl: HTMLElement | null = null;
+  let topCloseBtnEl: HTMLButtonElement | null = null;
+  let tabsBarEl: HTMLElement | null = null;
+  let panelEl: HTMLElement | null = null;
 
   const close = () => {
     if (!openState) return;
     openState = false;
+    transientSecretDraft = "";
     pendingDeleteDeployment = null;
     localValidationError = null;
+    dialogEl = null;
+    headingEl = null;
+    topCloseBtnEl = null;
+    tabsBarEl = null;
+    panelEl = null;
     backdropEl.hidden = true;
     backdropEl.replaceChildren();
     onAfterClose?.();
@@ -165,6 +181,19 @@ export function createSettingsDialogController(
     let firstModelId = "";
     const seenIds = new Set<string>();
 
+    const baseCfg =
+      d.baseDefinition && d.baseDefinition.provider === d.provider
+        ? (JSON.parse(JSON.stringify(d.baseDefinition.config ?? {})) as Record<string, unknown>)
+        : null;
+    const baseModels = ((baseCfg?.language_models ?? {}) as Record<
+      string,
+      Partial<LanguageModelLimitsWire>
+    >);
+    const baseEfforts = ((baseCfg?.reasoning_efforts ?? {}) as Record<
+      string,
+      { supported?: string[]; default?: string | null }
+    >);
+
     for (const row of d.rows) {
       const id = row.id.trim();
       if (!id) continue;
@@ -197,9 +226,15 @@ export function createSettingsDialogController(
           error: `Model "${id}" max output tokens must be a positive integer smaller than context (${formatCapacity(ctx)}).`,
         };
       }
+      const prevReserve = baseModels[id]?.default_output_reserve_tokens;
+      const preservedReserve =
+        typeof prevReserve === "number" && Number.isInteger(prevReserve) && prevReserve >= 1
+          ? Math.min(prevReserve, out)
+          : Math.min(4_096, out);
       languageModels[id] = {
+        ...baseModels[id],
         context_window_tokens: ctx,
-        default_output_reserve_tokens: Math.min(4_096, out),
+        default_output_reserve_tokens: preservedReserve,
         max_output_reserve_tokens: out,
       };
 
@@ -213,9 +248,22 @@ export function createSettingsDialogController(
         if (unique.length !== parts.length || unique.length > 16) {
           return { error: `Model "${id}" reasoning efforts must be 1..=16 unique IDs.` };
         }
+        const prevEff = baseEfforts[id];
+        let resolvedDefault: string | null;
+        if (prevEff && Object.prototype.hasOwnProperty.call(prevEff, "default")) {
+          if (prevEff.default === null) {
+            resolvedDefault = null;
+          } else if (typeof prevEff.default === "string" && unique.includes(prevEff.default)) {
+            resolvedDefault = prevEff.default;
+          } else {
+            resolvedDefault = unique.includes("off") ? "off" : (unique[0] ?? null);
+          }
+        } else {
+          resolvedDefault = unique.includes("off") ? "off" : (unique[0] ?? null);
+        }
         reasoningEfforts[id] = {
           supported: unique,
-          default: unique.includes("off") ? "off" : (unique[0] ?? null),
+          default: resolvedDefault,
         };
       }
     }
@@ -224,17 +272,18 @@ export function createSettingsDialogController(
       return { error: "Add at least one model ID before saving the provider." };
     }
 
-    const config: Record<string, unknown> = {
-      deployment,
-      endpoint,
-      credential: {
-        owner: PROVIDER_OWNER_BY_KIND[d.provider],
-        slot,
-      },
-      language_models: languageModels,
+    const config: Record<string, unknown> = baseCfg ? { ...baseCfg } : {};
+    config.deployment = deployment;
+    config.endpoint = endpoint;
+    config.credential = {
+      owner: PROVIDER_OWNER_BY_KIND[d.provider],
+      slot,
     };
+    config.language_models = languageModels;
     if (Object.keys(reasoningEfforts).length > 0) {
       config.reasoning_efforts = reasoningEfforts;
+    } else {
+      delete config.reasoning_efforts;
     }
     if (d.provider === "deepseek") {
       config.protocol = d.deepseekProtocol;
@@ -535,6 +584,7 @@ export function createSettingsDialogController(
       kindSelect.addEventListener("change", () => {
         const nextKind = kindSelect.value as ProviderKind;
         const fresh = buildNewProviderDefinition(nextKind, undefined, deployments);
+        transientSecretDraft = "";
         draft = hydrateDraftFromProvider(fresh);
         void controller.setup.checkCredentialStatus(draft.provider, draft.slot);
         rerender();
@@ -646,11 +696,15 @@ export function createSettingsDialogController(
       secretInput.autocomplete = "off";
       secretInput.spellcheck = false;
       secretInput.className = "rsi-input";
+      secretInput.value = transientSecretDraft;
       secretInput.placeholder = credReadOnly
         ? "Read-only credential store"
         : "sk-… (never echoed or retained)";
       secretInput.disabled = credReadOnly || Boolean(setupSnap.busyOperation);
       secretInput.setAttribute("aria-label", "API Key");
+      secretInput.addEventListener("input", () => {
+        transientSecretDraft = secretInput.value;
+      });
 
       const saveKeyBtn = doc.createElement("button");
       saveKeyBtn.type = "button";
@@ -661,6 +715,7 @@ export function createSettingsDialogController(
       saveKeyBtn.addEventListener("click", () => {
         const captured = secretInput.value;
         secretInput.value = "";
+        transientSecretDraft = "";
         localValidationError = null;
         void controller.setup.saveCredential(d.provider, d.slot || "default", captured);
       });
@@ -674,6 +729,7 @@ export function createSettingsDialogController(
       discoverBtn.addEventListener("click", () => {
         const transient = secretInput.value;
         secretInput.value = "";
+        transientSecretDraft = "";
         localValidationError = null;
         void controller.setup.discoverModels(
           {
@@ -695,6 +751,7 @@ export function createSettingsDialogController(
         unsetBtn.disabled = Boolean(setupSnap.busyOperation);
         unsetBtn.addEventListener("click", () => {
           secretInput.value = "";
+          transientSecretDraft = "";
           void controller.setup.unsetCredential(d.provider, d.slot || "default");
         });
         secretRow.appendChild(unsetBtn);
@@ -793,6 +850,7 @@ export function createSettingsDialogController(
         const outWrap = doc.createElement("div");
         outWrap.className = "rsi-inline-row";
         const outInput = doc.createElement("input");
+        outInput.id = `rsi-model-out-${idx}`;
         outInput.type = "text";
         outInput.className = "rsi-input";
         outInput.placeholder = "Max out (8192)";
@@ -807,6 +865,7 @@ export function createSettingsDialogController(
           const rmRowBtn = doc.createElement("button");
           rmRowBtn.type = "button";
           rmRowBtn.className = "rsi-btn-ghost";
+          rmRowBtn.dataset.action = `remove-model-row-${idx}`;
           rmRowBtn.textContent = "✕";
           rmRowBtn.setAttribute("aria-label", `Remove model row ${idx + 1}`);
           rmRowBtn.addEventListener("click", () => {
@@ -816,10 +875,17 @@ export function createSettingsDialogController(
           outWrap.appendChild(rmRowBtn);
         }
 
+        const outFieldWrap = doc.createElement("div");
+        outFieldWrap.className = "rsi-field";
+        const outLbl = doc.createElement("label");
+        outLbl.htmlFor = `rsi-model-out-${idx}`;
+        outLbl.textContent = idx === 0 ? "Max Output" : "";
+        outFieldWrap.append(outLbl, outWrap);
+
         rowGrid.append(
           makeField(doc, `rsi-model-id-${idx}`, idx === 0 ? "Model ID" : "", idInput),
           makeField(doc, `rsi-model-ctx-${idx}`, idx === 0 ? "Context" : "", ctxInput),
-          makeField(doc, `rsi-model-out-${idx}`, idx === 0 ? "Max Output" : "", outWrap),
+          outFieldWrap,
         );
         editorCard.appendChild(rowGrid);
       });
@@ -859,6 +925,7 @@ export function createSettingsDialogController(
           }
           const typedKey = secretInput.value;
           secretInput.value = "";
+          transientSecretDraft = "";
           if (typedKey.trim()) {
             const keySaved = await controller.setup.saveCredential(
               d.provider,
@@ -1046,7 +1113,26 @@ export function createSettingsDialogController(
               void controller.setWorkspacePluginApproval(wp.plugin_id, sha, true);
             });
             actions.appendChild(enableBtn);
+            const forgetBtn = doc.createElement("button");
+            forgetBtn.type = "button";
+            forgetBtn.className = "rsi-btn-ghost";
+            forgetBtn.dataset.action = `forget-workspace-plugin-${wp.plugin_id}`;
+            forgetBtn.textContent = t("settings.plugins.forget");
+            forgetBtn.addEventListener("click", () => {
+              void controller.forgetWorkspacePlugin(wp.plugin_id);
+            });
+            actions.appendChild(forgetBtn);
           }
+        } else if (setupSnap.allowed && wp.approval_state === "invalid") {
+          const forgetBtn = doc.createElement("button");
+          forgetBtn.type = "button";
+          forgetBtn.className = "rsi-btn-ghost";
+          forgetBtn.dataset.action = `forget-workspace-plugin-${wp.plugin_id}`;
+          forgetBtn.textContent = t("settings.plugins.forget");
+          forgetBtn.addEventListener("click", () => {
+            void controller.forgetWorkspacePlugin(wp.plugin_id);
+          });
+          actions.appendChild(forgetBtn);
         }
 
         row.append(meta, actions);
@@ -1141,31 +1227,88 @@ export function createSettingsDialogController(
   const rerender = (autoFocus = false) => {
     if (!openState) return;
     backdropEl.hidden = false;
-    backdropEl.replaceChildren();
 
-    const dialog = doc.createElement("div");
-    dialog.className = "rsi-modal";
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-modal", "true");
-    dialog.setAttribute("aria-labelledby", "rsi-settings-title");
+    // R14: Preserve the live dialog shell, Tab trap, and active control focus/selection
+    // across async background refreshes instead of tearing down the modal DOM.
+    let priorFocusId = "";
+    let priorFocusAction = "";
+    let priorFocusTab = "";
+    let priorHadFocusInDialog = false;
+    let priorSelStart: number | null = null;
+    let priorSelEnd: number | null = null;
+    if (dialogEl && doc.activeElement && typeof dialogEl.contains === "function" && dialogEl.contains(doc.activeElement)) {
+      priorHadFocusInDialog = true;
+      const active = doc.activeElement as HTMLElement & {
+        selectionStart?: number | null;
+        selectionEnd?: number | null;
+      };
+      priorFocusId = active.id || "";
+      priorFocusAction = active.dataset?.action || "";
+      priorFocusTab = active.dataset?.settingsTab || "";
+      if (typeof active.selectionStart === "number") priorSelStart = active.selectionStart;
+      if (typeof active.selectionEnd === "number") priorSelEnd = active.selectionEnd;
+    }
 
-    const modalHeader = doc.createElement("div");
-    modalHeader.className = "rsi-modal-header";
-    const heading = doc.createElement("h2");
-    heading.id = "rsi-settings-title";
-    heading.textContent = t("settings.title");
+    if (!dialogEl || !headingEl || !topCloseBtnEl || !tabsBarEl || !panelEl) {
+      backdropEl.replaceChildren();
+      dialogEl = doc.createElement("div");
+      dialogEl.className = "rsi-modal";
+      dialogEl.setAttribute("role", "dialog");
+      dialogEl.setAttribute("aria-modal", "true");
+      dialogEl.setAttribute("aria-labelledby", "rsi-settings-title");
 
-    const topCloseBtn = doc.createElement("button");
-    topCloseBtn.type = "button";
-    topCloseBtn.className = "rsi-btn";
-    topCloseBtn.dataset.action = "close-settings";
-    topCloseBtn.textContent = t("settings.close");
-    topCloseBtn.addEventListener("click", close);
-    modalHeader.append(heading, topCloseBtn);
+      const modalHeader = doc.createElement("div");
+      modalHeader.className = "rsi-modal-header";
+      headingEl = doc.createElement("h2");
+      headingEl.id = "rsi-settings-title";
 
-    const tabsBar = doc.createElement("div");
-    tabsBar.className = "rsi-settings-tabs";
-    tabsBar.setAttribute("role", "tablist");
+      topCloseBtnEl = doc.createElement("button");
+      topCloseBtnEl.type = "button";
+      topCloseBtnEl.className = "rsi-btn";
+      topCloseBtnEl.dataset.action = "close-settings";
+      topCloseBtnEl.addEventListener("click", close);
+      modalHeader.append(headingEl, topCloseBtnEl);
+
+      tabsBarEl = doc.createElement("div");
+      tabsBarEl.className = "rsi-settings-tabs";
+      tabsBarEl.setAttribute("role", "tablist");
+
+      panelEl = doc.createElement("div");
+      panelEl.className = "rsi-settings-panel";
+      panelEl.setAttribute("role", "tabpanel");
+
+      dialogEl.addEventListener("keydown", ev => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          close();
+          return;
+        }
+        if (ev.key !== "Tab" || !dialogEl) return;
+        const focusables = Array.from(
+          dialogEl.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (ev.shiftKey && doc.activeElement === first) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && doc.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      });
+
+      dialogEl.append(modalHeader, tabsBarEl, panelEl);
+      backdropEl.appendChild(dialogEl);
+    }
+
+    headingEl.textContent = t("settings.title");
+    topCloseBtnEl.textContent = t("settings.close");
+
+    tabsBarEl.replaceChildren();
     for (const [id, key] of [
       ["models", "settings.tab.models"],
       ["appearance", "settings.tab.appearance"],
@@ -1183,48 +1326,59 @@ export function createSettingsDialogController(
         localValidationError = null;
         rerender();
       });
-      tabsBar.appendChild(tabBtn);
+      tabsBarEl.appendChild(tabBtn);
     }
 
-    const panel = doc.createElement("div");
-    panel.className = "rsi-settings-panel";
-    panel.setAttribute("role", "tabpanel");
-
+    panelEl.replaceChildren();
     if (activeTab === "models") {
-      renderModelsTab(panel);
+      renderModelsTab(panelEl);
     } else if (activeTab === "appearance") {
-      renderAppearanceTab(panel);
+      renderAppearanceTab(panelEl);
     } else {
-      renderPluginsTab(panel);
+      renderPluginsTab(panelEl);
     }
-
-    dialog.addEventListener("keydown", ev => {
-      if (ev.key !== "Tab") return;
-      const focusables = Array.from(
-        dialog.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-      if (focusables.length === 0) return;
-      const first = focusables[0]!;
-      const last = focusables[focusables.length - 1]!;
-      if (ev.shiftKey && doc.activeElement === first) {
-        ev.preventDefault();
-        last.focus();
-      } else if (!ev.shiftKey && doc.activeElement === last) {
-        ev.preventDefault();
-        first.focus();
-      }
-    });
-
-    dialog.append(modalHeader, tabsBar, panel);
-    backdropEl.appendChild(dialog);
 
     if (autoFocus) {
-      const firstFocusable = dialog.querySelector<HTMLElement>(
+      const firstFocusable = dialogEl.querySelector<HTMLElement>(
         "select:not([disabled]), input:not([disabled]), button:not([disabled])",
       );
       firstFocusable?.focus();
+    } else if (priorHadFocusInDialog && typeof dialogEl.querySelector === "function") {
+      if (doc.activeElement === topCloseBtnEl) {
+        return;
+      }
+      let target: HTMLElement | null = null;
+      if (priorFocusId) {
+        target = dialogEl.querySelector<HTMLElement>(`#${priorFocusId}:not([disabled])`);
+      }
+      if (!target && priorFocusAction) {
+        target = dialogEl.querySelector<HTMLElement>(
+          `[data-action="${priorFocusAction}"]:not([disabled])`,
+        );
+      }
+      if (!target && priorFocusTab) {
+        target = dialogEl.querySelector<HTMLElement>(
+          `[data-settings-tab="${priorFocusTab}"]:not([disabled])`,
+        );
+      }
+      if (!target) {
+        target = topCloseBtnEl;
+      }
+      if (target && typeof target.focus === "function") {
+        target.focus();
+        const maybeInput = target as HTMLInputElement;
+        if (
+          priorSelStart !== null &&
+          priorSelEnd !== null &&
+          typeof maybeInput.setSelectionRange === "function"
+        ) {
+          try {
+            maybeInput.setSelectionRange(priorSelStart, priorSelEnd);
+          } catch {
+            // Some input types (e.g. checkbox) do not support selection ranges.
+          }
+        }
+      }
     }
   };
 

@@ -4,11 +4,11 @@
 zero-WASM static Web bundle: the launcher document (`index.html`, `app.js`,
 `logo.svg`) admitted via `check_bundle --application-document` (`rsi-build.json`),
 alongside the repository-owned workbench bundle compiled from `apps/web/src/`
-into `workbench.tree` (and packaged as the `workbench` `payload_tree` export in
+into `document/` (and packaged as the `workbench` `web_assets` export in
 `build.mjs web`). It does not build a native core, spawn a Dedicated Worker, or
 require `wasm-bindgen`. The package manifest declares the `rsi-api-protocol` and
 `rsi-web-assets-api` wire interfaces needed from the Host, and embeds the
-[Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v6 descriptor
+[Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v7 descriptor
 from its owning wire declaration.
 
 At launch, `app.js` strips any one-use `#rsi-launch=` fragment from the URL via
@@ -29,11 +29,13 @@ surfacing `500 outcome_unknown` without replaying mutations. Binary `/api/v2/mux
 subscriptions execute synchronous handlers inline and defer `GrantCredit`
 replenishment across asynchronous item promises for end-to-end backpressure.
 
-Session exports (`session/export/1`) verify contiguous byte offsets and
-incremental SHA-256 digests while streaming: Browser exports write to
-`FileSystemWritableFileStream` or trigger a verified `<= 32 MiB` `Blob` download
-without retaining transcript text in document state, while the
+Session exports (`session/export/1`) verify contiguous byte offsets, total byte
+length, and incremental SHA-256 digests before closing the sink or releasing a
+download: Browser exports stream through `showSaveFilePicker`
+(`FileSystemWritableFileStream`) when available or trigger a verified `<= 32 MiB`
+`Blob` download, aborting the sink on any framing, offset, length, or digest
+mismatch without retaining transcript text in document state, while the
 [Desktop adapter](../../desktop/README.md) forwards frames through
-`rsi.desktop.bridge` v6 (`export_open`, `export_write`, `export_finish`,
-`export_cancel`) and coordinates `close_requested` lifecycle events cleanly
-without browser draft persistence.
+`rsi.desktop.bridge` v7 (`export_open`, `export_write`, `export_finish`,
+`export_cancel` scoped to each request's acquired token) and coordinates
+`close_requested` lifecycle events cleanly without browser draft persistence.

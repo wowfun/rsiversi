@@ -15,6 +15,7 @@ import { SlotRegistry, type RegisteredSlotContribution } from "../kernel/slots.t
 import { themeStore } from "../kernel/theme.ts";
 import {
   WorkbenchController,
+  type BrowserExportWritable,
   type ConversationEntry,
   type SandboxMode,
 } from "../models/session-store.ts";
@@ -65,7 +66,7 @@ export function mountWorkbenchApp(
 
   let previouslyFocusedElement: HTMLElement | null = null;
   let draftText = "";
-  let scopeTurnOverride = false;
+  let modelScope: "session" | "turn" | "default" = "session";
   const questionDraftAnswers = new Map<string, string[]>();
 
   const shell = doc.createElement("div");
@@ -187,8 +188,20 @@ export function mountWorkbenchApp(
     const parsed = parseModelRouteKey(modelSelect.value);
     if (!parsed) return;
     const effort = effortSelect.value || null;
-    if (scopeTurnOverride) {
+    const activeSessionId = controller.store.getSnapshot().activeSessionId;
+    const effectiveScope = !activeSessionId ? "default" : modelScope;
+    if (effectiveScope === "turn") {
       controller.setTurnModelOverride({ model: parsed, reasoning_effort: effort });
+    } else if (effectiveScope === "default") {
+      controller.setTurnModelOverride(null);
+      void controller.setup.setDefaultConversationModel(parsed, effort).then(ok => {
+        if (!ok && controller.setup.store.getSnapshot().lastDiagnostic) {
+          controller.store.setState(s => ({
+            ...s,
+            lastError: controller.setup.store.getSnapshot().lastDiagnostic,
+          }));
+        }
+      });
     } else {
       controller.setTurnModelOverride(null);
       void controller.selectSessionModel({ model: parsed, reasoning_effort: effort });
@@ -203,8 +216,9 @@ export function mountWorkbenchApp(
     applyComposerModelChange();
   });
   scopeSelect.addEventListener("change", () => {
-    scopeTurnOverride = scopeSelect.value === "turn";
-    if (!scopeTurnOverride) {
+    const val = scopeSelect.value;
+    modelScope = val === "turn" || val === "default" ? val : "session";
+    if (modelScope !== "turn") {
       controller.setTurnModelOverride(null);
     }
     renderTopbarAndComposer();
@@ -214,7 +228,26 @@ export function mountWorkbenchApp(
   composerPluginOutlet.className = "rsi-composer-group";
   composerPluginOutlet.dataset.slot = "conversation.composer.toolbar";
   let composerSlotDisposers: Array<() => void> = [];
-  let rightDockSlotDisposers: Array<() => void> = [];
+  interface MountedRightPluginState {
+    key: string;
+    pluginId: string;
+    contributionId: string;
+    generationId: string;
+    renderFn: RegisteredSlotContribution["render"];
+    sessionId: string | null;
+    headerTitleEl: HTMLElement;
+    headerCloseBtn: HTMLButtonElement;
+    contentEl: HTMLElement;
+    containerEl: HTMLElement;
+    dispose: () => void;
+  }
+  let mountedRightPlugin: MountedRightPluginState | null = null;
+  const unmountRightPlugin = () => {
+    if (!mountedRightPlugin) return;
+    const prev = mountedRightPlugin;
+    mountedRightPlugin = null;
+    prev.dispose();
+  };
 
   const renderComposerPluginSlots = () => {
     for (const d of composerSlotDisposers) d();
@@ -508,7 +541,53 @@ export function mountWorkbenchApp(
         expBtn.dataset.action = `export-${fmt}`;
         expBtn.textContent = `${t("view.export")} (${fmt === "markdown" ? "MD" : "JSON"})`;
         expBtn.addEventListener("click", () => {
-          void controller.exportActiveSession(fmt);
+          void (async () => {
+            if (!bridge.isDesktop) {
+              const win = doc.defaultView as
+                | (Window & {
+                    showSaveFilePicker?: (opts?: Record<string, unknown>) => Promise<{
+                      createWritable: () => Promise<BrowserExportWritable>;
+                    }>;
+                  })
+                | null;
+              const picker = win?.showSaveFilePicker;
+              if (
+                typeof picker === "function" &&
+                (!win?.navigator?.webdriver ||
+                  !Function.prototype.toString.call(picker).includes("[native code]"))
+              ) {
+                const suggestedName = `${state.activeSessionId}.${fmt === "json" ? "json" : "md"}`;
+                let writable: BrowserExportWritable | undefined;
+                try {
+                  const handle = await picker.call(win, {
+                    suggestedName,
+                    types: [
+                      fmt === "json"
+                        ? {
+                            description: "JSON Document",
+                            accept: { "application/json": [".json"] },
+                          }
+                        : {
+                            description: "Markdown Document",
+                            accept: { "text/markdown": [".md"] },
+                          },
+                    ],
+                  });
+                  writable = await handle.createWritable();
+                } catch (err) {
+                  if ((err as { name?: string })?.name === "AbortError") {
+                    return;
+                  }
+                  writable = undefined;
+                }
+                if (writable) {
+                  await controller.exportActiveSession(fmt, { writable });
+                  return;
+                }
+              }
+            }
+            await controller.exportActiveSession(fmt);
+          })();
         });
         dockToggles.appendChild(expBtn);
       }
@@ -665,18 +744,26 @@ export function mountWorkbenchApp(
         }
       }
 
+      if (!setupSnap.allowed && modelScope === "default") {
+        modelScope = "session";
+      }
+      if (state.turnModelOverride && modelScope !== "turn") {
+        modelScope = "turn";
+      }
       scopeSelect.replaceChildren();
       scopeSelect.hidden = !state.activeSessionId;
-      for (const [val, key] of [
+      const scopeChoices: Array<["session" | "turn" | "default", string]> = [
         ["session", "composer.scope.session"],
         ["turn", "composer.scope.turn"],
-      ] as const) {
+      ];
+      if (setupSnap.allowed) {
+        scopeChoices.push(["default", "composer.scope.default"]);
+      }
+      for (const [val, key] of scopeChoices) {
         const opt = doc.createElement("option");
         opt.value = val;
         opt.textContent = t(key);
-        opt.selected = (scopeTurnOverride || Boolean(state.turnModelOverride))
-          ? val === "turn"
-          : val === "session";
+        opt.selected = modelScope === val;
         scopeSelect.appendChild(opt);
       }
     }
@@ -1004,32 +1091,107 @@ export function mountWorkbenchApp(
   };
 
   const renderRightDock = () => {
-    for (const d of rightDockSlotDisposers) d();
-    rightDockSlotDisposers = [];
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     rightAside.hidden = !dockState.rightOpen;
     renderDrawerScrim();
-    rightAside.replaceChildren();
-    if (!dockState.rightOpen) return;
+    if (!dockState.rightOpen) {
+      unmountRightPlugin();
+      rightAside.replaceChildren();
+      return;
+    }
 
-    const activePluginContribution =
-      dockState.rightTab.kind === "plugin"
-        ? slots
-            .contributionsFor("sidebar.right.tab")
-            .find(c => pluginDockKey(c.pluginId, c.id) === (dockState.rightTab as { kind: "plugin"; key: string }).key)
-        : undefined;
+    if (dockState.rightTab.kind === "plugin") {
+      const pluginKey = dockState.rightTab.key;
+      const activePluginContribution = slots
+        .contributionsFor("sidebar.right.tab")
+        .find(c => pluginDockKey(c.pluginId, c.id) === pluginKey);
+      const rawTitle = (
+        activePluginContribution?.title ??
+        activePluginContribution?.id ??
+        pluginKey
+      ).trim();
+      const genId =
+        activePluginContribution?.pluginGenerationId ??
+        activePluginContribution?.pluginId ??
+        "";
+
+      if (
+        mountedRightPlugin &&
+        activePluginContribution &&
+        mountedRightPlugin.key === pluginKey &&
+        mountedRightPlugin.pluginId === activePluginContribution.pluginId &&
+        mountedRightPlugin.contributionId === activePluginContribution.id &&
+        mountedRightPlugin.generationId === genId &&
+        mountedRightPlugin.renderFn === activePluginContribution.render &&
+        (activePluginContribution.pluginId === "workspace-plugin" ||
+          mountedRightPlugin.sessionId === slots.activeSessionId) &&
+        mountedRightPlugin.contentEl.parentElement === rightAside &&
+        mountedRightPlugin.containerEl.parentElement === mountedRightPlugin.contentEl
+      ) {
+        mountedRightPlugin.headerTitleEl.textContent = truncateDockTabTitle(rawTitle, 24);
+        mountedRightPlugin.headerTitleEl.title = rawTitle;
+        mountedRightPlugin.headerCloseBtn.setAttribute("aria-label", t("settings.close"));
+        return;
+      }
+
+      unmountRightPlugin();
+      rightAside.replaceChildren();
+
+      const header = doc.createElement("div");
+      header.className = "rsi-dock-header";
+      const title = doc.createElement("strong");
+      title.textContent = truncateDockTabTitle(rawTitle, 24);
+      title.title = rawTitle;
+      const closeBtn = doc.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "rsi-btn-ghost";
+      closeBtn.textContent = "✕";
+      closeBtn.setAttribute("aria-label", t("settings.close"));
+      closeBtn.addEventListener("click", () => dock.toggleRight());
+      header.append(title, closeBtn);
+
+      const content = doc.createElement("div");
+      content.className = "rsi-dock-body";
+      content.dataset.slot = "sidebar.right.tab";
+      content.dataset.pluginTabKey = pluginKey;
+
+      if (activePluginContribution) {
+        const isolatedContainer = doc.createElement("div");
+        isolatedContainer.className = "rsi-plugin-dock-container";
+        isolatedContainer.dataset.pluginId = activePluginContribution.pluginId;
+        isolatedContainer.dataset.contributionId = activePluginContribution.id;
+        content.appendChild(isolatedContainer);
+        const disposeMount = slots.mountContribution(
+          activePluginContribution,
+          isolatedContainer,
+          `right-tab:${activePluginContribution.pluginId}:${activePluginContribution.id}`,
+        );
+        mountedRightPlugin = {
+          key: pluginKey,
+          pluginId: activePluginContribution.pluginId,
+          contributionId: activePluginContribution.id,
+          generationId: genId,
+          renderFn: activePluginContribution.render,
+          sessionId: slots.activeSessionId,
+          headerTitleEl: title,
+          headerCloseBtn: closeBtn,
+          contentEl: content,
+          containerEl: isolatedContainer,
+          dispose: disposeMount,
+        };
+      }
+      rightAside.append(header, content);
+      return;
+    }
+
+    unmountRightPlugin();
+    rightAside.replaceChildren();
 
     const header = doc.createElement("div");
     header.className = "rsi-dock-header";
     const title = doc.createElement("strong");
-    if (dockState.rightTab.kind === "builtin") {
-      title.textContent = t(`dock.${dockState.rightTab.tab}`);
-    } else {
-      const rawTitle = (activePluginContribution?.title ?? activePluginContribution?.id ?? dockState.rightTab.key).trim();
-      title.textContent = truncateDockTabTitle(rawTitle, 24);
-      title.title = rawTitle;
-    }
+    title.textContent = t(`dock.${dockState.rightTab.tab}`);
     const closeBtn = doc.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "rsi-btn-ghost";
@@ -1040,27 +1202,6 @@ export function mountWorkbenchApp(
 
     const content = doc.createElement("div");
     content.className = "rsi-dock-body";
-
-    if (dockState.rightTab.kind === "plugin") {
-      content.dataset.slot = "sidebar.right.tab";
-      content.dataset.pluginTabKey = dockState.rightTab.key;
-      if (activePluginContribution) {
-        const isolatedContainer = doc.createElement("div");
-        isolatedContainer.className = "rsi-plugin-dock-container";
-        isolatedContainer.dataset.pluginId = activePluginContribution.pluginId;
-        isolatedContainer.dataset.contributionId = activePluginContribution.id;
-        content.appendChild(isolatedContainer);
-        rightDockSlotDisposers.push(
-          slots.mountContribution(
-            activePluginContribution,
-            isolatedContainer,
-            `right-tab:${activePluginContribution.pluginId}:${activePluginContribution.id}`,
-          ),
-        );
-      }
-      rightAside.append(header, content);
-      return;
-    }
 
     const activeBuiltinTab = dockState.rightTab.tab;
     if (activeBuiltinTab === "files") {
@@ -1221,6 +1362,9 @@ export function mountWorkbenchApp(
     const next = controller.store.getSnapshot();
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (sessionChanged) {
+      if (modelScope === "turn") {
+        modelScope = "session";
+      }
       slots.setActiveSession(next.activeSessionId);
       renderComposerPluginSlots();
     }
@@ -1245,8 +1389,8 @@ export function mountWorkbenchApp(
       next.pendingAttachments !== prevModel.pendingAttachments ||
       next.autocompleteSuggestions !== prevModel.autocompleteSuggestions
     ) {
-      if (!next.turnModelOverride && prevModel.turnModelOverride) {
-        scopeTurnOverride = false;
+      if (!next.turnModelOverride && prevModel.turnModelOverride && modelScope === "turn") {
+        modelScope = "session";
       }
       renderTopbarAndComposer();
     }
@@ -1307,6 +1451,7 @@ export function mountWorkbenchApp(
   const unsubSetup = controller.setup.store.subscribe(() => {
     const nextSetup = controller.setup.store.getSnapshot();
     if (nextSetup.allowed !== prevSetup.allowed) {
+      renderTopbarAndComposer();
       sessionSurfacesView.sync();
     }
     if (
@@ -1427,7 +1572,7 @@ export function mountWorkbenchApp(
     dispose() {
       sessionSurfacesView.dispose();
       for (const d of composerSlotDisposers) d();
-      for (const d of rightDockSlotDisposers) d();
+      unmountRightPlugin();
       unsubKey();
       unsubBridge();
       unsubSlots();

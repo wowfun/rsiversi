@@ -266,6 +266,7 @@ interface BuiltSurfaceCard {
   el: HTMLElement;
   revBadge: HTMLElement;
   sandboxHost: MountedSandboxSurface | null;
+  setDisplayedRevision(revision: number): void;
   dispose(): void;
 }
 
@@ -373,25 +374,77 @@ export function createSessionSurfacesCoordinator(deps: {
       sync();
     };
 
+    let displayedRevision = opts.revisionNum;
     const headerActions = doc.createElement("div");
     headerActions.className = "rsi-composer-group";
 
     if (opts.source === "session" && opts.canGraduate) {
-      const gradBtn = doc.createElement("button");
-      gradBtn.type = "button";
-      gradBtn.className = "rsi-btn";
-      gradBtn.dataset.action = "graduate-surface";
-      gradBtn.textContent = t("surface.graduate");
-      gradBtn.addEventListener("click", () => {
-        if (gradBtn.disabled) return;
-        gradBtn.disabled = true;
-        gradBtn.textContent = t("surface.graduating");
-        void controller.graduateSurfaceToWorkspace(opts.surfaceId).finally(() => {
-          gradBtn.disabled = false;
-          gradBtn.textContent = t("surface.graduate");
+      const gradGroup = doc.createElement("span");
+      gradGroup.className = "rsi-composer-group";
+
+      const renderDefaultGradBtn = () => {
+        gradGroup.replaceChildren();
+        const gradBtn = doc.createElement("button");
+        gradBtn.type = "button";
+        gradBtn.className = "rsi-btn";
+        gradBtn.dataset.action = "graduate-surface";
+        gradBtn.textContent = t("surface.graduate");
+        gradBtn.addEventListener("click", () => {
+          if (gradBtn.disabled || !opts.isScopeStillActive()) return;
+          const revToSave = displayedRevision;
+          gradBtn.disabled = true;
+          gradBtn.textContent = t("surface.graduating");
+          void controller
+            .graduateSurfaceToWorkspace(opts.surfaceId, revToSave, { overwrite: false })
+            .then(outcome => {
+              if (!opts.isScopeStillActive()) return;
+              if (outcome.status === "conflict_exists") {
+                gradGroup.replaceChildren();
+                const confirmBtn = doc.createElement("button");
+                confirmBtn.type = "button";
+                confirmBtn.className = "rsi-btn rsi-btn-danger";
+                confirmBtn.dataset.action = "confirm-replace-surface";
+                confirmBtn.textContent = t("surface.graduateReplace", { id: outcome.pluginId });
+
+                const cancelBtn = doc.createElement("button");
+                cancelBtn.type = "button";
+                cancelBtn.className = "rsi-btn-ghost";
+                cancelBtn.dataset.action = "cancel-replace-surface";
+                cancelBtn.textContent = t("settings.models.cancel");
+                cancelBtn.addEventListener("click", () => {
+                  if (!opts.isScopeStillActive()) return;
+                  renderDefaultGradBtn();
+                });
+
+                confirmBtn.addEventListener("click", () => {
+                  if (confirmBtn.disabled || !opts.isScopeStillActive()) return;
+                  confirmBtn.disabled = true;
+                  cancelBtn.disabled = true;
+                  confirmBtn.textContent = t("surface.graduating");
+                  void controller
+                    .graduateSurfaceToWorkspace(opts.surfaceId, revToSave, {
+                      pluginId: outcome.pluginId,
+                      overwrite: true,
+                    })
+                    .finally(() => {
+                      if (opts.isScopeStillActive()) {
+                        renderDefaultGradBtn();
+                      }
+                    });
+                });
+
+                gradGroup.append(confirmBtn, cancelBtn);
+                return;
+              }
+              gradBtn.disabled = false;
+              gradBtn.textContent = t("surface.graduate");
+            });
         });
-      });
-      headerActions.appendChild(gradBtn);
+        gradGroup.appendChild(gradBtn);
+      };
+
+      renderDefaultGradBtn();
+      headerActions.appendChild(gradGroup);
     }
 
     const closeBtn = doc.createElement("button");
@@ -450,22 +503,38 @@ export function createSessionSurfacesCoordinator(deps: {
         callbacks: {
           isActionValid: opts.isScopeStillActive,
           prefillPrompt: text => {
+            if (!opts.isScopeStillActive()) return;
             controller.prefillPrompt(text);
           },
           openDiff: async path => {
-            if (!controller.store.getSnapshot().activeSessionId) {
+            if (!opts.isScopeStillActive()) {
+              throw new Error("stale_surface_scope");
+            }
+            const snap = controller.store.getSnapshot();
+            if (!snap.activeSessionId) {
               const err = new Error(t("surface.noActiveSession")) as Error & { code?: string };
               err.code = "no_active_session";
               throw err;
+            }
+            if (opts.source === "workspace" && snap.activeWorkspaceId !== opts.scopeKey) {
+              throw new Error("workspace_mismatch");
             }
             dock.selectRightTab({ kind: "builtin", tab: "review" });
             await controller.loadDiffReview(path);
           },
           copyText: async text => {
+            if (!opts.isScopeStillActive()) return;
             await bridge.copyText(text);
           },
           readWorkspaceText: async path => {
-            return controller.readWorkspaceText(path);
+            if (!opts.isScopeStillActive()) {
+              throw new Error("stale_surface_scope");
+            }
+            const expectedWsId =
+              opts.source === "workspace"
+                ? opts.scopeKey
+                : (controller.store.getSnapshot().activeWorkspaceId ?? undefined);
+            return controller.readWorkspaceText(path, expectedWsId);
           },
           onCloseRequest: dismissThisSurface,
         },
@@ -487,6 +556,9 @@ export function createSessionSurfacesCoordinator(deps: {
       el: card,
       revBadge,
       sandboxHost,
+      setDisplayedRevision(revision: number) {
+        displayedRevision = revision;
+      },
       dispose() {
         if (sandboxHost) {
           sandboxHost.dispose();
@@ -678,6 +750,7 @@ export function createSessionSurfacesCoordinator(deps: {
             theme,
           });
           if (updated) {
+            mountedDock.setDisplayedRevision(surface.revision);
             mountedDock.el.dataset.surfaceRevision = String(surface.revision);
             mountedDock.revBadge.textContent = `v${surface.revision}`;
           } else {
@@ -798,6 +871,7 @@ export function createSessionSurfacesCoordinator(deps: {
             theme,
           })
         ) {
+          existing.card.setDisplayedRevision(desc.revisionNum);
           existing.card.el.dataset.surfaceRevision = String(desc.dismissToken);
           existing.card.revBadge.textContent = desc.badgeText;
           existing.fullSig = fullSig;
@@ -805,8 +879,12 @@ export function createSessionSurfacesCoordinator(deps: {
         } else {
           const built = buildCard(desc);
           if (existing) {
+            const wasCursor = existing.card.el === cursor;
             existing.card.dispose();
             existing.card.el.replaceWith(built.el);
+            if (wasCursor) {
+              cursor = built.el;
+            }
           }
           mountedStripCards.set(desc.mountKey, { card: built, idSig, fullSig });
           el = built.el;
@@ -816,6 +894,23 @@ export function createSessionSurfacesCoordinator(deps: {
         } else {
           cursor = cursor.nextSibling;
         }
+      }
+    }
+
+    const liveRevKeys = new Set<string>();
+    if (workspaceId) {
+      for (const p of visibleWsPlugins) {
+        liveRevKeys.add(`workspace:${workspaceId}:${p.plugin_id}:${p.content_sha256}`);
+      }
+    }
+    if (sessionId) {
+      for (const s of visibleSessionSurfaces) {
+        liveRevKeys.add(`session:${sessionId}:${s.surface_id}:${s.revision}`);
+      }
+    }
+    for (const k of draftFieldsByRevision.keys()) {
+      if (!liveRevKeys.has(k)) {
+        draftFieldsByRevision.delete(k);
       }
     }
   };
@@ -831,6 +926,10 @@ export function createSessionSurfacesCoordinator(deps: {
         rec.card.el.remove();
       }
       mountedStripCards.clear();
+      draftFieldsByRevision.clear();
+      dismissedRevisions.clear();
+      autoOpenedRevisions.clear();
+      latestSessionSurfaces.clear();
     },
   };
 }

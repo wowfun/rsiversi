@@ -2,6 +2,7 @@ import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   MuxCallError,
   MuxClient,
+  StreamingSha256,
   randomHex,
   sha256Hex,
 } from "../kernel/mux-client.ts";
@@ -112,7 +113,13 @@ export interface DiscoveredWorkspacePluginWire {
   declared_capabilities?: SandboxCapabilityWire[];
   approval_state: PluginApprovalStateWire;
   diagnostic?: string;
+  loaded?: LoadedWorkspacePluginWire;
 }
+
+export type GraduateSurfaceOutcome =
+  | { status: "graduated"; pluginId: string }
+  | { status: "conflict_exists"; pluginId: string }
+  | { status: "error"; pluginId: string };
 
 export interface LoadedWorkspacePluginWire {
   workspace_id: string;
@@ -550,6 +557,41 @@ export function stripTerminalAnsiChunk(
   return { visible: out, pending: "" };
 }
 
+function parseExportCounter(raw: unknown): bigint | null {
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw) || raw < 0) return null;
+    return BigInt(raw);
+  }
+  if (typeof raw === "string" && /^(?:0|[1-9]\d*)$/.test(raw)) {
+    return BigInt(raw);
+  }
+  return null;
+}
+
+function isSafeExportFilename(filename: string): boolean {
+  return (
+    filename.length > 0 &&
+    filename.length <= 256 &&
+    filename !== "." &&
+    filename !== ".." &&
+    !/[/\\\r\n\0]/.test(filename)
+  );
+}
+
+function unwrapNullableSessionReply(raw: unknown): Record<string, unknown> | null {
+  if (raw === null || raw === undefined || typeof raw !== "object") {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if ("body" in obj) {
+    const body = obj.body;
+    return body !== null && typeof body === "object" && Object.keys(body as object).length > 0
+      ? (body as Record<string, unknown>)
+      : null;
+  }
+  return Object.keys(obj).length > 0 ? obj : null;
+}
+
 interface ActiveTerminalBinding {
   sessionId: string;
   key: string;
@@ -615,10 +657,11 @@ export class WorkbenchController {
   });
 
   #selectionSeq = 0;
-  #workspacePluginSeq = 0;
+  #workspacePluginSeqByWs = new Map<string, number>();
+  #unsubWorkspacePlugins: (() => void) | null = null;
+  #observedWorkspaceId: string | null = null;
   #prefillSeq = 0;
   #localDrafts = new Map<string, SessionSummaryItem>();
-  #liveDecoder = new ModelLiveDecoder();
   #reconciler = new LiveTurnReconciler();
   #seenUserTurns = new Set<string>();
   #toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
@@ -645,9 +688,13 @@ export class WorkbenchController {
       }));
       if (!connected) {
         this.#wasDisconnected = true;
+        this.#disposeWorkspacePluginsStream();
       } else if (this.#wasDisconnected && !prevConnected) {
         this.#wasDisconnected = false;
-        const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+        const { activeSessionId, activeHeaderKey, activeWorkspaceId } = this.store.getSnapshot();
+        if (activeWorkspaceId) {
+          void this.refreshWorkspacePlugins(activeWorkspaceId);
+        }
         if (activeSessionId) {
           void this.selectSession(activeSessionId, activeHeaderKey);
         }
@@ -704,17 +751,27 @@ export class WorkbenchController {
     }
   }
 
-  async readWorkspaceText(path: string): Promise<{ path: string; text: string; truncated: boolean }> {
-    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+  async readWorkspaceText(
+    path: string,
+    expectedWorkspaceId?: string,
+  ): Promise<{ path: string; text: string; truncated: boolean }> {
+    const { activeSessionId, activeHeaderKey, activeWorkspaceId } = this.store.getSnapshot();
     if (!activeSessionId || !activeHeaderKey) {
       throw new Error("no_active_session");
     }
+    if (expectedWorkspaceId && activeWorkspaceId && expectedWorkspaceId !== activeWorkspaceId) {
+      throw new Error("workspace_mismatch");
+    }
+    const effectiveWorkspaceId = expectedWorkspaceId ?? activeWorkspaceId ?? undefined;
     const res = await this.mux.call<{ path: string; text: string; truncated: boolean }>(
       `/api/v2/${SESSION_SURFACES_API}/session-surfaces/read-workspace-text/1/read`,
       {
         session_id: activeSessionId,
         header_key: activeHeaderKey,
         path,
+        ...(effectiveWorkspaceId && /^[0-9a-f]{64}$/.test(effectiveWorkspaceId)
+          ? { expected_workspace_id: effectiveWorkspaceId }
+          : {}),
       },
     );
     const unwrapped = ((res as unknown as { body?: { path: string; text: string; truncated: boolean } })?.body ?? res) as {
@@ -729,10 +786,86 @@ export class WorkbenchController {
     };
   }
 
+  #disposeWorkspacePluginsStream(): void {
+    this.#observedWorkspaceId = null;
+    if (this.#unsubWorkspacePlugins) {
+      const unsub = this.#unsubWorkspacePlugins;
+      this.#unsubWorkspacePlugins = null;
+      unsub();
+    }
+  }
+
+  #applyWorkspacePluginsSnapshot(wsId: string, raw: unknown): void {
+    if (this.store.getSnapshot().activeWorkspaceId !== wsId) return;
+    const unwrapped = (((raw as { body?: unknown })?.body ?? raw) ?? {}) as {
+      workspace_id?: string;
+      supported_location?: boolean;
+      plugins?: DiscoveredWorkspacePluginWire[];
+    };
+    if (typeof unwrapped.workspace_id === "string" && unwrapped.workspace_id !== wsId) {
+      return;
+    }
+    const supported = Boolean(unwrapped.supported_location ?? true);
+    const discovered = Array.isArray(unwrapped.plugins) ? [...unwrapped.plugins] : [];
+    const loaded: LoadedWorkspacePluginWire[] = [];
+    for (const item of discovered) {
+      if (
+        item.approval_state === "approved" &&
+        item.loaded &&
+        typeof item.loaded.plugin_id === "string"
+      ) {
+        loaded.push(item.loaded);
+      }
+    }
+    this.store.setState(s =>
+      s.activeWorkspaceId !== wsId
+        ? s
+        : {
+            ...s,
+            workspacePluginsSupported: supported,
+            workspacePlugins: discovered,
+            mountedWorkspacePlugins: loaded,
+          },
+    );
+  }
+
+  #ensureWorkspacePluginsSubscription(wsId: string): void {
+    if (!wsId || !/^[0-9a-f]{64}$/.test(wsId) || !this.mux.connected) {
+      return;
+    }
+    if (this.#observedWorkspaceId === wsId && this.#unsubWorkspacePlugins) {
+      return;
+    }
+    this.#disposeWorkspacePluginsStream();
+    this.#observedWorkspaceId = wsId;
+    this.#unsubWorkspacePlugins = this.mux.subscribe<unknown>(
+      `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/observe/1/stream`,
+      { workspace_id: wsId },
+      {
+        onItem: item => {
+          if (this.#observedWorkspaceId !== wsId) return;
+          this.#applyWorkspacePluginsSnapshot(wsId, item);
+        },
+        onError: () => {
+          if (this.#observedWorkspaceId === wsId) {
+            this.#observedWorkspaceId = null;
+            this.#unsubWorkspacePlugins = null;
+          }
+        },
+        onEnd: () => {
+          if (this.#observedWorkspaceId === wsId) {
+            this.#observedWorkspaceId = null;
+            this.#unsubWorkspacePlugins = null;
+          }
+        },
+      },
+    );
+  }
+
   async refreshWorkspacePlugins(workspaceIdOverride?: string): Promise<void> {
     const wsId = workspaceIdOverride ?? this.store.getSnapshot().activeWorkspaceId;
-    const seq = ++this.#workspacePluginSeq;
     if (!wsId || !/^[0-9a-f]{64}$/.test(wsId)) {
+      this.#disposeWorkspacePluginsStream();
       this.store.setState(s => ({
         ...s,
         workspacePluginsSupported: true,
@@ -740,6 +873,11 @@ export class WorkbenchController {
         mountedWorkspacePlugins: [],
       }));
       return;
+    }
+    const seq = (this.#workspacePluginSeqByWs.get(wsId) ?? 0) + 1;
+    this.#workspacePluginSeqByWs.set(wsId, seq);
+    if (this.store.getSnapshot().activeWorkspaceId === wsId) {
+      this.#ensureWorkspacePluginsSubscription(wsId);
     }
     try {
       const rawRes = await this.mux.call<{
@@ -749,50 +887,13 @@ export class WorkbenchController {
       }>(`/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/list/1/read`, {
         workspace_id: wsId,
       });
-      if (seq !== this.#workspacePluginSeq) return;
-      const unwrapped = ((rawRes as unknown as { body?: typeof rawRes })?.body ?? rawRes) ?? {};
-      const supported = Boolean(unwrapped.supported_location ?? true);
-      const discovered = Array.isArray(unwrapped.plugins) ? [...unwrapped.plugins] : [];
-
-      const loaded: LoadedWorkspacePluginWire[] = [];
-      for (let i = 0; i < discovered.length; i += 1) {
-        const item = discovered[i]!;
-        if (item.approval_state !== "approved") continue;
-        try {
-          const loadRes = await this.mux.call<LoadedWorkspacePluginWire>(
-            `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/load/1/read`,
-            { workspace_id: wsId, plugin_id: item.plugin_id },
-          );
-          if (seq !== this.#workspacePluginSeq) return;
-          const loadedItem = ((loadRes as unknown as { body?: LoadedWorkspacePluginWire })?.body ??
-            loadRes) as LoadedWorkspacePluginWire;
-          if (loadedItem && typeof loadedItem.plugin_id === "string") {
-            loaded.push(loadedItem);
-          }
-        } catch (err) {
-          if (seq !== this.#workspacePluginSeq) return;
-          if (err instanceof MuxCallError && err.kind === "domain") {
-            const payload = (err.detail ?? {}) as {
-              code?: string;
-              content_sha256?: string;
-            };
-            if (payload.code === "approval_required") {
-              discovered[i] = {
-                ...item,
-                approval_state: "approval_required",
-                content_sha256: payload.content_sha256 ?? item.content_sha256,
-              };
-            }
-          }
-        }
+      if (
+        this.#workspacePluginSeqByWs.get(wsId) !== seq ||
+        this.store.getSnapshot().activeWorkspaceId !== wsId
+      ) {
+        return;
       }
-
-      this.store.setState(s => ({
-        ...s,
-        workspacePluginsSupported: supported,
-        workspacePlugins: discovered,
-        mountedWorkspacePlugins: loaded,
-      }));
+      this.#applyWorkspacePluginsSnapshot(wsId, rawRes);
     } catch {
       // Non-fatal on isolated mock transports without workspace-plugins registered.
     }
@@ -827,21 +928,39 @@ export class WorkbenchController {
     }
   }
 
-  async graduateSurfaceToWorkspace(
-    surfaceId: string,
-    pluginIdOverride?: string,
-    overwrite = true,
-  ): Promise<boolean> {
-    const { activeSessionId, activeHeaderKey, activeWorkspaceId } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) {
+  async forgetWorkspacePlugin(pluginId: string): Promise<boolean> {
+    const wsId = this.store.getSnapshot().activeWorkspaceId;
+    if (!wsId) return false;
+    try {
+      await this.mux.call(
+        `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/set-approval/1/mutation`,
+        {
+          workspace_id: wsId,
+          plugin_id: pluginId,
+          enabled: false,
+          remove: true,
+        },
+      );
+      await this.refreshWorkspacePlugins(wsId);
+      return true;
+    } catch (err) {
       this.store.setState(s => ({
         ...s,
-        lastError: "Select an active Session before saving a surface to .rsi/plugins/.",
+        lastError: String(err instanceof Error ? err.message : err),
       }));
+      await this.refreshWorkspacePlugins(wsId);
       return false;
     }
+  }
+
+  async graduateSurfaceToWorkspace(
+    surfaceId: string,
+    expectedRevision: number,
+    options?: { pluginId?: string; overwrite?: boolean },
+  ): Promise<GraduateSurfaceOutcome> {
+    const overwrite = Boolean(options?.overwrite ?? false);
     const normalizedId =
-      pluginIdOverride ??
+      options?.pluginId ??
       (surfaceId
         .toLowerCase()
         .replace(/[^a-z0-9._-]/g, "_")
@@ -849,30 +968,50 @@ export class WorkbenchController {
         .replace(/\.+$/, "")
         .slice(0, 64) ||
         "surface");
+    const { activeSessionId, activeHeaderKey, activeWorkspaceId } = this.store.getSnapshot();
+    if (!activeSessionId || !activeHeaderKey) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: "Select an active Session before saving a surface to .rsi/plugins/.",
+      }));
+      return { status: "error", pluginId: normalizedId };
+    }
     try {
-      const res = await this.mux.call<{ workspace_id?: string }>(
+      const res = await this.mux.call<{ workspace_id?: string; plugin_id?: string }>(
         `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/graduate/1/mutation`,
         {
           session_id: activeSessionId,
           header_key: activeHeaderKey,
           surface_id: surfaceId,
+          expected_revision: expectedRevision,
           plugin_id: normalizedId,
           overwrite,
         },
       );
-      const unwrapped = ((res as unknown as { body?: { workspace_id?: string } })?.body ?? res) ?? {};
+      const unwrapped =
+        ((res as unknown as { body?: { workspace_id?: string; plugin_id?: string } })?.body ??
+          res) ??
+        {};
+      const resolvedPluginId =
+        typeof unwrapped.plugin_id === "string" ? unwrapped.plugin_id : normalizedId;
       const targetWs =
         typeof unwrapped.workspace_id === "string" ? unwrapped.workspace_id : activeWorkspaceId;
       if (targetWs) {
         await this.refreshWorkspacePlugins(targetWs);
       }
-      return true;
+      return { status: "graduated", pluginId: resolvedPluginId };
     } catch (err) {
+      if (err instanceof MuxCallError && err.kind === "domain") {
+        const detail = (err.detail ?? {}) as { code?: string };
+        if (detail.code === "already_exists" && !overwrite) {
+          return { status: "conflict_exists", pluginId: normalizedId };
+        }
+      }
       this.store.setState(s => ({
         ...s,
         lastError: String(err instanceof Error ? err.message : err),
       }));
-      return false;
+      return { status: "error", pluginId: normalizedId };
     }
   }
 
@@ -1032,7 +1171,12 @@ export class WorkbenchController {
           headerKey: typeof raw.header_key === "string" ? raw.header_key : undefined,
           title: String(raw.title ?? header.title ?? (sid.slice(0, 14) || "Session")),
           cwd,
-          workspaceId: typeof header.workspace_id === "string" ? header.workspace_id : undefined,
+          workspaceId:
+            typeof raw.workspace_id === "string"
+              ? raw.workspace_id
+              : typeof header.workspace_id === "string"
+                ? header.workspace_id
+                : undefined,
           running,
           attention: Boolean(raw.attention ?? false),
           parentSessionId:
@@ -1141,19 +1285,77 @@ export class WorkbenchController {
     });
   }
 
-  async resolveHeaderKey(sessionId: string): Promise<string | null> {
+  async #resolveSessionAttachment(
+    sessionId: string,
+  ): Promise<{ headerKey: string | null; workspaceId?: string; cwd?: string }> {
     try {
       const { jsonBytes } = await this.mux.callRaw(
         `/api/v2/${SESSION_API}/session/attach/9/read`,
         { session_id: sessionId },
       );
       if (jsonBytes.byteLength > 0) {
-        return await sha256Hex(jsonBytes);
+        const headerKey = await sha256Hex(jsonBytes);
+        let workspaceId: string | undefined;
+        let cwd: string | undefined;
+        try {
+          const parsed = JSON.parse(utf8Decoder.decode(jsonBytes)) as Record<string, unknown>;
+          const header = (parsed.header ?? parsed) as Record<string, unknown>;
+          const coords = (header.coordinates ?? {}) as Record<string, unknown>;
+          if (typeof header.workspace_id === "string") {
+            workspaceId = header.workspace_id;
+          } else if (typeof parsed.workspace_id === "string") {
+            workspaceId = parsed.workspace_id;
+          }
+          const rawCwd =
+            header.working_directory ??
+            header.canonical_cwd ??
+            coords.path ??
+            parsed.working_directory;
+          if (typeof rawCwd === "string" && rawCwd) {
+            cwd = rawCwd;
+          }
+        } catch {
+          // Minimal mock tests may return non-JSON attach bytes.
+        }
+        return { headerKey, workspaceId, cwd };
       }
     } catch {
       // Fallback when running against minimal mock tests.
     }
-    return null;
+    return { headerKey: null };
+  }
+
+  async resolveHeaderKey(sessionId: string): Promise<string | null> {
+    const attached = await this.#resolveSessionAttachment(sessionId);
+    return attached.headerKey;
+  }
+
+  #syncWorkspaceForSession(
+    sessionId: string,
+    hintedWorkspaceId?: string,
+    hintedCwd?: string,
+  ): void {
+    const snap = this.store.getSnapshot();
+    const item = snap.sessions.find(i => i.sessionId === sessionId);
+    const wsId = hintedWorkspaceId ?? item?.workspaceId;
+    const cwd = hintedCwd ?? item?.cwd;
+    const matchedWs =
+      (wsId ? snap.workspaces.find(w => w.id === wsId) : undefined) ??
+      (cwd && cwd !== "/" ? snap.workspaces.find(w => w.path === cwd) : undefined);
+    const targetWsId = matchedWs?.id ?? wsId ?? null;
+    if (!targetWsId || targetWsId === snap.activeWorkspaceId) {
+      return;
+    }
+    const targetWsPath = matchedWs?.path ?? (cwd && cwd !== "/" ? cwd : snap.activeWorkspace);
+    this.#disposeWorkspacePluginsStream();
+    this.store.setState(s => ({
+      ...s,
+      activeWorkspaceId: targetWsId,
+      activeWorkspace: targetWsPath,
+      workspacePlugins: [],
+      mountedWorkspacePlugins: [],
+    }));
+    void this.refreshWorkspacePlugins(targetWsId);
   }
 
   async selectSession(sessionId: string, headerKey: string | null = null): Promise<void> {
@@ -1164,7 +1366,6 @@ export class WorkbenchController {
     const reconciler = new LiveTurnReconciler();
     const seenUserTurns = new Set<string>();
     const toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
-    this.#liveDecoder = liveDecoder;
     this.#reconciler = reconciler;
     this.#seenUserTurns = seenUserTurns;
     this.#toolIntentsByEffect = toolIntentsByEffect;
@@ -1173,6 +1374,8 @@ export class WorkbenchController {
       this.#terminal = null;
     }
 
+    this.#syncWorkspaceForSession(sessionId);
+
     this.store.setState(s => ({
       ...s,
       activeSessionId: sessionId,
@@ -1180,6 +1383,7 @@ export class WorkbenchController {
       sessionModelSelection: null,
       sessionModelUnavailableReason: null,
       sessionCommandRevision: null,
+      turnModelOverride: null,
       entries: [],
       liveSurfaces: [],
       approvals: [],
@@ -1188,8 +1392,15 @@ export class WorkbenchController {
       terminalOutput: this.#terminal?.sessionId === sessionId ? s.terminalOutput : "",
     }));
 
-    const resolvedHeaderKey = headerKey ?? (await this.resolveHeaderKey(sessionId));
-    if (seq !== this.#selectionSeq) return;
+    let resolvedHeaderKey = headerKey;
+    if (!resolvedHeaderKey) {
+      const attached = await this.#resolveSessionAttachment(sessionId);
+      if (seq !== this.#selectionSeq) return;
+      resolvedHeaderKey = attached.headerKey;
+      this.#syncWorkspaceForSession(sessionId, attached.workspaceId, attached.cwd);
+    } else if (seq !== this.#selectionSeq) {
+      return;
+    }
 
     this.store.setState(s => ({
       ...s,
@@ -1625,11 +1836,15 @@ export class WorkbenchController {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
         // Reconcile via `session/message-status/3/read` before deciding whether to restore or retain idempotent messageId!
         try {
-          const statusRes = await this.mux.call<Record<string, unknown>>(
+          const statusRes = await this.mux.call<Record<string, unknown> | null>(
             `/api/v2/${SESSION_API}/session/message-status/3/read`,
             { target, input: messageId },
           );
-          if (statusRes) {
+          const found = unwrapNullableSessionReply(statusRes);
+          if (
+            found &&
+            (typeof found.message_id !== "string" || found.message_id === messageId)
+          ) {
             this.#uncertainSubmission = null;
             const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
             if (updatedHeaderKey) {
@@ -1637,6 +1852,8 @@ export class WorkbenchController {
             }
             return {};
           }
+          // Authoritative `body: null` means the message was never accepted!
+          this.#uncertainSubmission = null;
         } catch (statusErr) {
           if (statusErr instanceof MuxCallError && statusErr.kind === "domain") {
             // Determinate NotFound: message was never accepted!
@@ -2416,19 +2633,19 @@ export class WorkbenchController {
       }));
       void this.setup.describeModel(selection.model);
       await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
-      if (this.setup.store.getSnapshot().agentSettingsVersion) {
-        void this.setup.setDefaultConversationModel(selection.model, selection.reasoning_effort);
-      }
       return true;
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
         try {
-          const statusRes = await this.mux.call<{ body?: unknown }>(
+          const statusRes = await this.mux.call<{ body?: unknown } | null>(
             `/api/v2/${SESSION_API}/session/command-status/1/read`,
             { target, input: reused },
           );
-          const found = statusRes?.body ?? statusRes;
-          if (found) {
+          const found = unwrapNullableSessionReply(statusRes);
+          if (
+            found &&
+            (typeof found.request_id !== "string" || found.request_id === reused)
+          ) {
             this.#uncertainModelCommand = null;
             this.store.setState(s => ({
               ...s,
@@ -2479,51 +2696,62 @@ export class WorkbenchController {
     const bridge = this.#bridge;
 
     if (bridge?.isDesktop) {
-      let token: string | null = null;
+      let acquiredToken: string | null = null;
       let filename = `${activeSessionId}.${format === "json" ? "json" : "md"}`;
       let expectedSha = "";
       let sawComplete = false;
+      let unsubStream: (() => void) | null = null;
 
       try {
         const snapshot = await new Promise<ExportResultSnapshot>((resolve, reject) => {
-          const unsub = this.mux.subscribe<Record<string, unknown>>(
+          unsubStream = this.mux.subscribe<Record<string, unknown>>(
             `/api/v2/${SESSION_API}/session/export/1/stream`,
             { target, input: { format, include: ["header", "messages"] } },
             {
               onItem: async frame => {
                 const ev = (frame?.body ?? frame) as Record<string, unknown>;
+                if (sawComplete) {
+                  throw new Error("Export item follows completion");
+                }
                 if (ev.type === "start") {
-                  if (token !== null) {
+                  if (acquiredToken !== null) {
                     throw new Error("Duplicate export start event");
                   }
                   if (typeof ev.filename === "string" && ev.filename) {
+                    if (!isSafeExportFilename(ev.filename)) {
+                      throw new Error("Invalid export filename");
+                    }
                     filename = ev.filename;
                   }
                   const opened = await bridge.exportOpen(ev);
-                  token = opened.token;
-                  this.#activeDesktopExportToken = token;
+                  acquiredToken = opened.token;
+                  this.#activeDesktopExportToken = acquiredToken;
                   return;
                 }
-                if (!token) {
+                if (!acquiredToken) {
                   throw new Error("Export stream did not begin with start metadata");
                 }
                 if (ev.type === "complete") {
                   sawComplete = true;
                   expectedSha = typeof ev.sha256 === "string" ? ev.sha256 : "";
                 }
-                await bridge.exportWrite(token, ev);
+                await bridge.exportWrite(acquiredToken, ev);
               },
               onError: err => {
-                unsub();
+                unsubStream?.();
+                unsubStream = null;
                 reject(err);
               },
               onEnd: async () => {
-                if (!token || !sawComplete) {
+                unsubStream = null;
+                if (!acquiredToken || !sawComplete) {
                   throw new Error("Incomplete Desktop export stream framing");
                 }
-                const finishToken = token;
-                token = null;
-                this.#activeDesktopExportToken = null;
+                const finishToken = acquiredToken;
+                acquiredToken = null;
+                if (this.#activeDesktopExportToken === finishToken) {
+                  this.#activeDesktopExportToken = null;
+                }
                 const finished = await bridge.exportFinish(finishToken);
                 resolve({
                   format,
@@ -2538,9 +2766,12 @@ export class WorkbenchController {
         this.store.setState(s => ({ ...s, lastExport: snapshot }));
         return snapshot;
       } catch (err) {
-        const cancelToken = token ?? this.#activeDesktopExportToken;
-        token = null;
-        this.#activeDesktopExportToken = null;
+        unsubStream?.();
+        const cancelToken = acquiredToken;
+        acquiredToken = null;
+        if (cancelToken && this.#activeDesktopExportToken === cancelToken) {
+          this.#activeDesktopExportToken = null;
+        }
         if (cancelToken) {
           await bridge.exportCancel(cancelToken);
         }
@@ -2554,45 +2785,69 @@ export class WorkbenchController {
 
     const writable = options?.writable;
     const chunks: Uint8Array[] = [];
+    const sha256Hasher = new StreamingSha256();
     let sawStart = false;
     let sawComplete = false;
+    let writableClosed = false;
     let filename = `${activeSessionId}.${format === "json" ? "json" : "md"}`;
-    let totalBytes = 0;
+    let totalBytesBig = 0n;
     let serverSha256 = "";
+    let unsubStream: (() => void) | null = null;
 
     try {
       await new Promise<void>((resolve, reject) => {
-        const unsub = this.mux.subscribe<Record<string, unknown>>(
+        unsubStream = this.mux.subscribe<Record<string, unknown>>(
           `/api/v2/${SESSION_API}/session/export/1/stream`,
           { target, input: { format, include: ["header", "messages"] } },
           {
             onItem: async frame => {
               const ev = (frame?.body ?? frame) as Record<string, unknown>;
+              if (sawComplete) {
+                throw new Error("Export item follows completion");
+              }
               if (ev.type === "start") {
-                if (sawStart || sawComplete) {
+                if (sawStart) {
                   throw new Error("Unexpected export start event");
                 }
-                sawStart = true;
+                if (typeof ev.session_id === "string" && ev.session_id !== activeSessionId) {
+                  throw new Error("Export start session_id does not match request");
+                }
+                if (
+                  typeof ev.header_sha256 === "string" &&
+                  /^[0-9a-f]{64}$/.test(headerKey) &&
+                  ev.header_sha256 !== headerKey
+                ) {
+                  throw new Error("Export start header_sha256 does not match request");
+                }
                 if (typeof ev.filename === "string" && ev.filename) {
+                  if (!isSafeExportFilename(ev.filename)) {
+                    throw new Error("Invalid export filename");
+                  }
                   filename = ev.filename;
                 }
+                sawStart = true;
                 return;
               }
-              if (!sawStart || sawComplete) {
+              if (!sawStart) {
                 throw new Error("Malformed export event sequence");
               }
               if (ev.type === "chunk") {
-                if (typeof ev.text !== "string") {
+                if (typeof ev.text !== "string" || ev.text.length === 0) {
                   throw new Error("Malformed export chunk text");
                 }
+                const chunkOffset = parseExportCounter(ev.offset);
+                if (chunkOffset === null || chunkOffset !== totalBytesBig) {
+                  throw new Error("Invalid export chunk offset");
+                }
                 const chunkBytes = utf8Encoder.encode(ev.text);
-                const nextBytes = totalBytes + chunkBytes.byteLength;
-                if (!writable && nextBytes > MAXIMUM_BROWSER_EXPORT_BYTES) {
+                const nextBytesBig = totalBytesBig + BigInt(chunkBytes.byteLength);
+                if (!writable && nextBytesBig > BigInt(MAXIMUM_BROWSER_EXPORT_BYTES)) {
                   throw new Error(
                     "Browser export exceeds 32 MiB memory limit; use Desktop or CLI for larger exports",
                   );
                 }
-                totalBytes = nextBytes;
+                totalBytesBig = nextBytesBig;
+                sha256Hasher.update(chunkBytes);
                 if (writable) {
                   await writable.write(chunkBytes);
                 } else {
@@ -2601,22 +2856,37 @@ export class WorkbenchController {
                 return;
               }
               if (ev.type === "complete") {
+                const declaredBytes = parseExportCounter(ev.bytes);
+                const declaredSha =
+                  typeof ev.sha256 === "string" ? ev.sha256.toLowerCase() : "";
+                const computedSha = sha256Hasher.digestHex();
+                if (
+                  declaredBytes === null ||
+                  declaredBytes !== totalBytesBig ||
+                  !/^[0-9a-f]{64}$/.test(declaredSha) ||
+                  computedSha !== declaredSha
+                ) {
+                  throw new Error("Export completion length or digest mismatch");
+                }
                 sawComplete = true;
-                serverSha256 = typeof ev.sha256 === "string" ? ev.sha256 : "";
+                serverSha256 = computedSha;
                 return;
               }
               throw new Error(`Unknown export event type: ${String(ev.type)}`);
             },
             onError: err => {
-              unsub();
+              unsubStream?.();
+              unsubStream = null;
               reject(err);
             },
             onEnd: async () => {
+              unsubStream = null;
               if (!sawStart || !sawComplete) {
                 throw new Error("Incomplete export stream framing");
               }
               if (writable) {
                 await writable.close();
+                writableClosed = true;
               } else {
                 const mime =
                   format === "json"
@@ -2654,14 +2924,15 @@ export class WorkbenchController {
       const snapshot: ExportResultSnapshot = {
         format,
         filename,
-        bytes: totalBytes,
+        bytes: Number(totalBytesBig),
         sha256: serverSha256,
       };
       this.store.setState(s => ({ ...s, lastExport: snapshot }));
       return snapshot;
     } catch (err) {
+      unsubStream?.();
       chunks.length = 0;
-      if (writable) {
+      if (writable && !writableClosed) {
         await writable.abort(err).catch(() => {});
       }
       this.store.setState(s => ({
@@ -2807,6 +3078,7 @@ export class WorkbenchController {
     }
     this.#unsubBridgeClose?.();
     this.#unsubBridgeClose = null;
+    this.#disposeWorkspacePluginsStream();
     this.#disposeSessionStreams();
     this.mux.close();
   }

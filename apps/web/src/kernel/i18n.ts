@@ -37,6 +37,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "composer.effort.default": "Model Default",
     "composer.scope.session": "Session",
     "composer.scope.turn": "This Turn Only",
+    "composer.scope.default": "Default",
     "feedback.helpful": "Helpful",
     "feedback.unhelpful": "Needs Work",
     "approval.title": "Approval Required",
@@ -121,6 +122,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "surface.denyRead": "Deny",
     "surface.graduate": "Save to .rsi/plugins/",
     "surface.graduating": "Saving…",
+    "surface.graduateReplace": "Replace .rsi/plugins/{id}",
     "surface.noActiveSession": "Select or create a session in this workspace to run this action.",
     "settings.plugins.workspaceHeading": "Workspace Plugins (.rsi/plugins/)",
     "settings.plugins.rescan": "Rescan",
@@ -129,6 +131,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.plugins.approve": "Approve",
     "settings.plugins.disable": "Disable",
     "settings.plugins.enable": "Enable",
+    "settings.plugins.forget": "Forget",
   },
   "zh-CN": {
     "app.title": "RSIversi",
@@ -162,6 +165,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "composer.effort.default": "模型默认",
     "composer.scope.session": "当前会话",
     "composer.scope.turn": "仅本轮",
+    "composer.scope.default": "默认全局",
     "feedback.helpful": "有帮助",
     "feedback.unhelpful": "需改进",
     "approval.title": "需要操作审批",
@@ -244,6 +248,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "surface.denyRead": "拒绝",
     "surface.graduate": "保存到 .rsi/plugins/",
     "surface.graduating": "保存中…",
+    "surface.graduateReplace": "覆盖 .rsi/plugins/{id}",
     "surface.noActiveSession": "请先在当前工作区选择或新建会话后再执行此操作。",
     "settings.plugins.workspaceHeading": "工作区插件 (.rsi/plugins/)",
     "settings.plugins.rescan": "重新扫描",
@@ -252,6 +257,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.plugins.approve": "批准内容哈希",
     "settings.plugins.disable": "停用",
     "settings.plugins.enable": "启用",
+    "settings.plugins.forget": "移除记录",
   },
 };
 
