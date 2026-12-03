@@ -189,13 +189,6 @@ export interface PendingQuestionItem {
   questions: PendingQuestionPrompt[];
 }
 
-export interface WorkspaceTreeEntry {
-  name: string;
-  path: string;
-  hexPath: string;
-  kind: "file" | "directory";
-}
-
 export interface ReviewChangedFile {
   path: string;
   previousPath?: string;
@@ -266,7 +259,6 @@ export interface WorkbenchModelState {
   uploadingCount: number;
   approvals: PendingApprovalItem[];
   questions: PendingQuestionItem[];
-  workspaceFiles: WorkspaceTreeEntry[];
   autocompleteSuggestions: string[];
   reviewStatus: "idle" | "ready" | "expired";
   reviewFiles: ReviewChangedFile[];
@@ -286,7 +278,7 @@ export interface WorkbenchModelState {
 const SESSION_API = "rsi-session-api/44";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
-const FILES_API = "rsi-session-files/7";
+export const FILES_API = "rsi-session-files/7";
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
 const REVIEW_API = "rsi-workspace-review-api/6";
@@ -666,7 +658,6 @@ export class WorkbenchController {
     uploadingCount: 0,
     approvals: [],
     questions: [],
-    workspaceFiles: [],
     autocompleteSuggestions: [],
     reviewStatus: "idle",
     reviewFiles: [],
@@ -2047,43 +2038,6 @@ export class WorkbenchController {
       return matches;
     } catch {
       return [];
-    }
-  }
-
-  async loadWorkspaceTree(): Promise<void> {
-    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) return;
-    const target = { session_id: activeSessionId, header_key: activeHeaderKey };
-    try {
-      const res = await this.mux.call<{
-        body?: { entries?: Array<{ name?: string; path: string; kind: "file" | "directory" }> };
-        entries?: Array<{ name?: string; path: string; kind: "file" | "directory" }>;
-      }>(`/api/v2/${FILES_API}/files/tree/1/read`, {
-        target,
-        input: {
-          path: "",
-          offset: 0,
-          maximum: 200,
-          include_hidden: false,
-          respect_gitignore: true,
-        },
-      });
-      const rawEntries = res?.body?.entries ?? res?.entries ?? [];
-      const parsed: WorkspaceTreeEntry[] = rawEntries.map(e => {
-        const decodedPath = decodeHexPath(e.path);
-        return {
-          name: e.name ?? (decodedPath.split("/").pop() || decodedPath),
-          path: decodedPath,
-          hexPath: e.path,
-          kind: e.kind,
-        };
-      });
-      this.store.setState(s => ({ ...s, workspaceFiles: parsed }));
-    } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
     }
   }
 

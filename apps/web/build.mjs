@@ -22,6 +22,7 @@ if ((await readdir(output)).length) {
 
 await copyFile(join(source, "index.html"), join(output, "index.html"));
 await copyFile(join(source, "plugin-sandbox.html"), join(output, "plugin-sandbox.html"));
+await copyFile(join(source, "preview-local.html"), join(output, "preview-local.html"));
 await copyFile(join(source, "app.js"), join(output, "app.js"));
 await copyFile(join(source, "launcher.css"), join(output, "launcher.css"));
 await copyFile(join(source, "public/logo.svg"), join(output, "logo.svg"));

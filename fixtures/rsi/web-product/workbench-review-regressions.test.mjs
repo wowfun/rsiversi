@@ -38,6 +38,7 @@ async function checkWorkbench(locale) {
   const buildDir = await mkdtemp(join(tmpdir(), 'rsi-wb-review-e2e-'));
   let serverOrigin = '';
   const sandboxHtmlBytes = await readFile(join(webRoot, 'plugin-sandbox.html'));
+  const previewHtmlBytes = await readFile(join(webRoot, 'preview-local.html'));
   const logoSvgBytes = await readFile(join(webRoot, 'public/logo.svg'));
   await writeOwnedWorkbenchToDirectory(buildDir);
 
@@ -96,7 +97,16 @@ const mockMux = {
   close() {},
   async ensureHostEpoch() { return "ep_chromium"; },
   async bootstrapIdentity() { return { deviceId: "dev_chromium", hostEpoch: "ep_chromium" }; },
-  async callRaw(_path, req) {
+  async callRaw(path, req) {
+    if (path.endsWith("/files/document/2/read") || path.endsWith("/files/image/2/read")) {
+      const image = path.endsWith("/image/2/read");
+      return {
+        jsonBytes: new TextEncoder().encode(JSON.stringify(image ? "image/svg+xml" : "text/plain")),
+        binaryBytes: new TextEncoder().encode(image
+          ? '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>'
+          : '<strong>Workspace 文本</strong>'),
+      };
+    }
     const ws = req?.session_id === "sess_b" ? wsB : wsA;
     const cwd = req?.session_id === "sess_b" ? "/repo/b" : "/repo/a";
     return {
@@ -108,6 +118,12 @@ const mockMux = {
   },
   async call(path, req) {
     rpcLog.push({ path, req });
+    if (path.endsWith("/files/tree/1/read")) {
+      const entries = req.input.path === "" ? [{ name: "docs", path: "646f6373", kind: "directory" }] :
+        req.input.offset ? [{ name: "icon.svg", path: "646f63732f69636f6e2e737667", kind: "file" }] :
+        [{ name: "notes.txt", path: "646f63732f6e6f7465732e747874", kind: "file" }];
+      return { body: { entries, total: req.input.path === "" ? 1 : 2, truncated: false } };
+    }
     if (path.endsWith("/history/discover/2/mutation")) return {
       kind: "progress", progress: { discovery_complete: true, pending_sources: 0, continuation: null },
     };
@@ -402,6 +418,11 @@ window.__E2E__ = {
       res.end(sandboxHtmlBytes);
       return;
     }
+    if (url.pathname === '/preview-local.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(previewHtmlBytes);
+      return;
+    }
     if (url.pathname === '/logo.svg') {
       res.writeHead(200, { 'content-type': 'image/svg+xml' });
       res.end(logoSvgBytes);
@@ -650,6 +671,22 @@ window.__E2E__ = {
     await page.locator('button[data-dock-tab="files"]').click();
     const afterSwitchStats = await page.evaluate(() => window.__E2E__.getDockStats());
     assert.equal(afterSwitchStats.dockDisposeCount, 1);
+    await page.locator('.rsi-file-list summary').filter({ hasText: 'docs' }).click();
+    const notes = page.getByRole('button', { name: 'notes.txt', exact: true });
+    await notes.click();
+    const preview = page.locator('.rsi-file-preview');
+    const frame = preview.frameLocator('iframe');
+    await frame.locator('pre').waitFor();
+    assert.equal(await frame.locator('pre').textContent(), '<strong>Workspace 文本</strong>');
+    assert.equal(await frame.locator('strong').count(), 0);
+    assert.equal(await preview.locator('iframe').evaluate(f => f.contentDocument), null);
+    await preview.getByRole('button').click();
+    assert.equal(await notes.evaluate(el => document.activeElement === el), true);
+    await page.getByRole('button', {name: locale === 'en' ? 'Show more files' : '显示更多文件'}).click();
+    await page.getByRole('button', { name: 'icon.svg', exact: true }).click();
+    await frame.locator('img').waitFor();
+    assert.equal(await frame.locator('img').evaluate(async img => { await img.decode(); return img.naturalWidth; }), 4);
+    await preview.getByRole('button').click();
 
     // 4. R14 + R10 + R20: Settings dialog preserves secret & focus across live refreshes, traps Tab, saves existing provider losslessly, supports Forget, and closes on Escape!
     await page.locator('button[data-action="open-settings"]').click();

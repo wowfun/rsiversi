@@ -1,4 +1,5 @@
 import { openWorkspacePicker } from "./workspace-picker.ts";
+import { mountWorkspaceFiles } from "./workspace-files.ts";
 import { openHistorySearch } from "./history-search.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon } from "../primitives/icon.ts";
@@ -669,8 +670,7 @@ export function mountWorkbenchApp(
         dock.toggleRight(tab);
         const nowOpen = dock.store.getSnapshot().rightOpen;
         if (!nowOpen) return;
-        if (builtin === "files") void controller.loadWorkspaceTree();
-        else if (builtin === "review") void controller.loadDiffReview();
+        if (builtin === "review") void controller.loadDiffReview();
         else if (builtin === "terminal") void controller.openTerminal();
         else if (builtin === "tasks") void controller.refreshTasks();
       });
@@ -1177,11 +1177,19 @@ export function mountWorkbenchApp(
     }
   };
 
+  let filesPane: { sessionId: string; headerKey: string; locale: LocaleCode; dispose: () => void } | undefined;
   const renderRightDock = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     rightAside.hidden = !dockState.rightOpen;
     renderDrawerScrim();
+    const showFiles = dockState.rightOpen && dockState.rightTab.kind === "builtin" && dockState.rightTab.tab === "files";
+    if (filesPane) {
+      if (showFiles && filesPane.sessionId === state.activeSessionId &&
+          filesPane.headerKey === state.activeHeaderKey && filesPane.locale === localeStore.getSnapshot()) return;
+      filesPane.dispose();
+      filesPane = undefined;
+    }
     if (!dockState.rightOpen) {
       unmountRightPlugin();
       rightAside.replaceChildren();
@@ -1292,24 +1300,15 @@ export function mountWorkbenchApp(
 
     const activeBuiltinTab = dockState.rightTab.tab;
     if (activeBuiltinTab === "files") {
-      const ul = doc.createElement("ul");
-      ul.className = "rsi-file-list";
-      for (const f of state.workspaceFiles) {
-        const li = doc.createElement("li");
-        const btn = doc.createElement("button");
-        btn.type = "button";
-        btn.className = "rsi-btn-ghost rsi-full";
-        btn.textContent = f.kind === "directory" ? `📁 ${f.path}` : `📄 ${f.path}`;
-        btn.addEventListener("click", () => {
-          if (f.kind === "file") {
-            dock.selectRightTab({ kind: "builtin", tab: "review" });
-            void controller.loadDiffReview(f.path);
-          }
-        });
-        li.appendChild(btn);
-        ul.appendChild(li);
+      const { activeSessionId: sessionId, activeHeaderKey: headerKey } = state;
+      if (sessionId && headerKey) {
+        filesPane = {
+          sessionId, headerKey, locale: localeStore.getSnapshot(),
+          dispose: mountWorkspaceFiles(content, controller.mux, { session_id: sessionId, header_key: headerKey }),
+        };
+      } else {
+        content.textContent = t("files.session");
       }
-      content.appendChild(ul);
     } else if (activeBuiltinTab === "review") {
       if (state.reviewFiles.length > 0) {
         const fileSelect = doc.createElement("select");
@@ -1513,7 +1512,7 @@ export function mountWorkbenchApp(
     }
     if (
       sessionChanged ||
-      next.workspaceFiles !== prevModel.workspaceFiles ||
+      next.activeHeaderKey !== prevModel.activeHeaderKey ||
       next.reviewStatus !== prevModel.reviewStatus ||
       next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile ||
@@ -1678,6 +1677,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      filesPane?.dispose();
       sessionSurfacesView.dispose();
       for (const d of composerSlotDisposers) d();
       unmountRightPlugin();

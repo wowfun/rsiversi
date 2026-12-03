@@ -178,6 +178,7 @@ const requiredWebLauncherFiles = [
   'app.js',
   'launcher.css',
   'plugin-sandbox.html',
+  'preview-local.html',
   'logo.svg',
 ];
 

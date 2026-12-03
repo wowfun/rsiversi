@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { color-scheme: light dark; font: 13px/1.55 monospace }
+  body { margin: 0; overflow-wrap: anywhere }
+  pre { margin: .75rem; white-space: pre-wrap; font: inherit }
+  img { display: block; max-width: 100%; height: auto; margin: auto }
+</style></head><body><script>
+if (parent !== window) {
+  function receive(event) {
+    if (event.source !== parent) return;
+    const { mime, bytes, theme, name } = event.data;
+    if (!(bytes instanceof Uint8Array)) return;
+    window.removeEventListener("message", receive);
+    document.documentElement.style.colorScheme = theme === "dark" ? "dark" : "light";
+    if (mime === "text/plain") {
+      const pre = document.createElement("pre");
+      pre.textContent = new TextDecoder().decode(bytes);
+      document.body.append(pre);
+    } else if (typeof mime === "string" && mime.startsWith("image/")) {
+      const img = document.createElement("img");
+      img.alt = name;
+      img.src = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      document.body.append(img);
+    }
+  }
+  window.addEventListener("message", receive);
+}
+</script></body></html>

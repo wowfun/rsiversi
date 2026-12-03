@@ -245,6 +245,18 @@ body,
   overflow-y: auto;
 }
 
+.rsi-file-list summary,
+.rsi-file-list button {
+  padding: 5px 8px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.rsi-file-list details > ul { margin-inline-start: 14px; border-inline-start: 1px solid var(--rsi-border); }
+.rsi-dock-body p:empty { display: none; }
+.rsi-file-preview strong { display: block; margin: 12px 0 6px; overflow-wrap: anywhere; }
+.rsi-file-preview iframe { display: block; width: 100%; min-height: 50vh; border: 1px solid var(--rsi-border); border-radius: 4px; }
+
 .rsi-drawer-scrim {
   position: fixed;
   inset: 0;

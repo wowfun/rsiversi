@@ -104,7 +104,7 @@ test('Web requires the exact zero-WASM launcher Host interfaces and packages a v
   try {
     const incomplete = join(root, 'incomplete');
     await mkdir(incomplete);
-    for (const name of ['index.html', 'app.js', 'launcher.css', 'plugin-sandbox.html', 'logo.svg']) {
+    for (const name of ['index.html', 'app.js', 'launcher.css', 'plugin-sandbox.html', 'preview-local.html', 'logo.svg']) {
       await writeFile(join(incomplete, name), 'stub');
     }
     await assert.rejects(
@@ -124,6 +124,7 @@ test('Web requires the exact zero-WASM launcher Host interfaces and packages a v
     assert.deepEqual(manifest.exports.workbench, {kind: 'web_assets', path: 'workbench'});
     assert.ok(manifest.files.some(file => file.path === 'assets/index.html'));
     assert.ok(manifest.files.some(file => file.path === 'assets/plugin-sandbox.html'));
+    assert.ok(manifest.files.some(file => file.path === 'assets/preview-local.html'));
     assert.ok(manifest.files.some(file => file.path === 'workbench/index.html'));
     assert.ok(manifest.files.some(file => file.path === 'workbench/assets/main.js'));
     assert.ok(manifest.files.some(file => file.path === 'workbench/assets/workbench.css'));

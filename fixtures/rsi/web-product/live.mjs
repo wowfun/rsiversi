@@ -96,6 +96,15 @@ try {
   const output = (await results.locator('pre').allTextContents()).join('\n');
   assert.match(output, /rsi-live-ok/, 'Completed tool evidence must include the file contents');
   await page.screenshot({path:join(report,'live-trajectory.png'),fullPage:true});
+  await page.locator('[data-dock-tab="files"]').click();
+  const fileButton = page.getByRole('button', {name:'milestone.txt',exact:true});
+  await fileButton.click({timeout:10000});
+  const preview = page.locator('.rsi-file-preview');
+  const filePreview = await preview.frameLocator('iframe').locator('pre').textContent({timeout:10000});
+  assert.equal(filePreview, bytes.toString());
+  await page.screenshot({path:join(report,'live-file.png'),fullPage:true});
+  await preview.getByRole('button').click();
+  await page.locator('[data-dock-tab="files"]').click();
   await page.locator('[data-action="search-history"]').click();
   const search = page.locator('dialog.rsi-history-search');
   const query = search.getByRole('searchbox');
@@ -117,7 +126,7 @@ try {
   await writeFile(join(report,'transcript.txt'),transcript);
   assert(await page.locator('.rsi-error-banner').isHidden());
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
-  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,history_matches:historyMatches,file_bytes:bytes.length,file_text:bytes.toString(),mock_requests:0,clean_sign_out:true},null,2));
+  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,history_matches:historyMatches,file_bytes:bytes.length,file_text:bytes.toString(),file_preview:filePreview,mock_requests:0,clean_sign_out:true},null,2));
 } catch(error) {
   if(page) {await page.screenshot({path:join(report,'failure.png'),fullPage:true}).catch(()=>{});await writeFile(join(report,'failure.txt'),String(error).replaceAll(key,'[REDACTED]'));await writeFile(join(report,'failure-network.json'),JSON.stringify({errors,networkFailures,omittedNetworkFailures},null,2).replaceAll(key,'[REDACTED]'));}
   throw new Error(String(error).replaceAll(key,'[REDACTED]'));

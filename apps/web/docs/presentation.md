@@ -40,6 +40,12 @@ directory on the Host or a named SSH target. Browse
 reads the directory picker only on request. A manual path remains available
 when browsing is unavailable. Registration selects the returned workspace.
 
+The Files pane opens the attached workspace and reads directories one page at
+a time. Directories expand in place. Opening a file displays its original text
+or image through the Session Files binary read, including files with no Git
+changes. A sandboxed local frame renders the selected content. Closing the pane
+or switching sessions releases its reads and preview.
+
 Sent user text masks recognized provider tokens, private keys and passwords
 in connection URLs. Each value can be revealed independently. Copy message
 and model submission preserve the original text. The display mask is local
