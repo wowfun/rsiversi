@@ -1217,7 +1217,7 @@ export function createSettingsDialogController(
         line.className = "rsi-card-header";
         const label = doc.createElement("span");
         const plugin = row.desired_plugin ?? row.observed?.plugin;
-        label.textContent = plugin ? `${row.instance} (${plugin})` : row.instance;
+        label.textContent = plugin && plugin !== row.instance ? `${row.instance} (${plugin})` : row.instance;
         const statePill = doc.createElement("span");
         const state = row.observed?.state ?? (row.enabled ? "unobserved" : "disabled");
         statePill.className = state === "active" ? "rsi-pill is-ok" : "rsi-pill";
@@ -1225,16 +1225,19 @@ export function createSettingsDialogController(
         line.append(label, statePill);
         card.appendChild(line);
       }
+      const pagination = doc.createElement("div");
+      pagination.className = "rsi-modal-actions";
       const turnPage = (label: string, offset: number) => {
         const button = doc.createElement("button");
         button.type = "button";
         button.className = "rsi-btn-ghost";
         button.textContent = t(label);
         button.addEventListener("click", () => void controller.setup.readHostPlugins(offset));
-        card.append(button);
+        pagination.append(button);
       };
       if (page.offset) turnPage("page.previous", Math.max(0, page.offset - HOST_PLUGIN_PAGE_SIZE));
       if (page.next_offset !== null) turnPage("page.next", page.next_offset);
+      if (pagination.childElementCount) card.append(pagination);
       wsCard.after(card);
     }
   };

@@ -760,6 +760,11 @@ window.__E2E__ = {
     // Switch to Plugins tab -> Forget button (`R20`)
     await page.locator('button[role="tab"][data-settings-tab="plugins"]').click();
     await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).waitFor();
+    await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).scrollIntoViewIfNeeded();
+    assert.ok(await page.locator('[data-action="close-settings"]').evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      return bounds.top >= 0 && bounds.bottom <= innerHeight;
+    }));
     await page.getByRole('button', {name: locale === 'en' ? 'Next page' : '下一页'}).click();
     await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor();
     assert.equal(await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).count(), 0);

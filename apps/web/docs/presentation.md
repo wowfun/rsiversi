@@ -71,6 +71,7 @@ The composer reads selectable models, defaults and configuration access at start
 Opening Models & Access reads provider deployments and credential status. Opening
 Plugins & Host Profile reads the profile catalog, workspace plugins and paginated
 Host inventory. Appearance uses local preferences.
+The settings header and tab controls stay visible while the selected panel scrolls.
 
 The Settings dialog (`Models & Access`, `Appearance`, and `Plugins & Host Profile`)
 drives revision-fenced [Configuration](../../../crates/rsi/configuration-api/README.md),
