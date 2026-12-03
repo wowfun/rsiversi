@@ -21,26 +21,18 @@ fn invalid(reason: impl Into<String>) -> SessionError {
 
 #[derive(schemars::JsonSchema, Clone, Debug, PartialEq)]
 #[schemars(with = "String")]
-struct Chunk(Arc<str>);
-impl Chunk {
-    // Only callers with a validated or locally encoded block use its padding to seek.
-    fn raw_len(&self) -> usize {
-        self.0.len() / 4 * 3 - self.0.bytes().rev().take_while(|&b| b == b'=').count()
-    }
+struct Chunk(Arc<[u8]>);
 
-    fn encoded_suffix(&self, skip: usize) -> Result<&str> {
-        if skip != 0 && skip > self.raw_len() {
-            return Err(invalid("invalid block offset"));
-        }
-        Ok(&self.0[skip / 3 * 4..])
-    }
+fn encoded_stream_len(raw_bytes: usize) -> usize {
+    raw_bytes.div_ceil(3) * 4 + raw_bytes.div_ceil(RAW_CHUNK_BYTES) * 3 + 64
 }
+
 impl Serialize for Chunk {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
+        serializer.collect_str(&base64::display::Base64Display::new(&self.0, &STANDARD))
     }
 }
 impl<'de> Deserialize<'de> for Chunk {
@@ -51,7 +43,11 @@ impl<'de> Deserialize<'de> for Chunk {
                 "model attempt block exceeds 256 KiB",
             ));
         }
-        Ok(Self(Arc::from(text)))
+        let bytes = STANDARD.decode(text).map_err(serde::de::Error::custom)?;
+        if bytes.is_empty() || bytes.len() > RAW_CHUNK_BYTES {
+            return Err(serde::de::Error::custom("noncanonical model attempt block"));
+        }
+        Ok(Self(bytes.into()))
     }
 }
 
@@ -99,17 +95,20 @@ impl<'de> Deserialize<'de> for ModelAttemptLog {
 }
 impl ModelAttemptLog {
     fn validate_data(data: StreamData) -> Result<Self> {
-        if data.v != 1 || data.chunks.is_empty() {
-            return Err(invalid("unsupported version or empty evidence"));
+        if data.v != 1 {
+            return Err(invalid("unsupported version"));
         }
-        let mut bytes = 64_usize;
-        for chunk in &data.chunks {
-            bytes = bytes
-                .checked_add(chunk.0.len() + 3)
-                .ok_or_else(|| invalid("size overflow"))?;
-            if bytes > STREAM_BYTES {
-                return Err(invalid("encoded evidence exceeds 32 MiB"));
-            }
+        let (tail, sealed) = data
+            .chunks
+            .split_last()
+            .ok_or_else(|| invalid("empty evidence"))?;
+        if sealed.iter().any(|block| block.0.len() != RAW_CHUNK_BYTES) {
+            return Err(invalid("noncanonical block"));
+        }
+        if sealed.len() > STREAM_BYTES / RAW_CHUNK_BYTES
+            || encoded_stream_len(sealed.len() * RAW_CHUNK_BYTES + tail.0.len()) > STREAM_BYTES
+        {
+            return Err(invalid("encoded evidence exceeds 32 MiB"));
         }
         let mut validator = LanguageStreamValidator::new();
         let mut terminal = None;
@@ -231,7 +230,7 @@ impl ModelAttemptPrefix {
     /// Raw compact bytes, including the current unsealed tail.
     pub fn raw_len(&self) -> usize {
         self.chunks.split_last().map_or(0, |(tail, sealed)| {
-            sealed.len() * RAW_CHUNK_BYTES + tail.raw_len()
+            sealed.len() * RAW_CHUNK_BYTES + tail.0.len()
         })
     }
 
@@ -240,26 +239,24 @@ impl ModelAttemptPrefix {
     /// # Panics
     /// The caller must supply an offset within this prefix's [`Self::raw_len`].
     pub fn pages_after(&self, offset: usize) -> impl Iterator<Item = String> + '_ {
+        self.raw_pages_after(offset)
+            .map(|bytes| STANDARD.encode(bytes))
+    }
+
+    /// Borrows raw blocks beginning at an exact byte offset in this prefix.
+    ///
+    /// # Panics
+    /// The offset must be within [`Self::raw_len`].
+    pub fn raw_pages_after(&self, offset: usize) -> impl Iterator<Item = &[u8]> {
         assert!(offset <= self.raw_len(), "raw suffix offset exceeds prefix");
-        self.chunks
+        self.chunks[offset / RAW_CHUNK_BYTES..]
             .iter()
-            .skip(offset / RAW_CHUNK_BYTES)
             .enumerate()
-            .map(move |(index, chunk)| {
-                let skip = if index == 0 {
-                    offset % RAW_CHUNK_BYTES
-                } else {
-                    0
-                };
-                let suffix = chunk.encoded_suffix(skip).expect("validated suffix offset");
-                if skip % 3 == 0 {
-                    suffix.to_owned()
-                } else {
-                    let bytes = STANDARD.decode(suffix).expect("validated compact block");
-                    STANDARD.encode(&bytes[skip % 3..])
-                }
+            .filter_map(move |(i, chunk)| {
+                let skip = if i == 0 { offset % RAW_CHUNK_BYTES } else { 0 };
+                let bytes = &chunk.0[skip..];
+                (!bytes.is_empty()).then_some(bytes)
             })
-            .filter(|page| !page.is_empty())
     }
 
     /// Number of nonempty pages required for a raw suffix.
@@ -281,11 +278,7 @@ impl ModelAttemptPrefix {
     }
     /// Encoded storage charged to observers.
     pub fn encoded_len(&self) -> usize {
-        self.chunks
-            .iter()
-            .map(|chunk| chunk.0.len() + 3)
-            .sum::<usize>()
-            + 64
+        encoded_stream_len(self.raw_len())
     }
     /// Lossless normalized events in their original order.
     pub fn events(&self) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + '_ {
@@ -297,10 +290,6 @@ impl ModelAttemptPrefix {
         cursor: &'a mut ModelEventCursor,
     ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
         events_after(&self.chunks, cursor)
-    }
-    /// Immutable compact pages; each leaves at least 64 KiB for protocol framing.
-    pub fn pages(&self) -> impl Iterator<Item = &str> {
-        self.chunks.iter().map(|chunk| chunk.0.as_ref())
     }
 }
 
@@ -335,7 +324,7 @@ impl ModelPrefixDecoder {
             .raw_bytes
             .checked_add(bytes.len())
             .ok_or_else(|| invalid("prefix overflow"))?;
-        if total.div_ceil(3) * 4 + total.div_ceil(RAW_CHUNK_BYTES) * 3 + 64 > STREAM_BYTES {
+        if encoded_stream_len(total) > STREAM_BYTES {
             return Err(invalid("prefix capacity exceeded"));
         }
         let mut remaining = bytes.as_slice();
@@ -429,7 +418,7 @@ impl ModelAttemptBuilder {
             .checked_add(header.len())
             .and_then(|bytes| bytes.checked_add(value.len()))
             .ok_or_else(|| invalid("size overflow"))?;
-        let encoded = raw_bytes.div_ceil(3) * 4 + raw_bytes.div_ceil(RAW_CHUNK_BYTES) * 3 + 64;
+        let encoded = encoded_stream_len(raw_bytes);
         let maximum = STREAM_BYTES
             - if is_terminal(event) {
                 0
@@ -469,7 +458,7 @@ impl ModelAttemptBuilder {
     pub fn prefix(&self) -> ModelAttemptPrefix {
         let mut chunks = self.chunks.clone();
         if !self.pending.is_empty() {
-            chunks.push(Chunk(Arc::from(STANDARD.encode(&self.pending))));
+            chunks.push(Chunk(Arc::from(self.pending.as_slice())));
         }
         ModelAttemptPrefix {
             chunks,
@@ -478,8 +467,7 @@ impl ModelAttemptBuilder {
     }
 
     fn seal(&mut self) {
-        self.chunks
-            .push(Chunk(Arc::from(STANDARD.encode(&self.pending))));
+        self.chunks.push(Chunk(Arc::from(self.pending.as_slice())));
         self.pending.clear();
     }
 
@@ -528,7 +516,7 @@ fn put_varint(mut value: u64, mut put: impl FnMut(u8)) {
 
 struct Events<'a> {
     chunks: std::slice::Iter<'a, Chunk>,
-    decoded: Vec<u8>,
+    decoded: &'a [u8],
     offset: usize,
     elapsed: u64,
     failed: bool,
@@ -539,7 +527,7 @@ impl<'a> Events<'a> {
     fn new(chunks: &'a [Chunk]) -> Self {
         Self {
             chunks: chunks.iter(),
-            decoded: Vec::new(),
+            decoded: &[],
             offset: 0,
             elapsed: 0,
             failed: false,
@@ -553,25 +541,12 @@ impl<'a> Events<'a> {
                 return Ok(false);
             };
             let skip = std::mem::take(&mut self.initial_skip);
-            self.decoded = STANDARD
-                .decode(chunk.encoded_suffix(skip)?)
-                .map_err(|_| invalid("invalid base64"))?;
-            // STANDARD rejects noncanonical padding and nonzero trailing bits.
-            // Check framing here so admission needs no second block decode.
-            let block_len = skip / 3 * 3 + self.decoded.len();
-            if block_len == 0
-                || block_len > RAW_CHUNK_BYTES
-                || (!self.chunks.as_slice().is_empty() && block_len != RAW_CHUNK_BYTES)
-            {
-                return Err(invalid("noncanonical block"));
-            }
-            self.offset = skip % 3;
-            if self.offset == self.decoded.len() {
-                return Ok(false);
-            }
-        }
-        if self.offset > self.decoded.len() {
-            return Err(invalid("invalid block offset"));
+            self.decoded = chunk
+                .0
+                .get(skip..)
+                .ok_or_else(|| invalid("invalid block offset"))?;
+            self.offset = 0;
+            return Ok(!self.decoded.is_empty());
         }
         Ok(true)
     }
@@ -579,11 +554,7 @@ impl<'a> Events<'a> {
         if !self.available()? {
             return Ok(None);
         }
-        let byte = self
-            .decoded
-            .get(self.offset)
-            .copied()
-            .ok_or_else(|| invalid("empty block"))?;
+        let byte = self.decoded[self.offset];
         self.offset += 1;
         self.raw_offset += 1;
         Ok(Some(byte))
@@ -695,8 +666,8 @@ mod tests {
             .unwrap();
         let mut decoder = ModelPrefixDecoder::default();
         let first = builder.prefix();
-        for page in first.pages() {
-            decoder.append(page).unwrap();
+        for page in first.pages_after(0) {
+            decoder.append(&page).unwrap();
         }
         assert_eq!(decoder.prefix(1).unwrap().events().count(), 1);
         let mismatch = LanguageEvent::ContentDelta {
@@ -722,7 +693,9 @@ mod tests {
                 .to_string()
                 .contains("block type")
         );
-        let mut raw = STANDARD.decode(first.pages().next().unwrap()).unwrap();
+        let mut raw = STANDARD
+            .decode(first.pages_after(0).next().unwrap())
+            .unwrap();
         raw.extend(wrong);
         let durable = serde_json::json!({
             "v": 1, "retain_context": true, "chunks": [STANDARD.encode(raw)]
@@ -782,7 +755,7 @@ mod tests {
             .unwrap();
         let prefix = builder.prefix();
         let raw: Vec<_> = prefix
-            .pages()
+            .pages_after(0)
             .flat_map(|chunk| STANDARD.decode(chunk).unwrap())
             .collect();
         assert_eq!(prefix.raw_len(), raw.len());
@@ -834,7 +807,7 @@ mod tests {
             .data
             .chunks
             .iter()
-            .flat_map(|chunk| STANDARD.decode(chunk.0.as_bytes()).unwrap())
+            .flat_map(|chunk| chunk.0.iter().copied())
             .collect();
         assert!(bytes.len() > RAW_CHUNK_BYTES);
         let mut wire = serde_json::to_value(&log).unwrap();

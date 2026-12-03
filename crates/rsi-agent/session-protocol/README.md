@@ -236,14 +236,11 @@ An event header fits in 26 bytes, including ten each for the time gap and
 payload length, five for the 32-bit index and one for the tag.
 Tag 0 carries canonical normalized event JSON; tags 1/2/3 carry UTF-8 text,
 reasoning or Tool-argument deltas. Canonical padded base64 blocks split the raw
-stream at 147,453 bytes; only the final block may be shorter. The event reader
-checks block lengths while decoding, using strict canonical padding and zero
-trailing bits. Durable admission performs this decoding once during grammar
-validation, without a separate decode/re-encode pass. Readers enforce the same
-upper bound on the final block. Raw suffix offsets must fall within the
-validated prefix; out-of-range programmer input is rejected before indexing.
-Resuming an event cursor or sending a suffix starts at the base64 quartet that
-contains the first unread byte. At most two previously read bytes are decoded.
+stream at 147,453 bytes; only the final block may be shorter. The durable
+decoder checks canonical padding, trailing bits and chunk boundaries on input.
+In-process attempts share raw immutable blocks. Event cursors and transport
+suffixes borrow those bytes directly at the first unread offset. JSON writers
+encode the requested bytes at the wire or persistence boundary.
 Readers preserve the original event index and elapsed time within its single settlement Fact.
 Payload extraction copies contiguous decoded slices across block boundaries;
 it preserves the same raw cursor and canonical-record validation without a
