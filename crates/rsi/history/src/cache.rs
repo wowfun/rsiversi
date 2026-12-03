@@ -16,25 +16,26 @@ mod query;
 const MAXIMUM_PAGES: i64 = 1024 * 1024 * 1024 / 4096;
 struct Database {
     connection: Connection,
-    generation: Option<String>,
+    generation: String,
+}
+
+#[derive(Debug)]
+struct LeasedCache {
+    database: Option<Database>,
+    path: PathBuf,
     _lease: File,
 }
-impl Database {
-    fn generation(&self) -> &str {
-        self.generation
-            .as_deref()
-            .expect("cache operation initialized the schema")
-    }
-}
-/// `SQLite` lives only behind retained owner work, including blocking completion.
-#[derive(Debug)]
-pub(super) struct Cache {
-    inner: Arc<Mutex<Option<Database>>>,
-}
+
 impl std::fmt::Debug for Database {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HistoryDatabase").finish_non_exhaustive()
     }
+}
+
+/// The directory lease and any open SQLite connection outlive retained work.
+#[derive(Debug)]
+pub(super) struct Cache {
+    inner: Arc<Mutex<Option<LeasedCache>>>,
 }
 pub(super) fn key(scope: &Scope) -> String {
     hex::encode(Sha256::digest(
@@ -206,7 +207,7 @@ fn clear_source(db: &mut Database, key: &str, stop: &CancellationToken) -> Resul
         return Err(ApiError::Capacity);
     }
     tx.commit().map_err(sql)?;
-    db.generation = Some(next);
+    db.generation = next;
     loop {
         check(stop)?;
         budget(&mut db.connection, stop.clone())?;
@@ -288,62 +289,71 @@ fn directory(root: &Path) -> Result<File> {
     lease.try_lock().map_err(|_| ApiError::Capacity)?;
     Ok(lease)
 }
+fn open_database(path: &Path) -> Result<Database> {
+    let size = private_file(path)?.metadata().map_err(invalid)?.len();
+    if size > 1024 * 1024 * 1024 {
+        return Err(invalid("history cache exceeds 1 GiB"));
+    }
+    let journal = path.with_file_name("history.sqlite3-journal");
+    let fresh = size == 0 && !journal.try_exists().map_err(invalid)?;
+    let result = open(path).and_then(|connection| {
+        let generation = if fresh {
+            schema(&connection)?
+        } else {
+            valid(&connection)?
+        };
+        Ok(Database {
+            connection,
+            generation,
+        })
+    });
+    match result {
+        Err(ApiError::Invalid(_)) if !fresh => {
+            // The cache directory lease covers reconstruction of these two derived files.
+            for entry in [&journal, path] {
+                if entry.try_exists().map_err(invalid)? {
+                    drop(private_file(entry)?);
+                    std::fs::remove_file(entry).map_err(invalid)?;
+                }
+            }
+            drop(private_file(path)?);
+            let connection = open(path)?;
+            let generation = schema(&connection)?;
+            Ok(Database {
+                connection,
+                generation,
+            })
+        }
+        other => other,
+    }
+}
+
 impl Cache {
     pub async fn open(directory_path: PathBuf) -> Result<Self> {
-        let database = tokio::task::spawn_blocking(move || {
+        let owner = tokio::task::spawn_blocking(move || {
             #[cfg(unix)]
             let directory_path =
                 rsi_files_native_fs::resolve_absolute_root_alias(&directory_path, true)
                     .map_err(invalid)?;
             let lease = directory(&directory_path)?;
             let path = directory_path.join("history.sqlite3");
-            let file = private_file(&path)?;
-            let bytes = file.metadata().map_err(invalid)?.len();
-            if bytes > 1024 * 1024 * 1024 {
-                return Err(invalid("history cache exceeds 1 GiB"));
-            }
-            drop(file);
-            // Only this dedicated reconstructible cache is removed, under its lease.
-            let fresh = bytes == 0
-                && !directory_path
+            let exists = path.try_exists().map_err(invalid)?;
+            let recover = exists
+                || directory_path
                     .join("history.sqlite3-journal")
                     .try_exists()
                     .map_err(invalid)?;
-            let existing = open(&path).and_then(|connection| {
-                let generation = if fresh {
-                    None
-                } else {
-                    Some(valid(&connection)?)
-                };
-                Ok((connection, generation))
-            });
-            let (connection, generation) = match existing {
-                Ok(pair) => pair,
-                Err(ApiError::Invalid(_)) => {
-                    for name in ["history.sqlite3-journal", "history.sqlite3"] {
-                        let path = directory_path.join(name);
-                        if path.exists() {
-                            drop(private_file(&path)?);
-                            std::fs::remove_file(path).map_err(invalid)?;
-                        }
-                    }
-                    drop(private_file(&path)?);
-                    let connection = open(&path)?;
-                    let generation = schema(&connection)?;
-                    (connection, Some(generation))
-                }
-                Err(error) => return Err(error),
-            };
-            Ok::<_, ApiError>(Database {
-                connection,
-                generation,
+            let database = recover.then(|| open_database(&path)).transpose()?;
+            Ok::<_, ApiError>(LeasedCache {
+                database,
+                path,
                 _lease: lease,
             })
         })
         .await
         .map_err(invalid)??;
         Ok(Self {
-            inner: Arc::new(Mutex::new(Some(database))),
+            inner: Arc::new(Mutex::new(Some(owner))),
         })
     }
     async fn run<T: Send + 'static>(
@@ -355,10 +365,11 @@ impl Cache {
         tokio::task::spawn_blocking(move || {
             check(&stop)?;
             let mut guard = inner.lock().expect("history cache");
-            let database = guard.as_mut().ok_or(ApiError::ShuttingDown)?;
-            if database.generation.is_none() {
-                database.generation = Some(schema(&database.connection)?);
-            }
+            let owner = guard.as_mut().ok_or(ApiError::ShuttingDown)?;
+            let database = match owner.database {
+                Some(ref mut db) => db,
+                None => owner.database.insert(open_database(&owner.path)?),
+            };
             budget(&mut database.connection, stop.clone())?;
             let result = work(database);
             database
@@ -406,7 +417,7 @@ impl Cache {
         tx.execute("INSERT INTO sources(key,coverage) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET coverage=excluded.coverage",params![key,serde_json::to_string(&coverage).map_err(invalid)?]).map_err(sql)?;
         let next=generation()?;
         if tx.execute("UPDATE meta SET generation=?1,revision=revision+1 WHERE revision<9223372036854775807",[&next]).map_err(sql)?!=1{return Err(ApiError::Capacity);}
-        tx.commit().map_err(sql)?;db.generation=Some(next);Ok(Reply::Coverage{coverage})
+        tx.commit().map_err(sql)?;db.generation=next;Ok(Reply::Coverage{coverage})
     }).await
     }
     pub async fn rebuild(
@@ -433,7 +444,7 @@ impl Cache {
         stop: CancellationToken,
     ) -> Result<Reply> {
         self.run(stop,move|db|{
-        let start=if let Some(after)=after{if after.generation!=db.generation(){return Err(invalid("history cursor expired after rebuild"));}i64::try_from(rsi_history_api::decimal(&after.after)?).map_err(invalid)?}else{0};
+        let start=if let Some(after)=after{if after.generation!=db.generation{return Err(invalid("history cursor expired after rebuild"));}i64::try_from(rsi_history_api::decimal(&after.after)?).map_err(invalid)?}else{0};
         if coverage.indexed_through=="0"{return Ok(Reply::Hits{coverage,hits:vec![],next:None});}
         // Quote every token; callers cannot inject operators, columns or MATCH syntax.
         let lexical=query.split_whitespace().map(|word|format!("\"{}\"",word.replace('"',"\"\""))).collect::<Vec<_>>().join(" AND ");
@@ -463,7 +474,7 @@ impl Cache {
             }
             if hits.len()!=selected.len() { return Err(invalid("cached result disappeared")); }
         }
-        let next=more.then(||Cursor{generation:db.generation().to_owned(),query,scope,after:last.to_string()});
+        let next=more.then(||Cursor{generation:db.generation.clone(),query,scope,after:last.to_string()});
         // Worst-case JSON escaping can exceed a page before its 64-hit ceiling.
         let reply=Reply::Hits{coverage,hits,next};
         if serde_json::to_vec(&reply).map_err(invalid)?.len()>256*1024 {return Err(invalid("history result byte budget exceeded"));}
@@ -746,7 +757,7 @@ mod tests {
         let cache = Cache::open(path.clone()).await.unwrap();
         assert!(Cache::open(path.clone()).await.is_err());
         cache.close().await;
-        assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
+        assert!(!file.exists());
         let cache = Cache::open(path.clone()).await.unwrap();
         let first = cache
             .run(CancellationToken::new(), |db| valid(&db.connection))
@@ -757,7 +768,7 @@ mod tests {
         let reopened = Cache::open(path).await.unwrap();
         let second = reopened
             .run(CancellationToken::new(), |db| {
-                Ok(db.generation().to_owned())
+                Ok(db.generation.clone())
             })
             .await
             .unwrap();
