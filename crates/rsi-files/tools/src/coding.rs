@@ -23,7 +23,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    ffi::OsStr,
     fs::Permissions,
     io::{Read as _, Write as _},
     ops::Range,
@@ -561,7 +560,7 @@ fn join_read_bytes(prefix: &[u8], child: &[u8]) -> Vec<u8> {
 #[cfg(unix)]
 fn bytes_to_native_path(bytes: &[u8]) -> Result<PathBuf, FilesError> {
     use std::os::unix::ffi::OsStrExt as _;
-    Ok(PathBuf::from(OsStr::from_bytes(bytes)))
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
 }
 
 #[cfg(not(unix))]
