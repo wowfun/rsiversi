@@ -215,3 +215,42 @@ pub(crate) fn operation(commit: bool, modules: bool) -> OperationSpec {
 pub fn protocol_descriptor() -> rsi_api_protocol::ProtocolDescriptor {
     rsi_api_protocol::wire_contract!()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maximum_boot_manifest_fits_the_module_offer_wire_limit() {
+        let digest = "f".repeat(64);
+        let mut offer = ModuleGraphOffer {
+            revision: digest.clone(),
+            core_sha256: digest.clone(),
+            reload_required: false,
+            manifest: WebBootManifest {
+                revision: digest.clone(),
+                core_sha256: digest.clone(),
+                reload_required: false,
+                trusted_inline_styles: false,
+                desktop_bridge: protocol_descriptor(),
+                modules: vec![WebBootModuleEntry {
+                    id: "example".into(),
+                    abi: WebModuleAbi::RsiEsmV1,
+                    entry_url: format!("/document/modules/{digest}/example/main.js"),
+                    entry_sha256: digest.clone(),
+                    module_digest: digest,
+                    style_urls: vec![],
+                    config: Some(serde_json::Value::String(String::new())),
+                }],
+            },
+        };
+        let limit = rsi_ui_protocol::MAXIMUM_BOOT_MANIFEST_BYTES;
+        let padding = limit - serde_json::to_vec(&offer.manifest).unwrap().len();
+        offer.manifest.modules[0].config = Some("x".repeat(padding).into());
+        offer.validate().unwrap();
+        assert_eq!(serde_json::to_vec(&offer.manifest).unwrap().len(), limit);
+        assert!(serde_json::to_vec(&offer).unwrap().len() <= MAXIMUM_MODULE_OFFER_BYTES);
+        offer.manifest.modules[0].config = Some("x".repeat(padding + 1).into());
+        assert!(offer.validate().is_err());
+    }
+}

@@ -168,11 +168,12 @@ stamps. Unchanged immutable package modules reuse their previously staged assets
 and digests without re-reading or re-hashing files, and module asset URLs are
 addressed by `/document/modules/<module_digest>/<pkg>/<file>` so an unchanged
 module kept alive across sibling hot-swaps retains valid lazy-import and asset
-URLs after earlier graph generations retire. Staging validates UTF-8
-`index.html`, preflights both the inner `WebBootManifest` (`<= 256 KiB`) and
-outer `ModuleGraphOffer` wire envelope (`<= 512 KiB`), and reserves the rendered
-bootstrap HTML inside `ByteBudget` before a candidate can publish, leaving the
-prior generation intact on any failure.
+URLs after earlier graph generations retire. Staging encodes the validated
+boot manifest once within its 256 KiB limit and embeds those bytes in UTF-8
+`index.html`. The live offer adds two fixed-length digests and a boolean to
+that manifest. The wire owner's boundary test covers the maximum-sized offer.
+Staging reserves the rendered document before publication. Failures preserve
+the prior generation.
 
 All retained workbench and module bytes share the 64 MiB `ByteBudget` across
 `1 current + up to 2 leased retiring + 1 candidate` generation slots

@@ -152,7 +152,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         abi: WebModuleAbi::RsiEsmV1,
         entry: "index.js".into(),
         styles: vec!["style.css".into()],
-        config: Some(json!({"slot": "sidebar"})),
+        config: Some(json!({"slot": "sidebar", "label": "<!--<script>雪</script>"})),
     };
     let pub1 = graph
         .stage_candidate(
@@ -201,6 +201,8 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         .unwrap()
         .0;
     let parsed_boot: WebBootManifest = serde_json::from_str(json_body).unwrap();
+    assert!(!json_body.contains('<'));
+    assert_eq!(parsed_boot.modules[0].config, spec_enabled.config);
     assert_eq!(parsed_boot.revision, pub1.revision);
     assert_eq!(parsed_boot.desktop_bridge.version, 7);
     let csp = html_asset

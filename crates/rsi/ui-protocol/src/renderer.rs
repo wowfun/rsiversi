@@ -192,6 +192,11 @@ pub struct WebBootManifest {
 impl WebBootManifest {
     /// Validates closed module-graph metadata before client execution or wire publication.
     pub fn validate(&self) -> Result<()> {
+        self.write_json(&mut std::io::sink())
+    }
+
+    /// Writes the validated compact manifest, stopping at the wire byte limit.
+    pub fn write_json(&self, writer: &mut impl std::io::Write) -> Result<()> {
         let invalid = || ProtocolError("invalid Web boot manifest".into());
         if !digest_valid(&self.revision)
             || !digest_valid(&self.core_sha256)
@@ -219,6 +224,6 @@ impl WebBootManifest {
                 return Err(invalid());
             }
         }
-        bounded(self, MAXIMUM_BOOT_MANIFEST_BYTES)
+        crate::view::write_bounded(self, MAXIMUM_BOOT_MANIFEST_BYTES, writer)
     }
 }

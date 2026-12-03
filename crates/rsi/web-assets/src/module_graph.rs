@@ -25,8 +25,6 @@ const MAXIMUM_TRAVERSED_ENTRIES: usize = 8192;
 const MAXIMUM_DIRECTORY_DEPTH: usize = 32;
 const MAXIMUM_ENABLED_MODULES: usize = 512;
 const MAXIMUM_MODULE_STYLES: usize = 64;
-/// Maximum encoded JSON size for the outer `ModuleGraphOffer` wire envelope (`512 KiB`).
-pub const MAXIMUM_MODULE_OFFER_WIRE_BYTES: usize = 512 * 1024;
 const DEFAULT_DESKTOP_BRIDGE_NAME: &str = "rsi.desktop.bridge";
 const DEFAULT_DESKTOP_BRIDGE_VERSION: u32 = 7;
 
@@ -202,38 +200,29 @@ fn render_and_reserve_bootstrap_html(
     index_asset: &HttpAsset,
     manifest: &WebBootManifest,
 ) -> AssetResult<HttpAsset> {
+    let mut json = Vec::new();
     manifest
-        .validate()
+        .write_json(&mut json)
         .map_err(|e| AssetError::Invalid(format!("invalid WebBootManifest: {e}")))?;
-    let offer_probe = serde_json::json!({
-        "revision": &manifest.revision,
-        "core_sha256": &manifest.core_sha256,
-        "reload_required": true,
-        "manifest": manifest,
-    });
-    let offer_bytes = serde_json::to_vec(&offer_probe)
-        .map_err(|_| AssetError::Invalid("failed to encode ModuleGraphOffer probe".into()))?;
-    if offer_bytes.len() > MAXIMUM_MODULE_OFFER_WIRE_BYTES {
-        return Err(AssetError::Invalid(format!(
-            "encoded ModuleGraphOffer ({} bytes) exceeds {} byte wire limit",
-            offer_bytes.len(),
-            MAXIMUM_MODULE_OFFER_WIRE_BYTES
-        )));
-    }
-    let json_str = serde_json::to_string(manifest)
-        .map_err(|_| AssetError::Invalid("failed to serialize WebBootManifest".into()))?
-        .replace("</", "<\\/");
-    let boot_tag =
-        format!(r#"<script id="rsi-web-boot" type="application/json">{json_str}</script>"#);
+    let json = String::from_utf8(json).expect("serde_json writes UTF-8");
+    let json = if json.contains('<') {
+        json.replace('<', "\\u003c")
+    } else {
+        json
+    };
+    const OPEN: &str = r#"<script id="rsi-web-boot" type="application/json">"#;
+    const CLOSE: &str = "</script>";
     let raw_html = std::str::from_utf8(index_asset.bytes.as_bytes())
         .map_err(|_| AssetError::Invalid("workbench index.html must be UTF-8".into()))?;
-    let rendered = if let Some((before, after)) = raw_html.split_once("</head>") {
-        format!("{before}{boot_tag}</head>{after}")
-    } else {
-        format!("{boot_tag}{raw_html}")
-    };
-    let retained = budget
-        .copy(rendered.as_bytes())
+    let bytes = raw_html.len() + OPEN.len() + json.len() + CLOSE.len();
+    let reservation = budget.reserve(bytes).map_err(|_| AssetError::Capacity)?;
+    let (before, after) = raw_html.split_at(raw_html.find("</head>").unwrap_or(0));
+    let mut rendered = String::with_capacity(bytes);
+    for part in [before, OPEN, json.as_str(), CLOSE, after] {
+        rendered.push_str(part);
+    }
+    let retained = reservation
+        .retain_vec(rendered.into_bytes())
         .map_err(|_| AssetError::Capacity)?;
     Ok(HttpAsset {
         kind: AssetType::Html,
@@ -998,7 +987,7 @@ impl WebModuleGraph {
         )
     }
 
-    /// Stages a validated candidate generation, preflighting `WebBootManifest`, `ModuleGraphOffer`, UTF-8 `index.html`, and rendered bootstrap HTML reservation before publication.
+    /// Stages the bounded boot manifest and retained UTF-8 document before publication.
     pub fn stage_workbench_with_bridge(
         self: &Arc<Self>,
         source: WorkbenchSource<'_>,
