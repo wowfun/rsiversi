@@ -1222,6 +1222,11 @@ export function mountWorkbenchApp(
   };
 
   let filesPane: { sessionId: string; headerKey: string; locale: LocaleCode; dispose: () => void } | undefined;
+  const labelTerminalButton = (button: HTMLButtonElement, open: boolean) => {
+    button.className = open ? "rsi-btn rsi-btn-danger" : "rsi-btn rsi-btn-primary";
+    button.dataset.action = open ? "close-terminal" : "open-terminal";
+    button.textContent = open ? t("terminal.close") : t("terminal.open");
+  };
   const renderRightDock = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -1414,11 +1419,9 @@ export function mountWorkbenchApp(
       termToolbar.className = "rsi-composer-group";
       const toggleTermBtn = doc.createElement("button");
       toggleTermBtn.type = "button";
-      toggleTermBtn.className = state.terminalOpen ? "rsi-btn rsi-btn-danger" : "rsi-btn rsi-btn-primary";
-      toggleTermBtn.dataset.action = state.terminalOpen ? "close-terminal" : "open-terminal";
-      toggleTermBtn.textContent = state.terminalOpen ? t("terminal.close") : t("terminal.open");
+      labelTerminalButton(toggleTermBtn, state.terminalOpen);
       toggleTermBtn.addEventListener("click", () => {
-        if (state.terminalOpen) {
+        if (controller.store.getSnapshot().terminalOpen) {
           void controller.closeTerminal();
         } else {
           void controller.openTerminal();
@@ -1429,7 +1432,7 @@ export function mountWorkbenchApp(
       const pre = doc.createElement("pre");
       pre.className = "rsi-terminal-view";
       pre.dataset.testid = "terminal-output";
-      pre.textContent = state.terminalOutput || "$ ";
+      pre.textContent = state.terminalOutput;
 
       const cmdForm = doc.createElement("form");
       cmdForm.className = "rsi-terminal-form";
@@ -1557,18 +1560,22 @@ export function mountWorkbenchApp(
     if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
       renderInteractions();
     }
-    if (
-      sessionChanged ||
-      next.activeHeaderKey !== prevModel.activeHeaderKey ||
-      next.reviewStatus !== prevModel.reviewStatus ||
-      next.reviewFiles !== prevModel.reviewFiles ||
-      next.reviewFile !== prevModel.reviewFile ||
-      next.reviewHunks !== prevModel.reviewHunks ||
-      next.terminalOpen !== prevModel.terminalOpen ||
-      next.terminalOutput !== prevModel.terminalOutput ||
-      next.tasks !== prevModel.tasks
-    ) {
+    const {rightOpen, rightTab} = dock.store.getSnapshot();
+    const tab = rightOpen && rightTab.kind === "builtin" ? rightTab.tab : null;
+    const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
+      next.reviewFile !== prevModel.reviewFile || next.reviewHunks !== prevModel.reviewHunks;
+    if (sessionChanged || next.activeHeaderKey !== prevModel.activeHeaderKey ||
+        (tab === "review" && reviewChanged) || (tab === "tasks" && next.tasks !== prevModel.tasks)) {
       renderRightDock();
+    } else if (tab === "terminal") {
+      if (next.terminalOutput !== prevModel.terminalOutput) {
+        const output = rightAside.querySelector(".rsi-terminal-view");
+        if (output) output.textContent = next.terminalOutput;
+      }
+      if (next.terminalOpen !== prevModel.terminalOpen) {
+        const button = rightAside.querySelector<HTMLButtonElement>('[data-action="open-terminal"], [data-action="close-terminal"]');
+        if (button) labelTerminalButton(button, next.terminalOpen);
+      }
     }
     if (
       settingsDialog.isOpen &&

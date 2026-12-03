@@ -307,9 +307,18 @@ const mockMux = {
       }
       return { durable_seq: 0, facts: [] };
     }
+    if (path.includes("session/terminal/3/mutation") && req.input.type === "create") {
+      const terminal = {id:"terminal-a", size:req.input.size, phase:"running", controller:"view-a",
+        controller_epoch:1, sandbox:"workspace-write"};
+      return {target:req.target, body:{type:"attached", value:{terminal, id:"view-a", stream_epoch:1}}};
+    }
     return {};
   },
   subscribe(path, req, handlers) {
+    if (path.includes("session/terminal-output/3/stream")) {
+      queueMicrotask(() => handlers.onEnd?.());
+      return () => {};
+    }
     if (path.includes("session/export/1/stream")) {
       queueMicrotask(async () => {
         try {
@@ -711,6 +720,23 @@ window.__E2E__ = {
     assert.equal(dockPreserved.stats.dockDisposeCount, 0);
 
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
+    await page.locator('button[data-dock-tab="terminal"]').click();
+    const command = page.locator('input[name="terminal-command"]');
+    await command.fill('echo unfinished');
+    const terminalDraft = await command.evaluate(input => {
+      input.setSelectionRange(3, 8);
+      const {store} = window.__E2E__.controller;
+      store.setState(s => ({...s, terminalOutput:'actual terminal output\n'}));
+      store.setState(s => ({...s, tasks:[...s.tasks]}));
+      return {
+        focused:document.activeElement === input, value:input.form?.elements['terminal-command'].value,
+        selection:[input.selectionStart, input.selectionEnd],
+        output:document.querySelector('.rsi-terminal-view')?.textContent,
+      };
+    });
+    assert.deepEqual(terminalDraft, {
+      focused:true, value:'echo unfinished', selection:[3,8], output:'actual terminal output\n',
+    });
     await page.locator('button[data-dock-tab="files"]').click();
     const afterSwitchStats = await page.evaluate(() => window.__E2E__.getDockStats());
     assert.equal(afterSwitchStats.dockDisposeCount, 1);
