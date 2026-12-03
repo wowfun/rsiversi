@@ -62,11 +62,9 @@ pub(super) fn prepare(root: &Path) -> Result<(PathBuf, Lease)> {
         }
     })?;
     let lease = Lease(file);
-    let path = root.join("observed.sqlite3");
-    drop(open_private(&path)?);
-    Ok((path, lease))
+    Ok((root.join("observed.sqlite3"), lease))
 }
-fn open_private(path: &Path) -> Result<File> {
+pub(super) fn open_private(path: &Path) -> Result<File> {
     if fs::symlink_metadata(path)
         .is_ok_and(|metadata| !metadata.is_file() || metadata.file_type().is_symlink())
     {

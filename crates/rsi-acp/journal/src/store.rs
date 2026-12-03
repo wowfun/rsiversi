@@ -33,7 +33,8 @@ pub(super) fn sql(error: &rusqlite::Error) -> Error {
 }
 
 pub(super) fn open(path: &Path, limits: Limits) -> Result<(Connection, bool)> {
-    let empty = std::fs::metadata(path).map_err(|_| Error::Io)?.len() == 0;
+    let private_file = crate::filesystem::open_private(path)?;
+    let empty = private_file.metadata().map_err(|_| Error::Io)?.len() == 0;
     let mut connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,

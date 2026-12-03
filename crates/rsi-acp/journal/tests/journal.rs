@@ -19,7 +19,7 @@ async fn reading_a_fresh_journal_keeps_it_empty_until_the_first_mutation() {
         Error::NotFound
     );
     journal.close().await.unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    assert!(!path.try_exists().unwrap());
     let journal = Journal::open(root.path().to_owned(), Limits::default())
         .await
         .unwrap();

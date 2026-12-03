@@ -34,15 +34,23 @@ struct Owner {
     mutations: Arc<tokio::sync::Semaphore>,
 }
 struct Storage {
-    connection: Connection,
-    initialized: bool,
+    path: PathBuf,
+    connection: Option<Connection>,
     _lease: filesystem::Lease,
 }
 impl Storage {
     fn existing(&self) -> Result<&Connection> {
-        self.initialized
-            .then_some(&self.connection)
-            .ok_or(Error::NotFound)
+        self.connection.as_ref().ok_or(Error::NotFound)
+    }
+    fn writable(&mut self, limits: Limits) -> Result<&mut Connection> {
+        if let Some(ref mut active) = self.connection {
+            return Ok(active);
+        }
+        let (mut connection, initialized) = store::open(&self.path, limits)?;
+        if !initialized {
+            store::initialize(&mut connection)?;
+        }
+        Ok(self.connection.insert(connection))
     }
 }
 impl Journal {
@@ -51,11 +59,16 @@ impl Journal {
         limits.validate()?;
         tokio::task::spawn_blocking(move || {
             let (path, lease) = filesystem::prepare(&root)?;
-            let (connection, initialized) = store::open(&path, limits)?;
+            let connection = if path.try_exists().map_err(|_| Error::Io)? {
+                let (existing, initialized) = store::open(&path, limits)?;
+                initialized.then_some(existing)
+            } else {
+                None
+            };
             Ok(Self(Arc::new(Owner {
                 storage: Mutex::new(Some(Storage {
                     connection,
-                    initialized,
+                    path,
                     _lease: lease,
                 })),
                 closing: AtomicBool::new(false),
@@ -107,11 +120,7 @@ impl Journal {
             return Err(Error::Io);
         }
         self.admitted(permit, move |storage, limits| {
-            if !storage.initialized {
-                store::initialize(&mut storage.connection)?;
-                storage.initialized = true;
-            }
-            work(&mut storage.connection, limits)
+            work(storage.writable(limits)?, limits)
         })
         .await
     }
@@ -173,8 +182,8 @@ impl Journal {
     /// Lists at most 64 metadata records after the exact opaque local ID.
     pub async fn list(&self, after: Option<ConversationId>) -> Result<Vec<Snapshot>> {
         self.run(move |storage, _| {
-            if storage.initialized {
-                store::list(&storage.connection, after.as_ref())
+            if let Some(connection) = &storage.connection {
+                store::list(connection, after.as_ref())
             } else {
                 Ok(Vec::new())
             }
