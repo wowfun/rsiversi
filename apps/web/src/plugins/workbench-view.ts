@@ -1,4 +1,5 @@
 import { openWorkspacePicker } from "./workspace-picker.ts";
+import { openHistorySearch } from "./history-search.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon } from "../primitives/icon.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
@@ -409,6 +410,14 @@ export function mountWorkbenchApp(
     });
 
     const settingsBtn = doc.createElement("button");
+    const searchBtn = doc.createElement("button");
+    searchBtn.type = "button";
+    searchBtn.className = "rsi-btn-ghost";
+    searchBtn.dataset.action = "search-history";
+    searchBtn.title = t("history.title");
+    searchBtn.setAttribute("aria-label", searchBtn.title);
+    searchBtn.append(icon(doc, "search"));
+    searchBtn.addEventListener("click", () => openHistorySearch(shell, controller));
     settingsBtn.type = "button";
     settingsBtn.className = "rsi-btn-ghost rsi-full";
     settingsBtn.dataset.action = "open-settings";
@@ -420,7 +429,7 @@ export function mountWorkbenchApp(
       settingsDialog.open("models", true);
     });
     if (rail) {
-      leftAside.append(navigationToggle(false), newBtn, settingsBtn);
+      leftAside.append(navigationToggle(false), newBtn, searchBtn, settingsBtn);
       return;
     }
     newBtn.append(t("nav.newSession"));
@@ -440,7 +449,7 @@ export function mountWorkbenchApp(
     connBadge.title = state.connected ? t("status.connected") : t("status.reconnecting");
     brandBar.append(logoImg, brandTitle, connBadge);
 
-    brandBar.append(navigationToggle(true));
+    brandBar.append(searchBtn, navigationToggle(true));
 
     const wsSelect = doc.createElement("select");
     wsSelect.dataset.action = "select-workspace";
@@ -898,7 +907,7 @@ export function mountWorkbenchApp(
       details.className = "rsi-reasoning";
       details.open = wasOpen;
       const summary = doc.createElement("summary");
-      summary.textContent = "Reasoning";
+      summary.textContent = t("message.reasoning");
       const pre = doc.createElement("pre");
       pre.textContent = entry.reasoning;
       details.append(summary, pre);
@@ -1603,6 +1612,12 @@ export function mountWorkbenchApp(
       combo: "Mod+Enter",
       target: promptInput,
       handler: () => composerForm.requestSubmit(),
+    });
+    shortcuts.register({
+      id: "search-history",
+      combo: "Mod+k",
+      allowInInput: true,
+      handler: () => openHistorySearch(shell, controller),
     });
     shortcuts.register({
       id: "toggle-left",

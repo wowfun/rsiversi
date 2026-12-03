@@ -108,6 +108,14 @@ const mockMux = {
   },
   async call(path, req) {
     rpcLog.push({ path, req });
+    if (path.endsWith("/history/discover/2/mutation")) return {
+      kind: "progress", progress: { discovery_complete: true, pending_sources: 0, continuation: null },
+    };
+    if (path.endsWith("/history/query/2/read")) return {
+      kind: "matches", next: null, matches: [{ label: "/repo/b", scope: { workspace: wsB,
+        conversation: { kind: "external", id: "External conversation" } }, hit: { preview: "indexed excerpt" } }],
+    };
+    if (path.endsWith("/history/read/2/read")) return { kind: "original", text: "Source-owned original", has_more: false };
     if (path.endsWith("/directory-picker/list/2/read")) {
       if (req.location.kind === "local") return { Err: "unsupported" };
       return { Ok: { path: req.request.path ?? "/srv", entries: req.request.path ? [] : [{name:"demo", path:"/srv/demo"}] } };
@@ -446,6 +454,17 @@ window.__E2E__ = {
               await shot.emulateMedia({ colorScheme });
               await shot.evaluate(() => document.fonts.ready);
               await shot.screenshot({ path: join(process.env.RSI_WEB_REPORT, `shell-${locale}-${width}-${scale}x-${colorScheme}.png`) });
+              await shot.keyboard.press('Control+k');
+              const search = shot.locator('dialog.rsi-history-search');
+              const input = search.getByRole('searchbox');
+              await input.fill('example');
+              await input.press('Enter');
+              await search.getByText('indexed excerpt', {exact: true}).waitFor();
+              const rect = await search.boundingBox();
+              assert(rect && rect.x >= 0 && rect.x + rect.width <= width && rect.y >= 0 && rect.y + rect.height <= height);
+              await shot.screenshot({ path: join(process.env.RSI_WEB_REPORT, `search-${locale}-${width}-${scale}x-${colorScheme}.png`) });
+              await input.press('Escape');
+              await search.waitFor({state: 'detached'});
             }
           }
         } finally { await visual.close(); }
@@ -863,6 +882,20 @@ window.__E2E__ = {
     await picker.locator('button[type="submit"]').click();
     await picker.waitFor({state:'detached'});
     assert.equal(await page.locator('[data-action="select-workspace"]').inputValue(), 'ws_extra');
+    assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
+      button === button.ownerDocument.activeElement), true);
+    await page.keyboard.press('Control+k');
+    const search = page.locator('dialog.rsi-history-search');
+    const query = search.getByRole('searchbox');
+    await query.fill('ssnb');
+    assert.equal(await search.locator('[data-history="recent"] button').count(), 1);
+    assert.equal(await search.locator('[data-history="recent"] button').textContent(), 'Session B');
+    await query.press('Enter');
+    await search.getByText('indexed excerpt', {exact: true}).waitFor();
+    await search.getByRole('button', {name:'External conversation'}).click();
+    await search.getByText('Source-owned original', {exact: true}).waitFor();
+    await query.press('Escape');
+    await search.waitFor({state:'detached'});
     assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
       button === button.ownerDocument.activeElement), true);
     assert.deepEqual(pageErrors, []);

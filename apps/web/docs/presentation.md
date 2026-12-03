@@ -28,6 +28,13 @@ Chat and Trajectory share durable conversation entries and a live tail.
 Receiving a model delta updates the live tail. Settling the attempt replaces
 it with the durable entry in the same store notification.
 
+Search conversations opens from the sidebar or the platform's primary shortcut
+with K. Typing filters recent conversation titles and paths locally. Submitting
+searches authorized saved message text through the History service. The dialog
+offers the next page and further indexing when the Host reports partial coverage.
+Opening a native match selects its session. External matches reread the selected
+original through History. Closing the dialog restores focus to its opener.
+
 The Add workspace button sits beside the workspace selector and accepts a
 directory on the Host or a named SSH target. Browse
 reads the directory picker only on request. A manual path remains available

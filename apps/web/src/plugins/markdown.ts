@@ -1,3 +1,5 @@
+import { t } from "../kernel/i18n.ts";
+
 /**
  * Safe DOM-constructed Markdown renderer for assistant & user messages.
  * Never assigns `innerHTML` from untrusted text; `<script>` and `javascript:` URLs are inert text.
@@ -102,7 +104,7 @@ export function renderSafeMarkdown(
           const copyBtn = doc.createElement("button");
           copyBtn.type = "button";
           copyBtn.className = "rsi-btn-ghost rsi-copy-code";
-          copyBtn.textContent = "Copy";
+          copyBtn.textContent = t("message.copyCode");
           copyBtn.addEventListener("click", () => onCopyCode(codeText));
           bar.appendChild(copyBtn);
         }

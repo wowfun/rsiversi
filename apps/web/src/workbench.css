@@ -1014,6 +1014,7 @@ body,
   .rsi-composer, .rsi-entry-user { outline: 1px solid CanvasText; }
 }
 
+.rsi-history-search,
 .rsi-workspace-picker {
   color: var(--rsi-text);
   background: var(--rsi-surface);
@@ -1022,7 +1023,18 @@ body,
   width: min(420px, calc(100vw - 32px));
   padding: 20px;
 }
-.rsi-workspace-picker::backdrop { background: #0006; }
+.rsi-history-search::backdrop, .rsi-workspace-picker::backdrop { background: #0006; }
+.rsi-history-search { width: min(36rem, calc(100vw - 32px)); max-height: 78dvh; overflow: auto; }
+.rsi-history-search :is(header, form, footer) { display: flex; align-items: center; gap: 8px; }
+.rsi-history-search header { justify-content: space-between; margin-bottom: 12px; }
+.rsi-history-search h2 { margin: 0; }
+.rsi-history-search input { flex: 1; min-width: 0; }
+.rsi-history-search > div { display: grid; gap: 4px; margin-top: 8px; }
+.rsi-history-search > div button { text-align: start; }
+.rsi-history-search p { overflow-wrap: anywhere; }
+.rsi-history-excerpt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rsi-history-search :is(div, footer):empty { display: none; }
+.rsi-history-search [role="status"]:empty { margin: 0; }
 .rsi-workspace-picker :is(form, fieldset, label) { display: grid; gap: 8px; }
 .rsi-workspace-picker fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .rsi-workspace-picker h2 { margin: 0 0 4px; }
