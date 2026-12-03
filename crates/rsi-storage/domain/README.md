@@ -6,6 +6,9 @@ trusted typed writes encode once without re-decoding or an intermediate JSON
 tree. Codecs must serialize values their own decoder accepts and must not expose
 interior mutation of persistent fields. Immutable records
 and snapshots share allocations; snapshots stay stable across later writes.
+Committed snapshots keep each decoded value and the length of its original
+encoding. The backend owns the stored bytes. A pending write keeps its
+encoding until the backend accepts it.
 Reads perform no I/O and check retained generation health. Global set returns
 the shared committed value so a consumer can publish its accompanying cache
 without copying the business document. Retaining a table snapshot across writes

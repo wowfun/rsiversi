@@ -476,6 +476,37 @@ struct Entry {
 }
 
 #[tokio::test]
+async fn replacing_a_decoded_record_accounts_for_its_original_encoding() {
+    let fixture = Fixture::new().await;
+    fixture
+        .backend
+        .seed("domain", 1, address("old"), &json!({"value":1}));
+    let value = Entry {
+        value: 2,
+        extra: None,
+    };
+    let mut limit = spec();
+    limit.maximum_bytes = address("old")
+        .raw_entry_bytes(serde_json::to_vec(&value).unwrap().len())
+        .unwrap();
+    let schema = Schema::default().table::<Entry>("rows").unwrap();
+    let domain = fixture.facility.open(limit, schema).await.unwrap();
+    let table = domain.table::<Entry>("rows").unwrap();
+    let previous = domain.snapshot().unwrap();
+    table.put("old", value).await.unwrap();
+    assert_eq!(table.get("old").unwrap().unwrap().value, 2);
+    assert_eq!(
+        previous
+            .get::<Entry>(&address("old"))
+            .unwrap()
+            .unwrap()
+            .value,
+        1
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn compatible_reads_never_restamp_and_current_units_accept_untouched_older_payloads() {
     let fixture = Fixture::new().await;
     fixture

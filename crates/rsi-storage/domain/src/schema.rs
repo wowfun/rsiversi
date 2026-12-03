@@ -9,29 +9,39 @@ use std::{
 
 type Result<T> = std::result::Result<T, StorageError>;
 
-/// A trusted typed value and its single bounded encoding, both shared on clone.
+/// An immutable typed snapshot value with its exact stored length.
 #[derive(Clone)]
 pub struct Record {
-    pub(crate) value: Arc<dyn Any + Send + Sync>,
-    pub(crate) encoded: EncodedValue,
+    value: Arc<dyn Any + Send + Sync>,
+    pub(crate) encoded_len: usize,
 }
 
 impl fmt::Debug for Record {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Record")
-            .field("encoded", &self.encoded)
+            .field("encoded_len", &self.encoded_len)
             .finish_non_exhaustive()
     }
 }
 
-impl Record {
-    /// Encodes a trusted typed value once; its decoder is not invoked.
-    pub fn new<T: Serialize + Send + Sync + 'static>(value: T) -> Result<Self> {
-        Ok(Self {
-            encoded: EncodedValue::encode(&value)?,
+#[derive(Clone, Debug)]
+pub(crate) struct PendingRecord {
+    pub(crate) record: Record,
+    pub(crate) encoded: EncodedValue,
+}
+
+impl PendingRecord {
+    pub(crate) fn new<T: Serialize + Send + Sync + 'static>(value: T) -> Result<Self> {
+        let encoded = EncodedValue::encode(&value)?;
+        let record = Record {
             value: Arc::new(value),
-        })
+            encoded_len: encoded.encoded_len(),
+        };
+        Ok(Self { record, encoded })
     }
+}
+
+impl Record {
     /// Shares the immutable typed value after checking its declaration's type.
     pub fn get<T: Send + Sync + 'static>(&self) -> Result<Arc<T>> {
         Arc::clone(&self.value).downcast().map_err(|_| {
@@ -77,7 +87,7 @@ impl Codec {
                 let value = encoded.decode::<T>()?;
                 Ok(Record {
                     value: Arc::new(value),
-                    encoded,
+                    encoded_len: encoded.encoded_len(),
                 })
             },
         }
@@ -216,7 +226,7 @@ impl Snapshot {
     pub fn is_empty(&self) -> bool {
         self.global.is_none() && self.tables.values().all(|table| table.is_empty())
     }
-    /// Borrows the encoded/typed record without copying its value.
+    /// Borrows the committed record without copying its value.
     pub fn record(&self, address: &Address) -> Option<&Record> {
         if address.is_global() {
             self.global.as_ref()
@@ -258,7 +268,7 @@ pub struct Change {
     /// Slot to change.
     pub address: Address,
     /// None removes a table record; a global can only be set.
-    pub value: Option<Record>,
+    pub(crate) value: Option<PendingRecord>,
 }
 
 impl Change {
@@ -266,7 +276,7 @@ impl Change {
     pub fn put<T: Serialize + Send + Sync + 'static>(address: Address, value: T) -> Result<Self> {
         Ok(Self {
             address,
-            value: Some(Record::new(value)?),
+            value: Some(PendingRecord::new(value)?),
         })
     }
     /// Constructs a deletion; globals are rejected by domain admission.

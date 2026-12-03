@@ -1,3 +1,4 @@
+use crate::schema::PendingRecord;
 use crate::{Change, Domain, Record, StorageError, queue::Operation};
 use rsi_storage::Address;
 use serde::Serialize;
@@ -96,7 +97,7 @@ impl<T: Serialize + Send + Sync + 'static> Table<T> {
             self.address.with_key(key)?,
             Box::new(move |current: &Record| {
                 let current = current.get::<T>()?;
-                Record::new(transform(current.as_ref())?)
+                PendingRecord::new(transform(current.as_ref())?)
             }),
         );
         self.domain
@@ -182,14 +183,14 @@ impl<T: Serialize + Send + Sync + 'static> Global<T> {
     /// the shared committed value for publishing an associated consumer cache.
     pub async fn set(&self, value: T) -> Result<Arc<T>> {
         let admission = self.domain.authority.admit().await?;
-        let record = Record::new(value)?;
-        let shared = record.get()?;
+        let pending = PendingRecord::new(value)?;
+        let shared = pending.record.get()?;
         self.domain
             .authority
             .submit(
                 Operation::Changes(vec![Change {
                     address: Address::global(),
-                    value: Some(record),
+                    value: Some(pending),
                 }]),
                 admission,
             )

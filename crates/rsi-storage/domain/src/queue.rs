@@ -1,3 +1,4 @@
+use crate::schema::PendingRecord;
 use crate::{
     Change, ChangeEvent, ChangeOperation, DomainSpec, Record, Schema, Snapshot, StorageError,
 };
@@ -16,7 +17,7 @@ type Result<T> = std::result::Result<T, StorageError>;
 const EVENT_CAPACITY: usize = 256;
 const WRITE_CAPACITY: usize = 2;
 
-pub(crate) type Transform = Box<dyn FnOnce(&Record) -> Result<Record> + Send>;
+pub(crate) type Transform = Box<dyn FnOnce(&Record) -> Result<PendingRecord> + Send>;
 
 pub(crate) enum Operation {
     Changes(Vec<Change>),
@@ -361,12 +362,13 @@ async fn commit(owner: &Authority, operation: Operation) -> Result<Acknowledgeme
             // This worker owns the sole write queue; no write can interleave
             // while the pure synchronous transform runs without any lock.
             let value = transform(&current)?;
+            let committed = value.record.clone();
             (
                 vec![Change {
                     address,
-                    value: Some(value.clone()),
+                    value: Some(value),
                 }],
-                Some(value),
+                Some(committed),
             )
         }
     };
@@ -382,7 +384,7 @@ async fn commit(owner: &Authority, operation: Operation) -> Result<Acknowledgeme
         .iter()
         .map(|change| Mutation {
             address: change.address.clone(),
-            value: change.value.as_ref().map(|record| record.encoded.clone()),
+            value: change.value.as_ref().map(|pending| pending.encoded.clone()),
         })
         .collect();
     let unit = owner
@@ -403,7 +405,7 @@ async fn commit(owner: &Authority, operation: Operation) -> Result<Acknowledgeme
     let mut retired = Vec::with_capacity(count);
     for change in &changes {
         let previous = if let Some(value) = &change.value {
-            state.snapshot.put(&change.address, value.clone())
+            state.snapshot.put(&change.address, value.record.clone())
         } else {
             state.snapshot.remove(&change.address)
         };
@@ -458,15 +460,13 @@ fn admit_changes(
             }
             let previous = snapshot
                 .record(&change.address)
-                .map(|record| change.address.raw_entry_bytes(record.encoded.encoded_len()))
+                .map(|record| change.address.raw_entry_bytes(record.encoded_len))
                 .transpose()?;
-            if let Some(record) = &change.value {
-                codec.check_type(record.type_id())?;
+            if let Some(pending) = &change.value {
+                codec.check_type(pending.record.type_id())?;
                 projected = projected.with_entry(
                     previous,
-                    change
-                        .address
-                        .raw_entry_bytes(record.encoded.encoded_len())?,
+                    change.address.raw_entry_bytes(pending.record.encoded_len)?,
                 )?;
             } else {
                 if change.address.is_global() {
