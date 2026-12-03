@@ -162,6 +162,10 @@ recovery instead of complete Header copies. It is collected during the same
 admission read as the immutable selection; protected Headers are never admitted.
 Partial indexes cover pending purge and CAS collection receipts;
 completed history does not enlarge recovery scans.
+Cold Session validation opens its dedicated read connection on first use under
+the Store's writer lease. Subsequent validations reuse it with the same busy
+timeout. Opening the Store still validates an existing database schema.
+
 Open holds an exclusive OS writer lease across all Store connections and CAS jobs,
 so a second Store process cannot publish or collect objects concurrently.
 A new Store generation establishes full reference coverage before deletion.

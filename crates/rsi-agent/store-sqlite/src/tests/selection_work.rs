@@ -163,9 +163,7 @@ async fn warm_fork_selection_work_does_not_grow_with_unselected_history() {
         let validated = store.inner.validation_runs.load(Ordering::Relaxed);
         store
             .inner
-            .connections
-            .validation_reader
-            .lock()
+            .validation_reader()
             .unwrap()
             .as_mut()
             .expect("idle validation reader")
@@ -198,9 +196,7 @@ async fn warm_fork_selection_work_does_not_grow_with_unselected_history() {
         }
         store
             .inner
-            .connections
-            .validation_reader
-            .lock()
+            .validation_reader()
             .unwrap()
             .as_mut()
             .expect("idle validation reader")

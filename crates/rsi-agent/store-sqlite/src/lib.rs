@@ -353,6 +353,21 @@ struct StoreInner {
 }
 
 impl StoreInner {
+    fn validation_reader(&self) -> Result<std::sync::MutexGuard<'_, Option<Connection>>> {
+        let mut slot = self.connections.validation_reader.lock().map_err(|_| {
+            self.validation_admission.close();
+            StoreError::Io("SQLite validation connection mutex was poisoned".into())
+        })?;
+        if slot.is_none() && !self.validation_admission.is_closed() {
+            let connection = open_reader(&self.root.join("sessions.sqlite3"))?;
+            connection
+                .busy_timeout(Duration::from_millis(100))
+                .map_err(sql_error)?;
+            *slot = Some(connection);
+        }
+        Ok(slot)
+    }
+
     pub(crate) fn enter_reader_epoch(&self, slot: usize) -> ReaderEpochGuard<'_> {
         loop {
             let epoch = self.catalog_epoch.load(Ordering::SeqCst);
@@ -479,6 +494,16 @@ impl Drop for ReaderLease {
         }
     }
 }
+fn open_reader(path: &Path) -> Result<Connection> {
+    let reader = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(sql_error)?;
+    configure_reader(&reader)?;
+    Ok(reader)
+}
+
 fn run_connection<T>(
     slot: &mut Option<Connection>,
     admission: &Semaphore,
@@ -604,12 +629,7 @@ impl SqliteStore {
         let validated_reader = if may_initialize {
             None
         } else {
-            let mut reader = Connection::open_with_flags(
-                &database_path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )
-            .map_err(sql_error)?;
-            configure_reader(&reader)?;
+            let mut reader = open_reader(&database_path)?;
             initialize_or_validate_schema(&mut reader, false)?;
             Some(reader)
         };
@@ -634,29 +654,9 @@ impl SqliteStore {
         let reader_connection = if let Some(reader) = validated_reader {
             reader
         } else {
-            let reader = Connection::open_with_flags(
-                &database_path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )
-            .map_err(sql_error)?;
-            configure_reader(&reader)?;
-            reader
+            open_reader(&database_path)?
         };
-        let second_reader = Connection::open_with_flags(
-            &database_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(sql_error)?;
-        configure_reader(&second_reader)?;
-        let validation_connection = Connection::open_with_flags(
-            &database_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(sql_error)?;
-        configure_reader(&validation_connection)?;
-        validation_connection
-            .busy_timeout(Duration::from_millis(100))
-            .map_err(sql_error)?;
+        let second_reader = open_reader(&database_path)?;
         #[cfg(windows)]
         namespace.sync_all().map_err(io_error)?;
         let reference_commits = Arc::new(AtomicU64::new(0));
@@ -698,7 +698,7 @@ impl SqliteStore {
                 reader_snapshot_barrier: Mutex::new(None),
                 connections: DatabaseConnections {
                     readers: Mutex::new(vec![(0, reader_connection), (1, second_reader)]),
-                    validation_reader: Mutex::new(Some(validation_connection)),
+                    validation_reader: Mutex::new(None),
                     writer: Mutex::new(Some(writer_connection)),
                 },
                 #[cfg(windows)]

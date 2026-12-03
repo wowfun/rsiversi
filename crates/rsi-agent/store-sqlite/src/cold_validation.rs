@@ -192,10 +192,7 @@ where
             u64::try_from(queued.elapsed().as_nanos()).unwrap_or(u64::MAX),
             Ordering::Relaxed,
         );
-        let mut connection = owner.connections.validation_reader.lock().map_err(|_| {
-            owner.validation_admission.close();
-            StoreError::Io("SQLite validation connection mutex was poisoned".into())
-        })?;
+        let mut connection = owner.validation_reader()?;
         let _epoch_guard = owner.enter_reader_epoch(2);
         super::run_connection(&mut connection, &owner.validation_admission, |connection| {
             #[cfg(any(test, feature = "test-support"))]

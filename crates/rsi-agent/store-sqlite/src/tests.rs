@@ -189,14 +189,30 @@ async fn cold_control_replay_scans_canonical_rows_once() {
     let root = private_tempdir();
     let header = test_header("single-control-scan");
     let store = SqliteStore::open(root.path()).unwrap();
+    assert!(
+        store
+            .inner
+            .connections
+            .validation_reader
+            .lock()
+            .unwrap()
+            .is_none()
+    );
     rsi_agent_testkit::assert_control_fact_order(&store, header.clone()).await;
     drop(store);
     let store = SqliteStore::open(root.path()).unwrap();
+    assert!(
+        store
+            .inner
+            .connections
+            .validation_reader
+            .lock()
+            .unwrap()
+            .is_none()
+    );
     store
         .inner
-        .connections
-        .validation_reader
-        .lock()
+        .validation_reader()
         .unwrap()
         .as_mut()
         .unwrap()
@@ -598,9 +614,7 @@ async fn online_validation_sql_work() {
             );
             store
                 .inner
-                .connections
-                .validation_reader
-                .lock()
+                .validation_reader()
                 .unwrap()
                 .as_mut()
                 .expect("idle validation reader")
