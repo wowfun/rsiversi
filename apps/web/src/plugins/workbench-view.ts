@@ -1,8 +1,16 @@
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
-import { createDockStore, type RightDockTab } from "../kernel/dockkit.ts";
+import {
+  BUILTIN_RIGHT_DOCK_TABS,
+  createDockStore,
+  pluginDockKey,
+  rightDockTabDatasetValue,
+  rightDockTabEquals,
+  truncateDockTabTitle,
+  type RightDockTab,
+} from "../kernel/dockkit.ts";
 import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
-import { SlotRegistry } from "../kernel/slots.ts";
+import { SlotRegistry, type RegisteredSlotContribution } from "../kernel/slots.ts";
 import { themeStore } from "../kernel/theme.ts";
 import {
   WorkbenchController,
@@ -16,6 +24,7 @@ import { createSettingsDialogController } from "./settings-view.ts";
 export interface MountedWorkbench {
   controller: WorkbenchController;
   slots: SlotRegistry;
+  dock: ReturnType<typeof createDockStore>;
   bridge: DesktopBridgeClient;
   dispose(): void;
 }
@@ -41,6 +50,7 @@ export function mountWorkbenchApp(
   const slots = options?.slots ?? new SlotRegistry();
   const bridge = options?.bridge ?? new DesktopBridgeClient();
   controller.attachDesktopBridge(bridge);
+  slots.setActiveSession(controller.store.getSnapshot().activeSessionId);
   const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440);
   const shortcuts = new ShortcutRegistry();
 
@@ -202,7 +212,7 @@ export function mountWorkbenchApp(
       const host = doc.createElement("span");
       composerPluginOutlet.appendChild(host);
       composerSlotDisposers.push(
-        slots.mountContribution(item, host, `composer:${item.id}`),
+        slots.mountContribution(item, host, `composer:${item.pluginId}:${item.id}`),
       );
     }
   };
@@ -381,7 +391,6 @@ export function mountWorkbenchApp(
           btn.appendChild(badge);
         }
         btn.addEventListener("click", () => {
-          slots.setActiveSession(item.sessionId);
           void controller.selectSession(item.sessionId, item.headerKey ?? null);
           if (dock.store.getSnapshot().isCompactViewport) {
             dock.closeCompactDrawers();
@@ -479,21 +488,55 @@ export function mountWorkbenchApp(
       }
     }
 
-    for (const tab of ["files", "review", "terminal", "tasks"] as RightDockTab[]) {
+    const orderedPluginDockContributions = (): RegisteredSlotContribution[] => {
+      const seenKeys = new Map<string, RegisteredSlotContribution>();
+      for (const item of slots.contributionsFor("sidebar.right.tab")) {
+        seenKeys.set(pluginDockKey(item.pluginId, item.id), item);
+      }
+      return [...seenKeys.values()].sort(
+        (a, b) =>
+          a.order - b.order || a.pluginId.localeCompare(b.pluginId) || a.id.localeCompare(b.id),
+      );
+    };
+
+    for (const builtin of BUILTIN_RIGHT_DOCK_TABS) {
+      const tab: RightDockTab = { kind: "builtin", tab: builtin };
       const btn = doc.createElement("button");
       btn.type = "button";
-      btn.dataset.dockTab = tab;
+      btn.dataset.dockTab = rightDockTabDatasetValue(tab);
       btn.className =
-        dockState.rightOpen && dockState.rightTab === tab ? "rsi-btn is-active" : "rsi-btn-ghost";
-      btn.textContent = t(`dock.${tab}`);
+        dockState.rightOpen && rightDockTabEquals(dockState.rightTab, tab)
+          ? "rsi-btn is-active"
+          : "rsi-btn-ghost";
+      btn.textContent = t(`dock.${builtin}`);
       btn.addEventListener("click", () => {
         dock.toggleRight(tab);
         const nowOpen = dock.store.getSnapshot().rightOpen;
         if (!nowOpen) return;
-        if (tab === "files") void controller.loadWorkspaceTree();
-        else if (tab === "review") void controller.loadDiffReview();
-        else if (tab === "terminal") void controller.openTerminal();
-        else if (tab === "tasks") void controller.refreshTasks();
+        if (builtin === "files") void controller.loadWorkspaceTree();
+        else if (builtin === "review") void controller.loadDiffReview();
+        else if (builtin === "terminal") void controller.openTerminal();
+        else if (builtin === "tasks") void controller.refreshTasks();
+      });
+      dockToggles.appendChild(btn);
+    }
+
+    for (const item of orderedPluginDockContributions()) {
+      const key = pluginDockKey(item.pluginId, item.id);
+      const tab: RightDockTab = { kind: "plugin", key };
+      const rawTitle = (item.title ?? item.id).trim() || item.id;
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.dataset.dockTab = rightDockTabDatasetValue(tab);
+      btn.dataset.pluginId = item.pluginId;
+      btn.title = rawTitle;
+      btn.className =
+        dockState.rightOpen && rightDockTabEquals(dockState.rightTab, tab)
+          ? "rsi-btn is-active"
+          : "rsi-btn-ghost";
+      btn.textContent = truncateDockTabTitle(rawTitle, 24);
+      btn.addEventListener("click", () => {
+        dock.toggleRight(tab);
       });
       dockToggles.appendChild(btn);
     }
@@ -940,10 +983,23 @@ export function mountWorkbenchApp(
     rightAside.replaceChildren();
     if (!dockState.rightOpen) return;
 
+    const activePluginContribution =
+      dockState.rightTab.kind === "plugin"
+        ? slots
+            .contributionsFor("sidebar.right.tab")
+            .find(c => pluginDockKey(c.pluginId, c.id) === (dockState.rightTab as { kind: "plugin"; key: string }).key)
+        : undefined;
+
     const header = doc.createElement("div");
     header.className = "rsi-dock-header";
     const title = doc.createElement("strong");
-    title.textContent = t(`dock.${dockState.rightTab}`);
+    if (dockState.rightTab.kind === "builtin") {
+      title.textContent = t(`dock.${dockState.rightTab.tab}`);
+    } else {
+      const rawTitle = (activePluginContribution?.title ?? activePluginContribution?.id ?? dockState.rightTab.key).trim();
+      title.textContent = truncateDockTabTitle(rawTitle, 24);
+      title.title = rawTitle;
+    }
     const closeBtn = doc.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "rsi-btn-ghost";
@@ -955,7 +1011,29 @@ export function mountWorkbenchApp(
     const content = doc.createElement("div");
     content.className = "rsi-dock-body";
 
-    if (dockState.rightTab === "files") {
+    if (dockState.rightTab.kind === "plugin") {
+      content.dataset.slot = "sidebar.right.tab";
+      content.dataset.pluginTabKey = dockState.rightTab.key;
+      if (activePluginContribution) {
+        const isolatedContainer = doc.createElement("div");
+        isolatedContainer.className = "rsi-plugin-dock-container";
+        isolatedContainer.dataset.pluginId = activePluginContribution.pluginId;
+        isolatedContainer.dataset.contributionId = activePluginContribution.id;
+        content.appendChild(isolatedContainer);
+        rightDockSlotDisposers.push(
+          slots.mountContribution(
+            activePluginContribution,
+            isolatedContainer,
+            `right-tab:${activePluginContribution.pluginId}:${activePluginContribution.id}`,
+          ),
+        );
+      }
+      rightAside.append(header, content);
+      return;
+    }
+
+    const activeBuiltinTab = dockState.rightTab.tab;
+    if (activeBuiltinTab === "files") {
       const ul = doc.createElement("ul");
       ul.className = "rsi-file-list";
       for (const f of state.workspaceFiles) {
@@ -966,7 +1044,7 @@ export function mountWorkbenchApp(
         btn.textContent = f.kind === "directory" ? `📁 ${f.path}` : `📄 ${f.path}`;
         btn.addEventListener("click", () => {
           if (f.kind === "file") {
-            dock.selectRightTab("review");
+            dock.selectRightTab({ kind: "builtin", tab: "review" });
             void controller.loadDiffReview(f.path);
           }
         });
@@ -974,7 +1052,7 @@ export function mountWorkbenchApp(
         ul.appendChild(li);
       }
       content.appendChild(ul);
-    } else if (dockState.rightTab === "review") {
+    } else if (activeBuiltinTab === "review") {
       if (state.reviewFiles.length > 0) {
         const fileSelect = doc.createElement("select");
         fileSelect.className = "rsi-select rsi-full";
@@ -1030,7 +1108,7 @@ export function mountWorkbenchApp(
           content.appendChild(section);
         }
       }
-    } else if (dockState.rightTab === "terminal") {
+    } else if (activeBuiltinTab === "terminal") {
       const termToolbar = doc.createElement("div");
       termToolbar.className = "rsi-composer-group";
       const toggleTermBtn = doc.createElement("button");
@@ -1103,21 +1181,6 @@ export function mountWorkbenchApp(
     }
 
     rightAside.append(header, content);
-
-    const pluginTabs = slots.contributionsFor("sidebar.right.tab");
-    if (pluginTabs.length > 0) {
-      const pluginBox = doc.createElement("div");
-      pluginBox.dataset.slot = "sidebar.right.tab";
-      for (const item of pluginTabs) {
-        const card = doc.createElement("section");
-        card.className = "rsi-card";
-        pluginBox.appendChild(card);
-        rightDockSlotDisposers.push(
-          slots.mountContribution(item, card, `right-tab:${item.id}`),
-        );
-      }
-      rightAside.appendChild(pluginBox);
-    }
   };
 
   let prevModel = controller.store.getSnapshot();
@@ -1126,17 +1189,22 @@ export function mountWorkbenchApp(
 
   const unsubModel = controller.store.subscribe(() => {
     const next = controller.store.getSnapshot();
+    const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
+    if (sessionChanged) {
+      slots.setActiveSession(next.activeSessionId);
+      renderComposerPluginSlots();
+    }
     if (
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.sessions !== prevModel.sessions ||
-      next.activeSessionId !== prevModel.activeSessionId ||
+      sessionChanged ||
       next.connected !== prevModel.connected
     ) {
       renderLeftSidebar();
     }
     if (
-      next.activeSessionId !== prevModel.activeSessionId ||
+      sessionChanged ||
       next.viewMode !== prevModel.viewMode ||
       next.sandboxMode !== prevModel.sandboxMode ||
       next.sessionModelSelection !== prevModel.sessionModelSelection ||
@@ -1166,6 +1234,7 @@ export function mountWorkbenchApp(
       renderInteractions();
     }
     if (
+      sessionChanged ||
       next.workspaceFiles !== prevModel.workspaceFiles ||
       next.reviewStatus !== prevModel.reviewStatus ||
       next.reviewFiles !== prevModel.reviewFiles ||
@@ -1214,7 +1283,7 @@ export function mountWorkbenchApp(
     }
     if (
       next.rightOpen !== prevDock.rightOpen ||
-      next.rightTab !== prevDock.rightTab ||
+      !rightDockTabEquals(next.rightTab, prevDock.rightTab) ||
       next.isCompactViewport !== prevDock.isCompactViewport
     ) {
       renderTopbarAndComposer();
@@ -1239,6 +1308,11 @@ export function mountWorkbenchApp(
   });
 
   const unsubSlots = slots.store.subscribe(() => {
+    const availablePluginKeys = new Set(
+      slots.contributionsFor("sidebar.right.tab").map(c => pluginDockKey(c.pluginId, c.id)),
+    );
+    dock.reconcilePluginTabs(availablePluginKeys);
+    renderTopbarAndComposer();
     renderComposerPluginSlots();
     renderRightDock();
   });
@@ -1295,6 +1369,7 @@ export function mountWorkbenchApp(
   return {
     controller,
     slots,
+    dock,
     bridge,
     dispose() {
       for (const d of composerSlotDisposers) d();

@@ -17,6 +17,10 @@ generation revisions, and tags each candidate module activation with a fresh
 `pluginGenerationId` so any `register-then-throw` failure rolls back partial
 `SlotRegistry` contributions (`slots.discardGeneration`) and candidate
 `<link rel="stylesheet">` tags before sending `commit-modules(accept: false)`.
+`SlotRegistry` keys contributions by `(pluginGenerationId, contributionId)` and
+tracks `activeSessionId` from one central workbench store subscription across
+initial load, session creation, workspace switches, forks, and manual selection
+so stale action callbacks become inert immediately on unmount or session change.
 Reconnecting observers send their `displayed_revision` and
 `displayed_core_sha256`; unretained stale revisions or `core_sha256` transitions
 (`trusted_inline_styles` or core workbench changes) trigger a clean reload.

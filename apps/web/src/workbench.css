@@ -295,12 +295,27 @@ body,
 }
 
 .rsi-segmented,
-.rsi-dock-triggers,
 .rsi-composer-group {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.rsi-dock-triggers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.rsi-dock-triggers > button {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .rsi-error-banner {

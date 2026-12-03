@@ -8,7 +8,12 @@ navigation, `main` conversation/trajectory surface, and `rightAside` workspace
 inspector dock) across `1440x900` desktop and `390x844` narrow viewports with
 accessible contrast tokens in both light and dark themes, keyed transcript DOM
 reconciliation during streaming model updates, and sanitized GFM Markdown /
-code-block rendering.
+code-block rendering. Right-dock tabs treat built-in views (`files`, `review`,
+`terminal`, `tasks`) and `sidebar.right.tab` plugin contributions as isolated
+peer tabs (`{ kind: "builtin", tab } | { kind: "plugin", key }`) sorted after
+built-in tabs by `(order, pluginId, id)`, truncating labels at 24 characters
+with full `title` tooltips, scrolling horizontally without page overflow at
+`390x844`, and falling back to `files` (or closing when auto-opened) on unmount.
 
 Inline `@` workspace file completion in the composer queries
 `files/complete-reference/1/read` (`rsi-session-files` v7) against the attached
