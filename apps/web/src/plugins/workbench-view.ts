@@ -10,6 +10,7 @@ import {
 } from "../kernel/dockkit.ts";
 import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
+import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution } from "../kernel/slots.ts";
 import { themeStore } from "../kernel/theme.ts";
 import {
@@ -48,6 +49,9 @@ export function mountWorkbenchApp(
     controller?: WorkbenchController;
     slots?: SlotRegistry;
     bridge?: DesktopBridgeClient;
+    sandboxWin?: Window & typeof globalThis;
+    sandboxPool?: SandboxFramePool;
+    sandboxInitTimeoutMs?: number;
   },
 ): MountedWorkbench {
   const doc = root.ownerDocument;
@@ -262,11 +266,14 @@ export function mountWorkbenchApp(
 
   const sessionSurfacesView = createSessionSurfacesCoordinator({
     doc,
+    win: options?.sandboxWin,
     stripRoot: surfaceStrip,
     controller,
     slots,
     dock,
     bridge,
+    sandboxPool: options?.sandboxPool,
+    sandboxInitTimeoutMs: options?.sandboxInitTimeoutMs,
   });
 
   promptInput.addEventListener("input", () => {
@@ -1338,6 +1345,7 @@ export function mountWorkbenchApp(
   });
 
   const unsubTheme = themeStore.subscribe(() => {
+    sessionSurfacesView.sync();
     if (settingsDialog.isOpen) settingsDialog.rerender();
   });
 

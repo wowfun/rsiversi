@@ -4,6 +4,6 @@
   "version": "0.0.1",
   "identifier": "org.rsiversi.desktop",
   "build": { "frontendDist": "bootstrap" },
-  "app": { "withGlobalTauri": true, "windows": [], "security": { "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' blob:; base-uri 'none'; object-src 'none'" } },
+  "app": { "withGlobalTauri": false, "windows": [], "security": { "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' blob:; base-uri 'none'; object-src 'none'" } },
   "bundle": { "active": false }
 }

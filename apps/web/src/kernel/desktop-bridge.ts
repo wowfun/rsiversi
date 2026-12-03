@@ -16,7 +16,18 @@ declare global {
   interface Window {
     __TAURI_INTERNALS__?: TauriInternals;
     __RSI_DESKTOP__?: boolean;
+    __RSI_DESKTOP_INVOKE__?: (payload: string) => Promise<unknown>;
   }
+}
+
+function isTopDesktopWindow(): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.top !== undefined && window !== window.top) return false;
+  return Boolean(
+    window.__RSI_DESKTOP__ ||
+      typeof window.__RSI_DESKTOP_INVOKE__ === "function" ||
+      typeof window.__TAURI_INTERNALS__?.invoke === "function",
+  );
 }
 
 export class DesktopBridgeClient {
@@ -24,10 +35,7 @@ export class DesktopBridgeClient {
   readonly #beforeCloseHooks = new Set<() => Promise<void>>();
 
   constructor() {
-    this.isDesktop = Boolean(
-      typeof window !== "undefined" &&
-        (window.__RSI_DESKTOP__ || typeof window.__TAURI_INTERNALS__?.invoke === "function"),
-    );
+    this.isDesktop = isTopDesktopWindow();
   }
 
   onBeforeClose(hook: () => Promise<void>): () => void {
@@ -38,14 +46,17 @@ export class DesktopBridgeClient {
   }
 
   async invoke(operation: Record<string, unknown>): Promise<unknown> {
-    const invokeFn = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
-    if (typeof invokeFn !== "function") return null;
-    return invokeFn("rsi_bridge", {
-      payload: JSON.stringify({
-        protocol: DESKTOP_BRIDGE_PROTOCOL,
-        operation,
-      }),
+    if (!this.isDesktop || typeof window === "undefined") return null;
+    const payload = JSON.stringify({
+      protocol: DESKTOP_BRIDGE_PROTOCOL,
+      operation,
     });
+    if (typeof window.__RSI_DESKTOP_INVOKE__ === "function") {
+      return window.__RSI_DESKTOP_INVOKE__(payload);
+    }
+    const invokeFn = window.__TAURI_INTERNALS__?.invoke;
+    if (typeof invokeFn !== "function") return null;
+    return invokeFn("rsi_bridge", { payload });
   }
 
   async exportOpen(event: Record<string, unknown>): Promise<{ token: string }> {
@@ -86,7 +97,12 @@ export class DesktopBridgeClient {
   }
 
   bindLifecycle(): () => void {
-    if (typeof window === "undefined" || typeof window.__TAURI_INTERNALS__?.invoke !== "function") {
+    if (
+      !this.isDesktop ||
+      typeof window === "undefined" ||
+      (typeof window.__RSI_DESKTOP_INVOKE__ !== "function" &&
+        typeof window.__TAURI_INTERNALS__?.invoke !== "function")
+    ) {
       return () => {};
     }
     const onNativeClose = (ev: Event) => {
@@ -110,7 +126,12 @@ export class DesktopBridgeClient {
   }
 
   async copyText(text: string): Promise<void> {
-    if (this.isDesktop && typeof window.__TAURI_INTERNALS__?.invoke === "function") {
+    if (
+      this.isDesktop &&
+      typeof window !== "undefined" &&
+      (typeof window.__RSI_DESKTOP_INVOKE__ === "function" ||
+        typeof window.__TAURI_INTERNALS__?.invoke === "function")
+    ) {
       await this.invoke({ kind: "clipboard", text });
       return;
     }

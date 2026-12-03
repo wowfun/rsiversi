@@ -112,6 +112,13 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "surface.historicalSandbox": "Historical sandbox surface (not active)",
     "surface.desktopDisabled": "Executable sandbox surfaces are disabled on Desktop.",
     "surface.unsupportedSandbox": "Executable sandbox surfaces are unavailable.",
+    "surface.capacityReached":
+      "Tab limit of 4 active sandbox surfaces reached. Close an active surface to mount this one.",
+    "surface.initTimeout": "Surface did not initialize",
+    "surface.navigationBlocked": "Surface terminated: unexpected navigation blocked",
+    "surface.confirmRead": "Allow this sandbox surface to read workspace text ({path})?",
+    "surface.allowRead": "Allow Read",
+    "surface.denyRead": "Deny",
   },
   "zh-CN": {
     "app.title": "RSIversi",
@@ -219,6 +226,12 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "surface.historicalSandbox": "历史沙箱视图（未激活）",
     "surface.desktopDisabled": "桌面端当前已禁用可执行沙箱视图。",
     "surface.unsupportedSandbox": "当前不可用可执行沙箱视图。",
+    "surface.capacityReached": "当前标签页已达 4 个活动沙箱视图上限，请先关闭其他面板后再挂载。",
+    "surface.initTimeout": "Surface did not initialize",
+    "surface.navigationBlocked": "Surface terminated: unexpected navigation blocked",
+    "surface.confirmRead": "允许此沙箱视图读取工作区文本文件（{path}）吗？",
+    "surface.allowRead": "允许读取",
+    "surface.denyRead": "拒绝",
   },
 };
 

@@ -188,7 +188,7 @@ impl SessionSurfaces {
     pub fn new() -> Self {
         Self::with_budget_and_policy(
             ByteBudget::new(HOST_SURFACE_BUDGET_BYTES).expect("valid 8 MiB budget"),
-            false,
+            true,
         )
     }
 

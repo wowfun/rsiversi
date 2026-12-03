@@ -850,3 +850,49 @@ body,
   gap: 6px;
   padding-top: 2px;
 }
+
+.rsi-sandbox-host {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.rsi-sandbox-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--rsi-surface-muted);
+  border: 1px solid var(--rsi-accent);
+  font-size: 0.86rem;
+}
+
+.rsi-sandbox-stage {
+  width: 100%;
+  min-width: 0;
+}
+
+.rsi-sandbox-frame {
+  display: block;
+  width: 100%;
+  min-height: 180px;
+  height: 220px;
+  border: 1px solid var(--rsi-border);
+  border-radius: 8px;
+  background: var(--rsi-bg);
+}
+
+.rsi-sandbox-diagnostic {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--rsi-border);
+  background: var(--rsi-surface-muted);
+}

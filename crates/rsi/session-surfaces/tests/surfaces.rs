@@ -387,3 +387,166 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
     api.close().await;
     registry.close().await;
 }
+
+#[tokio::test]
+async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
+    use rsi_session_surfaces_api::{
+        ReadWorkspaceTextReply, ReadWorkspaceTextRequest, SandboxCapability, SurfaceDomainError,
+        read_workspace_text_operation,
+    };
+
+    let owner = Arc::new(SessionSurfaces::new());
+    let s1 = SessionId::new("sess-sbx").unwrap();
+
+    // 1. Valid `sandbox_esm` charges complete `module_js + style_css + props + envelope` to ByteBudget!
+    let req_ok = MountSurfaceRequest {
+        surface_id: "chart-1".into(),
+        slot: SurfaceSlot::RightDockTab,
+        payload: SurfacePayload::SandboxEsm {
+            title: "Latency Histogram".into(),
+            module_js: "export function render(root) { root.textContent = 'ok'; }".into(),
+            style_css: Some("#sandbox-root { color: inherit; }".into()),
+            props: json!({ "buckets": [1, 2, 3] }),
+            capabilities: vec![
+                SandboxCapability::PrefillPrompt,
+                SandboxCapability::WorkspaceReadText,
+            ],
+        },
+    };
+    let receipt = owner.mount(&s1, None, req_ok).unwrap();
+    assert_eq!(receipt.revision, 1);
+    assert!(owner.retained_bytes() > 100);
+
+    // 2. Duplicate capabilities and >256 KiB module_js fail before mutating state!
+    let before = owner.retained_bytes();
+    let dup_caps = MountSurfaceRequest {
+        surface_id: "bad-caps".into(),
+        slot: SurfaceSlot::RightDockTab,
+        payload: SurfacePayload::SandboxEsm {
+            title: "Dup".into(),
+            module_js: "export function render() {}".into(),
+            style_css: None,
+            props: json!(null),
+            capabilities: vec![SandboxCapability::CopyText, SandboxCapability::CopyText],
+        },
+    };
+    assert!(owner.mount(&s1, None, dup_caps).is_err());
+    let oversized_js = MountSurfaceRequest {
+        surface_id: "huge-js".into(),
+        slot: SurfaceSlot::RightDockTab,
+        payload: SurfacePayload::SandboxEsm {
+            title: "Huge".into(),
+            module_js: "a".repeat(256 * 1024 + 1),
+            style_css: None,
+            props: json!(null),
+            capabilities: vec![],
+        },
+    };
+    assert!(owner.mount(&s1, None, oversized_js).is_err());
+    assert_eq!(owner.retained_bytes(), before);
+
+    // 3. Confined `read-workspace-text/1` enforces <= 64 KiB UTF-8 boundary truncation, symlink rejection, and traversal rejection!
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::write(ws.path().join("notes.txt"), "hello confined world").unwrap();
+    // Create >64 KiB multi-byte UTF-8 text (`'中'` is 3 UTF-8 bytes; 65536 % 3 == 1, testing exact code-point boundary truncation!)
+    let big_utf8 = "中".repeat(25_000);
+    assert!(big_utf8.len() > 64 * 1024);
+    std::fs::write(ws.path().join("big.txt"), big_utf8.as_bytes()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(ws.path().join("notes.txt"), ws.path().join("escape_link.txt"))
+        .unwrap();
+
+    let execution = Execution::native(tokio::runtime::Handle::current());
+    let registry = ApiRegistry::new(execution.clone());
+    let reads = Arc::new(StubSessionReads::new());
+    let header_key = "c".repeat(64);
+    let _gate = reads.insert_session(&s1, &header_key, ws.path().to_str().unwrap());
+    let api = SessionSurfacesApi::register(&registry, execution, owner, reads, None).unwrap();
+    let read_spec = read_workspace_text_operation();
+
+    // Small file read
+    let inv = registry.admit(&read_spec.call(), CallOrigin::Local).unwrap();
+    let bytes = inv
+        .input_budget()
+        .encode(
+            &ReadWorkspaceTextRequest {
+                session_id: s1.as_str().into(),
+                header_key: header_key.clone(),
+                path: "notes.txt".into(),
+            },
+            read_spec.maximum_request_bytes,
+        )
+        .unwrap();
+    let ApiOutput::Reply(rep) = inv.invoke(bytes).await.unwrap() else {
+        panic!("expected reply");
+    };
+    let parsed: ReadWorkspaceTextReply = serde_json::from_slice(rep.json.as_bytes()).unwrap();
+    assert_eq!(parsed.text, "hello confined world");
+    assert!(!parsed.truncated);
+
+    // >64 KiB multi-byte UTF-8 truncation at valid char boundary
+    let inv_big = registry.admit(&read_spec.call(), CallOrigin::Local).unwrap();
+    let bytes_big = inv_big
+        .input_budget()
+        .encode(
+            &ReadWorkspaceTextRequest {
+                session_id: s1.as_str().into(),
+                header_key: header_key.clone(),
+                path: "big.txt".into(),
+            },
+            read_spec.maximum_request_bytes,
+        )
+        .unwrap();
+    let ApiOutput::Reply(rep_big) = inv_big.invoke(bytes_big).await.unwrap() else {
+        panic!("expected reply");
+    };
+    let parsed_big: ReadWorkspaceTextReply =
+        serde_json::from_slice(rep_big.json.as_bytes()).unwrap();
+    assert!(parsed_big.truncated);
+    assert!(parsed_big.text.len() <= 64 * 1024);
+    assert_eq!(parsed_big.text.len() % 3, 0);
+
+    // Traversal `../notes.txt` rejected
+    let inv_trav = registry.admit(&read_spec.call(), CallOrigin::Local).unwrap();
+    let bytes_trav = inv_trav
+        .input_budget()
+        .encode(
+            &ReadWorkspaceTextRequest {
+                session_id: s1.as_str().into(),
+                header_key: header_key.clone(),
+                path: "../notes.txt".into(),
+            },
+            read_spec.maximum_request_bytes,
+        )
+        .unwrap();
+    let Err(ApiError::Domain(dom_bytes)) = inv_trav.invoke(bytes_trav).await else {
+        panic!("expected domain error");
+    };
+    let dom_err: SurfaceDomainError = serde_json::from_slice(dom_bytes.as_bytes()).unwrap();
+    assert_eq!(dom_err.code, "invalid_path");
+
+    // Symlink rejected
+    #[cfg(unix)]
+    {
+        let inv_sym = registry.admit(&read_spec.call(), CallOrigin::Local).unwrap();
+        let bytes_sym = inv_sym
+            .input_budget()
+            .encode(
+                &ReadWorkspaceTextRequest {
+                    session_id: s1.as_str().into(),
+                    header_key: header_key.clone(),
+                    path: "escape_link.txt".into(),
+                },
+                read_spec.maximum_request_bytes,
+            )
+            .unwrap();
+        let Err(ApiError::Domain(sym_bytes)) = inv_sym.invoke(bytes_sym).await else {
+            panic!("expected symlink domain error");
+        };
+        let sym_err: SurfaceDomainError = serde_json::from_slice(sym_bytes.as_bytes()).unwrap();
+        assert_eq!(sym_err.code, "symlink_rejected");
+    }
+
+    api.close().await;
+    registry.close().await;
+}

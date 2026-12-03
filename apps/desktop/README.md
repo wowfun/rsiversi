@@ -35,10 +35,16 @@ the application transport. Tauri grants only its single product command, to the 
 window and the loopback Origin chosen for this attachment. Navigation admits
 same-Origin application paths and query parameters without embedded URL
 credentials; WebKit applies this navigation gate to child frames too. Tauri
-capabilities apply to the Origin, not a document path. Preview documents
-(`/preview-local.html` and `/preview-online.html`) have an opaque Origin enforced
-by their HTTP sandbox CSP and are explicitly excluded from `admits_root` native
-bridge admission. Each
+capabilities apply to the Origin, not a document path, and `withGlobalTauri` is
+disabled (`false`). Desktop injects a per-document 256-bit CSPRNG `bridge_token`
+closure strictly inside `if (window === window.top)` (`window.__RSI_DESKTOP_INVOKE__`)
+and verifies that token in `native_bridge::rsi_bridge` before decoding `payload`.
+Preview and sandbox documents (`/preview-local.html`, `/preview-online.html`, and
+`/plugin-sandbox.html`) have an opaque Origin enforced by their HTTP sandbox CSP
+and are explicitly excluded from `admits_root` native bridge admission. In addition,
+executable `sandbox_esm` surfaces remain runtime-disabled when `bridge.isDesktop === true`
+until packaged `WebView2` and `WebKitGTK` end-to-end refusal suites run and pass.
+Each
 request also checks the main window, current URL and generated descriptor.
 At most eight native requests run concurrently; excess requests fail with a busy
 diagnostic before admission, including export chunks.

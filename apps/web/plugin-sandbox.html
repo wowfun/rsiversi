@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>RSIversi Sandbox Surface</title>
+  <style id="rsi-sandbox-base-style">
+    :root {
+      color-scheme: light dark;
+      --rsi-bg: #ffffff;
+      --rsi-surface-muted: #f1f5f9;
+      --rsi-border: #cbd5e1;
+      --rsi-text: #0f172a;
+      --rsi-text-muted: #475569;
+      --rsi-accent: #1d4ed8;
+      --rsi-accent-fg: #ffffff;
+    }
+    :root[data-theme="dark"] {
+      --rsi-bg: #111827;
+      --rsi-surface-muted: #1e293b;
+      --rsi-border: #334155;
+      --rsi-text: #f8fafc;
+      --rsi-text-muted: #94a3b8;
+      --rsi-accent: #2563eb;
+      --rsi-accent-fg: #ffffff;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      background: var(--rsi-bg);
+      color: var(--rsi-text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    #sandbox-root {
+      padding: 8px;
+      width: 100%;
+      overflow-wrap: anywhere;
+    }
+  </style>
+  <style id="rsi-sandbox-user-style"></style>
+</head>
+<body>
+  <div id="sandbox-root"></div>
+  <script type="module">
+    const utf8Encoder = new TextEncoder();
+    const MAX_OUTGOING_BYTES = 64 * 1024;
+    const MAX_INCOMING_BYTES = 512 * 1024;
+
+    const rootEl = document.getElementById("sandbox-root");
+    const userStyleEl = document.getElementById("rsi-sandbox-user-style");
+
+    function boot() {
+      if (!window.parent || window.parent === window) return;
+      let loc;
+      try {
+        loc = new URL(window.location.href);
+      } catch {
+        return;
+      }
+      if ((loc.protocol !== "http:" && loc.protocol !== "https:") || !loc.host) {
+        return;
+      }
+      const servedOrigin = `${loc.protocol}//${loc.host}`;
+      const instanceId = loc.searchParams.get("instance") || "";
+      const nonce = loc.searchParams.get("nonce") || "";
+      if (
+        !/^[A-Za-z0-9._:-]{1,128}$/.test(instanceId) ||
+        !/^[0-9a-f]{32,64}$/.test(nonce)
+      ) {
+        return;
+      }
+
+      let initialized = false;
+      let port = null;
+      let rpcSeq = 0;
+      const pendingRpc = new Map();
+      let currentModule = null;
+      let currentLifecycle = null;
+      let currentTheme = "light";
+
+      const sendFrame = obj => {
+        if (!port) return;
+        const encoded = JSON.stringify(obj);
+        if (utf8Encoder.encode(encoded).byteLength > MAX_OUTGOING_BYTES) {
+          throw new Error("sandbox message exceeds 64 KiB limit");
+        }
+        port.postMessage(encoded);
+      };
+
+      const sendError = err => {
+        try {
+          const msg = String(err instanceof Error ? err.message : err).slice(0, 2048);
+          sendFrame({ type: "error", message: msg });
+        } catch {
+          // Ignore secondary transport failure on closed port.
+        }
+      };
+
+      const rpc = (method, params = {}) => {
+        if (!port) return Promise.reject(new Error("sandbox port closed"));
+        const id = ++rpcSeq;
+        return new Promise((resolve, reject) => {
+          pendingRpc.set(id, { resolve, reject });
+          try {
+            sendFrame({ type: "rpc", id, method: String(method), params });
+          } catch (err) {
+            pendingRpc.delete(id);
+            reject(err);
+          }
+        });
+      };
+
+      const api = Object.freeze({
+        get theme() {
+          return currentTheme;
+        },
+        prefillPrompt(text) {
+          return rpc("prefill_prompt", { text: String(text ?? "") });
+        },
+        openDiff(path) {
+          return rpc(
+            "open_diff",
+            path === undefined || path === null ? {} : { path: String(path) },
+          );
+        },
+        copyText(text) {
+          return rpc("copy_text", { text: String(text ?? "") });
+        },
+        readWorkspaceText(path) {
+          return rpc("workspace_read_text", { path: String(path ?? "") });
+        },
+        call(method, params = {}) {
+          return rpc(method, params);
+        },
+        reportError(message) {
+          sendError(message);
+        },
+      });
+
+      const disposeCurrent = async () => {
+        if (!currentLifecycle) return;
+        const prev = currentLifecycle;
+        currentLifecycle = null;
+        if (typeof prev === "function") {
+          await prev();
+        } else if (prev && typeof prev.dispose === "function") {
+          await prev.dispose();
+        }
+      };
+
+      const applyMount = async msg => {
+        await disposeCurrent();
+        currentTheme = msg.theme === "dark" ? "dark" : "light";
+        document.documentElement.dataset.theme = currentTheme;
+        userStyleEl.textContent = typeof msg.style_css === "string" ? msg.style_css : "";
+        rootEl.replaceChildren();
+
+        const blob = new Blob([String(msg.module_js ?? "")], { type: "text/javascript" });
+        const blobUrl = URL.createObjectURL(blob);
+        let mod;
+        try {
+          mod = await import(blobUrl);
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+        if (!mod || typeof mod.render !== "function") {
+          throw new Error("sandbox_esm module must export render(root, api, props, theme)");
+        }
+        currentModule = mod;
+        currentLifecycle = await mod.render(rootEl, api, msg.props ?? null, currentTheme);
+        sendFrame({ type: "ready", revision: Number(msg.revision ?? 1) });
+      };
+
+      const applyUpdate = async msg => {
+        if (!currentModule) {
+          throw new Error("cannot update unmounted sandbox surface");
+        }
+        currentTheme = msg.theme === "dark" ? "dark" : "light";
+        document.documentElement.dataset.theme = currentTheme;
+        if (typeof msg.style_css === "string") {
+          userStyleEl.textContent = msg.style_css;
+        }
+        if (currentLifecycle && typeof currentLifecycle.update === "function") {
+          await currentLifecycle.update(msg.props ?? null, currentTheme);
+        } else {
+          await disposeCurrent();
+          rootEl.replaceChildren();
+          currentLifecycle = await currentModule.render(
+            rootEl,
+            api,
+            msg.props ?? null,
+            currentTheme,
+          );
+        }
+        sendFrame({ type: "ready", revision: Number(msg.revision ?? 1) });
+      };
+
+      window.addEventListener("error", ev => {
+        sendError(ev.error || ev.message || "Uncaught sandbox error");
+      });
+      window.addEventListener("unhandledrejection", ev => {
+        sendError(ev.reason || "Unhandled sandbox promise rejection");
+      });
+
+      const onWindowMessage = ev => {
+        if (initialized) return;
+        if (ev.source !== window.parent || ev.origin !== servedOrigin) return;
+        const data = ev.data;
+        if (
+          !data ||
+          typeof data !== "object" ||
+          data.type !== "rsi.sandbox.init" ||
+          data.version !== 1 ||
+          data.instanceId !== instanceId ||
+          data.nonce !== nonce ||
+          !ev.ports ||
+          ev.ports.length !== 1
+        ) {
+          return;
+        }
+        initialized = true;
+        window.removeEventListener("message", onWindowMessage);
+        port = ev.ports[0];
+        port.onmessage = portEv => {
+          if (typeof portEv.data !== "string") return;
+          if (utf8Encoder.encode(portEv.data).byteLength > MAX_INCOMING_BYTES) return;
+          let msg;
+          try {
+            msg = JSON.parse(portEv.data);
+          } catch {
+            return;
+          }
+          if (!msg || typeof msg !== "object") return;
+          if (msg.type === "rpc_result" && typeof msg.id === "number") {
+            const waiter = pendingRpc.get(msg.id);
+            if (!waiter) return;
+            pendingRpc.delete(msg.id);
+            if (msg.ok) {
+              waiter.resolve(msg.result);
+            } else {
+              const err = new Error(String(msg.error?.message ?? "RPC failed"));
+              err.code = String(msg.error?.code ?? "rpc_failed");
+              waiter.reject(err);
+            }
+            return;
+          }
+          if (msg.type === "mount") {
+            void applyMount(msg).catch(sendError);
+          } else if (msg.type === "update") {
+            void applyUpdate(msg).catch(sendError);
+          }
+        };
+      };
+
+      window.addEventListener("message", onWindowMessage);
+      window.parent.postMessage(
+        {
+          type: "rsi.sandbox.hello",
+          version: 1,
+          instanceId,
+          nonce,
+        },
+        servedOrigin,
+      );
+    }
+
+    boot();
+  </script>
+</body>
+</html>

@@ -17,6 +17,10 @@
       "stage": "preview"
     },
     {
+      "name": "plugin-sandbox.html",
+      "stage": "preview"
+    },
+    {
       "name": "app.js",
       "stage": "document"
     },

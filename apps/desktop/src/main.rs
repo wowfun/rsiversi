@@ -222,9 +222,14 @@ fn create_window(
                 "remote":{"urls":[root.as_str()]}, "windows":["main"],
                 "permissions":["allow-rsi-bridge"]
             }).to_string())?;
+            let token_json = serde_json::to_string(&setup_owner.token_hex())
+                .expect("hex bridge token serializes cleanly");
+            let init_script = format!(
+                "if(window===window.top){{(function(t){{Object.defineProperty(window,'__RSI_DESKTOP__',{{value:true}});Object.defineProperty(window,'__RSI_DESKTOP_INVOKE__',{{value:function(payload){{const fn=window.__TAURI_INTERNALS__&&window.__TAURI_INTERNALS__.invoke;if(typeof fn!=='function')return Promise.resolve(null);return fn('rsi_bridge',{{token:t,payload:payload}});}}}});}})({token_json});}}"
+            );
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(launch))
                 .on_navigation(move |url| native_bridge::admits_navigation(&setup_owner.origin, url))
-                .initialization_script("if(window===window.top)Object.defineProperty(window,'__RSI_DESKTOP__',{value:true});")
+                .initialization_script(&init_script)
                 .title("RSIversi").inner_size(1440.0, 980.0).data_directory(data).build()?;
             Ok(())
         }).build(tauri::generate_context!()).map_err(error)

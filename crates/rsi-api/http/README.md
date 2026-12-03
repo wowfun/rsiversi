@@ -265,9 +265,11 @@ Immutable document assets carry a closed security-policy classification. The
 application document retains its strict script policy and admits product-selected
 root asset paths or explicit single-segment directory prefixes as frames.
 A trailing slash selects a prefix; root, traversal, URL and CSP syntax are rejected. Local and HTTPS-enabled sandbox
-documents have independent response CSP and opaque script-enabled sandboxing.
-Raw data image URLs are excluded; the preview owner supplies admitted embedded
-images as bounded Blob resources. HTTPS opt-in grants remote scripts, styles,
+documents have independent response CSP and opaque script-enabled sandboxing,
+admitting bounded inline `data:` and `blob:` image sources (`img-src data: blob:`)
+while keeping `connect-src 'none'`, `worker-src 'none'`, `frame-src 'none'`,
+`base-uri 'none'`, `object-src 'none'`, and `form-action 'none'` on `SandboxLocal`.
+HTTPS opt-in grants remote scripts, styles,
 images, fonts and connections. Supplied or remote scripts can send previewed
 contents to HTTPS servers; this is broader than remote image access.
 The classification grants no API authority and never accepts request-authored

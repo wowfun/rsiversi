@@ -254,7 +254,9 @@ fn load(
             .map_err(|_| AssetError::Capacity)?;
         let asset = HttpAsset {
             policy: match name.as_str() {
-                "preview-local.html" => rsi_api_http::DocumentPolicy::SandboxLocal,
+                "preview-local.html" | "plugin-sandbox.html" => {
+                    rsi_api_http::DocumentPolicy::SandboxLocal
+                }
                 "preview-online.html" => rsi_api_http::DocumentPolicy::SandboxHttps,
                 "index.html" => application_policy(config.trusted_inline_styles),
                 _ => rsi_api_http::DocumentPolicy::default(),
@@ -282,6 +284,7 @@ fn application_policy(inline: bool) -> rsi_api_http::DocumentPolicy {
     let frame_paths = vec![
         "/preview-local.html".into(),
         "/preview-online.html".into(),
+        "/plugin-sandbox.html".into(),
         "/downloads/".into(),
         "/download-worker.js".into(),
     ];

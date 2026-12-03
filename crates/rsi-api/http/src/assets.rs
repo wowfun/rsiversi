@@ -174,7 +174,7 @@ impl DocumentPolicy {
                     "'none'"
                 };
                 Ok(format!(
-                    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:{https}; style-src 'unsafe-inline' blob:{https}; img-src blob:{https}; font-src blob: data:{https}; connect-src {connect}; worker-src 'none'; frame-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors {origin}; form-action 'none'"
+                    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:{https}; style-src 'unsafe-inline' blob:{https}; img-src data: blob:{https}; font-src blob: data:{https}; connect-src {connect}; worker-src 'none'; frame-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors {origin}; form-action 'none'"
                 ))
             }
         }
@@ -294,7 +294,13 @@ mod tests {
                 .content_security_policy(origin)
                 .unwrap();
             assert!(local.contains("sandbox allow-scripts;"));
+            assert!(local.contains("img-src data: blob:;"));
             assert!(local.contains("connect-src 'none';"));
+            assert!(local.contains("worker-src 'none';"));
+            assert!(local.contains("frame-src 'none';"));
+            assert!(local.contains("base-uri 'none';"));
+            assert!(local.contains("object-src 'none';"));
+            assert!(local.contains("form-action 'none'"));
             assert!(!local.contains("allow-same-origin"));
         }
         for origin in [

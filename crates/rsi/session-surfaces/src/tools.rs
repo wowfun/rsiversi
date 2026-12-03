@@ -97,8 +97,8 @@ fn mount_schema() -> Value {
             },
             "kind": {
                 "type": "string",
-                "enum": ["declarative"],
-                "description": "Surface execution model."
+                "enum": ["declarative", "sandbox_esm"],
+                "description": "Surface execution model (`declarative` Host-rendered UiView or opaque-origin `sandbox_esm` ES module)."
             },
             "view": {
                 "type": "object",
@@ -111,6 +111,29 @@ fn mount_schema() -> Value {
             "actions": {
                 "type": "object",
                 "description": "Named Host action bindings (`prefill_prompt`, `open_diff`, `copy_text`) referenced by `button` elements."
+            },
+            "title": {
+                "type": "string",
+                "description": "Human-readable title for `sandbox_esm` surfaces (1..=256 bytes)."
+            },
+            "module_js": {
+                "type": "string",
+                "description": "ES module source exporting `render(root, api, props, theme)` for `sandbox_esm` (1..=262144 UTF-8 bytes)."
+            },
+            "style_css": {
+                "type": "string",
+                "description": "Optional scoped stylesheet for `sandbox_esm` (<= 65536 UTF-8 bytes)."
+            },
+            "props": {
+                "description": "Optional bounded JSON props passed to `render(root, api, props, theme)` (<= 65536 encoded bytes)."
+            },
+            "capabilities": {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "enum": ["prefill_prompt", "open_diff", "copy_text", "workspace_read_text"]
+                },
+                "description": "Declared Host RPC capabilities for `sandbox_esm` frames."
             }
         }
     })

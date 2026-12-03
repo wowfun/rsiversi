@@ -24,3 +24,26 @@ so stale action callbacks become inert immediately on unmount or session change.
 Reconnecting observers send their `displayed_revision` and
 `displayed_core_sha256`; unretained stale revisions or `core_sha256` transitions
 (`trusted_inline_styles` or core workbench changes) trigger a clean reload.
+
+## Opaque-origin `/plugin-sandbox.html` execution frames
+
+Ephemeral `sandbox_esm` [`SessionSurfaces`](../../../crates/rsi/session-surfaces/README.md)
+mount `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" src="/plugin-sandbox.html?instance=<id>&nonce=<128bit_hex>">`
+under `DocumentPolicy::SandboxLocal` (`Origin === "null"`, `connect-src 'none'`,
+`img-src data: blob:`). Because `window.parent.postMessage(..., exactOrigin)` into an
+opaque-origin frame fails target-origin matching unless `"*"` is used, bootstrap uses
+a child-first single-use `(instanceId, nonce)` handshake:
+1. `/plugin-sandbox.html` derives `servedOrigin = new URL(window.location.href).origin`
+   (`http:` or `https:`) and posts `rsi.sandbox.hello { version: 1, instanceId, nonce }`
+   to `window.parent` with `targetOrigin = servedOrigin`.
+2. The parent verifies `event.source === iframe.contentWindow`, exact `(instanceId, nonce)`,
+   and single-use state before transferring `[port2]` via `rsi.sandbox.init`.
+3. Each tab admits at most `4` active `sandbox_esm` frames (synchronous infinite
+   loops share the renderer thread; frames enforce authority isolation rather than
+   CPU-thread availability), enforces a `15 s` async initialization deadline
+   (`Surface did not initialize` with manual `Retry Mount` / `Close`), destroys the
+   frame immediately on any post-bootstrap `iframe` `load` navigation or `> 64 KiB`
+   pre-`JSON.parse` / `> 32 msg/s` `MessagePort` violation, disables `sandbox_esm`
+   when `bridge.isDesktop === true`, requires one-time per-mount operator
+   confirmation before `workspace_read_text`, and never resurrects frames from
+   historical Session facts on reload.

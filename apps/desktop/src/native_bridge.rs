@@ -9,6 +9,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(super) struct Bridge {
     pub origin: Url,
+    pub bridge_token: [u8; 32],
     pub stop: CancellationToken,
     pub finished: CancellationToken,
     pub failed: AtomicBool,
@@ -51,8 +52,11 @@ impl CloseState {
 }
 impl Bridge {
     pub fn new(origin: Url, runtime: tokio::runtime::Handle) -> Self {
+        let mut bridge_token = [0_u8; 32];
+        getrandom::getrandom(&mut bridge_token).expect("CSPRNG Desktop bridge token");
         Self {
             origin,
+            bridge_token,
             stop: CancellationToken::new(),
             finished: CancellationToken::new(),
             failed: AtomicBool::new(false),
@@ -62,6 +66,9 @@ impl Bridge {
             close: Mutex::default(),
             slots: tokio::sync::Semaphore::new(8),
         }
+    }
+    pub fn token_hex(&self) -> String {
+        hex::encode(self.bridge_token)
     }
     pub fn request_close(self: &Arc<Self>, app: &AppHandle) {
         let mut close = self.close.lock().expect("close state");
@@ -118,7 +125,25 @@ pub(super) fn admits_root(expected: &Url, actual: &Url) -> bool {
     actual.origin() == expected.origin()
         && actual.username().is_empty()
         && actual.password().is_none()
-        && !matches!(actual.path(), "/preview-local.html" | "/preview-online.html")
+        && !matches!(
+            actual.path(),
+            "/preview-local.html" | "/preview-online.html" | "/plugin-sandbox.html"
+        )
+}
+
+pub(super) fn verify_bridge_token(expected: &[u8; 32], candidate_hex: &str) -> bool {
+    if candidate_hex.len() != 64 {
+        return false;
+    }
+    let mut decoded = [0_u8; 32];
+    if hex::decode_to_slice(candidate_hex, &mut decoded).is_err() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (a, b) in expected.iter().zip(decoded.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
 }
 
 pub(super) fn admits_navigation(expected: &Url, actual: &Url) -> bool {
@@ -129,16 +154,18 @@ pub(super) fn admits_navigation(expected: &Url, actual: &Url) -> bool {
 
 #[tauri::command]
 pub(super) async fn rsi_bridge(
+    token: String,
     payload: String,
     webview: Webview,
     owner: tauri::State<'_, Arc<Bridge>>,
 ) -> Result<serde_json::Value, String> {
     let owner = owner.inner().clone();
-    // Tauri capabilities admit an Origin, not an invoking document path. Preview
-    // frames are isolated by their mandatory HTTP sandbox CSP (opaque Origin).
-    // This check fences the current top-level document and window generation.
+    // Tauri capabilities admit an Origin, not an invoking document path. Preview and
+    // sandbox frames are isolated by their mandatory HTTP sandbox CSP (opaque Origin)
+    // and further fenced by the top-frame CSPRNG bridge token verified before decoding.
     if webview.label() != "main"
         || !admits_root(&owner.origin, &webview.url().map_err(crate::error)?)
+        || !verify_bridge_token(&owner.bridge_token, &token)
     {
         return Err("Desktop bridge is restricted to the current main document".into());
     }
@@ -213,6 +240,7 @@ mod tests {
             "http://localhost:1234/",
             "http://127.0.0.1:1234/preview-local.html",
             "http://127.0.0.1:1234/preview-online.html",
+            "http://127.0.0.1:1234/plugin-sandbox.html",
             "http://user@127.0.0.1:1234/",
             "https://127.0.0.1:1234/",
         ] {
@@ -222,11 +250,22 @@ mod tests {
     #[test]
     fn sandbox_preview_navigation_never_grants_native_bridge_access() {
         let root = Url::parse("http://127.0.0.1:1234/").unwrap();
-        for path in ["/preview-local.html", "/preview-online.html"] {
+        for path in [
+            "/preview-local.html",
+            "/preview-online.html",
+            "/plugin-sandbox.html",
+        ] {
             let preview = root.join(path).unwrap();
             assert!(admits_navigation(&root, &preview));
             assert!(!admits_root(&root, &preview));
         }
+        let expected = [0x5a_u8; 32];
+        let hex_ok = hex::encode(expected);
+        assert!(verify_bridge_token(&expected, &hex_ok));
+        assert!(!verify_bridge_token(&expected, ""));
+        assert!(!verify_bridge_token(&expected, &"5a".repeat(31)));
+        assert!(!verify_bridge_token(&expected, &"5b".repeat(32)));
+        assert!(!verify_bridge_token(&expected, &"zz".repeat(32)));
         for url in [
             "http://127.0.0.1:1235/preview-local.html",
             "http://user@127.0.0.1:1234/preview-local.html",

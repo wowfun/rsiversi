@@ -201,6 +201,7 @@ fn document_policy(trusted_inline_styles: bool) -> DocumentPolicy {
     let frame_paths = vec![
         "/preview-local.html".into(),
         "/preview-online.html".into(),
+        "/plugin-sandbox.html".into(),
         "/downloads/".into(),
     ];
     if trusted_inline_styles {

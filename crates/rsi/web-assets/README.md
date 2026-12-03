@@ -36,7 +36,9 @@ the default bundle through this provider in an isolated Host, reports retained
 bytes, then shuts it down. Build callers use it instead of copying admission policy.
 
 The application document admits HTTP(S) image sources for transcript Markdown.
-The application frame policy permits the two preview documents and the `/downloads/`
+The application frame policy permits `/preview-local.html`, `/preview-online.html`,
+the opaque-origin `/plugin-sandbox.html` execution frame (`DocumentPolicy::SandboxLocal`),
+and the `/downloads/`
 Service Worker navigation prefix. Firefox also checks the synthetic navigation
 against the exact `/download-worker.js` source, which is explicitly permitted. Download responses are owned by the client worker,
 not by an HTTP business route or the asset provider.

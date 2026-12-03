@@ -13,6 +13,21 @@ closed `UiView` (`<= 128 KiB` complete envelope, `<= 256` elements, `<= 32`
 actions, `<= 64 KiB` action bindings) with closed Host actions (`prefill_prompt`,
 `open_diff`, `copy_text`)—introducing no second declarative dialect.
 
+Executable `sandbox_esm` surfaces (`rsi-sandbox-v1`) execute inside the opaque-origin
+`/plugin-sandbox.html` frame (`DocumentPolicy::SandboxLocal`, `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">`),
+charging `module_js` (`<= 256 KiB`), optional `style_css` (`<= 64 KiB`), `props`
+(`<= 64 KiB`), and envelope (`<= 448 KiB` total) to the same `8 MiB` `ByteBudget`
+before publication. Sandbox frames provide **authority isolation, not CPU-thread
+availability isolation** (same-tab synchronous infinite loops share the browser
+renderer thread): each tab caps active `sandbox_esm` frames at `<= 4`, enforces a
+`15 s` async initialization budget (`Retry Mount` / `Close`), renders outer
+Host-owned `Close` chrome, terminates the frame on any post-bootstrap navigation
+`load` event or `> 64 KiB` / `> 32 msg/s` `MessagePort` violation, never
+auto-resurrects historical frames on reload, remains runtime-disabled on Desktop,
+and gates confined `session-surfaces/read-workspace-text/1` (`<= 64 KiB` no-follow
+UTF-8 under the `SessionHeader` workspace lease) behind a one-time per-mount
+operator confirmation on non-graduated surfaces.
+
 `SessionSurfaceToolsFactory` registers `ui_mount` and `ui_unmount` in Agent
 scope (excluded from Plan-mode `DEFAULT_ALLOWED_TOOLS`):
 - `ui_mount` returns `{ surface_id, revision, published: true, attached_observers }`,
