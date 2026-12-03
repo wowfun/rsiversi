@@ -12,6 +12,7 @@ owns [`WebModuleGraph`](../../crates/rsi/web-assets/README.md) client module mou
 [Document persistence](docs/persistence.md) owns lightweight browser view
 preferences without IndexedDB draft journals.
 
+Install release build dependencies with `npm ci --ignore-scripts --prefix apps/web`.
 Build with `node apps/devtools/build.mjs web ABSOLUTE_PACKAGE [--debug]`,
 then install using `rsi plugin install --local ABSOLUTE_PACKAGE` and launch with
 `rsi web`. The producer builds the static Web bundle independently from the

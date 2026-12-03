@@ -1,5 +1,10 @@
 # Web document runtime
 
+`npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
+The release document loads one minified JavaScript shell and one stylesheet.
+Source Map v3 files accompany both assets. The development profile exposes
+individual source modules for browser inspection.
+
 `node apps/web/build.mjs ABSOLUTE_EMPTY_DIRECTORY [--dev]` builds an independent
 zero-WASM static Web bundle: the launcher document (`index.html`, `app.js`,
 `logo.svg`) admitted via `check_bundle --application-document` (`rsi-build.json`),

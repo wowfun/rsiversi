@@ -37,19 +37,23 @@ test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft sto
   assert.match(logo, /<svg\b/);
 });
 
-test("owned workbench writes open ES modules and index.html directly to document/ without RSITREE1", async () => {
+test("release workbench loads one JavaScript shell and stylesheet with source maps", async () => {
   const files = await compileOwnedWorkbenchAssets({ minify: true });
   assert.ok(files.has("index.html"));
   assert.ok(files.has("assets/workbench.css"));
-  assert.ok(files.has("assets/main.js"));
+  assert.deepEqual([...files.keys()].filter(path => path.endsWith(".js")), ["assets/workbench.js"]);
+  for (const path of ["assets/workbench.js", "assets/workbench.css"]) {
+    assert.ok(files.get("index.html").toString().includes(`/document/${path}`));
+    assert.equal(JSON.parse(files.get(`${path}.map`).toString()).version, 3);
+  }
 
   const out = await mkdtemp(join(tmpdir(), "rsi-web-open-build-"));
   try {
-    const report = await writeOwnedWorkbenchToDirectory(out);
-    assert.ok(report.fileCount >= 10);
+    const report = await writeOwnedWorkbenchToDirectory(out, { minify: true });
+    assert.equal(report.fileCount, files.size);
     assert.ok(report.uncompressedBytes > 0);
     assert.equal((await stat(join(out, "document/index.html"))).isFile(), true);
-    assert.equal((await stat(join(out, "document/assets/main.js"))).isFile(), true);
+    assert.equal((await stat(join(out, "document/assets/workbench.js"))).isFile(), true);
   } finally {
     await rm(out, { recursive: true, force: true });
   }

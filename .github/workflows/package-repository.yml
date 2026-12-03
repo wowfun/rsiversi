@@ -60,6 +60,7 @@ jobs:
       - name: Validate contracts and producer
         timeout-minutes: 20
         run: |
+          npm ci --ignore-scripts --prefix apps/web
           cargo xtask verify-protocols
           node --test apps/web/test/*.test.mjs apps/devtools/tests/packages.test.mjs
       - name: Build independent Web package

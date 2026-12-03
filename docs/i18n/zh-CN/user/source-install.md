@@ -124,6 +124,7 @@ rsi desktop
 
 <!-- rsi-example id=install-web-windows platform=windows -->
 ```powershell
+npm ci --ignore-scripts --prefix apps/web
 node apps/devtools/build.mjs web "$PWD/.local/packages/web"
 rsi plugin install --local "$PWD/.local/packages/web"
 rsi web
@@ -131,6 +132,7 @@ rsi web
 
 <!-- rsi-example id=install-web-linux platform=linux -->
 ```bash
+npm ci --ignore-scripts --prefix apps/web
 node apps/devtools/build.mjs web "$PWD/.local/packages/web"
 rsi plugin install --local "$PWD/.local/packages/web"
 rsi web

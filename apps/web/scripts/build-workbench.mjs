@@ -49,13 +49,11 @@ async function buildWithNativeStrip(srcRoot) {
   };
 }
 
-export async function compileOwnedWorkbenchAssets(_options = {}) {
+export async function compileOwnedWorkbenchAssets({ minify = false } = {}) {
   const srcRoot = join(webDir, "src");
-  const cssRaw = await readFile(join(srcRoot, "workbench.css"));
   const cssRelPath = "assets/workbench.css";
 
   const files = new Map();
-  files.set(cssRelPath, cssRaw);
   for (const [path, source] of [
     ["assets/icons.svg", join(srcRoot, "primitives/icons.svg")],
     ["assets/montserrat-medium.woff2", join(srcRoot, "theme/montserrat-medium.woff2")],
@@ -65,10 +63,32 @@ export async function compileOwnedWorkbenchAssets(_options = {}) {
     files.set(path, await readFile(source));
   }
 
-  const stripped = await buildWithNativeStrip(srcRoot);
-  const entryRelPath = stripped.entryPath;
-  for (const [rel, buf] of stripped.files) {
-    files.set(rel, buf);
+  let entryRelPath;
+  if (minify) {
+    const { build } = await import("esbuild");
+    const output = await build({
+      absWorkingDir: webDir,
+      entryPoints: [
+        { in: "src/main.ts", out: "workbench" },
+        { in: "src/workbench.css", out: "workbench" },
+      ],
+      outdir: "assets",
+      format: "esm",
+      bundle: true,
+      minify: true,
+      sourcemap: "linked",
+      external: ["*.woff2"],
+      write: false,
+    });
+    entryRelPath = "assets/workbench.js";
+    for (const file of output.outputFiles) {
+      files.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
+    }
+  } else {
+    const modules = await buildWithNativeStrip(srcRoot);
+    entryRelPath = modules.entryPath;
+    for (const [path, bytes] of modules.files) files.set(path, bytes);
+    files.set(cssRelPath, await readFile(join(srcRoot, "workbench.css")));
   }
 
   const indexHtml = [
@@ -112,11 +132,11 @@ export async function writeOwnedWorkbenchToDirectory(destination, options = {}) 
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const outDir = process.argv[2];
-  if (!outDir) {
+  const [outDir, ...flags] = process.argv.slice(2);
+  if (!outDir || flags.length > 1 || flags.some(flag => flag !== "--dev")) {
     throw new Error("Usage: node scripts/build-workbench.mjs <output-dir> [--dev]");
   }
-  const report = await writeOwnedWorkbenchToDirectory(resolve(outDir));
+  const report = await writeOwnedWorkbenchToDirectory(resolve(outDir), { minify: !flags.length });
   process.stdout.write(
     `${JSON.stringify({
       event: "owned-workbench-built",
