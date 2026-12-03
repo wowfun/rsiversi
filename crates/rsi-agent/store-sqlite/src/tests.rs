@@ -327,10 +327,9 @@ async fn cas_existing_corrupt_or_linked_target_is_never_replaced() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let bytes: Arc<[u8]> = Arc::from(b"right".as_slice());
-    let target = root
-        .path()
-        .join("cas")
-        .join(hex::encode(Sha256::digest(&bytes)));
+    let digest = hex::encode(Sha256::digest(&bytes));
+    let cas = root.path().join("cas");
+    let target = cas.join(&digest);
     let write_body = |body: &[u8]| {
         let directory =
             rsi_files_native_fs::open_absolute_directory_no_follow(&root.path().join("cas"))
@@ -343,6 +342,10 @@ async fn cas_existing_corrupt_or_linked_target_is_never_replaced() {
         file.write_all(body).unwrap();
     };
     write_body(b"wrong");
+    assert!(matches!(
+        crate::cas::read_cas_file_admitted(&cas, &digest, 5),
+        Err(StoreError::Corrupt(_))
+    ));
     assert!(matches!(
         store.put_cas(bytes.clone()).await,
         Err(StoreError::Corrupt(_))

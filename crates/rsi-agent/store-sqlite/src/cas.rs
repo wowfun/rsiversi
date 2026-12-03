@@ -449,16 +449,6 @@ pub(super) fn decode_sha256(label: &str, value: &str) -> Result<[u8; 32]> {
     Ok(digest)
 }
 
-pub(super) fn validate_digest(sha256: &str, bytes: &[u8]) -> Result<()> {
-    validate_sha256("CAS identity", sha256)?;
-    if hex::encode(Sha256::digest(bytes)) != sha256 {
-        return Err(StoreError::Corrupt(
-            "CAS body does not match its digest".into(),
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn encode_json(label: &str, value: &impl serde::Serialize) -> Result<String> {
     serde_json::to_string(value)
         .map_err(|error| StoreError::Invalid(format!("cannot encode {label}: {error}")))
@@ -556,7 +546,7 @@ pub(super) fn read_cas_file_admitted(
     digest: &str,
     length: usize,
 ) -> Result<Vec<u8>> {
-    validate_sha256("CAS identity", digest)?;
+    let expected = decode_sha256("CAS identity", digest)?;
     let path = cas_dir.join(digest);
     let (mut file, actual) = open_cas_file(&path).map_err(|error| cas_read_error(digest, error))?;
     if actual.len() != length as u64 {
@@ -565,7 +555,11 @@ pub(super) fn read_cas_file_admitted(
         )));
     }
     let bytes = read_admitted_cas_body(&mut file, length)?;
-    validate_digest(digest, &bytes)?;
+    if Sha256::digest(&bytes)[..] != expected {
+        return Err(StoreError::Corrupt(
+            "CAS body does not match its digest".into(),
+        ));
+    }
     Ok(bytes)
 }
 

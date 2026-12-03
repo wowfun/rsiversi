@@ -299,6 +299,9 @@ publication does not occupy their admission permit. Both dispatched lanes retain
 the root writer lease until the actual file operation completes, even if its
 waiter disappears. Publication computes the candidate digest once internally;
 callers cannot supply an unrelated digest name.
+An admitted object read decodes the requested name before opening it and
+compares the binary digest with the returned bytes. Equal-length corruption
+fails the read.
 Any failed publication step prevents new metadata publication. An unregistered
 complete object may remain and can be reused only after successful synchronization.
 Staging cleanup is separate from existing-object publication.
