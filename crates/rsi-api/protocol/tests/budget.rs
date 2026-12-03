@@ -213,9 +213,9 @@ fn encoding_is_single_pass_caps_working_capacity_and_preserves_exact_json_number
     assert_eq!(budget.used(), 0);
 
     // Non-power-of-two maximum (`300`, unlike 256/512 geometric growth) with many small elements:
-    let many_small: Vec<u8> = (0..120).collect();
+    let many_small: Vec<u8> = (0..95).collect();
     let many_bytes = budget.encode(&many_small, 300).unwrap();
-    assert!(many_bytes.len() > 256 && many_bytes.len() <= 300);
+    assert_eq!(many_bytes.len(), 276);
     assert_eq!(budget.used(), many_bytes.len());
     drop(many_bytes);
     assert_eq!(budget.used(), 0);
