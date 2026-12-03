@@ -3,7 +3,7 @@ use rsi_agent_session_protocol::{EffectId, ModelAttemptBuilder, ModelEventPurpos
 use rsi_agent_turn_protocol::{ModelLiveEncoder, ModelLiveSnapshot, ModelLiveStatus};
 use rsi_ai_protocol::{ContentDelta, ContentStart, LanguageEvent};
 
-fn frames() -> Vec<Value> {
+fn frames() -> Vec<(Value, Vec<u8>)> {
     let mut builder = ModelAttemptBuilder::new();
     builder
         .push(
@@ -35,19 +35,36 @@ fn frames() -> Vec<Value> {
             prefix: builder.prefix(),
             status: ModelLiveStatus::Streaming,
         };
-        frames.extend(
-            encoder
-                .pages(&value)
-                .map(|page| envelope(serde_json::to_value(page).unwrap())),
-        );
+        frames.extend(encoder.pages(&value).map(|(header, bytes)| {
+            (
+                envelope(serde_json::to_value(header).unwrap()),
+                bytes.to_vec(),
+            )
+        }));
     }
     frames
+}
+
+fn stream_frames(remote: &Remote, frames: Vec<(Value, Vec<u8>)>) {
+    let messages = frames
+        .into_iter()
+        .map(|(header, bytes)| {
+            let mut item = remote.message(&header);
+            item.binary = (!bytes.is_empty()).then(|| remote.output.copy(&bytes).unwrap());
+            Ok(item)
+        })
+        .collect::<Vec<_>>();
+    remote
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Ok(ApiOutput::Stream(Box::pin(stream::iter(messages)))));
 }
 
 #[tokio::test]
 async fn remote_live_deltas_reconstruct_snapshots_and_keep_decoder_credits_until_drop() {
     let (remote, client, handle) = fixture().await;
-    remote.stream(&frames());
+    stream_frames(&remote, frames());
     let mut stream = handle.observe_models().await.unwrap();
     let first = stream.next().await.unwrap().unwrap();
     assert_eq!(first.prefix.event_count(), 2);
@@ -80,11 +97,11 @@ async fn remote_live_delta_gap_and_partial_eof_fail_closed_and_release_credits()
         } else {
             let next = values
                 .iter_mut()
-                .find(|value| value["body"]["revision"] == 2 && value["body"]["index"] == 0)
+                .find(|(value, _)| value["body"]["revision"] == 2 && value["body"]["index"] == 0)
                 .unwrap();
-            next["body"]["offset"] = json!(0);
+            next.0["body"]["offset"] = json!(0);
         }
-        remote.stream(&values);
+        stream_frames(&remote, values);
         let mut stream = handle.observe_models().await.unwrap();
         let mut failed = false;
         while let Some(value) = stream.next().await {

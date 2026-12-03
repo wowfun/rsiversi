@@ -23,7 +23,9 @@ isolated temporary Service Host homes in Chromium.
   and selective fork lineage (`atSeq` preserving `parentSessionId`).
 - The opt-in `live.mjs` scenario registers an isolated workspace in the sidebar,
   configures the DeepSeek deployment in Settings and submits through the
-  mounted composer. It verifies the resulting file bytes, assistant response,
+  mounted composer. It waits for the saved default model and checks that live
+  model pages carry their compact event bytes in binary mux frames.
+  It verifies the resulting file bytes, assistant response,
   absence of fixture-provider traffic and sign-out.
 - **Domain Acceptance Probes**:
   - `workflow-verify.mjs`: Canonical `run_workflow` completion, restart durability, and Node child reaping on cancellation.

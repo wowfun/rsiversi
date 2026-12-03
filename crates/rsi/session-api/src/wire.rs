@@ -363,7 +363,7 @@ impl Operation {
         match self {
             Self::Cancel => 4,
             Self::Create => 12,
-            Self::SurfaceObserve => 2,
+            Self::SurfaceObserve | Self::ModelObserve => 3,
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
             Self::Submit | Self::History | Self::ReadMessage => 7,
@@ -377,7 +377,6 @@ impl Operation {
             | Self::ScheduledTasks
             | Self::ScheduledTasksObserve => 3,
             Self::Commands
-            | Self::ModelObserve
             | Self::Purge
             | Self::PurgeStatus
             | Self::CancelWorkflow

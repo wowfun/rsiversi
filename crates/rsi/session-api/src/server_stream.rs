@@ -342,9 +342,10 @@ async fn models(
         let mut encoder = rsi_agent_turn_protocol::ModelLiveEncoder::default();
         while let Some(snapshot) = source.next().await {
             let snapshot = match wire::domain(snapshot)? { Ok(body) => body, Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))? };
-            for body in encoder.pages(&snapshot) {
+            for (body, bytes) in encoder.pages(&snapshot) {
                 let json = budget.encode(&HandleReply { target: request.target.clone(), body }, maximum)?;
-                yield ApiMessage { json, binary: None };
+                let binary = (!bytes.is_empty()).then(|| budget.copy(bytes)).transpose()?;
+                yield ApiMessage { json, binary };
             }
         }
     })))

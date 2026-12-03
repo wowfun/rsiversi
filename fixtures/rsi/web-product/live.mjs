@@ -7,6 +7,7 @@ import {join,resolve} from 'node:path';
 import {chromium,firefox} from 'playwright';
 import {startService} from './service.mjs';
 import {liveLimits,readDeepseekKey} from './live-limits.mjs';
+import {decodeMuxFrame, MuxFrameKind} from '../../../apps/web/src/kernel/mux-client.ts';
 
 const envPath=process.env.RSI_LIVE_ENV_FILE, report=process.env.RSI_WEB_REPORT;
 if(!envPath || !report || !process.env.RSI_WEB_ASSETS || !process.env.RSI_LIVE_MODEL) throw new Error('Set explicit RSI_LIVE_ENV_FILE, RSI_LIVE_MODEL, RSI_WEB_REPORT and RSI_WEB_ASSETS');
@@ -18,6 +19,7 @@ const browserName=process.env.RSI_WEB_BROWSER??'chromium';
 assert(['chromium','firefox'].includes(browserName),'Unknown live browser');
 const browser=await ({chromium,firefox})[browserName].launch(launchBrowserOptions());let service,page;
 const errors=[],networkFailures=[];let omittedNetworkFailures=0;const started=Date.now();
+const modelStream = {pages:0, binary_bytes:0};
 try {
   service=await startService({binary,assets:process.env.RSI_WEB_ASSETS,report,deepseekKey:key,networkProxy:process.env.RSI_LIVE_PROXY,configure:async({config})=>{
     await writeFile(join(config,'settings.json'),JSON.stringify({'rsi.agent':{output_budgets:[{model:{deployment:'live-deepseek',model:process.env.RSI_LIVE_MODEL},max_output_tokens:limits.default_output_reserve_tokens}]}}));
@@ -25,6 +27,15 @@ try {
   }});
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:980}});
   page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
+  page.on('websocket', socket => socket.on('framereceived', ({payload}) => {
+    if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.StreamItem) return;
+    const frame = decodeMuxFrame(payload);
+    const meta = JSON.parse(Buffer.from(frame.jsonBytes).toString()).body;
+    if (!meta?.effect_id || !Object.hasOwn(meta, 'encoded_bytes')) return;
+    if (Object.hasOwn(meta, 'data')) errors.push('Model evidence embedded in JSON');
+    modelStream.pages++;
+    modelStream.binary_bytes += frame.binaryBytes.byteLength;
+  }));
   page.on('requestfailed',request=>{
     if(networkFailures.length===64){omittedNetworkFailures++;return;}
     networkFailures.push({method:request.method().slice(0,32),path:new URL(request.url()).pathname.slice(0,2048),error:request.failure()?.errorText?.slice(0,1024),elapsed_ms:Date.now()-started});
@@ -44,7 +55,10 @@ try {
   await page.locator('#rsi-model-ctx-0').fill(String(limits.context_window_tokens));
   await page.getByLabel('Max Output 1', {exact:true}).fill(String(limits.max_output_reserve_tokens));
   await page.locator('[data-action="save-provider"]').click();
-  await page.locator('[data-deployment="live-deepseek"]').waitFor({timeout:30000});
+  await page.waitForFunction(model => {
+    const select = document.querySelector('select[data-setting="default-model"]');
+    return select?.value === `live-deepseek/${model}` && !select.disabled;
+  }, process.env.RSI_LIVE_MODEL);
   await page.locator('[data-action="close-settings"]').click();
   await page.locator('[data-action="new-session"]').click();
   await page.locator('.rsi-session-item.is-active').waitFor();
@@ -68,6 +82,7 @@ try {
   const file=join(service.workspace,'milestone.txt');assert((await lstat(file)).isFile());
   const bytes=await readFile(file);assert.equal(bytes.toString(),'rsi-live-ok\n');
   assert.equal(service.provider.requests.length,0,'live scenario must not use the fixture provider');
+  assert(modelStream.binary_bytes > 0, 'Expected compact model bytes in at least one mux item');
   await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await page.screenshot({path:join(report,'live-conversation.png'),fullPage:true});
@@ -84,7 +99,7 @@ try {
   await writeFile(join(report,'transcript.txt'),transcript);
   assert(await page.locator('.rsi-error-banner').isHidden());
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
-  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,file_bytes:bytes.length,file_text:bytes.toString(),mock_requests:0,clean_sign_out:true},null,2));
+  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,file_bytes:bytes.length,file_text:bytes.toString(),mock_requests:0,clean_sign_out:true},null,2));
 } catch(error) {
   if(page) {await page.screenshot({path:join(report,'failure.png'),fullPage:true}).catch(()=>{});await writeFile(join(report,'failure.txt'),String(error).replaceAll(key,'[REDACTED]'));await writeFile(join(report,'failure-network.json'),JSON.stringify({errors,networkFailures,omittedNetworkFailures},null,2).replaceAll(key,'[REDACTED]'));}
   throw new Error(String(error).replaceAll(key,'[REDACTED]'));

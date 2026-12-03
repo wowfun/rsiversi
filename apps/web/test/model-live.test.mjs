@@ -106,14 +106,14 @@ function buildModelLivePages({
       const skip = c === startChunk ? offset - chunkStart : 0;
       const suffixBytes = rawPrefix.subarray(chunkStart + skip, chunkEnd);
       if (suffixBytes.byteLength > 0) {
-        dataPages.push(Buffer.from(suffixBytes).toString("base64"));
+        dataPages.push(suffixBytes);
       }
     }
   }
   const count = Math.max(1, dataPages.length);
   const pages = [];
   for (let index = 0; index < count; index++) {
-    pages.push({
+    pages.push([{
       session_id,
       turn_id,
       effect_id,
@@ -124,14 +124,13 @@ function buildModelLivePages({
       count,
       events: eventCount,
       encoded_bytes,
-      data: dataPages[index] ?? "",
       status,
-    });
+    }, dataPages[index] ?? new Uint8Array()]);
   }
   return pages;
 }
 
-test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, and reconciles Committed/Abandoned with zero drop or ghosting", () => {
+test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and reconciles Committed/Abandoned with zero drop or ghosting", () => {
   const decoder = new ModelLiveDecoder();
   const reconciler = new LiveTurnReconciler();
 
@@ -183,7 +182,7 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
   });
   assert.equal(pagesRev1.length, 1);
 
-  const snap1 = decoder.push(pagesRev1[0]);
+  const snap1 = decoder.push(...pagesRev1[0]);
   assert.ok(snap1);
   reconciler.applyLiveSnapshot(snap1);
   assert.deepEqual(reconciler.visibleLiveMessages(), [
@@ -231,7 +230,7 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
 
   let snap2 = null;
   for (let i = 0; i < pagesRev2.length; i++) {
-    const res = decoder.push(pagesRev2[i]);
+    const res = decoder.push(...pagesRev2[i]);
     if (i < pagesRev2.length - 1) {
       assert.equal(res, null, "intermediate page must not emit partial snapshot");
     } else {
@@ -255,8 +254,8 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
     status: { state: "committed", fact_seq: 19 },
   });
   assert.equal(pagesRev3.length, 1);
-  assert.equal(pagesRev3[0].data, "");
-  const snap3 = decoder.push(pagesRev3[0]);
+  assert.equal(pagesRev3[0][1].byteLength, 0);
+  const snap3 = decoder.push(...pagesRev3[0]);
   assert.ok(snap3);
   reconciler.applyLiveSnapshot(snap3);
 
@@ -300,7 +299,7 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
     offset: 0,
     status: { state: "streaming" },
   });
-  reconciler.applyLiveSnapshot(decoder.push(partialPages[0]));
+  reconciler.applyLiveSnapshot(decoder.push(...partialPages[0]));
   assert.equal(reconciler.visibleLiveMessages().length, 1);
 
   const abandonPages = buildModelLivePages({
@@ -313,7 +312,7 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned base64 offsets, 
     offset: 0,
     status: { state: "abandoned" },
   });
-  reconciler.applyLiveSnapshot(decoder.push(abandonPages[0]));
+  reconciler.applyLiveSnapshot(decoder.push(...abandonPages[0]));
   assert.equal(
     reconciler.visibleLiveMessages().length,
     0,
@@ -349,10 +348,10 @@ test("ModelLiveDecoder rejects out-of-order pages, non-monotonic revisions, and 
   assert.equal(pages.length, 2);
 
   // Pushing page index 1 first is rejected.
-  assert.throws(() => decoder.push(pages[1]), /Invalid ModelLivePage/);
+  assert.throws(() => decoder.push(...pages[1]), /Invalid ModelLivePage/);
 
   // Pushing page 0 then calling finish() before page 1 is rejected as incomplete EOF.
   const partialDecoder = new ModelLiveDecoder();
-  assert.equal(partialDecoder.push(pages[0]), null);
+  assert.equal(partialDecoder.push(...pages[0]), null);
   assert.throws(() => partialDecoder.finish(), /Incomplete multi-page/);
 });

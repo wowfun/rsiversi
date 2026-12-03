@@ -135,8 +135,10 @@ pub(super) async fn serve(
                     frame(&budget, &target, SurfaceSource::Goal, false, value)?
                 }
                 SurfaceUpdate::Model(snapshot) => {
-                    for page in model.pages(&snapshot) {
-                        yield frame(&budget, &target, SurfaceSource::Model, false, page)?;
+                    for (page, bytes) in model.pages(&snapshot) {
+                        let mut item = frame(&budget, &target, SurfaceSource::Model, false, page)?;
+                        item.binary = (!bytes.is_empty()).then(|| budget.copy(bytes)).transpose()?;
+                        yield item;
                     }
                     continue;
                 }
@@ -197,7 +199,7 @@ pub(super) async fn open(
             let message = message.map_err(|e| client_stream::stream_error(operation, e))?;
             let frame: Frame<'_> = serde_json::from_slice(message.json.as_bytes())
                 .map_err(|_| client::malformed(operation))?;
-            if message.binary.is_some()
+            if (message.binary.is_some() && (frame.stopped || frame.source != SurfaceSource::Model))
                 || frame.target != target
                 || message.json.len() > wire::surface_frame_limit(frame.source)
                 || !remaining.is_some_and(|sources| sources.includes(frame.source))
@@ -226,7 +228,7 @@ pub(super) async fn open(
                         SurfaceUpdate::History(history.retain(state, body(&frame)?)?)
                     }
                     SurfaceSource::Model => {
-                        let Some(snapshot) = model.page(state, &target, body(&frame)?)? else {
+                        let Some(snapshot) = model.page(state, &target, body(&frame)?, message.binary.as_ref().map_or(&[][..], |bytes| bytes.as_bytes()))? else {
                             continue;
                         };
                         SurfaceUpdate::Model(snapshot)

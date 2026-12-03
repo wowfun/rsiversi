@@ -282,7 +282,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-const SESSION_API = "rsi-session-api/43";
+const SESSION_API = "rsi-session-api/44";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 const FILES_API = "rsi-session-files/7";
@@ -1441,13 +1441,12 @@ export class WorkbenchController {
     if (this.mux.connected && resolvedHeaderKey) {
       const target = { session_id: sessionId, header_key: resolvedHeaderKey };
       const unsubModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
-        `/api/v2/${SESSION_API}/session/model-observe/2/stream`,
+        `/api/v2/${SESSION_API}/session/model-observe/3/stream`,
         { target, input: null },
         {
-          onItem: wrapper => {
+          onItem: (wrapper, _json, bytes) => {
             if (seq !== this.#selectionSeq) return;
-            const page = (wrapper?.body ?? wrapper) as ModelLivePage;
-            const snapshot = liveDecoder.push(page);
+            const snapshot = liveDecoder.push(wrapper.body, bytes);
             if (snapshot) {
               reconciler.applyLiveSnapshot(snapshot);
               this.#syncReconciledLiveEntries(snapshot.status.state === "streaming", reconciler);

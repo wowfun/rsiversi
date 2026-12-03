@@ -81,8 +81,11 @@ Purge previews include UncertainWork for missing native settlement evidence.
 The decoder bounds total refusal evidence by the Store protocol limit and checks
 selected identities and uniqueness, without mirroring a per-target server count.
 
-`session/model-observe` v2 exposes the independent model live channel as incremental
-pages. A connection starts at raw offset zero; subsequent revisions append at the
+`session/model-observe` v3 carries incremental compact event bytes in the API
+item's binary body. The JSON envelope contains only the target and page metadata.
+`session/surface-observe` v3 uses the same binary body for model updates.
+A status-only page has an empty body. A connection starts at raw offset zero.
+Subsequent revisions append at the
 previous prefix's exact raw byte length. A new attempt or an empty terminal status
 resets that prefix. Each complete API item is at most 256 KiB; metadata fixes Session,
 Turn, effect, revision, page count and event count across all pages. Clients reject

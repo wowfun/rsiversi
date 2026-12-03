@@ -234,15 +234,6 @@ impl ModelAttemptPrefix {
         })
     }
 
-    /// Encodes only bytes after a previously delivered raw offset in this attempt.
-    ///
-    /// # Panics
-    /// The caller must supply an offset within this prefix's [`Self::raw_len`].
-    pub fn pages_after(&self, offset: usize) -> impl Iterator<Item = String> + '_ {
-        self.raw_pages_after(offset)
-            .map(|bytes| STANDARD.encode(bytes))
-    }
-
     /// Borrows raw blocks beginning at an exact byte offset in this prefix.
     ///
     /// # Panics
@@ -306,16 +297,7 @@ impl ModelPrefixDecoder {
     }
 
     /// Appends one canonical bounded wire page; grammar is checked at the revision boundary.
-    pub fn append(&mut self, page: &str) -> Result<()> {
-        if page.is_empty() {
-            return Ok(());
-        }
-        if page.len() > 192 * 1024 {
-            return Err(invalid("prefix page exceeds capacity"));
-        }
-        let bytes = STANDARD
-            .decode(page)
-            .map_err(|_| invalid("invalid prefix base64"))?;
+    pub fn append(&mut self, bytes: &[u8]) -> Result<()> {
         if bytes.len() > RAW_CHUNK_BYTES {
             return Err(invalid("noncanonical prefix page"));
         }
@@ -327,7 +309,7 @@ impl ModelPrefixDecoder {
         if encoded_stream_len(total) > STREAM_BYTES {
             return Err(invalid("prefix capacity exceeded"));
         }
-        let mut remaining = bytes.as_slice();
+        let mut remaining = bytes;
         while !remaining.is_empty() {
             let take = remaining
                 .len()
@@ -666,8 +648,8 @@ mod tests {
             .unwrap();
         let mut decoder = ModelPrefixDecoder::default();
         let first = builder.prefix();
-        for page in first.pages_after(0) {
-            decoder.append(&page).unwrap();
+        for page in first.raw_pages_after(0) {
+            decoder.append(page).unwrap();
         }
         assert_eq!(decoder.prefix(1).unwrap().events().count(), 1);
         let mismatch = LanguageEvent::ContentDelta {
@@ -685,7 +667,7 @@ mod tests {
 
         // Independent wire input: dt=1, reasoning delta, text block 0, one byte.
         let wrong = [1, 2, 0, 1, b'x'];
-        decoder.append(&STANDARD.encode(wrong)).unwrap();
+        decoder.append(&wrong).unwrap();
         assert!(
             decoder
                 .prefix(2)
@@ -693,9 +675,7 @@ mod tests {
                 .to_string()
                 .contains("block type")
         );
-        let mut raw = STANDARD
-            .decode(first.pages_after(0).next().unwrap())
-            .unwrap();
+        let mut raw = first.raw_pages_after(0).next().unwrap().to_vec();
         raw.extend(wrong);
         let durable = serde_json::json!({
             "v": 1, "retain_context": true, "chunks": [STANDARD.encode(raw)]
@@ -723,17 +703,18 @@ mod tests {
         let prefix = builder.prefix();
         assert_eq!(prefix.page_count_after(0), 1);
         assert_eq!(prefix.page_count_after(prefix.raw_len()), 0);
-        assert_eq!(prefix.pages_after(prefix.raw_len()).count(), 0);
+        assert_eq!(prefix.raw_pages_after(prefix.raw_len()).count(), 0);
         assert!(
             std::panic::catch_unwind(|| prefix.page_count_after(prefix.raw_len() + 1)).is_err()
         );
         assert!(
-            std::panic::catch_unwind(|| prefix.pages_after(prefix.raw_len() + 1).count()).is_err()
+            std::panic::catch_unwind(|| prefix.raw_pages_after(prefix.raw_len() + 1).count())
+                .is_err()
         );
     }
 
     #[test]
-    fn suffix_pages_match_raw_bytes_at_every_base64_alignment_and_across_a_seal() {
+    fn suffix_pages_match_raw_bytes_at_unaligned_offsets_and_across_a_seal() {
         let mut builder = ModelAttemptBuilder::new();
         builder
             .push(
@@ -754,21 +735,15 @@ mod tests {
             )
             .unwrap();
         let prefix = builder.prefix();
-        let raw: Vec<_> = prefix
-            .pages_after(0)
-            .flat_map(|chunk| STANDARD.decode(chunk).unwrap())
-            .collect();
+        let raw: Vec<_> = prefix.raw_pages_after(0).flatten().copied().collect();
         assert_eq!(prefix.raw_len(), raw.len());
         for offset in (0..4)
             .chain(RAW_CHUNK_BYTES - 4..=RAW_CHUNK_BYTES + 4)
             .chain(raw.len() - 4..=raw.len())
         {
-            let pages: Vec<_> = prefix.pages_after(offset).collect();
+            let pages: Vec<_> = prefix.raw_pages_after(offset).collect();
             assert_eq!(pages.len(), prefix.page_count_after(offset));
-            let decoded: Vec<_> = pages
-                .into_iter()
-                .flat_map(|page| STANDARD.decode(page).unwrap())
-                .collect();
+            let decoded: Vec<_> = pages.into_iter().flatten().copied().collect();
             assert_eq!(decoded, raw[offset..]);
         }
     }
@@ -888,10 +863,11 @@ mod tests {
                 let mut invalid = wire.clone();
                 invalid["chunks"][0] = encoded.clone().into();
                 assert!(serde_json::from_value::<ModelAttemptLog>(invalid).is_err());
-                assert!(ModelPrefixDecoder::default().append(&encoded).is_err());
             }
             let mut decoder = ModelPrefixDecoder::default();
-            decoder.append(canonical).unwrap();
+            decoder
+                .append(&STANDARD.decode(canonical).unwrap())
+                .unwrap();
             assert_eq!(
                 decoder
                     .prefix(4)

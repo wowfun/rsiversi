@@ -85,32 +85,34 @@ pub struct ModelLivePage {
     pub events: u64,
     /// Complete canonical payload size reserved before decoding.
     pub encoded_bytes: usize,
-    /// Compact base64 suffix bytes; empty when this revision adds no bytes.
-    pub data: String,
     /// Snapshot status.
     pub status: ModelLiveStatus,
 }
 impl ModelLiveSnapshot {
     /// Splits a frozen prefix, leaving framing headroom within 256 KiB.
-    pub fn pages(&self) -> impl Iterator<Item = ModelLivePage> + '_ {
+    pub fn pages(&self) -> impl Iterator<Item = (ModelLivePage, &[u8])> + '_ {
         self.pages_from(0)
     }
-    fn pages_from(&self, offset: usize) -> impl Iterator<Item = ModelLivePage> + '_ {
+    fn pages_from(&self, offset: usize) -> impl Iterator<Item = (ModelLivePage, &[u8])> + '_ {
         let count = self.prefix.page_count_after(offset).max(1);
-        let mut pages = self.prefix.pages_after(offset);
-        (0..count).map(move |index| ModelLivePage {
-            session_id: self.session_id.clone(),
-            turn_id: self.turn_id.clone(),
-            effect_id: self.effect_id.clone(),
-            purpose: self.purpose,
-            revision: self.revision,
-            index,
-            offset,
-            count,
-            events: self.prefix.event_count(),
-            encoded_bytes: self.encoded_len(),
-            data: pages.next().unwrap_or_default(),
-            status: self.status.clone(),
+        let mut pages = self.prefix.raw_pages_after(offset);
+        (0..count).map(move |index| {
+            (
+                ModelLivePage {
+                    session_id: self.session_id.clone(),
+                    turn_id: self.turn_id.clone(),
+                    effect_id: self.effect_id.clone(),
+                    purpose: self.purpose,
+                    revision: self.revision,
+                    index,
+                    offset,
+                    count,
+                    events: self.prefix.event_count(),
+                    encoded_bytes: self.encoded_len(),
+                    status: self.status.clone(),
+                },
+                pages.next().unwrap_or_default(),
+            )
         })
     }
 }
@@ -124,7 +126,7 @@ impl ModelLiveEncoder {
     pub fn pages<'a>(
         &mut self,
         snapshot: &'a ModelLiveSnapshot,
-    ) -> impl Iterator<Item = ModelLivePage> + 'a {
+    ) -> impl Iterator<Item = (ModelLivePage, &'a [u8])> + 'a {
         let identity = (
             snapshot.session_id.clone(),
             snapshot.turn_id.clone(),
@@ -150,7 +152,6 @@ impl ModelLiveEncoder {
 pub struct ModelLiveDecoder {
     header: Option<ModelLivePage>,
     pages: usize,
-    bytes: usize,
     prefix: ModelPrefixDecoder,
     last: Option<(
         SessionId,
@@ -163,13 +164,15 @@ pub struct ModelLiveDecoder {
 }
 impl ModelLiveDecoder {
     /// Receives one page without mixing effects or revisions.
-    pub fn push(&mut self, mut page: ModelLivePage) -> Result<Option<ModelLiveSnapshot>> {
+    pub fn push(
+        &mut self,
+        (mut page, data): (ModelLivePage, &[u8]),
+    ) -> Result<Option<ModelLiveSnapshot>> {
         let invalid = || crate::TurnError::Invalid("invalid live model snapshot pages".into());
         if page.revision == 0
             || page.count == 0
             || page.count > 256
             || page.index != self.pages
-            || page.data.len() > 192 * 1024
             || page.encoded_bytes > 32 * 1024 * 1024 + 4096
             || matches!(page.status, ModelLiveStatus::Committed { fact_seq: 0 })
         {
@@ -205,14 +208,9 @@ impl ModelLiveDecoder {
                 return Err(invalid());
             }
         }
-        self.bytes = self
-            .bytes
-            .checked_add(page.data.len())
-            .ok_or_else(invalid)?;
-        if self.bytes > page.encoded_bytes {
+        if self.prefix.raw_len() + data.len() > page.encoded_bytes {
             return Err(invalid());
         }
-        let data = std::mem::take(&mut page.data);
         page.index = 0;
         if self.header.as_ref().is_some_and(|header| header != &page) {
             return Err(invalid());
@@ -221,14 +219,13 @@ impl ModelLiveDecoder {
         if data.is_empty() && header.count != 1 {
             return Err(invalid());
         }
-        self.prefix.append(&data).map_err(|_| invalid())?;
+        self.prefix.append(data).map_err(|_| invalid())?;
         self.pages += 1;
         if self.pages != header.count {
             return Ok(None);
         }
         let header = self.header.take().ok_or_else(invalid)?;
         self.pages = 0;
-        self.bytes = 0;
         let prefix = self.prefix.prefix(header.events).map_err(|_| invalid())?;
         let snapshot = ModelLiveSnapshot {
             session_id: header.session_id,
@@ -331,13 +328,13 @@ mod tests {
             value.prefix = builder.prefix();
             let mut restored = None;
             for page in encoder.pages(&value) {
-                transferred += page.data.len();
-                assert!(serde_json::to_vec(&page).unwrap().len() < 256 * 1024);
+                transferred += page.1.len();
+                assert!(serde_json::to_vec(&page.0).unwrap().len() + page.1.len() < 256 * 1024);
                 restored = decoder.push(page).unwrap();
             }
             assert_eq!(restored.unwrap(), value);
         }
-        assert!(transferred < value.encoded_len() + 160 * 4, "{transferred}");
+        assert_eq!(transferred, value.prefix.raw_len());
         let mut reconnected = ModelLiveDecoder::default();
         let mut restored = None;
         for page in ModelLiveEncoder::default().pages(&value) {
@@ -345,7 +342,7 @@ mod tests {
         }
         assert_eq!(restored.unwrap(), value);
         let mut rewrite = value.pages().next().unwrap();
-        rewrite.revision += 1;
+        rewrite.0.revision += 1;
         assert!(decoder.push(rewrite).is_err());
         value.revision += 1;
         value.prefix = ModelAttemptPrefix::default();
@@ -360,7 +357,7 @@ mod tests {
         let mut decoder = ModelLiveDecoder::default();
         let mut restored = None;
         for page in original.pages() {
-            assert!(serde_json::to_vec(&page).unwrap().len() < 256 * 1024);
+            assert!(serde_json::to_vec(&page.0).unwrap().len() + page.1.len() < 256 * 1024);
             restored = decoder.push(page).unwrap();
         }
         assert_eq!(restored.unwrap(), original);
@@ -375,12 +372,12 @@ mod tests {
         let mut decoder = ModelLiveDecoder::default();
         assert!(decoder.push(pages[0].clone()).unwrap().is_none());
         assert!(decoder.finish().is_err());
-        pages[1].revision += 1;
+        pages[1].0.revision += 1;
         assert!(decoder.push(pages[1].clone()).is_err());
         let mut decoder = ModelLiveDecoder::default();
         let mut result = Ok(None);
         for mut page in original.pages() {
-            page.events += 1;
+            page.0.events += 1;
             result = decoder.push(page);
             if result.is_err() {
                 break;

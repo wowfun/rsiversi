@@ -26,7 +26,6 @@ export interface ModelLivePage {
   count: number;
   events: number;
   encoded_bytes: number;
-  data: string;
   status: ModelLiveStatus;
 }
 
@@ -211,12 +210,8 @@ class PrefixAccumulator {
     return this.#totalRawBytes;
   }
 
-  appendPage(b64Page: string): void {
-    if (b64Page.length === 0) return;
-    if (b64Page.length > 192 * 1024) {
-      throw new Error("ModelLivePage data exceeds 192 KiB");
-    }
-    const chunk = decodeBase64Strict(b64Page);
+  appendPage(chunk: Uint8Array): void {
+    if (chunk.byteLength === 0) return;
     if (chunk.byteLength > RAW_CHUNK_BYTES) {
       throw new Error("Noncanonical prefix page exceeds RAW_CHUNK_BYTES");
     }
@@ -326,7 +321,8 @@ export class ModelPrefixDecoder {
   readonly #acc = new PrefixAccumulator();
 
   appendChunk(b64Chunk: string): void {
-    this.#acc.appendPage(b64Chunk);
+    if (b64Chunk.length > 192 * 1024) throw new Error("Model evidence block exceeds 192 KiB");
+    this.#acc.appendPage(decodeBase64Strict(b64Chunk));
   }
 
   blocks(): DecodedLiveBlock[] {
@@ -353,7 +349,6 @@ function sameIdentity(
 export class ModelLiveDecoder {
   #header: ModelLivePage | null = null;
   #pages = 0;
-  #bytes = 0;
   #prefix = new PrefixAccumulator();
   #last: {
     session_id: string;
@@ -367,19 +362,16 @@ export class ModelLiveDecoder {
   resetForReconnect(): void {
     this.#header = null;
     this.#pages = 0;
-    this.#bytes = 0;
     this.#prefix = new PrefixAccumulator();
     this.#last = null;
   }
 
-  push(inputPage: ModelLivePage): ModelLiveSnapshot | null {
-    const page: ModelLivePage = { ...inputPage, status: { ...inputPage.status } };
+  push(page: ModelLivePage, pageData: Uint8Array): ModelLiveSnapshot | null {
     if (
       page.revision <= 0 ||
       page.count <= 0 ||
       page.count > 256 ||
       page.index !== this.#pages ||
-      page.data.length > 192 * 1024 ||
       page.encoded_bytes > MAXIMUM_MODEL_ATTEMPT_BYTES + 4096 ||
       (page.status.state === "committed" && page.status.fact_seq <= 0)
     ) {
@@ -406,30 +398,26 @@ export class ModelLiveDecoder {
       }
     }
 
-    this.#bytes += page.data.length;
-    if (this.#bytes > page.encoded_bytes) {
+    if (this.#prefix.rawLength + pageData.byteLength > page.encoded_bytes) {
       throw new Error("Accumulated page data exceeds declared encoded_bytes");
     }
 
-    const pageData = page.data;
-    const normalizedHeader: ModelLivePage = { ...page, index: 0, data: "" };
     if (
       this.#header !== null &&
-      (this.#header.session_id !== normalizedHeader.session_id ||
-        this.#header.turn_id !== normalizedHeader.turn_id ||
-        this.#header.effect_id !== normalizedHeader.effect_id ||
-        this.#header.purpose !== normalizedHeader.purpose ||
-        this.#header.revision !== normalizedHeader.revision ||
-        this.#header.offset !== normalizedHeader.offset ||
-        this.#header.count !== normalizedHeader.count ||
-        this.#header.events !== normalizedHeader.events ||
-        this.#header.encoded_bytes !== normalizedHeader.encoded_bytes ||
-        JSON.stringify(this.#header.status) !== JSON.stringify(normalizedHeader.status))
+      (!sameIdentity(this.#header, page) ||
+        this.#header.revision !== page.revision ||
+        this.#header.offset !== page.offset ||
+        this.#header.count !== page.count ||
+        this.#header.events !== page.events ||
+        this.#header.encoded_bytes !== page.encoded_bytes ||
+        this.#header.status.state !== page.status.state ||
+        (this.#header.status.state === "committed" && page.status.state === "committed" &&
+          this.#header.status.fact_seq !== page.status.fact_seq))
     ) {
       throw new Error("Inconsistent multi-page ModelLivePage header");
     }
     if (this.#header === null) {
-      this.#header = normalizedHeader;
+      this.#header = page;
     }
     if (pageData.length === 0 && this.#header.count !== 1) {
       throw new Error("Empty data page is only permitted on single-page snapshots");
@@ -444,7 +432,6 @@ export class ModelLiveDecoder {
     const completedHeader = this.#header;
     this.#header = null;
     this.#pages = 0;
-    this.#bytes = 0;
 
     const decoded = this.#prefix.decodeToExpectedEvents(completedHeader.events);
     if (decoded.encodedBytes !== completedHeader.encoded_bytes) {
