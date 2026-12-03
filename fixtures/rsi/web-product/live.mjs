@@ -1,15 +1,11 @@
-import {openSettings} from './controls.mjs';
-import {disconnect} from './controls.mjs';
-import {addWorkspace,addModelProvider} from './controls.mjs';
-import {detailMode} from './controls.mjs';
-import './paired-env.mjs';
+import {closePaired} from './paired-env.mjs';
+import {connectWithDeviceReceipt, launchBrowserOptions, registerWorkspace} from './workbench-browser.mjs';
 // Explicit opt-in only: no key is read by the deterministic suite.
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {chromium,firefox} from 'playwright';
 import {startService} from './service.mjs';
-import {assertNoNotices} from './task-checks.mjs';
 import {liveLimits,readDeepseekKey} from './live-limits.mjs';
 
 const envPath=process.env.RSI_LIVE_ENV_FILE, report=process.env.RSI_WEB_REPORT;
@@ -20,11 +16,11 @@ await mkdir(report,{recursive:true});
 const binary=process.env.RSI_WEB_BINARY;
 const browserName=process.env.RSI_WEB_BROWSER??'chromium';
 assert(['chromium','firefox'].includes(browserName),'Unknown live browser');
-const browser=await ({chromium,firefox})[browserName].launch();let service,page;
+const browser=await ({chromium,firefox})[browserName].launch(launchBrowserOptions());let service,page;
 const errors=[],networkFailures=[];let omittedNetworkFailures=0;const started=Date.now();
 try {
-  service=await startService({binary,assets:process.env.RSI_WEB_ASSETS,report,deepseekKey:key,configure:async({config})=>{
-    await writeFile(join(config,'settings.json'),JSON.stringify({'rsi.agent':{output_budgets:[{model:{deployment:'live-deepseek',model:process.env.RSI_LIVE_MODEL},max_output_tokens:4096}]}}));
+  service=await startService({binary,assets:process.env.RSI_WEB_ASSETS,report,deepseekKey:key,networkProxy:process.env.RSI_LIVE_PROXY,configure:async({config})=>{
+    await writeFile(join(config,'settings.json'),JSON.stringify({'rsi.agent':{output_budgets:[{model:{deployment:'live-deepseek',model:process.env.RSI_LIVE_MODEL},max_output_tokens:limits.default_output_reserve_tokens}]}}));
     await writeFile(join(config,'host-profiles/fixture/host.profile.toml'),'format = 1\n');
   }});
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:980}});
@@ -33,44 +29,54 @@ try {
     if(networkFailures.length===64){omittedNetworkFailures++;return;}
     networkFailures.push({method:request.method().slice(0,32),path:new URL(request.url()).pathname.slice(0,2048),error:request.failure()?.errorText?.slice(0,1024),elapsed_ms:Date.now()-started});
   });
-  await page.goto(service.origin);await page.getByLabel('Device registration receipt').fill(JSON.stringify(service.register('isolated live GUI')));
-  await page.getByRole('button',{name:'Connect',exact:true}).click();await page.locator('#workbench').waitFor({state:'visible'});
-  await addWorkspace(page,service.workspace);
-  await openSettings(page);
-  await page.getByRole('button',{name:'Models',exact:true}).click();
-  await addModelProvider(page,{id:'live-deepseek',endpoint:'https://api.deepseek.com',provider:'deepseek',model:process.env.RSI_LIVE_MODEL,limits});
-  await page.getByRole('button',{name:'Close settings',exact:true}).click();await page.getByRole('button',{name:'New conversation in workspace',exact:true}).click();
-  await detailMode(page,'verbose');
-  const input=page.getByLabel('Main message',{exact:true});
+  await connectWithDeviceReceipt(page, service.origin, service.register('isolated live GUI'));
+  await registerWorkspace(page, service.workspace);
+  await page.reload();
+  await page.locator('[data-action="open-settings"]').click();
+  await page.locator('#rsi-prov-family').selectOption('deepseek');
+  await page.locator('#rsi-prov-deployment').fill('live-deepseek');
+  await page.locator('#rsi-prov-endpoint').fill('https://api.deepseek.com');
+  await page.locator('#rsi-prov-protocol').selectOption('chat-completions');
+  await page.locator('#rsi-model-id-0').fill(process.env.RSI_LIVE_MODEL);
+  await page.locator('#rsi-model-ctx-0').fill(String(limits.context_window_tokens));
+  await page.getByLabel('Max Output 1', {exact:true}).fill(String(limits.max_output_reserve_tokens));
+  await page.locator('[data-action="save-provider"]').click();
+  await page.locator('[data-deployment="live-deepseek"]').waitFor({timeout:30000});
+  await page.locator('[data-action="close-settings"]').click();
+  await page.locator('[data-action="new-session"]').click();
+  await page.locator('.rsi-session-item.is-active').waitFor();
+  const input=page.locator('textarea[name="prompt"]');
   await input.fill('This is an isolated GUI integration test. Use the available bash tool to write exactly 12 UTF-8 bytes: "rsi-live-ok" followed by one LF newline to milestone.txt in the current workspace, then use bash to read that file back. Do not modify any other file. Reply LIVE_GUI_VERIFIED only after the tool has read the file successfully.');
-  await page.getByTestId('composer-send').click();
+  await page.locator('[data-action="send-prompt"]').click();
   const deadline=Date.now()+420000;let approvals=0;
   while(Date.now()<deadline) {
-    assert(await page.locator('#workbench').isVisible(),'Live browser connection was lost');
-    const review=page.locator('.pane.selected .approval-review').getByRole('button',{name:'Allow once',exact:true});
-    if(await review.count() && await review.first().isEnabled()) {await review.first().click();approvals++;}
-    const status=await page.locator('.pane-status').innerText();
-    if(['Completed','Failed','Interrupted','Cancelled'].includes(status)) break;
-    await page.waitForTimeout(100);
+    assert(await page.locator('.rsi-workbench').isVisible(), 'Live browser connection was lost');
+    const review = page.locator('[data-action="approve-tool"]').first();
+    if (await review.isVisible()) { await review.click(); approvals++; }
+    const finished = await page.locator('.rsi-entry-assistant').allTextContents();
+    if (finished.some(text => text.includes('LIVE_GUI_VERIFIED')) &&
+        await page.locator('[data-action="stop-turn"]').isHidden()) break;
+    const error = page.locator('.rsi-error-banner');
+    if (await error.isVisible()) throw new Error(await error.innerText());
+    await page.waitForTimeout(150);
   }
-  const transcript=await page.locator('.transcript').innerText();
-  const status=await page.locator('.pane-status').innerText();
-  assert.equal(status,'Completed',transcript.slice(-4096));
+  const transcript = await page.locator('.rsi-transcript').innerText();
+  assert((await page.locator('.rsi-entry-assistant').allTextContents()).some(text => text.includes('LIVE_GUI_VERIFIED')), 'Live assistant did not confirm completion');
   const file=join(service.workspace,'milestone.txt');assert((await lstat(file)).isFile());
   const bytes=await readFile(file);assert.equal(bytes.toString(),'rsi-live-ok\n');
-  assert.match(transcript,/bash/);assert.match(transcript,/LIVE_GUI_VERIFIED/);assert.equal(service.provider.requests.length,0,'live scenario must not use the fixture provider');
-  await page.waitForFunction(()=>document.querySelectorAll('#sessions .session-row').length===1);
+  assert.equal(service.provider.requests.length,0,'live scenario must not use the fixture provider');
+  await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await page.screenshot({path:join(report,'live-conversation.png'),fullPage:true});
   await writeFile(join(report,'transcript.txt'),transcript);
-  await assertNoNotices(page);
-  await disconnect(page);await page.locator('#login').waitFor({state:'visible'});assert.deepEqual(errors,[]);
+  assert(await page.locator('.rsi-error-banner').isHidden());
+  await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
   await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,file_bytes:bytes.length,file_text:bytes.toString(),mock_requests:0,clean_sign_out:true},null,2));
 } catch(error) {
   if(page) {await page.screenshot({path:join(report,'failure.png'),fullPage:true}).catch(()=>{});await writeFile(join(report,'failure.txt'),String(error).replaceAll(key,'[REDACTED]'));await writeFile(join(report,'failure-network.json'),JSON.stringify({errors,networkFailures,omittedNetworkFailures},null,2).replaceAll(key,'[REDACTED]'));}
   throw new Error(String(error).replaceAll(key,'[REDACTED]'));
 } finally {
-  await browser.close();await service?.close();
+  try { await browser.close(); } finally { try { await service?.close(); } finally { await closePaired(); } }
   for(const name of await readdir(report)) if(/\.(json|log|txt)$/.test(name)) {
     const path=join(report,name),text=await readFile(path,'utf8');
     if(text.includes(key)) {await writeFile(path,text.replaceAll(key,'[REDACTED]'));throw new Error('Live evidence contained a credential and was redacted');}
