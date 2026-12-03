@@ -239,7 +239,7 @@ export function mountWorkbenchApp(
     if (modelScope !== "turn") {
       controller.setTurnModelOverride(null);
     }
-    renderTopbarAndComposer();
+    renderModelOptions();
   });
 
   const composerPluginOutlet = doc.createElement("div");
@@ -578,7 +578,7 @@ export function mountWorkbenchApp(
     leftAside.append(brandBar, workspaceActions, newBtn, listHeading, sessionContainer, footer);
   };
 
-  const renderTopbarAndComposer = () => {
+  const renderTopbar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
 
@@ -713,19 +713,17 @@ export function mountWorkbenchApp(
 
     if (dockState.isCompactViewport && !dockState.leftOpen) topbar.append(navigationToggle(false));
     topbar.append(modeGroup, dockToggles);
+  };
 
+  const renderComposerLabels = () => {
+    const state = controller.store.getSnapshot();
     promptInput.placeholder = t("composer.placeholder");
     promptInput.setAttribute("aria-label", t("composer.input"));
     sandboxSelect.setAttribute("aria-label", t("composer.permissions"));
-    const { files, uploading } = state.draft.media.getSnapshot();
-    attachBtn.title = uploading > 0 ? t("composer.uploading") : t("composer.attach");
-    attachBtn.setAttribute("aria-label", attachBtn.title);
-    attachBtn.setAttribute("aria-busy", String(uploading > 0));
     stopBtn.textContent = t("composer.cancel");
     stopBtn.hidden = !state.activeSessionRunning;
     sendBtn.title = t("composer.send");
     sendBtn.setAttribute("aria-label", sendBtn.title);
-    updateSendButton();
 
     sandboxSelect.replaceChildren();
     for (const [val, key] of [
@@ -740,7 +738,10 @@ export function mountWorkbenchApp(
       opt.selected = state.sandboxMode === val;
       sandboxSelect.appendChild(opt);
     }
+  };
 
+  const renderModelOptions = () => {
+    const state = controller.store.getSnapshot();
     const setupSnap = controller.setup.store.getSnapshot();
     const configuredModels = setupSnap.configuredModels;
     const effectiveSelection =
@@ -846,7 +847,14 @@ export function mountWorkbenchApp(
         scopeSelect.appendChild(opt);
       }
     }
+  };
 
+  const renderAttachments = () => {
+    const { files, uploading } = controller.store.getSnapshot().draft.media.getSnapshot();
+    attachBtn.title = uploading > 0 ? t("composer.uploading") : t("composer.attach");
+    attachBtn.setAttribute("aria-label", attachBtn.title);
+    attachBtn.setAttribute("aria-busy", String(uploading > 0));
+    updateSendButton();
     attachmentStrip.replaceChildren();
     for (const att of files) {
       const chip = doc.createElement("span");
@@ -863,7 +871,10 @@ export function mountWorkbenchApp(
       chip.append(labelSpan, rmBtn);
       attachmentStrip.appendChild(chip);
     }
+  };
 
+  const renderSuggestions = () => {
+    const state = controller.store.getSnapshot();
     autocompleteBox.replaceChildren();
     if (state.autocompleteSuggestions.length > 0) {
       autocompleteBox.hidden = false;
@@ -1477,13 +1488,14 @@ export function mountWorkbenchApp(
   let prevSetup = controller.setup.store.getSnapshot();
   let prevDock = dock.store.getSnapshot();
 
-  let unsubMedia = controller.store.getSnapshot().draft.media.subscribe(renderTopbarAndComposer);
+  let unsubMedia = controller.store.getSnapshot().draft.media.subscribe(renderAttachments);
   const unsubModel = controller.store.subscribe(() => {
     const next = controller.store.getSnapshot();
     if (next.draft !== prevModel.draft) {
       unsubMedia();
-      unsubMedia = next.draft.media.subscribe(renderTopbarAndComposer);
+      unsubMedia = next.draft.media.subscribe(renderAttachments);
       setDraft(next.draft.text);
+      renderAttachments();
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (sessionChanged) {
@@ -1502,21 +1514,14 @@ export function mountWorkbenchApp(
     ) {
       renderLeftSidebar();
     }
-    if (
-      sessionChanged ||
-      next.viewMode !== prevModel.viewMode ||
-      next.sandboxMode !== prevModel.sandboxMode ||
-      next.sessionModelSelection !== prevModel.sessionModelSelection ||
-      next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
-      next.turnModelOverride !== prevModel.turnModelOverride ||
-      next.draft !== prevModel.draft ||
-      next.activeSessionRunning !== prevModel.activeSessionRunning ||
-      next.autocompleteSuggestions !== prevModel.autocompleteSuggestions
-    ) {
-      if (!next.turnModelOverride && prevModel.turnModelOverride && modelScope === "turn") {
-        modelScope = "session";
-      }
-      renderTopbarAndComposer();
+    if (sessionChanged || next.viewMode !== prevModel.viewMode) renderTopbar();
+    if (next.activeSessionRunning !== prevModel.activeSessionRunning) stopBtn.hidden = !next.activeSessionRunning;
+    if (next.sandboxMode !== prevModel.sandboxMode) sandboxSelect.value = next.sandboxMode;
+    if (next.autocompleteSuggestions !== prevModel.autocompleteSuggestions) renderSuggestions();
+    if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
+        next.turnModelOverride !== prevModel.turnModelOverride) {
+      if (!next.turnModelOverride && prevModel.turnModelOverride && modelScope === "turn") modelScope = "session";
+      renderModelOptions();
     }
     if (next.lastError !== prevModel.lastError) {
       renderErrorBanner();
@@ -1580,17 +1585,15 @@ export function mountWorkbenchApp(
 
   const unsubSetup = controller.setup.store.subscribe(() => {
     const nextSetup = controller.setup.store.getSnapshot();
-    if (nextSetup.allowed !== prevSetup.allowed) {
-      renderTopbarAndComposer();
-      sessionSurfacesView.sync();
-    }
+    if (nextSetup.allowed !== prevSetup.allowed) sessionSurfacesView.sync();
     if (
+      nextSetup.allowed !== prevSetup.allowed ||
       nextSetup.configuredModels !== prevSetup.configuredModels ||
       nextSetup.descriptionsByRoute !== prevSetup.descriptionsByRoute ||
       nextSetup.defaultModel !== prevSetup.defaultModel ||
       nextSetup.defaultReasoningEffort !== prevSetup.defaultReasoningEffort
     ) {
-      renderTopbarAndComposer();
+      renderModelOptions();
     }
     if (settingsDialog.isOpen) {
       settingsDialog.rerender();
@@ -1611,7 +1614,7 @@ export function mountWorkbenchApp(
       !rightDockTabEquals(next.rightTab, prevDock.rightTab) ||
       next.isCompactViewport !== prevDock.isCompactViewport
     ) {
-      renderTopbarAndComposer();
+      renderTopbar();
       renderRightDock();
     }
     renderDrawerScrim();
@@ -1620,7 +1623,10 @@ export function mountWorkbenchApp(
 
   const unsubLocale = localeStore.subscribe(() => {
     renderLeftSidebar();
-    renderTopbarAndComposer();
+    renderTopbar();
+    renderComposerLabels();
+    renderModelOptions();
+    renderAttachments();
     renderErrorBanner();
     renderTranscript();
     sessionSurfacesView.sync();
@@ -1639,7 +1645,7 @@ export function mountWorkbenchApp(
       slots.contributionsFor("sidebar.right.tab").map(c => pluginDockKey(c.pluginId, c.id)),
     );
     dock.reconcilePluginTabs(availablePluginKeys);
-    renderTopbarAndComposer();
+    renderTopbar();
     renderComposerPluginSlots();
     renderRightDock();
   });
@@ -1705,7 +1711,12 @@ export function mountWorkbenchApp(
   })();
 
   renderLeftSidebar();
-  renderTopbarAndComposer();
+  setDraft(controller.store.getSnapshot().draft.text);
+  renderTopbar();
+  renderComposerLabels();
+  renderModelOptions();
+  renderAttachments();
+  renderSuggestions();
   renderComposerPluginSlots();
   renderErrorBanner();
   renderTranscript();

@@ -545,6 +545,20 @@ window.__E2E__ = {
     const send = page.getByRole('button', {name:locale === 'en' ? 'Send' : '发送', exact:true});
     const attach = page.getByRole('button', {name:locale === 'en' ? 'Attach File' : '上传附件', exact:true});
     assert.equal(await attach.isEnabled(), true);
+    const focusDuringUpdate = await page.evaluate(() => {
+      const controller = window.__E2E__.controller;
+      const tab = document.querySelector('.rsi-topbar .rsi-seg-btn');
+      const permission = document.querySelector('.rsi-composer-bar select').options[0];
+      tab.focus();
+      controller.store.setState(s => ({...s, autocompleteSuggestions:['src/file.ts']}));
+      const afterSuggestions = document.activeElement === tab && permission.isConnected;
+      controller.store.getSnapshot().draft.media.setState({files:[], uploading:1});
+      const duringUpload = document.activeElement === tab && permission.isConnected;
+      controller.store.getSnapshot().draft.media.setState({files:[], uploading:0});
+      controller.store.setState(s => ({...s, autocompleteSuggestions:[]}));
+      return {afterSuggestions, duringUpload};
+    });
+    assert.deepEqual(focusDuringUpdate, {afterSuggestions:true, duringUpload:true});
     assert.equal(await send.isDisabled(), true);
     await prompt.fill('   ');
     assert.equal(await send.isDisabled(), true);
