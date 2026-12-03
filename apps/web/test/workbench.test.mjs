@@ -322,15 +322,12 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   assert.equal(controller.store.getSnapshot().questions.length, 0);
 
   // 4. FileRef attachment + outcome_unknown idempotent messageId reuse!
-  controller.store.setState(s => ({
-    ...s,
-    sandboxMode: "workspace-write",
-    pendingAttachments: [{ id: "file_123", name: "spec.md", bytes: 512 }],
-  }));
+  controller.store.setState(s => ({...s, sandboxMode: "workspace-write"}));
+  controller.store.getSnapshot().draft.media.setState({files: [{ id: "file_123", name: "spec.md", bytes: 512 }], uploading: 0});
   submitOutcomeMode = "unknown";
   const sub1 = await controller.submitPrompt("  Review attached spec\n");
   assert.equal(sub1.restoreText, "  Review attached spec\n");
-  assert.equal(controller.store.getSnapshot().pendingAttachments.length, 1, "attachment restored on uncertain failure");
+  assert.equal(controller.store.getSnapshot().draft.media.getSnapshot().files.length, 1, "attachment restored on uncertain failure");
   const firstSubmitCall = calls.findLast(c => c.path.includes("session/submit"));
   assert.deepEqual(firstSubmitCall.payload.input.content, [
     { kind: "text", text: "  Review attached spec\n" },
@@ -553,6 +550,45 @@ test("a recent-page refresh follows the saved directory without resetting a runn
   const state = controller.store.getSnapshot();
   assert.equal(state.activeSessionRunning, true);
   assert.equal(state.sessions[0].cwd, "/moved/文档");
+});
+
+test("late submissions and completions belong to the conversation that requested them", async () => {
+  const submission = Promise.withResolvers();
+  const completion = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {}, subscribe: () => () => {},
+    call: async path => {
+      if (path.includes("/session/submit/")) return submission.promise;
+      if (path.includes("/files/complete-reference/")) return completion.promise;
+      if (path.includes("/session/history/")) return {facts: []};
+      return {};
+    },
+  });
+  await controller.selectSession("a", "header-a");
+  const origin = controller.store.getSnapshot().draft;
+  const file = {id: "file-a", name: "notes.txt", bytes: 5};
+  origin.media.setState({files: [file], uploading: 0});
+  const pending = controller.submitPrompt("Only for A");
+  const suggestions = controller.completeFileReference("private-a");
+  await controller.selectSession("b", "header-b");
+  const other = controller.store.getSnapshot().draft;
+  other.text = "Only for B";
+  controller.store.setState(s => ({...s, activeSessionRunning: true}));
+  completion.resolve({matches: [{display:"private-a.txt"}]});
+  submission.reject(new Error("test submission refused"));
+  await Promise.all([pending, suggestions]);
+  const visible = controller.store.getSnapshot();
+  assert.equal(visible.activeSessionId, "b");
+  assert.equal(visible.activeSessionRunning, true);
+  assert.equal(visible.draft.text, "Only for B");
+  assert.deepEqual(visible.draft.media.getSnapshot().files, []);
+  assert.deepEqual(visible.autocompleteSuggestions, []);
+  assert.equal(visible.lastError, null);
+  await controller.selectSession("a", "header-a");
+  const restored = controller.store.getSnapshot();
+  assert.equal(restored.draft.text, "Only for A");
+  assert.deepEqual(restored.draft.media.getSnapshot().files, [file]);
+  assert.match(restored.lastError, /test submission refused/);
 });
 
 test("workspace selection distinguishes Host and SSH sessions with the same path", async () => {

@@ -56,6 +56,13 @@ With no registered workspace the empty conversation offers the directory picker
 beside the composer. Sending a draft opens the picker and keeps the text in
 the composer for review after registration.
 
+Each conversation and each workspace's unsent conversation keeps its text
+and attachments in memory for the lifetime of the document. Switching away
+preserves the draft. A pending upload or submission still belongs to the
+conversation where it started. Its completion cannot select another session
+or insert files into the visible conversation. Sending a first message carries
+the workspace draft into its new session.
+
 The Files pane opens the attached workspace and reads directories one page at
 a time. Directories expand in place. Opening a file displays its original text
 or image through the Session Files binary read, including files with no Git

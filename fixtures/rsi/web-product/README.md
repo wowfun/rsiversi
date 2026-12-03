@@ -20,7 +20,8 @@ isolated temporary Service Host homes in Chromium.
 - **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `workbench-browser.mjs`)**:
   Exercises device-receipt login on a TLS listener, responsive desktop (`1440×900`)
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
-  and selective fork lineage (`atSeq` preserving `parentSessionId`).
+  selective fork lineage (`atSeq` preserving `parentSessionId`), and a file
+  upload that reaches the Host after the user switches to another conversation.
 - The opt-in `live.mjs` scenario registers an isolated workspace in the sidebar,
   configures the DeepSeek deployment in Settings and submits through the
   mounted composer. It waits for the saved default model and checks that live

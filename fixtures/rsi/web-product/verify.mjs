@@ -6,6 +6,7 @@ import { chromium, firefox } from 'playwright';
 import { closePaired, paired } from './paired-env.mjs';
 import { verifyPairing } from './pairing.mjs';
 import { verifyLocalLaunch } from './local-launch.mjs';
+import { verifyConversationDrafts } from './conversation-drafts.mjs';
 import { startService, waitUntil } from './service.mjs';
 import {
   connectWithDeviceReceipt,
@@ -156,6 +157,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     }, 'forked turn DOM completion');
 
     await page.screenshot({ path: join(serviceReport, 'conversation-light.png') });
+    await verifyConversationDrafts(page);
 
     // Sign out via the mounted UI button!
     await page.locator('button[data-action="logout"]').click();

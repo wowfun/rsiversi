@@ -551,9 +551,9 @@ window.__E2E__ = {
     await prompt.fill('draft');
     assert.equal(await send.isEnabled(), true);
     await prompt.fill('');
-    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
-      ...s, pendingAttachments:[{id:'attachment-ui', name:'notes.txt', bytes:5}],
-    })));
+    await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.media.setState({
+      files:[{id:'attachment-ui', name:'notes.txt', bytes:5}], uploading:0,
+    }));
     assert.equal(await send.isEnabled(), true);
     await page.locator('.rsi-attachments button').click();
     assert.equal(await send.isDisabled(), true);

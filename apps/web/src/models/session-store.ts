@@ -262,8 +262,7 @@ export interface WorkbenchModelState {
   workspacePlugins: DiscoveredWorkspacePluginWire[];
   mountedWorkspacePlugins: LoadedWorkspacePluginWire[];
   composerPrefill: { seq: number; text: string } | null;
-  pendingAttachments: PublishedFileRef[];
-  uploadingCount: number;
+  draft: ComposerDraft;
   approvals: PendingApprovalItem[];
   questions: PendingQuestionItem[];
   autocompleteSuggestions: string[];
@@ -624,10 +623,23 @@ interface ActiveTerminalBinding {
 }
 
 interface UncertainSubmission {
-  sessionId: string;
   messageId: string;
   text: string;
-  attachmentIds: string;
+  files: PublishedFileRef[];
+}
+
+class ComposerDraft {
+  text = "";
+  readonly media = createStore<{files: PublishedFileRef[]; uploading: number}>({files: [], uploading: 0});
+  submitting = 0;
+  creating: Promise<string | null> | null = null;
+  retry: UncertainSubmission | null = null;
+  error: string | null = null;
+
+  get retained() {
+    const { files, uploading } = this.media.getSnapshot();
+    return Boolean(this.text || files.length || uploading || this.submitting || this.retry || this.error);
+  }
 }
 
 export class WorkbenchController {
@@ -657,8 +669,7 @@ export class WorkbenchController {
     workspacePlugins: [],
     mountedWorkspacePlugins: [],
     composerPrefill: null,
-    pendingAttachments: [],
-    uploadingCount: 0,
+    draft: new ComposerDraft(),
     approvals: [],
     questions: [],
     autocompleteSuggestions: [],
@@ -690,7 +701,8 @@ export class WorkbenchController {
   #surfacesStreamOpen = false;
   #durableTurnRunning = false;
   #terminal: ActiveTerminalBinding | null = null;
-  #uncertainSubmission: UncertainSubmission | null = null;
+  #composerKey: string | null = null;
+  #inactiveComposers = new Map<string, ComposerDraft>();
   #uncertainModelCommand: { sessionId: string; requestId: string; selection: ModelSelectionWire } | null = null;
   #bridge: DesktopBridgeClient | null = null;
   #unsubBridgeClose: (() => void) | null = null;
@@ -736,7 +748,21 @@ export class WorkbenchController {
   }
 
   clearError(): void {
+    this.store.getSnapshot().draft.error = null;
     this.store.setState(s => (s.lastError === null ? s : { ...s, lastError: null }));
+  }
+
+  #selectComposer(key: string, inherit?: ComposerDraft): ComposerDraft {
+    const current = this.store.getSnapshot().draft;
+    if (key === this.#composerKey) return current;
+    if (this.#composerKey && current !== inherit && current.retained) {
+      this.#inactiveComposers.set(this.#composerKey, current);
+    }
+    const saved = this.#inactiveComposers.get(key);
+    const next = inherit ?? saved ?? (this.#composerKey === null ? current : new ComposerDraft());
+    this.#inactiveComposers.delete(key);
+    this.#composerKey = key;
+    return next;
   }
 
   prefillPrompt(text: string): void {
@@ -1078,6 +1104,7 @@ export class WorkbenchController {
             workspaces: parsed,
             activeWorkspaceId: selected.id,
             activeWorkspace: selected.path,
+            draft: s.activeSessionId ? s.draft : this.#selectComposer(`workspace:${selected.id}`),
             ...(wsChanged
               ? {
                   workspacePlugins: [],
@@ -1143,9 +1170,13 @@ export class WorkbenchController {
     } else {
       this.#selectionSeq += 1;
       this.#disposeSessionStreams();
+      const draft = this.#selectComposer(`workspace:${ws.id}`);
       this.store.setState(s => ({
         ...s,
         activeSessionId: null,
+        draft,
+        lastError: draft.error,
+        autocompleteSuggestions: [],
         activeHeaderKey: null,
         activeSessionRunning: false,
         sessionModelSelection: null,
@@ -1221,7 +1252,9 @@ export class WorkbenchController {
   async createSession(
     workspaceIdOverride?: string,
     fork?: Record<string, unknown> | null,
+    inherit?: ComposerDraft,
   ): Promise<string | null> {
+    const selection = this.#selectionSeq;
     let wsId = workspaceIdOverride ?? this.store.getSnapshot().activeWorkspaceId;
     if (!wsId) {
       await this.refreshWorkspaces();
@@ -1271,7 +1304,7 @@ export class WorkbenchController {
           ...s,
           sessions: [draftItem, ...s.sessions.filter(i => i.sessionId !== sessionId)],
         }));
-        await this.selectSession(sessionId, headerKey);
+        if (selection === this.#selectionSeq) await this.selectSession(sessionId, headerKey, inherit);
         await this.refreshRecentSessions();
       }
       return sessionId || null;
@@ -1352,7 +1385,7 @@ export class WorkbenchController {
     if (targetWsId) void this.refreshWorkspacePlugins(targetWsId);
   }
 
-  async selectSession(sessionId: string, headerKey: string | null = null): Promise<void> {
+  async selectSession(sessionId: string, headerKey: string | null = null, inherit?: ComposerDraft): Promise<void> {
     const seq = ++this.#selectionSeq;
     this.#durableTurnRunning = false;
     this.#disposeSessionStreams();
@@ -1369,10 +1402,15 @@ export class WorkbenchController {
     }
 
     this.#syncWorkspaceForSession(sessionId);
+    const draft = this.#selectComposer(`session:${sessionId}`, inherit);
 
     this.store.setState(s => ({
       ...s,
       activeSessionId: sessionId,
+      draft,
+      lastError: draft.error,
+      autocompleteSuggestions: [],
+      activeSessionRunning: false,
       activeHeaderKey: headerKey,
       sessionModelSelection: null,
       sessionModelUnavailableReason: null,
@@ -1767,32 +1805,52 @@ export class WorkbenchController {
   async submitPrompt(text: string): Promise<{ restoreText?: string }> {
     const hasText = /\S/.test(text);
     const snap = this.store.getSnapshot();
-    if (!hasText && snap.pendingAttachments.length === 0) return {};
+    const draft = snap.draft;
+    const attachments = draft.media.getSnapshot().files;
+    if (!hasText && attachments.length === 0) return {};
 
+    draft.submitting++;
+    if (attachments.length) draft.media.setState(s => ({...s, files: []}));
+    try {
+      const outcome = await this.#submitDraft(snap, text, hasText, attachments);
+      if (outcome.restoreText && !draft.text) draft.text = outcome.restoreText;
+      return outcome;
+    } finally {
+      draft.submitting--;
+    }
+  }
+
+  async #submitDraft(
+    snap: WorkbenchModelState,
+    text: string,
+    hasText: boolean,
+    attachments: PublishedFileRef[],
+  ): Promise<{ restoreText?: string }> {
+    const draft = snap.draft;
     let { activeSessionId, activeHeaderKey } = snap;
     if (!activeSessionId) {
-      activeSessionId = await this.createSession();
-      activeHeaderKey = this.store.getSnapshot().activeHeaderKey;
+      draft.creating ??= this.createSession(snap.activeWorkspaceId ?? undefined, undefined, draft);
+      activeSessionId = await draft.creating;
+      draft.creating = null;
+      const current = this.store.getSnapshot();
+      if (!activeSessionId || current.draft !== draft || current.activeSessionId !== activeSessionId) {
+        if (attachments.length) draft.media.setState(s => ({...s, files: [...attachments, ...s.files]}));
+        return { restoreText: text };
+      }
+      activeHeaderKey = current.activeHeaderKey;
     }
-    if (!activeSessionId) {
-      return { restoreText: text };
-    }
+    const selected = () => this.store.getSnapshot().activeSessionId === activeSessionId;
     if (!activeHeaderKey) {
       activeHeaderKey = await this.resolveHeaderKey(activeSessionId);
-      if (activeHeaderKey) {
+      if (activeHeaderKey && selected()) {
         this.store.setState(s => ({ ...s, activeHeaderKey }));
       }
     }
 
-    const attachments = this.store.getSnapshot().pendingAttachments;
-    const attachmentSignature = attachments.map(a => a.id).join(",");
-    const messageId =
-      this.#uncertainSubmission &&
-      this.#uncertainSubmission.sessionId === activeSessionId &&
-      this.#uncertainSubmission.text === text &&
-      this.#uncertainSubmission.attachmentIds === attachmentSignature
-        ? this.#uncertainSubmission.messageId
-        : `msg_${randomHex(16)}`;
+    const retry = draft.retry;
+    const sameMessage = retry && retry.text === text && retry.files.length === attachments.length &&
+      retry.files.every((file, i) => file.id === attachments[i]!.id);
+    const messageId = sameMessage ? retry.messageId : `msg_${randomHex(16)}`;
 
     const contentBlocks: Array<Record<string, unknown>> = [];
     if (hasText) {
@@ -1810,27 +1868,23 @@ export class WorkbenchController {
     }
 
     const optimisticId = `optimistic-${messageId}`;
-    this.#durableTurnRunning = true;
-    this.store.setState(s => ({
-      ...s,
-      activeSessionRunning: true,
-      pendingAttachments: [],
-      entries: [
-        ...s.entries.filter(e => e.id !== optimisticId),
-        {
-          id: optimisticId,
-          role: "user",
-          text: hasText ? text : attachments.map(a => `[${a.name}]`).join(" "),
-        },
-      ],
-    }));
+    if (selected()) {
+      this.#durableTurnRunning = true;
+      this.store.setState(s => ({
+        ...s,
+        activeSessionRunning: true,
+        entries: [
+          ...s.entries.filter(e => e.id !== optimisticId),
+          { id: optimisticId, role: "user", text: hasText ? text : attachments.map(a => `[${a.name}]`).join(" ") },
+        ],
+      }));
+    }
 
     const target = activeHeaderKey
       ? { session_id: activeSessionId, header_key: activeHeaderKey }
       : { session_id: activeSessionId };
 
-    const submitSnap = this.store.getSnapshot();
-    const override = submitSnap.turnModelOverride;
+    const override = snap.turnModelOverride;
 
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/submit/7/mutation`, {
@@ -1842,14 +1896,20 @@ export class WorkbenchController {
           content: contentBlocks,
           model: override ? override.model : null,
           reasoning_effort: override ? override.reasoning_effort : null,
-          sandbox: submitSnap.sandboxMode || null,
+          sandbox: snap.sandboxMode || null,
         },
       });
-      this.#uncertainSubmission = null;
-      if (override) {
+      draft.retry = null;
+      draft.error = null;
+      if (!selected()) {
+        void this.refreshRecentSessions();
+        return {};
+      }
+      if (override && this.store.getSnapshot().turnModelOverride === override) {
         this.store.setState(s => ({ ...s, turnModelOverride: null }));
       }
       const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
+      if (!selected()) return {};
       if (updatedHeaderKey && updatedHeaderKey !== activeHeaderKey) {
         await this.selectSession(activeSessionId, updatedHeaderKey);
       } else {
@@ -1871,41 +1931,42 @@ export class WorkbenchController {
             found &&
             (typeof found.message_id !== "string" || found.message_id === messageId)
           ) {
-            this.#uncertainSubmission = null;
+            draft.retry = null;
+            if (!selected()) return {};
             const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
-            if (updatedHeaderKey) {
+            if (updatedHeaderKey && selected()) {
               await this.selectSession(activeSessionId, updatedHeaderKey);
             }
             return {};
           }
           // Authoritative `body: null` means the message was never accepted!
-          this.#uncertainSubmission = null;
+          draft.retry = null;
         } catch (statusErr) {
           if (statusErr instanceof MuxCallError && statusErr.kind === "domain") {
             // Determinate NotFound: message was never accepted!
-            this.#uncertainSubmission = null;
+            draft.retry = null;
           } else {
             // Still uncertain: retain exact `messageId` so user retry is idempotent!
-            this.#uncertainSubmission = {
-              sessionId: activeSessionId,
+            draft.retry = {
               messageId,
               text,
-              attachmentIds: attachmentSignature,
+              files: attachments,
             };
           }
         }
       } else {
-        this.#uncertainSubmission = null;
+        draft.retry = null;
       }
 
-      this.#durableTurnRunning = false;
-      this.store.setState(s => ({
-        ...s,
-        activeSessionRunning: false,
-        pendingAttachments: [...attachments, ...s.pendingAttachments],
-        entries: s.entries.filter(e => e.id !== optimisticId),
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
+      if (attachments.length) draft.media.setState(s => ({...s, files: [...attachments, ...s.files]}));
+      draft.error = err instanceof Error ? err.message : String(err);
+      if (selected()) {
+        this.#durableTurnRunning = false;
+        this.store.setState(s => ({
+          ...s, activeSessionRunning: false,
+          entries: s.entries.filter(e => e.id !== optimisticId), lastError: draft.error,
+        }));
+      }
       return { restoreText: text };
     }
   }
@@ -1921,6 +1982,7 @@ export class WorkbenchController {
           reason: "user",
         },
       });
+      if (this.store.getSnapshot().activeSessionId !== activeSessionId) return;
       this.#durableTurnRunning = false;
       this.store.setState(s => ({ ...s, activeSessionRunning: false }));
     } catch (err) {
@@ -1932,34 +1994,29 @@ export class WorkbenchController {
   }
 
   async attachFile(file: Blob & { name?: string }): Promise<PublishedFileRef | null> {
-    this.store.setState(s => ({ ...s, uploadingCount: s.uploadingCount + 1 }));
+    const { draft, activeSessionId } = this.store.getSnapshot();
+    draft.media.setState(s => ({ ...s, uploading: s.uploading + 1 }));
     try {
       const hostEpoch = this.mux.hostEpoch ?? (await this.mux.ensureHostEpoch());
       const uploaded = await publishFileAttachment(
         file,
         hostEpoch,
-        this.store.getSnapshot().activeSessionId,
+        activeSessionId,
       );
-      this.store.setState(s => ({
-        ...s,
-        pendingAttachments: [...s.pendingAttachments, uploaded],
-      }));
+      draft.media.setState(s => ({files: [...s.files, uploaded], uploading: s.uploading - 1}));
       return uploaded;
     } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
+      draft.error = err instanceof Error ? err.message : String(err);
+      draft.media.setState(s => ({...s, uploading: s.uploading - 1}));
+      if (this.store.getSnapshot().draft === draft) this.store.setState(s => ({...s, lastError: draft.error}));
       return null;
-    } finally {
-      this.store.setState(s => ({ ...s, uploadingCount: Math.max(0, s.uploadingCount - 1) }));
     }
   }
 
   removePendingAttachment(fileId: string): void {
-    this.store.setState(s => ({
+    this.store.getSnapshot().draft.media.setState(s => ({
       ...s,
-      pendingAttachments: s.pendingAttachments.filter(a => a.id !== fileId),
+      files: s.files.filter(a => a.id !== fileId),
     }));
   }
 
@@ -2043,7 +2100,8 @@ export class WorkbenchController {
   }
 
   async completeFileReference(prefix: string): Promise<string[]> {
-    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+    const { activeSessionId, activeHeaderKey, draft } = this.store.getSnapshot();
+    const input = draft.text;
     if (!activeSessionId || !activeHeaderKey) return [];
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
     try {
@@ -2054,6 +2112,7 @@ export class WorkbenchController {
         target,
         input: { query: prefix },
       });
+      if (this.store.getSnapshot().draft !== draft || draft.text !== input) return [];
       const rawItems: Array<{ path?: string; display?: string }> =
         res?.body?.items ?? res?.matches ?? [];
       const matches = rawItems.map(m => m.display ?? decodeHexPath(m.path ?? ""));

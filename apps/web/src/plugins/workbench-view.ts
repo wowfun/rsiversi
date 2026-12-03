@@ -325,13 +325,15 @@ export function mountWorkbenchApp(
   });
 
   const updateSendButton = () => {
-    sendBtn.disabled = !/\S/.test(promptInput.value) && controller.store.getSnapshot().pendingAttachments.length === 0;
+    sendBtn.disabled = !/\S/.test(promptInput.value) && controller.store.getSnapshot().draft.media.getSnapshot().files.length === 0;
   };
   const setDraft = (value: string) => {
+    controller.store.getSnapshot().draft.text = value;
     promptInput.value = value;
     updateSendButton();
   };
   promptInput.addEventListener("input", () => {
+    controller.store.getSnapshot().draft.text = promptInput.value;
     updateSendButton();
     const atMatch = /(?:^|\s)@([^\s]*)$/.exec(promptInput.value);
     if (atMatch && atMatch[1] !== undefined) {
@@ -345,14 +347,14 @@ export function mountWorkbenchApp(
     ev.preventDefault();
     const toSend = promptInput.value;
     const state = controller.store.getSnapshot();
-    if (!state.activeSessionId && !state.activeWorkspaceId && (toSend.trim() || state.pendingAttachments.length)) {
+    if (!state.activeSessionId && !state.activeWorkspaceId && !sendBtn.disabled) {
       openWorkspacePicker(shell, controller);
       return;
     }
     setDraft("");
     void controller.submitPrompt(toSend).then(outcome => {
-      if (outcome.restoreText && promptInput.value === "") {
-        setDraft(outcome.restoreText);
+      if (outcome.restoreText && controller.store.getSnapshot().draft === state.draft && !promptInput.value) {
+        setDraft(state.draft.text);
       }
     });
   });
@@ -715,9 +717,10 @@ export function mountWorkbenchApp(
     promptInput.placeholder = t("composer.placeholder");
     promptInput.setAttribute("aria-label", t("composer.input"));
     sandboxSelect.setAttribute("aria-label", t("composer.permissions"));
-    attachBtn.title = state.uploadingCount > 0 ? t("composer.uploading") : t("composer.attach");
+    const { files, uploading } = state.draft.media.getSnapshot();
+    attachBtn.title = uploading > 0 ? t("composer.uploading") : t("composer.attach");
     attachBtn.setAttribute("aria-label", attachBtn.title);
-    attachBtn.setAttribute("aria-busy", String(state.uploadingCount > 0));
+    attachBtn.setAttribute("aria-busy", String(uploading > 0));
     stopBtn.textContent = t("composer.cancel");
     stopBtn.hidden = !state.activeSessionRunning;
     sendBtn.title = t("composer.send");
@@ -845,7 +848,7 @@ export function mountWorkbenchApp(
     }
 
     attachmentStrip.replaceChildren();
-    for (const att of state.pendingAttachments) {
+    for (const att of files) {
       const chip = doc.createElement("span");
       chip.className = "rsi-chip";
       chip.dataset.fileId = att.id;
@@ -1474,8 +1477,14 @@ export function mountWorkbenchApp(
   let prevSetup = controller.setup.store.getSnapshot();
   let prevDock = dock.store.getSnapshot();
 
+  let unsubMedia = controller.store.getSnapshot().draft.media.subscribe(renderTopbarAndComposer);
   const unsubModel = controller.store.subscribe(() => {
     const next = controller.store.getSnapshot();
+    if (next.draft !== prevModel.draft) {
+      unsubMedia();
+      unsubMedia = next.draft.media.subscribe(renderTopbarAndComposer);
+      setDraft(next.draft.text);
+    }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (sessionChanged) {
       if (modelScope === "turn") {
@@ -1500,9 +1509,8 @@ export function mountWorkbenchApp(
       next.sessionModelSelection !== prevModel.sessionModelSelection ||
       next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
       next.turnModelOverride !== prevModel.turnModelOverride ||
-      next.uploadingCount !== prevModel.uploadingCount ||
+      next.draft !== prevModel.draft ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
-      next.pendingAttachments !== prevModel.pendingAttachments ||
       next.autocompleteSuggestions !== prevModel.autocompleteSuggestions
     ) {
       if (!next.turnModelOverride && prevModel.turnModelOverride && modelScope === "turn") {
@@ -1723,6 +1731,7 @@ export function mountWorkbenchApp(
       unsubDock();
       unsubSetup();
       unsubModel();
+      unsubMedia();
       controller.dispose();
     },
   };
