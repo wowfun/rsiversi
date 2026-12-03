@@ -543,8 +543,8 @@ test("a recent-page refresh follows the saved directory without resetting a runn
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
     call: async () => ({sessions: [{
-      header: {session_id: "sess_a", coordinates: {path: "/original"}},
-      working_directory: {seq: 3, coordinates: {path: "/moved/文档"}},
+      header: {session_id: "sess_a", coordinates: {path: "/original", location: {kind: "local"}}},
+      working_directory: {seq: 3, coordinates: {path: "/moved/文档", location: {kind: "local"}}},
       last_activity_ms: 42,
     }]}),
   });
@@ -553,4 +553,26 @@ test("a recent-page refresh follows the saved directory without resetting a runn
   const state = controller.store.getSnapshot();
   assert.equal(state.activeSessionRunning, true);
   assert.equal(state.sessions[0].cwd, "/moved/文档");
+});
+
+test("workspace selection distinguishes Host and SSH sessions with the same path", async () => {
+  const locations = [{kind: "local"}, {kind: "ssh", target: "a"}, {kind: "ssh", target: "b"}];
+  const workspaces = locations.map((location, index) => ({
+    id: "ws" + index, name: "workspace", path: "/same", locationKind: location.kind,
+    sshTarget: location.target,
+  }));
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    call: async () => ({sessions: locations.map((location, index) => ({
+      header: {session_id: "session" + index, coordinates: {path: "/same", location}},
+      working_directory: {seq: 3, coordinates: {path: "/moved", location}},
+    }))}),
+  });
+  controller.store.setState(s => ({...s, workspaces, activeWorkspaceId: "ws0"}));
+  await controller.refreshRecentSessions();
+  const selections = [];
+  controller.selectSession = async id => { selections.push(id); };
+  controller.refreshWorkspacePlugins = async () => {};
+  for (const {id} of workspaces) controller.selectWorkspace(id);
+  assert.deepEqual(selections, ["session0", "session1", "session2"]);
 });

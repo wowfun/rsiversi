@@ -29,6 +29,10 @@ Receiving a model delta updates the live tail. Settling the attempt replaces
 it with the durable entry in the same store notification.
 The selected Session's observation controls the Stop button. Refreshing
 recent conversations updates their directories and activity order.
+Matching a conversation to the workspace selector uses its registered
+identity or its original directory on the same execution target. A working
+directory change affects the displayed path. Equal path strings on different
+machines identify different workspaces.
 
 Search conversations opens from the sidebar or the platform's primary shortcut
 with K. Typing filters recent conversation titles and paths locally. Submitting

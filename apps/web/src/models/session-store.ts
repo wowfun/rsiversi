@@ -24,11 +24,12 @@ import {
 } from "./setup-store.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
+type WorkspaceCoordinates = { path: string; location: WorkspaceLocation };
 
 interface WorkspaceRecord {
   id: string;
   name?: string | null;
-  coordinates: { path: string; location: WorkspaceLocation };
+  coordinates: WorkspaceCoordinates;
 }
 
 interface DirectoryListing {
@@ -59,9 +60,15 @@ export interface SessionSummaryItem {
   headerKey?: string;
   title: string;
   cwd: string;
+  workspaceCoordinates?: WorkspaceCoordinates;
   workspaceId?: string;
   attention: boolean;
   updatedAtMs: number;
+}
+
+function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinates | undefined): boolean {
+  return !!coordinates && ws.path === coordinates.path && ws.locationKind === coordinates.location.kind &&
+    (coordinates.location.kind === "local" || ws.sshTarget === coordinates.location.target);
 }
 
 export type UiElementWire =
@@ -1124,7 +1131,9 @@ export class WorkbenchController {
     if (wsChanged) {
       void this.refreshWorkspacePlugins(ws.id);
     }
-    const matching = snap.sessions.find(s => s.workspaceId === ws.id || s.cwd === ws.path);
+    const matching = snap.sessions.find(s =>
+      s.workspaceId ? s.workspaceId === ws.id : sameWorkspace(ws, s.workspaceCoordinates),
+    );
     if (matching) {
       void this.selectSession(matching.sessionId, matching.headerKey ?? null);
     } else {
@@ -1157,14 +1166,14 @@ export class WorkbenchController {
       const rawList = res?.sessions ?? res?.items ?? [];
       const items = rawList.map((raw): SessionSummaryItem => {
         const header = (raw.header ?? raw) as Record<string, unknown>;
-        const coords = (header.coordinates ?? {}) as Record<string, unknown>;
+        const coords = header.coordinates as WorkspaceCoordinates | undefined;
         const change = raw.working_directory as { coordinates?: { path: string } } | undefined;
         const sid = String(raw.session_id ?? header.session_id ?? header.id ?? "");
         const cwd = String(
           change?.coordinates?.path ??
             header.working_directory ??
             header.canonical_cwd ??
-            coords.path ??
+            coords?.path ??
             "/",
         );
         return {
@@ -1172,6 +1181,7 @@ export class WorkbenchController {
           headerKey: typeof raw.header_key === "string" ? raw.header_key : undefined,
           title: String(raw.title ?? header.title ?? (sid.slice(0, 14) || "Session")),
           cwd,
+          workspaceCoordinates: coords,
           workspaceId:
             typeof raw.workspace_id === "string"
               ? raw.workspace_id
@@ -1280,7 +1290,7 @@ export class WorkbenchController {
 
   async #resolveSessionAttachment(
     sessionId: string,
-  ): Promise<{ headerKey: string | null; workspaceId?: string; cwd?: string }> {
+  ): Promise<{ headerKey: string | null; workspaceCoordinates?: WorkspaceCoordinates }> {
     try {
       const { jsonBytes } = await this.mux.callRaw(
         `/api/v2/${SESSION_API}/session/attach/9/read`,
@@ -1288,29 +1298,15 @@ export class WorkbenchController {
       );
       if (jsonBytes.byteLength > 0) {
         const headerKey = await sha256Hex(jsonBytes);
-        let workspaceId: string | undefined;
-        let cwd: string | undefined;
+        let workspaceCoordinates: WorkspaceCoordinates | undefined;
         try {
           const parsed = JSON.parse(utf8Decoder.decode(jsonBytes)) as Record<string, unknown>;
           const header = (parsed.header ?? parsed) as Record<string, unknown>;
-          const coords = (header.coordinates ?? {}) as Record<string, unknown>;
-          if (typeof header.workspace_id === "string") {
-            workspaceId = header.workspace_id;
-          } else if (typeof parsed.workspace_id === "string") {
-            workspaceId = parsed.workspace_id;
-          }
-          const rawCwd =
-            header.working_directory ??
-            header.canonical_cwd ??
-            coords.path ??
-            parsed.working_directory;
-          if (typeof rawCwd === "string" && rawCwd) {
-            cwd = rawCwd;
-          }
+          workspaceCoordinates = header.coordinates as WorkspaceCoordinates | undefined;
         } catch {
           // Minimal mock tests may return non-JSON attach bytes.
         }
-        return { headerKey, workspaceId, cwd };
+        return { headerKey, workspaceCoordinates };
       }
     } catch {
       // Fallback when running against minimal mock tests.
@@ -1325,21 +1321,20 @@ export class WorkbenchController {
 
   #syncWorkspaceForSession(
     sessionId: string,
-    hintedWorkspaceId?: string,
-    hintedCwd?: string,
+    attachedCoordinates?: WorkspaceCoordinates,
   ): void {
     const snap = this.store.getSnapshot();
     const item = snap.sessions.find(i => i.sessionId === sessionId);
-    const wsId = hintedWorkspaceId ?? item?.workspaceId;
-    const cwd = hintedCwd ?? item?.cwd;
-    const matchedWs =
-      (wsId ? snap.workspaces.find(w => w.id === wsId) : undefined) ??
-      (cwd && cwd !== "/" ? snap.workspaces.find(w => w.path === cwd) : undefined);
-    const targetWsId = matchedWs?.id ?? wsId ?? null;
-    if (!targetWsId || targetWsId === snap.activeWorkspaceId) {
+    const coords = attachedCoordinates ?? item?.workspaceCoordinates;
+    const matchedWs = item?.workspaceId
+      ? snap.workspaces.find(w => w.id === item.workspaceId)
+      : snap.workspaces.find(w => sameWorkspace(w, coords));
+    if (!matchedWs && !coords) return;
+    const targetWsId = matchedWs?.id ?? null;
+    const targetWsPath = matchedWs?.path ?? coords!.path;
+    if (targetWsId === snap.activeWorkspaceId && targetWsPath === snap.activeWorkspace) {
       return;
     }
-    const targetWsPath = matchedWs?.path ?? (cwd && cwd !== "/" ? cwd : snap.activeWorkspace);
     this.#disposeWorkspacePluginsStream();
     this.store.setState(s => ({
       ...s,
@@ -1348,7 +1343,7 @@ export class WorkbenchController {
       workspacePlugins: [],
       mountedWorkspacePlugins: [],
     }));
-    void this.refreshWorkspacePlugins(targetWsId);
+    if (targetWsId) void this.refreshWorkspacePlugins(targetWsId);
   }
 
   async selectSession(sessionId: string, headerKey: string | null = null): Promise<void> {
@@ -1391,7 +1386,7 @@ export class WorkbenchController {
       const attached = await this.#resolveSessionAttachment(sessionId);
       if (seq !== this.#selectionSeq) return;
       resolvedHeaderKey = attached.headerKey;
-      this.#syncWorkspaceForSession(sessionId, attached.workspaceId, attached.cwd);
+      this.#syncWorkspaceForSession(sessionId, attached.workspaceCoordinates);
     } else if (seq !== this.#selectionSeq) {
       return;
     }
