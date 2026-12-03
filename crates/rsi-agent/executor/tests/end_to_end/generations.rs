@@ -132,11 +132,12 @@ impl rsi_agent_context::ModelContextCursor for RejectingCursor {
         ))
     }
     fn build(
-        &self,
+        &mut self,
         options: rsi_ai_protocol::LanguageRequestOptions,
+        model: &rsi_ai_protocol::ModelRef,
         profile: &rsi_ai_protocol::LanguageProfile,
     ) -> rsi_agent_context::Result<rsi_ai_protocol::LanguageRequest> {
-        self.0.build(options, profile)
+        self.0.build(options, model, profile)
     }
     fn checkpoint(&self) -> rsi_agent_context::Result<rsi_api_protocol::RetainedBytes> {
         self.0.checkpoint()

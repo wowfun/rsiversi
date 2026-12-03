@@ -308,12 +308,22 @@ mod tests {
             rsi_ai_protocol::MAX_BLOCKS_PER_MESSAGE
         ])
         .unwrap();
-        let request = LanguageRequest::new(vec![message; rsi_ai_protocol::MAX_MESSAGES]).unwrap();
+        let per_message_bytes = serde_json::to_vec(&message).unwrap().len() + 1;
+        let base_overhead = serde_json::to_vec(
+            &LanguageRequest::new(vec![rsi_ai_protocol::Message::user_text("x").unwrap()]).unwrap(),
+        )
+        .unwrap()
+        .len();
+        let max_admitted_messages = ((rsi_ai_protocol::MAX_REQUEST_BYTES - base_overhead)
+            / per_message_bytes)
+            .min(rsi_ai_protocol::MAX_MESSAGES);
+        assert!(LanguageRequest::new(vec![message.clone(); max_admitted_messages + 1]).is_err());
+        let request = LanguageRequest::new(vec![message; max_admitted_messages]).unwrap();
         let capture = Capture::new(&request, &crate::tests::context_test_profile()).unwrap();
         assert_eq!(capture.manifest.len(), 1);
         assert_eq!(
             capture.manifest[0].count as usize,
-            rsi_ai_protocol::MAX_MESSAGES * rsi_ai_protocol::MAX_BLOCKS_PER_MESSAGE
+            max_admitted_messages * rsi_ai_protocol::MAX_BLOCKS_PER_MESSAGE
         );
         assert!(
             capture.manifest[0].count as usize

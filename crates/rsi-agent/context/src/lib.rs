@@ -55,7 +55,7 @@ pub const MAXIMUM_CONTEXT_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum encoded Context-owned checkpoint bytes.
 pub const MAXIMUM_CONTEXT_CHECKPOINT_BYTES: usize =
     rsi_agent_session_protocol::MAXIMUM_CONTEXT_CHECKPOINT_BYTES;
-const CONTEXT_CHECKPOINT_VERSION: u32 = 25;
+const CONTEXT_CHECKPOINT_VERSION: u32 = 26;
 
 /// Explicit compaction limits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -105,6 +105,7 @@ struct ModelContext {
     pub through_seq: u64,
 }
 
+#[cfg(test)]
 struct ProjectedMessages {
     messages: Vec<Message>,
     #[cfg(test)]
@@ -452,6 +453,33 @@ impl ContextFold {
             .and_then(|n| n.checked_add(semantic))
             .ok_or(ContextError::Capacity)
     }
+    pub(crate) fn set_pruning_latch(
+        &mut self,
+        next: Option<rsi_ai_protocol::ModelRef>,
+    ) -> Result<()> {
+        if self.semantic().pruning_latch == next {
+            return Ok(());
+        }
+        let prev_w1 = self.global_weights[1];
+        let prev_global = self.global_metadata_bytes;
+        let prev_latch = std::mem::replace(&mut self.semantic_mut().pruning_latch, next);
+        let updated = (|| {
+            self.global_weights[1] = self.semantic().usage_weight()?;
+            self.global_metadata_bytes = self.global_weight()?;
+            #[cfg(test)]
+            assert_eq!(
+                self.global_metadata_bytes,
+                self.semantic().measured_global_weight()?
+            );
+            self.credit.resize(self.retained_weight()?)
+        })();
+        if updated.is_err() {
+            self.semantic_mut().pruning_latch = prev_latch;
+            self.global_weights[1] = prev_w1;
+            self.global_metadata_bytes = prev_global;
+        }
+        updated
+    }
     fn reaccount_fact(&mut self, turn: Option<TurnKey>) -> Result<()> {
         if self.accounting_impact == AccountingImpact::Full {
             return self.reaccount();
@@ -651,7 +679,7 @@ impl ContextFold {
             "checkpoint Fact-prefix digest",
             &checkpoint.fact_prefix_sha256,
         )?;
-        if !matches!(checkpoint.version, 24 | CONTEXT_CHECKPOINT_VERSION)
+        if checkpoint.version != CONTEXT_CHECKPOINT_VERSION
             || checkpoint.through_seq == 0
             || checkpoint.retention_limits != limits
             || checkpoint.header_fingerprint
@@ -989,6 +1017,7 @@ impl ContextFold {
         })
     }
 
+    #[cfg(test)]
     fn projected_messages(&self, limits: ContextLimits) -> Result<ProjectedMessages> {
         self.ensure_usable()?;
         // Private callers hold projection credit throughout materialization.
@@ -1034,6 +1063,7 @@ impl ContextFold {
         Ok(request.with_retention(credit))
     }
 
+    #[cfg(test)]
     fn request_messages(
         &self,
         limits: ContextLimits,

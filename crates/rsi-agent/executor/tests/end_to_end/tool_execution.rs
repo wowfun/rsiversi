@@ -2623,15 +2623,17 @@ async fn next_step_supersedes_two_unadmitted_calls_before_the_next_provider_requ
         requests[1].extensions().to_vec(),
     )
     .unwrap();
+    let model =
+        &rsi_agent_session_protocol::ModelSelection::baseline(replay.header().settings()).model;
     let rebuilt = replay
-        .build(options.clone(), &context_test_profile())
+        .build(options.clone(), model, &context_test_profile())
         .unwrap();
     assert_eq!(rebuilt, requests[1]);
     assert_eq!(
         replay
             .restored(&replay.checkpoint().unwrap())
             .unwrap()
-            .build(options, &context_test_profile())
+            .build(options, model, &context_test_profile())
             .unwrap(),
         requests[1]
     );

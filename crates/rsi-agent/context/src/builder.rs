@@ -218,13 +218,14 @@ pub trait ModelContextCursor: fmt::Debug + Send + 'static {
     fn ingest(&mut self, page: ContextPage<'_>) -> Result<()>;
     /// Builds a request preserving the complete frozen options from the Agent pin.
     fn build(
-        &self,
+        &mut self,
         options: LanguageRequestOptions,
+        model: &rsi_ai_protocol::ModelRef,
         profile: &LanguageProfile,
     ) -> Result<LanguageRequest>;
     /// Prepares one ordinary attempt, optionally selecting semantic compaction.
     fn prepare(
-        &self,
+        &mut self,
         options: LanguageRequestOptions,
         model: &rsi_ai_protocol::ModelRef,
         profile: &LanguageProfile,
@@ -235,7 +236,7 @@ pub trait ModelContextCursor: fmt::Debug + Send + 'static {
         {
             Some(plan) => Ok(ContextPreparation::Compaction(Box::new(plan))),
             None => self
-                .build(options, profile)
+                .build(options, model, profile)
                 .map(ContextPreparation::Request)
                 .map_err(ContextPreparationError::Request),
         }
@@ -408,15 +409,16 @@ impl ModelContextState {
     }
     /// Builds the next bounded request preserving the pin's complete frozen options.
     pub fn build(
-        &self,
+        &mut self,
         options: LanguageRequestOptions,
+        model: &rsi_ai_protocol::ModelRef,
         profile: &LanguageProfile,
     ) -> Result<LanguageRequest> {
-        self.cursor.build(options, profile)
+        self.cursor.build(options, model, profile)
     }
     /// Prepares an ordinary request or its required summary from one projection.
     pub fn prepare(
-        &self,
+        &mut self,
         options: LanguageRequestOptions,
         model: &rsi_ai_protocol::ModelRef,
         profile: &LanguageProfile,

@@ -63,6 +63,7 @@ async fn plugin_checkpoint_is_durable_with_no_registered_model() {
     )
     .await;
     let (observer, owner) = observation::install(&stack).await;
+    observer.block_admission.store(true, Ordering::Release);
     let executor = stack
         .activate_executor_with_config(json!({
             "executor_id":"offline-checkpoint", "observe_execution":true
@@ -83,7 +84,7 @@ async fn plugin_checkpoint_is_durable_with_no_registered_model() {
         })
         .await
         .unwrap();
-    observer.entered.notified().await;
+    observer.admission_entered.notified().await;
     let through_seq = stack
         .store
         .session_summary(session)
@@ -680,10 +681,13 @@ async fn naturally_finished_summary_that_expands_the_view_fails_without_resubmis
     let facts: Vec<_> = facts.into_iter().map(Arc::new).collect();
     replay.ingest(ContextPage::Canonical(&facts)).unwrap();
     assert!(!replay.summary_installed(&effect.unwrap()));
+    let model =
+        rsi_agent_session_protocol::ModelSelection::baseline(replay.header().settings()).model;
     let retained = serde_json::to_string(
         &replay
             .build(
                 rsi_ai_protocol::LanguageRequestOptions::default(),
+                &model,
                 &context_test_profile(),
             )
             .unwrap(),

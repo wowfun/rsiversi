@@ -192,7 +192,7 @@ impl Driver {
                         stop,
                     )
                     .await?;
-                    fold.build(options.clone(), profile)
+                    fold.build(options.clone(), &model.model, profile)
                         .map_err(|error| context_failure("context.limit", &error))?
                 }
                 Err(Failure::Compaction(rsi_agent_context::ContextError::Capacity))
@@ -201,7 +201,7 @@ impl Driver {
                     ) =>
                 {
                     eprintln!("optional context compaction declined: context.capacity");
-                    fold.build(options.clone(), profile)
+                    fold.build(options.clone(), &model.model, profile)
                         .map_err(|error| context_failure("context.limit", &error))?
                 }
                 Err(Failure::Request(error)) => {
@@ -210,7 +210,7 @@ impl Driver {
                 Err(Failure::Compaction(error)) => return Err(compaction_failure(&error)),
             }
         } else {
-            fold.build(options.clone(), profile)
+            fold.build(options.clone(), &model.model, profile)
                 .map_err(|error| context_failure("context.limit", &error))?
         };
         let result = self
@@ -241,7 +241,7 @@ impl Driver {
         )
         .await?;
         let request = fold
-            .build(options.clone(), profile)
+            .build(options.clone(), &model.model, profile)
             .map_err(|error| context_failure("context.limit", &error))?;
         // This is the single ordinary resubmission. It cannot reopen the ordinary
         // retry series after capacity recovery, including on undispatched errors.

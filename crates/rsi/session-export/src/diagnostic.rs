@@ -231,7 +231,9 @@ pub(super) async fn request(cut: &Cut, latest: &Latest) -> Result<Diagnostic> {
             credit: Some(credit),
         });
     }
-    match reconstruct(cut, latest, &result["evidence"], &mut credit).await {
+    let model = rsi_ai_protocol::ModelRef::new(snapshot.deployment_id.clone(), snapshot.model.clone())
+        .map_err(encoding)?;
+    match reconstruct(cut, latest, &model, &result["evidence"], &mut credit).await {
         Ok(request) => {
             result["availability"] = json!("available");
             result["request"] = request;
@@ -267,6 +269,7 @@ fn context_error(error: rsi_agent_context::ContextError) -> super::SessionError 
 async fn reconstruct(
     cut: &Cut,
     latest: &Latest,
+    model: &rsi_ai_protocol::ModelRef,
     evidence: &Value,
     credit: &mut rsi_agent_context::ContextCredit,
 ) -> Result<Value> {
@@ -342,7 +345,7 @@ async fn reconstruct(
             .map_err(context_error)?;
     }
     let (options, profile) = recorded_inputs(evidence)?;
-    let projected = cursor.build(options, &profile).map_err(context_error)?;
+    let projected = cursor.build(options, model, &profile).map_err(context_error)?;
     let copies = projected
         .encoded_weight()
         .checked_mul(REQUEST_WORKSPACE_FACTOR)

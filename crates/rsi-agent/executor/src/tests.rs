@@ -1126,6 +1126,7 @@ async fn checkpoint_writer_drains_a_coalesced_request_after_close() {
             &state
                 .build(
                     rsi_ai_protocol::LanguageRequestOptions::default(),
+                    &rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
                     &context_test_profile(),
                 )
                 .unwrap()
@@ -1194,6 +1195,7 @@ async fn first_fork_checkpoint_includes_the_terminal_parent_prefix() {
         &restored
             .build(
                 rsi_ai_protocol::LanguageRequestOptions::default(),
+                &rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
                 &context_test_profile(),
             )
             .unwrap()

@@ -1,7 +1,7 @@
 //! Pure pressure planning, source binding and summary installation.
 
 use crate::TurnKey;
-use crate::pruning::InteractionUnit;
+use crate::pruning::{InteractionUnit, PruneMode};
 fn selection_key(selection: &CompactionSelection) -> TurnKey {
     TurnKey::new(&selection.session, &selection.turn)
 }
@@ -131,6 +131,8 @@ pub(crate) struct SemanticState {
     instructions: BTreeMap<TurnKey, BTreeMap<usize, InstructionKind>>,
     last_human: BTreeMap<TurnKey, usize>,
     usage: Option<ConversationUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pruning_latch: Option<ModelRef>,
     summary: Option<InstalledSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_region: Option<EffectId>,
@@ -143,6 +145,23 @@ struct ConversationUsage {
     model: ModelRef,
     finished_seq: u64,
     input_tokens: u64,
+    #[serde(default)]
+    peak_input_tokens: u64,
+}
+
+fn eligible_conversation_usage<'a>(
+    state: &'a SemanticState,
+    model: &ModelRef,
+) -> Option<&'a ConversationUsage> {
+    let usage = state.usage.as_ref()?;
+    if &usage.model != model
+        || state.summary.as_ref().is_some_and(|summary| {
+            usage.session == summary.prior.session && usage.finished_seq <= summary.through_seq
+        })
+    {
+        return None;
+    }
+    Some(usage)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -195,12 +214,12 @@ impl SemanticState {
     pub(super) fn measured_global_weight(&self) -> Result<usize> {
         crate::budget::weight(&(
             &self.identity,
-            &self.usage,
+            (&self.usage, &self.pruning_latch),
             (&self.summary, &self.last_region),
         ))
     }
     pub(super) fn usage_weight(&self) -> Result<usize> {
-        crate::budget::weight(&self.usage)
+        crate::budget::weight(&(&self.usage, &self.pruning_latch))
     }
     pub(super) fn turn_weight(&self, turn: &TurnKey) -> Result<usize> {
         let source = self.sources.get(turn).map(|source| {
@@ -226,6 +245,7 @@ impl SemanticState {
             instructions: BTreeMap::new(),
             last_human: BTreeMap::new(),
             usage: None,
+            pruning_latch: None,
             summary: None,
             last_region: None,
         }
@@ -535,9 +555,17 @@ impl ContextFold {
                 crate::decode_sha256("semantic cache transitive source", &source.facts_sha256)?;
             }
         }
+        if state
+            .usage
+            .as_ref()
+            .is_some_and(|usage| usage.peak_input_tokens < usage.input_tokens)
+        {
+            return Err(invalid("semantic cache usage peak is invalid"));
+        }
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn semantic_messages(&self) -> Result<Vec<Message>> {
         let projected = self.projected_turns()?;
         self.semantic_messages_from(&projected, false)
@@ -563,6 +591,7 @@ impl ContextFold {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn semantic_projection(
         &self,
         limits: ContextLimits,
@@ -579,20 +608,149 @@ impl ContextFold {
         })
     }
 
+    fn sync_pruning_latch(&mut self, input_window: u64, model: &ModelRef) -> Result<PruneMode> {
+        let next_latch = {
+            let state = self.semantic();
+            let current = state.pruning_latch.as_ref().filter(|latched| *latched == model);
+            if current.is_some() {
+                Some(model.clone())
+            } else if let Some(usage) = eligible_conversation_usage(state, model) {
+                (usage.peak_input_tokens >= input_window.saturating_mul(7).div_ceil(10))
+                    .then(|| model.clone())
+            } else {
+                (self.retained_message_bytes >= self.retention_limits.max_bytes / 2)
+                    .then(|| model.clone())
+            }
+        };
+        self.set_pruning_latch(next_latch)?;
+        Ok(if self.semantic().pruning_latch.is_some() {
+            PruneMode::CanonicalPruned
+        } else {
+            PruneMode::Expanded
+        })
+    }
+
+    pub(super) fn build_request(
+        &mut self,
+        options: LanguageRequestOptions,
+        model: &ModelRef,
+        profile: &LanguageProfile,
+    ) -> Result<LanguageRequest> {
+        let input_window = u64::from(
+            profile
+                .input_capacity_tokens(options.settings().max_output_tokens())
+                .map_err(|error| invalid(error.to_string()))?,
+        );
+        self.ensure_usable()?;
+        let mode = self.sync_pruning_latch(input_window, model)?;
+        let mut credit = self.projection_credit(options.encoded_weight())?;
+        let limits = crate::emission_limits(self.retention_limits, &options)?;
+        let projected = self.projected_turns_with(mode)?;
+        let view = self.semantic_messages_from(&projected, false)?;
+        let bytes = crate::encoded_bytes(&view)?;
+        let messages = if view.len() <= limits.max_messages && bytes <= limits.max_bytes {
+            let owned = view.into_iter().map(Cow::into_owned).collect();
+            drop(projected);
+            owned
+        } else if mode == PruneMode::Expanded {
+            drop(view);
+            drop(projected);
+            if bytes > limits.max_bytes {
+                self.set_pruning_latch(Some(model.clone()))?;
+            }
+            let projected = self.projected_turns_with(PruneMode::CanonicalPruned)?;
+            let view = self.semantic_messages_from(&projected, false)?;
+            let bytes = crate::encoded_bytes(&view)?;
+            if view.len() > limits.max_messages || bytes > limits.max_bytes {
+                return Err(ContextError::TooLarge);
+            }
+            let owned = view.into_iter().map(Cow::into_owned).collect();
+            drop(projected);
+            owned
+        } else {
+            return Err(ContextError::TooLarge);
+        };
+        let messages = crate::without_unscoped_provider_state(messages)?;
+        let request =
+            crate::emission::project_tool_images(messages, options, profile, self.retention_limits)?;
+        credit.resize(request.encoded_weight())?;
+        Ok(request.with_retention(credit))
+    }
+
     pub(super) fn prepare_request(
-        &self,
+        &mut self,
         options: LanguageRequestOptions,
         model: &ModelRef,
         profile: &LanguageProfile,
     ) -> std::result::Result<crate::ContextPreparation, crate::ContextPreparationError> {
         use crate::{ContextPreparation as Prepared, ContextPreparationError as Failure};
-        profile
-            .validate_output_cap(options.settings())
-            .map_err(|error| Failure::Request(invalid(error.to_string())))?;
+        let input_window = u64::from(
+            profile
+                .input_capacity_tokens(options.settings().max_output_tokens())
+                .map_err(|error| Failure::Request(invalid(error.to_string())))?,
+        );
         self.ensure_usable().map_err(Failure::Compaction)?;
+        let mode = self
+            .sync_pruning_latch(input_window, model)
+            .map_err(Failure::Compaction)?;
         let mut credit = self
             .projection_credit(options.encoded_weight())
             .map_err(Failure::Compaction)?;
+        let has_region_assembler = self
+            .assemblers
+            .values()
+            .any(|active| active.purpose.is_region());
+        if !has_region_assembler && !self.assemblers.is_empty() {
+            return Err(Failure::Compaction(invalid(
+                "cannot compact an unfinished interaction",
+            )));
+        }
+        let limits =
+            crate::emission_limits(self.retention_limits, &options).map_err(Failure::Request)?;
+        let pre_byte_compaction = !has_region_assembler
+            && ((crate::RawContextPressure {
+                messages: self.retained_messages,
+                bytes: self.retained_message_bytes,
+            })
+            .requires_compaction()
+                || self.semantic().sources.len() >= PLAN_SOURCES
+                || eligible_conversation_usage(self.semantic(), model).is_some_and(|usage| {
+                    usage.input_tokens >= input_window.saturating_mul(4).div_ceil(5)
+                }));
+        if mode == PruneMode::Expanded && !pre_byte_compaction {
+            let expanded_turns = self
+                .projected_turns_with(PruneMode::Expanded)
+                .map_err(Failure::Compaction)?;
+            let expanded_view = self
+                .semantic_messages_from(&expanded_turns, false)
+                .map_err(Failure::Compaction)?;
+            let expanded_bytes =
+                crate::encoded_bytes(&expanded_view).map_err(Failure::Compaction)?;
+            if expanded_view.len() <= limits.max_messages && expanded_bytes <= limits.max_bytes {
+                let messages = crate::without_unscoped_provider_state(
+                    expanded_view.into_iter().map(Cow::into_owned).collect(),
+                )
+                .map_err(Failure::Request)?;
+                drop(expanded_turns);
+                let request = crate::emission::project_tool_images(
+                    messages,
+                    options,
+                    profile,
+                    self.retention_limits,
+                )
+                .map_err(Failure::Request)?;
+                credit
+                    .resize(request.encoded_weight())
+                    .map_err(Failure::Request)?;
+                return Ok(Prepared::Request(request.with_retention(credit)));
+            }
+            drop(expanded_view);
+            drop(expanded_turns);
+            if expanded_bytes > limits.max_bytes {
+                self.set_pruning_latch(Some(model.clone()))
+                    .map_err(Failure::Compaction)?;
+            }
+        }
         let projected = self.projected_turns().map_err(Failure::Compaction)?;
         let view = self
             .semantic_messages_from(&projected, false)
@@ -617,8 +775,6 @@ impl ContextFold {
                 .map(|plan| Prepared::Compaction(Box::new(plan)))
                 .map_err(Failure::Compaction);
         }
-        let limits =
-            crate::emission_limits(self.retention_limits, &options).map_err(Failure::Request)?;
         if view.len() > limits.max_messages || bytes > limits.max_bytes {
             return Err(Failure::Request(ContextError::TooLarge));
         }
@@ -719,14 +875,8 @@ impl ContextFold {
             || view_bytes()? > limits.max_bytes
         {
             CompactionTrigger::CanonicalLimit
-        } else if let Some(usage) = &state.usage {
-            if &usage.model != model
-                || state.summary.as_ref().is_some_and(|summary| {
-                    usage.session == summary.prior.session
-                        && usage.finished_seq <= summary.through_seq
-                })
-                || usage.input_tokens < input_window.saturating_mul(4).div_ceil(5)
-            {
+        } else if let Some(usage) = eligible_conversation_usage(state, model) {
+            if usage.input_tokens < input_window.saturating_mul(4).div_ceil(5) {
                 return Ok(None);
             }
             CompactionTrigger::Usage {
@@ -875,19 +1025,22 @@ impl ContextFold {
         head: Option<Cow<'_, Message>>,
         region: bool,
     ) -> Result<(usize, usize)> {
-        let projected = crate::pruning::project(self.turns.iter().map(|turn| {
-            (
-                &turn.id,
-                replacements
-                    .get(&turn.id)
-                    .map_or(turn.messages.as_slice(), |replacement| {
-                        replacement.messages.as_slice()
-                    }),
-                replacements
-                    .get(&turn.id)
-                    .map_or(&turn.batches, |replacement| &replacement.batches),
-            )
-        }))?;
+        let projected = crate::pruning::project(
+            PruneMode::CanonicalPruned,
+            self.turns.iter().map(|turn| {
+                (
+                    &turn.id,
+                    replacements
+                        .get(&turn.id)
+                        .map_or(turn.messages.as_slice(), |replacement| {
+                            replacement.messages.as_slice()
+                        }),
+                    replacements
+                        .get(&turn.id)
+                        .map_or(&turn.batches, |replacement| &replacement.batches),
+                )
+            }),
+        )?;
         let view = assemble_view(
             self.system_message.as_ref(),
             head,
@@ -935,7 +1088,12 @@ impl ContextFold {
     }
 
     fn projected_turns(&self) -> Result<crate::pruning::ProjectedTurns<'_>> {
+        self.projected_turns_with(PruneMode::CanonicalPruned)
+    }
+
+    fn projected_turns_with(&self, mode: PruneMode) -> Result<crate::pruning::ProjectedTurns<'_>> {
         crate::pruning::project(
+            mode,
             self.turns
                 .iter()
                 .map(|turn| (&turn.id, turn.messages.as_slice(), &turn.batches)),
@@ -1299,12 +1457,24 @@ impl ContextFold {
         }
         if let Some(usage) = usage {
             let session = self.source_session().clone();
+            let input_tokens = usage.input_tokens();
+            let prev_peak = eligible_conversation_usage(self.semantic(), &model)
+                .map_or(0, |prev| prev.peak_input_tokens);
             self.accounting_impact = crate::AccountingImpact::Usage;
-            self.semantic_mut().usage = Some(ConversationUsage {
+            let state = self.semantic_mut();
+            if state
+                .pruning_latch
+                .as_ref()
+                .is_some_and(|latched| latched != &model)
+            {
+                state.pruning_latch = None;
+            }
+            state.usage = Some(ConversationUsage {
                 session,
                 model,
                 finished_seq: seq,
-                input_tokens: usage.input_tokens(),
+                input_tokens,
+                peak_input_tokens: prev_peak.max(input_tokens),
             });
         }
     }
@@ -1542,6 +1712,7 @@ impl ContextFold {
             state.last_region = Some(effect.clone());
         }
         state.usage = None;
+        state.pruning_latch = None;
         self.release_summarized_turns();
         self.accounting_impact = crate::AccountingImpact::Full;
         Ok(())

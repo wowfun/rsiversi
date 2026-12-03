@@ -34,9 +34,10 @@ Session, resolves the final decision from that exact set, and drops consumed
 claims even when the decision enters nothing or rejects. A pending capture borrows
 that retained set; it does not reread history per message. Checkpoints retain
 unprepared claims separately from entered model history. A turn with no pending
-claims or tool batches omits the corresponding fields. The v25 fold also reads
-v24 checkpoints whose empty collections were explicit. Builder 2.18.0 binds
-explicit prompt ownership and retained runtime-context positions.
+claims or tool batches omits the corresponding fields. The v26 fold refuses v24
+and v25 checkpoints cleanly so callers rebuild from canonical Facts. Builder
+2.19.0 binds explicit prompt ownership, retained runtime-context positions, and
+latched pressure-gated Tool-result pruning.
 
 Each retained Turn records the last entered PluginContext Fact timestamp per
 producer, excluding Tool-result context. BeforeStep borrows the latest such
@@ -178,8 +179,9 @@ permission to replay a Tool. Ordinary requests, pressure, view digests and
 summary shrink checks share that view.
 Raw Facts remain unchanged.
 
-Retention and emission are distinct. Each attempt supplies its described target
-LanguageProfile along with frozen Language request options. Builder 2.18.0 emits
+Retention and emission are distinct. Each attempt supplies its target `ModelRef`
+and described `LanguageProfile` along with frozen Language request options to
+both `prepare` and `build`. Builder 2.19.0 emits
 nested ToolResult images only when that profile positively declares image Tool
 results. No or Unknown uses deterministic descriptor text in the same block
 position, without reading Media or changing call IDs and error status. Ordinary
@@ -208,26 +210,54 @@ catalog. Those historical versions become ordinary summary candidates. Additive
 instructions stay protected until an explicit replacement of their source;
 instructions from other sources retain their protection.
 
-Builder 2.7.0 prunes historical Tool-result text at view time. The fold and its
-checkpoint retain the original projected messages. Above 8,192 Unicode code
-points, the view keeps the first 4,096 and last 1,024, separated by
-`\n\n[... tool result middle pruned ...]\n\n`. Text budgets span all text blocks
-of one result; non-text blocks retain their order. The JSON fallback used when a
-Tool has no content is also text and may cease to be complete JSON after pruning.
-The latest complete interaction unit and every incomplete unit remain intact.
-An ordered partial prefix is readable; orphan or misordered results are invalid.
-Summary planning still rejects an unfinished live interaction.
+Builder 2.19.0 separates ordinary request emission (`PruneMode::Expanded` vs.
+`PruneMode::CanonicalPruned`) from canonical compaction projection. The fold and its
+checkpoint retain the original projected messages. Below pressure, ordinary
+emission uses `PruneMode::Expanded`: historical Tool-result text stays intact
+(while typed `SpillRef` retrieval notices are still appended) so consecutive
+requests preserve a byte-identical prefix for Prompt KV-Cache reuse. Once
+latched, ordinary emission switches to `PruneMode::CanonicalPruned`: above 8,192
+Unicode code points, historical completed units keep the first 4,096 and last
+1,024 code points, separated by `\n\n[... tool result middle pruned ...]\n\n`.
+Text budgets span all text blocks of one result; non-text blocks retain their
+order. The JSON fallback used when a Tool has no content is also text and may
+cease to be complete JSON after pruning. The latest complete interaction unit
+and every incomplete unit remain intact in both modes. An ordered partial prefix
+is readable; orphan or misordered results are invalid. Summary planning still
+rejects an unfinished live interaction.
 
-Ordinary requests, summary input and selection budgets, view digests, replay
-eligibility and post-install shrink checks use the same pure projection. One planning
-call reuses a single projected history for pressure, selection and materialization.
+The `70%` pruning latch and `80%` compaction trigger share one usage-eligibility
+predicate over the most recent finished Conversation for the same `ModelRef` not
+covered by an installed summary. When eligible Conversation Usage is present,
+`pruning_latch = Some(model)` arms iff the model's observed `peak_input_tokens`
+since the last summary or route switch reaches at least `ceil(0.70 * W)` of the
+remaining input window `W` (without applying any raw-byte heuristic, so
+large-window models retain `Expanded` fidelity within `70%` tokens and
+`emission_limits`). Only when eligible Conversation Usage is absent does the
+fold apply a conservative missing-usage fallback, arming `pruning_latch` when
+`retained_message_bytes >= retention_limits.max_bytes / 2` (trading early prefix
+fidelity when a provider omits usage or on the first call after a route switch).
+If `Expanded` exceeds `emission_limits(retention_limits, &options)`, the fold
+arms `pruning_latch = Some(model)` and falls back to `CanonicalPruned` in at
+most one additional serialization pass on that transition request, emitting
+without a summary whenever `CanonicalPruned` fits. `pruning_latch` and
+`peak_input_tokens` persist in `SemanticState` (`CONTEXT_CHECKPOINT_VERSION = 26`)
+and reset only on summary/checkpoint installation or `ModelRef` change, keeping
+live execution, checkpoint restoration, and cold Fact replay identical without
+threshold oscillation (`71k -> 63k -> 73k` remains latched).
+
+Summary input and selection budgets, view digests, replay eligibility,
+`ensure_protected_fit`, and post-install shrink checks always use
+`PruneMode::CanonicalPruned`. Ordinary requests reuse a single pass when
+`Expanded` fits or when already latched to `CanonicalPruned`, and at most one
+extra pass on an `Expanded -> CanonicalPruned` emission-limit transition.
 The summary route receives the selected transcript as quoted data followed by
 a final checkpoint instruction. The same request envelope is included in selection
 byte accounting.
 Forced, message-count and source-count pressure skip the separate byte-trigger
 pass; no-pressure attempts do not hash the view. Live outcome validation traverses
 without materializing messages. Remainder preflight and installation use the same
-post-selection pruning and provider-view assembly.
+post-selection `CanonicalPruned` assembly.
 Remainder measurement borrows turns with no removed messages; turns changed by
 selection own their retained subset. Selection limits count encoded coordinates
 and source bindings directly. Summary requests serialize borrowed selected
@@ -245,8 +275,7 @@ Provider-private reasoning is removed under the same projection rules as ordinar
 requests; the view bytes and durable digests remain identical.
 Stable message coordinates and raw Fact/source digests do not change. Equal identity,
 prefix and position produce equal views; a child with additional input need not
-match its parent's former view. Pruning occurs on every view, independently of
-the existing reported-Usage summary trigger. It does not relax raw materialization
+match its parent's former view. It does not relax raw materialization
 bounds. Older builder summaries and caches are ineligible under the new identity;
 fallback to raw Facts can reach those bounds.
 

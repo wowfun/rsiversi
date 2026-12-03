@@ -49,7 +49,7 @@ impl ExecutionObserver for Observe {
         if self.0.block_admission.load(Ordering::Acquire) {
             *self.0.admission_stop.lock().unwrap() = Some(stop);
             self.0.admission_entered.notify_one();
-            std::future::pending::<()>().await;
+            self.0.release.cancelled().await;
         }
         Ok(self.0.clone())
     }

@@ -69,7 +69,7 @@ fn runtime_context_is_remapped_or_removed_by_summary_and_checkpoint_replay() {
         assert_eq!(state.runtime_context(), Some("runtime snapshot"));
         let frozen = plan(&state);
         // A private cache encoding change must preserve durable summary eligibility.
-        assert_eq!(frozen.builder.semantic_version, "2.18.0");
+        assert_eq!(frozen.builder.semantic_version, "2.19.0");
         // A small recent tail retains the snapshot at index 1, which must move
         // to 0. A large tail makes both old messages eligible for summary.
         assert!(
@@ -100,17 +100,21 @@ fn runtime_context_is_remapped_or_removed_by_summary_and_checkpoint_replay() {
             ),
         );
         assert!(state.summary_installed(&EffectId::new("summary").unwrap()));
-        let restored = state.restored(&state.checkpoint().unwrap()).unwrap();
+        let mut restored = state.restored(&state.checkpoint().unwrap()).unwrap();
         let mut replay = cursor();
         replay.ingest(ContextPage::Canonical(&history)).unwrap();
-        for view in [&state, &restored, &replay] {
+        let expected_wire = wire(&mut state);
+        for view in [&mut restored, &mut replay] {
             assert_eq!(
                 view.runtime_context(),
                 retained.then_some("runtime snapshot")
             );
-            assert_eq!(wire(view).contains("runtime snapshot"), retained);
-            assert_eq!(wire(view), wire(&state));
+            let actual_wire = wire(view);
+            assert_eq!(actual_wire.contains("runtime snapshot"), retained);
+            assert_eq!(actual_wire, expected_wire);
         }
+        assert_eq!(state.runtime_context(), retained.then_some("runtime snapshot"));
+        assert_eq!(expected_wire.contains("runtime snapshot"), retained);
     }
 }
 
@@ -169,7 +173,7 @@ fn incomplete_usage_and_explicit_reserve_drive_pressure_across_checkpoint_and_re
             .unwrap()
             .contains("split large files")
     );
-    let view = serde_json::to_string(&state.build(options.clone(), &profile()).unwrap()).unwrap();
+    let view = serde_json::to_string(&state.build(options.clone(), &model, &profile()).unwrap()).unwrap();
     assert!(view.contains("retained-incomplete-content"));
     assert!(view.contains("Interrupted model attempt"));
     let checkpoint = state.checkpoint().unwrap();
@@ -177,7 +181,7 @@ fn incomplete_usage_and_explicit_reserve_drive_pressure_across_checkpoint_and_re
     restored.restore(&checkpoint).unwrap();
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&facts)).unwrap();
-    for other in [&restored, &replay] {
+    for other in [&mut restored, &mut replay] {
         assert_eq!(
             other
                 .plan_compaction(&options, &model, &profile(), None, false)
@@ -187,7 +191,7 @@ fn incomplete_usage_and_explicit_reserve_drive_pressure_across_checkpoint_and_re
             planned.plan
         );
         assert_eq!(
-            serde_json::to_string(&other.build(options.clone(), &profile()).unwrap()).unwrap(),
+            serde_json::to_string(&other.build(options.clone(), &model, &profile()).unwrap()).unwrap(),
             view
         );
     }
@@ -229,7 +233,7 @@ fn pruned_tool_views_preserve_raw_facts_and_replay_through_summary_installation(
     bodies.extend(tool_lifecycle(&second));
     bodies.push(second);
     append(&mut state, &mut history, bodies);
-    let unpruned = wire(&state);
+    let unpruned = wire(&mut state);
     assert!(!unpruned.contains("middle pruned"));
     append(
         &mut state,
@@ -243,17 +247,9 @@ fn pruned_tool_views_preserve_raw_facts_and_replay_through_summary_installation(
             accepted("current", "continue"),
         ],
     );
-    let pruned = wire(&state);
-    assert!(pruned.contains("middle pruned"));
-    assert!(pruned.contains(reference.locator.as_str()));
-    assert!(pruned.len() < unpruned.len() / 2);
-    assert_eq!(
-        wire(&state.restored(&state.checkpoint().unwrap()).unwrap()),
-        pruned
-    );
-    let mut replay = cursor();
-    replay.ingest(ContextPage::Canonical(&history)).unwrap();
-    assert_eq!(wire(&replay), pruned);
+    let expanded = wire(&mut state);
+    assert!(!expanded.contains("middle pruned"));
+    assert!(expanded.contains(reference.locator.as_str()));
     assert!(history.iter().any(|fact| {
         serde_json::to_string(fact.as_ref())
             .unwrap()
@@ -261,7 +257,7 @@ fn pruned_tool_views_preserve_raw_facts_and_replay_through_summary_installation(
     }));
 
     // Keep a separate recent unit large enough to make the pruned tool batch
-    // selectable. A raw candidate would exceed the plan's pruned original size.
+    // selectable, and report 70% conversation usage to latch canonical pruning.
     append(
         &mut state,
         &mut history,
@@ -270,10 +266,22 @@ fn pruned_tool_views_preserve_raw_facts_and_replay_through_summary_installation(
             "tail",
             ModelPurpose::Conversation,
             &"tail ".repeat(15_000),
-            None,
+            Some(70_000),
             FinishReason::Stop,
         ),
     );
+    let pruned = wire(&mut state);
+    assert!(pruned.contains("middle pruned"));
+    assert!(pruned.contains(reference.locator.as_str()));
+    assert!(pruned.len() < unpruned.len() / 2);
+    let pruned_checkpoint = state.checkpoint().unwrap();
+    assert_eq!(
+        wire(&mut state.restored(&pruned_checkpoint).unwrap()),
+        pruned
+    );
+    let mut replay = cursor();
+    replay.ingest(ContextPage::Canonical(&history)).unwrap();
+    assert_eq!(wire(&mut replay), pruned);
     let planned = state
         .plan_compaction(
             &rsi_ai_protocol::LanguageRequestOptions::default(),
@@ -309,10 +317,12 @@ fn pruned_tool_views_preserve_raw_facts_and_replay_through_summary_installation(
     assert!(state.summary_installed(&EffectId::new("pruned-summary").unwrap()));
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&history)).unwrap();
-    assert_eq!(wire(&replay), wire(&state));
+    assert_eq!(wire(&mut replay), wire(&mut state));
+    let expected_wire = wire(&mut state);
+    let restored_checkpoint = state.checkpoint().unwrap();
     assert_eq!(
-        wire(&state.restored(&state.checkpoint().unwrap()).unwrap()),
-        wire(&state)
+        wire(&mut state.restored(&restored_checkpoint).unwrap()),
+        expected_wire
     );
 }
 
@@ -343,6 +353,7 @@ fn pressure_without_selectable_history_is_optional_but_forced_pressure_is_a_limi
         state
             .build(
                 rsi_ai_protocol::LanguageRequestOptions::default(),
+                &ModelRef::new("deployment", "model").unwrap(),
                 &profile()
             )
             .is_ok()
@@ -447,6 +458,7 @@ fn quoted_summary_requests_fit_the_protocol_and_make_progress_through_large_hist
             state
                 .build(
                     rsi_ai_protocol::LanguageRequestOptions::default(),
+                    &ModelRef::new("deployment", "model").unwrap(),
                     &profile()
                 )
                 .is_ok()
@@ -455,7 +467,7 @@ fn quoted_summary_requests_fit_the_protocol_and_make_progress_through_large_hist
         for page in history.chunks(128) {
             replay.ingest(ContextPage::Canonical(page)).unwrap();
         }
-        assert_eq!(wire(&replay), wire(&state));
+        assert_eq!(wire(&mut replay), wire(&mut state));
     }
 }
 
@@ -581,7 +593,7 @@ fn a_child_summary_consumes_parent_usage_until_new_conversation_usage_arrives() 
             .unwrap()
             .is_none()
     );
-    assert_eq!(wire(&child), wire(&replay));
+    assert_eq!(wire(&mut child), wire(&mut replay));
     append(
         &mut child,
         &mut own,
@@ -774,7 +786,7 @@ fn interrupted_tool_batches_are_protected_through_compaction_replay_and_fork() {
                 FinishReason::Stop,
             ),
         );
-        assert!(wire(&state).contains("missing-0"));
+        assert!(wire(&mut state).contains("missing-0"));
         let planned = state
             .plan_compaction(
                 &rsi_ai_protocol::LanguageRequestOptions::default(),
@@ -812,12 +824,12 @@ fn interrupted_tool_batches_are_protected_through_compaction_replay_and_fork() {
                 result: None,
             }],
         );
-        let expected = wire(&state);
+        let expected = wire(&mut state);
         assert!(expected.contains("missing-0") && expected.contains("missing-1"));
         assert_eq!(expected.contains("partial result"), result_index.is_some());
         let mut replay = cursor();
         replay.ingest(ContextPage::Canonical(&history)).unwrap();
-        assert_eq!(wire(&replay), expected);
+        assert_eq!(wire(&mut replay), expected);
         let mut fork = ModelContextState::open(
             Arc::new(DefaultContextBuilder::default()),
             fork_header("instructions", history.last().unwrap().seq(), 2),
@@ -829,7 +841,7 @@ fn interrupted_tool_batches_are_protected_through_compaction_replay_and_fork() {
             .unwrap();
         fork.ingest(ContextPage::ForkSeed(&history)).unwrap();
         fork.ingest(ContextPage::FinishSeed).unwrap();
-        assert_eq!(wire(&fork), expected);
+        assert_eq!(wire(&mut fork), expected);
     }
 }
 
@@ -906,7 +918,7 @@ fn missed_source_pressure_opportunity_does_not_poison_later_replay() {
     }
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&history)).unwrap();
-    assert_eq!(wire(&replay), wire(&state));
+    assert_eq!(wire(&mut replay), wire(&mut state));
 }
 
 #[test]
@@ -997,8 +1009,8 @@ fn encoded_plan_bound_keeps_long_identifier_history_recoverable() {
         assert!(installed >= 2);
         let mut replay = open();
         replay.ingest(ContextPage::Canonical(&history)).unwrap();
-        assert_eq!(wire(&replay), wire(&state));
-        assert!(wire(&state).contains("current task"));
+        assert_eq!(wire(&mut replay), wire(&mut state));
+        assert!(wire(&mut state).contains("current task"));
     }
 }
 pub(super) fn append(
@@ -1163,7 +1175,7 @@ fn explicit_region_replaces_only_its_selected_messages_across_replay() {
         ),
     );
     assert!(state.summary_installed(&EffectId::new("selected-region").unwrap()));
-    let projected = wire(&state);
+    let projected = wire(&mut state);
     assert!(!projected.contains("evidence evidence"));
     assert!(
         projected.find("older private task").unwrap()
@@ -1174,9 +1186,9 @@ fn explicit_region_replaces_only_its_selected_messages_across_replay() {
     );
     let mut restored = cursor();
     restored.ingest(ContextPage::Canonical(&facts)).unwrap();
-    assert_eq!(wire(&restored), projected);
-    let checkpoint = state.restored(&state.checkpoint().unwrap()).unwrap();
-    assert_eq!(wire(&checkpoint), projected);
+    assert_eq!(wire(&mut restored), projected);
+    let mut checkpoint = state.restored(&state.checkpoint().unwrap()).unwrap();
+    assert_eq!(wire(&mut checkpoint), projected);
     assert!(checkpoint.summary_installed(&EffectId::new("selected-region").unwrap()));
     append(
         &mut restored,
@@ -1232,7 +1244,7 @@ fn a_plugin_checkpoint_keeps_its_user_message_and_needs_no_model_attempt() {
     append(&mut state, &mut facts, vec![body]);
     assert_eq!(facts.len(), before + 1);
     assert!(state.summary_installed(&effect));
-    let view = wire(&state);
+    let view = wire(&mut state);
     assert!(view.contains(&serde_json::to_string(&message).unwrap()));
     assert!(!view.contains("evidence evidence"));
     assert!(
@@ -1248,11 +1260,11 @@ fn a_plugin_checkpoint_keeps_its_user_message_and_needs_no_model_attempt() {
         }),
         _ => false,
     }));
-    let restored = state.restored(&state.checkpoint().unwrap()).unwrap();
-    assert_eq!(wire(&restored), view);
+    let mut restored = state.restored(&state.checkpoint().unwrap()).unwrap();
+    assert_eq!(wire(&mut restored), view);
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&facts)).unwrap();
-    assert_eq!(wire(&replay), view);
+    assert_eq!(wire(&mut replay), view);
     let selected = state.plugin_region_view(1, 1).unwrap();
     let through_seq = facts.last().unwrap().seq();
     append(
@@ -1268,7 +1280,7 @@ fn a_plugin_checkpoint_keeps_its_user_message_and_needs_no_model_attempt() {
             }),
         }],
     );
-    assert_eq!(wire(&state), view);
+    assert_eq!(wire(&mut state), view);
     assert_ne!(state.plugin_region_view(1, 1).unwrap(), selected);
 }
 
@@ -1307,12 +1319,12 @@ fn a_model_reply_outside_the_region_during_summarization_prevents_installation()
     append(&mut state, &mut facts, summary);
     append(&mut state, &mut facts, vec![finished, settled]);
     assert!(!state.summary_installed(&EffectId::new("stale-region").unwrap()));
-    let view = wire(&state);
+    let view = wire(&mut state);
     assert!(view.contains("evidence evidence") && view.contains("new material outside"));
     assert!(!view.contains("outdated checkpoint"));
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&facts)).unwrap();
-    assert_eq!(wire(&replay), view);
+    assert_eq!(wire(&mut replay), view);
 }
 
 #[test]
@@ -1363,7 +1375,7 @@ fn region_keeps_a_pending_tool_outside_its_range() {
             result: None,
         }],
     );
-    let view = wire(&state);
+    let view = wire(&mut state);
     assert!(
         view.contains("Earlier checkpoint")
             && view.contains("partial result")
@@ -1371,7 +1383,7 @@ fn region_keeps_a_pending_tool_outside_its_range() {
     );
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&facts)).unwrap();
-    assert_eq!(wire(&replay), view);
+    assert_eq!(wire(&mut replay), view);
 }
 
 #[test]
@@ -1417,16 +1429,16 @@ fn region_replaces_a_previous_head_checkpoint_without_losing_its_source() {
             FinishReason::Stop,
         ),
     );
-    let view = wire(&state);
+    let view = wire(&mut state);
     assert!(view.contains("Shorter checkpoint") && view.contains("original task"));
     assert!(!view.contains("prior checkpoint"));
     assert_eq!(
-        wire(&state.restored(&state.checkpoint().unwrap()).unwrap()),
+        wire(&mut state.restored(&state.checkpoint().unwrap()).unwrap()),
         view
     );
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&facts)).unwrap();
-    assert_eq!(wire(&replay), view);
+    assert_eq!(wire(&mut replay), view);
 }
 
 #[test]
@@ -1470,7 +1482,7 @@ fn compacted_ranges_replay_the_same_positions_as_individual_units() {
                 FinishReason::Stop,
             ),
         );
-        assert_eq!(wire(&replay).contains("Retained checkpoint"), installs);
+        assert_eq!(wire(&mut replay).contains("Retained checkpoint"), installs);
     }
 }
 
@@ -1528,7 +1540,7 @@ fn manual_compaction_of_a_short_exchange_retains_the_answer_and_replays_the_summ
     );
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&facts)).unwrap();
-    for view in [&state, &replay] {
+    for view in [&mut state, &mut replay] {
         let messages = wire(view);
         assert!(messages.contains("short summary") && messages.contains("latest answer"));
         assert!(!messages.contains("early detail"));
@@ -1648,11 +1660,12 @@ fn plan(state: &ModelContextState) -> ContextCompactionPlan {
     assert_eq!(planned.request.settings().max_output_tokens(), Some(8192));
     planned.plan
 }
-fn wire(state: &ModelContextState) -> String {
+fn wire(state: &mut ModelContextState) -> String {
     serde_json::to_string(
         &state
             .build(
                 rsi_ai_protocol::LanguageRequestOptions::default(),
+                &ModelRef::new("deployment", "model").unwrap(),
                 &profile(),
             )
             .unwrap(),
@@ -1696,7 +1709,7 @@ fn pressure_uses_only_matching_successful_usage_and_never_guesses_first_call() {
 #[test]
 fn only_finished_installs_and_summary_usage_does_not_retrigger_pressure() {
     let (mut state, mut history, _) = history(Some(80_000));
-    let original = wire(&state);
+    let original = wire(&mut state);
     let frozen = plan(&state);
     let mut bodies = model_bodies(
         "current",
@@ -1709,11 +1722,11 @@ fn only_finished_installs_and_summary_usage_does_not_retrigger_pressure() {
     let finished = bodies.pop().unwrap();
     append(&mut state, &mut history, bodies);
     assert!(!state.summary_installed(&EffectId::new("summary").unwrap()));
-    assert_eq!(wire(&state), original);
+    assert_eq!(wire(&mut state), original);
     assert!(state.checkpoint().is_err());
     append(&mut state, &mut history, vec![finished]);
     assert!(state.summary_installed(&EffectId::new("summary").unwrap()));
-    let compacted = wire(&state);
+    let compacted = wire(&mut state);
     assert!(compacted.len() < original.len());
     assert!(compacted.contains("original task"));
     assert!(compacted.contains("instructions"));
@@ -1733,10 +1746,10 @@ fn only_finished_installs_and_summary_usage_does_not_retrigger_pressure() {
     let checkpoint = state.checkpoint().unwrap();
     let mut restored = cursor();
     restored.restore(&checkpoint).unwrap();
-    assert_eq!(wire(&restored), compacted);
+    assert_eq!(wire(&mut restored), compacted);
     let mut replayed = cursor();
     replayed.ingest(ContextPage::Canonical(&history)).unwrap();
-    assert_eq!(wire(&replayed), compacted);
+    assert_eq!(wire(&mut replayed), compacted);
 }
 
 #[test]
@@ -1776,7 +1789,7 @@ fn active_turn_summary_keeps_its_frozen_source_prefix_as_summary_facts_advance()
         .unwrap()
         .through_seq;
     assert_eq!(through, facts.last().unwrap().seq());
-    let original = wire(&state);
+    let original = wire(&mut state);
     let mut summary = model_bodies(
         "active",
         "summary",
@@ -1789,7 +1802,7 @@ fn active_turn_summary_keeps_its_frozen_source_prefix_as_summary_facts_advance()
     append(&mut state, &mut facts, summary);
     assert!(facts.last().unwrap().seq() > through);
     assert_eq!(
-        wire(&state),
+        wire(&mut state),
         original,
         "summary Facts advance the source without changing the input view"
     );
@@ -1797,8 +1810,8 @@ fn active_turn_summary_keeps_its_frozen_source_prefix_as_summary_facts_advance()
     assert!(state.summary_installed(&EffectId::new("summary").unwrap()));
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&facts)).unwrap();
-    assert_eq!(wire(&replay), wire(&state));
-    assert!(wire(&state).contains("protected task"));
+    assert_eq!(wire(&mut replay), wire(&mut state));
+    assert!(wire(&mut state).contains("protected task"));
 }
 
 #[test]
@@ -1814,7 +1827,7 @@ fn invalid_stale_and_unsupported_summaries_are_inert_without_becoming_assistant_
         "foreign_prior",
     ] {
         let (mut state, mut history, _) = history(None);
-        let original = wire(&state);
+        let original = wire(&mut state);
         let mut frozen = plan(&state);
         let mut text = "INTERNAL SECRET SUMMARY".to_owned();
         let mut reason = FinishReason::Stop;
@@ -1852,7 +1865,7 @@ fn invalid_stale_and_unsupported_summaries_are_inert_without_becoming_assistant_
             !state.summary_installed(&EffectId::new("summary").unwrap()),
             "{mode}"
         );
-        assert_eq!(wire(&state), original, "{mode}");
+        assert_eq!(wire(&mut state), original, "{mode}");
     }
 }
 
@@ -1959,12 +1972,12 @@ fn assert_fork_summary_visibility(
         child.ingest(ContextPage::ForkSeed(&selected)).unwrap();
         child.ingest(ContextPage::FinishSeed).unwrap();
         assert_eq!(
-            wire(&child).contains("private summary of all earlier work"),
+            wire(&mut child).contains("private summary of all earlier work"),
             reused
         );
-        assert!(wire(&child).contains("original task"));
+        assert!(wire(&mut child).contains("original task"));
         if !reused {
-            assert!(!wire(&child).contains("older private task"));
+            assert!(!wire(&mut child).contains("older private task"));
         }
     }
 }
@@ -2046,11 +2059,12 @@ fn long_lived_turns(replace_instructions: bool) {
         state
             .build(
                 rsi_ai_protocol::LanguageRequestOptions::default(),
+                &ModelRef::new("deployment", "model").unwrap(),
                 &profile(),
             )
             .unwrap();
         if replace_instructions {
-            assert!(wire(&state).contains(&format!("Active instruction version {index}.")));
+            assert!(wire(&mut state).contains(&format!("Active instruction version {index}.")));
         }
         append(
             &mut state,
@@ -2065,12 +2079,13 @@ fn long_lived_turns(replace_instructions: bool) {
     assert!(summaries > 3);
     let checkpoint = state.checkpoint().unwrap();
     assert!(checkpoint.len() < 160 * 1024);
-    assert_eq!(wire(&state.restored(&checkpoint).unwrap()), wire(&state));
+    let expected_wire = wire(&mut state);
+    assert_eq!(wire(&mut state.restored(&checkpoint).unwrap()), expected_wire);
     let mut replay = cursor();
     for page in history.chunks(128) {
         replay.ingest(ContextPage::Canonical(page)).unwrap();
     }
-    assert_eq!(wire(&state), wire(&replay));
+    assert_eq!(wire(&mut state), wire(&mut replay));
 }
 
 #[test]
@@ -2146,7 +2161,7 @@ fn check_instruction_supersession(tombstone: bool) {
         ),
     );
     assert!(state.summary_installed(&EffectId::new("summary").unwrap()));
-    let request = wire(&state);
+    let request = wire(&mut state);
     assert!(!request.contains("SUPERSEDED_WORKSPACE"));
     for expected in [
         "KEEP_OTHER_SOURCE",
@@ -2292,7 +2307,7 @@ fn fork_checks_prior_chain_after_transitive_bindings_are_released() {
             .unwrap();
         child.ingest(ContextPage::ForkSeed(&selected)).unwrap();
         child.ingest(ContextPage::FinishSeed).unwrap();
-        assert_eq!(wire(&child).contains("TRANSITIVE_PRIVATE_SUMMARY"), reuse);
+        assert_eq!(wire(&mut child).contains("TRANSITIVE_PRIVATE_SUMMARY"), reuse);
     }
 }
 
@@ -2397,8 +2412,8 @@ fn live_unfinished_batch_checkpoint_restores_before_supersession() {
     .collect::<Vec<_>>();
     state.ingest(ContextPage::Canonical(&marker)).unwrap();
     restored.ingest(ContextPage::Canonical(&marker)).unwrap();
-    assert_eq!(wire(&restored), wire(&state));
-    assert!(wire(&restored).contains("newer input superseded"));
+    assert_eq!(wire(&mut restored), wire(&mut state));
+    assert!(wire(&mut restored).contains("newer input superseded"));
 }
 
 #[test]
@@ -2457,6 +2472,7 @@ fn superseded_live_calls_have_prompt_only_outcomes_and_stable_replay() {
     let request = state
         .build(
             rsi_ai_protocol::LanguageRequestOptions::default(),
+            &ModelRef::new("deployment", "model").unwrap(),
             &profile(),
         )
         .unwrap();
@@ -2490,10 +2506,12 @@ fn superseded_live_calls_have_prompt_only_outcomes_and_stable_replay() {
     );
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&history)).unwrap();
-    assert_eq!(wire(&replay), wire(&state));
+    assert_eq!(wire(&mut replay), wire(&mut state));
+    let expected_wire = wire(&mut state);
+    let restored_checkpoint = state.checkpoint().unwrap();
     assert_eq!(
-        wire(&state.restored(&state.checkpoint().unwrap()).unwrap()),
-        wire(&state)
+        wire(&mut state.restored(&restored_checkpoint).unwrap()),
+        expected_wire
     );
     assert!(matches!(
         state.plan_compaction(
@@ -2545,11 +2563,11 @@ fn terminal_started_call_reports_unknown_outcome_without_fabricating_a_result_fa
     let mut state = cursor();
     let mut history = Vec::new();
     append(&mut state, &mut history, bodies);
-    let projected = wire(&state);
+    let projected = wire(&mut state);
     assert!(projected.contains("outcome is unknown"));
     assert!(projected.contains("before it was started"));
     assert_eq!(
-        wire(&state.restored(&state.checkpoint().unwrap()).unwrap()),
+        wire(&mut state.restored(&state.checkpoint().unwrap()).unwrap()),
         projected
     );
     assert!(
@@ -2591,7 +2609,7 @@ fn emission_pressure_respects_ai_message_limit_above_configured_default() {
         if count <= rsi_ai_protocol::MAX_MESSAGES {
             assert_eq!(
                 state
-                    .build(options.clone(), &profile())
+                    .build(options.clone(), &model, &profile())
                     .unwrap()
                     .messages()
                     .len(),
@@ -2599,7 +2617,7 @@ fn emission_pressure_respects_ai_message_limit_above_configured_default() {
             );
         } else {
             assert_eq!(
-                state.build(options.clone(), &profile()),
+                state.build(options.clone(), &model, &profile()),
                 Err(ContextError::TooLarge)
             );
             let planned = planned.unwrap();
@@ -2618,7 +2636,7 @@ fn emission_pressure_respects_ai_message_limit_above_configured_default() {
             assert!(state.summary_installed(&EffectId::new("summary-emission").unwrap()));
             assert!(
                 state
-                    .build(options.clone(), &profile())
+                    .build(options.clone(), &model, &profile())
                     .unwrap()
                     .messages()
                     .len()
@@ -2636,7 +2654,7 @@ fn bounded_partial_summaries_remain_replayable_until_the_request_fits() {
         let mut state = ModelContextState::open(
             Arc::new(DefaultContextBuilder::default()),
             header(""),
-            ContextLimits::new(4096, 32 * 1024 * 1024).unwrap(),
+            ContextLimits::new(256, 32 * 1024 * 1024).unwrap(),
             rsi_agent_context::ContextBudget::default(),
         )
         .unwrap();
@@ -2675,17 +2693,17 @@ fn bounded_partial_summaries_remain_replayable_until_the_request_fits() {
             state = state.restored(&state.checkpoint().unwrap()).unwrap();
             if batch == 0 {
                 assert_eq!(
-                    state.build(options.clone(), &profile()),
+                    state.build(options.clone(), &model, &profile()),
                     Err(ContextError::TooLarge)
                 );
             } else {
                 assert!(
                     state
-                        .build(options.clone(), &profile())
+                        .build(options.clone(), &model, &profile())
                         .unwrap()
                         .messages()
                         .len()
-                        <= rsi_ai_protocol::MAX_MESSAGES
+                        <= 256
                 );
             }
         }
@@ -2751,7 +2769,7 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
     )
     .unwrap();
     assert_eq!(
-        state.build(options.clone(), &profile()),
+        state.build(options.clone(), &model, &profile()),
         Err(ContextError::TooLarge)
     );
     let planned = state
@@ -2780,7 +2798,7 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
         ),
     );
     assert!(state.summary_installed(&EffectId::new("catalog-summary").unwrap()));
-    let built = state.build(options.clone(), &profile()).unwrap();
+    let built = state.build(options.clone(), &model, &profile()).unwrap();
     assert!(built.canonical_bytes().unwrap().len() <= rsi_ai_protocol::MAX_REQUEST_BYTES);
     let mut replay = ModelContextState::open(
         Arc::new(DefaultContextBuilder::default()),
@@ -2791,7 +2809,7 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
     .unwrap();
     replay.ingest(ContextPage::Canonical(&history)).unwrap();
     let rebuilt = replay
-        .build(LanguageRequestOptions::default(), &profile())
+        .build(LanguageRequestOptions::default(), &model, &profile())
         .unwrap();
     assert_eq!(rebuilt.messages(), built.messages());
 }
@@ -2986,7 +3004,7 @@ fn program_provenance_survives_compaction_remap_checkpoint_and_canonical_replay(
         .unwrap()
         .unwrap();
     let request = serde_json::to_string(plan.request.messages()).unwrap();
-    assert!(wire(&state).contains("CURATED_RESULT"));
+    assert!(wire(&mut state).contains("CURATED_RESULT"));
     assert_eq!(plan.plan.selections[0].first, 0);
     assert_eq!(
         plan.plan.selections[0].count, 1,
@@ -3006,15 +3024,17 @@ fn program_provenance_survives_compaction_remap_checkpoint_and_canonical_replay(
         ),
     );
     assert!(state.summary_installed(&EffectId::new("program-summary").unwrap()));
+    let current_wire = wire(&mut state);
+    let restored_checkpoint = state.checkpoint().unwrap();
     assert_eq!(
-        wire(&state),
-        wire(&state.restored(&state.checkpoint().unwrap()).unwrap())
+        current_wire,
+        wire(&mut state.restored(&restored_checkpoint).unwrap())
     );
     let mut replay = cursor();
     replay.ingest(ContextPage::Canonical(&history)).unwrap();
-    assert_eq!(wire(&state), wire(&replay));
-    assert!(wire(&state).contains("CURATED_RESULT"));
-    assert!(!wire(&state).contains("HIDDEN_INTERNAL_VALUE"));
+    assert_eq!(wire(&mut state), wire(&mut replay));
+    assert!(wire(&mut state).contains("CURATED_RESULT"));
+    assert!(!wire(&mut state).contains("HIDDEN_INTERNAL_VALUE"));
     assert!(history.iter().any(|fact| {
         serde_json::to_string(fact.as_ref())
             .unwrap()
@@ -3038,7 +3058,8 @@ fn protected_input_that_fits_can_refuse_retained_partial_output() {
         vec![accepted("current", "original task")],
     );
     let options = rsi_ai_protocol::LanguageRequestOptions::default();
-    let before = state.build(options.clone(), &profile()).unwrap();
+    let model = ModelRef::new("deployment", "model").unwrap();
+    let before = state.build(options.clone(), &model, &profile()).unwrap();
     assert_eq!(before.messages().len(), 2);
     append(
         &mut state,
@@ -3053,7 +3074,7 @@ fn protected_input_that_fits_can_refuse_retained_partial_output() {
         ),
     );
     assert!(matches!(
-        state.build(options.clone(), &profile()),
+        state.build(options.clone(), &model, &profile()),
         Err(ContextError::TooLarge)
     ));
     assert!(matches!(
@@ -3235,16 +3256,16 @@ fn equal_turn_ids_keep_source_bindings_through_compaction_checkpoint_and_replay(
         ),
     );
     assert!(child.summary_installed(&EffectId::new("summary").unwrap()));
-    let expected = wire(&child);
+    let expected = wire(&mut child);
     assert!(expected.contains("Both sources summarized."));
     assert!(expected.contains("LOCAL_INPUT"));
     assert_eq!(
-        wire(&child.restored(&child.checkpoint().unwrap()).unwrap()),
+        wire(&mut child.restored(&child.checkpoint().unwrap()).unwrap()),
         expected
     );
     let mut replay = open();
     replay.ingest(ContextPage::Canonical(&own)).unwrap();
-    assert_eq!(wire(&replay), expected);
+    assert_eq!(wire(&mut replay), expected);
 }
 
 fn same_id_parent() -> Vec<Arc<SessionFact>> {
@@ -3266,4 +3287,297 @@ fn same_id_parent() -> Vec<Arc<SessionFact>> {
     });
     append(&mut source, &mut parent, bodies);
     parent
+}
+
+fn completed_tool_batch_with_text(tool_text: &str) -> Vec<SessionFactBody> {
+    let mut bodies = partial_tool_batch(Some(0));
+    let SessionFactBody::ToolResult { result, .. } = bodies.last_mut().unwrap() else {
+        panic!("expected ToolResult");
+    };
+    *result = ToolResult::new(json!({"output": tool_text}), vec![], false).unwrap();
+    let mut second = bodies.last().unwrap().clone();
+    let SessionFactBody::ToolResult {
+        identity,
+        effect_id,
+        result: second_res,
+        ..
+    } = &mut second
+    else {
+        panic!("expected ToolResult");
+    };
+    *identity = ToolResultIdentity::new("owner", "second", "missing-1", "b".repeat(64)).unwrap();
+    *effect_id = EffectId::new("second").unwrap();
+    *second_res = ToolResult::new(json!({"ok": true}), vec![], false).unwrap();
+    bodies.extend(tool_lifecycle(&second));
+    bodies.push(second);
+    bodies
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Verifies 70%/80% hysteresis, non-oscillation across replay, 1M-window Expanded fidelity, emission-limit transition latch, serializer byte prefix identity, and v24/v25 checkpoint refusal together."
+)]
+fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_and_refuses_legacy_checkpoints()
+{
+    use rsi_agent_context::ContextPreparation;
+
+    // 1. Controlled 3-turn byte-identical serializer prefix below 70% pressure,
+    //    followed by 71k -> 63k -> 73k non-oscillation across live, checkpoint, and cold replay.
+    let model = ModelRef::new("deployment", "model").unwrap();
+    let alt_model = ModelRef::new("deployment", "other-model").unwrap();
+    let options = rsi_ai_protocol::LanguageRequestOptions::default();
+    let prof = profile(); // window 100k, default reserve 1k => W = 99k, 70% = 69,300, 80% = 79,200
+
+    let mut state = cursor();
+    let mut history = Vec::new();
+    let big_tool_text = format!("PREFIX_HEAD_{}_PREFIX_TAIL", "a".repeat(20_000));
+    let mut t1_bodies = completed_tool_batch_with_text(&big_tool_text);
+    t1_bodies.extend(model_bodies(
+        "interrupted",
+        "t1-answer",
+        ModelPurpose::Conversation,
+        "Turn 1 answer.",
+        Some(18_000),
+        FinishReason::Stop,
+    ));
+    t1_bodies.push(SessionFactBody::TurnTerminal {
+        turn_id: TurnId::new("interrupted").unwrap(),
+        outcome: TurnOutcome::Completed,
+        result: None,
+    });
+    t1_bodies.push(accepted("turn-2", "Follow-up 2"));
+    append(&mut state, &mut history, t1_bodies);
+
+    let ContextPreparation::Request(req_t2) = state
+        .prepare(options.clone(), &model, &prof)
+        .unwrap()
+    else {
+        panic!("expected ordinary request below 70%");
+    };
+    let req_t2_json = serde_json::to_string(req_t2.messages()).unwrap();
+    assert!(!req_t2_json.contains("middle pruned"));
+    assert!(req_t2_json.contains(&big_tool_text));
+    // Prefix through Turn 1's settled messages (everything before "Follow-up 2").
+    let t1_settled_prefix = serde_json::to_vec(&req_t2.messages()[..req_t2.messages().len() - 1]).unwrap();
+
+    append(
+        &mut state,
+        &mut history,
+        vec![
+            model_bodies(
+                "turn-2",
+                "t2-answer",
+                ModelPurpose::Conversation,
+                "Turn 2 answer.",
+                Some(24_000),
+                FinishReason::Stop,
+            ),
+            vec![
+                SessionFactBody::TurnTerminal {
+                    turn_id: TurnId::new("turn-2").unwrap(),
+                    outcome: TurnOutcome::Completed,
+                    result: None,
+                },
+                accepted("turn-3", "Follow-up 3"),
+            ],
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    );
+    let ContextPreparation::Request(req_t3) = state
+        .prepare(options.clone(), &model, &prof)
+        .unwrap()
+    else {
+        panic!("expected ordinary request on Turn 3");
+    };
+    assert_eq!(
+        serde_json::to_vec(&req_t3.messages()[..req_t2.messages().len() - 1]).unwrap(),
+        t1_settled_prefix,
+        "Turn 3 shared prefix must remain byte-for-byte identical to Turn 2 for KV-cache reuse"
+    );
+
+    // 71k (>= 69,300, < 79,200) latches CanonicalPruned without triggering 80% compaction.
+    append(
+        &mut state,
+        &mut history,
+        model_bodies(
+            "turn-3",
+            "t3-71k",
+            ModelPurpose::Conversation,
+            "Reached 71k.",
+            Some(71_000),
+            FinishReason::Stop,
+        ),
+    );
+    let ContextPreparation::Request(req_71k) = state
+        .prepare(options.clone(), &model, &prof)
+        .unwrap()
+    else {
+        panic!("71k must latch pruning without triggering 80% compaction");
+    };
+    assert!(serde_json::to_string(req_71k.messages()).unwrap().contains("middle pruned"));
+
+    // Subsequent 63k (< 70%) after pruning shrinks prompt MUST NOT unlatch or oscillate,
+    // including across checkpoint restore and cold Fact replay without checkpoints!
+    append(
+        &mut state,
+        &mut history,
+        model_bodies(
+            "turn-3",
+            "t3-63k",
+            ModelPurpose::Conversation,
+            "Shrank to 63k.",
+            Some(63_000),
+            FinishReason::Stop,
+        ),
+    );
+    let ContextPreparation::Request(req_after_63k) = state
+        .prepare(options.clone(), &model, &prof)
+        .unwrap()
+    else {
+        panic!("expected latched request at 63k");
+    };
+    let latched_wire = serde_json::to_string(req_after_63k.messages()).unwrap();
+    assert!(latched_wire.contains("middle pruned"));
+
+    let v26_ckpt = state.checkpoint().unwrap();
+    let mut restored = state.restored(&v26_ckpt).unwrap();
+    let ContextPreparation::Request(restored_req) = restored
+        .prepare(options.clone(), &model, &prof)
+        .unwrap()
+    else {
+        panic!("expected latched restored request");
+    };
+    assert_eq!(serde_json::to_string(restored_req.messages()).unwrap(), latched_wire);
+
+    let mut cold_replay = cursor();
+    cold_replay.ingest(ContextPage::Canonical(&history)).unwrap();
+    let ContextPreparation::Request(replayed_req) = cold_replay
+        .prepare(options.clone(), &model, &prof)
+        .unwrap()
+    else {
+        panic!("expected latched cold-replayed request");
+    };
+    assert_eq!(serde_json::to_string(replayed_req.messages()).unwrap(), latched_wire);
+
+    // Switching ModelRef resets the latch (since raw bytes < 4 MiB and usage for alt_model is absent).
+    let ContextPreparation::Request(alt_req) = state
+        .prepare(options.clone(), &alt_model, &prof)
+        .unwrap()
+    else {
+        panic!("expected Expanded request after switching ModelRef");
+    };
+    assert!(!serde_json::to_string(alt_req.messages()).unwrap().contains("middle pruned"));
+
+    // 2. v24 and v25 checkpoints are cleanly refused without mutating the live cursor.
+    let magic = b"rsi-agent-model-context-v7\0";
+    let meta_len = u32::from_le_bytes(v26_ckpt[magic.len()..magic.len() + 4].try_into().unwrap()) as usize;
+    let payload_offset = magic.len() + 4 + meta_len;
+    let mut payload_json: serde_json::Value = serde_json::from_slice(&v26_ckpt[payload_offset..]).unwrap();
+    assert_eq!(payload_json["version"], 26);
+    let pos_before = state.position();
+    for legacy_version in [24_u32, 25_u32] {
+        payload_json["version"] = json!(legacy_version);
+        let mut legacy_envelope = v26_ckpt[..payload_offset].to_vec();
+        legacy_envelope.extend_from_slice(&serde_json::to_vec(&payload_json).unwrap());
+        assert!(state.restore(&legacy_envelope).is_err());
+        assert_eq!(state.position(), pos_before);
+    }
+
+    // 3. 1M-window model at ~4.5 MiB (> max_bytes / 2 = 4 MiB) keeps Expanded when reported usage < 70%,
+    //    whereas missing usage at >= 4 MiB triggers the conservative byte fallback.
+    let million_profile = LanguageProfile::new(
+        1_000_000,
+        4_096,
+        32_768,
+        ToolDialect::Responses,
+        true,
+        ImageToolResultCapability::No,
+        vec![],
+    )
+    .unwrap();
+    let huge_tool_text = "b".repeat(3_800_000);
+    let second_text = "d".repeat(900_000);
+    for (reported_tokens, expect_pruned) in [(Some(200_000), false), (None, true)] {
+        let mut big_state = cursor();
+        let mut big_history = Vec::new();
+        let mut bodies = completed_tool_batch_with_text(&huge_tool_text);
+        bodies.extend(model_bodies(
+            "interrupted",
+            "big-done",
+            ModelPurpose::Conversation,
+            "Processed blob.",
+            reported_tokens,
+            FinishReason::Stop,
+        ));
+        bodies.push(SessionFactBody::TurnTerminal {
+            turn_id: TurnId::new("interrupted").unwrap(),
+            outcome: TurnOutcome::Completed,
+            result: None,
+        });
+        bodies.push(accepted("next", &second_text));
+        append(&mut big_state, &mut big_history, bodies);
+        assert!(
+            big_state.raw_pressure().unwrap().bytes > ContextLimits::default().max_bytes / 2,
+            "retained bytes must exceed half of retention_limits.max_bytes (4 MiB)"
+        );
+        let ContextPreparation::Request(req) = big_state
+            .prepare(options.clone(), &model, &million_profile)
+            .unwrap()
+        else {
+            panic!("expected request without summary");
+        };
+        assert_eq!(
+            serde_json::to_string(req.messages()).unwrap().contains("middle pruned"),
+            expect_pruned,
+            "reported_tokens={reported_tokens:?}"
+        );
+    }
+
+    // 4. Transition fallback when Expanded exceeds emission_limits: latches and emits CanonicalPruned without summary.
+    let tight_limits = ContextLimits::new(64, 80_000).unwrap();
+    let mut transition_state = ModelContextState::open(
+        Arc::new(DefaultContextBuilder::default()),
+        header("instructions"),
+        tight_limits,
+        rsi_agent_context::ContextBudget::default(),
+    )
+    .unwrap();
+    let mut transition_history = Vec::new();
+    let medium_tool_text = "c".repeat(45_000);
+    let mut bodies = completed_tool_batch_with_text(&medium_tool_text);
+    bodies.extend(model_bodies(
+        "interrupted",
+        "med-done",
+        ModelPurpose::Conversation,
+        "Done.",
+        Some(10_000),
+        FinishReason::Stop,
+    ));
+    bodies.push(SessionFactBody::TurnTerminal {
+        turn_id: TurnId::new("interrupted").unwrap(),
+        outcome: TurnOutcome::Completed,
+        result: None,
+    });
+    bodies.push(accepted("next", &"u".repeat(40_000)));
+    append(&mut transition_state, &mut transition_history, bodies);
+    // Reported usage (10k < 69.3k) starts in Expanded (~86 KB > 80 KB max_bytes),
+    // which triggers the transition latch and emits CanonicalPruned (~46 KB <= 80 KB) without a summary!
+    let ContextPreparation::Request(transition_req) = transition_state
+        .prepare(options.clone(), &model, &prof)
+        .unwrap()
+    else {
+        panic!("CanonicalPruned fits emission_limits without needing a summary");
+    };
+    assert!(serde_json::to_string(transition_req.messages()).unwrap().contains("middle pruned"));
+    // Subsequent call after shrinking or checkpointing remains latched!
+    let ContextPreparation::Request(subsequent_req) = transition_state
+        .prepare(options, &model, &prof)
+        .unwrap()
+    else {
+        panic!("expected latched request");
+    };
+    assert!(serde_json::to_string(subsequent_req.messages()).unwrap().contains("middle pruned"));
 }

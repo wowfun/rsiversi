@@ -6,6 +6,12 @@ use rsi_ai_protocol::{Message, MessageContent, MessageRole};
 use std::{borrow::Cow, collections::BTreeMap};
 pub(crate) type ProjectedTurns<'a> = BTreeMap<&'a TurnKey, Cow<'a, [Message]>>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PruneMode {
+    CanonicalPruned,
+    Expanded,
+}
+
 const THRESHOLD: usize = 8192;
 const HEAD: usize = 4096;
 const TAIL: usize = 1024;
@@ -87,6 +93,7 @@ pub(super) fn shapes(
 }
 
 pub(crate) fn project<'a, 'b>(
+    mode: PruneMode,
     turns: impl IntoIterator<Item = (&'a TurnKey, &'a [Message], &'b crate::outcomes::Batches)>,
 ) -> Result<ProjectedTurns<'a>> {
     let mut tool_units = Vec::new();
@@ -105,7 +112,9 @@ pub(crate) fn project<'a, 'b>(
         projected.insert(id, Cow::Borrowed(messages));
     }
     for (turn, unit, batches) in tool_units {
-        let prune = unit.complete && Some((turn, unit.first)) != latest;
+        let prune = mode == PruneMode::CanonicalPruned
+            && unit.complete
+            && Some((turn, unit.first)) != latest;
         let messages = projected.get_mut(turn).expect("captured Turn");
         for index in unit.first + 1..unit.first + unit.count {
             let spills = match messages[index].content() {
@@ -231,6 +240,7 @@ mod tests {
     ) -> Result<ProjectedTurns<'a>> {
         let batches = crate::outcomes::Batches::new();
         super::project(
+            PruneMode::CanonicalPruned,
             turns
                 .into_iter()
                 .map(|(id, messages)| (id, messages, &batches)),

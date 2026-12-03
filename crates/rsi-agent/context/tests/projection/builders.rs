@@ -82,11 +82,12 @@ impl ModelContextCursor for WrongPosition {
         self.0.ingest(page)
     }
     fn build(
-        &self,
+        &mut self,
         options: rsi_ai_protocol::LanguageRequestOptions,
+        model: &rsi_ai_protocol::ModelRef,
         profile: &rsi_ai_protocol::LanguageProfile,
     ) -> rsi_agent_context::Result<rsi_ai_protocol::LanguageRequest> {
-        self.0.build(options, profile)
+        self.0.build(options, model, profile)
     }
     fn checkpoint(&self) -> rsi_agent_context::Result<rsi_api_protocol::RetainedBytes> {
         self.0.checkpoint()
@@ -275,10 +276,12 @@ fn selected_builder_matches_fold_and_restores_only_its_bound_cache() {
     )
     .unwrap();
     fold.apply(&history).unwrap();
+    let model = ModelRef::new("deployment", "model").unwrap();
     assert_eq!(
         state
             .build(
                 rsi_ai_protocol::LanguageRequestOptions::default(),
+                &model,
                 &super::compaction::profile()
             )
             .unwrap(),
@@ -299,12 +302,14 @@ fn selected_builder_matches_fold_and_restores_only_its_bound_cache() {
         restored
             .build(
                 rsi_ai_protocol::LanguageRequestOptions::default(),
+                &model,
                 &super::compaction::profile()
             )
             .unwrap(),
         state
             .build(
                 rsi_ai_protocol::LanguageRequestOptions::default(),
+                &model,
                 &super::compaction::profile()
             )
             .unwrap()
@@ -393,11 +398,13 @@ fn selected_cursor_retains_claim_holes_and_fork_seed_ownership() {
         0,
         "seed advanced child prefix"
     );
+    let model = ModelRef::new("deployment", "model").unwrap();
     assert!(
         serde_json::to_string(
             &child
                 .build(
                     rsi_ai_protocol::LanguageRequestOptions::default(),
+                    &model,
                     &super::compaction::profile()
                 )
                 .unwrap()
@@ -445,10 +452,12 @@ fn shared_context_pressure_precedes_copy_and_keeps_parked_state_and_restore_sour
     let checkpoint = state.checkpoint().unwrap();
     let position = state.position();
     let retained = budget.used();
+    let model = ModelRef::new("deployment", "model").unwrap();
     let hold = budget.reserve(budget.maximum() - retained).unwrap();
     assert!(matches!(
         state.build(
             rsi_ai_protocol::LanguageRequestOptions::default(),
+            &model,
             &super::compaction::profile()
         ),
         Err(rsi_agent_context::ContextError::Capacity)
@@ -463,6 +472,7 @@ fn shared_context_pressure_precedes_copy_and_keeps_parked_state_and_restore_sour
     let request = state
         .build(
             rsi_ai_protocol::LanguageRequestOptions::default(),
+            &model,
             &super::compaction::profile(),
         )
         .unwrap();

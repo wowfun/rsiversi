@@ -134,7 +134,7 @@ fn full_builder_preserves_projected_messages_without_a_third_full_copy() {
     let first_ingest = ALLOCATED.load(Ordering::Relaxed);
     state.ingest(ContextPage::Canonical(&facts[..12])).unwrap();
     let first_allocated = ALLOCATED.load(Ordering::Relaxed) - first_ingest;
-    assert_preparation_allocations(&state);
+    assert_preparation_allocations(&mut state);
     let remaining_ingest = ALLOCATED.load(Ordering::Relaxed);
     state.ingest(ContextPage::Canonical(&facts[12..])).unwrap();
     let ingest_bytes = first_allocated + (ALLOCATED.load(Ordering::Relaxed) - remaining_ingest);
@@ -183,10 +183,10 @@ fn assert_checkpoint_contract(bytes: &[u8]) {
     let metadata_len = u32::from_le_bytes(bytes[prefix..prefix + 4].try_into().unwrap()) as usize;
     let metadata: serde_json::Value =
         serde_json::from_slice(&bytes[prefix + 4..prefix + 4 + metadata_len]).unwrap();
-    assert_eq!(metadata["builder"]["semantic_version"], "2.18.0");
+    assert_eq!(metadata["builder"]["semantic_version"], "2.19.0");
     let payload = &bytes[prefix + 4 + metadata_len..];
     let decoded: serde_json::Value = serde_json::from_slice(payload).unwrap();
-    assert_eq!(decoded["version"], 25);
+    assert_eq!(decoded["version"], 26);
     assert!(decoded.get("omitted_turns").is_none());
     assert!(decoded["semantic"].is_object());
     assert!(decoded["semantic"].get("last_region").is_none());
@@ -213,7 +213,7 @@ fn assert_checkpoint_contract(bytes: &[u8]) {
     }
 }
 
-fn assert_preparation_allocations(state: &ModelContextState) {
+fn assert_preparation_allocations(state: &mut ModelContextState) {
     let options = rsi_ai_protocol::LanguageRequestOptions::default();
     let model = ModelRef::new("fixture", "model").unwrap();
     let profile = profile();
@@ -224,7 +224,7 @@ fn assert_preparation_allocations(state: &ModelContextState) {
             .unwrap()
             .is_none()
     );
-    let separate = state.build(options.clone(), &profile).unwrap();
+    let separate = state.build(options.clone(), &model, &profile).unwrap();
     let separate_bytes = ALLOCATED.load(Ordering::Relaxed) - start;
     let start = ALLOCATED.load(Ordering::Relaxed);
     let rsi_agent_context::ContextPreparation::Request(prepared) =

@@ -113,11 +113,15 @@ impl History {
                 .unwrap(),
         });
     }
-    fn wire(&self) -> String {
+    fn wire(&mut self) -> String {
         serde_json::to_string(
             &self
                 .state
-                .build(LanguageRequestOptions::default(), &profile())
+                .build(
+                    LanguageRequestOptions::default(),
+                    &ModelRef::new("fixture", "model").unwrap(),
+                    &profile(),
+                )
                 .unwrap(),
         )
         .unwrap()
@@ -357,38 +361,48 @@ async fn spill_survives_pruning_compaction_source_and_restart_then_expires_expli
         .unwrap();
     child.ingest(ContextPage::ForkSeed(&history.facts)).unwrap();
     child.ingest(ContextPage::FinishSeed).unwrap();
+    let model = ModelRef::new("fixture", "model").unwrap();
     assert!(
         serde_json::to_string(
             &child
-                .build(LanguageRequestOptions::default(), &profile())
+                .build(LanguageRequestOptions::default(), &model, &profile())
                 .unwrap()
         )
         .unwrap()
         .contains(reference.locator.as_str())
     );
     history.accept("current", "Continue");
+    let expanded = history.wire();
+    assert!(!expanded.contains("middle pruned"));
+    assert!(expanded.contains(reference.locator.as_str()));
+
+    let mut recent_events = text_events("recent ".repeat(15_000));
+    let finished = recent_events.pop().unwrap();
+    recent_events.push(LanguageEvent::Usage {
+        usage: rsi_ai_protocol::TokenUsage::new(70_000, 0, None, None, None).unwrap(),
+    });
+    recent_events.push(finished);
+    history.model(
+        "current",
+        "recent",
+        ModelPurpose::Conversation,
+        recent_events,
+    );
     let pruned = history.wire();
     assert!(pruned.contains("middle pruned"));
     assert!(pruned.contains(reference.locator.as_str()));
-    let restored = history
+    let mut restored = history
         .state
         .restored(&history.state.checkpoint().unwrap())
         .unwrap();
     assert_eq!(
         serde_json::to_string(
             &restored
-                .build(LanguageRequestOptions::default(), &profile())
+                .build(LanguageRequestOptions::default(), &model, &profile())
                 .unwrap()
         )
         .unwrap(),
         pruned
-    );
-
-    history.model(
-        "current",
-        "recent",
-        ModelPurpose::Conversation,
-        text_events("recent ".repeat(15_000)),
     );
     let planned = history
         .state

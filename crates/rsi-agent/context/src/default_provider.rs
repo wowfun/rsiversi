@@ -21,7 +21,7 @@ impl Default for DefaultContextBuilder {
         Self {
             identity: ContextBuilderIdentity::new(
                 "rsi.agent.context.default",
-                "2.18.0",
+                "2.19.0",
                 hex::encode(Sha256::digest(b"null")),
             )
             .expect("static builder identity is valid"),
@@ -89,25 +89,12 @@ impl ModelContextCursor for DefaultCursor {
         }
     }
     fn build(
-        &self,
+        &mut self,
         options: LanguageRequestOptions,
+        model: &rsi_ai_protocol::ModelRef,
         profile: &LanguageProfile,
     ) -> Result<LanguageRequest> {
-        profile
-            .validate_output_cap(options.settings())
-            .map_err(|error| crate::ContextError::Invalid(error.to_string()))?;
-        let mut credit = self.fold.projection_credit(options.encoded_weight())?;
-        let request = self
-            .fold
-            .request_messages(self.fold.retention_limits, &options)?;
-        let request = crate::emission::project_tool_images(
-            request,
-            options,
-            profile,
-            self.fold.retention_limits,
-        )?;
-        credit.resize(request.encoded_weight())?;
-        Ok(request.with_retention(credit))
+        self.fold.build_request(options, model, profile)
     }
     fn plan_compaction(
         &self,
@@ -121,7 +108,7 @@ impl ModelContextCursor for DefaultCursor {
             .plan_compaction(options, model, profile, force, shrink)
     }
     fn prepare(
-        &self,
+        &mut self,
         options: LanguageRequestOptions,
         model: &rsi_ai_protocol::ModelRef,
         profile: &LanguageProfile,

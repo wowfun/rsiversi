@@ -419,8 +419,14 @@ async fn nested_program_calls_bind_frozen_catalog_parent_and_ordinals_and_stay_o
         vec![],
     )
     .unwrap();
+    let model =
+        rsi_agent_session_protocol::ModelSelection::baseline(fold.header().settings()).model;
     let request = fold
-        .build(rsi_ai_protocol::LanguageRequestOptions::default(), &profile)
+        .build(
+            rsi_ai_protocol::LanguageRequestOptions::default(),
+            &model,
+            &profile,
+        )
         .unwrap();
     let visible = serde_json::to_string(request.messages()).unwrap();
     assert!(visible.contains("CURATED_FINAL"));
@@ -429,7 +435,11 @@ async fn nested_program_calls_bind_frozen_catalog_parent_and_ordinals_and_stay_o
     assert_eq!(
         request,
         restored
-            .build(rsi_ai_protocol::LanguageRequestOptions::default(), &profile)
+            .build(
+                rsi_ai_protocol::LanguageRequestOptions::default(),
+                &model,
+                &profile,
+            )
             .unwrap()
     );
     drop(executor);

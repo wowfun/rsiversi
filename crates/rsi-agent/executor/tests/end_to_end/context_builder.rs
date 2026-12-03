@@ -84,12 +84,13 @@ impl ModelContextCursor for SelectedCursor {
         self.inner.ingest(page)
     }
     fn build(
-        &self,
+        &mut self,
         options: rsi_ai_protocol::LanguageRequestOptions,
+        model: &rsi_ai_protocol::ModelRef,
         profile: &rsi_ai_protocol::LanguageProfile,
     ) -> rsi_agent_context::Result<LanguageRequest> {
         self.events.lock().unwrap().push("build");
-        let original = self.inner.build(options.clone(), profile)?;
+        let original = self.inner.build(options.clone(), model, profile)?;
         let mut credit = self
             .budget
             .reserve(original.encoded_weight() * 2 + self.marker.len() * 6 + 1024)?;

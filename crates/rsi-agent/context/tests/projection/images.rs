@@ -95,13 +95,14 @@ fn maximum_image_result_keeps_every_image_and_spill_notice_after_restore() {
     )
     .unwrap();
     state.ingest(ContextPage::Canonical(&source)).unwrap();
-    let restored = state.restored(&state.checkpoint().unwrap()).unwrap();
+    let mut restored = state.restored(&state.checkpoint().unwrap()).unwrap();
+    let model = ModelRef::new("deployment", "model").unwrap();
     let profile = profile(ImageToolResultCapability::Yes(
         ImageToolResultMode::FunctionOutput,
     ));
-    for state in [&state, &restored] {
+    for state in [&mut state, &mut restored] {
         let request = state
-            .build(LanguageRequestOptions::default(), &profile)
+            .build(LanguageRequestOptions::default(), &model, &profile)
             .unwrap();
         let content = request
             .messages()
@@ -137,18 +138,19 @@ fn tool_images_follow_each_target_without_changing_facts_checkpoint_or_fork() {
     .unwrap();
     state.ingest(ContextPage::Canonical(&source)).unwrap();
     let checkpoint = state.checkpoint().unwrap();
+    let model = ModelRef::new("deployment", "model").unwrap();
     let yes = profile(ImageToolResultCapability::Yes(
         ImageToolResultMode::FunctionOutput,
     ));
     let rich = state
-        .build(LanguageRequestOptions::default(), &yes)
+        .build(LanguageRequestOptions::default(), &model, &yes)
         .unwrap();
     for capability in [
         ImageToolResultCapability::No,
         ImageToolResultCapability::Unknown,
     ] {
         let request = state
-            .build(LanguageRequestOptions::default(), &profile(capability))
+            .build(LanguageRequestOptions::default(), &model, &profile(capability))
             .unwrap();
         let [
             MessageContent::ToolResult {
@@ -171,14 +173,14 @@ fn tool_images_follow_each_target_without_changing_facts_checkpoint_or_fork() {
     }
     assert_eq!(
         state
-            .build(LanguageRequestOptions::default(), &yes)
+            .build(LanguageRequestOptions::default(), &model, &yes)
             .unwrap(),
         rich
     );
-    let restored = state.restored(&checkpoint).unwrap();
+    let mut restored = state.restored(&checkpoint).unwrap();
     assert_eq!(
         restored
-            .build(LanguageRequestOptions::default(), &yes)
+            .build(LanguageRequestOptions::default(), &model, &yes)
             .unwrap(),
         rich
     );
@@ -200,13 +202,14 @@ fn tool_images_follow_each_target_without_changing_facts_checkpoint_or_fork() {
     child.ingest(ContextPage::FinishSeed).unwrap();
     assert_eq!(
         child
-            .build(LanguageRequestOptions::default(), &yes)
+            .build(LanguageRequestOptions::default(), &model, &yes)
             .unwrap(),
         rich
     );
     let text = child
         .build(
             LanguageRequestOptions::default(),
+            &model,
             &profile(ImageToolResultCapability::No),
         )
         .unwrap();
@@ -263,7 +266,7 @@ fn installed_image_history_summary_survives_cold_restore_and_profile_switching()
         )
         .unwrap()
         .unwrap();
-    state.build(options.clone(), &no).unwrap();
+    state.build(options.clone(), &model, &no).unwrap();
     let textual = state
         .plan_compaction(
             &options,
@@ -299,12 +302,12 @@ fn installed_image_history_summary_survives_cold_restore_and_profile_switching()
     )
     .unwrap();
     replay.ingest(ContextPage::Canonical(&history)).unwrap();
-    for restored in [state.restored(&checkpoint).unwrap(), replay] {
+    for mut restored in [state.restored(&checkpoint).unwrap(), replay] {
         assert!(restored.summary_installed(&effect));
         for profile in [&yes, &no] {
             assert_eq!(
-                restored.build(options.clone(), profile).unwrap(),
-                state.build(options.clone(), profile).unwrap()
+                restored.build(options.clone(), &model, profile).unwrap(),
+                state.build(options.clone(), &model, profile).unwrap()
             );
         }
         assert_eq!(restored.checkpoint().unwrap(), checkpoint);
