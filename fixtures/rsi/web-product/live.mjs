@@ -20,6 +20,7 @@ assert(['chromium','firefox'].includes(browserName),'Unknown live browser');
 const browser=await ({chromium,firefox})[browserName].launch(launchBrowserOptions());let service,page;
 const errors=[],networkFailures=[];let omittedNetworkFailures=0;const started=Date.now();
 const modelStream = {pages:0, binary_bytes:0};
+const startup = {calls:0, settings_detail_reads:0};
 try {
   service=await startService({binary,assets:process.env.RSI_WEB_ASSETS,report,deepseekKey:key,networkProxy:process.env.RSI_LIVE_PROXY,configure:async({config})=>{
     await writeFile(join(config,'settings.json'),JSON.stringify({'rsi.agent':{output_budgets:[{model:{deployment:'live-deepseek',model:process.env.RSI_LIVE_MODEL},max_output_tokens:limits.default_output_reserve_tokens}]}}));
@@ -27,6 +28,18 @@ try {
   }});
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:980}});
   page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
+  let settingsOpened = false;
+  const observeStartup = path => {
+    if (settingsOpened || !path.startsWith('/api/v2/')) return;
+    startup.calls++;
+    if (/\/(?:providers\/read|provider-credentials\/status|configuration\/plugins)\//.test(path)) startup.settings_detail_reads++;
+  };
+  page.on('request', request => observeStartup(new URL(request.url()).pathname));
+  page.on('websocket', socket => socket.on('framesent', ({payload}) => {
+    if (!settingsOpened && Buffer.isBuffer(payload) && payload[0] === MuxFrameKind.OpenCall) {
+      observeStartup(JSON.parse(Buffer.from(decodeMuxFrame(payload).jsonBytes).toString()).path);
+    }
+  }));
   page.on('websocket', socket => socket.on('framereceived', ({payload}) => {
     if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.StreamItem) return;
     const frame = decodeMuxFrame(payload);
@@ -46,6 +59,9 @@ try {
   await picker.locator('input[name="directory"]').fill(service.workspace);
   await picker.locator('button[type="submit"]').click();
   await picker.waitFor({state:'detached'});
+  settingsOpened = true;
+  assert(startup.calls > 0);
+  assert.equal(startup.settings_detail_reads, 0);
   await page.locator('[data-action="open-settings"]').click();
   await page.locator('#rsi-prov-family').selectOption('deepseek');
   await page.locator('#rsi-prov-deployment').fill('live-deepseek');
@@ -123,6 +139,22 @@ try {
   await page.screenshot({path:join(report,'live-history.png'),fullPage:true});
   await query.press('Escape');
   await search.waitFor({state:'detached'});
+  await page.locator('[data-action="open-settings"]').click();
+  await page.locator('[data-settings-tab="plugins"]').click();
+  const inventory = page.locator('[data-section="host-plugins"]');
+  await inventory.waitFor({timeout:10000});
+  const historyPlugin = inventory.locator('.rsi-card-header').filter({hasText:'rsi.history.api'});
+  const nextPage = inventory.getByRole('button', {name:/^(Next page|下一页)$/});
+  while (!await historyPlugin.count() && await nextPage.count()) {
+    const previous = await inventory.getAttribute('data-offset');
+    await nextPage.click();
+    await page.locator(`[data-section="host-plugins"][data-offset="${previous}"]`).waitFor({state:'detached',timeout:5000});
+  }
+  await historyPlugin.first().scrollIntoViewIfNeeded({timeout:5000});
+  const historyInstance = await historyPlugin.first().innerText();
+  await page.screenshot({path:join(report,'live-host-plugins.png'),fullPage:true});
+  await page.keyboard.press('Escape');
+  await writeFile(join(report,'settings.json'),JSON.stringify({startup,host_history_plugin:historyInstance},null,2));
   await writeFile(join(report,'transcript.txt'),transcript);
   assert(await page.locator('.rsi-error-banner').isHidden());
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
