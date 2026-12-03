@@ -68,8 +68,11 @@
         return;
       }
       const servedOrigin = `${loc.protocol}//${loc.host}`;
-      const instanceId = loc.searchParams.get("instance") || "";
-      const nonce = loc.searchParams.get("nonce") || "";
+      const bootstrapParams = new URLSearchParams(
+        loc.hash.startsWith("#") ? loc.hash.slice(1) : loc.search,
+      );
+      const instanceId = bootstrapParams.get("instance") || "";
+      const nonce = bootstrapParams.get("nonce") || "";
       if (
         !/^[A-Za-z0-9._:-]{1,128}$/.test(instanceId) ||
         !/^[0-9a-f]{32,64}$/.test(nonce)

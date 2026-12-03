@@ -2118,6 +2118,12 @@ fn register_agent_ai_factories(
         UpdateMode::Replayable,
         rsi_ai_deepseek::DeepSeekFactory::default(),
     )?;
+    register(
+        builder,
+        "rsi.session.surfaces",
+        UpdateMode::RestartRequired,
+        rsi_session_surfaces::SessionSurfacesFactory,
+    )?;
     Ok(())
 }
 
@@ -2190,6 +2196,8 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<ImageRegistrarContract>()?;
     builder.register_local_contract::<SessionStoreContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionPurgeCleanupContract>()?;
+    builder.register_local_contract::<rsi_session_protocol::SessionRetirementCleanupContract>()?;
+    builder.register_local_contract::<rsi_session_surfaces::SessionSurfacesContract>()?;
 
     builder.register_local_contract::<rsi_agent_context::ContextBudgetContract>()?;
     builder.register_local_contract::<rsi_agent_references::ReferencesContract>()?;
@@ -2308,6 +2316,7 @@ fn base_fragment(
             "rsi.history",
             json!({"directory":paths.cache().join("history/v1")}),
         ),
+        ProfileEntry::new("rsi-session-surfaces", "rsi.session.surfaces", Value::Null),
         ProfileEntry::new("rsi-retrieval", "rsi.retrieval", Value::Null),
         ProfileEntry::new("rsi-retrieval-api", "rsi.retrieval.api", Value::Null),
         ProfileEntry::new("rsi-mcp-api", "rsi.mcp.api", Value::Null),
@@ -2909,6 +2918,7 @@ mod tests {
                 "rsi.acp.tools",
                 "rsi.history.tools",
                 "rsi.browser.tools",
+                "rsi.session.surfaces.tools",
                 "rsi.profile-leaves.tools",
                 "rsi.spill.policy",
             ]
@@ -2945,6 +2955,7 @@ mod tests {
                 "rsi.acp.tools",
                 "rsi.history.tools",
                 "rsi.browser.tools",
+                "rsi.session.surfaces.tools",
                 "rsi.spill.policy",
             ]
         );

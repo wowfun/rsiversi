@@ -28,7 +28,7 @@ Reconnecting observers send their `displayed_revision` and
 ## Opaque-origin `/plugin-sandbox.html` execution frames
 
 Ephemeral `sandbox_esm` [`SessionSurfaces`](../../../crates/rsi/session-surfaces/README.md)
-mount `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" src="/plugin-sandbox.html?instance=<id>&nonce=<128bit_hex>">`
+mount `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" src="/plugin-sandbox.html#instance=<id>&nonce=<128bit_hex>">`
 under `DocumentPolicy::SandboxLocal` (`Origin === "null"`, `connect-src 'none'`,
 `img-src data: blob:`). Because `window.parent.postMessage(..., exactOrigin)` into an
 opaque-origin frame fails target-origin matching unless `"*"` is used, bootstrap uses

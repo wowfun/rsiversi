@@ -139,6 +139,51 @@ impl SessionReads for StubSessionReads {
 
 #[test]
 fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
+    // 0. Verify `serde_json::from_value::<MountSurfaceRequest>` (exact path used by `ui_mount` ToolExecutor!)
+    //    accepts flattened `"kind": "declarative"` / `"sandbox_esm"` with defaulted `Button::value`,
+    //    while still rejecting unknown top-level fields via `SurfacePayload`'s `deny_unknown_fields`!
+    let json_decl: MountSurfaceRequest = serde_json::from_value(json!({
+        "surface_id": "release_checklist",
+        "slot": "right_dock_tab",
+        "kind": "declarative",
+        "view": {
+            "title": "Release Readiness",
+            "elements": [
+                { "kind": "field", "label": "Transport", "value": "/api/v2/mux TLS" },
+                { "kind": "input", "name": "env", "label": "Env", "value": "staging-eu" },
+                { "kind": "button", "action": "ship_note", "label": "Prefill Ship Note" }
+            ]
+        },
+        "actions": {
+            "ship_note": { "kind": "prefill_prompt", "template": "Ship to {{env}}" }
+        }
+    }))
+    .expect("serde_json::from_value must accept flattened declarative ui_mount request");
+    json_decl.validate().unwrap();
+
+    let json_sbx: MountSurfaceRequest = serde_json::from_value(json!({
+        "surface_id": "kv_cache_monitor",
+        "slot": "right_dock_tab",
+        "kind": "sandbox_esm",
+        "title": "KV Cache Monitor",
+        "capabilities": ["prefill_prompt"],
+        "props": { "hitRate": "94%" },
+        "module_js": "export function render(root) { root.textContent = 'ok'; }"
+    }))
+    .expect("serde_json::from_value must accept flattened sandbox_esm ui_mount request");
+    json_sbx.validate().unwrap();
+
+    assert!(
+        serde_json::from_value::<MountSurfaceRequest>(json!({
+            "surface_id": "bad",
+            "kind": "declarative",
+            "view": { "title": "T", "elements": [] },
+            "unexpected_top_field": true
+        }))
+        .is_err(),
+        "unknown top-level fields must still be rejected"
+    );
+
     let owner = Arc::new(SessionSurfaces::new());
     let s1 = SessionId::new("sess-1").unwrap();
     let eff1 = EffectId::new("eff-1").unwrap();

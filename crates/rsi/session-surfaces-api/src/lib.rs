@@ -121,8 +121,10 @@ pub enum SurfacePayload {
 }
 
 /// Input arguments for `ui_mount`.
+/// Note: unknown top-level fields are rejected by the flattened `SurfacePayload`
+/// (`#[serde(tag = "kind", deny_unknown_fields)]`) without triggering serde's
+/// `#[serde(flatten)]` + outer `deny_unknown_fields` deserializer incompatibility.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct MountSurfaceRequest {
     /// Session-unique surface identifier (`1..=128` ASCII `[A-Za-z0-9._-]`).
     pub surface_id: String,

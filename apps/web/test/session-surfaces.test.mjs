@@ -406,3 +406,79 @@ test("Declarative SessionSurfaces live observation, action interpolation, revisi
 
   app.dispose();
 });
+
+test("Draft session surface stream NotFound re-subscribes automatically once submitPrompt materializes durable session", async () => {
+  let materialized = false;
+  const surfaceSubscriptions = [];
+  const encoder = new TextEncoder();
+
+  const mockMux = {
+    connected: true,
+    hostEpoch: "epoch_draft",
+    deviceId: "dev_1",
+    onStatusChange() {
+      return () => {};
+    },
+    async connect() {},
+    close() {},
+    async callRaw(path) {
+      if (path.includes("/session/attach/")) {
+        return {
+          jsonBytes: encoder.encode(JSON.stringify({ session_id: "sess_draft_1" })),
+          binaryBytes: new Uint8Array(0),
+        };
+      }
+      return { jsonBytes: new Uint8Array(0), binaryBytes: new Uint8Array(0) };
+    },
+    async call(path) {
+      if (path.includes("/session/submit/")) {
+        materialized = true;
+        return {};
+      }
+      if (path.includes("/session/history/")) {
+        return { body: { facts: [], durable_fact_seq: 0 } };
+      }
+      return {};
+    },
+    subscribe(path, payload, handlers) {
+      if (path === `/api/v2/${SESSION_SURFACES_API}/session-surfaces/observe/1/stream`) {
+        const rec = { payload, handlers, closed: false };
+        surfaceSubscriptions.push(rec);
+        if (!materialized) {
+          handlers.onError?.(new Error("session_not_found"));
+        }
+        return () => {
+          rec.closed = true;
+        };
+      }
+      return () => {};
+    },
+  };
+
+  const controller = new WorkbenchController(mockMux);
+  await controller.selectSession("sess_draft_1", null);
+  assert.equal(surfaceSubscriptions.length, 1);
+
+  await controller.submitPrompt("Mount a live checklist");
+  assert.equal(surfaceSubscriptions.length, 2);
+
+  surfaceSubscriptions[1].handlers.onItem({
+    session_id: "sess_draft_1",
+    sequence: 1,
+    surfaces: [
+      {
+        surface_id: "first_turn_card",
+        revision: 1,
+        slot: "transcript_card",
+        payload: {
+          kind: "declarative",
+          view: { title: "First Turn Surface", elements: [{ kind: "text", text: "Mounted!" }] },
+          actions: {},
+        },
+      },
+    ],
+  });
+  assert.equal(controller.store.getSnapshot().liveSurfaces.length, 1);
+  assert.equal(controller.store.getSnapshot().liveSurfaces[0].surface_id, "first_turn_card");
+  controller.dispose();
+});

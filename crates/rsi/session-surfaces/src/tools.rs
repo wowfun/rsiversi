@@ -103,14 +103,40 @@ fn mount_schema() -> Value {
             "view": {
                 "type": "object",
                 "required": ["title", "elements"],
+                "description": "Declarative UiView (`title` + `elements` array where each element has `kind`: `text` {text}, `code` {text}, `field` {label, value}, `input` {name, label, value, multiline}, or `button` {action, label}).",
                 "properties": {
                     "title": { "type": "string" },
-                    "elements": { "type": "array", "items": { "type": "object" } }
+                    "elements": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["kind"],
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["text", "code", "field", "input", "button"] },
+                                "text": { "type": "string" },
+                                "label": { "type": "string" },
+                                "value": { "type": "string" },
+                                "name": { "type": "string" },
+                                "multiline": { "type": "boolean" },
+                                "action": { "type": "string" }
+                            }
+                        }
+                    }
                 }
             },
             "actions": {
                 "type": "object",
-                "description": "Named Host action bindings (`prefill_prompt`, `open_diff`, `copy_text`) referenced by `button` elements."
+                "description": "Map of action_name -> action spec (`{ kind: 'prefill_prompt', template }`, `{ kind: 'open_diff', path? }`, or `{ kind: 'copy_text', text }`) referenced by `button` elements.",
+                "additionalProperties": {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["prefill_prompt", "open_diff", "copy_text"] },
+                        "template": { "type": "string" },
+                        "path": { "type": "string" },
+                        "text": { "type": "string" }
+                    }
+                }
             },
             "title": {
                 "type": "string",

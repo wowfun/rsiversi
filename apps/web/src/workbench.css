@@ -737,11 +737,12 @@ body,
 }
 
 .rsi-surface-strip {
+  flex-shrink: 0;
   padding: 8px 16px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 42vh;
+  max-height: 36vh;
   overflow-y: auto;
   border-top: 1px solid var(--rsi-border);
   background: var(--rsi-surface-muted);

@@ -142,8 +142,10 @@ const DEFAULT_LABELS = {
 
 function completeHandshake(win, iframe) {
   const url = new URL(iframe.src, "http://127.0.0.1:8787");
-  const instanceId = url.searchParams.get("instance");
-  const nonce = url.searchParams.get("nonce");
+  assert.equal(url.search, "", "sandbox iframe src must use URL fragment so HttpServer asset GET succeeds");
+  const params = new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : url.search);
+  const instanceId = params.get("instance");
+  const nonce = params.get("nonce");
   iframe.dispatch("load");
   win.dispatchMessage({
     source: iframe.contentWindow,

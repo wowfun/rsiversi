@@ -377,7 +377,7 @@ export function mountSandboxEsmSurface(options: {
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.setAttribute("title", spec.title);
     iframe.dataset.sandboxInstance = instanceId;
-    iframe.src = `/plugin-sandbox.html?instance=${encodeURIComponent(instanceId)}&nonce=${encodeURIComponent(nonce)}`;
+    iframe.src = `/plugin-sandbox.html#instance=${encodeURIComponent(instanceId)}&nonce=${encodeURIComponent(nonce)}`;
 
     let loadCount = 0;
     iframe.addEventListener("load", () => {

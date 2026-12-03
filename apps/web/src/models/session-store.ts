@@ -623,6 +623,8 @@ export class WorkbenchController {
   #seenUserTurns = new Set<string>();
   #toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
   #sessionUnsubs: Array<() => void> = [];
+  #surfacesStreamOpen = false;
+  #durableTurnRunning = false;
   #terminal: ActiveTerminalBinding | null = null;
   #uncertainSubmission: UncertainSubmission | null = null;
   #uncertainModelCommand: { sessionId: string; requestId: string; selection: ModelSelectionWire } | null = null;
@@ -1156,6 +1158,7 @@ export class WorkbenchController {
 
   async selectSession(sessionId: string, headerKey: string | null = null): Promise<void> {
     const seq = ++this.#selectionSeq;
+    this.#durableTurnRunning = false;
     this.#disposeSessionStreams();
     const liveDecoder = new ModelLiveDecoder();
     const reconciler = new LiveTurnReconciler();
@@ -1257,6 +1260,11 @@ export class WorkbenchController {
                 void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
               }
               if (added.length > 0 || signals.sawTurnTerminal || signals.sawTurnAccepted) {
+                if (signals.sawTurnTerminal) {
+                  this.#durableTurnRunning = false;
+                } else if (signals.sawTurnAccepted) {
+                  this.#durableTurnRunning = true;
+                }
                 this.store.setState(s => {
                   const existingIds = new Set(s.entries.map(e => e.id));
                   const filtered = s.entries.filter(
@@ -1265,18 +1273,19 @@ export class WorkbenchController {
                       !(e.id.startsWith("optimistic-") && added.some(a => a.role === "user")),
                   );
                   const fresh = added.filter(a => !existingIds.has(a.id));
-                  const running = signals.sawTurnTerminal
-                    ? false
-                    : signals.sawTurnAccepted
-                      ? true
-                      : s.activeSessionRunning;
                   return {
                     ...s,
-                    activeSessionRunning: running,
+                    activeSessionRunning: this.#durableTurnRunning,
                     entries: [...filtered, ...fresh],
                   };
                 });
                 this.#syncReconciledLiveEntries(false, reconciler);
+                if (added.some(e => e.historicalSurface) || signals.sawTurnTerminal) {
+                  this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
+                  if (!this.#surfacesStreamOpen) {
+                    void this.refreshSessionSurfaces(sessionId, resolvedHeaderKey, seq);
+                  }
+                }
                 if (signals.sawTurnTerminal) {
                   void this.refreshRecentSessions();
                 }
@@ -1289,28 +1298,55 @@ export class WorkbenchController {
           },
         },
       );
-      const unsubSurfaces = this.mux.subscribe<SessionSurfacesSnapshotWire | { body: SessionSurfacesSnapshotWire }>(
-        `/api/v2/${SESSION_SURFACES_API}/session-surfaces/observe/1/stream`,
-        target,
-        {
-          onItem: wrapper => {
-            if (seq !== this.#selectionSeq) return;
-            const snap = ((wrapper as { body?: SessionSurfacesSnapshotWire })?.body ??
-              wrapper) as SessionSurfacesSnapshotWire;
-            if (Array.isArray(snap?.surfaces)) {
-              this.store.setState(s => ({ ...s, liveSurfaces: snap.surfaces }));
-            }
-          },
-          onError: () => {
-            if (seq !== this.#selectionSeq) return;
-            this.store.setState(s => (s.liveSurfaces.length === 0 ? s : { ...s, liveSurfaces: [] }));
-          },
-        },
-      );
-      this.#sessionUnsubs.push(unsubModel, unsubObserve, unsubSurfaces);
+      this.#sessionUnsubs.push(unsubModel, unsubObserve);
+      this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
     } else if (resolvedHeaderKey) {
       void this.refreshSessionSurfaces(sessionId, resolvedHeaderKey, seq);
     }
+  }
+
+  #ensureSurfacesSubscription(
+    sessionId: string,
+    headerKey: string | null,
+    seq: number,
+  ): void {
+    if (
+      seq !== this.#selectionSeq ||
+      !headerKey ||
+      !this.mux.connected ||
+      this.#surfacesStreamOpen
+    ) {
+      return;
+    }
+    this.#surfacesStreamOpen = true;
+    const unsubSurfaces = this.mux.subscribe<
+      SessionSurfacesSnapshotWire | { body: SessionSurfacesSnapshotWire }
+    >(
+      `/api/v2/${SESSION_SURFACES_API}/session-surfaces/observe/1/stream`,
+      { session_id: sessionId, header_key: headerKey },
+      {
+        onItem: wrapper => {
+          if (seq !== this.#selectionSeq) return;
+          const snap = ((wrapper as { body?: SessionSurfacesSnapshotWire })?.body ??
+            wrapper) as SessionSurfacesSnapshotWire;
+          if (Array.isArray(snap?.surfaces)) {
+            this.store.setState(s => ({ ...s, liveSurfaces: snap.surfaces }));
+          }
+        },
+        onError: () => {
+          if (seq !== this.#selectionSeq) return;
+          this.#surfacesStreamOpen = false;
+          this.store.setState(s =>
+            s.liveSurfaces.length === 0 ? s : { ...s, liveSurfaces: [] },
+          );
+        },
+        onEnd: () => {
+          if (seq !== this.#selectionSeq) return;
+          this.#surfacesStreamOpen = false;
+        },
+      },
+    );
+    this.#sessionUnsubs.push(unsubSurfaces);
   }
 
   async loadSessionHistory(
@@ -1485,7 +1521,7 @@ export class WorkbenchController {
       }));
       return {
         ...s,
-        activeSessionRunning: isStreaming || liveEntries.length > 0 || s.activeSessionRunning,
+        activeSessionRunning: this.#durableTurnRunning || isStreaming || liveEntries.length > 0,
         entries: [...durableOnly, ...liveEntries],
       };
     });
@@ -1537,6 +1573,7 @@ export class WorkbenchController {
     }
 
     const optimisticId = `optimistic-${messageId}`;
+    this.#durableTurnRunning = true;
     this.store.setState(s => ({
       ...s,
       activeSessionRunning: true,
@@ -1578,6 +1615,9 @@ export class WorkbenchController {
       const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
       if (updatedHeaderKey && updatedHeaderKey !== activeHeaderKey) {
         await this.selectSession(activeSessionId, updatedHeaderKey);
+      } else {
+        const effectiveKey = updatedHeaderKey ?? activeHeaderKey;
+        this.#ensureSurfacesSubscription(activeSessionId, effectiveKey, this.#selectionSeq);
       }
       void this.refreshRecentSessions();
       return {};
@@ -1615,6 +1655,7 @@ export class WorkbenchController {
         this.#uncertainSubmission = null;
       }
 
+      this.#durableTurnRunning = false;
       this.store.setState(s => ({
         ...s,
         activeSessionRunning: false,
@@ -1637,6 +1678,7 @@ export class WorkbenchController {
           reason: "user",
         },
       });
+      this.#durableTurnRunning = false;
       this.store.setState(s => ({ ...s, activeSessionRunning: false }));
     } catch (err) {
       this.store.setState(s => ({
@@ -2750,6 +2792,7 @@ export class WorkbenchController {
   }
 
   #disposeSessionStreams(): void {
+    this.#surfacesStreamOpen = false;
     for (const unsub of this.#sessionUnsubs) {
       unsub();
     }

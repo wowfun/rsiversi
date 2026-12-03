@@ -83,8 +83,10 @@ pub enum UiElement {
         /// Human label.
         label: String,
         /// Initial text.
+        #[serde(default)]
         value: String,
         /// Allow hard newlines.
+        #[serde(default)]
         multiline: bool,
     },
     /// Bundle-local named action; registry binds its target before presentation.
@@ -94,6 +96,7 @@ pub enum UiElement {
         /// Human label.
         label: String,
         /// Bounded explicit business payload.
+        #[serde(default)]
         value: Value,
     },
 }
