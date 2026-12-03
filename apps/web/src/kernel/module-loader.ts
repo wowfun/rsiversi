@@ -14,7 +14,7 @@ export interface WebBootModuleEntry {
   abi: WebModuleAbi;
   entry_url: string;
   entry_sha256: string;
-  module_digest?: string;
+  module_digest: string;
   style_urls: string[];
   config?: unknown;
 }
@@ -84,10 +84,7 @@ export function readBootManifestFromDocument(doc: Document = document): WebBootM
 
 interface LoadedModuleRecord {
   abi: WebModuleAbi;
-  entryUrl: string;
-  entrySha256: string;
-  moduleDigest: string | null;
-  styleUrls: string[];
+  moduleDigest: string;
   styleKeys: string[];
   generationId: string;
   dispose?: ModuleDisposeFn;
@@ -100,17 +97,10 @@ interface CandidateActivation {
   previousCjsValue: unknown;
 }
 
+const HEX_64_RE = /^[0-9a-f]{64}$/;
+
 function isUnchangedModule(prevMod: LoadedModuleRecord, nextMod: WebBootModuleEntry): boolean {
-  if (nextMod.abi !== prevMod.abi) return false;
-  if (nextMod.module_digest && prevMod.moduleDigest) {
-    return nextMod.module_digest === prevMod.moduleDigest;
-  }
-  return (
-    nextMod.entry_url === prevMod.entryUrl &&
-    nextMod.entry_sha256 === prevMod.entrySha256 &&
-    nextMod.style_urls.length === prevMod.styleUrls.length &&
-    nextMod.style_urls.every((url, idx) => url === prevMod.styleUrls[idx])
-  );
+  return nextMod.abi === prevMod.abi && nextMod.module_digest === prevMod.moduleDigest;
 }
 
 export class GovernedModuleLoader {
@@ -205,6 +195,9 @@ export class GovernedModuleLoader {
       if (!seenIds.add(mod.id)) {
         throw new Error(`Duplicate module id '${mod.id}' in boot manifest`);
       }
+      if (typeof mod.module_digest !== "string" || !HEX_64_RE.test(mod.module_digest)) {
+        throw new Error(`Invalid or missing v5 module_digest for '${mod.id}'`);
+      }
     }
 
     const prevRevision = this.state.getSnapshot().revision;
@@ -259,10 +252,7 @@ export class GovernedModuleLoader {
 
         const candidateRecord: LoadedModuleRecord = {
           abi: mod.abi,
-          entryUrl: mod.entry_url,
-          entrySha256: mod.entry_sha256,
-          moduleDigest: mod.module_digest ?? null,
-          styleUrls: [...mod.style_urls],
+          moduleDigest: mod.module_digest,
           styleKeys,
           generationId,
         };

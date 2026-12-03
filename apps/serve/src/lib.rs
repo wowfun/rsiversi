@@ -206,7 +206,9 @@ impl PluginFactory for ServeFactory {
                     None,
                     false,
                     lifetime.child_token(),
-                ) {
+                )
+                .await
+                {
                     Ok(Some(handler)) => {
                         module_graph = Some(handler.graph_owner());
                         let in_proc = rsi_api_http::ApplicationUpstream::in_process(

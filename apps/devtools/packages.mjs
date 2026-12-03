@@ -152,25 +152,34 @@ export async function webRequirements() {
   return [...requirements.values()].sort((a,b) => a.name.localeCompare(b.name));
 }
 
-async function inspectPayloadTree(treePath) {
-  const bytes = await readFile(treePath);
-  if (bytes.length < 12 || bytes.subarray(0, 8).toString('ascii') !== 'RSITREE1')
-    throw new Error('Invalid Web workbench payload tree magic');
-  const headerLen = bytes.readUInt32LE(8);
-  const indexEnd = 12 + headerLen;
-  if (indexEnd > bytes.length) throw new Error('Invalid Web workbench payload tree header');
-  const header = JSON.parse(bytes.subarray(12, indexEnd).toString('utf8'));
-  if (header?.format !== 1 || !Array.isArray(header.files) || header.files.length < 1)
-    throw new Error('Invalid Web workbench payload tree entries');
-  let expected = indexEnd;
-  for (const file of header.files) {
-    if (!fields(file, ['path', 'bytes', 'digest', 'executable']) || !portable(file.path) || !digest(file.digest))
-      throw new Error(`Invalid Web workbench payload entry: ${file?.path}`);
-    expected += file.bytes;
+async function collectRegularTree(rootDir, currentDir, prefix, copies) {
+  const entries = (await readdir(currentDir)).sort();
+  for (const name of entries) {
+    if (name.startsWith('.')) continue;
+    const fullPath = join(currentDir, name);
+    const info = await lstat(fullPath);
+    if (info.isSymbolicLink()) {
+      throw new Error(`Web bundle cannot contain symlinks: ${fullPath}`);
+    }
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (info.isDirectory()) {
+      await collectRegularTree(rootDir, fullPath, rel, copies);
+    } else if (info.isFile()) {
+      copies.push([fullPath, `workbench/${rel}`, false]);
+      if (copies.length > 4096) throw new Error('Invalid Web bundle: exceeds 4096 files');
+    } else {
+      throw new Error(`Invalid Web bundle entry: ${fullPath}`);
+    }
   }
-  if (expected !== bytes.length) throw new Error('Web workbench payload tree length mismatch');
-  return hash(bytes.subarray(0, indexEnd));
 }
+
+const requiredWebLauncherFiles = [
+  'index.html',
+  'app.js',
+  'launcher.css',
+  'plugin-sandbox.html',
+  'logo.svg',
+];
 
 export async function assemble(kind, output, input, uninstaller) {
   if (!['core','web','desktop','ssh-helper'].includes(kind) || !isAbsolute(output) || !isAbsolute(input))
@@ -185,23 +194,40 @@ export async function assemble(kind, output, input, uninstaller) {
     dependencies:[],files:[],exports:{},requires:[]};
   const copies = [];
   if (kind === 'web') {
-    if (!(await lstat(input)).isDirectory()) throw new Error('Web input must be a directory');
-    const names = (await readdir(input)).sort();
-    if (names.length > 4096 || !names.includes('rsi-build.json')) throw new Error('Invalid Web bundle');
-    let workbenchIndexDigest = null;
-    for (const name of names) {
-      if (name === 'workbench.tree') {
-        workbenchIndexDigest = await inspectPayloadTree(join(input, name));
-        copies.push([join(input, name), 'workbench.tree', false]);
-        continue;
-      }
-      copies.push([join(input,name), `assets/${name}`, false]);
+    const inputStat = await lstat(input);
+    if (!inputStat.isDirectory() || inputStat.isSymbolicLink()) {
+      throw new Error('Web input must be a regular directory');
     }
-    if (!workbenchIndexDigest) {
+    const names = (await readdir(input)).sort();
+    if (names.length > 4096) throw new Error('Invalid Web bundle');
+    for (const reqFile of requiredWebLauncherFiles) {
+      if (!names.includes(reqFile)) {
+        throw new Error(`Invalid Web bundle: missing launcher file ${reqFile}`);
+      }
+    }
+    if (!names.includes('document')) {
       throw new Error('Invalid Web bundle: missing workbench runtime assets');
     }
+    const docRoot = join(input, 'document');
+    const docStat = await lstat(docRoot);
+    if (!docStat.isDirectory() || docStat.isSymbolicLink()) {
+      throw new Error('Invalid Web bundle: document must be a regular directory');
+    }
+    for (const name of names) {
+      if (name === 'document' || name.startsWith('.')) continue;
+      const fullPath = join(input, name);
+      const info = await lstat(fullPath);
+      if (!info.isFile() || info.isSymbolicLink()) {
+        throw new Error(`Invalid Web bundle root entry: ${name}`);
+      }
+      copies.push([fullPath, `assets/${name}`, false]);
+    }
+    await collectRegularTree(docRoot, docRoot, '', copies);
+    if (!copies.some(([, dest]) => dest === 'workbench/index.html')) {
+      throw new Error('Invalid Web bundle: missing workbench runtime index.html');
+    }
     manifest.exports.web = {kind:'web_assets',path:'assets'};
-    manifest.exports.workbench = {kind:'payload_tree',path:'workbench.tree',index_digest:workbenchIndexDigest};
+    manifest.exports.workbench = {kind:'web_assets',path:'workbench'};
     manifest.requires = await webRequirements();
   } else {
     const filename = `${kind === 'core' ? 'rsi' : `rsi-${kind}`}${process.platform === 'win32' ? '.exe' : ''}`;

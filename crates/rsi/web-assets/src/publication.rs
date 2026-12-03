@@ -27,6 +27,9 @@ pub enum AssetError {
     /// Current/candidate/retiring ownership or shared byte admission is full.
     #[error("renderer publication capacity exhausted")]
     Capacity,
+    /// All retiring `WebModuleGraph` generation slots are currently leased by active clients.
+    #[error("retiring Web asset generations are all leased")]
+    RetiringGenerationsFull,
     /// The expected current generation or candidate no longer matches.
     #[error("renderer publication changed")]
     Conflict,

@@ -8,7 +8,7 @@ leased `web-assets/observe-modules/1` / `web-assets/commit-modules/1` offers
 over `/api/v2/mux` thereafter.
 
 Only `HostProfileDocument`-enabled `web_module` exports enter the leased module
-graph under immutable `/document/modules/<revision>/<package>/<file>` URLs
+graph under immutable `/document/modules/<module_digest>/<package>/<file>` URLs
 (`abi: "rsi-esm-v1"` or synchronous `abi: "rsi-cjs-v1"` with 3-argument CommonJS
 `factory(require, module, module.exports)` support). `GovernedModuleLoader`
 serializes `applyBootManifest` transitions in a FIFO queue, preserves already

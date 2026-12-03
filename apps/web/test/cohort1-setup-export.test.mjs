@@ -65,13 +65,14 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
       revision: "r1",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 6 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 7 },
       modules: [
         {
           id: "dyn-plugin",
           abi: "rsi-esm-v1",
           entry_url: dataUrl,
-          entry_sha256: "stamp-1",
+          entry_sha256: "a".repeat(64),
+          module_digest: "b".repeat(64),
           style_urls: [],
           config: { label: "Run Live Tool" },
         },
@@ -90,7 +91,7 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
       revision: "r2",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 6 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 7 },
       modules: [],
     },
     () => {
@@ -636,21 +637,17 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   const bridgeCalls = [];
   const validToken = "a1".repeat(32);
   globalThis.window = {
-    __RSI_DESKTOP__: true,
-    __TAURI_INTERNALS__: {
-      invoke: async (cmd, args) => {
-        assert.equal(cmd, "rsi_bridge");
-        const parsed = JSON.parse(args.payload);
-        assert.deepEqual(parsed.protocol, { name: "rsi.desktop.bridge", version: 6 });
-        bridgeCalls.push(parsed.operation);
-        if (parsed.operation.kind === "export_open") {
-          return { token: validToken };
-        }
-        if (parsed.operation.kind === "export_finish") {
-          return { filename: "sess_exp.json", bytes: String(b1.length + b2.length) };
-        }
-        return null;
-      },
+    __RSI_DESKTOP_INVOKE__: async rawPayload => {
+      const parsed = JSON.parse(rawPayload);
+      assert.deepEqual(parsed.protocol, { name: "rsi.desktop.bridge", version: 7 });
+      bridgeCalls.push(parsed.operation);
+      if (parsed.operation.kind === "export_open") {
+        return { token: validToken };
+      }
+      if (parsed.operation.kind === "export_finish") {
+        return { filename: "sess_exp.json", bytes: String(b1.length + b2.length) };
+      }
+      return null;
     },
     addEventListener: () => {},
     removeEventListener: () => {},

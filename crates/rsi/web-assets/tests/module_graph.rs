@@ -142,7 +142,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     ));
     let bridge = ProtocolDescriptor {
         name: "rsi.desktop.bridge".into(),
-        version: 6,
+        version: 7,
     };
 
     // 1. Publish Gen 1 with ONLY `pkg.enabled` enabled in HostProfile.
@@ -202,7 +202,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         .0;
     let parsed_boot: WebBootManifest = serde_json::from_str(json_body).unwrap();
     assert_eq!(parsed_boot.revision, pub1.revision);
-    assert_eq!(parsed_boot.desktop_bridge.version, 6);
+    assert_eq!(parsed_boot.desktop_bridge.version, 7);
     let csp = html_asset
         .policy
         .content_security_policy("http://127.0.0.1:8787")
@@ -271,14 +271,21 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         boot1.core_sha256, boot2.core_sha256,
         "core_sha256 must stay unchanged across module-only publications"
     );
-    let boot2_enabled = boot2.modules.iter().find(|m| m.id == "pkg.enabled").unwrap();
+    let boot2_enabled = boot2
+        .modules
+        .iter()
+        .find(|m| m.id == "pkg.enabled")
+        .unwrap();
     assert_eq!(
         boot1.modules[0].module_digest, boot2_enabled.module_digest,
         "unchanged module must keep identical content module_digest even when entry_url revision changes"
     );
     assert_eq!(
         boot1.modules[0].entry_sha256,
-        format!("{:x}", Sha256::digest(b"export function mount() { return 'enabled-v1'; }\n")),
+        format!(
+            "{:x}",
+            Sha256::digest(b"export function mount() { return 'enabled-v1'; }\n")
+        ),
         "entry_sha256 must be pure content SHA-256 rather than an mtime stamp"
     );
 
@@ -334,7 +341,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         .unwrap();
     assert!(matches!(
         blocked_cand.publish(Some(&pub3.revision)),
-        Err(AssetError::Capacity)
+        Err(AssetError::RetiringGenerationsFull)
     ));
     assert_eq!(graph.current().unwrap().revision(), pub3.revision);
 
@@ -556,7 +563,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
     ));
     let bridge = ProtocolDescriptor {
         name: "rsi.desktop.bridge".into(),
-        version: 6,
+        version: 7,
     };
 
     let spec_ab = EnabledWebModuleSpec {
@@ -634,11 +641,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         b"<!doctype html><html><head></head><body><script type=\"module\" src=\"/document/main.js\"></script></body></html>",
     )
     .unwrap();
-    std::fs::write(
-        open_dir.join("main.js"),
-        b"import './plugins/view.js';\n",
-    )
-    .unwrap();
+    std::fs::write(open_dir.join("main.js"), b"import './plugins/view.js';\n").unwrap();
     std::fs::write(
         open_dir.join("plugins/view.js"),
         b"export const ok = true;\n",
@@ -660,4 +663,302 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
             .is_some(),
         "WorkbenchSource::Directory must serve nested ES modules directly without RSITREE1"
     );
+}
+
+#[test]
+fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_preflight() {
+    use rsi_web_assets::WorkbenchSource;
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(&temp.path().join("packages")).unwrap();
+
+    // Install `pkg.alpha` with a lazy chunk `lazy.js` (`import('./lazy.js')`), and `pkg.beta` v1.
+    let alpha_dir = temp.path().join("src-alpha");
+    std::fs::create_dir_all(alpha_dir.join("client")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&alpha_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let alpha_entry = b"export async function openPanel() { return import('./lazy.js'); }\n";
+    let alpha_lazy = b"export const panel = 'alpha-lazy-ok';\n";
+    std::fs::write(alpha_dir.join("client/index.js"), alpha_entry).unwrap();
+    std::fs::write(alpha_dir.join("client/lazy.js"), alpha_lazy).unwrap();
+    let mut alpha_exports = BTreeMap::new();
+    alpha_exports.insert(
+        "client".into(),
+        Export {
+            kind: ExportKind::WebAssets,
+            path: "client".into(),
+            index_digest: None,
+        },
+    );
+    let alpha_manifest = Manifest {
+        format: 2,
+        name: "pkg.alpha".into(),
+        version: "0.1.0".into(),
+        target: "portable".into(),
+        dependencies: vec![],
+        files: vec![
+            FileRecord {
+                path: "client/index.js".into(),
+                bytes: alpha_entry.len() as u64,
+                digest: format!("{:x}", Sha256::digest(alpha_entry)),
+                executable: false,
+            },
+            FileRecord {
+                path: "client/lazy.js".into(),
+                bytes: alpha_lazy.len() as u64,
+                digest: format!("{:x}", Sha256::digest(alpha_lazy)),
+                executable: false,
+            },
+        ],
+        exports: alpha_exports,
+        requires: vec![Interface {
+            name: "rsi-web-assets-api".into(),
+            version: 5,
+        }],
+    };
+
+    // Also install a `web` package whose `workbench` export uses `ExportKind::WebAssets` (R1).
+    let web_dir = temp.path().join("src-web-assets");
+    std::fs::create_dir_all(web_dir.join("assets")).unwrap();
+    std::fs::create_dir_all(web_dir.join("workbench/plugins")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&web_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let wb_index = b"<!doctype html><html><head><title>WB</title></head><body><script type=\"module\" src=\"/document/main.js\"></script></body></html>";
+    let wb_main = b"import './plugins/view.js';\n";
+    let wb_view = b"export const view = 1;\n";
+    std::fs::write(web_dir.join("assets/index.html"), b"launcher").unwrap();
+    std::fs::write(web_dir.join("workbench/index.html"), wb_index).unwrap();
+    std::fs::write(web_dir.join("workbench/main.js"), wb_main).unwrap();
+    std::fs::write(web_dir.join("workbench/plugins/view.js"), wb_view).unwrap();
+    let mut web_exports = BTreeMap::new();
+    web_exports.insert(
+        "web".into(),
+        Export {
+            kind: ExportKind::WebAssets,
+            path: "assets".into(),
+            index_digest: None,
+        },
+    );
+    web_exports.insert(
+        "workbench".into(),
+        Export {
+            kind: ExportKind::WebAssets,
+            path: "workbench".into(),
+            index_digest: None,
+        },
+    );
+    let web_manifest = Manifest {
+        format: 2,
+        name: "web".into(),
+        version: "0.1.0".into(),
+        target: "portable".into(),
+        dependencies: vec![],
+        files: vec![
+            FileRecord {
+                path: "assets/index.html".into(),
+                bytes: 8,
+                digest: format!("{:x}", Sha256::digest(b"launcher")),
+                executable: false,
+            },
+            FileRecord {
+                path: "workbench/index.html".into(),
+                bytes: wb_index.len() as u64,
+                digest: format!("{:x}", Sha256::digest(wb_index)),
+                executable: false,
+            },
+            FileRecord {
+                path: "workbench/main.js".into(),
+                bytes: wb_main.len() as u64,
+                digest: format!("{:x}", Sha256::digest(wb_main)),
+                executable: false,
+            },
+            FileRecord {
+                path: "workbench/plugins/view.js".into(),
+                bytes: wb_view.len() as u64,
+                digest: format!("{:x}", Sha256::digest(wb_view)),
+                executable: false,
+            },
+        ],
+        exports: web_exports,
+        requires: vec![Interface {
+            name: "rsi-web-assets-api".into(),
+            version: 5,
+        }],
+    };
+    store
+        .install(
+            &[
+                InstallSource {
+                    directory: alpha_dir,
+                    manifest: serde_json::to_vec(&alpha_manifest).unwrap(),
+                    provenance: Provenance::Local,
+                },
+                InstallSource {
+                    directory: web_dir,
+                    manifest: serde_json::to_vec(&web_manifest).unwrap(),
+                    provenance: Provenance::Local,
+                },
+            ],
+            &[],
+            &[Interface {
+                name: "rsi-web-assets-api".into(),
+                version: 5,
+            }],
+            "portable",
+        )
+        .unwrap();
+    install_web_module_package(
+        &store,
+        temp.path(),
+        "pkg.beta",
+        b"export const v = 1;\n",
+        None,
+    );
+
+    let web_lease = Arc::new(store.acquire("web").unwrap());
+    let graph = Arc::new(WebModuleGraph::with_budget(
+        ByteBudget::new(1024 * 1024).unwrap(),
+    ));
+    let bridge = ProtocolDescriptor {
+        name: "rsi.desktop.bridge".into(),
+        version: 7,
+    };
+    let spec_alpha = EnabledWebModuleSpec {
+        package: "pkg.alpha".into(),
+        export: "client".into(),
+        abi: WebModuleAbi::RsiEsmV1,
+        entry: "index.js".into(),
+        styles: vec![],
+        config: None,
+    };
+    let spec_beta_v1 = EnabledWebModuleSpec {
+        package: "pkg.beta".into(),
+        export: "client".into(),
+        abi: WebModuleAbi::RsiEsmV1,
+        entry: "index.js".into(),
+        styles: vec![],
+        config: Some(json!({"step": 1})),
+    };
+
+    let pub1 = graph
+        .stage_workbench_with_bridge(
+            WorkbenchSource::LeasedPackage(&web_lease),
+            Some(&store),
+            &[spec_alpha.clone(), spec_beta_v1.clone()],
+            false,
+            &bridge,
+        )
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    assert!(
+        graph
+            .get_asset("/document/plugins/view.js")
+            .unwrap()
+            .is_some(),
+        "R1: LeasedPackage with ExportKind::WebAssets workbench must serve nested ES modules"
+    );
+    let boot1 = graph.boot_manifest(&bridge).unwrap();
+    let alpha_entry_url = boot1
+        .modules
+        .iter()
+        .find(|m| m.id == "pkg.alpha")
+        .unwrap()
+        .entry_url
+        .clone();
+    let alpha_lazy_url = alpha_entry_url.replace("/index.js", "/lazy.js");
+
+    // R16: Client leases Gen 1, then sibling `pkg.beta` hot-swaps to Gen 2, and client drops Gen 1 lease!
+    let lease1 = graph.acquire_lease(&pub1.revision).unwrap();
+    let spec_beta_v2 = EnabledWebModuleSpec {
+        config: Some(json!({"step": 2})),
+        ..spec_beta_v1
+    };
+    let pub2 = graph
+        .stage_workbench_with_bridge(
+            WorkbenchSource::LeasedPackage(&web_lease),
+            Some(&store),
+            &[spec_alpha.clone(), spec_beta_v2.clone()],
+            false,
+            &bridge,
+        )
+        .unwrap()
+        .publish(Some(&pub1.revision))
+        .unwrap();
+    drop(lease1);
+    assert!(!graph.has_retained_revision(&pub1.revision));
+    assert_eq!(
+        graph
+            .get_asset(&alpha_lazy_url)
+            .unwrap()
+            .expect("R16: lazy relative import on unchanged module must resolve after predecessor generation retires")
+            .bytes
+            .as_bytes(),
+        alpha_lazy
+    );
+
+    // S10: Identical refresh while `current` is leased must consume 0 retiring slots!
+    let _lease2 = graph.acquire_lease(&pub2.revision).unwrap();
+    for _ in 0..4 {
+        let same = graph
+            .stage_workbench_with_bridge(
+                WorkbenchSource::LeasedPackage(&web_lease),
+                Some(&store),
+                &[spec_alpha.clone(), spec_beta_v2.clone()],
+                false,
+                &bridge,
+            )
+            .unwrap()
+            .publish(Some(&pub2.revision))
+            .unwrap();
+        assert_eq!(same.revision, pub2.revision);
+        assert!(!same.reload_required);
+    }
+    assert_eq!(
+        graph.retiring_lease_count(),
+        0,
+        "S10: identical refreshes must not push retiring generations"
+    );
+
+    // R45: Invalid UTF-8 `index.html` must fail during staging before touching `current`!
+    let bad_utf8_dir = temp.path().join("bad-utf8-wb");
+    std::fs::create_dir_all(&bad_utf8_dir).unwrap();
+    std::fs::write(bad_utf8_dir.join("index.html"), [0xff, 0xfe, 0x00]).unwrap();
+    assert!(matches!(
+        graph.stage_workbench_with_bridge(
+            WorkbenchSource::Directory(&bad_utf8_dir),
+            None,
+            &[],
+            false,
+            &bridge,
+        ),
+        Err(AssetError::Invalid(_))
+    ));
+    assert_eq!(
+        graph.current().unwrap().revision(),
+        pub2.revision,
+        "R45: invalid UTF-8 candidate must be rejected during stage without clobbering current"
+    );
+
+    // R29: Oversized directory asset (> remaining budget) is rejected at pre-read reservation!
+    let tight_graph = Arc::new(WebModuleGraph::with_budget(ByteBudget::new(4096).unwrap()));
+    let big_dir = temp.path().join("big-wb");
+    std::fs::create_dir_all(&big_dir).unwrap();
+    std::fs::write(big_dir.join("index.html"), vec![b'a'; 16 * 1024]).unwrap();
+    assert!(matches!(
+        tight_graph.stage_workbench_with_bridge(
+            WorkbenchSource::Directory(&big_dir),
+            None,
+            &[],
+            false,
+            &bridge,
+        ),
+        Err(AssetError::Capacity)
+    ));
 }

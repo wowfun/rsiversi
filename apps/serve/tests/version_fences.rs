@@ -154,7 +154,7 @@ fn write_web_bundle_dir(dir: &Path, bridge_version: u32) {
 fn install_legacy_v4_web_package(paths: &HostPaths, scratch: &Path) {
     let pkg_src = scratch.join("legacy-v4-web");
     let assets_dir = pkg_src.join("assets");
-    write_web_bundle_dir(&assets_dir, 6);
+    write_web_bundle_dir(&assets_dir, 7);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -360,38 +360,38 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     assert!(msg2.contains("interface differs"), "got: {msg2}");
     drop(raw_stream);
 
-    // 3. Legacy `rsi.desktop.bridge` v5 Desktop client is rejected BEFORE Listener/Window Ready!
-    let v6_bundle_dir = temp.path().join("bundle-v6");
-    write_web_bundle_dir(&v6_bundle_dir, 6);
+    // 3. Legacy `rsi.desktop.bridge` v6 Desktop client is rejected BEFORE Listener/Window Ready!
+    let v7_bundle_dir = temp.path().join("bundle-v7");
+    write_web_bundle_dir(&v7_bundle_dir, 7);
     let msg3 = rsi_serve::request_listener(
         &owner,
         Command::Desktop {
             assets: Assets::Directory {
-                path: v6_bundle_dir.clone(),
+                path: v7_bundle_dir.clone(),
             },
             desktop_bridge: ProtocolDescriptor {
                 name: "rsi.desktop.bridge".into(),
-                version: 5,
+                version: 6,
             },
         },
     )
     .await
     .unwrap_err();
     assert!(
-        msg3.contains("rsi.desktop.bridge v5")
-            && msg3.contains("rsi.desktop.bridge v6")
+        msg3.contains("rsi.desktop.bridge v6")
+            && msg3.contains("rsi.desktop.bridge v7")
             && msg3.contains("Reinstall or update"),
         "got: {msg3}"
     );
 
-    // 4. Web bundle declaring legacy `rsi.desktop.bridge` v5 in `rsi-build.json` is rejected BEFORE Ready!
-    let v5_bundle_dir = temp.path().join("bundle-v5");
-    write_web_bundle_dir(&v5_bundle_dir, 5);
+    // 4. Web bundle declaring legacy `rsi.desktop.bridge` v6 in `rsi-build.json` is rejected BEFORE Ready!
+    let v6_bundle_dir = temp.path().join("bundle-v6");
+    write_web_bundle_dir(&v6_bundle_dir, 6);
     let msg4 = rsi_serve::request_listener(
         &owner,
         Command::Desktop {
             assets: Assets::Directory {
-                path: v5_bundle_dir,
+                path: v6_bundle_dir,
             },
             desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
         },
@@ -399,18 +399,42 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     .await
     .unwrap_err();
     assert!(
-        msg4.contains("rsi.desktop.bridge v5")
-            && msg4.contains("rsi.desktop.bridge v6")
+        msg4.contains("rsi.desktop.bridge v6")
+            && msg4.contains("rsi.desktop.bridge v7")
             && msg4.contains("Update the Web or Desktop package"),
         "got: {msg4}"
     );
 
-    // 5. Compatible v6 bundle + v6 Desktop client succeeds cleanly!
+    // 4b. R39: Receiptless Web bundle declaring `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/6">` is ALSO rejected BEFORE Ready!
+    let receiptless_v6_dir = temp.path().join("receiptless-v6");
+    std::fs::create_dir_all(&receiptless_v6_dir).unwrap();
+    std::fs::write(
+        receiptless_v6_dir.join("index.html"),
+        br#"<!doctype html><html><head><meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/6"></head><body></body></html>"#,
+    )
+    .unwrap();
+    let msg4b = rsi_serve::request_listener(
+        &owner,
+        Command::Desktop {
+            assets: Assets::Directory {
+                path: receiptless_v6_dir,
+            },
+            desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        msg4b.contains("rsi.desktop.bridge v6") && msg4b.contains("rsi.desktop.bridge v7"),
+        "R39: receiptless stale Desktop Bridge meta tag must fail pre-window admission, got: {msg4b}"
+    );
+
+    // 5. Compatible v7 bundle + v7 Desktop client succeeds cleanly!
     let (s5, r5) = rsi_serve::request_listener(
         &owner,
         Command::Desktop {
             assets: Assets::Directory {
-                path: v6_bundle_dir,
+                path: v7_bundle_dir,
             },
             desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
         },
@@ -498,7 +522,7 @@ fn pack_payload_tree(files: &[(&str, &[u8])]) -> (Vec<u8>, String) {
 fn install_v4_web_and_plugin_packages(paths: &HostPaths, scratch: &Path) {
     let web_src = scratch.join("v4-web-pkg");
     let web_assets = web_src.join("assets");
-    write_web_bundle_dir(&web_assets, 6);
+    write_web_bundle_dir(&web_assets, 7);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

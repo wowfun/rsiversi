@@ -94,7 +94,9 @@ homes and commands with `--watch`; trusted recipes belong to
 runtime or source-directory launcher.
 
 `node apps/devtools/packages.mjs assemble KIND OUTPUT INPUT [UNINSTALLER]`
-assembles already built artifacts. Output must be new. The manifest validator accepts the same payload-tree, process and importer export
+assembles already built artifacts (`web` packages root launcher files under
+`assets/` and recursive `document/` workbench ES modules/styles under
+`workbench/` as `web_assets` exports). Output must be new. The manifest validator accepts the same payload-tree, process and importer export
 kinds as PackageStore. The store owns descriptor parsing and exact path admission.
 Payloads are hashed and copied in 64 KiB chunks, then verified before the manifest is written. The package
 owner's disk bounds cover unstripped debug binaries without making them buffer

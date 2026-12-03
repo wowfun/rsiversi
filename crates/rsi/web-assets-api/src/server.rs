@@ -8,9 +8,7 @@ use rsi_api_protocol::{
     ApiResponseCapacity, CallOrigin, ProtocolDescriptor, Result, RetainedBytes,
 };
 use rsi_meta::Execution;
-use rsi_web_assets::{
-    AssetError, BundleLease, ModuleGraphLease, WebAssetControl, WebModuleGraph,
-};
+use rsi_web_assets::{AssetError, BundleLease, ModuleGraphLease, WebAssetControl, WebModuleGraph};
 use std::{
     collections::BTreeMap,
     pin::Pin,
@@ -263,7 +261,11 @@ impl State {
             if self.stop.is_cancelled() {
                 return Err(ApiError::ShuttingDown);
             }
-            if observers.get(&observer_key).and_then(Weak::upgrade).is_some() {
+            if observers
+                .get(&observer_key)
+                .and_then(Weak::upgrade)
+                .is_some()
+            {
                 return Err(ApiError::Capacity);
             }
             observers.insert(observer_key.clone(), Arc::downgrade(&observer));
@@ -423,7 +425,11 @@ impl State {
             if self.stop.is_cancelled() {
                 return Err(ApiError::ShuttingDown);
             }
-            if observers.get(&observer_key).and_then(Weak::upgrade).is_some() {
+            if observers
+                .get(&observer_key)
+                .and_then(Weak::upgrade)
+                .is_some()
+            {
                 return Err(ApiError::Capacity);
             }
             observers.insert(observer_key.clone(), Arc::downgrade(&observer));

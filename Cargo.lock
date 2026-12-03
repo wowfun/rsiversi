@@ -6222,8 +6222,6 @@ dependencies = [
 name = "rsi-build-info"
 version = "0.0.1"
 dependencies = [
- "serde_json",
- "sha2",
  "tempfile",
 ]
 

@@ -391,7 +391,7 @@ impl Manager {
                     .is_some_and(|old| old.digest() == lease.digest())
                 {
                     if let Some(workbench) = &active.workbench
-                        && workbench.refresh(None).map_err(failure)?
+                        && workbench.refresh(None).await.map_err(failure)?
                     {
                         restart_required = true;
                     }
@@ -417,6 +417,7 @@ impl Manager {
                         if let Some(workbench) = &active.workbench
                             && workbench
                                 .refresh(Some(Arc::clone(&lease)))
+                                .await
                                 .map_err(failure)?
                         {
                             restart_required = true;
@@ -434,7 +435,7 @@ impl Manager {
                 && workbench.references_module_package(package)
             {
                 let _ = self.acquire_package(package).await?;
-                if workbench.refresh(None).map_err(failure)? {
+                if workbench.refresh(None).await.map_err(failure)? {
                     restart_required = true;
                 }
             }
@@ -512,7 +513,9 @@ impl Manager {
                 package.clone(),
                 false,
                 lifetime.child_token(),
-            ) {
+            )
+            .await
+            {
                 Ok(Some(handler)) => {
                     workbench_handler = Some(Arc::clone(&handler));
                     let in_proc = rsi_api_http::ApplicationUpstream::in_process(
@@ -828,6 +831,9 @@ impl PluginFactory for ListenerFactory {
     }
 }
 pub(super) fn bundle_requires_application_document(directory: &std::path::Path) -> bool {
+    if directory.join("document").exists() || directory.join("workbench.tree").exists() {
+        return true;
+    }
     let Ok(bytes) = std::fs::read(directory.join("rsi-build.json")) else {
         return false;
     };

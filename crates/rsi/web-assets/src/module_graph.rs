@@ -21,8 +21,14 @@ use tokio::sync::{Notify, watch};
 
 const WORKBENCH_TREE_MAGIC: &[u8; 8] = b"RSITREE1";
 const MAXIMUM_WORKBENCH_FILES: usize = 4096;
+const MAXIMUM_TRAVERSED_ENTRIES: usize = 8192;
+const MAXIMUM_DIRECTORY_DEPTH: usize = 32;
 const MAXIMUM_ENABLED_MODULES: usize = 512;
 const MAXIMUM_MODULE_STYLES: usize = 64;
+/// Maximum encoded JSON size for the outer `ModuleGraphOffer` wire envelope (`512 KiB`).
+pub const MAXIMUM_MODULE_OFFER_WIRE_BYTES: usize = 512 * 1024;
+const DEFAULT_DESKTOP_BRIDGE_NAME: &str = "rsi.desktop.bridge";
+const DEFAULT_DESKTOP_BRIDGE_VERSION: u32 = 7;
 
 /// Maximum leased predecessor generations retained simultaneously alongside `current`.
 pub const MAX_RETIRING_GENERATIONS: usize = 2;
@@ -85,8 +91,9 @@ struct TreeFileEntry {
     executable: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct LoadedModule {
+    export: String,
     abi: WebModuleAbi,
     entry_rel: String,
     entry_sha256: String,
@@ -94,7 +101,13 @@ struct LoadedModule {
     style_rels: Vec<String>,
     config: Option<Value>,
     files: BTreeMap<String, HttpAsset>,
-    _lease: Arc<PackageLease>,
+    lease_digest: String,
+}
+
+#[derive(Debug, Default)]
+struct RetainedGraphLeases {
+    _workbench_lease: Option<Arc<PackageLease>>,
+    _module_leases: Vec<Arc<PackageLease>>,
 }
 
 /// Immutable generation owning verified workbench assets, enabled module assets, and `PackageLease`s.
@@ -105,9 +118,10 @@ pub struct ModuleGraphGeneration {
     trusted_inline_styles: bool,
     reload_required: bool,
     workbench_files: BTreeMap<String, HttpAsset>,
-    _workbench_lease: Option<Arc<PackageLease>>,
+    workbench_package_digest: Option<String>,
     modules: BTreeMap<String, LoadedModule>,
-    rendered_html: Mutex<Option<(ProtocolDescriptor, HttpAsset)>>,
+    rendered_html: Mutex<(ProtocolDescriptor, HttpAsset)>,
+    retained_leases: Mutex<RetainedGraphLeases>,
     leases: AtomicUsize,
 }
 
@@ -139,32 +153,93 @@ impl ModuleGraphGeneration {
     /// Builds the deterministic `WebBootManifest` from this single immutable generation snapshot.
     #[must_use]
     pub fn boot_manifest(&self, desktop_bridge: &ProtocolDescriptor) -> WebBootManifest {
-        let rev = &self.revision;
-        let mut modules = Vec::with_capacity(self.modules.len());
-        for (id, m) in &self.modules {
-            modules.push(WebBootModuleEntry {
-                id: id.clone(),
-                abi: m.abi,
-                entry_url: format!("/document/modules/{rev}/{id}/{}", m.entry_rel),
-                entry_sha256: m.entry_sha256.clone(),
-                module_digest: m.module_digest.clone(),
-                style_urls: m
-                    .style_rels
-                    .iter()
-                    .map(|s| format!("/document/modules/{rev}/{id}/{s}"))
-                    .collect(),
-                config: m.config.clone(),
-            });
-        }
-        WebBootManifest {
-            revision: self.revision.clone(),
-            core_sha256: self.core_sha256.clone(),
-            reload_required: false,
-            trusted_inline_styles: self.trusted_inline_styles,
-            desktop_bridge: desktop_bridge.clone(),
-            modules,
-        }
+        build_boot_manifest_from_parts(
+            &self.revision,
+            &self.core_sha256,
+            self.trusted_inline_styles,
+            desktop_bridge,
+            &self.modules,
+        )
     }
+}
+
+fn build_boot_manifest_from_parts(
+    revision: &str,
+    core_sha256: &str,
+    trusted_inline_styles: bool,
+    desktop_bridge: &ProtocolDescriptor,
+    loaded_modules: &BTreeMap<String, LoadedModule>,
+) -> WebBootManifest {
+    let mut modules = Vec::with_capacity(loaded_modules.len());
+    for (id, m) in loaded_modules {
+        let mod_digest = &m.module_digest;
+        modules.push(WebBootModuleEntry {
+            id: id.clone(),
+            abi: m.abi,
+            entry_url: format!("/document/modules/{mod_digest}/{id}/{}", m.entry_rel),
+            entry_sha256: m.entry_sha256.clone(),
+            module_digest: m.module_digest.clone(),
+            style_urls: m
+                .style_rels
+                .iter()
+                .map(|s| format!("/document/modules/{mod_digest}/{id}/{s}"))
+                .collect(),
+            config: m.config.clone(),
+        });
+    }
+    WebBootManifest {
+        revision: revision.to_owned(),
+        core_sha256: core_sha256.to_owned(),
+        reload_required: false,
+        trusted_inline_styles,
+        desktop_bridge: desktop_bridge.clone(),
+        modules,
+    }
+}
+
+fn render_and_reserve_bootstrap_html(
+    budget: &ByteBudget,
+    index_asset: &HttpAsset,
+    manifest: &WebBootManifest,
+) -> AssetResult<HttpAsset> {
+    manifest
+        .validate()
+        .map_err(|e| AssetError::Invalid(format!("invalid WebBootManifest: {e}")))?;
+    let offer_probe = serde_json::json!({
+        "revision": &manifest.revision,
+        "core_sha256": &manifest.core_sha256,
+        "reload_required": true,
+        "manifest": manifest,
+    });
+    let offer_bytes = serde_json::to_vec(&offer_probe)
+        .map_err(|_| AssetError::Invalid("failed to encode ModuleGraphOffer probe".into()))?;
+    if offer_bytes.len() > MAXIMUM_MODULE_OFFER_WIRE_BYTES {
+        return Err(AssetError::Invalid(format!(
+            "encoded ModuleGraphOffer ({} bytes) exceeds {} byte wire limit",
+            offer_bytes.len(),
+            MAXIMUM_MODULE_OFFER_WIRE_BYTES
+        )));
+    }
+    let json_str = serde_json::to_string(manifest)
+        .map_err(|_| AssetError::Invalid("failed to serialize WebBootManifest".into()))?
+        .replace("</", "<\\/");
+    let boot_tag =
+        format!(r#"<script id="rsi-web-boot" type="application/json">{json_str}</script>"#);
+    let raw_html = std::str::from_utf8(index_asset.bytes.as_bytes())
+        .map_err(|_| AssetError::Invalid("workbench index.html must be UTF-8".into()))?;
+    let rendered = if let Some((before, after)) = raw_html.split_once("</head>") {
+        format!("{before}{boot_tag}</head>{after}")
+    } else {
+        format!("{boot_tag}{raw_html}")
+    };
+    let retained = budget
+        .copy(rendered.as_bytes())
+        .map_err(|_| AssetError::Capacity)?;
+    Ok(HttpAsset {
+        kind: AssetType::Html,
+        bytes: retained,
+        policy: index_asset.policy.clone(),
+    })
 }
 
 #[derive(Debug, Default)]
@@ -344,17 +419,63 @@ fn parse_workbench_tree(
     Ok(out)
 }
 
+fn default_desktop_bridge() -> ProtocolDescriptor {
+    ProtocolDescriptor {
+        name: DEFAULT_DESKTOP_BRIDGE_NAME.into(),
+        version: DEFAULT_DESKTOP_BRIDGE_VERSION,
+    }
+}
+
+fn validate_dir_segment(seg: &str) -> AssetResult<()> {
+    if seg.is_empty()
+        || seg.len() > 255
+        || !seg.is_ascii()
+        || seg == "."
+        || seg == ".."
+        || seg.starts_with('.')
+        || seg
+            .bytes()
+            .any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+    {
+        return Err(AssetError::Invalid(format!(
+            "invalid module graph directory segment: {seg}"
+        )));
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Directory handle, depth, and visited counters remain explicit across recursion."
+)]
 fn collect_directory_assets(
-    root: &Path,
-    current: &Path,
+    dir_handle: &super::AssetDirectory,
+    current_path: &Path,
+    prefix: &str,
+    depth: usize,
+    visited: &mut usize,
     budget: &ByteBudget,
     policy: &DocumentPolicy,
     previous: Option<&BTreeMap<String, HttpAsset>>,
     out: &mut BTreeMap<String, HttpAsset>,
 ) -> AssetResult<()> {
-    for entry in fs::read_dir(current)
-        .map_err(|e| AssetError::Invalid(format!("read directory {}: {e}", current.display())))?
-    {
+    use std::io::{Read as _, Seek as _};
+
+    if depth > MAXIMUM_DIRECTORY_DEPTH {
+        return Err(AssetError::Invalid(
+            "web asset directory depth exceeds ceiling".into(),
+        ));
+    }
+    let no_cancel = tokio_util::sync::CancellationToken::new();
+    for entry in fs::read_dir(current_path).map_err(|e| {
+        AssetError::Invalid(format!("read directory {}: {e}", current_path.display()))
+    })? {
+        *visited = visited.saturating_add(1);
+        if *visited > MAXIMUM_TRAVERSED_ENTRIES {
+            return Err(AssetError::Invalid(
+                "web asset directory entry count exceeds ceiling".into(),
+            ));
+        }
         let entry = entry.map_err(|e| AssetError::Invalid(format!("dir entry: {e}")))?;
         let file_type = entry
             .file_type()
@@ -364,25 +485,44 @@ fn collect_directory_assets(
                 "symlinks are not permitted in web asset directories".into(),
             ));
         }
-        let path = entry.path();
-        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        let raw_name = entry.file_name();
+        let Some(file_name) = raw_name.to_str() else {
             continue;
         };
         if file_name.starts_with('.') {
             continue;
         }
+        let rel = if prefix.is_empty() {
+            file_name.to_owned()
+        } else {
+            format!("{prefix}/{file_name}")
+        };
         if file_type.is_dir() {
-            collect_directory_assets(root, &path, budget, policy, previous, out)?;
+            validate_dir_segment(file_name)?;
+            if rel.len() > 512 {
+                return Err(AssetError::Invalid(format!(
+                    "invalid module graph relative asset path: {rel}"
+                )));
+            }
+            let child_handle = super::open_subdirectory(dir_handle, current_path, file_name)
+                .map_err(super::io_error)?;
+            let child_path = current_path.join(file_name);
+            collect_directory_assets(
+                &child_handle,
+                &child_path,
+                &rel,
+                depth + 1,
+                visited,
+                budget,
+                policy,
+                previous,
+                out,
+            )?;
             continue;
         }
         if !file_type.is_file() {
             continue;
         }
-        let rel = path
-            .strip_prefix(root)
-            .map_err(|_| AssetError::Invalid("invalid relative asset path".into()))?
-            .to_string_lossy()
-            .replace('\\', "/");
         validate_portable_rel(&rel)?;
         let Some(asset_kind) = kind(&rel) else {
             continue;
@@ -392,16 +532,44 @@ fn collect_directory_assets(
                 "web asset directory file count exceeds ceiling".into(),
             ));
         }
-        let raw = fs::read(&path)
+        let mut file =
+            super::open_file(dir_handle, current_path, file_name).map_err(super::io_error)?;
+        let metadata = file.metadata().map_err(super::io_error)?;
+        if !metadata.is_file() || metadata.len() > rsi_api_protocol::MAXIMUM_API_BYTES as u64 {
+            return Err(AssetError::Invalid(format!(
+                "web asset {rel} must be a regular file within 64 MiB"
+            )));
+        }
+        let size = usize::try_from(metadata.len()).expect("bounded asset length");
+        if let Some(prev) = previous.and_then(|map| map.get(&rel))
+            && prev.kind == asset_kind
+            && &prev.policy == policy
+            && prev.bytes.len() == size
+        {
+            if super::identical(&mut file, prev.bytes.as_bytes(), &no_cancel)? {
+                out.insert(rel, prev.clone());
+                continue;
+            }
+            file.rewind().map_err(super::io_error)?;
+        }
+        let reserved = budget.reserve(size).map_err(|_| AssetError::Capacity)?;
+        let mut raw = vec![0_u8; size];
+        file.read_exact(&mut raw)
             .map_err(|e| AssetError::Invalid(format!("read asset {rel}: {e}")))?;
-        let asset = admit_bytes(
-            budget,
-            &raw,
-            asset_kind,
-            policy,
-            previous.and_then(|map| map.get(&rel)),
-        )?;
-        out.insert(rel, asset);
+        if file.read(&mut [0_u8; 1]).map_err(super::io_error)? != 0 {
+            return Err(AssetError::Invalid(format!(
+                "web asset grew while loading: {rel}"
+            )));
+        }
+        let retained = reserved.retain_vec(raw).map_err(|_| AssetError::Capacity)?;
+        out.insert(
+            rel,
+            HttpAsset {
+                kind: asset_kind,
+                bytes: retained,
+                policy: policy.clone(),
+            },
+        );
     }
     Ok(())
 }
@@ -412,15 +580,22 @@ fn load_directory_workbench(
     policy: &DocumentPolicy,
     previous: Option<&BTreeMap<String, HttpAsset>>,
 ) -> AssetResult<BTreeMap<String, HttpAsset>> {
-    let meta = fs::symlink_metadata(root)
-        .map_err(|e| AssetError::Invalid(format!("stat workbench directory: {e}")))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(AssetError::Invalid(
-            "workbench directory must be a non-symlink directory".into(),
-        ));
-    }
+    let dir_handle = super::open_directory(root).map_err(|_| {
+        AssetError::Invalid("workbench directory must be a non-symlink directory".into())
+    })?;
+    let mut visited = 0usize;
     let mut out = BTreeMap::new();
-    collect_directory_assets(root, root, budget, policy, previous, &mut out)?;
+    collect_directory_assets(
+        &dir_handle,
+        root,
+        "",
+        0,
+        &mut visited,
+        budget,
+        policy,
+        previous,
+        &mut out,
+    )?;
     if !out.contains_key("index.html") {
         return Err(AssetError::Invalid(
             "workbench directory must contain index.html".into(),
@@ -433,12 +608,43 @@ fn load_leased_workbench(
     lease: &Arc<PackageLease>,
     budget: &ByteBudget,
     policy: &DocumentPolicy,
-    previous: Option<&BTreeMap<String, HttpAsset>>,
+    trusted_inline_styles: bool,
+    previous_gen: Option<&ModuleGraphGeneration>,
 ) -> AssetResult<BTreeMap<String, HttpAsset>> {
-    let payload = lease
-        .payload("workbench")
-        .map_err(|e| AssetError::Invalid(format!("resolve workbench payload: {e}")))?;
-    load_directory_workbench(payload.path(), budget, policy, previous)
+    if let Some(prev) = previous_gen
+        && prev.workbench_package_digest.as_deref() == Some(lease.digest())
+        && prev.trusted_inline_styles == trusted_inline_styles
+    {
+        return Ok(prev.workbench_files.clone());
+    }
+    if lease
+        .manifest()
+        .exports
+        .get("workbench")
+        .is_some_and(|e| e.kind == ExportKind::WebAssets)
+    {
+        let export_dir = lease
+            .export("workbench", ExportKind::WebAssets)
+            .map_err(|e| {
+                AssetError::Invalid(format!("resolve workbench web_assets export: {e}"))
+            })?;
+        load_directory_workbench(
+            &export_dir,
+            budget,
+            policy,
+            previous_gen.map(|g| &g.workbench_files),
+        )
+    } else {
+        let payload = lease
+            .payload("workbench")
+            .map_err(|e| AssetError::Invalid(format!("resolve workbench payload: {e}")))?;
+        load_directory_workbench(
+            payload.path(),
+            budget,
+            policy,
+            previous_gen.map(|g| &g.workbench_files),
+        )
+    }
 }
 
 fn compute_module_digest(
@@ -503,20 +709,22 @@ fn load_enabled_modules(
     specs: &[EnabledWebModuleSpec],
     budget: &ByteBudget,
     policy: &DocumentPolicy,
-    previous: Option<&BTreeMap<String, LoadedModule>>,
-) -> AssetResult<BTreeMap<String, LoadedModule>> {
+    trusted_inline_styles: bool,
+    previous_gen: Option<&ModuleGraphGeneration>,
+) -> AssetResult<(BTreeMap<String, LoadedModule>, Vec<Arc<PackageLease>>)> {
     if specs.len() > MAXIMUM_ENABLED_MODULES {
         return Err(AssetError::Invalid(
             "enabled web_module count exceeds ceiling".into(),
         ));
     }
     if specs.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), Vec::new()));
     }
     let store = store.ok_or_else(|| {
         AssetError::Invalid("enabled web_module specs require an active PackageStore".into())
     })?;
     let mut modules = BTreeMap::new();
+    let mut module_leases = Vec::with_capacity(specs.len());
     for spec in specs {
         rsi_packages::validate_identifier(&spec.package)
             .map_err(|e| AssetError::Invalid(e.to_string()))?;
@@ -540,11 +748,17 @@ fn load_enabled_modules(
                 "web_module stylesheet count exceeds ceiling".into(),
             ));
         }
+        let mut seen_styles = std::collections::BTreeSet::new();
         for style in &spec.styles {
             validate_portable_rel(style)?;
             if kind(style) != Some(AssetType::Css) {
                 return Err(AssetError::Invalid(format!(
                     "web_module style must be .css: {style}"
+                )));
+            }
+            if !seen_styles.insert(style.as_str()) {
+                return Err(AssetError::Invalid(format!(
+                    "duplicate style path: {style}"
                 )));
             }
         }
@@ -573,20 +787,35 @@ fn load_enabled_modules(
                 AssetError::Invalid(format!("export {}.{}: {e}", spec.package, spec.export))
             })?;
 
-        let prev_mod = previous.and_then(|m| m.get(&spec.package));
-        let mut seen_styles = std::collections::BTreeSet::new();
-        for style in &spec.styles {
-            if !seen_styles.insert(style.as_str()) {
-                return Err(AssetError::Invalid(format!(
-                    "duplicate style path: {style}"
-                )));
-            }
+        let prev_mod = previous_gen.and_then(|g| g.modules.get(&spec.package));
+        if let Some(pm) = prev_mod
+            && previous_gen.is_some_and(|g| g.trusted_inline_styles == trusted_inline_styles)
+            && pm.lease_digest == lease.digest()
+            && pm.export == spec.export
+            && pm.abi == spec.abi
+            && pm.entry_rel == spec.entry
+            && pm.style_rels == spec.styles
+            && pm.config == spec.config
+        {
+            modules.insert(spec.package.clone(), pm.clone());
+            module_leases.push(lease);
+            continue;
         }
 
+        let dir_handle = super::open_directory(&export_dir).map_err(|_| {
+            AssetError::Invalid(format!(
+                "web_module export directory must be a non-symlink directory: {}.{}",
+                spec.package, spec.export
+            ))
+        })?;
+        let mut visited = 0usize;
         let mut files = BTreeMap::new();
         collect_directory_assets(
+            &dir_handle,
             &export_dir,
-            &export_dir,
+            "",
+            0,
+            &mut visited,
             budget,
             policy,
             prev_mod.map(|m| &m.files),
@@ -614,10 +843,13 @@ fn load_enabled_modules(
             &files,
             encoded_cfg.as_deref(),
         );
+        let lease_digest = lease.digest().to_owned();
+        module_leases.push(lease);
 
         modules.insert(
             spec.package.clone(),
             LoadedModule {
+                export: spec.export.clone(),
                 abi: spec.abi,
                 entry_rel: spec.entry.clone(),
                 entry_sha256,
@@ -625,11 +857,11 @@ fn load_enabled_modules(
                 style_rels: spec.styles.clone(),
                 config: spec.config.clone(),
                 files,
-                _lease: lease,
+                lease_digest,
             },
         );
     }
-    Ok(modules)
+    Ok((modules, module_leases))
 }
 
 fn compute_generation_revision(
@@ -694,6 +926,22 @@ impl WebModuleGraph {
             .clone()
     }
 
+    /// Total active lease count across retiring generations (`> 0` means dropping retiring leases can reclaim capacity).
+    #[must_use]
+    pub fn retiring_lease_count(&self) -> usize {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        prune_unleased_retiring(&mut guard.retiring);
+        guard
+            .retiring
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|g| g.leases.load(Ordering::Acquire))
+            .sum()
+    }
+
     /// Returns `true` if `revision` is currently addressable (`current` or a leased `retiring` generation).
     #[must_use]
     pub fn has_retained_revision(&self, revision: &str) -> bool {
@@ -702,7 +950,11 @@ impl WebModuleGraph {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         prune_unleased_retiring(&mut guard.retiring);
-        if guard.current.as_ref().is_some_and(|c| c.revision == revision) {
+        if guard
+            .current
+            .as_ref()
+            .is_some_and(|c| c.revision == revision)
+        {
             return true;
         }
         guard
@@ -728,7 +980,7 @@ impl WebModuleGraph {
         )
     }
 
-    /// Stages a validated candidate generation from either a leased package payload or a bounded archive.
+    /// Stages a validated candidate generation using the default `rsi.desktop.bridge` descriptor.
     pub fn stage_workbench(
         self: &Arc<Self>,
         source: WorkbenchSource<'_>,
@@ -736,6 +988,28 @@ impl WebModuleGraph {
         enabled_specs: &[EnabledWebModuleSpec],
         trusted_inline_styles: bool,
     ) -> AssetResult<ModuleGraphCandidate> {
+        let default_bridge = default_desktop_bridge();
+        self.stage_workbench_with_bridge(
+            source,
+            store,
+            enabled_specs,
+            trusted_inline_styles,
+            &default_bridge,
+        )
+    }
+
+    /// Stages a validated candidate generation, preflighting `WebBootManifest`, `ModuleGraphOffer`, UTF-8 `index.html`, and rendered bootstrap HTML reservation before publication.
+    pub fn stage_workbench_with_bridge(
+        self: &Arc<Self>,
+        source: WorkbenchSource<'_>,
+        store: Option<&PackageStore>,
+        enabled_specs: &[EnabledWebModuleSpec],
+        trusted_inline_styles: bool,
+        desktop_bridge: &ProtocolDescriptor,
+    ) -> AssetResult<ModuleGraphCandidate> {
+        desktop_bridge
+            .validate()
+            .map_err(|e| AssetError::Invalid(format!("invalid desktop bridge descriptor: {e}")))?;
         let previous = {
             let guard = self
                 .state
@@ -748,7 +1022,7 @@ impl WebModuleGraph {
         };
 
         let policy = document_policy(trusted_inline_styles);
-        let (workbench_files, workbench_lease) = match source {
+        let (workbench_files, workbench_package_digest, workbench_lease) = match source {
             WorkbenchSource::Directory(dir) => (
                 load_directory_workbench(
                     dir,
@@ -756,6 +1030,7 @@ impl WebModuleGraph {
                     &policy,
                     previous.as_ref().map(|g| &g.workbench_files),
                 )?,
+                None,
                 None,
             ),
             WorkbenchSource::Archive(tree_bytes) => (
@@ -766,26 +1041,43 @@ impl WebModuleGraph {
                     previous.as_ref().map(|g| &g.workbench_files),
                 )?,
                 None,
+                None,
             ),
             WorkbenchSource::LeasedPackage(lease) => (
                 load_leased_workbench(
                     lease,
                     &self.budget,
                     &policy,
-                    previous.as_ref().map(|g| &g.workbench_files),
+                    trusted_inline_styles,
+                    previous.as_deref(),
                 )?,
+                Some(lease.digest().to_owned()),
                 Some(Arc::clone(lease)),
             ),
         };
-        let modules = load_enabled_modules(
+        let (modules, module_leases) = load_enabled_modules(
             store,
             enabled_specs,
             &self.budget,
             &policy,
-            previous.as_ref().map(|g| &g.modules),
+            trusted_inline_styles,
+            previous.as_deref(),
         )?;
         let core_sha256 = compute_core_sha256(trusted_inline_styles, &workbench_files);
         let revision = compute_generation_revision(&core_sha256, &modules);
+
+        let index_asset = workbench_files
+            .get("index.html")
+            .ok_or_else(|| AssetError::Invalid("workbench must contain index.html".into()))?;
+        let manifest = build_boot_manifest_from_parts(
+            &revision,
+            &core_sha256,
+            trusted_inline_styles,
+            desktop_bridge,
+            &modules,
+        );
+        let rendered_index =
+            render_and_reserve_bootstrap_html(&self.budget, index_asset, &manifest)?;
 
         let mut guard = self
             .state
@@ -802,9 +1094,13 @@ impl WebModuleGraph {
             trusted_inline_styles,
             reload_required: false,
             workbench_files,
-            _workbench_lease: workbench_lease,
+            workbench_package_digest,
             modules,
-            rendered_html: Mutex::new(None),
+            rendered_html: Mutex::new((desktop_bridge.clone(), rendered_index)),
+            retained_leases: Mutex::new(RetainedGraphLeases {
+                _workbench_lease: workbench_lease,
+                _module_leases: module_leases,
+            }),
             leases: AtomicUsize::new(0),
         });
         guard.candidate = Some((id, generation));
@@ -911,10 +1207,8 @@ impl WebModuleGraph {
                 .rendered_html
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((desc, asset)) = cached.as_ref()
-                && desc == desktop_bridge
-            {
-                return Ok(asset.clone());
+            if cached.0 == *desktop_bridge {
+                return Ok(cached.1.clone());
             }
         }
         let index_asset = current
@@ -922,33 +1216,20 @@ impl WebModuleGraph {
             .get("index.html")
             .ok_or(ApiError::Unavailable)?;
         let manifest = current.boot_manifest(desktop_bridge);
-        let json_str = serde_json::to_string(&manifest)
-            .map_err(|_| ApiError::Backend("boot manifest serialize".into()))?
-            .replace("</", "<\\/");
-        let boot_tag =
-            format!(r#"<script id="rsi-web-boot" type="application/json">{json_str}</script>"#);
-        let raw_html = std::str::from_utf8(index_asset.bytes.as_bytes())
-            .map_err(|_| ApiError::Backend("workbench index.html must be UTF-8".into()))?;
-        let rendered = if let Some((before, after)) = raw_html.split_once("</head>") {
-            format!("{before}{boot_tag}</head>{after}")
-        } else {
-            format!("{boot_tag}{raw_html}")
-        };
-        let retained = self.budget.copy(rendered.as_bytes())?;
-        let asset = HttpAsset {
-            kind: AssetType::Html,
-            bytes: retained,
-            policy: index_asset.policy.clone(),
-        };
+        let asset = render_and_reserve_bootstrap_html(&self.budget, index_asset, &manifest)
+            .map_err(|err| match err {
+                AssetError::Capacity | AssetError::RetiringGenerationsFull => ApiError::Capacity,
+                other => ApiError::Backend(format!("render bootstrap HTML: {other}")),
+            })?;
         *current
             .rendered_html
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((desktop_bridge.clone(), asset.clone()));
+            (desktop_bridge.clone(), asset.clone());
         Ok(asset)
     }
 
-    /// Resolves workbench assets (`/document/<file>`) or version-leased module assets (`/document/modules/<rev>/<pkg>/<file>`).
+    /// Resolves workbench assets (`/document/<file>`) or digest-addressed module assets (`/document/modules/<module_digest>/<pkg>/<file>`).
     pub fn get_asset(&self, path: &str) -> rsi_api_protocol::Result<Option<HttpAsset>> {
         let mut guard = self
             .state
@@ -957,29 +1238,34 @@ impl WebModuleGraph {
         prune_unleased_retiring(&mut guard.retiring);
         let current = guard.current.as_ref().ok_or(ApiError::Unavailable)?;
         if let Some(rest) = path.strip_prefix("/document/modules/") {
-            let Some((rev, pkg_and_rel)) = rest.split_once('/') else {
+            let Some((mod_digest, pkg_and_rel)) = rest.split_once('/') else {
                 return Ok(None);
             };
             let Some((pkg, rel)) = pkg_and_rel.split_once('/') else {
                 return Ok(None);
             };
-            let target_gen = if current.revision == rev {
-                Some(Arc::clone(current))
-            } else {
-                guard
-                    .retiring
-                    .iter()
-                    .filter_map(Weak::upgrade)
-                    .find(|g| g.revision == rev && g.leases.load(Ordering::Acquire) > 0)
-            };
-            let Some(gen_ref) = target_gen else {
-                return Ok(None);
-            };
-            return Ok(gen_ref
+            if let Some(m) = current
                 .modules
                 .get(pkg)
-                .and_then(|m| m.files.get(rel))
-                .cloned());
+                .filter(|m| m.module_digest == mod_digest)
+            {
+                return Ok(m.files.get(rel).cloned());
+            }
+            for retiring_gen in guard
+                .retiring
+                .iter()
+                .filter_map(Weak::upgrade)
+                .filter(|g| g.leases.load(Ordering::Acquire) > 0)
+            {
+                if let Some(m) = retiring_gen
+                    .modules
+                    .get(pkg)
+                    .filter(|m| m.module_digest == mod_digest)
+                {
+                    return Ok(m.files.get(rel).cloned());
+                }
+            }
+            return Ok(None);
         }
         if let Some(rel) = path.strip_prefix("/document/") {
             if rel.is_empty() || rel == "index.html" {
@@ -1021,13 +1307,37 @@ impl ModuleGraphCandidate {
             return Err(AssetError::Conflict);
         }
 
-        // Enforce at most MAX_RETIRING_GENERATIONS (2) leased retiring generations before replacing a leased `current`.
+        // S10: Elide identical generation transitions without burning a retiring slot or firing redundant notifications.
+        if let Some(prev_current) = &guard.current
+            && prev_current.revision == cand_arc.revision
+            && prev_current.core_sha256 == cand_arc.core_sha256
+            && prev_current.trusted_inline_styles == cand_arc.trusted_inline_styles
+        {
+            let fresh_leases = std::mem::take(
+                &mut *cand_arc
+                    .retained_leases
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            *prev_current
+                .retained_leases
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = fresh_leases;
+            self.published = true;
+            return Ok(PublishedModuleGraph {
+                revision: prev_current.revision.clone(),
+                core_sha256: prev_current.core_sha256.clone(),
+                reload_required: false,
+            });
+        }
+
+        // R30: Enforce at most MAX_RETIRING_GENERATIONS (2) leased retiring generations with a distinct backpressure error.
         if let Some(prev_current) = &guard.current
             && prev_current.leases.load(Ordering::Acquire) > 0
             && guard.retiring.len() >= MAX_RETIRING_GENERATIONS
         {
-            guard.candidate = Some((cand_id, cand_arc));
-            return Err(AssetError::Capacity);
+            self.published = true;
+            return Err(AssetError::RetiringGenerationsFull);
         }
 
         let reload_required = guard
@@ -1058,7 +1368,7 @@ impl ModuleGraphCandidate {
         };
         self.published = true;
         drop(guard);
-        let _ = owner.changed.send(Some(outcome.clone()));
+        let _ = owner.changed.send_replace(Some(outcome.clone()));
         Ok(outcome)
     }
 }

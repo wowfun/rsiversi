@@ -169,7 +169,6 @@ test("DesktopBridgeClient enforces top-frame __RSI_DESKTOP_INVOKE__ closure and 
     const topObj = {};
     globalThis.window = Object.assign(topObj, {
       top: topObj,
-      __RSI_DESKTOP__: true,
       __RSI_DESKTOP_INVOKE__: async payload => {
         invokedPayloads.push(JSON.parse(payload));
         return { ok: true };
@@ -181,12 +180,18 @@ test("DesktopBridgeClient enforces top-frame __RSI_DESKTOP_INVOKE__ closure and 
     assert.equal(topBridge.isDesktop, true);
     await topBridge.copyText("top-frame-secret-ok");
     assert.equal(invokedPayloads.length, 1);
+    assert.deepEqual(invokedPayloads[0].protocol, { name: "rsi.desktop.bridge", version: 7 });
     assert.equal(invokedPayloads[0].operation.kind, "clipboard");
+
+    // Raw Tauri internals WITHOUT the injected top-frame closure must NOT claim Desktop authority!
+    globalThis.window = Object.assign({}, {
+      __TAURI_INTERNALS__: { invoke: async () => ({ ok: true }) },
+    });
+    assert.equal(new DesktopBridgeClient().isDesktop, false);
 
     // Simulate a child frame (`window !== window.top`): must NEVER claim Desktop authority!
     globalThis.window = {
       top: topObj,
-      __RSI_DESKTOP__: true,
       __RSI_DESKTOP_INVOKE__: async () => {
         throw new Error("must never be called from child frame");
       },

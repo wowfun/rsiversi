@@ -58,7 +58,11 @@ impl Fixture {
         let files = bundle(&root.path().join("a"), b'a');
         let doc_dir = root.path().join("doc");
         std::fs::create_dir_all(&doc_dir).unwrap();
-        std::fs::write(doc_dir.join("index.html"), b"<!doctype html><html><head></head><body>v1</body></html>").unwrap();
+        std::fs::write(
+            doc_dir.join("index.html"),
+            b"<!doctype html><html><head></head><body>v1</body></html>",
+        )
+        .unwrap();
         let graph = Arc::new(WebModuleGraph::new());
         graph
             .stage_workbench(WorkbenchSource::Directory(&doc_dir), None, &[], false)

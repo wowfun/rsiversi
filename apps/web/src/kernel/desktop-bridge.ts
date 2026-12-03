@@ -1,21 +1,15 @@
 /**
- * Native Desktop bridge client (`rsi.desktop.bridge` v6).
+ * Native Desktop bridge client (`rsi.desktop.bridge` v7).
  */
 export const DESKTOP_BRIDGE_PROTOCOL = {
   name: "rsi.desktop.bridge",
-  version: 6,
+  version: 7,
 } as const;
 
 const EXPORT_TOKEN_RE = /^[0-9a-fA-F]{64}$/;
 
-interface TauriInternals {
-  invoke?: (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
-}
-
 declare global {
   interface Window {
-    __TAURI_INTERNALS__?: TauriInternals;
-    __RSI_DESKTOP__?: boolean;
     __RSI_DESKTOP_INVOKE__?: (payload: string) => Promise<unknown>;
   }
 }
@@ -23,11 +17,7 @@ declare global {
 function isTopDesktopWindow(): boolean {
   if (typeof window === "undefined") return false;
   if (window.top !== undefined && window !== window.top) return false;
-  return Boolean(
-    window.__RSI_DESKTOP__ ||
-      typeof window.__RSI_DESKTOP_INVOKE__ === "function" ||
-      typeof window.__TAURI_INTERNALS__?.invoke === "function",
-  );
+  return typeof window.__RSI_DESKTOP_INVOKE__ === "function";
 }
 
 export class DesktopBridgeClient {
@@ -47,16 +37,12 @@ export class DesktopBridgeClient {
 
   async invoke(operation: Record<string, unknown>): Promise<unknown> {
     if (!this.isDesktop || typeof window === "undefined") return null;
+    if (typeof window.__RSI_DESKTOP_INVOKE__ !== "function") return null;
     const payload = JSON.stringify({
       protocol: DESKTOP_BRIDGE_PROTOCOL,
       operation,
     });
-    if (typeof window.__RSI_DESKTOP_INVOKE__ === "function") {
-      return window.__RSI_DESKTOP_INVOKE__(payload);
-    }
-    const invokeFn = window.__TAURI_INTERNALS__?.invoke;
-    if (typeof invokeFn !== "function") return null;
-    return invokeFn("rsi_bridge", { payload });
+    return window.__RSI_DESKTOP_INVOKE__(payload);
   }
 
   async exportOpen(event: Record<string, unknown>): Promise<{ token: string }> {

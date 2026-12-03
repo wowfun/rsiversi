@@ -23,9 +23,9 @@ type AssetDirectory = PathBuf;
 
 mod module_graph;
 pub use module_graph::{
-    EnabledWebModuleSpec, MAX_RETIRING_GENERATIONS, ModuleGraphCandidate, ModuleGraphGeneration,
-    ModuleGraphLease, PublishedModuleGraph, WebBootManifest, WebBootModuleEntry, WebModuleAbi,
-    WebModuleGraph, WorkbenchSource,
+    EnabledWebModuleSpec, MAX_RETIRING_GENERATIONS, MAXIMUM_MODULE_OFFER_WIRE_BYTES,
+    ModuleGraphCandidate, ModuleGraphGeneration, ModuleGraphLease, PublishedModuleGraph,
+    WebBootManifest, WebBootModuleEntry, WebModuleAbi, WebModuleGraph, WorkbenchSource,
 };
 mod pairing;
 pub use pairing::{
@@ -190,6 +190,11 @@ fn load(
         for entry in std::fs::read_dir(&config.directory).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
             let ft = entry.file_type().map_err(io_error)?;
+            if ft.is_symlink() {
+                return Err(AssetError::Invalid(
+                    "symlinks are not permitted in Web bundle directories".into(),
+                ));
+            }
             if !ft.is_file() {
                 continue;
             }
@@ -269,16 +274,61 @@ fn load(
     }
     let desktop_bridge = match receipt {
         Some(receipt) => Some(pairing::verify(receipt, &files)?),
-        None if config.pairing.is_some() => Some(rsi_api_protocol::ProtocolDescriptor {
-            name: "rsi.desktop.bridge".to_owned(),
-            version: 6,
-        }),
+        None if config.pairing.is_some() => parse_desktop_bridge_meta(files.get("/index.html"))?,
         None => None,
     };
     Ok(LoadedAssets {
         files,
         desktop_bridge,
     })
+}
+
+fn parse_desktop_bridge_meta(
+    index_html: Option<&HttpAsset>,
+) -> AssetResult<Option<rsi_api_protocol::ProtocolDescriptor>> {
+    let Some(asset) = index_html else {
+        return Ok(None);
+    };
+    let html = std::str::from_utf8(asset.bytes.as_bytes())
+        .map_err(|_| AssetError::Invalid("Web launcher index.html must be UTF-8".into()))?;
+    let marker = r#"name="rsi-desktop-bridge""#;
+    let Some(pos) = html.find(marker) else {
+        return Ok(None);
+    };
+    let window_start = pos.saturating_sub(128);
+    let window_end = (pos + 256).min(html.len());
+    let tag_window = &html[window_start..window_end];
+    let tag_start = tag_window[..pos - window_start]
+        .rfind('<')
+        .map_or(0, |idx| idx);
+    let tag_end = tag_window[pos - window_start..]
+        .find('>')
+        .map(|idx| pos - window_start + idx)
+        .ok_or_else(|| AssetError::Invalid("unclosed rsi-desktop-bridge meta tag".into()))?;
+    let tag = &tag_window[tag_start..tag_end];
+    let content_key = r#"content=""#;
+    let content_start = tag.find(content_key).ok_or_else(|| {
+        AssetError::Invalid("missing content on rsi-desktop-bridge meta tag".into())
+    })? + content_key.len();
+    let rest = &tag[content_start..];
+    let content_end = rest
+        .find('"')
+        .ok_or_else(|| AssetError::Invalid("unterminated rsi-desktop-bridge content".into()))?;
+    let raw = &rest[..content_end];
+    let (name, ver_str) = raw.split_once('/').ok_or_else(|| {
+        AssetError::Invalid("invalid rsi-desktop-bridge descriptor syntax".into())
+    })?;
+    let version: u32 = ver_str
+        .parse()
+        .map_err(|_| AssetError::Invalid("invalid rsi-desktop-bridge version".into()))?;
+    let desc = rsi_api_protocol::ProtocolDescriptor {
+        name: name.to_owned(),
+        version,
+    };
+    desc.validate().map_err(|_| {
+        AssetError::Invalid("invalid rsi-desktop-bridge protocol descriptor".into())
+    })?;
+    Ok(Some(desc))
 }
 fn application_policy(inline: bool) -> rsi_api_http::DocumentPolicy {
     let frame_paths = vec![
@@ -351,6 +401,20 @@ fn open_directory(path: &Path) -> std::io::Result<AssetDirectory> {
     )?))
 }
 #[cfg(unix)]
+fn open_subdirectory(
+    parent: &AssetDirectory,
+    _: &Path,
+    name: &str,
+) -> std::io::Result<AssetDirectory> {
+    use rustix::fs::{Mode, OFlags, openat};
+    Ok(File::from(openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
+}
+#[cfg(unix)]
 fn open_file(directory: &AssetDirectory, _: &Path, name: &str) -> std::io::Result<File> {
     use rustix::fs::{Mode, OFlags, openat};
     Ok(File::from(openat(
@@ -367,6 +431,14 @@ fn open_directory(path: &Path) -> std::io::Result<AssetDirectory> {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     Ok(path.to_owned())
+}
+#[cfg(not(unix))]
+fn open_subdirectory(
+    _: &AssetDirectory,
+    parent_path: &Path,
+    name: &str,
+) -> std::io::Result<AssetDirectory> {
+    open_directory(&parent_path.join(name))
 }
 #[cfg(not(unix))]
 fn open_file(_: &AssetDirectory, path: &Path, name: &str) -> std::io::Result<File> {

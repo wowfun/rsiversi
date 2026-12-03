@@ -157,13 +157,13 @@ pub struct WebBootModuleEntry {
     pub id: String,
     /// Declared client module ABI.
     pub abi: WebModuleAbi,
-    /// Versioned immutable entry script URL under `/document/modules/<revision>/...`.
+    /// Immutable module-digest-addressed entry script URL under `/document/modules/<module_digest>/...`.
     pub entry_url: String,
     /// Exact SHA-256 of the entry script bytes.
     pub entry_sha256: String,
     /// Exact SHA-256 of the module's ABI, ordered asset paths, file contents, and canonical `config`.
     pub module_digest: String,
-    /// Versioned immutable stylesheet URLs under `/document/modules/<revision>/...`.
+    /// Immutable module-digest-addressed stylesheet URLs under `/document/modules/<module_digest>/...`.
     #[serde(default)]
     pub style_urls: Vec<String>,
     /// Optional JSON module configuration.
@@ -183,7 +183,7 @@ pub struct WebBootManifest {
     pub reload_required: bool,
     /// Active root document inline-style policy.
     pub trusted_inline_styles: bool,
-    /// Required Desktop native bridge descriptor (`rsi.desktop.bridge` v6).
+    /// Required Desktop native bridge descriptor (`rsi.desktop.bridge` v7).
     pub desktop_bridge: rsi_api_protocol::ProtocolDescriptor,
     /// Ordered enabled `web_module` entries.
     pub modules: Vec<WebBootModuleEntry>,
@@ -203,7 +203,7 @@ impl WebBootManifest {
         }
         let mut ids = BTreeSet::new();
         for module in &self.modules {
-            let prefix = format!("/document/modules/{}/{}/", self.revision, module.id);
+            let prefix = format!("/document/modules/{}/{}/", module.module_digest, module.id);
             if !name_valid(&module.id)
                 || !ids.insert(&module.id)
                 || !digest_valid(&module.entry_sha256)

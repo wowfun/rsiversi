@@ -109,7 +109,7 @@ impl ObserveModules {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleGraphOffer {
-    /// Exact SHA-256 used in every `/document/modules/<revision>/...` URL.
+    /// Exact generation SHA-256 revision leased by `observe-modules/1` and acknowledged via `commit-modules/1`.
     pub revision: String,
     /// Exact SHA-256 of `trusted_inline_styles` and core workbench files.
     pub core_sha256: String,
@@ -176,6 +176,10 @@ pub fn operations() -> [OperationSpec; 4] {
         operation(true, true),
     ]
 }
+/// Maximum encoded JSON response size for `web-assets/observe-modules/1`,
+/// accommodating a full `256 KiB` inner `WebBootManifest` plus the outer `ModuleGraphOffer` envelope.
+pub const MAXIMUM_MODULE_OFFER_BYTES: usize = 512 * 1024;
+
 pub(crate) fn operation(commit: bool, modules: bool) -> OperationSpec {
     let name = match (commit, modules) {
         (false, false) => "observe",
@@ -199,7 +203,11 @@ pub(crate) fn operation(commit: bool, modules: bool) -> OperationSpec {
         },
         encoding: RequestEncoding::Json,
         maximum_request_bytes: 1024,
-        maximum_response_bytes: if commit { 16 } else { 256 * 1024 },
+        maximum_response_bytes: match (commit, modules) {
+            (true, _) => 16,
+            (false, false) => 256 * 1024,
+            (false, true) => MAXIMUM_MODULE_OFFER_BYTES,
+        },
     }
 }
 

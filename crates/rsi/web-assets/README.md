@@ -20,8 +20,9 @@ GIF, WebP, SVG, ICO, WOFF, WOFF2 and TTF extensions are accepted; names contain
 ASCII letters, digits, dot, dash, underscore or relative `/` subpaths and cannot
 begin with dot. At most 4,096 files, 128 bytes per name and 64 MiB of aggregate
 retained file capacity are admitted. When `rsi-build.json` is absent, top-level
-bundle files are discovered directly from the directory and paired with the
-current `rsi.desktop.bridge` v6 descriptor. The root document must be `index.html`
+bundle files are discovered directly from the directory and `desktop_bridge` is
+parsed from `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/7">` in
+`index.html` (`None` if omitted, failing pre-window Desktop admission). The root document must be `index.html`
 and is also served at `/`.
 
 An explicitly selected application may set `trusted_inline_styles = true` for
@@ -148,29 +149,41 @@ The ordinary `WebAssetsFactory` remains a generic library provider.
 
 `WebModuleGraph` owns the `/document/` workbench asset tree—loaded directly from
 an open `<assets>/document/` directory (`WorkbenchSource::Directory`), an
-installed `PackageLease`'s materialized `workbench` payload
-(`WorkbenchSource::LeasedPackage`), or an `RSITREE1` `workbench.tree` archive—
-together with explicitly enabled `HostProfile` `web_module` package exports
-(`abi: "rsi-esm-v1" | "rsi-cjs-v1"`), admitting all regular module files,
-stylesheets, chunks, and static assets under each export directory. Installed
-packages that are not enabled in the active `HostProfile` are never loaded or
-leased.
+installed `PackageLease`'s `workbench` `web_assets` export (or legacy
+`PayloadTree` archive, `WorkbenchSource::LeasedPackage`), or an `RSITREE1`
+archive slice—together with explicitly enabled `HostProfile` `web_module`
+package exports (`abi: "rsi-esm-v1" | "rsi-cjs-v1"`), admitting all regular
+module files, stylesheets, chunks, and static assets under each export
+directory. Directory staging bounds visited entries and nesting depth, opens
+files without following symlinks, and reserves `ByteBudget` capacity from file
+metadata before reading bytes into memory. Installed packages that are not
+enabled in the active `HostProfile` are never loaded or leased.
 
 Every admitted entry script, module closure, and core workbench snapshot uses
-pure content SHA-256 digests (`entry_sha256`, `module_digest` over ABI, ordered
-paths, exact file bytes, and canonical `config`, plus `core_sha256` over
+pure content SHA-256 digests (`entry_sha256`, required `module_digest` over ABI,
+ordered paths, exact file bytes, and canonical `config`, plus `core_sha256` over
 `trusted_inline_styles` and `workbench_files`) without `fs::metadata` mtime
-stamps. `render_document_html` captures `(HTML, policy, core_sha256, manifest)`
-from a single `Arc<ModuleGraphGeneration>` snapshot.
+stamps. Unchanged immutable package modules reuse their previously staged assets
+and digests without re-reading or re-hashing files, and module asset URLs are
+addressed by `/document/modules/<module_digest>/<pkg>/<file>` so an unchanged
+module kept alive across sibling hot-swaps retains valid lazy-import and asset
+URLs after earlier graph generations retire. Staging validates UTF-8
+`index.html`, preflights both the inner `WebBootManifest` (`<= 256 KiB`) and
+outer `ModuleGraphOffer` wire envelope (`<= 512 KiB`), and reserves the rendered
+bootstrap HTML inside `ByteBudget` before a candidate can publish, leaving the
+prior generation intact on any failure.
 
 All retained workbench and module bytes share the 64 MiB `ByteBudget` across
 `1 current + up to 2 leased retiring + 1 candidate` generation slots
 (`MAX_RETIRING_GENERATIONS = 2`), pinning both the workbench `Arc<PackageLease>`
 and each enabled module's `Arc<PackageLease>` until a generation has no
-remaining `ModuleGraphLease`s. Publishing while 2 retiring generations remain
-leased or when the 64 MiB budget is exhausted returns `Err(AssetError::Capacity)`
-without invalidating `current` or either leased predecessor, and releasing the
-last lease on a generation notifies waiting refreshers (`lease_released`).
+remaining `ModuleGraphLease`s. Identical refreshes transfer updated package
+leases without consuming a retiring slot or emitting duplicate change notices.
+Publishing while 2 retiring generations remain leased returns
+`Err(AssetError::RetiringGenerationsFull)`, distinct from `Err(AssetError::Capacity)`
+byte-budget exhaustion, without invalidating `current` or either leased
+predecessor, and releasing the last lease on a generation notifies waiting
+refreshers (`lease_released`).
 Adding, updating, reordering, or disabling `web_module` entries keeps
 `core_sha256` unchanged (`reload_required = false`) so active browser and
 Desktop tabs hot-mount and hot-dispose modules and stylesheets in place without

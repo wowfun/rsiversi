@@ -1,8 +1,11 @@
-if (window.__TAURI_INTERNALS__?.invoke) {
-  const protocol = { name: "rsi.desktop.bridge", version: 6 };
+if (
+  (window.top === undefined || window === window.top) &&
+  typeof window.__RSI_DESKTOP_INVOKE__ === "function"
+) {
+  const protocol = { name: "rsi.desktop.bridge", version: 7 };
   const call = operation =>
-    window.__TAURI_INTERNALS__
-      .invoke("rsi_bridge", { payload: JSON.stringify({ protocol, operation }) })
+    window
+      .__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol, operation }))
       .catch(() => {});
   window.addEventListener("rsi-native-close", ev => {
     if (typeof ev.detail === "number") {

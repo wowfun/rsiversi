@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, writeFile, readFile, rm, mkdir, truncate, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve, dirname, basename} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {generateKeyPairSync, verify, createHash} from 'node:crypto';
 import {assemble, signRepository, webRequirements, validateManifest, parseManifest} from '../packages.mjs';
 
@@ -103,36 +104,29 @@ test('Web requires the exact zero-WASM launcher Host interfaces and packages a v
   try {
     const incomplete = join(root, 'incomplete');
     await mkdir(incomplete);
-    await writeFile(join(incomplete, 'rsi-build.json'), '{}');
-    await writeFile(join(incomplete, 'index.html'), '<!doctype html>');
+    for (const name of ['index.html', 'app.js', 'launcher.css', 'plugin-sandbox.html', 'logo.svg']) {
+      await writeFile(join(incomplete, name), 'stub');
+    }
     await assert.rejects(
       assemble('web', join(root, 'bad-out'), incomplete),
       /missing workbench runtime assets/,
     );
 
     const complete = join(root, 'complete');
-    await mkdir(complete, {recursive: true});
-    await writeFile(join(complete, 'rsi-build.json'), '{}');
-    await writeFile(join(complete, 'index.html'), '<!doctype html>');
-    const wbHtml = Buffer.from('<!doctype html><title>Workbench</title>', 'utf8');
-    const wbHeader = Buffer.from(
-      JSON.stringify({
-        format: 1,
-        files: [{path: 'index.html', bytes: wbHtml.length, digest: createHash('sha256').update(wbHtml).digest('hex'), executable: false}],
-      }),
-      'utf8',
-    );
-    const wbPrefix = Buffer.alloc(12);
-    wbPrefix.write('RSITREE1', 0, 'ascii');
-    wbPrefix.writeUInt32LE(wbHeader.length, 8);
-    await writeFile(join(complete, 'workbench.tree'), Buffer.concat([wbPrefix, wbHeader, wbHtml]));
+    await mkdir(complete);
+    const { spawnSync } = await import('node:child_process');
+    const webBuildScript = fileURLToPath(new URL('../../web/build.mjs', import.meta.url));
+    const built = spawnSync(process.execPath, [webBuildScript, complete, '--dev'], { encoding: 'utf8' });
+    assert.equal(built.status, 0, built.stderr || built.stdout);
+
     const manifest = await assemble('web', join(root, 'web-out'), complete);
     assert.deepEqual(manifest.exports.web, {kind: 'web_assets', path: 'assets'});
-    assert.equal(manifest.exports.workbench?.kind, 'payload_tree');
-    assert.equal(manifest.exports.workbench?.path, 'workbench.tree');
-    assert.match(manifest.exports.workbench?.index_digest ?? '', /^[a-f0-9]{64}$/);
-    assert.ok(manifest.files.some(file => file.path === 'workbench.tree'));
-    assert.ok(!manifest.files.some(file => file.path === 'assets/workbench.tree'));
+    assert.deepEqual(manifest.exports.workbench, {kind: 'web_assets', path: 'workbench'});
+    assert.ok(manifest.files.some(file => file.path === 'assets/index.html'));
+    assert.ok(manifest.files.some(file => file.path === 'assets/plugin-sandbox.html'));
+    assert.ok(manifest.files.some(file => file.path === 'workbench/index.html'));
+    assert.ok(manifest.files.some(file => file.path === 'workbench/assets/main.js'));
+    assert.ok(manifest.files.some(file => file.path === 'workbench/assets/workbench.css'));
   } finally {
     await cleanup(root);
   }

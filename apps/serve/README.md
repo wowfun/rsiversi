@@ -8,7 +8,7 @@ it never redirects those operations to a colliding parent service registration.
 
 Serve natively hosts the RSIversi browser workbench (`document/` or `workbench`),
 [`WebModuleGraph`](../../crates/rsi/web-assets/README.md) (`/document/` and
-`/document/modules/<revision>/...`), `/api/v2/*` HTTP operations, `/api/v2/mux`
+`/document/modules/<module_digest>/...`), `/api/v2/*` HTTP operations, `/api/v2/mux`
 binary WebSocket multiplexing, `POST /api/v2/media/publish-file` streaming file
 uploads, and optional [`PluginHttpIngress`](../../crates/rsi/plugin-host/README.md)
 (`/plugins-http/...`) directly inside `rsi` / `rsi.exe` using the open `<assets>/document/`
@@ -43,7 +43,7 @@ The product launcher connects to the already selected local Host. Its ordinary
 `rsi.service.web` plugin owns browser listeners and per-connection Serve/Desktop
 listeners. Control frames are bounded, native-peer authenticated and fenced by
 Host epoch plus the `rsi.web.control` v5 descriptor (including the pre-ready
-[`rsi.desktop.bridge`](../../crates/rsi/desktop-bridge/README.md) v6 equality
+[`rsi.desktop.bridge`](../../crates/rsi/desktop-bridge/README.md) v7 equality
 fence for `Command::Desktop`). Applications do not create an additional Store or
 rotate credentials when attaching. Invalid Web/Serve arguments are rejected
 before activation and retain a bounded application diagnostic, so the CLI can
@@ -111,11 +111,14 @@ After a source package is admitted, `Refresh` re-resolves that package for all
 live listeners using its export. Each listener stages a verified candidate and
 publishes renderer changes, retaining the new package lease, and refreshes its
 listener-local `WebModuleGraph` (`rsi-web-assets-api` v5
-`web-assets/observe-modules/1` and `web-assets/commit-modules/1`). If two
-retiring `WebModuleGraph` generations are still leased (`AssetError::Capacity`),
-`WorkbenchDocumentHandler` marks the refresh pending and automatically retries
-when a retiring generation lease drops. A changed bootstrap reports
-restart-required and leaves the old generation serving.
+`web-assets/observe-modules/1` and `web-assets/commit-modules/1`). Staging runs
+on a blocking worker under a handler-local mutex; if two retiring
+`WebModuleGraph` generations remain leased (`AssetError::RetiringGenerationsFull`)
+or leased retiring generations hold reclaimable `ByteBudget` bytes,
+`WorkbenchDocumentHandler` marks the refresh pending and retries when a retiring
+lease drops, whereas unrecoverable `ByteBudget` or validation failures surface
+immediately while leaving the active generation serving. A changed bootstrap
+reports restart-required and leaves the old generation serving.
 
 ## Embedded SDK listeners
 

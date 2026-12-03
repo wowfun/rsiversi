@@ -19,11 +19,12 @@ last accepted offer, pinning `displayed_revision` immediately when still
 retained. If `displayed_revision` is no longer retained or
 `displayed_core_sha256` differs from the offered generation's `core_sha256`, the
 first `ModuleGraphOffer` sets `reload_required = true`. Otherwise each stream
-item leases and offers one complete `WebBootManifest` (`<= 256 KiB`) before any
-module or stylesheet fetch, coalescing intermediate publications while an offer
-is pending until `CommitModules` (`<= 1 KiB`) accepts (`displayed = pending`) or
-rejects (dropping `pending` while keeping `displayed` leased). No model field
-selects executable URLs.
+item leases and offers one complete `WebBootManifest` (`<= 256 KiB` inside a
+`<= 512 KiB` `ModuleGraphOffer` response envelope preflighted before generation
+publication) before any module or stylesheet fetch, coalescing intermediate
+publications while an offer is pending until `CommitModules` (`<= 1 KiB`)
+accepts (`displayed = pending`) or rejects (dropping `pending` while keeping
+`displayed` leased). No model field selects executable URLs.
 
 Dropping observation, device revocation, registration retirement and owner
 closure cancel the producer and release both leases immediately. Commit requests
