@@ -254,6 +254,188 @@ async fn native_read_write_edit_glob_and_grep_work_end_to_end_and_enforce_sandbo
     assert!(!grep_res.is_error);
     assert_eq!(grep_res.value["matches"], 1);
     assert!(first_text(&grep_res).contains("src/app.ts:2:export const beta = 2;"));
+    assert_eq!(
+        grep_res.value["skipped_files"], 1,
+        "R46: binary src/bin.dat must be reported in skipped_files"
+    );
+    assert_eq!(grep_res.value["incomplete"], true);
+    assert!(first_text(&grep_res).contains("skipped_files=1"));
+
+    // 7. R46: Zero-match grep with skipped binary/unreadable files explicitly reports incomplete coverage!
+    let grep_zero = invoke(
+        tools.as_ref(),
+        "grep",
+        json!({ "pattern": "NON_EXISTENT_TOKEN_XYZ" }),
+        start(root, SandboxMode::ReadOnly),
+    )
+    .await;
+    assert!(!grep_zero.is_error);
+    assert_eq!(grep_zero.value["matches"], 0);
+    assert_eq!(grep_zero.value["incomplete"], true);
+    assert!(
+        first_text(&grep_zero).contains("incomplete coverage: skipped_files=1"),
+        "R46: zero-match result with skipped inputs must never claim plain 'No matches found.', got: {}",
+        first_text(&grep_zero)
+    );
+
+    // 8. R27: Mixed CRLF and LF file preserves untouched LF regions byte-for-byte during CRLF span edit!
+    let mixed_bytes =
+        b"header_lf = 1;\nmiddle_crlf_a = 10;\r\nmiddle_crlf_b = 20;\r\nfooter_lf = 2;\n";
+    std::fs::write(root.join("src/mixed.ts"), mixed_bytes).unwrap();
+    let mixed_edit = invoke(
+        tools.as_ref(),
+        "edit",
+        json!({
+            "file_path": "src/mixed.ts",
+            "old_string": "middle_crlf_a = 10;\nmiddle_crlf_b = 20;",
+            "new_string": "middle_crlf_a = 100;\nmiddle_crlf_b = 200;"
+        }),
+        start(root, SandboxMode::WorkspaceWrite),
+    )
+    .await;
+    assert!(!mixed_edit.is_error, "{}", first_text(&mixed_edit));
+    assert_eq!(
+        std::fs::read(root.join("src/mixed.ts")).unwrap(),
+        b"header_lf = 1;\nmiddle_crlf_a = 100;\r\nmiddle_crlf_b = 200;\r\nfooter_lf = 2;\n",
+        "R27: untouched LF lines must not be rewritten to CRLF"
+    );
+
+    // 9. R26: `replace_all` exceeding 16 MiB output limit rejects before allocating!
+    let seed_1k = "a\n".repeat(1024);
+    std::fs::write(root.join("src/expand.txt"), &seed_1k).unwrap();
+    let chunk_32k = "x".repeat(32 * 1024);
+    let blowup = invoke(
+        tools.as_ref(),
+        "edit",
+        json!({
+            "file_path": "src/expand.txt",
+            "old_string": "a",
+            "new_string": chunk_32k,
+            "replace_all": true
+        }),
+        start(root, SandboxMode::WorkspaceWrite),
+    )
+    .await;
+    assert!(blowup.is_error);
+    assert!(first_text(&blowup).contains("FILE_TOO_LARGE"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/expand.txt")).unwrap(),
+        seed_1k,
+        "R26: rejected oversized edit must leave target untouched"
+    );
+
+    // 10. R2: Symlink rejection, executable mode preservation, and zero leaked `.rsi-tmp-*` files!
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let outside = tempfile::tempdir().unwrap();
+        let outside_secret = outside.path().join("outside.txt");
+        std::fs::write(&outside_secret, "untouched").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("src/symdir")).unwrap();
+        std::os::unix::fs::symlink(&outside_secret, root.join("src/symfile.txt")).unwrap();
+
+        for bad_target in ["src/symdir/pwn.txt", "src/symfile.txt"] {
+            let sym_write = invoke(
+                tools.as_ref(),
+                "write",
+                json!({ "file_path": bad_target, "content": "hacked" }),
+                start(root, SandboxMode::WorkspaceWrite),
+            )
+            .await;
+            assert!(sym_write.is_error);
+            assert!(
+                first_text(&sym_write).contains("SANDBOX_SYMLINK_REJECTED"),
+                "expected symlink rejection for {bad_target}, got: {}",
+                first_text(&sym_write)
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&outside_secret).unwrap(),
+            "untouched"
+        );
+
+        let script_path = root.join("src/run.sh");
+        std::fs::write(&script_path, "#!/bin/sh\necho old\n").unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let edit_exec = invoke(
+            tools.as_ref(),
+            "edit",
+            json!({
+                "file_path": "src/run.sh",
+                "old_string": "echo old",
+                "new_string": "echo new"
+            }),
+            start(root, SandboxMode::WorkspaceWrite),
+        )
+        .await;
+        assert!(!edit_exec.is_error, "{}", first_text(&edit_exec));
+        let mode = std::fs::metadata(&script_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o755,
+            "R2: executable mode must be preserved across atomic edit"
+        );
+
+        for entry in std::fs::read_dir(root.join("src")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            assert!(
+                !name.starts_with(".rsi-tmp-"),
+                "R2: no staging temp file may remain in src/: {name}"
+            );
+        }
+    }
+
+    // 11. R28 + R41 + R43: Multi-page (> 64 KiB) read, polynomial `**` glob + > 256 entry dir, and program role on `write`/`edit`!
+    for tool_name in ["read", "glob", "grep", "write", "edit"] {
+        let def = tools
+            .definitions()
+            .into_iter()
+            .find(|d| d.name() == tool_name)
+            .unwrap();
+        assert_eq!(
+            def.program_role(),
+            rsi_tools_protocol::ToolProgramRole::Callable,
+            "R43: {tool_name} must opt into Local program calls"
+        );
+    }
+
+    let big_lines: String = (1..=3000)
+        .map(|i| format!("line-{i:04}-payload-{}\n", "z".repeat(40)))
+        .collect();
+    assert!(big_lines.len() > 128 * 1024);
+    std::fs::write(root.join("src/large.log"), &big_lines).unwrap();
+    let multi_page_read = invoke(
+        tools.as_ref(),
+        "read",
+        json!({ "file_path": "src/large.log", "offset": 2500, "limit": 5 }),
+        start(root, SandboxMode::ReadOnly),
+    )
+    .await;
+    assert!(
+        !multi_page_read.is_error,
+        "{}",
+        first_text(&multi_page_read)
+    );
+    assert_eq!(multi_page_read.value["total_lines"], 3001);
+    assert!(first_text(&multi_page_read).contains("L2500: line-2500-payload-"));
+
+    let many_dir = root.join("many");
+    std::fs::create_dir_all(&many_dir).unwrap();
+    for idx in 0..300 {
+        std::fs::write(many_dir.join(format!("f-{idx:03}.rs")), "fn f() {}\n").unwrap();
+    }
+    let poly_glob = invoke(
+        tools.as_ref(),
+        "glob",
+        json!({ "pattern": "**/**/many/**/*.rs" }),
+        start(root, SandboxMode::ReadOnly),
+    )
+    .await;
+    assert!(!poly_glob.is_error, "{}", first_text(&poly_glob));
+    assert_eq!(poly_glob.value["count"], 300);
 
     drop(tools);
     assert!(runtime.shutdown().await.is_clean());

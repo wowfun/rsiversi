@@ -48,9 +48,9 @@ with verification. Every file sync must succeed before syncing directories
 and publishing the object.
 Resolving a `payload_tree` export returns its expanded directory; its transport
 container is not an installed file export.
-For large acquisitions the directory walk sends bounded batches from retained
+For large candidate reuse verifications the directory walk sends bounded batches from retained
 parents to available workers. The process admits at most seven additional
-payload I/O workers in total. All readers settle before the lease is published.
+payload I/O workers in total. All workers settle before publication completes.
 The `process_extension` export is a format-1 JSON descriptor, bounded to 64 KiB,
 with an immutable payload working directory and at most 64 arguments. Arguments
 are literal strings, the host-issued generation identity, or paths in a named
@@ -162,8 +162,8 @@ and incoming digests together under the writer lease. Complete retired
 generations remain available for reuse within the Store's count and byte
 limits. An install that needs space reclaims unselected, unleased objects
 outside its candidate set until the reservation fits. Explicit GC can
-reclaim these objects at any time. Recovery enumeration allows the 256
-committed objects plus at most 128 interrupted staging names. Installation
+reclaim these objects at any time. Recovery enumeration allows the 8,192
+committed objects plus at most 4,096 interrupted staging names. Installation
 syncs each file after writing it. Once all files are staged, it syncs their
 directories from leaves through the object root before publication.
 If the incoming and already selected objects alone exceed capacity, the
@@ -174,8 +174,10 @@ When that releases an old object, it retries staging once under the same
 writer lease, before the producer's publication check.
 
 Limits are enforced before parsing or allocation: manifests and repository
-payloads at most 1 MiB; at most 4,096 selected packages, 8,192 objects, 4,096 files
-per package, 4 GiB per file and 16 GiB across installed payload files.
+payloads at most 1 MiB; resolution and profile-root lock documents at most 8 MiB
+(preflighted symmetrically before atomic replacement and on read); at most 4,096
+selected packages, 8,192 objects, 4,096 files per package, 4 GiB per file and
+16 GiB across installed payload files.
 File hashing and copying stream bounded chunks; these disk limits are not
 allocation sizes. The file limit admits ordinary unstripped debug executables,
 and the store limit leaves room for retained core generations during upgrade.
@@ -207,14 +209,15 @@ the complete closure. It relies on installation's content verification rather
 than rescanning archives and expanded files at startup. Process launch additionally
 authenticates its bounded descriptor and admits the referenced working directory
 and argument paths. This applies to both process extensions and importers.
-Manual changes or corruption of other installed content are detected by ordinary
-acquisition or installation reuse verification, not proactively at process startup.
+Manual changes or corruption of installed content are detected and repaired when
+unselected/unleased during installation candidate reuse verification, not by
+re-hashing trees at runtime acquisition or process startup.
 Installed code executes with the operator's native authority.
 Process and importer exports resolved by the same store may share an already
 live lease of the exact named generation. Each launch resolves its own export
 role, descriptor bytes and arguments. Releasing the last consumer ends this
-reuse. A new process lease rereads the durable metadata and holds its own locks;
-an ordinary lease verifies the complete durable content afresh.
+reuse. A new process or ordinary lease rereads the durable manifest metadata and
+holds its own generation locks in `O(1)`.
 For an opt-in cold-start measurement, `RSI_PACKAGE_TIMINGS=1` writes Store
 writer-lock wait, manifest and regular content verification, payload verification
 (archive plus expanded tree) and process-closure acquisition times to stderr. Records use

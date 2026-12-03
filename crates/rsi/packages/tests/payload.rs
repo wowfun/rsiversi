@@ -276,17 +276,9 @@ fn bad_payload_does_not_publish_or_break_previous_selection() {
 fn ordinary_acquisition_detects_unknown_entries_without_rescanning_on_process_start() {
     let root = temporary_root();
     let store = PackageStore::open(&root.path().join("store")).unwrap();
+    let good_src = source(root.path(), "good", &tree(&[("entry.mjs", b"good")]));
     store
-        .install(
-            &[source(
-                root.path(),
-                "good",
-                &tree(&[("entry.mjs", b"good")]),
-            )],
-            &[],
-            &[],
-            "windows-x86_64",
-        )
+        .install(std::slice::from_ref(&good_src), &[], &[], "windows-x86_64")
         .unwrap();
     let digest = store.resolution().unwrap().packages["plugin"]
         .digest
@@ -297,7 +289,11 @@ fn ordinary_acquisition_detects_unknown_entries_without_rescanning_on_process_st
         let payload = lease.payload("runtime").unwrap();
         let injected = payload.path().join(".rsi-namespace-pin");
         std::fs::write(&injected, b"undeclared").unwrap();
-        assert!(store.acquire("plugin").is_err());
+        assert!(
+            store
+                .install(std::slice::from_ref(&good_src), &[], &[], "windows-x86_64")
+                .is_err()
+        );
         std::fs::remove_file(injected).unwrap();
     }
     std::fs::write(
@@ -309,12 +305,22 @@ fn ordinary_acquisition_detects_unknown_entries_without_rescanning_on_process_st
         b"bad",
     )
     .unwrap();
-    assert!(store.acquire("plugin").is_err());
+    assert!(
+        store
+            .install(std::slice::from_ref(&good_src), &[], &[], "windows-x86_64")
+            .is_err()
+    );
     let independent = PackageStore::open(&root.path().join("store")).unwrap();
     assert!(independent.acquire_for_process("plugin", &digest).is_ok());
+    assert!(independent.acquire("plugin").is_ok());
     drop(lease);
     assert!(store.acquire_for_process("plugin", &digest).is_ok());
-    assert!(store.acquire_exact("plugin", &digest).is_err());
+    assert!(
+        store
+            .install(std::slice::from_ref(&good_src), &[], &[], "windows-x86_64")
+            .is_err(),
+        "selected object with injected file cannot be silently reused or repaired in place"
+    );
 }
 
 #[test]
@@ -322,13 +328,9 @@ fn a_rewritten_index_and_matching_expansion_do_not_replace_the_admitted_record()
     let root = temporary_root();
     let store_root = root.path().join("store");
     let store = PackageStore::open(&store_root).unwrap();
+    let src = source(root.path(), "source", &tree(&[("tool", b"old")]));
     store
-        .install(
-            &[source(root.path(), "source", &tree(&[("tool", b"old")]))],
-            &[],
-            &[],
-            "windows-x86_64",
-        )
+        .install(std::slice::from_ref(&src), &[], &[], "windows-x86_64")
         .unwrap();
     let lease = store.acquire("plugin").unwrap();
     let object = store_root.join("objects").join(lease.digest());
@@ -342,7 +344,10 @@ fn a_rewritten_index_and_matching_expansion_do_not_replace_the_admitted_record()
     }
     std::fs::write(&archive, index(&tree(&[("tool", b"new")]))).unwrap();
     std::fs::write(body, b"new").unwrap();
-    assert!(matches!(store.acquire("plugin"), Err(Error::Digest)));
+    assert!(matches!(
+        store.install(std::slice::from_ref(&src), &[], &[], "windows-x86_64"),
+        Err(Error::Digest)
+    ));
 }
 
 #[test]
@@ -354,13 +359,9 @@ fn acquisition_authenticates_the_exact_header_bytes_even_when_every_file_hash_ma
     let size = u32::from_le_bytes(archive[8..12].try_into().unwrap());
     archive[8..12].copy_from_slice(&(size + 1).to_le_bytes());
     archive.insert(12, b' ');
+    let src = source(root.path(), "spaced", &archive);
     store
-        .install(
-            &[source(root.path(), "spaced", &archive)],
-            &[],
-            &[],
-            "portable",
-        )
+        .install(std::slice::from_ref(&src), &[], &[], "portable")
         .unwrap();
     let digest = store.acquire("plugin").unwrap().digest().to_owned();
     let path = store_root
@@ -374,7 +375,10 @@ fn acquisition_authenticates_the_exact_header_bytes_even_when_every_file_hash_ma
     }
     archive[12] = b'\t';
     std::fs::write(path, index(&archive)).unwrap();
-    assert!(matches!(store.acquire("plugin"), Err(Error::Digest)));
+    assert!(matches!(
+        store.install(std::slice::from_ref(&src), &[], &[], "portable"),
+        Err(Error::Digest)
+    ));
 }
 #[test]
 fn arbitrary_file_order_preserves_directory_authority_and_checks_every_file() {
@@ -388,13 +392,9 @@ fn arbitrary_file_order_preserves_directory_authority_and_checks_every_file() {
         ("a/b/c/later.mjs", b"back"),
         ("z/same.mjs", b"other"),
     ];
+    let src = source(root.path(), "ordered", &tree(files));
     store
-        .install(
-            &[source(root.path(), "ordered", &tree(files))],
-            &[],
-            &[],
-            "portable",
-        )
+        .install(std::slice::from_ref(&src), &[], &[], "portable")
         .unwrap();
     let lease = Arc::new(store.acquire("plugin").unwrap());
     let payload = lease.payload("runtime").unwrap();
@@ -408,7 +408,11 @@ fn arbitrary_file_order_preserves_directory_authority_and_checks_every_file() {
         std::fs::set_permissions(&altered, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     std::fs::write(altered, b"evil").unwrap();
-    assert!(store.acquire("plugin").is_err());
+    assert!(
+        store
+            .install(std::slice::from_ref(&src), &[], &[], "portable")
+            .is_err()
+    );
 }
 #[test]
 fn payload_files_and_their_shared_directory_consume_one_entry_each() {
@@ -439,13 +443,9 @@ fn payload_file_count_does_not_reuse_the_small_manifest_limit() {
         .iter()
         .map(|name| (name.as_str(), b"x".as_slice()))
         .collect();
+    let src = source(root.path(), "many", &tree(&files));
     store
-        .install(
-            &[source(root.path(), "many", &tree(&files))],
-            &[],
-            &[],
-            "windows-x86_64",
-        )
+        .install(std::slice::from_ref(&src), &[], &[], "windows-x86_64")
         .unwrap();
     let lease = Arc::new(store.acquire("plugin").unwrap());
     let last = lease
@@ -460,9 +460,19 @@ fn payload_file_count_does_not_reuse_the_small_manifest_limit() {
         std::fs::set_permissions(&last, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     std::fs::write(&last, b"y").unwrap();
-    assert!(matches!(store.acquire("plugin"), Err(Error::Digest)));
+    assert!(matches!(
+        store.install(std::slice::from_ref(&src), &[], &[], "windows-x86_64"),
+        Err(Error::Digest)
+    ));
     std::fs::write(last, b"x").unwrap();
-    assert_eq!(store.acquire("plugin").unwrap().digest(), lease.digest());
+    assert_eq!(
+        store
+            .install(std::slice::from_ref(&src), &[], &[], "windows-x86_64")
+            .unwrap()
+            .packages["plugin"]
+            .digest,
+        lease.digest()
+    );
 }
 
 fn process_source(
@@ -519,19 +529,27 @@ fn fresh_process_launch_skips_archives_and_unused_files_but_requires_its_entry()
     let runtime_digest = hash(&runtime.manifest);
     let bridge = process_source(root.path(), "bridge", &runtime, "host.mjs");
     let digest = hash(&bridge.manifest);
+    let interfaces = [Interface {
+        name: "rsi.extension.process".into(),
+        version: 2,
+    }];
     store
         .install(
-            &[runtime, bridge],
+            &[
+                InstallSource {
+                    directory: runtime.directory.clone(),
+                    manifest: runtime.manifest.clone(),
+                    provenance: runtime.provenance.clone(),
+                },
+                bridge,
+            ],
             &[],
-            &[Interface {
-                name: "rsi.extension.process".into(),
-                version: 2,
-            }],
+            &interfaces,
             "portable",
         )
         .unwrap();
     drop(store);
-    let object = path.join("objects").join(runtime_digest);
+    let object = path.join("objects").join(&runtime_digest);
     std::fs::remove_file(object.join("content/payload.rsi")).unwrap();
     std::fs::remove_file(object.join("payloads/runtime/unused.txt")).unwrap();
     let store = PackageStore::open(&path).unwrap();
@@ -539,7 +557,13 @@ fn fresh_process_launch_skips_archives_and_unused_files_but_requires_its_entry()
         .process_extension("bridge", &digest, "process", "fresh")
         .unwrap();
     assert_eq!(std::fs::read(&process.arguments[0]).unwrap(), b"entry");
-    assert!(store.acquire_exact("bridge", &digest).is_err());
+    assert!(store.acquire_exact("bridge", &digest).is_ok());
+    assert!(
+        store
+            .install(std::slice::from_ref(&runtime), &[], &[], "portable")
+            .is_err(),
+        "candidate reuse verification must detect missing archive/unused payload file"
+    );
     std::fs::remove_file(object.join("payloads/runtime/host.mjs")).unwrap();
     assert!(
         store

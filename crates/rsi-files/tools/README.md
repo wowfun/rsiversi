@@ -44,10 +44,18 @@ current files; it neither snapshots contents nor grants later human access.
 into Local program calls. Program dispatch retains the same execution tuple and
 sealed Tool admission as model calls.
 
-`read` formats bounded line-numbered slices (`offset`, `limit`, up to 2,000 lines
-and 50 KiB of UTF-8 output) while rejecting binary samples upfront. `glob` and
-`grep` walk bounded workspace directory snapshots while skipping ignored build/VCS
-directories. `write` and `edit` require `SandboxMode::WorkspaceWrite` or
-`DangerFullAccess`, confine `WorkspaceWrite` targets to non-symlink paths inside
-the pinned workspace root, preserve CRLF/LF line endings on `edit`, and commit
-through temporary-file sync plus atomic rename.
+`read` reads version-checked file snapshots via `Files::read_body` (`<= 16 MiB`)
+and formats bounded line-numbered slices (`offset`, `limit`, up to 2,000 lines
+and 50 KiB of UTF-8 output) in a single pass while rejecting binary samples
+upfront. `glob` and `grep` walk bounded workspace directory snapshots (`<= 20,000`
+entries, `<= 32` depth) preserving exact entry path bytes while skipping ignored
+build/VCS directories; `glob` compiles brace-expanded patterns once with
+polynomial segment matching, and `grep` explicitly reports skipped files and
+scan-budget truncation so partial coverage is never mistaken for zero matches.
+`write` and `edit` require Local execution with `SandboxMode::WorkspaceWrite` or
+`DangerFullAccess`, enforce `<= 16 MiB` output bounds before allocation, confine
+path traversal and private temporary-file staging through retained no-follow
+[`rsi-files-native-fs`](../native-fs/README.md) directory handles, preserve
+existing file permissions and untouched CRLF/LF line endings on `edit`, sync
+staged file data and the parent directory around atomic rename, and unlink failed
+staging files on error.

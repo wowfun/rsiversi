@@ -1,11 +1,18 @@
-//! Native line-numbered `read`, workspace `glob` and `grep`, and atomic `write` and `edit` tools.
+//! Native line-numbered `read`, workspace `glob` and `grep`, and confined atomic `write` and `edit` tools.
 
 use crate::error as files_tool_error;
 use async_trait::async_trait;
 use rsi_execution::ExecutionLocation;
+use rsi_files_native_fs::{
+    Directory, DirectoryCreationError, EntryKind, create_absolute_directory_and_sync_no_follow,
+    create_directory_no_follow, create_relative_private_file_no_follow, is_link_rejection,
+    open_absolute_directory_no_follow, open_relative_directory_no_follow,
+    open_relative_file_no_follow, resolve_absolute_root_alias,
+};
 use rsi_files_protocol::{
-    DirectoryEntry, FileKind, Files, FilesError, MAXIMUM_DIRECTORY_PAGE_ENTRIES,
-    MAXIMUM_FILE_PAGE_BYTES, MAXIMUM_FILE_PATH_BYTES, PathRead, ReadPage, ReadPath,
+    BodyPath, DirectoryEntry, FileKind, Files, FilesBinding, FilesCaller, FilesError,
+    MAXIMUM_DIRECTORY_PAGE_ENTRIES, MAXIMUM_FILE_PATH_BYTES, PathRead, ReadPage, ReadPath,
+    RelativePath,
 };
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{
@@ -16,21 +23,30 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
+    ffi::OsStr,
+    fs::Permissions,
+    io::{Read as _, Write as _},
+    ops::Range,
     path::{Component, Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 
 const MAX_READ_LINES: usize = 2_000;
 const MAX_LINE_CHARS: usize = 2_000;
 const MAX_OUTPUT_BYTES: usize = 51_200;
 const BINARY_SAMPLE_BYTES: usize = 8_192;
-const MAX_READ_SCAN_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_READ_SCAN_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WALK_ENTRIES: usize = 20_000;
 const MAX_WALK_DEPTH: usize = 32;
 const MAX_SEARCH_RESULTS: usize = 2_000;
+const MAX_GREP_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_GREP_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_GLOB_BRANCHES: usize = 32;
+const MAX_GLOB_SEGMENTS: usize = 64;
 
 pub(super) fn registrations(
     files: &Arc<dyn Files>,
@@ -118,7 +134,7 @@ pub(super) fn registrations(
         "type": "object",
         "properties": {
             "file_path": { "type": "string", "minLength": 1, "maxLength": MAXIMUM_FILE_PATH_BYTES },
-            "content": { "type": "string" }
+            "content": { "type": "string", "maxLength": MAX_WRITE_BYTES }
         },
         "required": ["file_path", "content"],
         "additionalProperties": false
@@ -130,7 +146,8 @@ pub(super) fn registrations(
             "Atomically write complete UTF-8 text to `file_path`, creating parent directories inside the authorized workspace.",
             write_schema,
         )?
-        .with_scheduling(ToolScheduling::Exclusive),
+        .with_scheduling(ToolScheduling::Exclusive)
+        .with_program_role(ToolProgramRole::Callable),
         run_policy: timeout,
         executor: Arc::new(WriteTool),
     };
@@ -139,8 +156,8 @@ pub(super) fn registrations(
         "type": "object",
         "properties": {
             "file_path": { "type": "string", "minLength": 1, "maxLength": MAXIMUM_FILE_PATH_BYTES },
-            "old_string": { "type": "string", "minLength": 1 },
-            "new_string": { "type": "string" },
+            "old_string": { "type": "string", "minLength": 1, "maxLength": MAX_WRITE_BYTES },
+            "new_string": { "type": "string", "maxLength": MAX_WRITE_BYTES },
             "replace_all": { "type": "boolean" }
         },
         "required": ["file_path", "old_string", "new_string"],
@@ -153,7 +170,8 @@ pub(super) fn registrations(
             "Replace `old_string` with `new_string` in a UTF-8 file, preserving existing LF/CRLF line endings.",
             edit_schema,
         )?
-        .with_scheduling(ToolScheduling::Exclusive),
+        .with_scheduling(ToolScheduling::Exclusive)
+        .with_program_role(ToolProgramRole::Callable),
         run_policy: timeout,
         executor: Arc::new(EditTool),
     };
@@ -172,46 +190,22 @@ fn tool_err(code: &str, message: impl Into<String>) -> rsi_tools_protocol::Resul
     )
 }
 
-async fn read_full_file_bounded(
+async fn read_body_bounded(
     files: &dyn Files,
     cwd: &Path,
     rel: ReadPath,
-    max_bytes: u64,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> Result<(Vec<u8>, u64), FilesError> {
-    let mut offset = 0_u64;
-    let mut buf = Vec::new();
-    let mut total_size;
-    loop {
-        if cancel.is_cancelled() {
-            return Err(FilesError::Cancelled);
-        }
-        let req = PathRead::new(
-            cwd.to_path_buf(),
-            rel.clone(),
-            FileKind::File,
-            offset,
-            MAXIMUM_FILE_PAGE_BYTES,
-        )?;
-        let resp = files.read_path(req, cancel.clone()).await?;
-        let ReadPage::File(page) = resp.page else {
-            return Err(FilesError::Invalid);
-        };
-        total_size = page.total;
-        if total_size > max_bytes {
-            return Err(FilesError::Capacity);
-        }
-        let chunk = hex::decode(&page.bytes_hex).map_err(|_| FilesError::Invalid)?;
-        if chunk.is_empty() {
-            break;
-        }
-        offset = page.offset + chunk.len() as u64;
-        buf.extend_from_slice(&chunk);
-        if offset >= page.total {
-            break;
-        }
-    }
-    Ok((buf, total_size))
+    max_bytes: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, FilesError> {
+    let binding = FilesBinding::new(
+        FilesCaller::default(),
+        "files-tools",
+        "body",
+        cwd.to_path_buf(),
+    )?;
+    files
+        .read_body(binding, BodyPath::Host(rel), max_bytes, cancel.clone())
+        .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,13 +237,16 @@ impl ToolExecutor for LineReadTool {
             return tool_err("INVALID_ARGUMENTS", "supply file_path");
         };
         let start_line = args.offset.unwrap_or(1).max(1);
-        let limit = args.limit.unwrap_or(MAX_READ_LINES).clamp(1, MAX_READ_LINES);
+        let limit = args
+            .limit
+            .unwrap_or(MAX_READ_LINES)
+            .clamp(1, MAX_READ_LINES);
         let rel = match ReadPath::new(raw_path.as_bytes()) {
             Ok(p) => p,
             Err(e) => return files_tool_error(&e),
         };
         let files_svc = execution.files(&self.files)?;
-        let (bytes, _) = match read_full_file_bounded(
+        let bytes = match read_body_bounded(
             files_svc.as_ref(),
             &execution.policy().cwd,
             rel,
@@ -285,36 +282,47 @@ impl ToolExecutor for LineReadTool {
             );
         };
 
-        let all_lines: Vec<&str> = text
-            .split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l))
-            .collect();
-        let total_lines = all_lines.len();
+        // S3: Single-pass line scan without allocating `Vec<&str>` over all lines in the file.
+        let end_line_inclusive = start_line.saturating_add(limit - 1);
+        let mut total_lines = 0_usize;
+        let mut out = String::new();
+        let mut shown_end = start_line - 1;
+        let mut output_full = false;
+
+        for raw_line in text.split('\n') {
+            total_lines += 1;
+            if output_full || total_lines < start_line || total_lines > end_line_inclusive {
+                continue;
+            }
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            let formatted_line = match line.char_indices().nth(MAX_LINE_CHARS) {
+                Some((byte_idx, _)) => {
+                    format!("L{total_lines}: {}… [line truncated]\n", &line[..byte_idx])
+                }
+                None => format!("L{total_lines}: {line}\n"),
+            };
+            if out.len() + formatted_line.len() + 128 > MAX_OUTPUT_BYTES && !out.is_empty() {
+                output_full = true;
+                continue;
+            }
+            out.push_str(&formatted_line);
+            shown_end = total_lines;
+        }
+
         if start_line > total_lines {
-            let empty_msg = format!("[File has {total_lines} lines; offset {start_line} is past EOF]");
+            let empty_msg =
+                format!("[File has {total_lines} lines; offset {start_line} is past EOF]");
             return ToolResult::new(
-                json!({ "path": raw_path, "total_lines": total_lines, "shown_start": start_line, "shown_end": total_lines, "has_more": false }),
+                json!({
+                    "path": raw_path,
+                    "total_lines": total_lines,
+                    "shown_start": start_line,
+                    "shown_end": total_lines,
+                    "has_more": false
+                }),
                 vec![ToolContent::Text { text: empty_msg }],
                 false,
             );
-        }
-
-        let mut out = String::new();
-        let mut shown_end = start_line - 1;
-        let end_bound = (start_line - 1 + limit).min(total_lines);
-        for (idx, &line) in all_lines[(start_line - 1)..end_bound].iter().enumerate() {
-            let line_no = start_line + idx;
-            let formatted_line = if line.chars().count() > MAX_LINE_CHARS {
-                let prefix: String = line.chars().take(MAX_LINE_CHARS).collect();
-                format!("L{line_no}: {prefix}… [line truncated]\n")
-            } else {
-                format!("L{line_no}: {line}\n")
-            };
-            if out.len() + formatted_line.len() + 128 > MAX_OUTPUT_BYTES && !out.is_empty() {
-                break;
-            }
-            out.push_str(&formatted_line);
-            shown_end = line_no;
         }
 
         let has_more = shown_end < total_lines;
@@ -341,25 +349,69 @@ impl ToolExecutor for LineReadTool {
 }
 
 fn expand_braces(pattern: &str) -> Vec<String> {
-    let Some(open) = pattern.find('{') else {
-        return vec![pattern.to_owned()];
-    };
-    let Some(rel_close) = pattern[open + 1..].find('}') else {
-        return vec![pattern.to_owned()];
-    };
-    let close = open + 1 + rel_close;
-    let prefix = &pattern[..open];
-    let suffix = &pattern[close + 1..];
-    let mut results = Vec::new();
-    for part in pattern[open + 1..close].split(',') {
-        for tail in expand_braces(suffix) {
-            results.push(format!("{prefix}{part}{tail}"));
-            if results.len() >= 32 {
-                return results;
+    let mut queue = VecDeque::from([pattern.to_owned()]);
+    let mut expanded = Vec::new();
+    while let Some(curr) = queue.pop_front() {
+        if expanded.len() + queue.len() >= MAX_GLOB_BRANCHES {
+            expanded.push(curr);
+            while let Some(rem) = queue.pop_front() {
+                if expanded.len() >= MAX_GLOB_BRANCHES {
+                    break;
+                }
+                expanded.push(rem);
+            }
+            break;
+        }
+        let Some(open) = curr.find('{') else {
+            expanded.push(curr);
+            continue;
+        };
+        let mut depth = 0_usize;
+        let mut close_opt = None;
+        for (idx, b) in curr[open..].bytes().enumerate() {
+            match b {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_opt = Some(open + idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close_opt else {
+            expanded.push(curr);
+            continue;
+        };
+        let prefix = &curr[..open];
+        let body = &curr[open + 1..close];
+        let suffix = &curr[close + 1..];
+        let mut parts = Vec::new();
+        let mut part_start = 0_usize;
+        let mut sub_depth = 0_usize;
+        for (idx, b) in body.bytes().enumerate() {
+            match b {
+                b'{' => sub_depth += 1,
+                b'}' => sub_depth = sub_depth.saturating_sub(1),
+                b',' if sub_depth == 0 => {
+                    parts.push(&body[part_start..idx]);
+                    part_start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(&body[part_start..]);
+        for part in parts {
+            queue.push_back(format!("{prefix}{part}{suffix}"));
+            if expanded.len() + queue.len() >= MAX_GLOB_BRANCHES {
+                break;
             }
         }
     }
-    results
+    expanded.truncate(MAX_GLOB_BRANCHES);
+    expanded
 }
 
 fn segment_matches(pat: &[char], text: &[char]) -> bool {
@@ -387,44 +439,97 @@ fn segment_matches(pat: &[char], text: &[char]) -> bool {
     pi == pat.len()
 }
 
-fn glob_segments_match(pat_segs: &[&str], path_segs: &[&str]) -> bool {
-    if pat_segs.is_empty() {
-        return path_segs.is_empty();
-    }
-    if pat_segs[0] == "**" {
-        if glob_segments_match(&pat_segs[1..], path_segs) {
-            return true;
-        }
-        return !path_segs.is_empty() && glob_segments_match(pat_segs, &path_segs[1..]);
-    }
-    if path_segs.is_empty() {
-        return false;
-    }
-    let pat_chars: Vec<char> = pat_segs[0].chars().collect();
-    let txt_chars: Vec<char> = path_segs[0].chars().collect();
-    segment_matches(&pat_chars, &txt_chars) && glob_segments_match(&pat_segs[1..], &path_segs[1..])
+#[derive(Debug)]
+enum GlobSegment {
+    AnyTree,
+    Pattern(Vec<char>),
 }
 
-fn glob_matches(pattern: &str, rel_path: &str) -> bool {
-    let normalized_path = rel_path.trim_start_matches("./").replace('\\', "/");
-    let path_segs: Vec<&str> = normalized_path.split('/').filter(|s| !s.is_empty()).collect();
-    for expanded in expand_braces(pattern) {
-        let norm_pat = expanded.trim_start_matches("./").replace('\\', "/");
-        if !norm_pat.contains('/')
-            && let Some(last) = path_segs.last()
-        {
-            let pc: Vec<char> = norm_pat.chars().collect();
-            let tc: Vec<char> = last.chars().collect();
-            if segment_matches(&pc, &tc) {
+#[derive(Debug)]
+struct GlobBranch {
+    basename_only: Option<Vec<char>>,
+    segments: Vec<GlobSegment>,
+}
+
+#[derive(Debug)]
+struct CompiledGlob {
+    branches: Vec<GlobBranch>,
+}
+
+impl CompiledGlob {
+    fn new(pattern: &str) -> Result<Self, &'static str> {
+        let mut branches = Vec::new();
+        for raw_branch in expand_braces(pattern) {
+            let norm = raw_branch.trim_start_matches("./").replace('\\', "/");
+            let raw_segs: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+            if raw_segs.len() > MAX_GLOB_SEGMENTS {
+                return Err("glob pattern exceeds 64 path segments");
+            }
+            let basename_only = (!norm.contains('/') && raw_segs.len() == 1 && raw_segs[0] != "**")
+                .then(|| raw_segs[0].chars().collect());
+            let mut segments = Vec::with_capacity(raw_segs.len());
+            for seg in raw_segs {
+                if seg == "**" {
+                    // Collapse consecutive `**/**` into a single `AnyTree`.
+                    if !matches!(segments.last(), Some(GlobSegment::AnyTree)) {
+                        segments.push(GlobSegment::AnyTree);
+                    }
+                } else {
+                    segments.push(GlobSegment::Pattern(seg.chars().collect()));
+                }
+            }
+            branches.push(GlobBranch {
+                basename_only,
+                segments,
+            });
+        }
+        Ok(Self { branches })
+    }
+
+    fn matches(&self, rel_path: &str) -> bool {
+        let normalized_path = rel_path.trim_start_matches("./").replace('\\', "/");
+        let path_segs: Vec<Vec<char>> = normalized_path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().collect())
+            .collect();
+        let n = path_segs.len();
+        for branch in &self.branches {
+            if let Some(base_pat) = &branch.basename_only
+                && let Some(last) = path_segs.last()
+                && segment_matches(base_pat, last)
+            {
+                return true;
+            }
+            // R41: Polynomial `O(P * S)` iterative DP over path segments (immune to `**` backtracking blowups).
+            let m = branch.segments.len();
+            let mut dp = vec![false; n + 1];
+            dp[0] = true;
+            for pat_seg in &branch.segments {
+                match pat_seg {
+                    GlobSegment::AnyTree => {
+                        for j in 1..=n {
+                            dp[j] = dp[j] || dp[j - 1];
+                        }
+                    }
+                    GlobSegment::Pattern(pat_chars) => {
+                        let mut next_dp = vec![false; n + 1];
+                        for j in 0..n {
+                            if dp[j] && segment_matches(pat_chars, &path_segs[j]) {
+                                next_dp[j + 1] = true;
+                            }
+                        }
+                        dp = next_dp;
+                    }
+                }
+            }
+            let _ = m;
+            if dp[n] {
                 return true;
             }
         }
-        let pat_segs: Vec<&str> = norm_pat.split('/').filter(|s| !s.is_empty()).collect();
-        if glob_segments_match(&pat_segs, &path_segs) {
-            return true;
-        }
+        false
     }
-    false
 }
 
 fn is_ignored_dir(name: &str) -> bool {
@@ -434,77 +539,189 @@ fn is_ignored_dir(name: &str) -> bool {
     )
 }
 
+#[derive(Clone, Debug)]
+struct WalkCandidate {
+    display_rel: String,
+    exact_read_bytes: Vec<u8>,
+}
+
+fn join_read_bytes(prefix: &[u8], child: &[u8]) -> Vec<u8> {
+    if prefix.is_empty() || prefix == b"." {
+        return child.to_vec();
+    }
+    let mut out = Vec::with_capacity(prefix.len() + 1 + child.len());
+    out.extend_from_slice(prefix);
+    if !prefix.ends_with(b"/") {
+        out.push(b'/');
+    }
+    out.extend_from_slice(child);
+    out
+}
+
+#[cfg(unix)]
+fn bytes_to_native_path(bytes: &[u8]) -> Result<PathBuf, FilesError> {
+    use std::os::unix::ffi::OsStrExt as _;
+    Ok(PathBuf::from(OsStr::from_bytes(bytes)))
+}
+
+#[cfg(not(unix))]
+fn bytes_to_native_path(bytes: &[u8]) -> Result<PathBuf, FilesError> {
+    Ok(PathBuf::from(
+        std::str::from_utf8(bytes).map_err(|_| FilesError::Invalid)?,
+    ))
+}
+
+async fn list_directory_entries_pinned(
+    files: &dyn Files,
+    cwd: &Path,
+    dir_bytes: &[u8],
+    cancel: &CancellationToken,
+) -> Result<Vec<DirectoryEntry>, FilesError> {
+    let rel = ReadPath::new(dir_bytes)?;
+    let req = PathRead::new(
+        cwd.to_path_buf(),
+        rel,
+        FileKind::Directory,
+        0,
+        MAXIMUM_DIRECTORY_PAGE_ENTRIES,
+    )?;
+    let first = files.read_path(req, cancel.clone()).await?;
+    let ReadPage::Directory(first_page) = first.page else {
+        return Ok(Vec::new());
+    };
+    if first_page.entries.len() >= first_page.total {
+        return Ok(first_page.entries);
+    }
+
+    // R41: Multi-page directory (> 256 entries) — open a version-pinned snapshot token with RAII release.
+    let resolved_dir = bytes_to_native_path(first.path.as_bytes())?;
+    let binding = FilesBinding::new(FilesCaller::default(), "files-tools", "walk", resolved_dir)?;
+    let opened = files
+        .open(
+            binding.clone(),
+            RelativePath::default(),
+            FileKind::Directory,
+            cancel.clone(),
+        )
+        .await?;
+    struct TokenHold<'a>(&'a dyn Files, FilesBinding, rsi_files_protocol::FileToken);
+    impl Drop for TokenHold<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.release(&self.1, &self.2);
+        }
+    }
+    let hold = TokenHold(files, binding, opened.token);
+    let mut all = Vec::with_capacity(
+        usize::try_from(opened.length)
+            .unwrap_or(0)
+            .min(MAX_WALK_ENTRIES),
+    );
+    let mut offset = 0_usize;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(FilesError::Cancelled);
+        }
+        let page = files
+            .list(
+                hold.1.clone(),
+                hold.2.clone(),
+                offset,
+                MAXIMUM_DIRECTORY_PAGE_ENTRIES,
+                cancel.clone(),
+            )
+            .await?;
+        if page.entries.is_empty() {
+            break;
+        }
+        offset += page.entries.len();
+        all.extend(page.entries);
+        if offset >= page.total || all.len() >= MAX_WALK_ENTRIES {
+            break;
+        }
+    }
+    Ok(all)
+}
+
 async fn walk_workspace_files(
     files: &dyn Files,
     cwd: &Path,
     base: Option<&str>,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> Result<Vec<String>, FilesError> {
-    let root_rel = base.unwrap_or(".");
-    let mut queue = VecDeque::from([(root_rel.to_owned(), String::new(), 0_usize)]);
+    cancel: &CancellationToken,
+) -> Result<(Vec<WalkCandidate>, bool), FilesError> {
+    let root_bytes = base.unwrap_or(".").as_bytes().to_vec();
+    let mut queue = VecDeque::from([(root_bytes, String::new(), 0_usize)]);
     let mut visited = 0_usize;
+    let mut truncated = false;
     let mut out = Vec::new();
 
-    while let Some((dir_read_str, display_prefix, depth)) = queue.pop_front() {
-        if depth > MAX_WALK_DEPTH || visited >= MAX_WALK_ENTRIES {
+    while let Some((dir_bytes, display_prefix, depth)) = queue.pop_front() {
+        if cancel.is_cancelled() {
+            return Err(FilesError::Cancelled);
+        }
+        if depth > MAX_WALK_DEPTH {
+            truncated = true;
+            continue;
+        }
+        if visited >= MAX_WALK_ENTRIES {
+            truncated = true;
             break;
         }
-        let mut page_offset = 0_u64;
-        loop {
-            if cancel.is_cancelled() {
-                return Err(FilesError::Cancelled);
+        let entries = match list_directory_entries_pinned(files, cwd, &dir_bytes, cancel).await {
+            Ok(list) => list,
+            Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
+            Err(FilesError::OutcomeUnknown) => return Err(FilesError::OutcomeUnknown),
+            Err(e) if depth == 0 => return Err(e),
+            Err(_) => {
+                truncated = true;
+                continue;
             }
-            let rel = ReadPath::new(dir_read_str.as_bytes())?;
-            let req = PathRead::new(
-                cwd.to_path_buf(),
-                rel,
-                FileKind::Directory,
-                page_offset,
-                MAXIMUM_DIRECTORY_PAGE_ENTRIES,
-            )?;
-            let resp = files.read_path(req, cancel.clone()).await?;
-            let ReadPage::Directory(dir_page) = resp.page else {
+        };
+        for DirectoryEntry { name, path, kind } in entries {
+            visited += 1;
+            if visited > MAX_WALK_ENTRIES {
+                truncated = true;
                 break;
+            }
+            let exact_child = join_read_bytes(&dir_bytes, path.as_bytes());
+            if exact_child.len() > MAXIMUM_FILE_PATH_BYTES {
+                truncated = true;
+                continue;
+            }
+            let child_display = if display_prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{display_prefix}/{name}")
             };
-            if dir_page.entries.is_empty() {
-                break;
-            }
-            let count = dir_page.entries.len();
-            for DirectoryEntry { name, kind, .. } in dir_page.entries {
-                visited += 1;
-                if visited > MAX_WALK_ENTRIES {
-                    break;
-                }
-                let child_display = if display_prefix.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{display_prefix}/{name}")
-                };
-                let child_read = if dir_read_str == "." {
-                    name.clone()
-                } else {
-                    format!("{dir_read_str}/{name}")
-                };
-                match kind {
-                    Some(FileKind::Directory) => {
-                        if !is_ignored_dir(&name) {
-                            queue.push_back((child_read, child_display, depth + 1));
+            match kind {
+                Some(FileKind::Directory) => {
+                    if !is_ignored_dir(&name) {
+                        if depth + 1 > MAX_WALK_DEPTH {
+                            truncated = true;
+                        } else {
+                            queue.push_back((exact_child, child_display, depth + 1));
                         }
                     }
-                    Some(FileKind::File) => {
-                        out.push(child_display);
-                    }
-                    None => {}
                 }
-            }
-            page_offset += count as u64;
-            if page_offset >= dir_page.total as u64 {
-                break;
+                Some(FileKind::File) => {
+                    out.push(WalkCandidate {
+                        display_rel: child_display,
+                        exact_read_bytes: exact_child,
+                    });
+                }
+                None => {}
             }
         }
+        if visited >= MAX_WALK_ENTRIES {
+            truncated = true;
+            break;
+        }
     }
-    out.sort();
-    Ok(out)
+    out.sort_by(|a, b| {
+        a.display_rel
+            .cmp(&b.display_rel)
+            .then_with(|| a.exact_read_bytes.cmp(&b.exact_read_bytes))
+    });
+    Ok((out, truncated))
 }
 
 #[derive(Debug, Deserialize)]
@@ -530,8 +747,12 @@ impl ToolExecutor for GlobTool {
             Ok(v) => v,
             Err(_) => return tool_err("INVALID_ARGUMENTS", "invalid glob arguments"),
         };
+        let compiled = match CompiledGlob::new(&args.pattern) {
+            Ok(c) => c,
+            Err(msg) => return tool_err("INVALID_ARGUMENTS", msg),
+        };
         let files_svc = execution.files(&self.files)?;
-        let candidates = match walk_workspace_files(
+        let (candidates, walk_truncated) = match walk_workspace_files(
             files_svc.as_ref(),
             &execution.policy().cwd,
             args.path.as_deref(),
@@ -539,23 +760,40 @@ impl ToolExecutor for GlobTool {
         )
         .await
         {
-            Ok(list) => list,
+            Ok(res) => res,
             Err(e) => return files_tool_error(&e),
         };
-        let mut matched: Vec<String> = candidates
-            .into_iter()
-            .filter(|rel| glob_matches(&args.pattern, rel))
-            .take(MAX_SEARCH_RESULTS)
-            .collect();
+        let mut matched = Vec::new();
+        let mut match_capped = false;
+        for cand in candidates {
+            if compiled.matches(&cand.display_rel) {
+                if matched.len() >= MAX_SEARCH_RESULTS {
+                    match_capped = true;
+                    break;
+                }
+                matched.push(cand.display_rel);
+            }
+        }
+        let truncated = walk_truncated || match_capped;
         let count = matched.len();
-        let text = if matched.is_empty() {
-            "No matching files found.".to_owned()
+        let mut text = if matched.is_empty() {
+            if truncated {
+                format!(
+                    "No matching files found within the first {MAX_WALK_ENTRIES} directory entries (narrow `path`)."
+                )
+            } else {
+                "No matching files found.".to_owned()
+            }
         } else {
             matched.join("\n")
         };
-        matched.truncate(MAX_SEARCH_RESULTS);
+        if !matched.is_empty() && truncated {
+            text.push_str(&format!(
+                "\n[Results truncated at {count} match(es); narrow `path` or `pattern` for complete coverage]"
+            ));
+        }
         ToolResult::new(
-            json!({ "count": count, "matches": matched }),
+            json!({ "count": count, "matches": matched, "truncated": truncated }),
             vec![ToolContent::Text {
                 text: safe_tool_text(text.as_bytes()),
             }],
@@ -593,6 +831,13 @@ impl ToolExecutor for GrepTool {
         if args.pattern.is_empty() {
             return tool_err("INVALID_ARGUMENTS", "grep pattern must not be empty");
         }
+        let include_glob = match &args.include {
+            Some(inc) => match CompiledGlob::new(inc) {
+                Ok(c) => Some(c),
+                Err(msg) => return tool_err("INVALID_ARGUMENTS", msg),
+            },
+            None => None,
+        };
         let needle_folded = if args.case_insensitive {
             args.pattern.to_lowercase()
         } else {
@@ -600,7 +845,7 @@ impl ToolExecutor for GrepTool {
         };
         let files_svc = execution.files(&self.files)?;
         let base = args.path.as_deref();
-        let candidates = match walk_workspace_files(
+        let (candidates, walk_truncated) = match walk_workspace_files(
             files_svc.as_ref(),
             &execution.policy().cwd,
             base,
@@ -608,50 +853,63 @@ impl ToolExecutor for GrepTool {
         )
         .await
         {
-            Ok(list) => list,
+            Ok(res) => res,
             Err(e) => return files_tool_error(&e),
         };
 
         let mut scanned_bytes = 0_u64;
         let mut match_count = 0_usize;
+        let mut skipped_files = 0_usize;
+        let mut budget_stopped = walk_truncated;
+        let mut output_truncated = false;
         let mut out = String::new();
 
-        for rel_display in candidates {
+        for cand in candidates {
             if execution.cancellation.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
-            if let Some(inc) = &args.include
-                && !glob_matches(inc, &rel_display)
+            if let Some(inc) = &include_glob
+                && !inc.matches(&cand.display_rel)
             {
                 continue;
             }
-            let read_target = match base {
-                Some(b) if b != "." => format!("{b}/{rel_display}"),
-                _ => rel_display.clone(),
-            };
-            let Ok(rel_path) = ReadPath::new(read_target.as_bytes()) else {
+            let Ok(rel_path) = ReadPath::new(&cand.exact_read_bytes) else {
+                skipped_files += 1;
                 continue;
             };
-            let Ok((bytes, _)) = read_full_file_bounded(
+            let bytes = match read_body_bounded(
                 files_svc.as_ref(),
                 &execution.policy().cwd,
                 rel_path,
-                4 * 1024 * 1024,
+                MAX_GREP_FILE_BYTES,
                 &execution.cancellation,
             )
             .await
-            else {
-                continue;
+            {
+                Ok(b) => b,
+                Err(FilesError::Cancelled) => return Err(ToolError::Cancelled),
+                Err(FilesError::OutcomeUnknown) => return Err(ToolError::OutcomeUnknown),
+                Err(_) => {
+                    skipped_files += 1;
+                    continue;
+                }
             };
-            scanned_bytes += bytes.len() as u64;
-            if scanned_bytes > MAX_GREP_SCAN_BYTES {
+            if scanned_bytes.saturating_add(bytes.len() as u64) > MAX_GREP_SCAN_BYTES {
+                budget_stopped = true;
                 break;
             }
+            scanned_bytes += bytes.len() as u64;
             if bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)].contains(&0) {
+                skipped_files += 1;
                 continue;
             }
             let Ok(text) = std::str::from_utf8(&bytes) else {
+                skipped_files += 1;
                 continue;
+            };
+            let display_target = match base {
+                Some(b) if b != "." => format!("{b}/{}", cand.display_rel),
+                _ => cand.display_rel.clone(),
             };
             for (idx, raw_line) in text.split('\n').enumerate() {
                 let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
@@ -663,11 +921,14 @@ impl ToolExecutor for GrepTool {
                 if hit {
                     match_count += 1;
                     let preview: String = line.chars().take(500).collect();
-                    let formatted = format!("{}:{}:{preview}\n", read_target, idx + 1);
-                    if out.len() + formatted.len() <= MAX_OUTPUT_BYTES {
+                    let formatted = format!("{display_target}:{}:{preview}\n", idx + 1);
+                    if out.len() + formatted.len() + 256 <= MAX_OUTPUT_BYTES {
                         out.push_str(&formatted);
+                    } else {
+                        output_truncated = true;
                     }
                     if match_count >= MAX_SEARCH_RESULTS {
+                        budget_stopped = true;
                         break;
                     }
                 }
@@ -677,11 +938,28 @@ impl ToolExecutor for GrepTool {
             }
         }
 
+        let incomplete = budget_stopped || output_truncated || skipped_files > 0;
         if match_count == 0 {
-            out = "No matches found.".to_owned();
+            if incomplete {
+                out = format!(
+                    "No matches found in scanned UTF-8 files (incomplete coverage: skipped_files={skipped_files}, budget_stopped={budget_stopped})."
+                );
+            } else {
+                out = "No matches found.".to_owned();
+            }
+        } else if incomplete {
+            out.push_str(&format!(
+                "[Search coverage note: matches={match_count}, skipped_files={skipped_files}, budget_stopped={budget_stopped}, output_truncated={output_truncated}]"
+            ));
         }
+
         ToolResult::new(
-            json!({ "matches": match_count, "scanned_bytes": scanned_bytes }),
+            json!({
+                "matches": match_count,
+                "scanned_bytes": scanned_bytes,
+                "skipped_files": skipped_files,
+                "incomplete": incomplete,
+            }),
             vec![ToolContent::Text {
                 text: safe_tool_text(out.as_bytes()),
             }],
@@ -690,39 +968,7 @@ impl ToolExecutor for GrepTool {
     }
 }
 
-fn resolve_authorized_local_write_path(
-    raw_path: &str,
-    execution: &ToolExecution,
-) -> Result<PathBuf, (String, String)> {
-    if raw_path.is_empty() || raw_path.as_bytes().contains(&0) {
-        return Err((
-            "INVALID_PATH".into(),
-            "file_path must be non-empty without NUL".into(),
-        ));
-    }
-    if execution
-        .execution_lease()
-        .is_some_and(|l| *l.binding().location() != ExecutionLocation::Local)
-    {
-        return Err((
-            "UNSUPPORTED_REMOTE_MUTATION".into(),
-            "use apply_patch or shell tools on remote SSH execution targets".into(),
-        ));
-    }
-    let policy = execution.policy();
-    if policy.mode == SandboxMode::ReadOnly {
-        return Err((
-            "SANDBOX_READ_ONLY".into(),
-            "file mutation is denied in ReadOnly sandbox mode".into(),
-        ));
-    }
-
-    let joined = if Path::new(raw_path).is_absolute() {
-        PathBuf::from(raw_path)
-    } else {
-        policy.cwd.join(raw_path)
-    };
-
+fn normalize_lexical_path(joined: &Path) -> Result<PathBuf, (String, String)> {
     let mut normalized = PathBuf::new();
     for comp in joined.components() {
         match comp {
@@ -737,66 +983,333 @@ fn resolve_authorized_local_write_path(
             }
         }
     }
-
-    if policy.mode == SandboxMode::WorkspaceWrite {
-        let ws_root = &policy.workspace;
-        let canon_ws = std::fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.clone());
-        if !normalized.starts_with(&canon_ws) && !normalized.starts_with(ws_root) {
-            return Err((
-                "SANDBOX_OUTSIDE_WORKSPACE".into(),
-                format!(
-                    "WorkspaceWrite mode forbids writing outside workspace {}",
-                    ws_root.display()
-                ),
-            ));
-        }
-        let mut cursor = PathBuf::new();
-        for comp in normalized.components() {
-            cursor.push(comp.as_os_str());
-            if (cursor.starts_with(ws_root) || cursor.starts_with(&canon_ws))
-                && let Ok(meta) = std::fs::symlink_metadata(&cursor)
-                && meta.file_type().is_symlink()
-            {
-                return Err((
-                    "SANDBOX_SYMLINK_REJECTED".into(),
-                    format!("refusing to write through symlink {}", cursor.display()),
-                ));
-            }
-        }
-    }
-
     Ok(normalized)
 }
 
-fn atomic_write_utf8(target: &Path, content: &[u8]) -> Result<(), String> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| "target path has no parent directory".to_owned())?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("create parent directory: {e}"))?;
-
-    let existing_perms = std::fs::symlink_metadata(target)
-        .ok()
-        .filter(|m| m.is_file())
-        .map(|m| m.permissions());
-
-    let mut nonce = [0_u8; 8];
-    let _ = getrandom::fill(&mut nonce);
-    let tmp_name = format!(
-        ".rsi-write-{}-{}.tmp",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file"),
-        hex::encode(nonce)
-    );
-    let tmp_path = parent.join(tmp_name);
-    std::fs::write(&tmp_path, content).map_err(|e| format!("write temp file: {e}"))?;
-    if let Some(perms) = existing_perms {
-        let _ = std::fs::set_permissions(&tmp_path, perms);
+fn acquire_workspace_root_handle(
+    workspace: &Path,
+) -> Result<(Directory, PathBuf), (String, String)> {
+    let meta = std::fs::symlink_metadata(workspace).map_err(|e| {
+        (
+            "SANDBOX_OUTSIDE_WORKSPACE".into(),
+            format!("cannot inspect workspace root {}: {e}", workspace.display()),
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err((
+            "SANDBOX_SYMLINK_REJECTED".into(),
+            format!(
+                "workspace root {} must be a real non-symlink directory",
+                workspace.display()
+            ),
+        ));
     }
-    if let Err(err) = std::fs::rename(&tmp_path, target) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("atomic rename to {}: {err}", target.display()));
+    if let Ok(dir) = open_absolute_directory_no_follow(workspace) {
+        return Ok((dir, workspace.to_path_buf()));
+    }
+    let resolved = resolve_absolute_root_alias(workspace, false).map_err(|e| {
+        (
+            "SANDBOX_SYMLINK_REJECTED".into(),
+            format!("cannot resolve workspace root {}: {e}", workspace.display()),
+        )
+    })?;
+    let dir = open_absolute_directory_no_follow(&resolved).map_err(|e| {
+        let code = if is_link_rejection(&e) {
+            "SANDBOX_SYMLINK_REJECTED"
+        } else {
+            "WRITE_FAILED"
+        };
+        (
+            code.into(),
+            format!("cannot open workspace root {}: {e}", workspace.display()),
+        )
+    })?;
+    Ok((dir, resolved))
+}
+
+/// R2 + S5: Acquires a confined, no-follow `Directory` handle for the target's parent directory
+/// and validates the single-component destination filename without path re-resolution races.
+fn acquire_confined_target_parent(
+    raw_path: &str,
+    mode: SandboxMode,
+    cwd: &Path,
+    workspace: &Path,
+    create_parents: bool,
+) -> Result<(Directory, String), (String, String)> {
+    if raw_path.is_empty() || raw_path.as_bytes().contains(&0) {
+        return Err((
+            "INVALID_PATH".into(),
+            "file_path must be non-empty without NUL".into(),
+        ));
+    }
+    if mode == SandboxMode::ReadOnly {
+        return Err((
+            "SANDBOX_READ_ONLY".into(),
+            "file mutation is denied in ReadOnly sandbox mode".into(),
+        ));
+    }
+
+    let joined = if Path::new(raw_path).is_absolute() {
+        PathBuf::from(raw_path)
+    } else {
+        cwd.join(raw_path)
+    };
+    let normalized = normalize_lexical_path(&joined)?;
+    let file_name = normalized
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .ok_or_else(|| {
+            (
+                "INVALID_PATH".into(),
+                "file_path must name a valid UTF-8 regular file".into(),
+            )
+        })?
+        .to_owned();
+    let target_parent = normalized.parent().ok_or_else(|| {
+        (
+            "INVALID_PATH".into(),
+            "target path has no parent directory".into(),
+        )
+    })?;
+
+    let parent_dir = match mode {
+        SandboxMode::ReadOnly => unreachable!(),
+        SandboxMode::WorkspaceWrite => {
+            let (mut current, resolved_ws) = acquire_workspace_root_handle(workspace)?;
+            let rel_parent = normalized
+                .strip_prefix(workspace)
+                .or_else(|_| normalized.strip_prefix(&resolved_ws))
+                .map_err(|_| {
+                    (
+                        "SANDBOX_OUTSIDE_WORKSPACE".into(),
+                        format!(
+                            "WorkspaceWrite mode forbids writing outside workspace {}",
+                            workspace.display()
+                        ),
+                    )
+                })?
+                .parent()
+                .unwrap_or_else(|| Path::new(""));
+
+            for comp in rel_parent.components() {
+                let Component::Normal(seg) = comp else {
+                    return Err((
+                        "SANDBOX_OUTSIDE_WORKSPACE".into(),
+                        "invalid relative workspace path component".into(),
+                    ));
+                };
+                current = match open_relative_directory_no_follow(&current, Path::new(seg)) {
+                    Ok(child) => child,
+                    Err(e) if is_link_rejection(&e) => {
+                        return Err((
+                            "SANDBOX_SYMLINK_REJECTED".into(),
+                            format!(
+                                "refusing to traverse symlink or non-directory component `{}`",
+                                seg.to_string_lossy()
+                            ),
+                        ));
+                    }
+                    Err(e) if create_parents && e.kind() == std::io::ErrorKind::NotFound => {
+                        match create_directory_no_follow(&current, seg) {
+                            Ok(child) => {
+                                current.sync_all().map_err(|se| {
+                                    (
+                                        "WRITE_FAILED".into(),
+                                        format!("sync parent directory after mkdir: {se}"),
+                                    )
+                                })?;
+                                child
+                            }
+                            Err(DirectoryCreationError::NotCreated(ce))
+                                if ce.kind() == std::io::ErrorKind::AlreadyExists =>
+                            {
+                                open_relative_directory_no_follow(&current, Path::new(seg))
+                                    .map_err(|e2| {
+                                        let code = if is_link_rejection(&e2) {
+                                            "SANDBOX_SYMLINK_REJECTED"
+                                        } else {
+                                            "WRITE_FAILED"
+                                        };
+                                        (code.into(), format!("open directory: {e2}"))
+                                    })?
+                            }
+                            Err(ce) => {
+                                return Err((
+                                    "WRITE_FAILED".into(),
+                                    format!("create directory `{}`: {ce}", seg.to_string_lossy()),
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let code = if create_parents {
+                            "WRITE_FAILED"
+                        } else {
+                            "READ_FAILED"
+                        };
+                        return Err((
+                            code.into(),
+                            format!(
+                                "cannot open parent directory `{}`: {e}",
+                                seg.to_string_lossy()
+                            ),
+                        ));
+                    }
+                };
+            }
+            current
+        }
+        SandboxMode::DangerFullAccess => {
+            let resolved_parent = resolve_absolute_root_alias(target_parent, create_parents)
+                .map_err(|e| {
+                    (
+                        "INVALID_PATH".into(),
+                        format!("invalid parent directory {}: {e}", target_parent.display()),
+                    )
+                })?;
+            let open_res = if create_parents {
+                create_absolute_directory_and_sync_no_follow(&resolved_parent)
+            } else {
+                open_absolute_directory_no_follow(&resolved_parent)
+            };
+            open_res.map_err(|e| {
+                let code = if is_link_rejection(&e) {
+                    "SANDBOX_SYMLINK_REJECTED"
+                } else if create_parents {
+                    "WRITE_FAILED"
+                } else {
+                    "READ_FAILED"
+                };
+                (
+                    code.into(),
+                    format!("open parent directory {}: {e}", target_parent.display()),
+                )
+            })?
+        }
+    };
+
+    match parent_dir.child_kind(Path::new(&file_name)) {
+        Ok(EntryKind::File) => {}
+        Ok(EntryKind::Link) => {
+            return Err((
+                "SANDBOX_SYMLINK_REJECTED".into(),
+                format!("refusing to write through symlink `{file_name}`"),
+            ));
+        }
+        Ok(EntryKind::Directory | EntryKind::Other) => {
+            return Err((
+                "NOT_A_FILE".into(),
+                format!("target `{file_name}` exists and is not a regular file"),
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err((
+                "WRITE_FAILED".into(),
+                format!("inspect target `{file_name}`: {e}"),
+            ));
+        }
+    }
+
+    Ok((parent_dir, file_name))
+}
+
+struct StagedTempGuard<'a> {
+    parent: &'a Directory,
+    tmp_name: String,
+    armed: bool,
+}
+
+impl Drop for StagedTempGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.parent.remove_child(Path::new(&self.tmp_name));
+        }
+    }
+}
+
+/// R2 + S5: Stages `content` into a private no-follow temp file inside `parent_dir`, applies
+/// `existing_perms` (propagating errors), calls `sync_all` on both temp file and parent directory,
+/// atomically renames over `file_name`, and removes the temp file on any failure or cancellation.
+fn stage_and_publish_in_parent(
+    parent_dir: &Directory,
+    file_name: &str,
+    existing_perms: Option<Permissions>,
+    content: &[u8],
+    cancel: &CancellationToken,
+) -> Result<(), (String, String)> {
+    if cancel.is_cancelled() {
+        return Err(("CANCELLED".into(), "operation cancelled".into()));
+    }
+    let mut nonce = [0_u8; 16];
+    getrandom::fill(&mut nonce)
+        .map_err(|e| ("WRITE_FAILED".into(), format!("entropy failed: {e}")))?;
+    let tmp_name = format!(".rsi-tmp-{}", hex::encode(nonce));
+    let mut staged = create_relative_private_file_no_follow(parent_dir, Path::new(&tmp_name))
+        .map_err(|e| ("WRITE_FAILED".into(), format!("create staging file: {e}")))?;
+    let mut guard = StagedTempGuard {
+        parent: parent_dir,
+        tmp_name: tmp_name.clone(),
+        armed: true,
+    };
+
+    for chunk in content.chunks(128 * 1024) {
+        if cancel.is_cancelled() {
+            return Err(("CANCELLED".into(), "operation cancelled".into()));
+        }
+        staged
+            .write_all(chunk)
+            .map_err(|e| ("WRITE_FAILED".into(), format!("write staging file: {e}")))?;
+    }
+    if let Some(perms) = existing_perms {
+        staged.set_permissions(perms).map_err(|e| {
+            (
+                "WRITE_FAILED".into(),
+                format!("preserve file permissions on `{file_name}`: {e}"),
+            )
+        })?;
+    }
+    staged
+        .sync_all()
+        .map_err(|e| ("WRITE_FAILED".into(), format!("sync staged file: {e}")))?;
+    drop(staged);
+
+    if cancel.is_cancelled() {
+        return Err(("CANCELLED".into(), "operation cancelled".into()));
+    }
+    parent_dir
+        .publish_child(
+            Path::new(&tmp_name),
+            Path::new(file_name),
+            EntryKind::File,
+            true,
+        )
+        .map_err(|e| {
+            let code = if is_link_rejection(&e) {
+                "SANDBOX_SYMLINK_REJECTED"
+            } else {
+                "WRITE_FAILED"
+            };
+            (code.into(), format!("atomic rename to `{file_name}`: {e}"))
+        })?;
+    guard.armed = false;
+
+    parent_dir
+        .sync_all()
+        .map_err(|e| ("WRITE_FAILED".into(), format!("sync parent directory: {e}")))?;
+    Ok(())
+}
+
+fn ensure_local_execution(execution: &ToolExecution) -> Result<(), (String, String)> {
+    if execution
+        .execution_lease()
+        .is_some_and(|l| *l.binding().location() != ExecutionLocation::Local)
+    {
+        return Err((
+            "UNSUPPORTED_REMOTE_MUTATION".into(),
+            "use apply_patch or shell tools on remote SSH execution targets".into(),
+        ));
     }
     Ok(())
 }
@@ -822,26 +1335,199 @@ impl ToolExecutor for WriteTool {
             Ok(v) => v,
             Err(_) => return tool_err("INVALID_ARGUMENTS", "invalid write arguments"),
         };
+        if args.content.len() > MAX_WRITE_BYTES {
+            return tool_err("FILE_TOO_LARGE", "write content exceeds 16 MiB limit");
+        }
         if args.content.as_bytes().contains(&0) {
-            return tool_err("INVALID_CONTENT", "write content must not contain NUL bytes");
+            return tool_err(
+                "INVALID_CONTENT",
+                "write content must not contain NUL bytes",
+            );
         }
-        let target = match resolve_authorized_local_write_path(&args.file_path, &execution) {
-            Ok(p) => p,
-            Err((code, msg)) => return tool_err(&code, msg),
-        };
-        if let Err(msg) = atomic_write_utf8(&target, args.content.as_bytes()) {
-            return tool_err("WRITE_FAILED", msg);
+        if let Err((code, msg)) = ensure_local_execution(&execution) {
+            return tool_err(&code, msg);
         }
-        let lines = args.content.split('\n').count();
-        let bytes = args.content.len();
-        ToolResult::new(
-            json!({ "path": args.file_path, "bytes_written": bytes, "lines": lines }),
-            vec![ToolContent::Text {
-                text: format!("Wrote {bytes} bytes ({lines} lines) to {}", args.file_path),
-            }],
-            false,
-        )
+
+        let policy = execution.policy().clone();
+        let cancel = execution.cancellation.clone();
+        let file_path = args.file_path.clone();
+        let content = args.content;
+        let lines = content.split('\n').count();
+        let bytes = content.len();
+
+        let write_outcome = tokio::task::spawn_blocking(move || -> Result<(), (String, String)> {
+            let (parent_dir, file_name) = acquire_confined_target_parent(
+                &file_path,
+                policy.mode,
+                &policy.cwd,
+                &policy.workspace,
+                true,
+            )?;
+            let existing_perms =
+                match open_relative_file_no_follow(&parent_dir, Path::new(&file_name)) {
+                    Ok(existing) => {
+                        let meta = existing.metadata().map_err(|e| {
+                            (
+                                "WRITE_FAILED".into(),
+                                format!("stat existing `{file_name}`: {e}"),
+                            )
+                        })?;
+                        meta.is_file().then(|| meta.permissions())
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) if is_link_rejection(&e) => {
+                        return Err((
+                            "SANDBOX_SYMLINK_REJECTED".into(),
+                            format!("refusing to write through symlink `{file_name}`"),
+                        ));
+                    }
+                    Err(e) => {
+                        return Err((
+                            "WRITE_FAILED".into(),
+                            format!("inspect existing `{file_name}`: {e}"),
+                        ));
+                    }
+                };
+            stage_and_publish_in_parent(
+                &parent_dir,
+                &file_name,
+                existing_perms,
+                content.as_bytes(),
+                &cancel,
+            )
+        })
+        .await
+        .map_err(|e| ToolError::Execution(format!("write worker failed: {e}")))?;
+
+        match write_outcome {
+            Ok(()) => ToolResult::new(
+                json!({ "path": args.file_path, "bytes_written": bytes, "lines": lines }),
+                vec![ToolContent::Text {
+                    text: format!("Wrote {bytes} bytes ({lines} lines) to {}", args.file_path),
+                }],
+                false,
+            ),
+            Err((code, _)) if code == "CANCELLED" => Err(ToolError::Cancelled),
+            Err((code, msg)) => tool_err(&code, msg),
+        }
     }
+}
+
+/// R27: Maps LF-normalized needle matches back to exact byte spans in `original`,
+/// leaving every untouched byte (including mixed CRLF/LF line endings) untouched.
+fn find_lf_normalized_spans(original: &str, needle: &str) -> Vec<Range<usize>> {
+    let lf_needle = needle.replace("\r\n", "\n");
+    if lf_needle.is_empty() {
+        return Vec::new();
+    }
+    let orig_bytes = original.as_bytes();
+    let mut lf_original = Vec::with_capacity(orig_bytes.len());
+    let mut lf_to_orig = Vec::with_capacity(orig_bytes.len() + 1);
+    let mut i = 0_usize;
+    while i < orig_bytes.len() {
+        lf_to_orig.push(i);
+        if orig_bytes[i] == b'\r' && orig_bytes.get(i + 1) == Some(&b'\n') {
+            lf_original.push(b'\n');
+            i += 2;
+        } else {
+            lf_original.push(orig_bytes[i]);
+            i += 1;
+        }
+    }
+    lf_to_orig.push(orig_bytes.len());
+    let lf_str = std::str::from_utf8(&lf_original).expect("CRLF->LF preserves UTF-8");
+    lf_str
+        .match_indices(&lf_needle)
+        .map(|(lf_start, matched)| {
+            let lf_end = lf_start + matched.len();
+            lf_to_orig[lf_start]..lf_to_orig[lf_end]
+        })
+        .collect()
+}
+
+fn apply_bounded_edit(
+    original: &str,
+    file_label: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+) -> Result<(String, usize), (String, String)> {
+    let verbatim_spans: Vec<Range<usize>> = original
+        .match_indices(old_string)
+        .map(|(idx, s)| idx..idx + s.len())
+        .collect();
+
+    let (spans, normalize_new_to_span_crlf) = if !verbatim_spans.is_empty() {
+        (verbatim_spans, false)
+    } else if original.contains("\r\n") || old_string.contains("\r\n") {
+        let mapped = find_lf_normalized_spans(original, old_string);
+        if mapped.is_empty() {
+            return Err((
+                "MATCH_NOT_FOUND".into(),
+                format!("old_string was not found in {file_label}"),
+            ));
+        }
+        (mapped, true)
+    } else {
+        return Err((
+            "MATCH_NOT_FOUND".into(),
+            format!("old_string was not found in {file_label}"),
+        ));
+    };
+
+    if spans.len() > 1 && !replace_all {
+        return Err((
+            "AMBIGUOUS_MATCH".into(),
+            format!(
+                "old_string matched {} locations in {file_label}; provide more surrounding context or set replace_all=true",
+                spans.len()
+            ),
+        ));
+    }
+
+    let active_spans = if replace_all { &spans[..] } else { &spans[..1] };
+    let lf_new = normalize_new_to_span_crlf.then(|| new_string.replace("\r\n", "\n"));
+    let crlf_new = lf_new.as_ref().map(|s| s.replace('\n', "\r\n"));
+
+    // R26: Preflight exact final byte length with checked arithmetic BEFORE allocating output!
+    let mut final_len = original.len();
+    for span in active_spans {
+        let orig_piece = &original[span.clone()];
+        let repl_len = if normalize_new_to_span_crlf && orig_piece.contains("\r\n") {
+            crlf_new.as_ref().expect("crlf_new").len()
+        } else if let Some(lf) = &lf_new {
+            lf.len()
+        } else {
+            new_string.len()
+        };
+        final_len = final_len
+            .checked_sub(span.len())
+            .and_then(|v| v.checked_add(repl_len))
+            .filter(|&v| v <= MAX_WRITE_BYTES)
+            .ok_or_else(|| {
+                (
+                    "FILE_TOO_LARGE".into(),
+                    "edited file exceeds 16 MiB write limit".into(),
+                )
+            })?;
+    }
+
+    let mut out = String::with_capacity(final_len);
+    let mut cursor = 0_usize;
+    for span in active_spans {
+        out.push_str(&original[cursor..span.start]);
+        let orig_piece = &original[span.clone()];
+        if normalize_new_to_span_crlf && orig_piece.contains("\r\n") {
+            out.push_str(crlf_new.as_ref().expect("crlf_new"));
+        } else if let Some(lf) = &lf_new {
+            out.push_str(lf);
+        } else {
+            out.push_str(new_string);
+        }
+        cursor = span.end;
+    }
+    out.push_str(&original[cursor..]);
+    Ok((out, active_spans.len()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -871,99 +1557,121 @@ impl ToolExecutor for EditTool {
         if args.old_string.is_empty() {
             return tool_err("INVALID_ARGUMENTS", "old_string must not be empty");
         }
+        if args.old_string.len() > MAX_WRITE_BYTES || args.new_string.len() > MAX_WRITE_BYTES {
+            return tool_err("FILE_TOO_LARGE", "edit strings exceed 16 MiB limit");
+        }
         if args.old_string == args.new_string {
             return tool_err("NO_OP_EDIT", "old_string and new_string are identical");
         }
         if args.old_string.as_bytes().contains(&0) || args.new_string.as_bytes().contains(&0) {
             return tool_err("INVALID_CONTENT", "edit strings must not contain NUL bytes");
         }
-        let target = match resolve_authorized_local_write_path(&args.file_path, &execution) {
-            Ok(p) => p,
-            Err((code, msg)) => return tool_err(&code, msg),
-        };
-        let meta = match std::fs::symlink_metadata(&target) {
-            Ok(m) if m.is_file() => m,
-            Ok(_) => return tool_err("NOT_A_FILE", "target is not a regular file"),
-            Err(e) => {
-                return tool_err("READ_FAILED", format!("cannot stat {}: {e}", args.file_path));
-            }
-        };
-        if meta.len() > MAX_EDIT_FILE_BYTES {
-            return tool_err("FILE_TOO_LARGE", "file exceeds 16 MiB edit limit");
+        if let Err((code, msg)) = ensure_local_execution(&execution) {
+            return tool_err(&code, msg);
         }
-        let raw = match std::fs::read(&target) {
-            Ok(b) => b,
-            Err(e) => return tool_err("READ_FAILED", format!("read {}: {e}", args.file_path)),
-        };
-        if raw.contains(&0) {
-            return tool_err("BINARY_FILE", "cannot edit binary file containing NUL bytes");
-        }
-        let Ok(original) = String::from_utf8(raw) else {
-            return tool_err("INVALID_UTF8", "target file is not valid UTF-8");
-        };
 
-        let (updated, replacements) = if original.contains(&args.old_string) {
-            let count = original.matches(&args.old_string).count();
-            if count > 1 && !args.replace_all {
-                return tool_err(
-                    "AMBIGUOUS_MATCH",
-                    format!(
-                        "old_string matched {count} locations in {}; provide more surrounding context or set replace_all=true",
+        let policy = execution.policy().clone();
+        let cancel = execution.cancellation.clone();
+        let file_path = args.file_path.clone();
+        let old_string = args.old_string;
+        let new_string = args.new_string;
+        let replace_all = args.replace_all;
+
+        let edit_outcome =
+            tokio::task::spawn_blocking(move || -> Result<usize, (String, String)> {
+                let (parent_dir, file_name) = acquire_confined_target_parent(
+                    &file_path,
+                    policy.mode,
+                    &policy.cwd,
+                    &policy.workspace,
+                    false,
+                )?;
+                let file = open_relative_file_no_follow(&parent_dir, Path::new(&file_name))
+                    .map_err(|e| {
+                        if is_link_rejection(&e) {
+                            (
+                                "SANDBOX_SYMLINK_REJECTED".into(),
+                                format!("refusing to edit symlink `{file_name}`"),
+                            )
+                        } else {
+                            (
+                                "READ_FAILED".into(),
+                                format!("cannot open {file_path}: {e}"),
+                            )
+                        }
+                    })?;
+                let meta = file.metadata().map_err(|e| {
+                    (
+                        "READ_FAILED".into(),
+                        format!("cannot stat {file_path}: {e}"),
+                    )
+                })?;
+                if !meta.is_file() {
+                    return Err(("NOT_A_FILE".into(), "target is not a regular file".into()));
+                }
+                if meta.len() > MAX_EDIT_FILE_BYTES {
+                    return Err((
+                        "FILE_TOO_LARGE".into(),
+                        "file exceeds 16 MiB edit limit".into(),
+                    ));
+                }
+                let existing_perms = meta.permissions();
+                let mut raw = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+                file.take(MAX_EDIT_FILE_BYTES + 1)
+                    .read_to_end(&mut raw)
+                    .map_err(|e| ("READ_FAILED".into(), format!("read {file_path}: {e}")))?;
+                if raw.len() as u64 > MAX_EDIT_FILE_BYTES {
+                    return Err((
+                        "FILE_TOO_LARGE".into(),
+                        "file exceeds 16 MiB edit limit".into(),
+                    ));
+                }
+                if raw.contains(&0) {
+                    return Err((
+                        "BINARY_FILE".into(),
+                        "cannot edit binary file containing NUL bytes".into(),
+                    ));
+                }
+                let original = String::from_utf8(raw).map_err(|_| {
+                    (
+                        "INVALID_UTF8".into(),
+                        "target file is not valid UTF-8".into(),
+                    )
+                })?;
+
+                let (updated, replacements) = apply_bounded_edit(
+                    &original,
+                    &file_path,
+                    &old_string,
+                    &new_string,
+                    replace_all,
+                )?;
+
+                stage_and_publish_in_parent(
+                    &parent_dir,
+                    &file_name,
+                    Some(existing_perms),
+                    updated.as_bytes(),
+                    &cancel,
+                )?;
+                Ok(replacements)
+            })
+            .await
+            .map_err(|e| ToolError::Execution(format!("edit worker failed: {e}")))?;
+
+        match edit_outcome {
+            Ok(replacements) => ToolResult::new(
+                json!({ "path": args.file_path, "replacements": replacements }),
+                vec![ToolContent::Text {
+                    text: format!(
+                        "Applied {replacements} replacement(s) in {}",
                         args.file_path
                     ),
-                );
-            }
-            if args.replace_all {
-                (original.replace(&args.old_string, &args.new_string), count)
-            } else {
-                (original.replacen(&args.old_string, &args.new_string, 1), 1)
-            }
-        } else if original.contains("\r\n") {
-            let lf_original = original.replace("\r\n", "\n");
-            let lf_old = args.old_string.replace("\r\n", "\n");
-            let count = lf_original.matches(&lf_old).count();
-            if count == 0 {
-                return tool_err(
-                    "MATCH_NOT_FOUND",
-                    format!("old_string was not found in {}", args.file_path),
-                );
-            }
-            if count > 1 && !args.replace_all {
-                return tool_err(
-                    "AMBIGUOUS_MATCH",
-                    format!(
-                        "old_string matched {count} locations in {}; provide more context or set replace_all=true",
-                        args.file_path
-                    ),
-                );
-            }
-            let lf_new = args.new_string.replace("\r\n", "\n");
-            let lf_updated = if args.replace_all {
-                lf_original.replace(&lf_old, &lf_new)
-            } else {
-                lf_original.replacen(&lf_old, &lf_new, 1)
-            };
-            (
-                lf_updated.replace('\n', "\r\n"),
-                if args.replace_all { count } else { 1 },
-            )
-        } else {
-            return tool_err(
-                "MATCH_NOT_FOUND",
-                format!("old_string was not found in {}", args.file_path),
-            );
-        };
-
-        if let Err(msg) = atomic_write_utf8(&target, updated.as_bytes()) {
-            return tool_err("WRITE_FAILED", msg);
+                }],
+                false,
+            ),
+            Err((code, _)) if code == "CANCELLED" => Err(ToolError::Cancelled),
+            Err((code, msg)) => tool_err(&code, msg),
         }
-
-        ToolResult::new(
-            json!({ "path": args.file_path, "replacements": replacements }),
-            vec![ToolContent::Text {
-                text: format!("Applied {replacements} replacement(s) in {}", args.file_path),
-            }],
-            false,
-        )
     }
 }

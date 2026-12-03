@@ -43,6 +43,7 @@ use std::{
 
 type Candidates<'a> = BTreeMap<String, (String, Manifest, &'a InstallSource)>;
 const MAX_PACKAGES: usize = 4096;
+pub(crate) const MAX_LOCK_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 mod profile;
 pub use profile::StagedPackages;
 #[cfg(test)]
@@ -94,6 +95,7 @@ pub struct PackageStore {
     root: Dir,
     objects: Dir,
     leases: Dir,
+    max_objects: usize,
     processes: std::sync::Mutex<BTreeMap<String, std::sync::Weak<PackageLease>>>,
 }
 /// Retains a complete closure while callers use exported immutable paths.
@@ -199,7 +201,7 @@ impl PackageStore {
         let mut locks = vec![self.root.lock("writer.lock", false)?];
         self.resolution_unlocked()?;
         self.repair_orphan_leases(true)?;
-        for (name, kind) in self.leases.names(MAX_OBJECTS)? {
+        for (name, kind) in self.leases.names(self.max_objects)? {
             crate::hash(&name)?;
             if kind != EntryKind::File {
                 return Err(invalid("package lease is not a file"));
@@ -222,11 +224,18 @@ impl PackageStore {
             root,
             objects,
             leases,
+            max_objects: MAX_OBJECTS,
             processes: std::sync::Mutex::default(),
         })
     }
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_object_limit_for_testing(mut self, max_objects: usize) -> Self {
+        self.max_objects = max_objects.clamp(1, MAX_OBJECTS);
+        self
+    }
     fn resolution_unlocked(&self) -> Result<Resolution> {
-        let bytes = match self.root.read("resolution.json", crate::MAX_DOCUMENT) {
+        let bytes = match self.root.read("resolution.json", MAX_LOCK_DOCUMENT_BYTES) {
             Ok(bytes) => bytes,
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Resolution::default());
@@ -264,11 +273,11 @@ impl PackageStore {
         if resolution.packages.is_empty() && resolution.trust.is_empty() {
             return self.root.remove_file("resolution.json");
         }
-        self.root.write(
-            "resolution.json",
-            &serde_json::to_vec(resolution).map_err(|e| invalid(e.to_string()))?,
-            true,
-        )
+        let bytes = serde_json::to_vec(resolution).map_err(|e| invalid(e.to_string()))?;
+        if bytes.len() > MAX_LOCK_DOCUMENT_BYTES {
+            return Err(invalid("resolution document capacity"));
+        }
+        self.root.write("resolution.json", &bytes, true)
     }
     /// Verifies metadata and durably advances rollback protection before downloading payloads.
     pub fn accept_repository(
@@ -536,7 +545,7 @@ impl PackageStore {
         }
         let mut existing = Vec::new();
         let mut recovered = false;
-        for (name, kind) in self.objects.names(MAX_OBJECTS + MAX_PACKAGES)? {
+        for (name, kind) in self.objects.names(self.max_objects + MAX_PACKAGES)? {
             if kind != EntryKind::Directory {
                 return Err(invalid("non-directory package object"));
             }
@@ -562,26 +571,27 @@ impl PackageStore {
             self.objects.directory.sync_all()?;
         }
         let mut count = incoming.len() + existing.len();
-        if count <= MAX_OBJECTS && bytes <= crate::MAX_STORE_BYTES {
+        if count <= self.max_objects && bytes <= crate::MAX_STORE_BYTES {
             return Ok(());
         }
         let selected = self.selected_objects()?;
         existing.retain(|(digest, _)| !selected.contains(digest));
         let reclaimable: u64 = existing.iter().map(|(_, size)| size).sum();
-        if count - existing.len() > MAX_OBJECTS || bytes - reclaimable > crate::MAX_STORE_BYTES {
+        if count - existing.len() > self.max_objects || bytes - reclaimable > crate::MAX_STORE_BYTES
+        {
             return Err(invalid("installed object capacity"));
         }
         for (digest, size) in existing {
             if self.reclaim_unleased(&digest)? {
                 count -= 1;
                 bytes -= size;
-                if count <= MAX_OBJECTS && bytes <= crate::MAX_STORE_BYTES {
+                if count <= self.max_objects && bytes <= crate::MAX_STORE_BYTES {
                     break;
                 }
             }
         }
         self.objects.directory.sync_all()?;
-        if count > MAX_OBJECTS || bytes > crate::MAX_STORE_BYTES {
+        if count > self.max_objects || bytes > crate::MAX_STORE_BYTES {
             return Err(invalid("installed object capacity"));
         }
         Ok(())
@@ -939,7 +949,7 @@ impl PackageStore {
             if name == ".rsi-namespace-pin" {
                 continue;
             }
-            if entries.len() == MAX_OBJECTS + MAX_PACKAGES {
+            if entries.len() == 384 {
                 more = true;
                 break;
             }

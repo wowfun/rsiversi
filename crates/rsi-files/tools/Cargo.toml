@@ -11,12 +11,14 @@ async-trait.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 rsi-execution = { path = "../../rsi-execution/core" }
+rsi-files-native-fs = { path = "../native-fs" }
 rsi-files-protocol = { path = "../protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 tokio-util.workspace = true
 
 [dev-dependencies]

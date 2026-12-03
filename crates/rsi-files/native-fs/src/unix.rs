@@ -357,6 +357,35 @@ pub fn create_relative_private_file_no_follow(
 }
 
 impl Directory {
+    /// Atomically rename one regular or directory child inside this retained directory handle.
+    pub fn publish_child(
+        &self,
+        source: &Path,
+        destination: &Path,
+        kind: EntryKind,
+        replace: bool,
+    ) -> std::io::Result<()> {
+        if !matches!(kind, EntryKind::File | EntryKind::Directory) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "publication requires a regular file or directory",
+            ));
+        }
+        single_name(source)?;
+        single_name(destination)?;
+        rustix::fs::renameat_with(
+            self,
+            source,
+            self,
+            destination,
+            if replace {
+                rustix::fs::RenameFlags::empty()
+            } else {
+                rustix::fs::RenameFlags::NOREPLACE
+            },
+        )
+        .map_err(Into::into)
+    }
     /// Publish a staging child through two retained parents, never replacing a destination.
     pub fn link_child(
         &self,

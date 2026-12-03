@@ -6722,6 +6722,7 @@ dependencies = [
  "hex",
  "rsi-execution",
  "rsi-files",
+ "rsi-files-native-fs",
  "rsi-files-protocol",
  "rsi-meta",
  "rsi-process",

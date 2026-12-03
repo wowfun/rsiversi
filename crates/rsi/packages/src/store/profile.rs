@@ -1,4 +1,6 @@
-use super::{Candidates, MAX_OBJECTS, MAX_PACKAGES, PackageLease, PackageStore};
+use super::{
+    Candidates, MAX_LOCK_DOCUMENT_BYTES, MAX_OBJECTS, MAX_PACKAGES, PackageLease, PackageStore,
+};
 use crate::{Error, Result, invalid};
 use crate::{InstallSource, Interface};
 use serde::{Deserialize, Serialize};
@@ -45,7 +47,7 @@ fn profile_key(key: &str) -> Result<()> {
 
 impl PackageStore {
     fn read_profiles(&self) -> Result<Document> {
-        let bytes = match self.root.read(DOCUMENT, crate::MAX_DOCUMENT) {
+        let bytes = match self.root.read(DOCUMENT, MAX_LOCK_DOCUMENT_BYTES) {
             Ok(bytes) => bytes,
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Document {
@@ -140,7 +142,7 @@ impl PackageStore {
             return Err(invalid("profile capacity"));
         }
         let bytes = serde_json::to_vec(&document).map_err(|e| invalid(e.to_string()))?;
-        if bytes.len() > crate::MAX_DOCUMENT {
+        if bytes.len() > MAX_LOCK_DOCUMENT_BYTES {
             return Err(invalid("profile root document capacity"));
         }
         self.root.write(DOCUMENT, &bytes, true)

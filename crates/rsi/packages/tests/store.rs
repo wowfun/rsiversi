@@ -123,7 +123,9 @@ fn unrelated_installs_and_rejected_publications_leave_retired_objects_for_gc() {
 #[test]
 fn object_pressure_reclaims_retired_generations_and_keeps_pinned_bytes() {
     let root = temporary_root();
-    let store = PackageStore::open(&root.path().join("packages")).unwrap();
+    let store = PackageStore::open(&root.path().join("packages"))
+        .unwrap()
+        .with_object_limit_for_testing(256);
     let batch = |generation| {
         (0..128)
             .map(|n| source(root.path(), &format!("p-{n}"), &[generation]))
@@ -1057,4 +1059,58 @@ fn offline_purge_removes_multiple_large_abandoned_stages_in_one_pass() {
     assert_eq!(remaining, [std::ffi::OsString::from(".rsi-namespace-pin")]);
     #[cfg(not(windows))]
     assert!(remaining.is_empty());
+}
+
+#[test]
+fn resolution_document_exceeding_one_mib_round_trips_cleanly_within_symmetric_lock_bound() {
+    let root = temporary_root();
+    let path = root.path().join("packages");
+    let store = PackageStore::open(&path).unwrap();
+
+    // Install one real object, then synthesize a valid 4,096-entry signed Resolution (> 1.4 MiB)
+    // and verify `resolution()` reads it cleanly without bricking the store (R8).
+    let installed = store
+        .install(&[source(root.path(), "seed", b"ok")], &[], &[], "portable")
+        .unwrap();
+    let seed_digest = installed.packages["seed"].digest.clone();
+    let repo_name = "r".repeat(64);
+    let receipt_digest = "a".repeat(64);
+    let mut big_res = rsi_packages::Resolution::default();
+    big_res.trust.insert(
+        repo_name.clone(),
+        rsi_packages::TrustReceipt {
+            repository: repo_name.clone(),
+            sequence: 1,
+            digest: receipt_digest.clone(),
+        },
+    );
+    for idx in 0..4096 {
+        let pkg_name = format!("pkg-{idx:04}-{}", "x".repeat(48));
+        big_res.packages.insert(
+            pkg_name,
+            rsi_packages::Selection {
+                digest: seed_digest.clone(),
+                provenance: rsi_packages::Provenance::Signed {
+                    repository: repo_name.clone(),
+                    sequence: 1,
+                    payload: receipt_digest.clone(),
+                },
+            },
+        );
+    }
+    let raw_bytes = serde_json::to_vec(&big_res).unwrap();
+    assert!(
+        raw_bytes.len() > 1024 * 1024,
+        "4,096 signed max-identifier selections must exceed 1 MiB (actual: {} bytes)",
+        raw_bytes.len()
+    );
+    std::fs::write(path.join("resolution.json"), &raw_bytes).unwrap();
+    let loaded = store.resolution().unwrap();
+    assert_eq!(loaded.packages.len(), 4096);
+
+    // Oversized (> 8 MiB) corrupt resolution.json is still bounded and rejected before parsing!
+    let mut padded = raw_bytes;
+    padded.resize(8 * 1024 * 1024 + 64, b' ');
+    std::fs::write(path.join("resolution.json"), &padded).unwrap();
+    assert!(store.resolution().is_err());
 }
