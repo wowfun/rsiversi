@@ -50,7 +50,6 @@ use rsi_storage_domain::DomainFacilityContract;
 use rsi_tools_protocol::{ToolCatalogProviderContract, ToolRegistrarContract};
 use rsi_workspace_protocol::WorkspaceRegistryContract;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -114,51 +113,10 @@ const AGENT_GENERATION_ROOT_FACTORY: &str = "rsi.agent.generation-root";
 const LANGUAGE_FACTORY: &str = "rsi.ai.language";
 const IMAGE_FACTORY: &str = "rsi.ai.image";
 
-const STANDARD_AGENT_PROFILE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/presets/standard/agent.profile.toml"
-));
-const STANDARD_AGENT_METADATA: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/presets/standard/preset.toml"
-));
+mod preset_assets;
+use preset_assets::SHIPPED_PRESETS;
 
-const SHIPPED_PRESETS: &[(&str, &[u8], &[u8])] = &[
-    (
-        "automation",
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/presets/automation/agent.profile.toml"
-        )),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/presets/automation/preset.toml"
-        )),
-    ),
-    (
-        rsi_session_protocol::WORKFLOW_PRESET_ID,
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/presets/workflow/agent.profile.toml"
-        )),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/presets/workflow/preset.toml"
-        )),
-    ),
-    ("standard", STANDARD_AGENT_PROFILE, STANDARD_AGENT_METADATA),
-    (
-        "acp-internal",
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/presets/acp-internal/agent.profile.toml"
-        )),
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/presets/acp-internal/preset.toml"
-        )),
-    ),
-];
+const SHIPPED_PRESET_REVISION: &str = env!("RSI_SHIPPED_PRESET_REVISION");
 
 /// Frozen inputs used to construct the standard linked catalog and fragments.
 #[derive(Clone, Debug)]
@@ -478,9 +436,7 @@ fn describe_agent_addon(builder: &mut StandardAddonBuilder) -> rsi_host::Result<
 #[cfg(unix)]
 fn materialize_standard_agent_preset(paths: &HostPaths) -> rsi_host::Result<PathBuf> {
     let cache = paths.cache().join("agent-presets").join("system");
-    let digest = standard_agent_preset_digest();
-
-    materialize_standard_agent_preset_unix(&cache, &digest)
+    materialize_standard_agent_preset_unix(&cache, SHIPPED_PRESET_REVISION)
 }
 
 #[cfg(windows)]
@@ -491,7 +447,7 @@ mod assets_windows;
 fn materialize_standard_agent_preset(paths: &HostPaths) -> rsi_host::Result<PathBuf> {
     assets_windows::materialize(
         &paths.cache().join("agent-presets/system"),
-        &standard_agent_preset_digest(),
+        SHIPPED_PRESET_REVISION,
     )
 }
 
@@ -502,24 +458,12 @@ fn materialize_standard_agent_preset(_: &HostPaths) -> rsi_host::Result<PathBuf>
     ))
 }
 
-fn standard_agent_preset_digest() -> String {
-    let mut digest = Sha256::new();
-    digest.update(b"rsi-standard-agent-preset-v2\0");
-    for (name, profile, metadata) in SHIPPED_PRESETS {
-        for bytes in [name.as_bytes(), *profile, *metadata] {
-            digest.update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
-            digest.update(bytes);
-        }
-    }
-    hex::encode(digest.finalize())
-}
-
 pub(crate) fn standard_agent_preset_root_candidate(paths: &HostPaths) -> PathBuf {
     paths
         .cache()
         .join("agent-presets")
         .join("system")
-        .join(standard_agent_preset_digest())
+        .join(SHIPPED_PRESET_REVISION)
 }
 
 #[cfg(unix)]
@@ -2762,15 +2706,16 @@ mod tests {
         )
         .unwrap();
         let root = standard_agent_preset_root(&paths).unwrap();
+        assert_eq!(root, standard_agent_preset_root_candidate(&paths));
+        for (name, profile, metadata) in SHIPPED_PRESETS {
+            let source = root.join(name);
+            assert_eq!(
+                fs::read(source.join("agent.profile.toml")).unwrap(),
+                *profile
+            );
+            assert_eq!(fs::read(source.join("preset.toml")).unwrap(), *metadata);
+        }
         let preset = root.join("standard");
-        assert_eq!(
-            fs::read(preset.join("agent.profile.toml")).unwrap(),
-            STANDARD_AGENT_PROFILE
-        );
-        assert_eq!(
-            fs::read(preset.join("preset.toml")).unwrap(),
-            STANDARD_AGENT_METADATA
-        );
 
         fs::write(preset.join("agent.profile.toml"), b"corrupt").unwrap();
         let error = standard_agent_preset_root(&paths).unwrap_err();

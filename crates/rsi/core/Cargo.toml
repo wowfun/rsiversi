@@ -170,6 +170,9 @@ tokio-util.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 
+[build-dependencies]
+sha2.workspace = true
+
 [dev-dependencies]
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true

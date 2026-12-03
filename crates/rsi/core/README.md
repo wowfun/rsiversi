@@ -384,7 +384,9 @@ flat `status` and nullable `reason`, and `default`.
 
 The shipped asset bundle also contains `acp-internal`, a private composition
 which includes the standard preset and disables its human-question contribution.
-Both sources are hashed and byte-verified together. Concurrent cold publications
+The build embeds one content revision for the shipped names, profiles and
+metadata. It addresses the preset cache across processes. The Host verifies
+the on-disk files against the embedded bytes. Concurrent cold publications
 converge by verifying the winner's exact bytes;
 private staging children are created relative to their retained directory.
 Windows preset staging also uses native private creation with an explicit
@@ -448,9 +450,8 @@ The shipped `standard` asset is materialized below a digest-addressed,
 owner-writable cache, but the catalog grants System authority only to that
 exact verified `standard` identity and directory. Other cache siblings are not
 discovered as presets and cannot inherit System source or trust.
-Materialization requires native Unix filesystem protection. Non-Unix hosts
-refuse before accessing the cache; path-based checks and inherited default
-permissions do not establish the System source's protection.
+Materialization uses the native Unix or Windows filesystem protection
+described above. Other platforms reject the System cache before opening it.
 
 Addons use `StandardAddonBuilder`, immutable `StandardAddon`, and
 `StandardAddonSet`. A declaration owns its exact resolved factories, Local/Event
