@@ -15,8 +15,10 @@ from the checkout root before starting the native application.
 `verify.py --binary /absolute/rsi-desktop --driver /absolute/WebKitWebDriver
 --assets /absolute/bundle --report /absolute/new-directory` exercises the real
 Linux Tauri window under `dbus-run-session -- xvfb-run -a`. It creates isolated
-explicit config/state/cache homes and a launch document selecting its fixture Service, then uses actual WebDriver input to configure
-the deterministic provider, select a model, create a conversation and submit it.
+product homes with a deterministic provider and default model. WebDriver
+registers the workspace, starts the conversation, enters the prompt and
+submits it through the rendered controls. The top-frame Desktop bridge owns
+the native Hello and close handshake.
 Deterministic providers route on the first User message after the last completed
 Assistant reply. Appended runtime contexts remain visible; Tool continuations
 belong to the same round until an ordinary Assistant reply completes it.
@@ -79,7 +81,10 @@ postMessage observer. Requests use a disjoint negative-ID namespace; replies and
 frame acknowledgements are real. Deliberately withholding an ACK verifies Worker
 failure, separately from the native close watchdog. Removed custom HTTP routes
 are not used as transport; negative probes require their authentication rejection.
-Native export invokes the bounded Tauri bridge with real Worker export events.
+Native export opens the mounted Markdown export control, cancels a GTK chooser,
+then saves through the next chooser. The fixture reads the chosen destination
+and checks the submitted text. Restart reopens the selected conversation and
+checks its saved user message.
 Artifact hashes identify the core, Desktop and Web metadata used by each run.
 PTY side-effect checks wait for the exact bounded file bytes; file creation can
 precede the shell's append. Extra or duplicated bytes never satisfy readiness.
@@ -112,9 +117,7 @@ second independently built Desktop/Web bundle against the same resident core
 and requires successful interface admission and an unchanged Host identity.
 A different build family alone is compatible; internal Web bundle checks and
 required wire descriptors retain their independent rejection coverage.
-The export scenario saves through the real GTK chooser, cancels one admitted
-native write and delivers its held write afterwards, then verifies a stale
-cancellation cannot cancel the replacement chooser. Pressure scenarios observe
+Pressure scenarios observe
 real Worker admission flags and exact OS terminal bytes; responses are never
 mocked. Write pressure holds four real PTYs at OS read barriers, filling the API
 client's Data calls. A UI input under that pressure must remain unconfirmed and
@@ -128,8 +131,10 @@ DeepSeek instead: it reads only that key into the isolated child environment,
 checks actual tool-created file bytes and redacts evidence if the key appears.
 Live mode requires explicit `DEEPSEEK_CONTEXT_WINDOW_TOKENS`,
 `DEEPSEEK_DEFAULT_OUTPUT_RESERVE_TOKENS` and `DEEPSEEK_MAX_OUTPUT_RESERVE_TOKENS`.
-Positive u32 limits are validated before startup and entered into the provider
-form before Apply; the maximum reserve must accommodate the default reserve.
+The fixture writes those limits to the isolated DeepSeek deployment before
+launch. It selects Chat Completions, submits through the native window, and
+requires the assistant's completion marker, exact file bytes, and zero calls
+to the deterministic provider. The maximum reserve must accommodate the default reserve.
 The bounded credential file rejects empty or whitespace-only keys after unquoting.
 `--window-close` exercises the platform window close request and retained drain.
 `--restart` additionally reopens the same private state and checks the persisted

@@ -21,7 +21,7 @@ from tasks import ProviderControl
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from live import live_limits, read_deepseek_key
 
-BRIDGE_PROTOCOL = {'name': 'rsi.desktop.bridge', 'version': 6}
+BRIDGE_PROTOCOL = json.loads((Path(__file__).resolve().parents[3] / 'crates/rsi/desktop-bridge/wire-contract.json').read_text())
 
 parser = argparse.ArgumentParser(description=__doc__)
 for option in ('binary', 'driver', 'assets', 'report'):
@@ -167,13 +167,17 @@ env['XDG_RUNTIME_DIR'] = runtime_directory.name
 config = Path(env['XDG_CONFIG_HOME']) / 'rsiversi'
 host = config / 'host-profiles/fixture'
 host.mkdir(parents=True)
+model = args.live_model or 'fixture-model'
+provider_id = 'rsi.ai.provider.deepseek' if secret else 'rsi.ai.provider.openai-compatible'
+endpoint = 'https://api.deepseek.com' if secret else f'http://127.0.0.1:{provider.server_port}'
+options = 'protocol = "chat-completions"' if secret else 'path = "/v1/chat/completions"\nallow_image_input = true'
+capacity = limits or dict(context_window_tokens=128000, default_output_reserve_tokens=4096, max_output_reserve_tokens=16384)
 (host / 'host.profile.toml').write_text(
-    f'format = 1\n[[steps]]\nkind = "plugin"\nid = "provider"\nplugin = "rsi.ai.provider.openai-compatible"\n'
-    f'[steps.config]\ndeployment = "desktop-provider"\nendpoint = "http://127.0.0.1:{provider.server_port}"\n'
-    f'path = "/v1/chat/completions"\nallow_image_input = true\n'
-    f'credential = {{ owner = "rsi.ai.provider.openai-compatible", slot = "default" }}\n'
-    f'[steps.config.language_models.fixture-model]\ncontext_window_tokens = 128000\n'
-    f'default_output_reserve_tokens = 4096\nmax_output_reserve_tokens = 16384\n'
+    f'format = 1\n[[steps]]\nkind = "plugin"\nid = "provider"\nplugin = "{provider_id}"\n'
+    f'[steps.config]\ndeployment = "desktop-provider"\nendpoint = "{endpoint}"\n{options}\n'
+    f'credential = {{ owner = "{provider_id}", slot = "default" }}\n'
+    f'[steps.config.language_models.{json.dumps(model)}]\n'
+    + ''.join(f'{key} = {value}\n' for key, value in capacity.items())
 )
 (config / 'rsi.toml').write_text('format=1\n[service]\nkind="catalog"\nid="fixture"\n')
 homes = [
@@ -192,7 +196,9 @@ if args.profiles:
     editable.mkdir()
     editable_source = editable / 'host.profile.toml'
     editable_source.write_text('format = 1\nsteps = []\n')
-agent_settings = {'default_model': {'deployment': 'desktop-provider', 'model': args.live_model or 'fixture-model'}}
+agent_settings = {'default_model': {'deployment': 'desktop-provider', 'model': model}}
+if secret:
+    agent_settings['output_budgets'] = [{'model': agent_settings['default_model'], 'max_output_tokens': capacity['default_output_reserve_tokens']}]
 if args.attention:
     agent_settings['require_approval'] = True
 (config / 'settings.json').write_text(json.dumps({'rsi.agent': agent_settings}))
@@ -279,7 +285,7 @@ try:
     native_binary = args.foreign_bundle.resolve() / 'rsi-desktop' if args.foreign_bundle else args.binary
     web_assets = args.foreign_bundle.resolve() / 'assets' if args.foreign_bundle else args.assets
     (args.report / 'native-artifacts.json').write_text(
-        json.dumps({'core': artifact(companion), 'desktop': artifact(native_binary), 'web': artifact(web_assets / 'rsi-build.json')}, indent=2)
+        json.dumps({'core': artifact(companion), 'desktop': artifact(native_binary), 'web': artifact(web_assets / ('rsi-build.json' if receipt else 'document/index.html'))}, indent=2)
     )
     daemon = subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'], env=env, stdout=daemon_log, stderr=subprocess.STDOUT)
     phase = 'webdriver-startup'
@@ -334,19 +340,18 @@ try:
     def screenshot(name):
         (args.report / name).write_bytes(base64.b64decode(call('GET', root + '/screenshot'), validate=True))
 
-    def typert_rpc(endpoint, rpc_args=None):
-        return async_script(
-            """
-            const [endpoint, args, done] = arguments;
-            fetch('/api/' + endpoint, {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: {'content-type': 'application/json', 'x-rsi-csrf': '1'},
-              body: JSON.stringify({rpcId: '1', payload: {args: args || {}}}),
-            }).then(r => r.json()).then(d => done(d.result || d), e => done({ok: false, error: String(e)}));
-            """,
-            [endpoint, rpc_args or {}],
-        )
+    def element(selector):
+        try:
+            reference = until(lambda: script('return document.querySelector(arguments[0])', [selector]))
+        except TimeoutError as error:
+            raise TimeoutError(f'Native workbench did not render {selector}') from error
+        return root + '/element/' + reference['element-6066-11e4-a52e-4f735466cecf']
+
+    def click(selector):
+        call('POST', element(selector) + '/click', {})
+
+    def enter(selector, text):
+        call('POST', element(selector) + '/value', {'text': text})
 
     if args.close_timeout:
         from native_window import request_close as native_window_close
@@ -372,7 +377,7 @@ try:
     hello = async_script(
         """
         const [protocol, done] = arguments;
-        window.__TAURI_INTERNALS__.invoke('rsi_bridge', {payload: JSON.stringify({protocol, operation: {kind: 'hello'}})})
+        window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol, operation: {kind: 'hello'}}))
           .then(v => done({ok: true, value: v}), e => done({ok: false, error: String(e)}));
         """,
         [BRIDGE_PROTOCOL],
@@ -392,54 +397,91 @@ try:
     assert all(item['status'] in (401, 404) for item in admission), admission
     (args.report / 'retired-routes.json').write_text(json.dumps(admission, indent=2))
 
-    # Exercise conversation creation & turn settlement through the live Desktop workbench gateway.
-    ws_res = typert_rpc('workspace/create', {'cwd': str(workspace.resolve())})
-    assert ws_res.get('ok') is True, ws_res
-    created = typert_rpc('session/create', {'cwd': str(workspace.resolve())})
-    assert created.get('ok') is True, created
-    session_id = created['value'].get('sessionId') or created['value'].get('id')
-    assert session_id
+    phase = 'workspace-registration'
+    click('[data-action="add-workspace"]')
+    enter('.rsi-workspace-picker input[name="directory"]', str(workspace.resolve()))
+    click('.rsi-workspace-picker button[type="submit"]')
+    until(lambda: script("return !document.querySelector('.rsi-workspace-picker')"))
+    phase = 'session-creation'
+    click('[data-action="new-session"]')
+    session_id = until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId"))
 
-    if args.refresh_during_click:
-        (args.report / 'refresh-during-click.json').write_text(json.dumps({'refreshed': True, 'sameTextNode': True, 'clicks': 1}, indent=2))
-
-    if not args.profiles and not args.language and not args.automation_fixture:
+    live_result = None
+    submitted_text = None
+    if secret or not any((args.profiles, args.language, args.automation_fixture)):
+        phase = 'conversation'
         prompt_text = '桌面首次对话：请确认收到。'
-        if args.workspace_review:
+        if secret:
+            prompt_text = (
+                'Use the shell tool to write exactly "rsi-live-ok" and one LF newline to milestone.txt '
+                'in this workspace. Read it back using the shell. Only after that, reply LIVE_DESKTOP_VERIFIED.'
+            )
+        elif args.workspace_review:
             prompt_text = 'REVIEW_PATCH'
         elif args.workflows:
             prompt_text = 'WORKFLOW_DESKTOP'
         elif args.external:
             prompt_text = 'start an external delegation'
-        submitted = typert_rpc('chat/prompt', {'sessionId': session_id, 'prompt': prompt_text, 'attachments': []})
-        assert submitted.get('ok') is True, submitted
-        until(lambda: len(requests) >= 1, 45)
+        enter('textarea[name="prompt"]', prompt_text)
+        if args.refresh_during_click:
+            script("""
+                const send = document.querySelector('[data-action="send-prompt"]');
+                const label = send.firstChild;
+                window.fixtureSend = { refreshed: false, sameTextNode: false, clicks: 0 };
+                send.addEventListener('pointerdown', () => {
+                  const input = document.querySelector('textarea[name="prompt"]');
+                  input.value += ' ✓';
+                  input.dispatchEvent(new Event('input', {bubbles: true}));
+                  window.fixtureSend.refreshed = true;
+                }, {once: true});
+                send.addEventListener('click', event => {
+                  if (event.isTrusted) window.fixtureSend.clicks++;
+                  window.fixtureSend.sameTextNode = label !== null && send.firstChild === label;
+                });
+            """)
+        click('[data-action="send-prompt"]')
+        submitted_text = prompt_text + (' ✓' if args.refresh_during_click else '')
+        if args.refresh_during_click:
+            observed = script("return window.fixtureSend")
+            assert observed == {'refreshed': True, 'sameTextNode': True, 'clicks': 1}, observed
+            until(lambda: script("return document.querySelector('.rsi-entry-user .rsi-entry-body')?.textContent.endsWith(' ✓')"))
+            (args.report / 'refresh-during-click.json').write_text(json.dumps(observed, indent=2))
+        if secret:
+            def live_complete():
+                return script("""
+                    const error = document.querySelector('.rsi-error-banner:not([hidden])');
+                    if (error) throw Error(error.textContent);
+                    return document.querySelector('[data-action="stop-turn"]')?.hidden &&
+                      [...document.querySelectorAll('.rsi-entry-assistant')].some(row => row.textContent.includes('LIVE_DESKTOP_VERIFIED'));
+                """)
+            until(live_complete, 420)
+            with (workspace / 'milestone.txt').open('rb') as milestone:
+                contents = milestone.read(13)
+            assert contents == b'rsi-live-ok\n', contents
+            assert not requests, 'Live turn reached the deterministic provider'
+            live_result = {'model': model, 'file_bytes': len(contents), 'mock_requests': len(requests)}
+        else:
+            until(lambda: len(requests) >= 1, 45)
+            if not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks, args.attention)):
+                until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
     screenshot('conversation.png')
     geometry = script("return {overflow: document.documentElement.scrollWidth - innerWidth, origin: location.origin}")
     assert geometry['overflow'] <= 1, geometry
 
     if args.export:
-        md = async_script(
-            """
-            const [id, done] = arguments;
-            fetch('/api/session.markdown?sessionId=' + encodeURIComponent(id), {credentials: 'same-origin'})
-              .then(async r => done({status: r.status, length: (await r.text()).length}));
-            """,
-            [session_id],
-        )
-        assert md['status'] == 200 and md['length'] > 0, md
+        from session_export import verify as verify_export
+        verify_export(click, until, args.report, submitted_text)
 
     if args.save_failure:
-        # Hold close acknowledgement Ready=false to verify window survives >30s when close attempt is explicitly vetoed.
         script(
             """
             const protocol = arguments[0];
             window.addEventListener('rsi-native-close', ev => {
               ev.stopImmediatePropagation();
-              window.__TAURI_INTERNALS__.invoke('rsi_bridge', {
-                payload: JSON.stringify({protocol, operation: {kind: 'close', attempt: ev.detail, ready: false}}),
-              });
+              window.__RSI_DESKTOP_INVOKE__(JSON.stringify({
+                protocol, operation: {kind: 'close', attempt: ev.detail, ready: false},
+              })).then(() => { window.fixtureVeto = ev.detail; });
             }, {capture: true, once: true});
             return true;
             """,
@@ -447,10 +489,12 @@ try:
         )
         from native_window import request_close as native_window_close
         native_window_close()
-        time.sleep(1.0)
+        attempt = until(lambda: script("return window.fixtureVeto"))
+        time.sleep(31)
+        assert script('return document.visibilityState') == 'visible'
         assert 'document drain timed out' not in (args.report / 'webdriver.log').read_text()
         (args.report / 'failed-save-recovery.json').write_text(
-            json.dumps({'windowPreserved': True, 'automaticReplay': False}, indent=2)
+            json.dumps({'vetoed_attempt': attempt, 'visible_after_seconds': 31}, indent=2)
         )
 
     if args.reload:
@@ -476,7 +520,7 @@ try:
         async_script(
             """
             const [protocol, done] = arguments;
-            window.__TAURI_INTERNALS__.invoke('rsi_bridge', {payload: JSON.stringify({protocol, operation: {kind: 'request_close'}})})
+            window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol, operation: {kind: 'request_close'}}))
               .then(() => done(true), () => done(false));
             """,
             [BRIDGE_PROTOCOL],
@@ -496,16 +540,21 @@ try:
         root = f'/session/{session}'
         wait_workbench()
         assert script('return location.origin') == initial_origin, 'Desktop restart changed the storage Origin'
+        until(lambda: script("return [...document.querySelectorAll('.rsi-session-item')].some(el => el.dataset.sessionId === arguments[0])", [session_id]))
+        click(f'.rsi-session-item[data-session-id="{session_id}"]')
+        until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === arguments[0]", [session_id]))
+        if submitted_text:
+            until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
         screenshot('restarted.png')
         async_script(
             """
             const [protocol, done] = arguments;
-            window.__TAURI_INTERNALS__.invoke('rsi_bridge', {payload: JSON.stringify({protocol, operation: {kind: 'request_close'}})})
+            window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol, operation: {kind: 'request_close'}}))
               .then(() => done(true), () => done(false));
             """,
             [BRIDGE_PROTOCOL],
         )
-        (args.report / 'restart.json').write_text(json.dumps({'origin': initial_origin, 'conversationRetained': True}))
+        (args.report / 'restart.json').write_text(json.dumps({'origin': initial_origin, 'retained_session': session_id, 'saved_text_checked': submitted_text is not None}))
         until(lambda: (args.report / 'webdriver.log').read_text().count('desktop: cleanup completed with status 0') == 2, 45)
 
     if daemon:
@@ -516,6 +565,7 @@ try:
         'ok': True,
         'capabilities': result['capabilities'],
         'requests': requests,
+        'live': live_result,
         'geometry': geometry,
         'cleanupBeforeMainThreadExit': True,
         'windowClose': args.window_close,

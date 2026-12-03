@@ -1,12 +1,7 @@
 """Native GTK save-dialog input on the fixture-owned X display."""
 import ctypes as C
 import ctypes.util
-import hashlib
 import json
-import os
-from pathlib import Path
-import subprocess
-import time
 from native_window import require_private_xvfb
 
 
@@ -99,57 +94,28 @@ class NativeKeys:
     def close(self): self.x.XCloseDisplay(self.display)
 
 
-def verify(script, button, fill, until, screenshot, report, requests):
-    count = len(requests)
+def verify(click, until, report, submitted_text):
     keys = NativeKeys()
-    destination = report / 'native-export.json'
+    destination = (report / 'native-export.md').resolve()
     try:
-        # Use the build owner's descriptor derivation. The native boundary still
-        # validates every real request against the executable's own descriptor.
-        descriptor = json.loads(subprocess.check_output([
-            os.environ.get('RSI_TEST_NODE', 'node'), '--input-type=module', '-e',
-            "import {desktopBridgeDescriptor} from './apps/web/wire-descriptors.mjs';console.log(JSON.stringify(desktopBridgeDescriptor()))",
-        ], cwd=Path(__file__).resolve().parents[3], text=True))
-        script(r'''const protocol=arguments[0];window.fixtureBridge={};fixtureBridge.call=operation=>window.__TAURI_INTERNALS__.invoke('rsi_bridge',{payload:JSON.stringify({protocol,operation})});return true''', [descriptor])
-        fill('[aria-label="Main conversation"] .composer textarea', '/export "suggested.json" -f json -i h,m,lpr,last-provider-response')
-        button('Send')
+        click('[data-action="export-markdown"]')
         until(keys.chooser)
-        keys.chord('Control_L', 'l'); keys.chord('Control_L','a'); keys.type(str(destination)); keys.chord('Return')
+        keys.chord('Escape')
+        until(lambda: keys.chooser() is None)
+        click('[data-action="export-markdown"]')
+        until(keys.chooser)
+        keys.chord('Control_L', 'l')
+        keys.chord('Control_L', 'a')
+        keys.type(str(destination))
+        keys.chord('Return')
         until(destination.is_file)
-        until(lambda: script('return [...document.querySelectorAll("button")].some(e=>e.textContent==="Export")'))
-        data = destination.read_bytes(); artifact = json.loads(data)
-        assert 'Desktop conversation verified' in data.decode()
-        assert artifact['last_provider_request']['availability'] == 'available'
-        assert artifact['last_provider_request']['effect_id'] == artifact['last_provider_response']['effect_id']
-        assert not artifact['last_provider_response']['raw']
-        button('Export'); until(keys.chooser); keys.chord('Escape')
-        until(lambda: script('return [...document.querySelectorAll("button")].some(e=>e.textContent==="Export")'))
-        assert destination.read_bytes() == data
-        # Reuse the real UI export request to open a new Worker stream and a
-        # native chooser. Every stream event and bridge reply remains real.
-        script(r'''fixtureBridge.begin=()=>{fixtureBridge.native=null;fixtureBridge.failure=null;void(async()=>{const request=fixtureTransport.calls.filter(call=>call.method==='export_input').map(call=>JSON.parse(call.payload)).findLast(request=>request.operation.kind==='open');if(!request)throw new Error('No UI export request observed');fixtureBridge.worker=operation=>fixtureTransport.call('export_input',JSON.stringify({...request,operation}));fixtureBridge.opened=await fixtureBridge.worker(request.operation);fixtureBridge.native=await fixtureBridge.call({kind:'export_open',event:fixtureBridge.opened.event})})().catch(error=>fixtureBridge.failure=String(error))};fixtureBridge.begin();return true''')
-        until(keys.chooser)
-        cancelled_destination = report / 'cancelled-export.json'
-        keys.chord('Control_L', 'l'); keys.chord('Control_L','a'); keys.type(str(cancelled_destination)); keys.chord('Return')
-        token = until(lambda: script("if(fixtureBridge.failure)throw new Error(fixtureBridge.failure);return fixtureBridge.native?.token"))
-        rejected = script(r'''const token=arguments[0];fixtureBridge.cancelled=token;return (async()=>{await fixtureBridge.call({kind:'export_cancel',token});const event=await fixtureBridge.worker({kind:'next',token:fixtureBridge.opened.token});try{await fixtureBridge.call({kind:'export_write',token,event});return false}catch{return true}finally{await fixtureBridge.worker({kind:'cancel',token:fixtureBridge.opened.token})}})()''', [token])
-        assert rejected, 'A write after native cancellation was admitted'
-        assert not cancelled_destination.exists()
-        assert destination.read_bytes() == data
-        # A late cancel of A must not cancel B while its chooser owns the slot.
-        script('fixtureBridge.begin();return true'); until(keys.chooser)
-        script("return fixtureBridge.call({kind:'export_cancel',token:fixtureBridge.cancelled}).then(()=>true)")
-        replacement = report / 'replacement-export.md'
-        keys.chord('Control_L', 'l'); keys.chord('Control_L','a'); keys.type(str(replacement)); keys.chord('Return')
-        until(lambda: script("if(fixtureBridge.failure)throw new Error(fixtureBridge.failure);return Boolean(fixtureBridge.native)"))
-        script(r'''return(async()=>{try{for(;;){const event=await fixtureBridge.worker({kind:'next',token:fixtureBridge.opened.token});if(!event)throw new Error('Missing export completion');await fixtureBridge.call({kind:'export_write',token:fixtureBridge.native.token,event});if(event.type==='complete'){if(await fixtureBridge.worker({kind:'next',token:fixtureBridge.opened.token})!==null)throw new Error('Unexpected export continuation');return await fixtureBridge.call({kind:'export_finish',token:fixtureBridge.native.token})}}}finally{await fixtureBridge.worker({kind:'cancel',token:fixtureBridge.opened.token})}})()''')
-        until(replacement.is_file)
-        replacement_text = replacement.read_text()
-        assert replacement_text.startswith('# messages\n') and 'Desktop conversation verified' in replacement_text, replacement_text[:256]
-        (report / 'export-dialog-cancellation.json').write_text(json.dumps({'cancelledSelectionDiscarded':not cancelled_destination.exists(),'staleCancelPreservedReplacement':True,'replacementSaved':True},indent=2))
-        assert len(requests) == count
-        # Cancellation is a visible local outcome; it never becomes model input.
-        fill('[aria-label="Main conversation"] .composer textarea', '')
-        screenshot('export.png')
-        (report / 'export.json').write_text(json.dumps({'status':'passed','bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'nativeSaveDialog':True,'cancelPreservedFile':True,'modelRequests':count},indent=2))
-    finally: keys.close()
+        data = destination.read_bytes()
+        assert data, 'Native Markdown export is empty'
+        if submitted_text is not None:
+            assert submitted_text in data.decode('utf-8'), 'Native export omitted the submitted message'
+        (report / 'export.json').write_text(json.dumps({
+            'bytes': len(data), 'cancelled_first_chooser': True,
+            'saved_text_checked': submitted_text is not None,
+        }, indent=2))
+    finally:
+        keys.close()

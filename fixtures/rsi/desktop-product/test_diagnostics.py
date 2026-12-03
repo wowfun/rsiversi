@@ -131,7 +131,8 @@ while True: time.sleep(1)
 ''')
             companion.chmod(0o700)
             (root / 'unused-binary').write_bytes(b'fixture Desktop')
-            (root / 'rsi-build.json').write_text('{}')
+            (root / 'document').mkdir()
+            (root / 'document' / 'index.html').write_text('<title>fixture</title>')
             env_file = root / 'env'
             env_file.write_text('DEEPSEEK_API_KEY=isolated-redaction-test-secret\n')
             report = root / 'report'
