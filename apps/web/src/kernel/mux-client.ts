@@ -151,9 +151,10 @@ export class StreamingSha256 {
 }
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const buf = new Uint8Array(bytes.byteLength);
-  buf.set(bytes);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+  const input = bytes.buffer instanceof ArrayBuffer
+    ? bytes as Uint8Array<ArrayBuffer>
+    : new Uint8Array(bytes);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
   let hex = "";
   for (let i = 0; i < digest.length; i += 1) {
     hex += digest[i]!.toString(16).padStart(2, "0");

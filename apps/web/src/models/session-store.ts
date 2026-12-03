@@ -298,15 +298,9 @@ function decodeHexPath(hexStr: string): string {
 }
 
 export async function computeWorkspaceKey(ws: Pick<WorkspaceItem, "path" | "locationKind" | "sshTarget">): Promise<string> {
-  if (ws.locationKind === "ssh" && ws.sshTarget) {
-    const prefix = utf8Encoder.encode(`ssh\0${ws.sshTarget}\0`);
-    const pathBytes = utf8Encoder.encode(ws.path);
-    const combined = new Uint8Array(prefix.byteLength + pathBytes.byteLength);
-    combined.set(prefix, 0);
-    combined.set(pathBytes, prefix.byteLength);
-    return sha256Hex(combined);
-  }
-  return sha256Hex(utf8Encoder.encode(ws.path));
+  const coordinates = ws.locationKind === "ssh" && ws.sshTarget
+    ? `ssh\0${ws.sshTarget}\0${ws.path}` : ws.path;
+  return sha256Hex(utf8Encoder.encode(coordinates));
 }
 
 function decodeSettledAttempt(attempt: unknown): { text: string; reasoning: string } {

@@ -286,6 +286,9 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   await controller.refreshWorkspaces();
   assert.equal(controller.store.getSnapshot().workspaces[0]?.name, "MainRepo");
   const wsKey = await computeWorkspaceKey(controller.store.getSnapshot().workspaces[0]);
+  const sshCoordinates = new TextEncoder().encode("ssh\0remote\0/文件");
+  assert.equal(await computeWorkspaceKey({locationKind: "ssh", sshTarget: "remote", path: "/文件"}),
+    await crypto.subtle.digest("SHA-256", sshCoordinates).then(digest => Buffer.from(digest).toString("hex")));
   assert.equal(wsKey.length, 64);
 
   // 2. Rapid A -> B session switch fences stale A history resolution!

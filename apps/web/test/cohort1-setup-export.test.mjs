@@ -30,6 +30,11 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
     const expected = createHash("sha256").update(raw).digest("hex");
     assert.equal(await sha256Hex(raw), expected);
   }
+  const shared = new Uint8Array(new SharedArrayBuffer(5));
+  shared.set([0, 97, 98, 99, 0]);
+  const abcDigest = createHash("sha256").update("abc").digest("hex");
+  assert.equal(await sha256Hex(shared.subarray(1, 4)), abcDigest);
+  assert.equal(await sha256Hex(new Uint8Array(shared).subarray(1, 4)), abcDigest);
 
   const slots = new SlotRegistry();
   const loader = new GovernedModuleLoader({ slots });
