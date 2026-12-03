@@ -29,6 +29,13 @@ pub(super) struct PendingAdmission {
 }
 impl LocalSessionService {
     fn release_retired_sessions(&self, sessions: &[rsi_agent_session_protocol::SessionId]) {
+        if let Some(cleanup) = self
+            .plugin_context
+            .as_ref()
+            .and_then(|ctx| ctx.lookup_local::<rsi_session_protocol::SessionRetirementCleanupContract>())
+        {
+            cleanup.release_sessions(sessions);
+        }
         for id in sessions {
             self.metrics.remove(id);
             self.evidence.remove(id);

@@ -1,0 +1,36 @@
+[package]
+name = "rsi-session-surfaces"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+async-trait.workspace = true
+futures-util.workspace = true
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
+rsi-agent-turn-protocol = { path = "../../rsi-agent/turn-protocol" }
+rsi-api-protocol = { path = "../../rsi-api/protocol" }
+rsi-execution = { path = "../../rsi-execution/core" }
+rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
+rsi-meta = { path = "../../rsi-meta/core" }
+rsi-session-protocol = { path = "../session-protocol" }
+rsi-session-surfaces-api = { path = "../session-surfaces-api" }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
+rsi-ui-protocol = { path = "../ui-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+rsi-api = { path = "../../rsi-api/core" }
+rsi-sandbox = { path = "../../rsi-sandbox/core" }
+rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

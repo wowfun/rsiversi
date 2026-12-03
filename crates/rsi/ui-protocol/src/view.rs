@@ -47,7 +47,7 @@ impl ActionInput {
     }
 }
 /// Flat, closed view shared by Web cards/details and TUI cards/menus.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiView {
     /// Card or detail title.
@@ -56,7 +56,7 @@ pub struct UiView {
     pub elements: Vec<UiElement>,
 }
 /// Safe declarative presentation primitive.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiElement {
     /// Plain text preserving hard line breaks.

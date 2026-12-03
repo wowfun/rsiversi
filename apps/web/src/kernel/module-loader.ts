@@ -5,7 +5,7 @@ import { createStore } from "./store.ts";
 export type WebModuleAbi = "rsi-esm-v1" | "rsi-cjs-v1";
 
 export const WEB_ASSETS_OBSERVE_MODULES_PATH =
-  "/api/v2/rsi-web-assets-api/5/web-assets/observe-modules/1/subscription";
+  "/api/v2/rsi-web-assets-api/5/web-assets/observe-modules/1/stream";
 export const WEB_ASSETS_COMMIT_MODULES_PATH =
   "/api/v2/rsi-web-assets-api/5/web-assets/commit-modules/1/mutation";
 

@@ -137,7 +137,11 @@ async function descriptor(directory) {
   return wireDescriptor(join(directory, 'wire-contract.json'));
 }
 export async function webRequirements() {
-  const dirs = ['crates/rsi-api/protocol', 'crates/rsi/web-assets-api'];
+  const dirs = [
+    'crates/rsi-api/protocol',
+    'crates/rsi/session-surfaces-api',
+    'crates/rsi/web-assets-api',
+  ];
   const requirements = new Map();
   for (const rel of dirs) {
     const value = await descriptor(join(root, rel));

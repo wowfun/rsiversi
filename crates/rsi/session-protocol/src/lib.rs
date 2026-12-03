@@ -1184,6 +1184,19 @@ impl rsi_meta_contract::LocalContract for SessionPurgeCleanupContract {
     type Service = dyn SessionPurgeCleanup;
 }
 
+/// Synchronous live-memory cleanup notified when Sessions are retired/purged.
+pub trait SessionRetirementCleanup: fmt::Debug + Send + Sync + 'static {
+    /// Drops all live in-memory resources owned for the retired Sessions.
+    fn release_sessions(&self, sessions: &[SessionId]);
+}
+/// Optional live-memory cleanup contract looked up at Session retirement.
+#[derive(Debug)]
+pub struct SessionRetirementCleanupContract;
+impl rsi_meta_contract::LocalContract for SessionRetirementCleanupContract {
+    const KEY: &'static str = "rsi.session.retirement-cleanup";
+    type Service = dyn SessionRetirementCleanup;
+}
+
 /// Transport-independent Session domain service.
 #[async_trait]
 pub trait SessionService: fmt::Debug + Send + Sync + 'static {

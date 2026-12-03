@@ -29,6 +29,8 @@ pub(crate) fn register(
     builder.register_local_contract::<LocalBrowserAdministrationContract>()?;
     builder.register_local_contract::<rsi_api_http::BrowserOwnerContract>()?;
     builder.register_local_contract::<rsi_api_protocol::StreamingUploadContract>()?;
+    builder.register_local_contract::<rsi_session_protocol::SessionRetirementCleanupContract>()?;
+    builder.register_local_contract::<rsi_session_surfaces::SessionSurfacesContract>()?;
     builder.register_local_contract::<rsi_ui::UiContract>()?;
     builder.register_local_contract::<rsi_ui_api::UiTargetBinderContract>()?;
     builder.register_linked(
@@ -140,7 +142,8 @@ fn route_update_mode(id: &str) -> UpdateMode {
         | "rsi.settings.api"
         | "rsi.media.api"
         | "rsi.output.api"
-        | "rsi.session.api" => UpdateMode::Replayable,
+        | "rsi.session.api"
+        | "rsi.session.surfaces.api" => UpdateMode::Replayable,
         _ => UpdateMode::RestartRequired,
     }
 }
@@ -231,6 +234,14 @@ fn factories() -> Vec<(&'static str, std::sync::Arc<dyn rsi_meta::PluginFactory>
         (
             "rsi.session.files.api",
             std::sync::Arc::new(rsi_session_files::SessionFilesApiFactory),
+        ),
+        (
+            "rsi.session.surfaces",
+            std::sync::Arc::new(rsi_session_surfaces::SessionSurfacesFactory),
+        ),
+        (
+            "rsi.session.surfaces.api",
+            std::sync::Arc::new(rsi_session_surfaces::SessionSurfacesApiFactory),
         ),
         #[cfg(any(target_os = "linux", windows))]
         (

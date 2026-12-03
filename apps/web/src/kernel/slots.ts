@@ -142,7 +142,8 @@ export class SlotRegistry {
       cleanup = contribution.render(container, context);
     } catch (err) {
       container.replaceChildren();
-      const fallback = document.createElement("div");
+      const doc = container.ownerDocument ?? document;
+      const fallback = doc.createElement("div");
       fallback.className = "rsi-slot-error";
       fallback.setAttribute("role", "status");
       fallback.textContent = `Plugin view unavailable (${contribution.pluginId})`;

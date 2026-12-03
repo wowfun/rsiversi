@@ -10,8 +10,10 @@ replays a command callback. No Kernel, Store or UI dependency belongs here.
 Configuration is null for defaults or a closed object with optional `review_tools`
 (default true) and `allow_tools`: at
 most 64 unique exact Tool names. Defaults are `ask_user`, `directory_list`,
-`file_read`, `output_read`, `plan_write`, `request_plan_execution`, `todo_write`,
-`workflow_read` and `workflow_cancel`. The Todo Tool changes planning
+`file_read`, `glob`, `grep`, `output_read`, `plan_write`, `read`,
+`request_plan_execution`, `todo_write`, `workflow_read` and `workflow_cancel`.
+Session surface mutation Tools (`ui_mount` and `ui_unmount`) are excluded from
+the default Plan-mode allowlist. The Todo Tool changes planning
 state only; it grants no file or process authority.
 An empty allowlist permits no Tools. Names use the Tool protocol's model-name
 grammar. Configuration is frozen in the Agent generation, independent of the

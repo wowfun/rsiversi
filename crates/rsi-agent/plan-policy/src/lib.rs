@@ -411,6 +411,18 @@ const PLAN_CODEC_VERSION: u32 = 1;
 const REVIEW_CODEC_VERSION: u32 = 1;
 
 #[cfg(test)]
+mod default_allowlist_tests {
+    use super::Config;
+
+    #[test]
+    fn default_plan_mode_allowlist_excludes_session_surface_mutations() {
+        let cfg = Config::default();
+        assert!(!cfg.allow_tools.iter().any(|t| t == "ui_mount"));
+        assert!(!cfg.allow_tools.iter().any(|t| t == "ui_unmount"));
+    }
+}
+
+#[cfg(test)]
 rsi_persistence_testkit::payload_contract!(
     persistence_plan_policy,
     bool,

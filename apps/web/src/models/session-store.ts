@@ -42,6 +42,61 @@ export interface SessionSummaryItem {
   updatedAtMs: number;
 }
 
+export type UiElementWire =
+  | { kind: "text"; text: string }
+  | { kind: "code"; text: string }
+  | { kind: "field"; label: string; value: string }
+  | { kind: "input"; name: string; label: string; value: string; multiline: boolean }
+  | { kind: "button"; action: string; label: string; value: unknown };
+
+export interface UiViewWire {
+  title: string;
+  elements: UiElementWire[];
+}
+
+export type SurfaceActionSpecWire =
+  | { kind: "prefill_prompt"; template: string }
+  | { kind: "open_diff"; path?: string }
+  | { kind: "copy_text"; text: string };
+
+export type SandboxCapabilityWire =
+  | "prefill_prompt"
+  | "open_diff"
+  | "copy_text"
+  | "workspace_read_text";
+
+export type SurfacePayloadWire =
+  | {
+      kind: "declarative";
+      view: UiViewWire;
+      actions?: Record<string, SurfaceActionSpecWire>;
+    }
+  | {
+      kind: "sandbox_esm";
+      title: string;
+      module_js: string;
+      style_css?: string;
+      props?: unknown;
+      capabilities?: SandboxCapabilityWire[];
+    };
+
+export interface PublishedSurfaceWire {
+  surface_id: string;
+  revision: number;
+  slot: "right_dock_tab" | "transcript_card";
+  payload: SurfacePayloadWire;
+}
+
+export interface SessionSurfacesSnapshotWire {
+  session_id: string;
+  sequence: number;
+  surfaces: PublishedSurfaceWire[];
+}
+
+export type HistoricalSurfaceSummary =
+  | { kind: "declarative"; surfaceId: string; view: UiViewWire }
+  | { kind: "sandbox_esm"; surfaceId: string; title: string };
+
 export interface ConversationEntry {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
@@ -52,6 +107,7 @@ export interface ConversationEntry {
   text: string;
   reasoning?: string;
   toolName?: string;
+  historicalSurface?: HistoricalSurfaceSummary;
   isError?: boolean;
   streaming?: boolean;
   rating?: "positive" | "negative" | null;
@@ -144,6 +200,8 @@ export interface WorkbenchModelState {
   sessionCommandRevision: CommandRevisionWire | null;
   turnModelOverride: ModelSelectionWire | null;
   entries: ConversationEntry[];
+  liveSurfaces: PublishedSurfaceWire[];
+  composerPrefill: { seq: number; text: string } | null;
   pendingAttachments: PublishedFileRef[];
   uploadingCount: number;
   approvals: PendingApprovalItem[];
@@ -166,6 +224,7 @@ export interface WorkbenchModelState {
 }
 
 const SESSION_API = "rsi-session-api/43";
+export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 const FILES_API = "rsi-session-files/7";
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
@@ -225,12 +284,40 @@ function decodeSettledAttempt(attempt: unknown): { text: string; reasoning: stri
   }
 }
 
+function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummary | undefined {
+  if (!args || typeof args !== "object") return undefined;
+  const obj = args as Record<string, unknown>;
+  const surfaceId = typeof obj.surface_id === "string" ? obj.surface_id : "";
+  if (!surfaceId) return undefined;
+  if (obj.kind === "declarative" && obj.view && typeof obj.view === "object") {
+    const rawView = obj.view as Record<string, unknown>;
+    if (typeof rawView.title === "string" && Array.isArray(rawView.elements)) {
+      return {
+        kind: "declarative",
+        surfaceId,
+        view: {
+          title: rawView.title,
+          elements: rawView.elements as UiElementWire[],
+        },
+      };
+    }
+  } else if (obj.kind === "sandbox_esm") {
+    return {
+      kind: "sandbox_esm",
+      surfaceId,
+      title: typeof obj.title === "string" && obj.title.trim() ? obj.title : surfaceId,
+    };
+  }
+  return undefined;
+}
+
 function parseFactIntoEntries(
   factWrapper: Record<string, unknown>,
   entries: ConversationEntry[],
   seenTurnsWithUserText: Set<string>,
   reconciler: LiveTurnReconciler,
   durableHorizon: number,
+  toolIntentsByEffect?: Map<string, { name: string; arguments: unknown }>,
 ): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; sawInteractionHint: boolean } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
@@ -300,16 +387,34 @@ function parseFactIntoEntries(
     }
   } else if (kind === "tool_intent" || kind === "tool_started") {
     sawInteractionHint = true;
+    if (kind === "tool_intent" && toolIntentsByEffect && typeof factBody.effect_id === "string") {
+      toolIntentsByEffect.set(factBody.effect_id, {
+        name: String(factBody.name ?? "tool"),
+        arguments: factBody.arguments,
+      });
+    }
   } else if (kind === "tool_result" || kind === "tool_rejected") {
     sawInteractionHint = true;
     if (kind === "tool_result") {
+      const effectId = typeof factBody.effect_id === "string" ? factBody.effect_id : undefined;
+      const intent = effectId ? toolIntentsByEffect?.get(effectId) : undefined;
+      const toolName = String(factBody.name ?? intent?.name ?? "tool");
+      const rawResult = (factBody.result ?? {}) as Record<string, unknown>;
+      const isError = Boolean(rawResult.is_error ?? false);
+      const historicalSurface =
+        !isError && toolName === "ui_mount"
+          ? extractHistoricalSurfaceSummary(intent?.arguments ?? factBody.arguments)
+          : undefined;
       entries.push({
         id: `tool-${seq}`,
         role: "tool",
         turnId,
+        effectId,
         factSeq: seq,
-        toolName: String(factBody.name ?? "tool"),
-        text: JSON.stringify(factBody.result ?? {}),
+        toolName,
+        historicalSurface,
+        isError,
+        text: JSON.stringify(rawResult),
       });
     }
   } else if (kind === "turn_terminal") {
@@ -454,6 +559,8 @@ export class WorkbenchController {
     sessionCommandRevision: null,
     turnModelOverride: null,
     entries: [],
+    liveSurfaces: [],
+    composerPrefill: null,
     pendingAttachments: [],
     uploadingCount: 0,
     approvals: [],
@@ -476,10 +583,12 @@ export class WorkbenchController {
   });
 
   #selectionSeq = 0;
+  #prefillSeq = 0;
   #localDrafts = new Map<string, SessionSummaryItem>();
   #liveDecoder = new ModelLiveDecoder();
   #reconciler = new LiveTurnReconciler();
   #seenUserTurns = new Set<string>();
+  #toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
   #sessionUnsubs: Array<() => void> = [];
   #terminal: ActiveTerminalBinding | null = null;
   #uncertainSubmission: UncertainSubmission | null = null;
@@ -494,7 +603,11 @@ export class WorkbenchController {
     this.setup = new SetupController(mux);
     this.mux.onStatusChange(connected => {
       const prevConnected = this.store.getSnapshot().connected;
-      this.store.setState(s => ({ ...s, connected }));
+      this.store.setState(s => ({
+        ...s,
+        connected,
+        liveSurfaces: connected ? s.liveSurfaces : [],
+      }));
       if (!connected) {
         this.#wasDisconnected = true;
       } else if (this.#wasDisconnected && !prevConnected) {
@@ -521,6 +634,64 @@ export class WorkbenchController {
 
   clearError(): void {
     this.store.setState(s => (s.lastError === null ? s : { ...s, lastError: null }));
+  }
+
+  prefillPrompt(text: string): void {
+    const bounded = text.length > 65_536 ? text.slice(0, 65_536) : text;
+    const seq = ++this.#prefillSeq;
+    this.store.setState(s => ({
+      ...s,
+      composerPrefill: { seq, text: bounded },
+    }));
+  }
+
+  async refreshSessionSurfaces(
+    sessionIdOverride?: string,
+    headerKeyOverride?: string | null,
+    expectedSeq = this.#selectionSeq,
+  ): Promise<void> {
+    const snap = this.store.getSnapshot();
+    const sessionId = sessionIdOverride ?? snap.activeSessionId;
+    const headerKey = headerKeyOverride ?? snap.activeHeaderKey;
+    if (!sessionId || !headerKey) return;
+    try {
+      const res = await this.mux.call<SessionSurfacesSnapshotWire>(
+        `/api/v2/${SESSION_SURFACES_API}/session-surfaces/get/1/read`,
+        { session_id: sessionId, header_key: headerKey },
+      );
+      if (expectedSeq !== this.#selectionSeq) return;
+      const unwrapped = ((res as unknown as { body?: SessionSurfacesSnapshotWire })?.body ?? res) as SessionSurfacesSnapshotWire;
+      if (Array.isArray(unwrapped?.surfaces)) {
+        this.store.setState(s => ({ ...s, liveSurfaces: unwrapped.surfaces }));
+      }
+    } catch {
+      // Optional on mock transports without session-surfaces registered.
+    }
+  }
+
+  async readWorkspaceText(path: string): Promise<{ path: string; text: string; truncated: boolean }> {
+    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+    if (!activeSessionId || !activeHeaderKey) {
+      throw new Error("no_active_session");
+    }
+    const res = await this.mux.call<{ path: string; text: string; truncated: boolean }>(
+      `/api/v2/${SESSION_SURFACES_API}/session-surfaces/read-workspace-text/1/read`,
+      {
+        session_id: activeSessionId,
+        header_key: activeHeaderKey,
+        path,
+      },
+    );
+    const unwrapped = ((res as unknown as { body?: { path: string; text: string; truncated: boolean } })?.body ?? res) as {
+      path: string;
+      text: string;
+      truncated: boolean;
+    };
+    return {
+      path: String(unwrapped?.path ?? path),
+      text: String(unwrapped?.text ?? ""),
+      truncated: Boolean(unwrapped?.truncated ?? false),
+    };
   }
 
   async initialize(): Promise<void> {
@@ -623,6 +794,7 @@ export class WorkbenchController {
         sessionCommandRevision: null,
         turnModelOverride: null,
         entries: [],
+        liveSurfaces: [],
         approvals: [],
         questions: [],
       }));
@@ -786,9 +958,11 @@ export class WorkbenchController {
     const liveDecoder = new ModelLiveDecoder();
     const reconciler = new LiveTurnReconciler();
     const seenUserTurns = new Set<string>();
+    const toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
     this.#liveDecoder = liveDecoder;
     this.#reconciler = reconciler;
     this.#seenUserTurns = seenUserTurns;
+    this.#toolIntentsByEffect = toolIntentsByEffect;
 
     if (this.#terminal && this.#terminal.sessionId !== sessionId) {
       this.#terminal = null;
@@ -802,6 +976,7 @@ export class WorkbenchController {
       sessionModelUnavailableReason: null,
       sessionCommandRevision: null,
       entries: [],
+      liveSurfaces: [],
       approvals: [],
       questions: [],
       terminalOpen: Boolean(this.#terminal && this.#terminal.sessionId === sessionId),
@@ -822,6 +997,7 @@ export class WorkbenchController {
       seq,
       seenUserTurns,
       reconciler,
+      toolIntentsByEffect,
     );
     if (seq !== this.#selectionSeq) return;
 
@@ -873,6 +1049,7 @@ export class WorkbenchController {
                 seenUserTurns,
                 reconciler,
                 horizon,
+                toolIntentsByEffect,
               );
               if (signals.sawInteractionHint) {
                 void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
@@ -910,7 +1087,27 @@ export class WorkbenchController {
           },
         },
       );
-      this.#sessionUnsubs.push(unsubModel, unsubObserve);
+      const unsubSurfaces = this.mux.subscribe<SessionSurfacesSnapshotWire | { body: SessionSurfacesSnapshotWire }>(
+        `/api/v2/${SESSION_SURFACES_API}/session-surfaces/observe/1/stream`,
+        target,
+        {
+          onItem: wrapper => {
+            if (seq !== this.#selectionSeq) return;
+            const snap = ((wrapper as { body?: SessionSurfacesSnapshotWire })?.body ??
+              wrapper) as SessionSurfacesSnapshotWire;
+            if (Array.isArray(snap?.surfaces)) {
+              this.store.setState(s => ({ ...s, liveSurfaces: snap.surfaces }));
+            }
+          },
+          onError: () => {
+            if (seq !== this.#selectionSeq) return;
+            this.store.setState(s => (s.liveSurfaces.length === 0 ? s : { ...s, liveSurfaces: [] }));
+          },
+        },
+      );
+      this.#sessionUnsubs.push(unsubModel, unsubObserve, unsubSurfaces);
+    } else if (resolvedHeaderKey) {
+      void this.refreshSessionSurfaces(sessionId, resolvedHeaderKey, seq);
     }
   }
 
@@ -920,6 +1117,7 @@ export class WorkbenchController {
     expectedSeq = this.#selectionSeq,
     seenUserTurns = this.#seenUserTurns,
     reconciler = this.#reconciler,
+    toolIntentsByEffect = this.#toolIntentsByEffect,
   ): Promise<number> {
     try {
       const target = headerKey
@@ -937,7 +1135,14 @@ export class WorkbenchController {
 
       let running = false;
       for (const f of facts) {
-        const sig = parseFactIntoEntries(f, entries, seenUserTurns, reconciler, durableSeq);
+        const sig = parseFactIntoEntries(
+          f,
+          entries,
+          seenUserTurns,
+          reconciler,
+          durableSeq,
+          toolIntentsByEffect,
+        );
         if (sig.sawTurnAccepted) running = true;
         if (sig.sawTurnTerminal) running = false;
       }

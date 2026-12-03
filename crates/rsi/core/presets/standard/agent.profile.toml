@@ -136,6 +136,11 @@ plugin = "rsi.browser.tools"
 
 [[steps]]
 kind = "plugin"
+id = "session-surfaces"
+plugin = "rsi.session.surfaces.tools"
+
+[[steps]]
+kind = "plugin"
 id = "host-profile-management"
 plugin = "rsi.profile-leaves.tools"
 enabled_rhai = "defines.standard_host_profile_edits"

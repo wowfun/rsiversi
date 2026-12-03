@@ -106,6 +106,12 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "status.reconnecting": "Reconnecting…",
     "status.dismissError": "Dismiss",
     "status.reloadRequired": "Plugin configuration changed; reloading workbench…",
+    "surface.close": "Close",
+    "surface.retry": "Retry Mount",
+    "surface.historicalView": "Historical view (read-only)",
+    "surface.historicalSandbox": "Historical sandbox surface (not active)",
+    "surface.desktopDisabled": "Executable sandbox surfaces are disabled on Desktop.",
+    "surface.unsupportedSandbox": "Executable sandbox surfaces are unavailable.",
   },
   "zh-CN": {
     "app.title": "RSIversi",
@@ -207,6 +213,12 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "status.reconnecting": "正在重连…",
     "status.dismissError": "关闭提示",
     "status.reloadRequired": "插件图已变更，正在安全重载页面…",
+    "surface.close": "关闭面板",
+    "surface.retry": "重试挂载",
+    "surface.historicalView": "历史只读视图",
+    "surface.historicalSandbox": "历史沙箱视图（未激活）",
+    "surface.desktopDisabled": "桌面端当前已禁用可执行沙箱视图。",
+    "surface.unsupportedSandbox": "当前不可用可执行沙箱视图。",
   },
 };
 

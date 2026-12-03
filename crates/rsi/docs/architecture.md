@@ -21,6 +21,12 @@ surfaces, actions and presentation models consumed by native TUI and service ada
 Its protocol is renderer-neutral; API and Portable adapters preserve the owning
 UI registry's presentation identities, model revisions and invocation authority.
 It uses actual application/surface Local mappings and owns no Session or layout.
+The [Session surfaces owner](../session-surfaces/README.md) and its
+[wire contract](../session-surfaces-api/README.md) own live, non-durable
+Session-scoped presentation surfaces (`ui_mount` and `ui_unmount`, capped at 8
+surfaces per Session and 32 across an 8 MiB Host `ByteBudget`) reusing
+`rsi-ui-protocol`'s standard declarative view envelope and authorized via
+`SessionReadContract` without moving presentation state into Agent Kernel Facts.
 The [CLI application](../../../apps/cli/README.md) owns launcher and management parsing, explicit daemon process control,
 process signals, and construction of the Tokio runtime. The Agent Kernel remains the sole durable session state-machine
 owner; the product Host adds live multiplexing and process ownership without

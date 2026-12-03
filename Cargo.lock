@@ -4712,6 +4712,8 @@ dependencies = [
  "rsi-session-api",
  "rsi-session-files",
  "rsi-session-protocol",
+ "rsi-session-surfaces",
+ "rsi-session-surfaces-api",
  "rsi-session-testkit",
  "rsi-session-ui",
  "rsi-settings",
@@ -7865,6 +7867,45 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "rsi-session-surfaces"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
+ "rsi-ai-protocol",
+ "rsi-api",
+ "rsi-api-protocol",
+ "rsi-execution",
+ "rsi-files-native-fs",
+ "rsi-meta",
+ "rsi-sandbox",
+ "rsi-session-protocol",
+ "rsi-session-surfaces-api",
+ "rsi-tools-protocol",
+ "rsi-ui-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "rsi-session-surfaces-api"
+version = "0.0.1"
+dependencies = [
+ "rsi-api-contract-build",
+ "rsi-api-protocol",
+ "rsi-ui-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

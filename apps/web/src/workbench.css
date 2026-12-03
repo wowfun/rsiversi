@@ -735,3 +735,118 @@ body,
   gap: 8px;
   margin-top: 4px;
 }
+
+.rsi-surface-strip {
+  padding: 8px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 42vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--rsi-border);
+  background: var(--rsi-surface-muted);
+}
+
+.rsi-surface-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--rsi-surface);
+  border: 1px solid var(--rsi-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.rsi-surface-card.is-historical {
+  margin-top: 8px;
+  background: var(--rsi-surface-muted);
+}
+
+.rsi-surface-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rsi-surface-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rsi-surface-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rsi-surface-badge {
+  font-size: 0.75rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--rsi-surface-muted);
+  border: 1px solid var(--rsi-border);
+  color: var(--rsi-text-muted);
+  flex-shrink: 0;
+}
+
+.rsi-surface-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rsi-surface-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rsi-surface-code {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--rsi-surface-muted);
+  border: 1px solid var(--rsi-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--rsi-code-font-size);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rsi-surface-field-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--rsi-border);
+  flex-wrap: wrap;
+}
+
+.rsi-surface-field-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--rsi-text-muted);
+}
+
+.rsi-surface-field-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+
+.rsi-surface-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}

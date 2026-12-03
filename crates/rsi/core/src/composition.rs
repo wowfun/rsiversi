@@ -355,6 +355,10 @@ fn standard_agent_addon(
         "rsi.browser.tools",
         Arc::new(rsi_browser::SessionBrowserToolsFactory),
     )?;
+    register(
+        "rsi.session.surfaces.tools",
+        Arc::new(rsi_session_surfaces::SessionSurfaceToolsFactory),
+    )?;
     #[cfg(any(unix, windows))]
     register(
         "rsi.profile-leaves.tools",

@@ -1,0 +1,17 @@
+# rsi-session-surfaces-api
+
+Wire contract (`rsi-session-surfaces-api` v1) for observing and reading live,
+non-durable Session surfaces owned by [`rsi-session-surfaces`](../session-surfaces/README.md).
+
+`session-surfaces/get/1` (`Data` / `Read`) and `session-surfaces/observe/1`
+(`Subscription` / `Read`) require an authenticated caller and validate
+`SessionTarget` access through `SessionReadContract` on initial call, active
+stream delivery, device revocation, and Session retirement.
+
+Declarative surfaces carry a validated [`rsi_ui_protocol::UiView`](../ui-protocol/README.md)
+(`<= 128 KiB` complete surface envelope, `<= 32` named actions, `<= 64 KiB`
+encoded action bindings) paired with closed Host-mediated actions
+(`prefill_prompt`, `open_diff`, `copy_text`) and placement (`right_dock_tab` or
+`transcript_card`). Each snapshot carries a monotonic per-Session `sequence` and
+per-surface `revision`. Cold history reads and Host restarts never synthesize
+live surfaces on this API.

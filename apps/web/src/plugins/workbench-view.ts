@@ -19,6 +19,10 @@ import {
 } from "../models/session-store.ts";
 import { modelRouteKey, parseModelRouteKey } from "../models/setup-store.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
+import {
+  createSessionSurfacesCoordinator,
+  renderHistoricalSurfaceEntry,
+} from "./session-surfaces-view.ts";
 import { createSettingsDialogController } from "./settings-view.ts";
 
 export interface MountedWorkbench {
@@ -34,7 +38,8 @@ function entrySignature(
   viewMode: "chat" | "trajectory",
   locale: LocaleCode,
 ): string {
-  return `${locale}|${viewMode}|${entry.role}|${entry.streaming ? 1 : 0}|${entry.rating ?? ""}|${entry.reasoning ?? ""}|${entry.text}`;
+  const histSig = entry.historicalSurface ? JSON.stringify(entry.historicalSurface) : "";
+  return `${locale}|${viewMode}|${entry.role}|${entry.streaming ? 1 : 0}|${entry.rating ?? ""}|${entry.reasoning ?? ""}|${histSig}|${entry.text}`;
 }
 
 export function mountWorkbenchApp(
@@ -98,6 +103,11 @@ export function mountWorkbenchApp(
   const transcript = doc.createElement("section");
   transcript.className = "rsi-transcript";
   transcript.setAttribute("aria-live", "polite");
+
+  const surfaceStrip = doc.createElement("section");
+  surfaceStrip.className = "rsi-surface-strip";
+  surfaceStrip.dataset.slot = "session.surfaces.transcript_card";
+  surfaceStrip.hidden = true;
 
   const interactionZone = doc.createElement("div");
   interactionZone.className = "rsi-interactions";
@@ -248,7 +258,16 @@ export function mountWorkbenchApp(
   rightComposerActions.append(stopBtn, sendBtn);
   composerControls.append(leftComposerActions, rightComposerActions);
   composerForm.append(attachmentStrip, autocompleteBox, promptInput, composerControls);
-  mainArea.append(topbar, errorBanner, transcript, interactionZone, composerForm);
+  mainArea.append(topbar, errorBanner, transcript, surfaceStrip, interactionZone, composerForm);
+
+  const sessionSurfacesView = createSessionSurfacesCoordinator({
+    doc,
+    stripRoot: surfaceStrip,
+    controller,
+    slots,
+    dock,
+    bridge,
+  });
 
   promptInput.addEventListener("input", () => {
     draftText = promptInput.value;
@@ -746,6 +765,10 @@ export function mountWorkbenchApp(
     });
     article.appendChild(body);
 
+    if (entry.role === "tool" && entry.historicalSurface) {
+      article.appendChild(renderHistoricalSurfaceEntry(doc, entry.historicalSurface));
+    }
+
     if (entry.role === "assistant" && !entry.streaming) {
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
@@ -1230,6 +1253,16 @@ export function mountWorkbenchApp(
     ) {
       renderTranscript();
     }
+    if (sessionChanged || next.liveSurfaces !== prevModel.liveSurfaces) {
+      sessionSurfacesView.sync();
+    }
+    if (next.composerPrefill !== prevModel.composerPrefill && next.composerPrefill) {
+      promptInput.value = next.composerPrefill.text;
+      draftText = next.composerPrefill.text;
+      if (typeof promptInput.focus === "function") {
+        promptInput.focus();
+      }
+    }
     if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
       renderInteractions();
     }
@@ -1298,6 +1331,7 @@ export function mountWorkbenchApp(
     renderTopbarAndComposer();
     renderErrorBanner();
     renderTranscript();
+    sessionSurfacesView.sync();
     renderInteractions();
     renderRightDock();
     if (settingsDialog.isOpen) settingsDialog.rerender();
@@ -1363,6 +1397,7 @@ export function mountWorkbenchApp(
   renderComposerPluginSlots();
   renderErrorBanner();
   renderTranscript();
+  sessionSurfacesView.sync();
   renderInteractions();
   renderRightDock();
 
@@ -1372,6 +1407,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      sessionSurfacesView.dispose();
       for (const d of composerSlotDisposers) d();
       for (const d of rightDockSlotDisposers) d();
       unsubKey();
