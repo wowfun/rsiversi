@@ -542,6 +542,21 @@ window.__E2E__ = {
     assert.deepEqual(writes, { writes: 1, theme: 'dark' });
 
     const prompt = page.locator('.rsi-composer-input');
+    const send = page.getByRole('button', {name:locale === 'en' ? 'Send' : '发送', exact:true});
+    const attach = page.getByRole('button', {name:locale === 'en' ? 'Attach File' : '上传附件', exact:true});
+    assert.equal(await attach.isEnabled(), true);
+    assert.equal(await send.isDisabled(), true);
+    await prompt.fill('   ');
+    assert.equal(await send.isDisabled(), true);
+    await prompt.fill('draft');
+    assert.equal(await send.isEnabled(), true);
+    await prompt.fill('');
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+      ...s, pendingAttachments:[{id:'attachment-ui', name:'notes.txt', bytes:5}],
+    })));
+    assert.equal(await send.isEnabled(), true);
+    await page.locator('.rsi-attachments button').click();
+    assert.equal(await send.isDisabled(), true);
     await prompt.focus();
     const composing = await prompt.evaluate(el => {
       let submits = 0;

@@ -405,15 +405,22 @@ body,
     padding: 0 16px;
   }
   .rsi-new-conversation .rsi-empty-state {
-    padding: 12px 16px 16px;
+    width: min(100%, 776px);
+    max-width: none;
+    padding: 0 12px 10px;
+    text-align: start;
   }
   .rsi-new-conversation .rsi-empty-state h2 {
-    font-size: 1.6rem;
+    margin: 0 0 24px;
+    font-size: 1.9rem;
+    text-align: center;
+    font-weight: 500;
   }
   .rsi-new-conversation .rsi-composer {
     width: min(calc(100% - 32px), 776px);
     margin-bottom: auto;
   }
+  .rsi-new-conversation::after { content: ""; height: 32px; flex-shrink: 0; }
 }
 
 .rsi-entry {
@@ -480,9 +487,9 @@ body,
   align-self: center;
   width: min(calc(100% - 32px), 912px);
   margin: 0 0 max(16px, env(safe-area-inset-bottom));
-  padding: 12px 16px;
+  padding: 8px;
   border: 0;
-  border-radius: 28px;
+  border-radius: 20px;
   background: var(--rsi-surface);
   box-shadow: 0 0 0 var(--rsi-hairline-width) var(--rsi-border), 0 4px 16px #0001;
   display: flex;
@@ -506,8 +513,31 @@ body,
   background: transparent;
   border: 0;
   resize: vertical;
-  min-height: 64px;
+  min-height: 54px;
 }
+.rsi-attachments:empty { display: none; }
+.rsi-composer-input::placeholder { color: var(--rsi-text-muted); opacity: 1; }
+.rsi-composer-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--rsi-surface-muted);
+  color: var(--rsi-text);
+  cursor: pointer;
+}
+.rsi-send { background: var(--rsi-accent); color: var(--rsi-accent-fg); }
+.rsi-send:disabled { opacity: .46; cursor: default; }
+.rsi-composer-bar .rsi-select {
+  border: 0;
+  padding: 4px;
+  color: var(--rsi-text-muted);
+  background: transparent;
+}
+.rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; }
 
 .rsi-composer:has(.rsi-composer-input:focus-visible) {
   outline: 2px solid var(--rsi-accent);
@@ -549,6 +579,7 @@ body,
 .rsi-model-menu select { width: 100%; }
 
 .rsi-input:focus-visible,
+.rsi-composer-icon:focus-visible,
 .rsi-select:focus-visible,
 .rsi-btn:focus-visible,
 .rsi-btn-ghost:focus-visible,

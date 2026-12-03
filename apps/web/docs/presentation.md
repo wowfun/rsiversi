@@ -22,7 +22,11 @@ centered reading column. The composer carries the keyboard focus ring. Its
 model button displays the current selection and opens the model, reasoning
 effort and scope controls together.
 
-A new conversation centers the workspace label and composer together. Once
+A new conversation centers the workspace and composer in the same column.
+The composer places attachment and permission controls at the start of the
+toolbar, with model selection and Send at the end. Its compact icon buttons
+have localized accessible names. Send becomes available when the draft has
+text or an attached file. Once
 a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
 Receiving a model delta updates the live tail. Settling the attempt replaces

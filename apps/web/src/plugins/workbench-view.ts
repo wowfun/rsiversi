@@ -61,7 +61,6 @@ export function mountWorkbenchApp(
   const shortcuts = new ShortcutRegistry();
 
   let previouslyFocusedElement: HTMLElement | null = null;
-  let draftText = "";
   let modelScope: "session" | "turn" | "default" = "session";
   const questionDraftAnswers = new Map<string, string[]>();
 
@@ -132,14 +131,12 @@ export function mountWorkbenchApp(
 
   const promptInput = doc.createElement("textarea");
   promptInput.className = "rsi-composer-input";
-  promptInput.rows = 3;
+  promptInput.rows = 2;
   promptInput.name = "prompt";
-  promptInput.setAttribute("aria-label", "Prompt Input");
 
   const fileInput = doc.createElement("input");
   fileInput.type = "file";
   fileInput.hidden = true;
-  fileInput.setAttribute("aria-label", "Attachment File Input");
   fileInput.addEventListener("change", () => {
     const selected = fileInput.files?.[0];
     if (selected) {
@@ -156,13 +153,13 @@ export function mountWorkbenchApp(
 
   const attachBtn = doc.createElement("button");
   attachBtn.type = "button";
-  attachBtn.className = "rsi-btn";
+  attachBtn.className = "rsi-composer-icon";
+  attachBtn.append(icon(doc, "add"));
   attachBtn.dataset.action = "attach-file";
   attachBtn.addEventListener("click", () => fileInput.click());
 
   const sandboxSelect = doc.createElement("select");
   sandboxSelect.className = "rsi-select";
-  sandboxSelect.setAttribute("aria-label", "Sandbox Mode");
   sandboxSelect.addEventListener("change", () => {
     const val = sandboxSelect.value as SandboxMode;
     controller.store.setState(s => ({ ...s, sandboxMode: val }));
@@ -202,7 +199,7 @@ export function mountWorkbenchApp(
 
   const configureModelBtn = doc.createElement("button");
   configureModelBtn.type = "button";
-  configureModelBtn.className = "rsi-btn";
+  configureModelBtn.className = "rsi-btn-ghost rsi-model-trigger";
   configureModelBtn.dataset.action = "configure-models";
 
   const applyComposerModelChange = () => {
@@ -288,9 +285,6 @@ export function mountWorkbenchApp(
   leftComposerActions.append(
     attachBtn,
     sandboxSelect,
-    modelButton,
-    modelMenu,
-    configureModelBtn,
     composerPluginOutlet,
     fileInput,
   );
@@ -309,10 +303,11 @@ export function mountWorkbenchApp(
 
   const sendBtn = doc.createElement("button");
   sendBtn.type = "submit";
-  sendBtn.className = "rsi-btn rsi-btn-primary";
+  sendBtn.className = "rsi-composer-icon rsi-send";
+  sendBtn.append(icon(doc, "arrow-up"));
   sendBtn.dataset.action = "send-prompt";
 
-  rightComposerActions.append(stopBtn, sendBtn);
+  rightComposerActions.append(modelButton, modelMenu, configureModelBtn, stopBtn, sendBtn);
   composerControls.append(leftComposerActions, rightComposerActions);
   composerForm.append(attachmentStrip, autocompleteBox, promptInput, composerControls);
   mainArea.append(topbar, errorBanner, transcript, surfaceStrip, interactionZone, composerForm);
@@ -329,9 +324,16 @@ export function mountWorkbenchApp(
     sandboxInitTimeoutMs: options?.sandboxInitTimeoutMs,
   });
 
+  const updateSendButton = () => {
+    sendBtn.disabled = !/\S/.test(promptInput.value) && controller.store.getSnapshot().pendingAttachments.length === 0;
+  };
+  const setDraft = (value: string) => {
+    promptInput.value = value;
+    updateSendButton();
+  };
   promptInput.addEventListener("input", () => {
-    draftText = promptInput.value;
-    const atMatch = /(?:^|\s)@([^\s]*)$/.exec(draftText);
+    updateSendButton();
+    const atMatch = /(?:^|\s)@([^\s]*)$/.exec(promptInput.value);
     if (atMatch && atMatch[1] !== undefined) {
       void controller.completeFileReference(atMatch[1]);
     } else if (controller.store.getSnapshot().autocompleteSuggestions.length > 0) {
@@ -347,12 +349,10 @@ export function mountWorkbenchApp(
       openWorkspacePicker(shell, controller);
       return;
     }
-    promptInput.value = "";
-    draftText = "";
+    setDraft("");
     void controller.submitPrompt(toSend).then(outcome => {
       if (outcome.restoreText && promptInput.value === "") {
-        promptInput.value = outcome.restoreText;
-        draftText = outcome.restoreText;
+        setDraft(outcome.restoreText);
       }
     });
   });
@@ -713,11 +713,16 @@ export function mountWorkbenchApp(
     topbar.append(modeGroup, dockToggles);
 
     promptInput.placeholder = t("composer.placeholder");
-    attachBtn.textContent =
-      state.uploadingCount > 0 ? t("composer.uploading") : t("composer.attach");
+    promptInput.setAttribute("aria-label", t("composer.input"));
+    sandboxSelect.setAttribute("aria-label", t("composer.permissions"));
+    attachBtn.title = state.uploadingCount > 0 ? t("composer.uploading") : t("composer.attach");
+    attachBtn.setAttribute("aria-label", attachBtn.title);
+    attachBtn.setAttribute("aria-busy", String(state.uploadingCount > 0));
     stopBtn.textContent = t("composer.cancel");
     stopBtn.hidden = !state.activeSessionRunning;
-    sendBtn.textContent = t("composer.send");
+    sendBtn.title = t("composer.send");
+    sendBtn.setAttribute("aria-label", sendBtn.title);
+    updateSendButton();
 
     sandboxSelect.replaceChildren();
     for (const [val, key] of [
@@ -865,8 +870,7 @@ export function mountWorkbenchApp(
         itemBtn.className = "rsi-autocomplete-item";
         itemBtn.textContent = `@${path}`;
         itemBtn.addEventListener("click", () => {
-          promptInput.value = promptInput.value.replace(/@([^\s]*)$/, `@${path} `);
-          draftText = promptInput.value;
+          setDraft(promptInput.value.replace(/@([^\s]*)$/, `@${path} `));
           controller.store.setState(s => ({ ...s, autocompleteSuggestions: [] }));
           promptInput.focus();
         });
@@ -1532,8 +1536,7 @@ export function mountWorkbenchApp(
       sessionSurfacesView.sync();
     }
     if (next.composerPrefill !== prevModel.composerPrefill && next.composerPrefill) {
-      promptInput.value = next.composerPrefill.text;
-      draftText = next.composerPrefill.text;
+      setDraft(next.composerPrefill.text);
       if (typeof promptInput.focus === "function") {
         promptInput.focus();
       }
