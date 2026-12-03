@@ -3,6 +3,7 @@ export interface ShortcutSpec {
   /** e.g. "Mod+k", "Mod+Enter", "Escape", "Mod+b", "Mod+j" */
   combo: string;
   allowInInput?: boolean;
+  target?: EventTarget;
   handler: (event: KeyboardEvent) => void;
 }
 
@@ -18,12 +19,14 @@ function normalizeCombo(combo: string): { mod: boolean; shift: boolean; alt: boo
 }
 
 export class ShortcutRegistry {
-  readonly #items = new Map<string, ShortcutSpec>();
+  readonly #items = new Map<string, ShortcutSpec & { chord: ReturnType<typeof normalizeCombo> }>();
+  readonly #apple = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
 
   register(spec: ShortcutSpec): () => void {
-    this.#items.set(spec.id, spec);
+    const item = { ...spec, chord: normalizeCombo(spec.combo) };
+    this.#items.set(spec.id, item);
     return () => {
-      if (this.#items.get(spec.id) === spec) {
+      if (this.#items.get(spec.id) === item) {
         this.#items.delete(spec.id);
       }
     };
@@ -38,12 +41,14 @@ export class ShortcutRegistry {
           target.tagName === "SELECT" ||
           target.isContentEditable),
     );
-    const modPressed = event.metaKey || event.ctrlKey;
+    if (this.#apple ? event.ctrlKey : event.metaKey) return false;
+    const modPressed = this.#apple ? event.metaKey : event.ctrlKey;
     const eventKey = event.key.toLowerCase();
 
     for (const spec of this.#items.values()) {
-      if (inEditable && !spec.allowInInput) continue;
-      const parsed = normalizeCombo(spec.combo);
+      if (spec.target && spec.target !== target) continue;
+      if (inEditable && !spec.allowInInput && !spec.target) continue;
+      const parsed = spec.chord;
       if (
         parsed.mod === modPressed &&
         parsed.shift === event.shiftKey &&

@@ -421,6 +421,50 @@ window.__E2E__ = {
     await page.goto(`${serverOrigin}/workbench`);
     await page.waitForFunction(() => Boolean(window.__E2E__));
 
+    const writes = await page.evaluate(async () => {
+      const { bindSystemThemeListener, setThemePreference } = await import('/document/assets/kernel/theme.js');
+      const stop = bindSystemThemeListener();
+      let writes = 0;
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === 'rsi.web.theme') writes++;
+        return original.call(this, key, value);
+      };
+      try {
+        setThemePreference('dark');
+        setThemePreference('dark');
+        return { writes, theme: document.documentElement.dataset.theme };
+      } finally {
+        Storage.prototype.setItem = original;
+        setThemePreference('system');
+        stop();
+      }
+    });
+    assert.deepEqual(writes, { writes: 1, theme: 'dark' });
+
+    const prompt = page.locator('.rsi-composer-input');
+    await prompt.focus();
+    const composing = await prompt.evaluate(el => {
+      let submits = 0;
+      const onSubmit = ev => { submits++; ev.preventDefault(); };
+      el.form.addEventListener('submit', onSubmit, true);
+      const primary = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? 'metaKey' : 'ctrlKey';
+      const press = extra => el.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', [primary]: true, bubbles: true, cancelable: true, ...extra,
+      }));
+      const allowed = [press({ isComposing: true }), press({ keyCode: 229 })];
+      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      allowed.push(press({}));
+      el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      allowed.push(press({}));
+      el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+      const before = submits;
+      const ordinaryEnter = press({});
+      el.form.removeEventListener('submit', onSubmit, true);
+      return { allowed, before, ordinaryEnter, submits };
+    });
+    assert.deepEqual(composing, { allowed: [true, true, true, true], before: 0, ordinaryEnter: false, submits: 1 });
+
     // 1. R12 (at 390x844 mobile viewport!): Updating declarative transcript_card rev 1 -> 2 -> 3 throws ZERO NotFoundError!
     await page.evaluate(() => {
       const surf = window.__E2E__.streams.get('surf:sess_a');
@@ -551,6 +595,13 @@ window.__E2E__ = {
     await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
     const secretField = page.locator('#rsi-prov-secret');
     await secretField.focus();
+    assert.equal(await secretField.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', isComposing: true, bubbles: true, cancelable: true,
+    }))), true);
+    assert.equal(await page.locator('.rsi-modal[role="dialog"]').isVisible(), true);
+    assert.equal(await secretField.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true,
+    }))), true);
     await secretField.fill('sk-live-unwiped');
     await page.evaluate(() => {
       window.__savedDialog = document.querySelector('.rsi-modal[role="dialog"]');

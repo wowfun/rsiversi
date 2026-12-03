@@ -5,6 +5,9 @@ for theme preference and locale selection), creates zero IndexedDB draft
 journals (`0 B` IndexedDB storage), and never retains API credentials or full
 exported Session transcripts in client state.
 
+Changing the theme preference writes it once. Applying the current theme,
+including a system appearance change, only updates the document.
+
 Composer input lives in memory on the active document and submits directly to
 the native Host mailbox (`session/submit/7/mutation`) without per-turn IndexedDB
 transactions or frozen browser request copies. Queued and steered prompts are

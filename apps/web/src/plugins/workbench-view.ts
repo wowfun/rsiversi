@@ -1521,7 +1521,7 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "send-prompt",
       combo: "Mod+Enter",
-      allowInInput: true,
+      target: promptInput,
       handler: () => composerForm.requestSubmit(),
     });
     shortcuts.register({
@@ -1539,18 +1539,33 @@ export function mountWorkbenchApp(
       combo: "Escape",
       allowInInput: true,
       handler: () => {
-        if (settingsDialog.isOpen) {
-          settingsDialog.close();
-        } else {
-          dock.closeCompactDrawers();
-        }
+        dock.closeCompactDrawers();
       },
     });
     const onResize = () => dock.syncViewportWidth(window.innerWidth);
-    window.addEventListener("keydown", shortcuts.handleKeyDown);
+    let composing = false;
+    let compositionEnded = false;
+    const startComposition = () => { composing = true; };
+    const endComposition = () => { composing = false; compositionEnded = true; };
+    const release = () => { compositionEnded = false; };
+    const reset = () => { composing = false; release(); };
+    const onKey = (ev: KeyboardEvent) => {
+      const guarded = composing || compositionEnded || ev.isComposing || ev.keyCode === 229;
+      release();
+      if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
+      if (settingsDialog.isOpen) settingsDialog.handleKeyDown(ev);
+      else shortcuts.handleKeyDown(ev);
+    };
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    window.addEventListener("compositionstart", startComposition, { ...options, capture: true });
+    window.addEventListener("compositionend", endComposition, { ...options, capture: true });
+    window.addEventListener("keyup", release, { ...options, capture: true });
+    window.addEventListener("blur", reset, options);
+    window.addEventListener("keydown", onKey, options);
     window.addEventListener("resize", onResize);
     return () => {
-      window.removeEventListener("keydown", shortcuts.handleKeyDown);
+      listeners.abort();
       window.removeEventListener("resize", onResize);
     };
   })();

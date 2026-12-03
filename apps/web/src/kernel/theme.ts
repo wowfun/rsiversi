@@ -59,6 +59,7 @@ export const themeStore = createStore<ThemeSettings>(loadInitialThemeSettings())
 
 export function setThemePreference(preference: ThemePreference): void {
   themeStore.setState(prev => {
+    if (prev.preference === preference) return prev;
     const next = { ...prev, preference };
     persistThemeSettings(next);
     return next;
@@ -97,11 +98,7 @@ export function bindSystemThemeListener(): () => void {
     }
   };
   media.addEventListener("change", onChange);
-  const unsub = themeStore.subscribe(() => {
-    const snap = themeStore.getSnapshot();
-    persistThemeSettings(snap);
-    applyThemeToDocument(snap);
-  });
+  const unsub = themeStore.subscribe(() => applyThemeToDocument());
   applyThemeToDocument();
   return () => {
     media.removeEventListener("change", onChange);

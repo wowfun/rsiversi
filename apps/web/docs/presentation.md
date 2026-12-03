@@ -15,6 +15,11 @@ built-in tabs by `(order, pluginId, id)`, truncating labels at 24 characters
 with full `title` tooltips, scrolling horizontally without page overflow at
 `390x844`, and falling back to `files` (or closing when auto-opened) on unmount.
 
+Keyboard shortcuts use Command on Apple devices and Control elsewhere.
+Composition keystrokes belong to the input method, including the key that
+confirms a candidate. A dialog handles its own navigation keys. Sending a
+draft from the keyboard requires focus in the composer.
+
 Inline `@` workspace file completion in the composer queries
 `files/complete-reference/1/read` (`rsi-session-files` v7) against the attached
 Session's authorized workspace, ranking exact filename and prefix matches ahead

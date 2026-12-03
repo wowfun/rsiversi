@@ -43,6 +43,7 @@ interface ProviderEditorDraft {
 export interface SettingsDialogController {
   open(tab?: SettingsTabId, autoFocus?: boolean): void;
   close(): void;
+  handleKeyDown(event: KeyboardEvent): void;
   rerender(): void;
   readonly isOpen: boolean;
 }
@@ -1272,30 +1273,6 @@ export function createSettingsDialogController(
       panelEl.className = "rsi-settings-panel";
       panelEl.setAttribute("role", "tabpanel");
 
-      dialogEl.addEventListener("keydown", ev => {
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          close();
-          return;
-        }
-        if (ev.key !== "Tab" || !dialogEl) return;
-        const focusables = Array.from(
-          dialogEl.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        if (ev.shiftKey && doc.activeElement === first) {
-          ev.preventDefault();
-          last.focus();
-        } else if (!ev.shiftKey && doc.activeElement === last) {
-          ev.preventDefault();
-          first.focus();
-        }
-      });
-
       dialogEl.append(modalHeader, tabsBarEl, panelEl);
       backdropEl.appendChild(dialogEl);
     }
@@ -1391,6 +1368,29 @@ export function createSettingsDialogController(
       rerender(autoFocus);
     },
     close,
+    handleKeyDown(ev) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        close();
+        return;
+      }
+      if (ev.key !== "Tab" || !dialogEl) return;
+      const focusables = Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      if (ev.shiftKey && doc.activeElement === first) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && doc.activeElement === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    },
     rerender: () => rerender(false),
   };
 }
