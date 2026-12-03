@@ -320,28 +320,20 @@ impl TurnExecution for AgentKernel {
         self.park_human(claim, executor).await
     }
     fn register(&self, executor_id: String) -> TurnResult<ExecutorLease> {
-        validate_identifier("executor", &executor_id)
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        let registration_id = {
-            let mut state = lock_state(&self.inner);
-            if state.executors.contains_key(&executor_id) {
-                return Err(TurnError::Invalid(
-                    "executor identity is already registered".into(),
-                ));
-            }
-            state.next_executor_registration = state
-                .next_executor_registration
-                .checked_add(1)
-                .ok_or_else(|| TurnError::Invariant("executor identity exhausted".into()))?;
-            let registration_id = state.next_executor_registration;
-            state.executors.insert(executor_id.clone(), registration_id);
-            registration_id
-        };
-        self.inner.claim_changed.notify_waiters();
-        let inner = Arc::downgrade(&self.inner);
-        Ok(ExecutorLease::new(move || {
-            deregister_executor(&inner, &executor_id, registration_id);
-        }))
+        self.register_executor_internal(executor_id, None)
+    }
+
+    fn register_with_lanes(
+        &self,
+        executor_id: String,
+        maximum_active_turns: usize,
+    ) -> TurnResult<ExecutorLease> {
+        if maximum_active_turns == 0 {
+            return Err(TurnError::Invalid(
+                "maximum_active_turns must be at least 1".into(),
+            ));
+        }
+        self.register_executor_internal(executor_id, Some(maximum_active_turns))
     }
 
     #[allow(clippy::too_many_lines)] // Select and seal the exact Turn, executor lane and execution tuple under one state cut.

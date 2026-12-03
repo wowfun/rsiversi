@@ -63,19 +63,22 @@ and bind their exact bytes without decoding business records or building JSON
 trees. Loaded values reject leading/trailing ASCII whitespace, enforce the
 64-level depth limit, preserve interior whitespace verbatim, and verify row
 count and `DomainRecordAccounting` byte totals inside the unit's read
-transaction before `open` returns a writable handle (`rsi-workspace`,
-`rsi-navigation`, `rsi-client-preferences`, `rsi-automation`, and `rsi-history`
-all acquire units through `DomainFacility::open` -> `KvBackend::open`;
-filesystem-level `rsi-installation` `reset-state` / `purge` archive or unlink
-whole state files without opening `SqliteBackend`).
+transaction before `open` returns a writable handle (`rsi-workspace` and
+`rsi-navigation` acquire units on the shared state database through
+`DomainFacility::open` -> `KvBackend::open`; `rsi-client-preferences` persists
+through Settings, `rsi-automation` owns its dedicated ledger/policy store,
+`rsi-history` opens a separate cache database, and filesystem-level
+`rsi-installation` `reset-state` / `purge` archive or unlink whole state files
+without opening `SqliteBackend`).
 
-Backend activation (`SqliteBackend::open`) checks the domain count using at
-most 1,025 indexed entries (rejecting excess durable domains as `Corrupt`
-without rewriting the database or scanning records), runs an indexed child-domain
-walk to reject orphan rows in `rsi_storage_records` lacking a header in
-`rsi_storage_domains`, and validates all `<= 1,024` domain headers (`domain`
-identifier, nonzero `u32` `version`, `0 <= record_count <= 65,536`,
-`0 <= record_bytes <= 256 MiB`, and `record_count > 0 || record_bytes == 0`).
+Backend activation (`SqliteBackend::open`) runs an indexed child-domain walk to
+reject orphan rows in `rsi_storage_records` lacking a header in
+`rsi_storage_domains`, and scans at most 1,025 ordered rows in
+`rsi_storage_domains` in one validation transaction—rejecting any 1,025th domain
+as `Corrupt` without rewriting the database or scanning records, and validating
+all `<= 1,024` domain headers (`domain` identifier, nonzero `u32` `version`,
+`0 <= record_count <= 65,536`, `0 <= record_bytes <= 256 MiB`, and
+`record_count > 0 || record_bytes == 0`).
 Activation does not scan `rsi_storage_records` rows up front: per-domain row
 accounting and JSON validation execute lazily on first `KvBackend::open`
 (`unit::load`), isolating row-level corruption of an unopened domain from

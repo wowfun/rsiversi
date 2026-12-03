@@ -222,15 +222,72 @@ impl AgentKernel {
     }
 }
 
+impl AgentKernel {
+    pub(super) fn register_executor_internal(
+        &self,
+        executor_id: String,
+        configured_lanes: Option<usize>,
+    ) -> TurnResult<ExecutorLease> {
+        validate_identifier("executor", &executor_id)
+            .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        let registration_id = {
+            let mut state = lock_state(&self.inner);
+            if state.executors.contains_key(&executor_id) {
+                return Err(TurnError::Invalid(
+                    "executor identity is already registered".into(),
+                ));
+            }
+            state.next_executor_registration = state
+                .next_executor_registration
+                .checked_add(1)
+                .ok_or_else(|| TurnError::Invariant("executor identity exhausted".into()))?;
+            let registration_id = state.next_executor_registration;
+            state.executors.insert(executor_id.clone(), registration_id);
+            if let Some(lanes) = configured_lanes {
+                state.executor_lanes.insert(executor_id.clone(), lanes);
+            }
+            registration_id
+        };
+        self.inner.claim_changed.notify_waiters();
+        let inner = Arc::downgrade(&self.inner);
+        Ok(ExecutorLease::new(move || {
+            deregister_executor(&inner, &executor_id, registration_id);
+        }))
+    }
+}
+
+const DEFAULT_SCHEDULER_ACTIVE_TURNS: usize = 4;
+
+fn effective_tree_limit(state: &KernelState) -> usize {
+    let total_lanes = if state.executor_lanes.is_empty() {
+        DEFAULT_SCHEDULER_ACTIVE_TURNS
+    } else {
+        state
+            .executor_lanes
+            .values()
+            .copied()
+            .fold(0usize, usize::saturating_add)
+    };
+    total_lanes
+        .saturating_sub(1)
+        .clamp(1, MAXIMUM_RUNNING_AGENT_TREE_NODES)
+}
+
 pub(super) fn tree_pool(state: &mut KernelState, root: &SessionId) -> Arc<Semaphore> {
-    state.tree_lanes.retain(|_, pool| pool.strong_count() != 0);
+    let limit = effective_tree_limit(state);
+    state
+        .tree_lanes
+        .retain(|_, (_, pool)| pool.strong_count() != 0);
     state
         .tree_lanes
         .get(root)
-        .and_then(Weak::upgrade)
+        .filter(|(cached_limit, _)| *cached_limit == limit)
+        .and_then(|(_, pool)| Weak::upgrade(pool))
         .unwrap_or_else(|| {
-            let pool = Arc::new(Semaphore::new(MAXIMUM_RUNNING_AGENT_TREE_NODES));
-            state.tree_lanes.insert(root.clone(), Arc::downgrade(&pool));
+            let pool = Arc::new(Semaphore::new(limit));
+            state
+                .tree_lanes
+                .insert(root.clone(), (limit, Arc::downgrade(&pool)));
             pool
         })
 }

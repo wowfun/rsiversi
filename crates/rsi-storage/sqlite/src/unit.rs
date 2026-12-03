@@ -1,9 +1,8 @@
 use super::{
     BTreeMap, Connection, DomainRecordAccounting, MAXIMUM_SQLITE_DOMAINS,
     MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_IDENTIFIER_BYTES, MAXIMUM_STORAGE_RECORDS,
-    MAXIMUM_STORAGE_VALUE_BYTES, OptionalExtension, StorageError, Transaction,
-    bounded_domain_count, checked_stored_size, insert_domain, params, sqlite_io,
-    validate_identifier,
+    MAXIMUM_STORAGE_VALUE_BYTES, OptionalExtension, StorageError, Transaction, checked_stored_size,
+    insert_domain, params, sqlite_io, validate_identifier,
 };
 use rsi_storage::{Address, EncodedValue, Mutation, UnitDescriptor, UnitSnapshot};
 
@@ -141,33 +140,38 @@ pub(super) fn validate_accounting(connection: &Connection) -> Result<(), Storage
     let snapshot = connection
         .unchecked_transaction()
         .map_err(|error| sqlite_io(&error))?;
-    if bounded_domain_count(&snapshot)? > MAXIMUM_SQLITE_DOMAINS {
-        return Err(StorageError::Corrupt(format!(
-            "SQLite domain count exceeds {MAXIMUM_SQLITE_DOMAINS}"
-        )));
-    }
-    validate_child_domains(&snapshot)?;
     let mut domains = snapshot.prepare("SELECT CASE WHEN length(CAST(domain AS BLOB)) <= ?1 THEN domain END,version,record_count,record_bytes FROM rsi_storage_domains ORDER BY domain LIMIT ?2")
         .map_err(|error| sqlite_io(&error))?;
     let mut rows = domains
         .query(params![
             i64::try_from(MAXIMUM_STORAGE_IDENTIFIER_BYTES)
                 .expect("identifier bound fits SQLite integer"),
-            MAXIMUM_SQLITE_DOMAINS
+            MAXIMUM_SQLITE_DOMAINS + 1
         ])
         .map_err(|error| sqlite_io(&error))?;
+    let mut headers = Vec::new();
     while let Some(row) = rows.next().map_err(|error| sqlite_io(&error))? {
-        let domain: String = row
-            .get::<_, Option<String>>(0)
-            .map_err(|error| sqlite_io(&error))?
-            .ok_or_else(|| corrupt("oversized stored domain"))?;
+        if headers.len() as i64 == MAXIMUM_SQLITE_DOMAINS {
+            return Err(StorageError::Corrupt(format!(
+                "SQLite domain count exceeds {MAXIMUM_SQLITE_DOMAINS}"
+            )));
+        }
+        headers.push((
+            row.get::<_, Option<String>>(0)
+                .map_err(|error| sqlite_io(&error))?,
+            row.get::<_, i64>(1).map_err(|error| sqlite_io(&error))?,
+            row.get::<_, i64>(2).map_err(|error| sqlite_io(&error))?,
+            row.get::<_, i64>(3).map_err(|error| sqlite_io(&error))?,
+        ));
+    }
+    drop(rows);
+    drop(domains);
+    validate_child_domains(&snapshot)?;
+    for (domain_opt, version_raw, count_raw, bytes_raw) in headers {
+        let domain = domain_opt.ok_or_else(|| corrupt("oversized stored domain"))?;
         validate_identifier("domain", &domain).map_err(corrupt)?;
-        stored_version(row.get(1).map_err(|error| sqlite_io(&error))?)?;
-        checked_stored_size(
-            &domain,
-            row.get(2).map_err(|error| sqlite_io(&error))?,
-            row.get(3).map_err(|error| sqlite_io(&error))?,
-        )?;
+        stored_version(version_raw)?;
+        checked_stored_size(&domain, count_raw, bytes_raw)?;
     }
     Ok(())
 }

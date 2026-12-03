@@ -441,6 +441,54 @@ async fn only_a_live_ancestor_can_interrupt_a_descendant_turn() {
         .unwrap()
         .unwrap();
     let leaf_caller = control_tool_caller(&kernel, &leaf_claim).await;
+
+    // Finish `grandchild_claim` before walking depth 4..=8 so at most 3 turns (`root_claim`,
+    // `leaf_claim`, and one active `deep_claim`) run concurrently within the 3-lane per-tree cap.
+    kernel
+        .finish_turn(&grandchild_claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    let mut deepest_caller = leaf_caller.clone();
+    let mut deep_leases = Vec::new();
+    let mut active_deep_claim = None;
+    for depth in 4..=rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH {
+        let deep_id = SessionId::new(format!("session-interrupt-depth-{depth}")).unwrap();
+        kernel
+            .spawn_agent(SpawnAgentRequest {
+                output_contract: None,
+                role: None,
+                model: None,
+                reasoning_effort: None,
+                cancellation: CancellationToken::new(),
+                caller: deepest_caller.clone(),
+                child_session_id: deep_id,
+                task_name: format!("interrupt-depth-{depth}"),
+                message_id: MessageId::new(format!("message-interrupt-depth-{depth}")).unwrap(),
+                message: "walk to maximum depth".into(),
+                fork_turns: ForkTurnSelection::None,
+            })
+            .await
+            .unwrap();
+        if let Some(prev_claim) = active_deep_claim.take() {
+            kernel
+                .finish_turn(&prev_claim, &TurnOutcome::Completed)
+                .await
+                .unwrap();
+        }
+        let exec_name = format!("executor-interrupt-depth-{depth}");
+        deep_leases.push(kernel.register(exec_name.clone()).unwrap());
+        let deep_claim = kernel
+            .claim(&exec_name, CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        deepest_caller = control_tool_caller(&kernel, &deep_claim).await;
+        active_deep_claim = Some(deep_claim);
+    }
+    assert_eq!(
+        kernel.tree_sessions(&root_id).await.unwrap().len(),
+        rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH + 1
+    );
     assert!(matches!(
         kernel
             .spawn_agent(SpawnAgentRequest {
@@ -449,7 +497,7 @@ async fn only_a_live_ancestor_can_interrupt_a_descendant_turn() {
                 model: None,
                 reasoning_effort: None,
                 cancellation: CancellationToken::new(),
-                caller: leaf_caller,
+                caller: deepest_caller,
                 child_session_id: SessionId::new("session-too-deep").unwrap(),
                 task_name: "too-deep".into(),
                 message_id: MessageId::new("message-too-deep").unwrap(),
@@ -459,6 +507,13 @@ async fn only_a_live_ancestor_can_interrupt_a_descendant_turn() {
             .await,
         Err(TurnError::Capacity)
     ));
+    if let Some(last_claim) = active_deep_claim.take() {
+        kernel
+            .finish_turn(&last_claim, &TurnOutcome::Completed)
+            .await
+            .unwrap();
+    }
+    drop(deep_leases);
     let queued = kernel
         .submit(SubmitTurn {
             reasoning_effort: None,
@@ -590,6 +645,10 @@ async fn spawn_rejects_the_two_hundred_fifty_seventh_tree_session() {
             .unwrap();
     }
 
+    assert_eq!(
+        kernel.tree_sessions(&root_id).await.unwrap().len(),
+        rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES
+    );
     assert!(matches!(
         kernel
             .spawn_agent(SpawnAgentRequest {

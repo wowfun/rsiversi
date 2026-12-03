@@ -89,12 +89,8 @@ impl Default for RecordObjectSize {
 }
 
 impl RecordObjectSize {
-    /// Restores accounting metadata after checking its minimum compact-object shape.
-    ///
-    /// Empty objects require two bytes; nonempty objects require at least
-    /// `5 * records + 1`. This is neither a row checksum nor an upper byte bound.
-    /// Callers must validate durable rows and their own count/byte limits separately.
-    pub fn from_parts(records: usize, bytes: usize) -> Result<Self, StorageError> {
+    #[cfg(test)]
+    fn from_parts(records: usize, bytes: usize) -> Result<Self, StorageError> {
         let minimum = if records == 0 {
             Some(2)
         } else {

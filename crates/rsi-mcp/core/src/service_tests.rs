@@ -24,8 +24,7 @@ fn catalog_server(id: &str, tools: usize, resources: usize) -> ServerManifest {
             .collect(),
         resources: (0..resources)
             .map(|index| {
-                serde_json::from_value(json!({"uri":format!("r:{index}"),"name":"r"}))
-                    .unwrap()
+                serde_json::from_value(json!({"uri":format!("r:{index}"),"name":"r"})).unwrap()
             })
             .collect(),
     }

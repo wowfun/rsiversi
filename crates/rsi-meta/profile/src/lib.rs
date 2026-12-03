@@ -34,7 +34,7 @@ pub use bundle::ProfileBundle;
 #[cfg(not(target_family = "wasm"))]
 mod native_source;
 #[cfg(not(target_family = "wasm"))]
-use native_source::read_profile_source;
+use native_source::{SourceStamp, read_profile_source, read_profile_source_with_stamp};
 
 pub use control::{
     ProfileAttempt, ProfileAttemptOrigin, ProfileAttemptOutcome, ProfileBootstrap, ProfileControl,
@@ -680,6 +680,8 @@ pub struct ProfileCandidate {
     tree: Vec<TreeNode>,
     watch_paths: Vec<PathBuf>,
     source_fingerprints: BTreeMap<PathBuf, [u8; 32]>,
+    #[cfg(not(target_family = "wasm"))]
+    source_stamps: BTreeMap<PathBuf, SourceStamp>,
     source_paths: BTreeMap<PathBuf, PathBuf>,
     source_digest: String,
 }
@@ -1073,6 +1075,8 @@ struct CompileState<'a> {
     expression_engine: std::cell::OnceCell<Engine>,
     watch_paths: BTreeSet<PathBuf>,
     source_fingerprints: BTreeMap<PathBuf, [u8; 32]>,
+    #[cfg(not(target_family = "wasm"))]
+    source_stamps: BTreeMap<PathBuf, SourceStamp>,
     source_paths: BTreeMap<PathBuf, PathBuf>,
     include_stack: Vec<PathBuf>,
     source_bytes: usize,
@@ -1251,6 +1255,8 @@ impl<'a> CompileState<'a> {
             expression_engine: std::cell::OnceCell::new(),
             watch_paths: BTreeSet::new(),
             source_fingerprints: BTreeMap::new(),
+            #[cfg(not(target_family = "wasm"))]
+            source_stamps: BTreeMap::new(),
             source_paths: BTreeMap::new(),
             include_stack: Vec::new(),
             source_bytes: 0,
@@ -1260,44 +1266,59 @@ impl<'a> CompileState<'a> {
         }
     }
 
-    fn load_source(&self, requested: &Path) -> Result<(PathBuf, Arc<[u8]>)> {
+    #[cfg(not(target_family = "wasm"))]
+    fn load_source(&self, requested: &Path) -> Result<(PathBuf, Arc<[u8]>, Option<SourceStamp>)> {
+        let (canonical, bytes, stamp): (PathBuf, Arc<[u8]>, Option<SourceStamp>) =
+            if let Some(bundle) = self.bundle {
+                let (c, b) = bundle.read(requested)?;
+                (c, b, None)
+            } else {
+                let (canonical, bytes, stamp) = read_profile_source_with_stamp(
+                    requested,
+                    self.compiler.limits.maximum_document_bytes,
+                )
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::InvalidData {
+                        ProfileError::CapacityExceeded {
+                            resource: "document bytes",
+                            maximum: self.compiler.limits.maximum_document_bytes,
+                        }
+                    } else {
+                        ProfileError::Source {
+                            message: bound_message(
+                                format!("cannot read required source: {error}"),
+                                self.compiler.limits.maximum_identifier_bytes,
+                            ),
+                        }
+                    }
+                })?;
+                (canonical, bytes.into(), Some(stamp))
+            };
+        // Only the root is substituted; recursive includes retain their real
+        // sources and still hit cycle detection against this canonical path.
+        if self.include_stack.is_empty()
+            && let Some(root_override) = self.root_source
+        {
+            return Ok((canonical, Arc::from(root_override), None));
+        }
+        Ok((canonical, bytes, stamp))
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn load_source(&self, requested: &Path) -> Result<(PathBuf, Arc<[u8]>, Option<()>)> {
         let (canonical, bytes): (PathBuf, Arc<[u8]>) = if let Some(bundle) = self.bundle {
             bundle.read(requested)?
         } else {
-            #[cfg(not(target_family = "wasm"))]
-            {
-                let (canonical, bytes) =
-                    read_profile_source(requested, self.compiler.limits.maximum_document_bytes)
-                        .map_err(|error| {
-                            if error.kind() == std::io::ErrorKind::InvalidData {
-                                ProfileError::CapacityExceeded {
-                                    resource: "document bytes",
-                                    maximum: self.compiler.limits.maximum_document_bytes,
-                                }
-                            } else {
-                                ProfileError::Source {
-                                    message: bound_message(
-                                        format!("cannot read required source: {error}"),
-                                        self.compiler.limits.maximum_identifier_bytes,
-                                    ),
-                                }
-                            }
-                        })?;
-                (canonical, bytes.into())
-            }
-            #[cfg(target_family = "wasm")]
             return Err(ProfileError::Source {
                 message: "native Profile sources are unavailable".into(),
             });
         };
-        // Only the root is substituted; recursive includes retain their real
-        // sources and still hit cycle detection against this canonical path.
         let bytes = if self.include_stack.is_empty() {
             self.root_source.map_or(bytes, Arc::from)
         } else {
             bytes
         };
-        Ok((canonical, bytes))
+        Ok((canonical, bytes, None))
     }
 
     fn enter_layer(&mut self, layer: impl FnOnce() -> ProfileLayer) {
@@ -1314,7 +1335,7 @@ impl<'a> CompileState<'a> {
                 maximum: self.compiler.limits.maximum_include_depth,
             });
         }
-        let (canonical, bytes) = self.load_source(requested)?;
+        let (canonical, bytes, stamp) = self.load_source(requested)?;
         if self.include_stack.contains(&canonical) {
             return Err(ProfileError::IncludeCycle { path: canonical });
         }
@@ -1376,6 +1397,12 @@ impl<'a> CompileState<'a> {
                     message: "a required source changed during Profile rebuild".to_owned(),
                 });
             }
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(stamp) = stamp {
+                self.source_stamps.insert(canonical.clone(), stamp);
+            }
+            #[cfg(target_family = "wasm")]
+            let _ = stamp;
             self.watch_paths.insert(canonical.clone());
         }
         self.include_stack.push(canonical.clone());
@@ -2063,6 +2090,8 @@ impl<'a> CompileState<'a> {
             tree: self.tree,
             watch_paths: self.watch_paths.into_iter().collect(),
             source_fingerprints: self.source_fingerprints,
+            #[cfg(not(target_family = "wasm"))]
+            source_stamps: self.source_stamps,
             source_paths: self.source_paths,
             source_digest,
         })

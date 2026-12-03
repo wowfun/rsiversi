@@ -1673,7 +1673,7 @@ impl Controller {
                     }).await;
                     match current {
                         Ok(Ok(WatchProbe::ContentVerified(current)))
-                            if current.fingerprints != plan.fingerprints || was_faulted =>
+                            if current.fingerprints() != plan.fingerprints() || was_faulted =>
                         {
                             self.mark_dirty();
                         }

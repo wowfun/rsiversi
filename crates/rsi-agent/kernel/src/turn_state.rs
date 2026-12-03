@@ -888,6 +888,7 @@ pub(super) fn deregister_executor(
         return;
     }
     state.executors.remove(executor_id);
+    state.executor_lanes.remove(executor_id);
     let mut released = Vec::new();
     for (session_id, session) in &mut state.sessions {
         for (turn_id, turn) in &mut session.turns {

@@ -332,14 +332,15 @@ async fn every_acknowledged_byte_boundary_reopens_and_raw_growth_is_rejected_bef
     ));
     drop(opened.unit);
     let opened = h.backend.open(spec(u32::MAX)).await.unwrap();
-    let size = opened
-        .snapshot
-        .records
-        .iter()
-        .fold(DomainRecordAccounting::default(), |size, (a, v)| {
-            size.with_entry(None, a.raw_entry_bytes(v.encoded_len()).unwrap())
-                .unwrap()
-        });
+    let size =
+        opened
+            .snapshot
+            .records
+            .iter()
+            .fold(DomainRecordAccounting::default(), |size, (a, v)| {
+                size.with_entry(None, a.raw_entry_bytes(v.encoded_len()).unwrap())
+                    .unwrap()
+            });
     assert_eq!(size.bytes(), MAXIMUM_STORAGE_DOMAIN_BYTES);
     drop(opened.snapshot);
     opened

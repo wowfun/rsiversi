@@ -105,7 +105,8 @@ impl Router {
         validate_media_admission_bytes(media_admission_bytes)
             .map_err(|error| artifact(error.to_string()))?;
         let mut request_hasher = Sha256::new();
-        serde_json::to_writer(&mut request_hasher, &request)
+        request
+            .write_canonical(&mut request_hasher)
             .map_err(|error| invalid(error.to_string()))?;
         let request_sha256 = hex::encode(request_hasher.finalize());
         let call_number = self

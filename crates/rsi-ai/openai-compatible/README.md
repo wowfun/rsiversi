@@ -40,7 +40,10 @@ omitting either counter cannot prove zero and rejects the usage report.
 Reported aliases must agree; missing optional subsets remain unknown. Within a
 single SSE response stream, non-null `usage` chunks are treated as cumulative
 per-request snapshots: repeated identical snapshots and monotonically
-non-decreasing counters update the pending snapshot, canonical `Usage` is emitted
-at most once after a valid terminal `finish_reason`, and counter state resets on
-every new request. Decreasing counters, impossible totals, or conflicting aliases
+non-decreasing counters update the pending snapshot, omitted optional subsets
+(`cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`) carry forward
+their previously observed floor when bounded by the current `input_tokens` /
+`output_tokens` totals, canonical `Usage` is emitted at most once after a valid
+terminal `finish_reason`, and counter state resets on every new request.
+Explicitly decreasing counters, impossible totals, or conflicting aliases
 terminate the stream as a protocol failure.

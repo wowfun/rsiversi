@@ -9,7 +9,7 @@ pub const MAXIMUM_SESSION_RESOURCE_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum unencoded text in one resource.
 pub const MAXIMUM_RESOURCE_TEXT_BYTES: usize = 256 * 1024;
 /// Maximum entries returned by one finite catalog read.
-pub const MAXIMUM_RESOURCE_ENTRIES: usize = 256;
+pub const MAXIMUM_RESOURCE_ENTRIES: usize = 4_096;
 
 /// One explicitly selected finite read. It grants no execution authority.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

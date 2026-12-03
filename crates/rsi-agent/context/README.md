@@ -237,14 +237,18 @@ large-window models retain `Expanded` fidelity within `70%` tokens and
 fold apply a conservative missing-usage fallback, arming `pruning_latch` when
 `retained_message_bytes >= retention_limits.max_bytes / 2` (trading early prefix
 fidelity when a provider omits usage or on the first call after a route switch).
-If `Expanded` exceeds `emission_limits(retention_limits, &options)`, the fold
-arms `pruning_latch = Some(model)` and falls back to `CanonicalPruned` in at
-most one additional serialization pass on that transition request, emitting
-without a summary whenever `CanonicalPruned` fits. `pruning_latch` and
-`peak_input_tokens` persist in `SemanticState` (`CONTEXT_CHECKPOINT_VERSION = 26`)
-and reset only on summary/checkpoint installation or `ModelRef` change, keeping
-live execution, checkpoint restoration, and cold Fact replay identical without
-threshold oscillation (`71k -> 63k -> 73k` remains latched).
+If `Expanded` exceeds `retention_limits.max_bytes`, the fold arms
+`pruning_latch = Some(model)`; if `Expanded` fits `retention_limits` yet exceeds
+per-request `emission_limits(retention_limits, &options)`, that request falls
+back to `CanonicalPruned` in at most one additional serialization pass without
+mutating durable semantic state from transient request options. Both missing-usage
+and retention-ceiling `pruning_latch` transitions are also reconstructed at
+durable `ModelIntent` and `ModelAttemptSettled` (`Conversation`) boundaries, and
+`pruning_latch` plus `peak_input_tokens` persist in `SemanticState`
+(`CONTEXT_CHECKPOINT_VERSION = 26`), resetting only on summary/checkpoint
+installation or `ModelRef` change so live execution, checkpoint restoration, and
+cold Fact replay remain byte-for-byte identical without threshold oscillation
+(`71k -> 63k -> 73k` remains latched).
 
 Summary input and selection budgets, view digests, replay eligibility,
 `ensure_protected_fit`, and post-install shrink checks always use

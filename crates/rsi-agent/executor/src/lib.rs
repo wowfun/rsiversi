@@ -802,7 +802,7 @@ impl PluginFactory for ExecutorFactory {
         let turns = plan.local::<TurnExecutionContract>()?;
         let finalization = plan.local::<TurnFinalizationContract>()?;
         let lease = turns
-            .register(config.executor_id.clone())
+            .register_with_lanes(config.executor_id.clone(), config.maximum_active_turns)
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let checkpoint_turns = Arc::clone(&turns);
         let checkpoints = Arc::new(CheckpointScheduler::new());

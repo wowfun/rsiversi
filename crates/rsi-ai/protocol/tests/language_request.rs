@@ -1035,4 +1035,36 @@ fn cloned_validated_options_share_schema_storage_across_request_builds() {
     let decoded: LanguageRequest =
         serde_json::from_value(serde_json::to_value(&first).unwrap()).unwrap();
     assert_eq!(first, decoded);
+
+    // R32: Equivalent nested tool schema objects in different key insertion orders produce
+    // identical streaming `write_canonical` bytes and match `sort_all_objects` oracle!
+    let schema_order_a: serde_json::Value = serde_json::from_str(
+        r#"{"z_extra":false,"type":"object","properties":{"z":{"type":"integer"},"a":{"y":{"type":"boolean"},"b":{"type":"string"}}}}"#,
+    )
+    .unwrap();
+    let schema_order_b: serde_json::Value = serde_json::from_str(
+        r#"{"properties":{"a":{"b":{"type":"string"},"y":{"type":"boolean"}},"z":{"type":"integer"}},"type":"object","z_extra":false}"#,
+    )
+    .unwrap();
+    let req_a = LanguageRequest::new(vec![Message::user_text("canonical order test").unwrap()])
+        .unwrap()
+        .with_tools(
+            vec![ToolDefinition::new("probe", "desc", schema_order_a).unwrap()],
+            ToolChoice::Auto,
+        )
+        .unwrap();
+    let req_b = LanguageRequest::new(vec![Message::user_text("canonical order test").unwrap()])
+        .unwrap()
+        .with_tools(
+            vec![ToolDefinition::new("probe", "desc", schema_order_b).unwrap()],
+            ToolChoice::Auto,
+        )
+        .unwrap();
+    let bytes_a = req_a.canonical_bytes().unwrap();
+    let bytes_b = req_b.canonical_bytes().unwrap();
+    assert_eq!(bytes_a, bytes_b);
+
+    let mut oracle_val = serde_json::to_value(&req_a).unwrap();
+    oracle_val.sort_all_objects();
+    assert_eq!(bytes_a, serde_json::to_vec(&oracle_val).unwrap());
 }

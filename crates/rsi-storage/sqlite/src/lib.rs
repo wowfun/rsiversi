@@ -1077,7 +1077,10 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("invalid-row.sqlite3");
             let backend = SqliteBackend::open(&path).unwrap();
-            backend.put("healthy", 1, "ok", &Value::Bool(true)).await.unwrap();
+            backend
+                .put("healthy", 1, "ok", &Value::Bool(true))
+                .await
+                .unwrap();
             backend.operation.close().await;
             drop(backend);
             let connection = Connection::open(&path).unwrap();
@@ -1803,14 +1806,16 @@ mod portable_sql_tests {
             )
             .unwrap();
         transaction.commit().unwrap();
-        assert!(matches!(unit::load(&mut connection, &test_unit("domain", 1), || {}),
-            Err(StorageError::Corrupt(reason)) if reason.contains("record count")));
+        assert!(
+            matches!(unit::load(&mut connection, &test_unit("domain", 1), || {}),
+            Err(StorageError::Corrupt(reason)) if reason.contains("record count"))
+        );
     }
 
     #[tokio::test]
     #[cfg(unix)]
     async fn lazy_domain_load_isolates_unopened_corrupt_domain_preserves_interior_whitespace_and_scales_open()
-    {
+     {
         // 1. 65 and 1,024 domain headers open cleanly; 1,025 is refused without mutation.
         for accepted_count in [65_i64, MAXIMUM_SQLITE_DOMAINS] {
             let root = tempfile::tempdir().unwrap();

@@ -282,7 +282,7 @@ impl SessionApprovalControl for ApprovalBroker {
         if self.stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
-        if sessions.len() > 256 {
+        if sessions.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES {
             return Err(SessionError::Capacity);
         }
         let selected = sessions
@@ -359,5 +359,83 @@ impl SessionApprovalControl for ApprovalBroker {
         inner.settled_order.push_back(key.clone());
         inner.settled.insert(key, decision);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt as _;
+    use rsi_approval_protocol::ApprovalSubject;
+
+    #[tokio::test]
+    async fn approval_broker_admits_4096_tree_members_and_surfaces_257th_descendant() {
+        let broker = ApprovalBroker::new();
+        let members_257: Vec<SessionId> = (0..257)
+            .map(|i| SessionId::new(format!("sess-tree-{i}")).unwrap())
+            .collect();
+        let mut watch = broker.watch_pending(&members_257).unwrap();
+        assert!(
+            broker
+                .pending_for_sessions(&members_257)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let last_member = members_257[256].clone();
+        let req = ApprovalRequest {
+            subject: ApprovalSubject::new(last_member.as_str(), "turn-257", "eff-257").unwrap(),
+            id: "appr-257".into(),
+            action: "run_command".into(),
+            reason: "confirm command on 257th descendant".into(),
+            review: None,
+        };
+        let broker_task = {
+            let b = broker.clone();
+            let r = req.clone();
+            tokio::spawn(
+                async move { ApprovalAnswerer::answer(&b, r, CancellationToken::new()).await },
+            )
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), watch.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let listed = broker.pending_for_sessions(&members_257).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "appr-257");
+        assert!(
+            SessionApprovalControl::answer(
+                &broker,
+                &last_member,
+                "appr-257",
+                ApprovalDecision::AllowOnce,
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            broker_task.await.unwrap().unwrap().unwrap().decision,
+            ApprovalDecision::AllowOnce
+        );
+
+        let members_4096: Vec<SessionId> = (0..4_096)
+            .map(|i| SessionId::new(format!("sess-max-{i}")).unwrap())
+            .collect();
+        let _w4096 = broker.watch_pending(&members_4096).unwrap();
+        assert!(broker.pending_for_sessions(&members_4096).await.is_ok());
+
+        let members_4097: Vec<SessionId> = (0..4_097)
+            .map(|i| SessionId::new(format!("sess-over-{i}")).unwrap())
+            .collect();
+        assert!(matches!(
+            broker.watch_pending(&members_4097),
+            Err(SessionError::Capacity)
+        ));
+        assert!(matches!(
+            broker.pending_for_sessions(&members_4097).await,
+            Err(SessionError::Capacity)
+        ));
     }
 }

@@ -229,20 +229,27 @@ fn unambiguous_clean_subset_disjoint_fallback_and_v3_corpus_refusal() {
         assert!(derived.starts_with("mcp_h__"), "{srv}/{tl} -> {derived}");
         assert!(derived.len() <= 64 && derived.is_ascii());
         assert!(
-            derived
-                .bytes()
-                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'_' | b'-'))
+            derived.bytes().all(|ch| ch.is_ascii_lowercase()
+                || ch.is_ascii_digit()
+                || matches!(ch, b'_' | b'-'))
         );
         assert!(derived.ends_with(&digest(&(srv, tl))[..12]));
-        assert!(seen.insert(derived), "unexpected collision on ({srv}, {tl})");
+        assert!(
+            seen.insert(derived),
+            "unexpected collision on ({srv}, {tl})"
+        );
     }
     assert!(
-        public_tool_name("github.com", "search_issues").starts_with("mcp_h__github_com_search_issues_")
+        public_tool_name("github.com", "search_issues")
+            .starts_with("mcp_h__github_com_search_issues_")
     );
 
     // 4. Order-independent across servers and explicit codec v4 identity.
     assert_eq!(
-        (public_tool_name("alpha", "run"), public_tool_name("beta", "run")),
+        (
+            public_tool_name("alpha", "run"),
+            public_tool_name("beta", "run")
+        ),
         ("mcp__alpha__run".to_owned(), "mcp__beta__run".to_owned())
     );
     let empty = McpManifest::default().snapshot().unwrap();

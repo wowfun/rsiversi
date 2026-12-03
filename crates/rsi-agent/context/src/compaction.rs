@@ -608,10 +608,57 @@ impl ContextFold {
         })
     }
 
+    fn exceeds_retention_limit_expanded(&self) -> Result<bool> {
+        let system_bytes = match &self.system_message {
+            Some(msg) => encoded_message_bytes(msg)?,
+            None => 0,
+        };
+        let framing_upper_bound = self.retained_messages.saturating_add(4).saturating_mul(2);
+        let upper_bound = self
+            .retained_message_bytes
+            .saturating_add(system_bytes)
+            .saturating_add(framing_upper_bound);
+        if upper_bound <= self.retention_limits.max_bytes {
+            return Ok(false);
+        }
+        let projected = self.projected_turns_with(PruneMode::Expanded)?;
+        let view = self.semantic_messages_from(&projected, false)?;
+        Ok(crate::encoded_bytes(&view)? > self.retention_limits.max_bytes)
+    }
+
+    pub(crate) fn sync_pruning_latch_at_durable_boundary(
+        &mut self,
+        model: &ModelRef,
+    ) -> Result<()> {
+        let next_latch = {
+            let state = self.semantic();
+            let current = state
+                .pruning_latch
+                .as_ref()
+                .filter(|latched| *latched == model);
+            if current.is_some() {
+                Some(model.clone())
+            } else if eligible_conversation_usage(state, model).is_some() {
+                self.exceeds_retention_limit_expanded()?
+                    .then(|| model.clone())
+            } else if self.retained_message_bytes >= self.retention_limits.max_bytes / 2
+                || self.exceeds_retention_limit_expanded()?
+            {
+                Some(model.clone())
+            } else {
+                None
+            }
+        };
+        self.set_pruning_latch(next_latch)
+    }
+
     fn sync_pruning_latch(&mut self, input_window: u64, model: &ModelRef) -> Result<PruneMode> {
         let next_latch = {
             let state = self.semantic();
-            let current = state.pruning_latch.as_ref().filter(|latched| *latched == model);
+            let current = state
+                .pruning_latch
+                .as_ref()
+                .filter(|latched| *latched == model);
             if current.is_some() {
                 Some(model.clone())
             } else if let Some(usage) = eligible_conversation_usage(state, model) {
@@ -655,7 +702,7 @@ impl ContextFold {
         } else if mode == PruneMode::Expanded {
             drop(view);
             drop(projected);
-            if bytes > limits.max_bytes {
+            if bytes > self.retention_limits.max_bytes {
                 self.set_pruning_latch(Some(model.clone()))?;
             }
             let projected = self.projected_turns_with(PruneMode::CanonicalPruned)?;
@@ -671,8 +718,12 @@ impl ContextFold {
             return Err(ContextError::TooLarge);
         };
         let messages = crate::without_unscoped_provider_state(messages)?;
-        let request =
-            crate::emission::project_tool_images(messages, options, profile, self.retention_limits)?;
+        let request = crate::emission::project_tool_images(
+            messages,
+            options,
+            profile,
+            self.retention_limits,
+        )?;
         credit.resize(request.encoded_weight())?;
         Ok(request.with_retention(credit))
     }
@@ -746,7 +797,7 @@ impl ContextFold {
             }
             drop(expanded_view);
             drop(expanded_turns);
-            if expanded_bytes > limits.max_bytes {
+            if expanded_bytes > self.retention_limits.max_bytes {
                 self.set_pruning_latch(Some(model.clone()))
                     .map_err(Failure::Compaction)?;
             }
@@ -1451,9 +1502,9 @@ impl ContextFold {
         model: ModelRef,
         seq: u64,
         usage: Option<rsi_ai_protocol::TokenUsage>,
-    ) {
+    ) -> Result<()> {
         if !matches!(purpose, ModelPurpose::Conversation) {
-            return;
+            return Ok(());
         }
         if let Some(usage) = usage {
             let session = self.source_session().clone();
@@ -1461,14 +1512,15 @@ impl ContextFold {
             let prev_peak = eligible_conversation_usage(self.semantic(), &model)
                 .map_or(0, |prev| prev.peak_input_tokens);
             self.accounting_impact = crate::AccountingImpact::Usage;
-            let state = self.semantic_mut();
-            if state
+            if self
+                .semantic()
                 .pruning_latch
                 .as_ref()
                 .is_some_and(|latched| latched != &model)
             {
-                state.pruning_latch = None;
+                self.set_pruning_latch(None)?;
             }
+            let state = self.semantic_mut();
             state.usage = Some(ConversationUsage {
                 session,
                 model,
@@ -1476,6 +1528,9 @@ impl ContextFold {
                 input_tokens,
                 peak_input_tokens: prev_peak.max(input_tokens),
             });
+            Ok(())
+        } else {
+            self.sync_pruning_latch_at_durable_boundary(&model)
         }
     }
 
@@ -1489,8 +1544,7 @@ impl ContextFold {
         output: &LanguageOutput,
     ) -> Result<()> {
         let ModelPurpose::ContextCompaction(plan) = purpose else {
-            self.observe_conversation_usage(purpose, model, seq, output.usage);
-            return Ok(());
+            return self.observe_conversation_usage(purpose, model, seq, output.usage);
         };
         // Inert summaries still consume their real provider events, never ordinary content.
         if !eligible {

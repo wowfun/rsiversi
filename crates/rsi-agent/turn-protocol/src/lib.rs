@@ -1832,6 +1832,16 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
     ) -> Result<Box<dyn HumanWait>>;
     /// Registers executor availability until the returned lease drops.
     fn register(&self, executor_id: String) -> Result<ExecutorLease>;
+    /// Registers executor availability along with its configured active-turn concurrency
+    /// so per-tree admission reserves an independent Session lane when `maximum_active_turns >= 2`.
+    fn register_with_lanes(
+        &self,
+        executor_id: String,
+        maximum_active_turns: usize,
+    ) -> Result<ExecutorLease> {
+        let _ = maximum_active_turns;
+        self.register(executor_id)
+    }
     /// Waits for and claims one oldest available nonterminal turn.
     ///
     /// `Ok(None)` is the orderly registration-close result. Any error is

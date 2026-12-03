@@ -682,7 +682,12 @@ async fn cumulative_and_repeated_usage_snapshots_emit_once_per_request_and_rejec
     struct ScriptedSse(Arc<Mutex<std::collections::VecDeque<Vec<Value>>>>);
 
     async fn scripted(State(queue): State<ScriptedSse>) -> Response {
-        let frames = queue.0.lock().unwrap().pop_front().expect("scripted stream");
+        let frames = queue
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("scripted stream");
         let mut body = String::new();
         for frame in frames {
             writeln!(&mut body, "data: {frame}\n").unwrap();
@@ -757,7 +762,14 @@ async fn cumulative_and_repeated_usage_snapshots_emit_once_per_request_and_rejec
     .await
     .unwrap();
     let u2 = out2.usage.expect("settled usage 2");
-    assert_eq!((u2.input_tokens(), u2.output_tokens(), u2.cache_read_tokens()), (20, 2, Some(5)));
+    assert_eq!(
+        (
+            u2.input_tokens(),
+            u2.output_tokens(),
+            u2.cache_read_tokens()
+        ),
+        (20, 2, Some(5))
+    );
 
     // Run Request 3 (decreasing counter rejected)
     let err3 = complete(

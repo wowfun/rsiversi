@@ -402,25 +402,6 @@ pub(super) async fn list_direct_agent_children(
     }
 }
 
-pub(super) async fn list_agent_descendants(
-    store: &Arc<dyn SessionStore>,
-    parent_session_id: &SessionId,
-) -> TurnResult<Vec<(SessionId, StoreAgentChild)>> {
-    let mut pending = VecDeque::from([parent_session_id.clone()]);
-    let mut descendants = Vec::new();
-    while let Some(parent) = pending.pop_front() {
-        for child in list_direct_agent_children(store, &parent).await? {
-            if descendants.len() >= MAXIMUM_DURABLE_AGENT_TREE_NODES - 1 {
-                return Err(TurnError::Capacity);
-            }
-            pending.push_back(child.session_id.clone());
-            descendants.push((parent.clone(), child));
-        }
-    }
-    descendants.sort_by(|(_, left), (_, right)| left.path.cmp(&right.path));
-    Ok(descendants)
-}
-
 pub(super) async fn descendant_session_ids(
     store: &Arc<dyn SessionStore>,
     parent_session_id: &SessionId,
@@ -430,8 +411,9 @@ pub(super) async fn descendant_session_ids(
         .await
         .map_err(turn_store_error)?;
     snapshot.validate().map_err(turn_store_error)?;
-    Ok(snapshot
-        .descendants
+    let mut descendants = snapshot.descendants;
+    descendants.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(descendants
         .into_iter()
         .map(|descendant| descendant.status.session_id)
         .collect())

@@ -32,10 +32,9 @@ impl FrozenServer {
     /// Freezes a discovered or decoded saved server manifest before dispatch.
     pub fn new(manifest: ServerManifest) -> Result<Self> {
         manifest.validate().map_err(|_| McpError::Protocol)?;
-        let encoded_bytes = rsi_agent_session_protocol::DomainStateValue::encode(&manifest)
-            .map_err(|_| McpError::Capacity)?
-            .encoded_len();
-        let sha256 = manifest.sha256();
+        let (encoded_bytes, sha256) = manifest
+            .measure_and_sha256()
+            .map_err(|_| McpError::Capacity)?;
         Ok(Self {
             manifest,
             sha256,

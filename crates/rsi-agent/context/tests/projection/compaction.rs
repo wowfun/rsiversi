@@ -113,7 +113,10 @@ fn runtime_context_is_remapped_or_removed_by_summary_and_checkpoint_replay() {
             assert_eq!(actual_wire.contains("runtime snapshot"), retained);
             assert_eq!(actual_wire, expected_wire);
         }
-        assert_eq!(state.runtime_context(), retained.then_some("runtime snapshot"));
+        assert_eq!(
+            state.runtime_context(),
+            retained.then_some("runtime snapshot")
+        );
         assert_eq!(expected_wire.contains("runtime snapshot"), retained);
     }
 }
@@ -173,7 +176,8 @@ fn incomplete_usage_and_explicit_reserve_drive_pressure_across_checkpoint_and_re
             .unwrap()
             .contains("split large files")
     );
-    let view = serde_json::to_string(&state.build(options.clone(), &model, &profile()).unwrap()).unwrap();
+    let view =
+        serde_json::to_string(&state.build(options.clone(), &model, &profile()).unwrap()).unwrap();
     assert!(view.contains("retained-incomplete-content"));
     assert!(view.contains("Interrupted model attempt"));
     let checkpoint = state.checkpoint().unwrap();
@@ -191,7 +195,8 @@ fn incomplete_usage_and_explicit_reserve_drive_pressure_across_checkpoint_and_re
             planned.plan
         );
         assert_eq!(
-            serde_json::to_string(&other.build(options.clone(), &model, &profile()).unwrap()).unwrap(),
+            serde_json::to_string(&other.build(options.clone(), &model, &profile()).unwrap())
+                .unwrap(),
             view
         );
     }
@@ -2080,7 +2085,10 @@ fn long_lived_turns(replace_instructions: bool) {
     let checkpoint = state.checkpoint().unwrap();
     assert!(checkpoint.len() < 160 * 1024);
     let expected_wire = wire(&mut state);
-    assert_eq!(wire(&mut state.restored(&checkpoint).unwrap()), expected_wire);
+    assert_eq!(
+        wire(&mut state.restored(&checkpoint).unwrap()),
+        expected_wire
+    );
     let mut replay = cursor();
     for page in history.chunks(128) {
         replay.ingest(ContextPage::Canonical(page)).unwrap();
@@ -2307,7 +2315,10 @@ fn fork_checks_prior_chain_after_transitive_bindings_are_released() {
             .unwrap();
         child.ingest(ContextPage::ForkSeed(&selected)).unwrap();
         child.ingest(ContextPage::FinishSeed).unwrap();
-        assert_eq!(wire(&mut child).contains("TRANSITIVE_PRIVATE_SUMMARY"), reuse);
+        assert_eq!(
+            wire(&mut child).contains("TRANSITIVE_PRIVATE_SUMMARY"),
+            reuse
+        );
     }
 }
 
@@ -3319,7 +3330,7 @@ fn completed_tool_batch_with_text(tool_text: &str) -> Vec<SessionFactBody> {
     reason = "Verifies 70%/80% hysteresis, non-oscillation across replay, 1M-window Expanded fidelity, emission-limit transition latch, serializer byte prefix identity, and v24/v25 checkpoint refusal together."
 )]
 fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_and_refuses_legacy_checkpoints()
-{
+ {
     use rsi_agent_context::ContextPreparation;
 
     // 1. Controlled 3-turn byte-identical serializer prefix below 70% pressure,
@@ -3349,9 +3360,8 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
     t1_bodies.push(accepted("turn-2", "Follow-up 2"));
     append(&mut state, &mut history, t1_bodies);
 
-    let ContextPreparation::Request(req_t2) = state
-        .prepare(options.clone(), &model, &prof)
-        .unwrap()
+    let ContextPreparation::Request(req_t2) =
+        state.prepare(options.clone(), &model, &prof).unwrap()
     else {
         panic!("expected ordinary request below 70%");
     };
@@ -3359,7 +3369,8 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
     assert!(!req_t2_json.contains("middle pruned"));
     assert!(req_t2_json.contains(&big_tool_text));
     // Prefix through Turn 1's settled messages (everything before "Follow-up 2").
-    let t1_settled_prefix = serde_json::to_vec(&req_t2.messages()[..req_t2.messages().len() - 1]).unwrap();
+    let t1_settled_prefix =
+        serde_json::to_vec(&req_t2.messages()[..req_t2.messages().len() - 1]).unwrap();
 
     append(
         &mut state,
@@ -3386,9 +3397,8 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
         .flatten()
         .collect(),
     );
-    let ContextPreparation::Request(req_t3) = state
-        .prepare(options.clone(), &model, &prof)
-        .unwrap()
+    let ContextPreparation::Request(req_t3) =
+        state.prepare(options.clone(), &model, &prof).unwrap()
     else {
         panic!("expected ordinary request on Turn 3");
     };
@@ -3411,13 +3421,16 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
             FinishReason::Stop,
         ),
     );
-    let ContextPreparation::Request(req_71k) = state
-        .prepare(options.clone(), &model, &prof)
-        .unwrap()
+    let ContextPreparation::Request(req_71k) =
+        state.prepare(options.clone(), &model, &prof).unwrap()
     else {
         panic!("71k must latch pruning without triggering 80% compaction");
     };
-    assert!(serde_json::to_string(req_71k.messages()).unwrap().contains("middle pruned"));
+    assert!(
+        serde_json::to_string(req_71k.messages())
+            .unwrap()
+            .contains("middle pruned")
+    );
 
     // Subsequent 63k (< 70%) after pruning shrinks prompt MUST NOT unlatch or oscillate,
     // including across checkpoint restore and cold Fact replay without checkpoints!
@@ -3433,9 +3446,8 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
             FinishReason::Stop,
         ),
     );
-    let ContextPreparation::Request(req_after_63k) = state
-        .prepare(options.clone(), &model, &prof)
-        .unwrap()
+    let ContextPreparation::Request(req_after_63k) =
+        state.prepare(options.clone(), &model, &prof).unwrap()
     else {
         panic!("expected latched request at 63k");
     };
@@ -3444,38 +3456,49 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
 
     let v26_ckpt = state.checkpoint().unwrap();
     let mut restored = state.restored(&v26_ckpt).unwrap();
-    let ContextPreparation::Request(restored_req) = restored
-        .prepare(options.clone(), &model, &prof)
-        .unwrap()
+    let ContextPreparation::Request(restored_req) =
+        restored.prepare(options.clone(), &model, &prof).unwrap()
     else {
         panic!("expected latched restored request");
     };
-    assert_eq!(serde_json::to_string(restored_req.messages()).unwrap(), latched_wire);
+    assert_eq!(
+        serde_json::to_string(restored_req.messages()).unwrap(),
+        latched_wire
+    );
 
     let mut cold_replay = cursor();
-    cold_replay.ingest(ContextPage::Canonical(&history)).unwrap();
-    let ContextPreparation::Request(replayed_req) = cold_replay
-        .prepare(options.clone(), &model, &prof)
-        .unwrap()
+    cold_replay
+        .ingest(ContextPage::Canonical(&history))
+        .unwrap();
+    let ContextPreparation::Request(replayed_req) =
+        cold_replay.prepare(options.clone(), &model, &prof).unwrap()
     else {
         panic!("expected latched cold-replayed request");
     };
-    assert_eq!(serde_json::to_string(replayed_req.messages()).unwrap(), latched_wire);
+    assert_eq!(
+        serde_json::to_string(replayed_req.messages()).unwrap(),
+        latched_wire
+    );
 
     // Switching ModelRef resets the latch (since raw bytes < 4 MiB and usage for alt_model is absent).
-    let ContextPreparation::Request(alt_req) = state
-        .prepare(options.clone(), &alt_model, &prof)
-        .unwrap()
+    let ContextPreparation::Request(alt_req) =
+        state.prepare(options.clone(), &alt_model, &prof).unwrap()
     else {
         panic!("expected Expanded request after switching ModelRef");
     };
-    assert!(!serde_json::to_string(alt_req.messages()).unwrap().contains("middle pruned"));
+    assert!(
+        !serde_json::to_string(alt_req.messages())
+            .unwrap()
+            .contains("middle pruned")
+    );
 
     // 2. v24 and v25 checkpoints are cleanly refused without mutating the live cursor.
     let magic = b"rsi-agent-model-context-v7\0";
-    let meta_len = u32::from_le_bytes(v26_ckpt[magic.len()..magic.len() + 4].try_into().unwrap()) as usize;
+    let meta_len =
+        u32::from_le_bytes(v26_ckpt[magic.len()..magic.len() + 4].try_into().unwrap()) as usize;
     let payload_offset = magic.len() + 4 + meta_len;
-    let mut payload_json: serde_json::Value = serde_json::from_slice(&v26_ckpt[payload_offset..]).unwrap();
+    let mut payload_json: serde_json::Value =
+        serde_json::from_slice(&v26_ckpt[payload_offset..]).unwrap();
     assert_eq!(payload_json["version"], 26);
     let pos_before = state.position();
     for legacy_version in [24_u32, 25_u32] {
@@ -3530,7 +3553,9 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
             panic!("expected request without summary");
         };
         assert_eq!(
-            serde_json::to_string(req.messages()).unwrap().contains("middle pruned"),
+            serde_json::to_string(req.messages())
+                .unwrap()
+                .contains("middle pruned"),
             expect_pruned,
             "reported_tokens={reported_tokens:?}"
         );
@@ -3571,13 +3596,125 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
     else {
         panic!("CanonicalPruned fits emission_limits without needing a summary");
     };
-    assert!(serde_json::to_string(transition_req.messages()).unwrap().contains("middle pruned"));
+    assert!(
+        serde_json::to_string(transition_req.messages())
+            .unwrap()
+            .contains("middle pruned")
+    );
     // Subsequent call after shrinking or checkpointing remains latched!
     let ContextPreparation::Request(subsequent_req) = transition_state
-        .prepare(options, &model, &prof)
+        .prepare(options.clone(), &model, &prof)
         .unwrap()
     else {
         panic!("expected latched request");
     };
-    assert!(serde_json::to_string(subsequent_req.messages()).unwrap().contains("middle pruned"));
+    assert!(
+        serde_json::to_string(subsequent_req.messages())
+            .unwrap()
+            .contains("middle pruned")
+    );
+
+    // 5. R25: Cold Fact replay reconstructs missing-usage byte-pressure latch identically to live
+    //    and checkpoint restore even after a subsequent low-token usage report (`Some(1_000)`).
+    let mut live_r25 = ModelContextState::open(
+        Arc::new(DefaultContextBuilder::default()),
+        header("instructions"),
+        tight_limits,
+        rsi_agent_context::ContextBudget::default(),
+    )
+    .unwrap();
+    let mut history_r25 = Vec::new();
+    let mut t1_bodies = completed_tool_batch_with_text(&medium_tool_text);
+    t1_bodies.extend(model_bodies(
+        "interrupted",
+        "r25-no-usage",
+        ModelPurpose::Conversation,
+        "Finished without usage.",
+        None,
+        FinishReason::Stop,
+    ));
+    t1_bodies.push(SessionFactBody::TurnTerminal {
+        turn_id: TurnId::new("interrupted").unwrap(),
+        outcome: TurnOutcome::Completed,
+        result: None,
+    });
+    t1_bodies.push(accepted("r25-turn-2", "Follow up after missing usage"));
+    append(&mut live_r25, &mut history_r25, t1_bodies);
+
+    // Live Turn 2 prepares while usage is absent (`45k >= 40k` latches pruning), then finishes with `Some(1_000)`.
+    let ContextPreparation::Request(live_t2_req) =
+        live_r25.prepare(options.clone(), &model, &prof).unwrap()
+    else {
+        panic!("expected Turn 2 request");
+    };
+    assert!(
+        serde_json::to_string(live_t2_req.messages())
+            .unwrap()
+            .contains("middle pruned")
+    );
+
+    let mut t2_bodies = model_bodies(
+        "r25-turn-2",
+        "r25-small-usage",
+        ModelPurpose::Conversation,
+        "Small usage reported.",
+        Some(1_000),
+        FinishReason::Stop,
+    );
+    t2_bodies.push(SessionFactBody::TurnTerminal {
+        turn_id: TurnId::new("r25-turn-2").unwrap(),
+        outcome: TurnOutcome::Completed,
+        result: None,
+    });
+    t2_bodies.push(accepted("r25-turn-3", "Turn 3 check"));
+    append(&mut live_r25, &mut history_r25, t2_bodies);
+
+    let ContextPreparation::Request(live_t3_req) =
+        live_r25.prepare(options.clone(), &model, &prof).unwrap()
+    else {
+        panic!("expected Turn 3 live request");
+    };
+    let live_t3_json = serde_json::to_string(live_t3_req.messages()).unwrap();
+    assert!(live_t3_json.contains("middle pruned"));
+
+    let r25_ckpt = live_r25.checkpoint().unwrap();
+    let mut restored_r25 = ModelContextState::open(
+        Arc::new(DefaultContextBuilder::default()),
+        header("instructions"),
+        tight_limits,
+        rsi_agent_context::ContextBudget::default(),
+    )
+    .unwrap();
+    restored_r25.restore(&r25_ckpt).unwrap();
+    let ContextPreparation::Request(restored_t3_req) = restored_r25
+        .prepare(options.clone(), &model, &prof)
+        .unwrap()
+    else {
+        panic!("expected Turn 3 checkpoint-restored request");
+    };
+    assert_eq!(
+        serde_json::to_string(restored_t3_req.messages()).unwrap(),
+        live_t3_json
+    );
+
+    let mut cold_r25 = ModelContextState::open(
+        Arc::new(DefaultContextBuilder::default()),
+        header("instructions"),
+        tight_limits,
+        rsi_agent_context::ContextBudget::default(),
+    )
+    .unwrap();
+    cold_r25
+        .ingest(ContextPage::Canonical(&history_r25))
+        .unwrap();
+    let ContextPreparation::Request(cold_t3_req) =
+        cold_r25.prepare(options, &model, &prof).unwrap()
+    else {
+        panic!("expected Turn 3 cold-replayed request");
+    };
+    assert_eq!(
+        serde_json::to_string(cold_t3_req.messages()).unwrap(),
+        live_t3_json,
+        "R25: cold Fact replay must preserve pruning latch identically to live and checkpoint paths"
+    );
 }

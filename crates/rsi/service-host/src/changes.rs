@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::watch;
 
 const MAXIMUM_SUBSCRIBERS: usize = 1024;
-const MAXIMUM_SESSIONS: usize = 256;
+const MAXIMUM_SESSIONS: usize = rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES;
 type Subscribers = BTreeMap<String, Vec<Weak<watch::Sender<u64>>>>;
 
 #[derive(Clone, Debug, Default)]

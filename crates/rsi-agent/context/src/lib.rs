@@ -1223,6 +1223,12 @@ impl ContextFold {
         let model =
             rsi_ai_protocol::ModelRef::new(snapshot.deployment_id.clone(), snapshot.model.clone())
                 .map_err(|error| ContextError::Invalid(error.to_string()))?;
+        if matches!(
+            purpose,
+            rsi_agent_session_protocol::ModelPurpose::Conversation
+        ) {
+            self.sync_pruning_latch_at_durable_boundary(&model)?;
+        }
         if self
             .assemblers
             .insert(
@@ -1350,7 +1356,7 @@ impl ContextFold {
                         active.model,
                         seq,
                         output.usage,
-                    );
+                    )?;
                     if let Some(turn_id) = partial_owner {
                         self.push_partial(turn_id, output.content, "cancelled")?;
                     }
@@ -1385,7 +1391,7 @@ impl ContextFold {
                 Ok(())
             }
             Err(LanguageAssemblyError::Incomplete { partial }) => {
-                self.observe_conversation_usage(&active.purpose, active.model, seq, partial.usage);
+                self.observe_conversation_usage(&active.purpose, active.model, seq, partial.usage)?;
                 if let Some(turn_id) = partial_owner {
                     self.push_partial(turn_id, partial.content, "max_tokens")?;
                 }

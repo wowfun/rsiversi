@@ -62,20 +62,30 @@ pub(crate) fn merge_cumulative(
     let Some(prev) = previous else {
         return Ok(next);
     };
-    let monotonic_opt = |old: Option<u64>, cur: Option<u64>| match (old, cur) {
-        (None, _) => true,
-        (Some(_), None) => false,
-        (Some(a), Some(b)) => b >= a,
+    let merge_floor = |old: Option<u64>, cur: Option<u64>| -> Result<Option<u64>, &'static str> {
+        match (old, cur) {
+            (None, other) => Ok(other),
+            // R37: Omitted optional subsets in a later cumulative SSE chunk retain their
+            // previously observed floor rather than failing as a counter decrease.
+            (Some(a), None) => Ok(Some(a)),
+            (Some(a), Some(b)) if b >= a => Ok(Some(b)),
+            (Some(_), Some(_)) => Err("provider cumulative usage counters decreased across chunks"),
+        }
     };
-    if next.input_tokens() < prev.input_tokens()
-        || next.output_tokens() < prev.output_tokens()
-        || !monotonic_opt(prev.cache_read_tokens(), next.cache_read_tokens())
-        || !monotonic_opt(prev.cache_write_tokens(), next.cache_write_tokens())
-        || !monotonic_opt(prev.reasoning_tokens(), next.reasoning_tokens())
-    {
+    if next.input_tokens() < prev.input_tokens() || next.output_tokens() < prev.output_tokens() {
         return Err("provider cumulative usage counters decreased across chunks");
     }
-    Ok(next)
+    let cache_read = merge_floor(prev.cache_read_tokens(), next.cache_read_tokens())?;
+    let cache_write = merge_floor(prev.cache_write_tokens(), next.cache_write_tokens())?;
+    let reasoning = merge_floor(prev.reasoning_tokens(), next.reasoning_tokens())?;
+    TokenUsage::new(
+        next.input_tokens(),
+        next.output_tokens(),
+        cache_read,
+        cache_write,
+        reasoning,
+    )
+    .map_err(|_| "provider cumulative usage counters exceeded parent totals")
 }
 
 #[cfg(test)]
@@ -212,5 +222,20 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn cumulative_sse_preserves_floor_for_omitted_optional_subsets_and_rejects_decreases() {
+        let chunk1 = TokenUsage::new(100, 9, Some(40), Some(10), Some(5)).unwrap();
+        let chunk2_omitted = TokenUsage::new(100, 12, None, None, None).unwrap();
+        let merged = merge_cumulative(Some(chunk1), chunk2_omitted).unwrap();
+        assert_eq!(merged.input_tokens(), 100);
+        assert_eq!(merged.output_tokens(), 12);
+        assert_eq!(merged.cache_read_tokens(), Some(40));
+        assert_eq!(merged.cache_write_tokens(), Some(10));
+        assert_eq!(merged.reasoning_tokens(), Some(5));
+
+        let chunk2_decreased = TokenUsage::new(100, 12, Some(39), Some(10), Some(5)).unwrap();
+        assert!(merge_cumulative(Some(chunk1), chunk2_decreased).is_err());
     }
 }

@@ -1,11 +1,27 @@
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-pub(crate) fn read_profile_source(
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SourceStamp {
+    pub(crate) length: u64,
+    pub(crate) modified: Option<SystemTime>,
+}
+
+impl SourceStamp {
+    pub(crate) fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        Self {
+            length: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
+}
+
+pub(crate) fn read_profile_source_with_stamp(
     path: &Path,
     maximum_bytes: usize,
-) -> std::io::Result<(PathBuf, Vec<u8>)> {
+) -> std::io::Result<(PathBuf, Vec<u8>, SourceStamp)> {
     let initial = path.symlink_metadata()?;
     if !initial.file_type().is_file() {
         return Err(std::io::Error::new(
@@ -44,7 +60,16 @@ pub(crate) fn read_profile_source(
             "Profile source identity changed while resolving its canonical path",
         ));
     }
-    read_open_file_bounded(file, maximum_bytes).map(|bytes| (canonical, bytes))
+    let stamp = SourceStamp::from_metadata(&opened);
+    read_open_file_bounded(file, maximum_bytes).map(|bytes| (canonical, bytes, stamp))
+}
+
+pub(crate) fn read_profile_source(
+    path: &Path,
+    maximum_bytes: usize,
+) -> std::io::Result<(PathBuf, Vec<u8>)> {
+    read_profile_source_with_stamp(path, maximum_bytes)
+        .map(|(canonical, bytes, _)| (canonical, bytes))
 }
 
 fn open_profile_file(path: &Path) -> std::io::Result<File> {
@@ -72,10 +97,6 @@ fn changed_profile_source() -> std::io::Error {
         std::io::ErrorKind::InvalidInput,
         "Profile source changed while opening or is not a regular file",
     )
-}
-
-pub(crate) fn read_file_bounded(path: &Path, maximum_bytes: usize) -> std::io::Result<Vec<u8>> {
-    read_profile_source(path, maximum_bytes).map(|(_, bytes)| bytes)
 }
 
 fn read_open_file_bounded(file: File, maximum_bytes: usize) -> std::io::Result<Vec<u8>> {

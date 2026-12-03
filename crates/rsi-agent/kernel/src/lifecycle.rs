@@ -179,6 +179,7 @@ impl AgentKernel {
                     loading_sessions: BTreeMap::new(),
                     fresh_reservations: BTreeSet::new(),
                     executors: BTreeMap::new(),
+                    executor_lanes: BTreeMap::new(),
                     next_executor_registration: 0,
                     finalizers: finalization::Registry::default(),
                     tree_lanes: BTreeMap::new(),
@@ -305,6 +306,7 @@ impl AgentKernel {
             let finalizers = std::mem::take(&mut state.finalizers);
             state.fresh_reservations.clear();
             state.executors.clear();
+            state.executor_lanes.clear();
             state.claim_queue.clear();
             state.queued.clear();
             (sessions, loads, finalizers)

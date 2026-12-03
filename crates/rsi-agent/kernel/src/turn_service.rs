@@ -489,12 +489,7 @@ impl TurnService for AgentKernel {
             |origin| origin.root_session_id.clone(),
         );
         let mut sessions = vec![root_session_id.clone()];
-        sessions.extend(
-            list_agent_descendants(&self.inner.store, &root_session_id)
-                .await?
-                .into_iter()
-                .map(|(_, child)| child.session_id),
-        );
+        sessions.extend(descendant_session_ids(&self.inner.store, &root_session_id).await?);
         Ok(sessions)
     }
 

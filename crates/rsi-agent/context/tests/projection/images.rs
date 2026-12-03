@@ -150,7 +150,11 @@ fn tool_images_follow_each_target_without_changing_facts_checkpoint_or_fork() {
         ImageToolResultCapability::Unknown,
     ] {
         let request = state
-            .build(LanguageRequestOptions::default(), &model, &profile(capability))
+            .build(
+                LanguageRequestOptions::default(),
+                &model,
+                &profile(capability),
+            )
             .unwrap();
         let [
             MessageContent::ToolResult {

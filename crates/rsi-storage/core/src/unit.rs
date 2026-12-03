@@ -1,4 +1,4 @@
-use crate::{EncodedValue, Result, StorageError, encoded_entry_bytes, validate_identifier};
+use crate::{EncodedValue, Result, StorageError, validate_identifier};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -194,10 +194,6 @@ impl Address {
         } else {
             format!("{}/{}", self.table, self.key)
         }
-    }
-    /// Exact size in the logical compact-JSON record object used by business document sizers.
-    pub fn entry_bytes(&self, value_bytes: usize) -> Result<usize> {
-        encoded_entry_bytes(&self.accounting_key(), value_bytes)
     }
     /// Direct raw byte weight (`table.len() + key.len() + value_bytes`) used by `DomainRecordAccounting`.
     pub fn raw_entry_bytes(&self, value_bytes: usize) -> Result<usize> {

@@ -129,7 +129,11 @@ pub fn public_tool_name(server: &str, tool: &str) -> String {
     }
     let mut out = String::with_capacity(64);
     out.push_str("mcp_h__");
-    for ch in server.chars().chain(std::iter::once('_')).chain(tool.chars()) {
+    for ch in server
+        .chars()
+        .chain(std::iter::once('_'))
+        .chain(tool.chars())
+    {
         if out.len() >= 7 + 44 {
             break;
         }
@@ -231,6 +235,129 @@ impl ServerManifest {
     /// Complete verified content identity, independent of live epoch.
     pub fn sha256(&self) -> String {
         digest(self)
+    }
+
+    /// Validates arbitrary nested JSON depth/node bounds and streams exact compact
+    /// JSON byte length plus SHA-256 in a single pass without allocating a buffer
+    /// or reparsing into a disposable `serde_json::Value` (`S17`).
+    pub fn measure_and_sha256(&self) -> Result<(usize, String)> {
+        const MAX_JSON_DEPTH: usize = 64;
+        const MAX_JSON_NODES: usize = 65_536;
+
+        fn check_value(val: &Value, depth: usize, nodes: &mut usize) -> Result<()> {
+            if depth > MAX_JSON_DEPTH {
+                return Err("MCP manifest JSON nesting exceeds 64 levels".into());
+            }
+            *nodes = nodes.saturating_add(1);
+            if *nodes > MAX_JSON_NODES {
+                return Err("MCP manifest JSON node count exceeds 65536".into());
+            }
+            match val {
+                Value::Array(items) => {
+                    for item in items {
+                        check_value(item, depth + 1, nodes)?;
+                    }
+                }
+                Value::Object(map) => {
+                    for item in map.values() {
+                        check_value(item, depth + 1, nodes)?;
+                    }
+                }
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+            }
+            Ok(())
+        }
+
+        // Fixed outer ServerManifest object + scalar/array wrapper nodes:
+        let mut nodes = 1usize
+            .saturating_add(6 + usize::from(self.instructions.is_some()))
+            .saturating_add(self.tools.len().saturating_mul(5))
+            .saturating_add(self.resources.len().saturating_mul(3))
+            .saturating_add(match &self.templates {
+                crate::TemplateCatalog::Disabled | crate::TemplateCatalog::Unsupported => 2,
+                crate::TemplateCatalog::Available { templates } => {
+                    3usize.saturating_add(templates.len().saturating_mul(3))
+                }
+            });
+        if nodes > MAX_JSON_NODES {
+            return Err("MCP manifest JSON node count exceeds 65536".into());
+        }
+        check_value(&self.server_info, 1, &mut nodes)?;
+        check_value(&self.capabilities, 1, &mut nodes)?;
+        for tool in &self.tools {
+            let def = &tool.definition;
+            nodes = nodes
+                .saturating_add(usize::from(def.title.is_some()))
+                .saturating_add(usize::from(def.description.is_some()));
+            if nodes > MAX_JSON_NODES {
+                return Err("MCP manifest JSON node count exceeds 65536".into());
+            }
+            check_value(&def.input_schema, 3, &mut nodes)?;
+            if let Some(out_schema) = &def.output_schema {
+                check_value(out_schema, 3, &mut nodes)?;
+            }
+            if let Some(annotations) = &def.annotations {
+                check_value(annotations, 3, &mut nodes)?;
+            }
+            for ext in def.extensions.values() {
+                check_value(ext, 3, &mut nodes)?;
+            }
+        }
+        for res in &self.resources {
+            nodes = nodes
+                .saturating_add(usize::from(res.description.is_some()))
+                .saturating_add(usize::from(res.mime_type.is_some()));
+            if nodes > MAX_JSON_NODES {
+                return Err("MCP manifest JSON node count exceeds 65536".into());
+            }
+            for ext in res.extensions.values() {
+                check_value(ext, 3, &mut nodes)?;
+            }
+        }
+        for tpl in self.templates.entries() {
+            nodes = nodes
+                .saturating_add(usize::from(tpl.description.is_some()))
+                .saturating_add(usize::from(tpl.mime_type.is_some()));
+            if nodes > MAX_JSON_NODES {
+                return Err("MCP manifest JSON node count exceeds 65536".into());
+            }
+            for ext in tpl.extensions.values() {
+                check_value(ext, 4, &mut nodes)?;
+            }
+        }
+
+        struct BoundedHashCounter {
+            bytes: usize,
+            hasher: sha2::Sha256,
+        }
+        impl std::io::Write for BoundedHashCounter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if buf.len()
+                    > rsi_agent_session_protocol::MAXIMUM_DOMAIN_STATE_BYTES
+                        .saturating_sub(self.bytes)
+                {
+                    return Err(std::io::Error::other(
+                        "MCP server manifest exceeds 256 KiB domain limit",
+                    ));
+                }
+                self.bytes += buf.len();
+                use sha2::Digest as _;
+                self.hasher.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut sink = BoundedHashCounter {
+            bytes: 0,
+            hasher: sha2::Sha256::new(),
+        };
+        serde_json::to_writer(&mut sink, self)
+            .map_err(|_| "MCP server manifest exceeds 256 KiB domain limit".to_owned())?;
+        use sha2::Digest as _;
+        Ok((sink.bytes, format!("{:x}", sink.hasher.finalize())))
     }
 }
 /// Checks aggregate counts, strictly ascending server IDs and public-name uniqueness.

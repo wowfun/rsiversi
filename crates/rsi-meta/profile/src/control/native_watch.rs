@@ -1,21 +1,18 @@
 use super::{ProfileCandidate, ProfileError, ProfileLimits, Result, WatcherHealth};
-use crate::native_source::read_file_bounded;
+use crate::native_source::{SourceStamp, read_profile_source_with_stamp};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct WatchPlan {
-    pub(super) fingerprints: BTreeMap<PathBuf, [u8; 32]>,
+pub(super) struct WatchPlan(Arc<WatchPlanInner>);
+
+#[derive(Debug, Eq, PartialEq)]
+struct WatchPlanInner {
+    fingerprints: BTreeMap<PathBuf, [u8; 32]>,
     stamps: BTreeMap<PathBuf, SourceStamp>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct SourceStamp {
-    length: u64,
-    modified: Option<SystemTime>,
 }
 
 pub(super) enum WatchProbe {
@@ -24,24 +21,33 @@ pub(super) enum WatchProbe {
 }
 
 impl WatchPlan {
-    fn capture(paths: &[PathBuf], limits: &ProfileLimits) -> Result<Self> {
+    pub(super) fn fingerprints(&self) -> &BTreeMap<PathBuf, [u8; 32]> {
+        &self.0.fingerprints
+    }
+
+    fn capture<'a>(
+        paths: impl IntoIterator<Item = &'a PathBuf>,
+        limits: &ProfileLimits,
+    ) -> Result<Self> {
         let mut fingerprints = BTreeMap::new();
         let mut stamps = BTreeMap::new();
         let mut total = 0_usize;
         for path in paths {
-            let bytes =
-                read_file_bounded(path, limits.maximum_document_bytes).map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::InvalidData {
-                        ProfileError::CapacityExceeded {
-                            resource: "document bytes",
-                            maximum: limits.maximum_document_bytes,
+            let (_, bytes, stamp) =
+                read_profile_source_with_stamp(path, limits.maximum_document_bytes).map_err(
+                    |error| {
+                        if error.kind() == std::io::ErrorKind::InvalidData {
+                            ProfileError::CapacityExceeded {
+                                resource: "document bytes",
+                                maximum: limits.maximum_document_bytes,
+                            }
+                        } else {
+                            ProfileError::Source {
+                                message: "cannot read a required watched source".to_owned(),
+                            }
                         }
-                    } else {
-                        ProfileError::Source {
-                            message: "cannot read a required watched source".to_owned(),
-                        }
-                    }
-                })?;
+                    },
+                )?;
             total = total
                 .checked_add(bytes.len())
                 .ok_or(ProfileError::CapacityExceeded {
@@ -56,12 +62,12 @@ impl WatchPlan {
             }
             let digest: [u8; 32] = Sha256::digest(&bytes).into();
             fingerprints.insert(path.clone(), digest);
-            stamps.insert(path.clone(), source_stamp(path, limits)?);
+            stamps.insert(path.clone(), stamp);
         }
-        Ok(Self {
+        Ok(Self(Arc::new(WatchPlanInner {
             fingerprints,
             stamps,
-        })
+        })))
     }
 
     pub(super) fn probe(
@@ -69,16 +75,23 @@ impl WatchPlan {
         limits: &ProfileLimits,
         force_content_audit: bool,
     ) -> Result<WatchProbe> {
-        let paths = baseline.fingerprints.keys().cloned().collect::<Vec<_>>();
-        let stamps = capture_stamps(&paths, limits)?;
-        if !force_content_audit && stamps == baseline.stamps {
-            return Ok(WatchProbe::MetadataUnchanged);
+        if !force_content_audit {
+            let mut all_unchanged = true;
+            for (path, expected) in &baseline.0.stamps {
+                if &source_stamp(path, limits)? != expected {
+                    all_unchanged = false;
+                    break;
+                }
+            }
+            if all_unchanged && baseline.0.stamps.len() == baseline.0.fingerprints.len() {
+                return Ok(WatchProbe::MetadataUnchanged);
+            }
         }
-        Self::capture(&paths, limits).map(WatchProbe::ContentVerified)
+        Self::capture(baseline.0.fingerprints.keys(), limits).map(WatchProbe::ContentVerified)
     }
 
     pub(super) fn health(&self) -> WatcherHealth {
-        if self.fingerprints.is_empty() {
+        if self.0.fingerprints.is_empty() {
             WatcherHealth::Inactive
         } else {
             WatcherHealth::Healthy
@@ -87,21 +100,24 @@ impl WatchPlan {
 
     pub(super) fn establish(candidate: &ProfileCandidate, limits: &ProfileLimits) -> Result<Self> {
         if candidate.watch_paths().is_empty() {
-            return Ok(Self {
+            return Ok(Self(Arc::new(WatchPlanInner {
                 fingerprints: BTreeMap::new(),
                 stamps: BTreeMap::new(),
-            });
+            })));
         }
-        let sources = candidate
-            .source_fingerprints
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        let stamps = capture_stamps(&sources, limits)?;
-        Ok(Self {
+        // R31: Prefer the coherent `(stamp, fingerprint)` captured directly from the opened
+        // file handle during compilation; only fall back to `source_stamp` for synthetic
+        // in-memory root overrides where no file handle was opened.
+        let mut stamps = candidate.source_stamps.clone();
+        for path in candidate.source_fingerprints.keys() {
+            if !stamps.contains_key(path) {
+                stamps.insert(path.clone(), source_stamp(path, limits)?);
+            }
+        }
+        Ok(Self(Arc::new(WatchPlanInner {
             fingerprints: candidate.source_fingerprints.clone(),
             stamps,
-        })
+        })))
     }
 }
 
@@ -127,41 +143,13 @@ fn source_stamp(path: &PathBuf, limits: &ProfileLimits) -> Result<SourceStamp> {
     })
 }
 
-fn capture_stamps(
-    paths: &[PathBuf],
-    limits: &ProfileLimits,
-) -> Result<BTreeMap<PathBuf, SourceStamp>> {
-    let mut stamps = BTreeMap::new();
-    let mut total = 0_usize;
-    for path in paths {
-        let stamp = source_stamp(path, limits)?;
-        let length = usize::try_from(stamp.length).map_err(|_| ProfileError::CapacityExceeded {
-            resource: "source bytes",
-            maximum: limits.maximum_source_bytes,
-        })?;
-        total = total
-            .checked_add(length)
-            .ok_or(ProfileError::CapacityExceeded {
-                resource: "source bytes",
-                maximum: limits.maximum_source_bytes,
-            })?;
-        if total > limits.maximum_source_bytes {
-            return Err(ProfileError::CapacityExceeded {
-                resource: "source bytes",
-                maximum: limits.maximum_source_bytes,
-            });
-        }
-        stamps.insert(path.clone(), stamp);
-    }
-    Ok(stamps)
-}
-
 #[cfg(test)]
 mod watch_tests {
     use super::*;
+    use crate::{ProfileCompiler, ProfileEnvironment, ProfileProgram};
 
     #[test]
-    fn metadata_fast_path_and_forced_content_audit_are_distinct() {
+    fn metadata_fast_path_coherent_compile_baseline_and_forced_audit_work() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("profile.toml");
         fs::write(&path, b"format = 1\n").unwrap();
@@ -178,6 +166,24 @@ mod watch_tests {
         else {
             panic!("forced audit must hash content");
         };
-        assert_ne!(changed.fingerprints, baseline.fingerprints);
+        assert_ne!(changed.fingerprints(), baseline.fingerprints());
+
+        // R31: Save landing AFTER `compile` and BEFORE `WatchPlan::establish` must still
+        // be detected on the very first ordinary metadata probe without a second save!
+        fs::write(&path, b"format = 1\n# v1\n").unwrap();
+        let compiler = ProfileCompiler::new(
+            ProfileEnvironment::without_paths("linux", BTreeMap::new()).unwrap(),
+            limits.clone(),
+        );
+        let candidate = compiler.compile(&ProfileProgram::from_file(&path)).unwrap();
+        // Mutate file on disk BEFORE `establish` runs (different length so metadata changes):
+        fs::write(&path, b"format = 1\n# v2-saved-before-establish\n").unwrap();
+        let established = WatchPlan::establish(&candidate, &limits).unwrap();
+        let WatchProbe::ContentVerified(detected) =
+            WatchPlan::probe(&established, &limits, false).unwrap()
+        else {
+            panic!("R31: mid-establishment save must not be masked by a post-compile stamp sample");
+        };
+        assert_ne!(detected.fingerprints(), established.fingerprints());
     }
 }

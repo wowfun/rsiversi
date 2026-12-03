@@ -1489,6 +1489,92 @@ async fn assert_tree_capacity(direct: bool) {
 }
 
 #[tokio::test]
+async fn configured_two_lane_executor_caps_per_tree_at_one_and_reserves_independent_lane() {
+    let store = Arc::new(MemoryStore::new());
+    let kernel = kernel(store).await;
+    let worker = kernel.start_workers();
+    let lease = kernel
+        .register_with_lanes("executor-two-lane".into(), 2)
+        .unwrap();
+
+    let tree_root = SessionId::new("session-a-two-lane-root").unwrap();
+    kernel
+        .submit_message(SubmitMessage {
+            session: fresh(header(tree_root.as_str())),
+            message: mailbox_message("msg-two-lane-root"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let root_claim = kernel
+        .claim("executor-two-lane", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let root_caller = control_tool_caller(&kernel, &root_claim).await;
+    kernel
+        .spawn_agent(SpawnAgentRequest {
+            output_contract: None,
+            role: None,
+            model: None,
+            reasoning_effort: None,
+            cancellation: CancellationToken::new(),
+            caller: root_caller,
+            child_session_id: SessionId::new("session-a-two-lane-child").unwrap(),
+            task_name: "two-lane-child".into(),
+            message_id: MessageId::new("msg-two-lane-child").unwrap(),
+            message: "waits behind 1-lane per-tree cap when pool has 2 lanes".into(),
+            fork_turns: ForkTurnSelection::None,
+        })
+        .await
+        .unwrap();
+
+    let independent = SessionId::new("session-z-two-lane-ind").unwrap();
+    kernel
+        .submit_message(SubmitMessage {
+            session: fresh(header(independent.as_str())),
+            message: mailbox_message("msg-two-lane-ind"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+
+    let second_claim = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        kernel.claim("executor-two-lane", CancellationToken::new()),
+    )
+    .await
+    .expect("2nd lane must claim independent Session rather than saturating the first tree")
+    .unwrap()
+    .unwrap();
+    assert_eq!(second_claim.session_id(), &independent);
+
+    kernel
+        .finish_turn(&second_claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel
+        .finish_turn(&root_claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    let child_claim = kernel
+        .claim("executor-two-lane", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        child_claim.session_id().as_str(),
+        "session-a-two-lane-child"
+    );
+    kernel
+        .finish_turn(&child_claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    drop(lease);
+    kernel.shutdown(worker).await.unwrap();
+}
+
+#[tokio::test]
 async fn one_ready_root_store_failure_does_not_terminate_or_hide_later_work() {
     let store = Arc::new(MemoryStore::new());
     let kernel = kernel(store.clone()).await;

@@ -198,14 +198,28 @@ impl Serialize for ChangingValue {
 }
 
 #[test]
-fn encoding_rechecks_the_reserved_limit_and_preserves_exact_json_numbers() {
-    let budget = ByteBudget::new(128).unwrap();
-    assert!(
-        budget
-            .encode(&ChangingValue(AtomicUsize::new(0)), 128)
-            .is_err()
-    );
+fn encoding_is_single_pass_caps_working_capacity_and_preserves_exact_json_numbers() {
+    let budget = ByteBudget::new(300).unwrap();
+    let single_pass = ChangingValue(AtomicUsize::new(0));
+    let single_encoded = budget.encode(&single_pass, 128).unwrap();
+    assert_eq!(single_pass.0.load(Ordering::SeqCst), 1);
+    assert_eq!(single_encoded.as_bytes(), br#""a""#);
+    assert_eq!(budget.used(), 3);
+    drop(single_encoded);
     assert_eq!(budget.used(), 0);
+
+    let overflow_payload = "x".repeat(200);
+    assert!(budget.encode(&overflow_payload, 128).is_err());
+    assert_eq!(budget.used(), 0);
+
+    // Non-power-of-two maximum (`300`, unlike 256/512 geometric growth) with many small elements:
+    let many_small: Vec<u8> = (0..120).collect();
+    let many_bytes = budget.encode(&many_small, 300).unwrap();
+    assert!(many_bytes.len() > 256 && many_bytes.len() <= 300);
+    assert_eq!(budget.used(), many_bytes.len());
+    drop(many_bytes);
+    assert_eq!(budget.used(), 0);
+
     let value: serde_json::Value = serde_json::from_str(
         r#"{"large":18446744073709551615,"exact":123456789012345678901234567890}"#,
     )

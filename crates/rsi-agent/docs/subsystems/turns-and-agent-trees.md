@@ -16,11 +16,13 @@ Sessions can make progress concurrently, but a Session never has two active
 turns and its next turn remains blocked until the prior terminal Fact is
 durable. Within an Agent tree, ready messages retain their durable timestamp,
 Session, and control-sequence order. A bounded root scan skips trees already at
-the three-running-Turn cap, so the standard four-lane product retains progress
-for an independent Session. This admission is process-local; the standard
+the effective per-tree running-Turn cap (`min(8, max(1, maximum_active_turns - 1))`;
+`3` on the standard four-lane Host and up to `8` on larger executor pools), so
+whenever at least two lanes are configured an independent Session retains a
+reserved execution lane. This admission is process-local; the standard
 Service Host's exclusive owner keeps the scheduler singular, and the Store does
 not advertise a distributed multi-Kernel lane lease. Parked activations hold no
-executor lane and count only against the 256-node durable tree bound. One activation coordinator owns
+executor lane and count only against the 4,096-node durable tree bound. One activation coordinator owns
 lane shutdown and shared retained-effect cleanup; there is no second scheduler
 in the executor. Waiting for Kernel work holds no execution lane. One next
 claim may wait for bounded admission, and shutdown releases that claim. A

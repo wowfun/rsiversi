@@ -75,7 +75,10 @@ impl ByteBudget {
             error: None,
         };
         if let Err(err) = serde_json::to_writer(&mut writer, value) {
-            return Err(writer.error.take().unwrap_or_else(|| ApiError::Invalid(err.to_string())));
+            return Err(writer
+                .error
+                .take()
+                .unwrap_or_else(|| ApiError::Invalid(err.to_string())));
         }
         writer.accumulator.finish_compact()
     }
@@ -252,9 +255,13 @@ impl ByteReservation {
         let mut writer = Encoder {
             bytes: Vec::new(),
             maximum: self.bytes,
+            peak_capacity: 0,
         };
         serde_json::to_writer(&mut writer, value)
             .map_err(|error| ApiError::Invalid(error.to_string()))?;
+        if writer.peak_capacity > self.bytes {
+            return Err(ApiError::Capacity);
+        }
         writer.bytes.shrink_to_fit();
         self.shrink(writer.bytes.capacity())?;
         let capacity = writer.bytes.capacity();
@@ -555,6 +562,7 @@ impl Write for AccumulatorWriter {
 struct Encoder {
     bytes: Vec<u8>,
     maximum: usize,
+    peak_capacity: usize,
 }
 impl Write for Encoder {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -563,7 +571,21 @@ impl Write for Encoder {
                 "encoded API payload exceeds its reservation",
             ));
         }
+        let spare = self.bytes.capacity() - self.bytes.len();
+        if spare < bytes.len() {
+            let needed = self.bytes.len() + bytes.len();
+            let target_cap = self
+                .bytes
+                .capacity()
+                .max(64)
+                .saturating_mul(2)
+                .max(needed)
+                .min(self.maximum);
+            self.bytes.reserve_exact(target_cap - self.bytes.len());
+        }
         self.bytes.extend_from_slice(bytes);
+        self.peak_capacity = self.peak_capacity.max(self.bytes.capacity());
+        debug_assert!(self.bytes.capacity() <= self.maximum);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {

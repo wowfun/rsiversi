@@ -118,7 +118,10 @@ impl Invocation {
                 let _ = sender.send(result);
             }
             Err(error) => {
-                let error = if matches!(error, ApiError::Backend(_)) {
+                // R34: `EpochStale` is strictly a pre-admission transport fence; if a composed
+                // handler surfaces `EpochStale` after mutation dispatch has started, translate it
+                // to `OutcomeUnknown` so callers never auto-replay an already-started mutation.
+                let error = if matches!(error, ApiError::Backend(_) | ApiError::EpochStale) {
                     error.after_dispatch(entry.spec.effect == OperationEffect::Mutation)
                 } else {
                     error
@@ -133,4 +136,97 @@ impl Invocation {
 
 fn response_failure(effect: OperationEffect, message: &str) -> ApiError {
     ApiError::Backend(message.into()).after_dispatch(effect == OperationEffect::Mutation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ApiRegistry;
+    use rsi_api_protocol::{ApiDispatch, ApiHandler, OperationId, RequestEncoding};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct StaleHandler {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ApiHandler for StaleHandler {
+        async fn call(
+            &self,
+            _context: ApiContext,
+            _input: RetainedBytes,
+            _output: ApiResponseCapacity,
+        ) -> Result<ApiOutput> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(ApiError::EpochStale)
+        }
+    }
+
+    #[tokio::test]
+    async fn post_dispatch_epoch_stale_is_outcome_unknown_only_for_mutations() {
+        let execution = Execution::native(tokio::runtime::Handle::current());
+        let registry = ApiRegistry::new(execution);
+        let mutation_calls = Arc::new(AtomicUsize::new(0));
+        let query_calls = Arc::new(AtomicUsize::new(0));
+
+        let mut_spec = OperationSpec::finite(
+            OperationId::new("probe", "mutate", 1).unwrap(),
+            OperationEffect::Mutation,
+            RequestEncoding::Json,
+            1024,
+            1024,
+        )
+        .unwrap();
+        let qry_spec = OperationSpec::finite(
+            OperationId::new("probe", "query", 1).unwrap(),
+            OperationEffect::Read,
+            RequestEncoding::Json,
+            1024,
+            1024,
+        )
+        .unwrap();
+
+        let _mut_reg = registry
+            .register(
+                mut_spec.clone(),
+                Arc::new(StaleHandler {
+                    calls: mutation_calls.clone(),
+                }),
+            )
+            .unwrap();
+        let _qry_reg = registry
+            .register(
+                qry_spec.clone(),
+                Arc::new(StaleHandler {
+                    calls: query_calls.clone(),
+                }),
+            )
+            .unwrap();
+
+        let mut_inv = registry.admit(&mut_spec.call(), CallOrigin::Local).unwrap();
+        let mut_input = mut_inv
+            .input_budget()
+            .encode(&serde_json::json!({}), 1024)
+            .unwrap();
+        assert_eq!(
+            mut_inv.invoke(mut_input).await.unwrap_err(),
+            ApiError::OutcomeUnknown
+        );
+        assert_eq!(mutation_calls.load(Ordering::SeqCst), 1);
+
+        let qry_inv = registry.admit(&qry_spec.call(), CallOrigin::Local).unwrap();
+        let qry_input = qry_inv
+            .input_budget()
+            .encode(&serde_json::json!({}), 1024)
+            .unwrap();
+        assert_eq!(
+            qry_inv.invoke(qry_input).await.unwrap_err(),
+            ApiError::EpochStale
+        );
+        assert_eq!(query_calls.load(Ordering::SeqCst), 1);
+    }
 }

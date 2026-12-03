@@ -501,9 +501,10 @@ struct KernelState {
     loading_sessions: BTreeMap<SessionId, Arc<SessionLoad>>,
     fresh_reservations: BTreeSet<SessionId>,
     executors: BTreeMap<String, u64>,
+    executor_lanes: BTreeMap<String, usize>,
     next_executor_registration: u64,
     finalizers: finalization::Registry,
-    tree_lanes: BTreeMap<SessionId, Weak<Semaphore>>,
+    tree_lanes: BTreeMap<SessionId, (usize, Weak<Semaphore>)>,
     next_claim: u64,
     claim_queue: VecDeque<(SessionId, TurnId)>,
     queued: BTreeSet<(SessionId, TurnId)>,
@@ -1040,10 +1041,10 @@ mod working_directory;
 use observation::{
     activation_outcome, activation_terminal_controls, agent_root_and_path, completion_message,
     completion_message_id, control_tail, descendant_session_ids, durable_observation_next,
-    fill_observation_page, list_agent_descendants, list_direct_agent_children, message_receipt,
-    observation_next, observe_agent_wait_change, read_facts_bounded, read_header_bounded,
-    read_mailbox_selection, read_observed_facts, read_turn_boundary_bounded,
-    read_turn_facts_bounded, read_validated_header_bounded,
+    fill_observation_page, list_direct_agent_children, message_receipt, observation_next,
+    observe_agent_wait_change, read_facts_bounded, read_header_bounded, read_mailbox_selection,
+    read_observed_facts, read_turn_boundary_bounded, read_turn_facts_bounded,
+    read_validated_header_bounded,
 };
 use recovery::{
     is_terminal_fact, load_control_state, read_stored_outcome, repair_unfinished_session,

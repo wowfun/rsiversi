@@ -304,10 +304,11 @@ established before mutation and replaces the old plan only after commit.
 If the command queue is full, the automatic worker retains the dirty signal and
 retries with capped backoff; it does not require another source event. Manual
 reload continues to report `Busy` to its caller without admitting a command.
-The native polling watcher performs bounded metadata probes at its short
-interval, rereads immediately when metadata changes, and forces a complete
-content hash at least every five seconds to detect changes that preserve size
-and modification time. Watcher read failures publish bounded redacted status
+The native polling watcher establishes a coherent `(metadata, content_sha256)`
+baseline from the exact opened source handles read during compilation, performs
+bounded zero-clone metadata probes against that shared immutable watch plan at
+its short interval, and rereads and hashes source bytes whenever metadata
+differs or after a watcher fault. Watcher read failures publish bounded redacted status
 and retry only while the probed watch plan is still current. Any reload failure
 before Runtime mutation publishes its bounded diagnostic and automatically
 retries the unchanged failing source with capped backoff; manual reload remains
