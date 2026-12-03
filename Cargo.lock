@@ -4741,6 +4741,8 @@ dependencies = [
  "rsi-workspace",
  "rsi-workspace-api",
  "rsi-workspace-default-api",
+ "rsi-workspace-plugins",
+ "rsi-workspace-plugins-api",
  "rsi-workspace-protocol",
  "rsi-workspace-review",
  "rsi-workspace-review-api",
@@ -8715,6 +8717,55 @@ dependencies = [
 [[package]]
 name = "rsi-workspace-path"
 version = "0.0.1"
+
+[[package]]
+name = "rsi-workspace-plugins"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "getrandom 0.3.4",
+ "hex",
+ "rsi-agent-session-protocol",
+ "rsi-ai-protocol",
+ "rsi-api",
+ "rsi-api-protocol",
+ "rsi-configuration-access",
+ "rsi-execution",
+ "rsi-files-native-fs",
+ "rsi-meta",
+ "rsi-sandbox",
+ "rsi-session-protocol",
+ "rsi-session-surfaces",
+ "rsi-session-surfaces-api",
+ "rsi-settings",
+ "rsi-settings-protocol",
+ "rsi-ui-protocol",
+ "rsi-workspace-plugins-api",
+ "rsi-workspace-protocol",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "rsi-workspace-plugins-api"
+version = "0.0.1"
+dependencies = [
+ "hex",
+ "rsi-api-contract-build",
+ "rsi-api-protocol",
+ "rsi-session-surfaces-api",
+ "rsi-ui-protocol",
+ "rsi-workspace-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+]
 
 [[package]]
 name = "rsi-workspace-protocol"

@@ -14,6 +14,7 @@ publishes the new value. Settings never stores credentials or guesses a
 provider-specific merge policy.
 
 The Settings API endpoint and client plugins expose only exact registered
-namespace projections. Registration identity and revision cross the same typed
+namespace projections (such as `rsi.client`, `rsi.agent`, and owner-governed
+`rsi.workspace-plugins` content-hash approvals). Registration identity and revision cross the same typed
 contract; neither API access nor client rendering grants namespace-registration
 or raw-document authority.

@@ -953,6 +953,114 @@ export function createSettingsDialogController(
     securityAlert.textContent = t("settings.securityNotice");
     panel.appendChild(securityAlert);
 
+    const wsCard = doc.createElement("div");
+    wsCard.className = "rsi-card";
+    wsCard.dataset.section = "workspace-plugins";
+    const wsHeader = doc.createElement("div");
+    wsHeader.className = "rsi-card-header";
+    const wsHeading = doc.createElement("strong");
+    wsHeading.textContent = t("settings.plugins.workspaceHeading");
+    const rescanBtn = doc.createElement("button");
+    rescanBtn.type = "button";
+    rescanBtn.className = "rsi-btn";
+    rescanBtn.dataset.action = "rescan-workspace-plugins";
+    rescanBtn.textContent = t("settings.plugins.rescan");
+    rescanBtn.addEventListener("click", () => {
+      void controller.refreshWorkspacePlugins();
+    });
+    wsHeader.append(wsHeading, rescanBtn);
+    wsCard.appendChild(wsHeader);
+
+    if (!wbSnap.workspacePluginsSupported) {
+      const note = doc.createElement("p");
+      note.className = "rsi-muted-note";
+      note.textContent = t("settings.plugins.unsupportedLocation");
+      wsCard.appendChild(note);
+    } else if (wbSnap.workspacePlugins.length === 0) {
+      const empty = doc.createElement("p");
+      empty.className = "rsi-muted-note";
+      empty.textContent = t("settings.plugins.empty");
+      wsCard.appendChild(empty);
+    } else {
+      for (const wp of wbSnap.workspacePlugins) {
+        const row = doc.createElement("div");
+        row.className = "rsi-card-header";
+        row.dataset.workspacePluginId = wp.plugin_id;
+
+        const meta = doc.createElement("div");
+        meta.className = "rsi-composer-group";
+        const nameEl = doc.createElement("strong");
+        nameEl.textContent = `${wp.title} (${wp.plugin_id})`;
+        const kindBadge = doc.createElement("span");
+        kindBadge.className = "rsi-surface-badge";
+        kindBadge.textContent = wp.kind;
+        const statusPill = doc.createElement("span");
+        statusPill.className = wp.approval_state === "approved" ? "rsi-pill is-ok" : "rsi-pill";
+        statusPill.textContent = wp.approval_state;
+        meta.append(nameEl, kindBadge, statusPill);
+        if (wp.content_sha256) {
+          const shaBadge = doc.createElement("span");
+          shaBadge.className = "rsi-surface-badge";
+          shaBadge.textContent = `sha256:${wp.content_sha256.slice(0, 12)}`;
+          shaBadge.title = wp.content_sha256;
+          meta.appendChild(shaBadge);
+        }
+        if (wp.declared_capabilities && wp.declared_capabilities.length > 0) {
+          const capBadge = doc.createElement("span");
+          capBadge.className = "rsi-surface-badge";
+          capBadge.textContent = wp.declared_capabilities.join(", ");
+          meta.appendChild(capBadge);
+        }
+
+        const actions = doc.createElement("div");
+        actions.className = "rsi-composer-group";
+        if (setupSnap.allowed && wp.content_sha256 && wp.approval_state !== "invalid") {
+          const sha = wp.content_sha256;
+          if (wp.approval_state === "approval_required") {
+            const approveBtn = doc.createElement("button");
+            approveBtn.type = "button";
+            approveBtn.className = "rsi-btn rsi-btn-primary";
+            approveBtn.dataset.action = `approve-workspace-plugin-${wp.plugin_id}`;
+            approveBtn.textContent = t("settings.plugins.approve");
+            approveBtn.addEventListener("click", () => {
+              void controller.setWorkspacePluginApproval(wp.plugin_id, sha, true);
+            });
+            actions.appendChild(approveBtn);
+          } else if (wp.approval_state === "approved") {
+            const disableBtn = doc.createElement("button");
+            disableBtn.type = "button";
+            disableBtn.className = "rsi-btn";
+            disableBtn.dataset.action = `disable-workspace-plugin-${wp.plugin_id}`;
+            disableBtn.textContent = t("settings.plugins.disable");
+            disableBtn.addEventListener("click", () => {
+              void controller.setWorkspacePluginApproval(wp.plugin_id, sha, false);
+            });
+            actions.appendChild(disableBtn);
+          } else if (wp.approval_state === "disabled") {
+            const enableBtn = doc.createElement("button");
+            enableBtn.type = "button";
+            enableBtn.className = "rsi-btn rsi-btn-primary";
+            enableBtn.dataset.action = `enable-workspace-plugin-${wp.plugin_id}`;
+            enableBtn.textContent = t("settings.plugins.enable");
+            enableBtn.addEventListener("click", () => {
+              void controller.setWorkspacePluginApproval(wp.plugin_id, sha, true);
+            });
+            actions.appendChild(enableBtn);
+          }
+        }
+
+        row.append(meta, actions);
+        wsCard.appendChild(row);
+        if (wp.diagnostic) {
+          const diag = doc.createElement("div");
+          diag.className = "rsi-muted-note";
+          diag.textContent = wp.diagnostic;
+          wsCard.appendChild(diag);
+        }
+      }
+    }
+    panel.appendChild(wsCard);
+
     const leafCheckboxes = new Map<string, HTMLInputElement>();
     if (wbSnap.writableProfiles.length === 0 || !wbSnap.selectedProfile) {
       const note = doc.createElement("p");
@@ -1130,6 +1238,7 @@ export function createSettingsDialogController(
       localValidationError = null;
       void controller.setup.refreshAll();
       void controller.loadProfileCatalog();
+      void controller.refreshWorkspacePlugins();
       rerender(autoFocus);
     },
     close,

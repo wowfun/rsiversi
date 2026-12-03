@@ -10,15 +10,18 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import { themeStore } from "../kernel/theme.ts";
 import type {
   HistoricalSurfaceSummary,
+  LoadedWorkspacePluginWire,
   PublishedSurfaceWire,
   SandboxCapabilityWire,
   SurfaceActionSpecWire,
+  SurfacePayloadWire,
   UiViewWire,
   WorkbenchController,
 } from "../models/session-store.ts";
 
 const MAXIMUM_INTERPOLATED_ACTION_CHARS = 65_536;
 export const SESSION_SURFACE_PLUGIN_ID = "session-surface";
+export const WORKSPACE_SURFACE_PLUGIN_ID = "workspace-plugin";
 
 export function resolveEffectiveTheme(): "light" | "dark" {
   const pref = themeStore.getSnapshot().preference;
@@ -59,6 +62,13 @@ export async function executeSurfaceAction(
     return;
   }
   if (spec.kind === "open_diff") {
+    if (!deps.controller.store.getSnapshot().activeSessionId) {
+      deps.controller.store.setState(s => ({
+        ...s,
+        lastError: t("surface.noActiveSession"),
+      }));
+      return;
+    }
     deps.dock.selectRightTab({ kind: "builtin", tab: "review" });
     await deps.controller.loadDiffReview(spec.path);
     return;
@@ -226,11 +236,11 @@ export function renderHistoricalSurfaceEntry(
   return card;
 }
 
-function surfaceTitle(surface: PublishedSurfaceWire): string {
-  if (surface.payload.kind === "declarative") {
-    return surface.payload.view.title.trim() || surface.surface_id;
+function payloadTitle(fallbackId: string, payload: SurfacePayloadWire): string {
+  if (payload.kind === "declarative") {
+    return payload.view.title.trim() || fallbackId;
   }
-  return surface.payload.title.trim() || surface.surface_id;
+  return payload.title.trim() || fallbackId;
 }
 
 function capabilitiesSignature(caps: readonly SandboxCapabilityWire[] | undefined): string {
@@ -238,14 +248,18 @@ function capabilitiesSignature(caps: readonly SandboxCapabilityWire[] | undefine
 }
 
 function surfaceIdentitySignature(
-  sessionId: string,
-  surface: PublishedSurfaceWire,
+  scopePrefix: string,
+  surfaceId: string,
+  slot: string,
+  revisionOrHash: string | number,
+  payload: SurfacePayloadWire,
   locale: string,
+  canGraduate: boolean,
 ): string {
-  if (surface.payload.kind === "sandbox_esm") {
-    return `${sessionId}|${surface.surface_id}|${surface.slot}|${locale}|sandbox_esm|${surface.payload.title}|${capabilitiesSignature(surface.payload.capabilities)}|${surface.payload.module_js}`;
+  if (payload.kind === "sandbox_esm") {
+    return `${scopePrefix}|${surfaceId}|${slot}|${locale}|grad=${canGraduate ? 1 : 0}|sandbox_esm|${payload.title}|${capabilitiesSignature(payload.capabilities)}|${payload.module_js}`;
   }
-  return `${sessionId}|${surface.surface_id}|${surface.revision}|${surface.slot}|${locale}|${JSON.stringify(surface.payload)}`;
+  return `${scopePrefix}|${surfaceId}|${revisionOrHash}|${slot}|${locale}|grad=${canGraduate ? 1 : 0}|${JSON.stringify(payload)}`;
 }
 
 interface BuiltSurfaceCard {
@@ -274,43 +288,64 @@ export function createSessionSurfacesCoordinator(deps: {
 }): SessionSurfacesCoordinator {
   const { doc, stripRoot, controller, slots, dock, bridge } = deps;
   const pool = deps.sandboxPool ?? new SandboxFramePool();
-  const dismissedRevisions = new Map<string, number>();
-  const autoOpenedRevisions = new Map<string, number>();
+  const dismissedRevisions = new Map<string, string | number>();
+  const autoOpenedRevisions = new Map<string, string | number>();
   const draftFieldsByRevision = new Map<string, Map<string, string>>();
   const mountedStripCards = new Map<
     string,
     { card: BuiltSurfaceCard; idSig: string; fullSig: string }
   >();
-  const activeDockCards = new Map<string, BuiltSurfaceCard>();
-  const latestSurfacesByKey = new Map<string, PublishedSurfaceWire>();
+  const activeSessionDockCards = new Map<string, BuiltSurfaceCard>();
+  const activeWorkspaceDockCards = new Map<string, BuiltSurfaceCard>();
+  const latestSessionSurfaces = new Map<string, PublishedSurfaceWire>();
 
-  let currentSlotGenId: string | null = null;
-  let slotGenSeq = 0;
-  let lastDockIdentitySignature = "";
+  let currentSessionSlotGenId: string | null = null;
+  let sessionSlotGenSeq = 0;
+  let lastSessionDockIdentitySig = "";
 
-  const clearSlotGeneration = () => {
-    for (const [, dockCard] of activeDockCards) {
-      dockCard.dispose();
+  let currentWsSlotGenId: string | null = null;
+  let wsSlotGenSeq = 0;
+  let lastWsDockIdentitySig = "";
+
+  const clearSessionSlotGeneration = () => {
+    for (const [, c] of activeSessionDockCards) c.dispose();
+    activeSessionDockCards.clear();
+    if (currentSessionSlotGenId) {
+      slots.discardGeneration(currentSessionSlotGenId);
+      currentSessionSlotGenId = null;
     }
-    activeDockCards.clear();
-    if (currentSlotGenId) {
-      slots.discardGeneration(currentSlotGenId);
-      currentSlotGenId = null;
-    }
-    lastDockIdentitySignature = "";
+    lastSessionDockIdentitySig = "";
   };
 
-  const buildLiveSurfaceCard = (
-    sessionId: string,
-    surface: PublishedSurfaceWire,
-    isActionValidExtra?: () => boolean,
-  ): BuiltSurfaceCard => {
+  const clearWorkspaceSlotGeneration = () => {
+    for (const [, c] of activeWorkspaceDockCards) c.dispose();
+    activeWorkspaceDockCards.clear();
+    if (currentWsSlotGenId) {
+      slots.discardGeneration(currentWsSlotGenId);
+      currentWsSlotGenId = null;
+    }
+    lastWsDockIdentitySig = "";
+  };
+
+  const buildCard = (opts: {
+    source: "session" | "workspace";
+    scopeKey: string;
+    surfaceId: string;
+    slot: "right_dock_tab" | "transcript_card";
+    badgeText: string;
+    revisionNum: number;
+    dismissToken: string | number;
+    payload: SurfacePayloadWire;
+    canGraduate: boolean;
+    isScopeStillActive: () => boolean;
+  }): BuiltSurfaceCard => {
     const card = doc.createElement("section");
     card.className = "rsi-surface-card";
-    card.dataset.surfaceId = surface.surface_id;
-    card.dataset.surfaceRevision = String(surface.revision);
-    card.dataset.surfaceKind = surface.payload.kind;
-    card.dataset.surfaceSlot = surface.slot;
+    card.dataset.surfaceSource = opts.source;
+    card.dataset.surfaceId = opts.surfaceId;
+    card.dataset.surfaceRevision = String(opts.dismissToken);
+    card.dataset.surfaceKind = opts.payload.kind;
+    card.dataset.surfaceSlot = opts.slot;
 
     const header = doc.createElement("div");
     header.className = "rsi-surface-header";
@@ -318,24 +353,47 @@ export function createSessionSurfacesCoordinator(deps: {
     titleGroup.className = "rsi-surface-title-group";
     const titleEl = doc.createElement("span");
     titleEl.className = "rsi-surface-title";
-    const resolvedTitle = surfaceTitle(surface);
+    const resolvedTitle = payloadTitle(opts.surfaceId, opts.payload);
     titleEl.textContent = resolvedTitle;
     titleEl.title = resolvedTitle;
 
     const revBadge = doc.createElement("span");
     revBadge.className = "rsi-surface-badge";
-    revBadge.textContent = `v${surface.revision}`;
+    revBadge.textContent = opts.badgeText;
     titleGroup.append(titleEl, revBadge);
 
+    const dismissKey = `${opts.source}:${opts.scopeKey}:${opts.surfaceId}`;
     const dismissThisSurface = () => {
-      const latestRev =
-        latestSurfacesByKey.get(`${sessionId}:${surface.surface_id}`)?.revision ?? surface.revision;
-      dismissedRevisions.set(`${sessionId}:${surface.surface_id}`, latestRev);
+      const token =
+        opts.source === "session"
+          ? (latestSessionSurfaces.get(`${opts.scopeKey}:${opts.surfaceId}`)?.revision ??
+              opts.dismissToken)
+          : opts.dismissToken;
+      dismissedRevisions.set(dismissKey, token);
       sync();
     };
 
     const headerActions = doc.createElement("div");
     headerActions.className = "rsi-composer-group";
+
+    if (opts.source === "session" && opts.canGraduate) {
+      const gradBtn = doc.createElement("button");
+      gradBtn.type = "button";
+      gradBtn.className = "rsi-btn";
+      gradBtn.dataset.action = "graduate-surface";
+      gradBtn.textContent = t("surface.graduate");
+      gradBtn.addEventListener("click", () => {
+        if (gradBtn.disabled) return;
+        gradBtn.disabled = true;
+        gradBtn.textContent = t("surface.graduating");
+        void controller.graduateSurfaceToWorkspace(opts.surfaceId).finally(() => {
+          gradBtn.disabled = false;
+          gradBtn.textContent = t("surface.graduate");
+        });
+      });
+      headerActions.appendChild(gradBtn);
+    }
+
     const closeBtn = doc.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "rsi-btn-ghost";
@@ -348,21 +406,20 @@ export function createSessionSurfacesCoordinator(deps: {
     card.appendChild(header);
 
     let sandboxHost: MountedSandboxSurface | null = null;
-    const revKey = `${sessionId}:${surface.surface_id}:${surface.revision}`;
+    const revKey = `${opts.source}:${opts.scopeKey}:${opts.surfaceId}:${opts.dismissToken}`;
 
-    if (surface.payload.kind === "declarative") {
+    if (opts.payload.kind === "declarative") {
       let fields = draftFieldsByRevision.get(revKey);
       if (!fields) {
         fields = new Map<string, string>();
         draftFieldsByRevision.set(revKey, fields);
       }
-      const body = renderDeclarativeViewBody(doc, surface.payload.view, {
+      const body = renderDeclarativeViewBody(doc, opts.payload.view, {
         readOnly: false,
-        actions: surface.payload.actions,
+        actions: opts.payload.actions,
         fieldsState: fields,
         onAction: (spec, currentFields) => {
-          if (controller.store.getSnapshot().activeSessionId !== sessionId) return;
-          if (isActionValidExtra && !isActionValidExtra()) return;
+          if (!opts.isScopeStillActive()) return;
           void executeSurfaceAction(spec, currentFields, { controller, dock, bridge });
         },
       });
@@ -377,25 +434,30 @@ export function createSessionSurfacesCoordinator(deps: {
         container: hostContainer,
         pool,
         isDesktop: bridge.isDesktop,
-        requireReadConfirmation: true,
+        // Ephemeral Session surfaces require one-time operator confirmation on read;
+        // graduated workspace plugins already hold explicit owner ContentSha256 + capability approval!
+        requireReadConfirmation: opts.source === "session",
         initTimeoutMs: deps.sandboxInitTimeoutMs,
         spec: {
-          revision: surface.revision,
+          revision: opts.revisionNum,
           title: resolvedTitle,
-          moduleJs: surface.payload.module_js,
-          styleCss: surface.payload.style_css,
-          props: surface.payload.props,
-          capabilities: surface.payload.capabilities ?? [],
+          moduleJs: opts.payload.module_js,
+          styleCss: opts.payload.style_css,
+          props: opts.payload.props,
+          capabilities: opts.payload.capabilities ?? [],
           theme: resolveEffectiveTheme(),
         },
         callbacks: {
-          isActionValid: () =>
-            controller.store.getSnapshot().activeSessionId === sessionId &&
-            (isActionValidExtra ? isActionValidExtra() : true),
+          isActionValid: opts.isScopeStillActive,
           prefillPrompt: text => {
             controller.prefillPrompt(text);
           },
           openDiff: async path => {
+            if (!controller.store.getSnapshot().activeSessionId) {
+              const err = new Error(t("surface.noActiveSession")) as Error & { code?: string };
+              err.code = "no_active_session";
+              throw err;
+            }
             dock.selectRightTab({ kind: "builtin", tab: "review" });
             await controller.loadDiffReview(path);
           },
@@ -436,79 +498,178 @@ export function createSessionSurfacesCoordinator(deps: {
 
   const sync = () => {
     const state = controller.store.getSnapshot();
+    const canGraduate = controller.setup.store.getSnapshot().allowed;
     const locale = localeStore.getSnapshot();
     const theme = resolveEffectiveTheme();
     const sessionId = state.activeSessionId;
+    const workspaceId = state.activeWorkspaceId;
 
-    latestSurfacesByKey.clear();
+    latestSessionSurfaces.clear();
     if (sessionId) {
       for (const s of state.liveSurfaces) {
-        latestSurfacesByKey.set(`${sessionId}:${s.surface_id}`, s);
+        latestSessionSurfaces.set(`${sessionId}:${s.surface_id}`, s);
       }
     }
 
-    if (!sessionId || state.liveSurfaces.length === 0) {
-      clearSlotGeneration();
-      for (const [, rec] of mountedStripCards) {
-        rec.card.dispose();
-        rec.card.el.remove();
-      }
-      mountedStripCards.clear();
-      stripRoot.hidden = true;
-      return;
-    }
+    // 1. Reconcile Workspace-scoped approved `.rsi/plugins/` (mounts even when `sessionId === null`
+    //    and survives session switches within the same `WorkspaceId`!)
+    const visibleWsPlugins: LoadedWorkspacePluginWire[] = workspaceId
+      ? state.mountedWorkspacePlugins.filter(
+          p =>
+            p.workspace_id === workspaceId &&
+            dismissedRevisions.get(`workspace:${workspaceId}:${p.plugin_id}`) !== p.content_sha256,
+        )
+      : [];
+    const wsDockPlugins = visibleWsPlugins.filter(p => p.slot === "right_dock_tab");
+    const wsCardPlugins = visibleWsPlugins.filter(p => p.slot === "transcript_card");
 
-    const visible = state.liveSurfaces.filter(
-      s => dismissedRevisions.get(`${sessionId}:${s.surface_id}`) !== s.revision,
-    );
+    const nextWsDockSig = workspaceId
+      ? wsDockPlugins
+          .map(p =>
+            surfaceIdentitySignature(
+              `ws:${workspaceId}`,
+              p.plugin_id,
+              p.slot,
+              p.content_sha256,
+              p.payload,
+              locale,
+              false,
+            ),
+          )
+          .join("||")
+      : "";
 
-    const dockSurfaces = visible.filter(s => s.slot === "right_dock_tab");
-    const cardSurfaces = visible.filter(s => s.slot === "transcript_card");
+    if (!workspaceId || wsDockPlugins.length === 0) {
+      clearWorkspaceSlotGeneration();
+    } else if (nextWsDockSig !== lastWsDockIdentitySig) {
+      const prevGenId = currentWsSlotGenId;
+      for (const [, c] of activeWorkspaceDockCards) c.dispose();
+      activeWorkspaceDockCards.clear();
 
-    const nextDockIdentitySignature = dockSurfaces
-      .map(s => surfaceIdentitySignature(sessionId, s, locale))
-      .join("||");
-
-    if (dockSurfaces.length === 0) {
-      clearSlotGeneration();
-    } else if (nextDockIdentitySignature !== lastDockIdentitySignature) {
-      const prevGenId = currentSlotGenId;
-      for (const [, dockCard] of activeDockCards) {
-        dockCard.dispose();
-      }
-      activeDockCards.clear();
-
-      const nextGenId = `session-surfaces:${sessionId}:${++slotGenSeq}`;
-      const registrar = slots.forGeneration(nextGenId, SESSION_SURFACE_PLUGIN_ID);
-      dockSurfaces.forEach((surface, idx) => {
+      const nextGenId = `workspace-plugins:${workspaceId}:${++wsSlotGenSeq}`;
+      const registrar = slots.forGeneration(nextGenId, WORKSPACE_SURFACE_PLUGIN_ID);
+      wsDockPlugins.forEach((plugin, idx) => {
         registrar.register({
-          id: surface.surface_id,
+          id: plugin.plugin_id,
           slot: "sidebar.right.tab",
-          title: surfaceTitle(surface),
-          order: 100 + idx,
-          render(container, context) {
-            const latest =
-              latestSurfacesByKey.get(`${sessionId}:${surface.surface_id}`) ?? surface;
-            const built = buildLiveSurfaceCard(sessionId, latest, context.isActionValid);
-            activeDockCards.set(surface.surface_id, built);
+          title: payloadTitle(plugin.plugin_id, plugin.payload),
+          order: 50 + idx,
+          render(container) {
+            const built = buildCard({
+              source: "workspace",
+              scopeKey: workspaceId,
+              surfaceId: plugin.plugin_id,
+              slot: plugin.slot,
+              badgeText: ".rsi/plugins",
+              revisionNum: 1,
+              dismissToken: plugin.content_sha256,
+              payload: plugin.payload,
+              canGraduate: false,
+              isScopeStillActive: () =>
+                controller.store.getSnapshot().activeWorkspaceId === workspaceId,
+            });
+            activeWorkspaceDockCards.set(plugin.plugin_id, built);
             container.replaceChildren(built.el);
             return () => {
-              activeDockCards.delete(surface.surface_id);
+              activeWorkspaceDockCards.delete(plugin.plugin_id);
               built.dispose();
               container.replaceChildren();
             };
           },
         });
       });
-      currentSlotGenId = nextGenId;
-      lastDockIdentitySignature = nextDockIdentitySignature;
+      currentWsSlotGenId = nextGenId;
+      lastWsDockIdentitySig = nextWsDockSig;
+      if (prevGenId) {
+        slots.discardGeneration(prevGenId);
+      }
+    }
+
+    if (workspaceId) {
+      for (const plugin of wsDockPlugins) {
+        const openKey = `ws:${workspaceId}:${plugin.plugin_id}`;
+        if (autoOpenedRevisions.get(openKey) !== plugin.content_sha256) {
+          autoOpenedRevisions.set(openKey, plugin.content_sha256);
+          dock.autoOpenPluginTab(pluginDockKey(WORKSPACE_SURFACE_PLUGIN_ID, plugin.plugin_id));
+        }
+      }
+    }
+
+    // 2. Reconcile Session-scoped live `SessionSurfaces`
+    const visibleSessionSurfaces: PublishedSurfaceWire[] = sessionId
+      ? state.liveSurfaces.filter(
+          s => dismissedRevisions.get(`session:${sessionId}:${s.surface_id}`) !== s.revision,
+        )
+      : [];
+    const sessionDockSurfaces = visibleSessionSurfaces.filter(s => s.slot === "right_dock_tab");
+    const sessionCardSurfaces = visibleSessionSurfaces.filter(s => s.slot === "transcript_card");
+
+    const nextSessionDockSig = sessionId
+      ? sessionDockSurfaces
+          .map(s =>
+            surfaceIdentitySignature(
+              `sess:${sessionId}`,
+              s.surface_id,
+              s.slot,
+              s.revision,
+              s.payload,
+              locale,
+              canGraduate,
+            ),
+          )
+          .join("||")
+      : "";
+
+    if (!sessionId || sessionDockSurfaces.length === 0) {
+      clearSessionSlotGeneration();
+    } else if (nextSessionDockSig !== lastSessionDockIdentitySig) {
+      const prevGenId = currentSessionSlotGenId;
+      for (const [, c] of activeSessionDockCards) c.dispose();
+      activeSessionDockCards.clear();
+
+      const nextGenId = `session-surfaces:${sessionId}:${++sessionSlotGenSeq}`;
+      const registrar = slots.forGeneration(nextGenId, SESSION_SURFACE_PLUGIN_ID);
+      sessionDockSurfaces.forEach((surface, idx) => {
+        registrar.register({
+          id: surface.surface_id,
+          slot: "sidebar.right.tab",
+          title: payloadTitle(surface.surface_id, surface.payload),
+          order: 100 + idx,
+          render(container, context) {
+            const latest =
+              latestSessionSurfaces.get(`${sessionId}:${surface.surface_id}`) ?? surface;
+            const built = buildCard({
+              source: "session",
+              scopeKey: sessionId,
+              surfaceId: latest.surface_id,
+              slot: latest.slot,
+              badgeText: `v${latest.revision}`,
+              revisionNum: latest.revision,
+              dismissToken: latest.revision,
+              payload: latest.payload,
+              canGraduate,
+              isScopeStillActive: () =>
+                controller.store.getSnapshot().activeSessionId === sessionId &&
+                context.isActionValid(),
+            });
+            activeSessionDockCards.set(surface.surface_id, built);
+            container.replaceChildren(built.el);
+            return () => {
+              activeSessionDockCards.delete(surface.surface_id);
+              built.dispose();
+              container.replaceChildren();
+            };
+          },
+        });
+      });
+      currentSessionSlotGenId = nextGenId;
+      lastSessionDockIdentitySig = nextSessionDockSig;
       if (prevGenId) {
         slots.discardGeneration(prevGenId);
       }
     } else {
-      // Same dock identity signature: update active `sandbox_esm` dock cards in-place on props/style/theme changes!
-      for (const surface of dockSurfaces) {
-        const mountedDock = activeDockCards.get(surface.surface_id);
+      for (const surface of sessionDockSurfaces) {
+        const mountedDock = activeSessionDockCards.get(surface.surface_id);
         if (mountedDock && surface.payload.kind === "sandbox_esm" && mountedDock.sandboxHost) {
           const updated = mountedDock.sandboxHost.update({
             revision: surface.revision,
@@ -520,8 +681,7 @@ export function createSessionSurfacesCoordinator(deps: {
             mountedDock.el.dataset.surfaceRevision = String(surface.revision);
             mountedDock.revBadge.textContent = `v${surface.revision}`;
           } else {
-            // Force slot re-render if the frame had terminated and a new revision arrived!
-            lastDockIdentitySignature = "";
+            lastSessionDockIdentitySig = "";
             sync();
             return;
           }
@@ -529,15 +689,70 @@ export function createSessionSurfacesCoordinator(deps: {
       }
     }
 
-    for (const surface of dockSurfaces) {
-      const openKey = `${sessionId}:${surface.surface_id}`;
-      if (autoOpenedRevisions.get(openKey) !== surface.revision) {
-        autoOpenedRevisions.set(openKey, surface.revision);
-        dock.autoOpenPluginTab(pluginDockKey(SESSION_SURFACE_PLUGIN_ID, surface.surface_id));
+    if (sessionId) {
+      for (const surface of sessionDockSurfaces) {
+        const openKey = `sess:${sessionId}:${surface.surface_id}`;
+        if (autoOpenedRevisions.get(openKey) !== surface.revision) {
+          autoOpenedRevisions.set(openKey, surface.revision);
+          dock.autoOpenPluginTab(pluginDockKey(SESSION_SURFACE_PLUGIN_ID, surface.surface_id));
+        }
       }
     }
 
-    if (cardSurfaces.length === 0) {
+    // 3. Reconcile `transcript_card` strip (Workspace plugins followed by Session live surfaces)
+    interface StripDescriptor {
+      mountKey: string;
+      source: "workspace" | "session";
+      scopeKey: string;
+      surfaceId: string;
+      slot: "transcript_card";
+      badgeText: string;
+      revisionNum: number;
+      dismissToken: string | number;
+      payload: SurfacePayloadWire;
+      canGraduate: boolean;
+      isScopeStillActive: () => boolean;
+    }
+
+    const stripDescriptors: StripDescriptor[] = [];
+    if (workspaceId) {
+      for (const p of wsCardPlugins) {
+        stripDescriptors.push({
+          mountKey: `workspace:${workspaceId}:${p.plugin_id}`,
+          source: "workspace",
+          scopeKey: workspaceId,
+          surfaceId: p.plugin_id,
+          slot: "transcript_card",
+          badgeText: ".rsi/plugins",
+          revisionNum: 1,
+          dismissToken: p.content_sha256,
+          payload: p.payload,
+          canGraduate: false,
+          isScopeStillActive: () =>
+            controller.store.getSnapshot().activeWorkspaceId === workspaceId,
+        });
+      }
+    }
+    if (sessionId) {
+      for (const s of sessionCardSurfaces) {
+        stripDescriptors.push({
+          mountKey: `session:${sessionId}:${s.surface_id}`,
+          source: "session",
+          scopeKey: sessionId,
+          surfaceId: s.surface_id,
+          slot: "transcript_card",
+          badgeText: `v${s.revision}`,
+          revisionNum: s.revision,
+          dismissToken: s.revision,
+          payload: s.payload,
+          canGraduate,
+          isScopeStillActive: () =>
+            controller.store.getSnapshot().activeSessionId === sessionId,
+        });
+      }
+    }
+
+    if (stripDescriptors.length === 0) {
       for (const [, rec] of mountedStripCards) {
         rec.card.dispose();
         rec.card.el.remove();
@@ -546,46 +761,54 @@ export function createSessionSurfacesCoordinator(deps: {
       stripRoot.hidden = true;
     } else {
       stripRoot.hidden = false;
-      const activeIds = new Set(cardSurfaces.map(s => s.surface_id));
-      for (const [id, rec] of mountedStripCards) {
-        if (!activeIds.has(id)) {
+      const activeKeys = new Set(stripDescriptors.map(d => d.mountKey));
+      for (const [k, rec] of mountedStripCards) {
+        if (!activeKeys.has(k)) {
           rec.card.dispose();
           rec.card.el.remove();
-          mountedStripCards.delete(id);
+          mountedStripCards.delete(k);
         }
       }
 
       let cursor: ChildNode | null = stripRoot.firstChild;
-      for (const surface of cardSurfaces) {
-        const idSig = surfaceIdentitySignature(sessionId, surface, locale);
-        const fullSig = `${idSig}|rev=${surface.revision}|theme=${theme}|${JSON.stringify(surface.payload)}`;
-        const existing = mountedStripCards.get(surface.surface_id);
+      for (const desc of stripDescriptors) {
+        const idSig = surfaceIdentitySignature(
+          `${desc.source}:${desc.scopeKey}`,
+          desc.surfaceId,
+          desc.slot,
+          desc.dismissToken,
+          desc.payload,
+          locale,
+          desc.canGraduate,
+        );
+        const fullSig = `${idSig}|tok=${desc.dismissToken}|theme=${theme}|${JSON.stringify(desc.payload)}`;
+        const existing = mountedStripCards.get(desc.mountKey);
         let el: HTMLElement;
         if (existing && existing.fullSig === fullSig) {
           el = existing.card.el;
         } else if (
           existing &&
           existing.idSig === idSig &&
-          surface.payload.kind === "sandbox_esm" &&
+          desc.payload.kind === "sandbox_esm" &&
           existing.card.sandboxHost &&
           existing.card.sandboxHost.update({
-            revision: surface.revision,
-            props: surface.payload.props,
-            styleCss: surface.payload.style_css,
+            revision: desc.revisionNum,
+            props: desc.payload.props,
+            styleCss: desc.payload.style_css,
             theme,
           })
         ) {
-          existing.card.el.dataset.surfaceRevision = String(surface.revision);
-          existing.card.revBadge.textContent = `v${surface.revision}`;
+          existing.card.el.dataset.surfaceRevision = String(desc.dismissToken);
+          existing.card.revBadge.textContent = desc.badgeText;
           existing.fullSig = fullSig;
           el = existing.card.el;
         } else {
-          const built = buildLiveSurfaceCard(sessionId, surface);
+          const built = buildCard(desc);
           if (existing) {
             existing.card.dispose();
             existing.card.el.replaceWith(built.el);
           }
-          mountedStripCards.set(surface.surface_id, { card: built, idSig, fullSig });
+          mountedStripCards.set(desc.mountKey, { card: built, idSig, fullSig });
           el = built.el;
         }
         if (el !== cursor) {
@@ -601,7 +824,8 @@ export function createSessionSurfacesCoordinator(deps: {
     pool,
     sync,
     dispose() {
-      clearSlotGeneration();
+      clearSessionSlotGeneration();
+      clearWorkspaceSlotGeneration();
       for (const [, rec] of mountedStripCards) {
         rec.card.dispose();
         rec.card.el.remove();

@@ -1260,7 +1260,12 @@ export function mountWorkbenchApp(
     ) {
       renderTranscript();
     }
-    if (sessionChanged || next.liveSurfaces !== prevModel.liveSurfaces) {
+    if (
+      sessionChanged ||
+      next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
+      next.liveSurfaces !== prevModel.liveSurfaces ||
+      next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins
+    ) {
       sessionSurfacesView.sync();
     }
     if (next.composerPrefill !== prevModel.composerPrefill && next.composerPrefill) {
@@ -1290,7 +1295,9 @@ export function mountWorkbenchApp(
       settingsDialog.isOpen &&
       (next.writableProfiles !== prevModel.writableProfiles ||
         next.selectedProfile !== prevModel.selectedProfile ||
-        next.profileLeaves !== prevModel.profileLeaves)
+        next.profileLeaves !== prevModel.profileLeaves ||
+        next.workspacePlugins !== prevModel.workspacePlugins ||
+        next.workspacePluginsSupported !== prevModel.workspacePluginsSupported)
     ) {
       settingsDialog.rerender();
     }
@@ -1299,6 +1306,9 @@ export function mountWorkbenchApp(
 
   const unsubSetup = controller.setup.store.subscribe(() => {
     const nextSetup = controller.setup.store.getSnapshot();
+    if (nextSetup.allowed !== prevSetup.allowed) {
+      sessionSurfacesView.sync();
+    }
     if (
       nextSetup.configuredModels !== prevSetup.configuredModels ||
       nextSetup.descriptionsByRoute !== prevSetup.descriptionsByRoute ||

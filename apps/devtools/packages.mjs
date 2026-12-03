@@ -141,6 +141,7 @@ export async function webRequirements() {
     'crates/rsi-api/protocol',
     'crates/rsi/session-surfaces-api',
     'crates/rsi/web-assets-api',
+    'crates/rsi/workspace-plugins-api',
   ];
   const requirements = new Map();
   for (const rel of dirs) {

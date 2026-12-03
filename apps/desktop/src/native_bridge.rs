@@ -53,7 +53,7 @@ impl CloseState {
 impl Bridge {
     pub fn new(origin: Url, runtime: tokio::runtime::Handle) -> Self {
         let mut bridge_token = [0_u8; 32];
-        getrandom::getrandom(&mut bridge_token).expect("CSPRNG Desktop bridge token");
+        getrandom::fill(&mut bridge_token).expect("CSPRNG Desktop bridge token");
         Self {
             origin,
             bridge_token,

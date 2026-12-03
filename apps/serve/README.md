@@ -17,8 +17,9 @@ source has neither an explicit custom `rsi.web.application` owning `/document`
 nor a workbench asset tree, listener activation fails before issuing
 launch tickets or reporting ready. Native HTTP, WebSocket and plugin-forwarded
 routes preserve the caller's actual authenticated device and revocation lifetime
-alongside the shared Session principal: owner, configuration, credential and
-plugin administration require actual-device authority, and credentials remain
+alongside the shared Session principal: owner, configuration, credential,
+[workspace plugin](../../crates/rsi/workspace-plugins/README.md) graduation/approval, and
+plugin administration require actual-device authority (`403 Unauthorized` on paired non-owner devices), and credentials remain
 solely in the Credentials owner. When zero external plugin bundles are enabled in
 the managed [`HostProfileDocument`](../../crates/rsi/plugin-host/README.md),
 Serve runs with zero `node` child processes.

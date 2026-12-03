@@ -143,7 +143,8 @@ fn route_update_mode(id: &str) -> UpdateMode {
         | "rsi.media.api"
         | "rsi.output.api"
         | "rsi.session.api"
-        | "rsi.session.surfaces.api" => UpdateMode::Replayable,
+        | "rsi.session.surfaces.api"
+        | "rsi.workspace.plugins.api" => UpdateMode::Replayable,
         _ => UpdateMode::RestartRequired,
     }
 }
@@ -242,6 +243,10 @@ fn factories() -> Vec<(&'static str, std::sync::Arc<dyn rsi_meta::PluginFactory>
         (
             "rsi.session.surfaces.api",
             std::sync::Arc::new(rsi_session_surfaces::SessionSurfacesApiFactory),
+        ),
+        (
+            "rsi.workspace.plugins.api",
+            std::sync::Arc::new(rsi_workspace_plugins::WorkspacePluginsFactory),
         ),
         #[cfg(any(target_os = "linux", windows))]
         (

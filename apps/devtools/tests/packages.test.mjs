@@ -88,7 +88,12 @@ test('Web requires the exact zero-WASM launcher Host interfaces and packages a v
   const required = await webRequirements();
   assert.deepEqual(
     required.map(item => item.name),
-    ['rsi-api-protocol', 'rsi-session-surfaces-api', 'rsi-web-assets-api'],
+    [
+      'rsi-api-protocol',
+      'rsi-session-surfaces-api',
+      'rsi-web-assets-api',
+      'rsi-workspace-plugins-api',
+    ],
   );
   for (const item of required) {
     assert.equal(typeof item.version, 'number');

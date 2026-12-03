@@ -50,6 +50,7 @@ pub fn product_protocols() -> Vec<rsi_api_protocol::ProtocolDescriptor> {
         rsi_settings_api::protocol_descriptor(),
         rsi_ui_api::protocol_descriptor(),
         rsi_workspace_api::protocol_descriptor(),
+        rsi_workspace_plugins_api::protocol_descriptor(),
         rsi_workspace_review_api::protocol_descriptor(),
         #[cfg(target_os = "linux")]
         rsi_ssh_protocol::protocol_descriptor(),

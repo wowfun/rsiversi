@@ -1,0 +1,43 @@
+[package]
+name = "rsi-workspace-plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
+rsi-api-protocol = { path = "../../rsi-api/protocol" }
+rsi-configuration-access = { path = "../configuration-access" }
+rsi-execution = { path = "../../rsi-execution/core" }
+rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
+rsi-meta = { path = "../../rsi-meta/core" }
+rsi-session-protocol = { path = "../session-protocol" }
+rsi-session-surfaces = { path = "../session-surfaces" }
+rsi-session-surfaces-api = { path = "../session-surfaces-api" }
+rsi-settings-protocol = { path = "../../rsi-settings/protocol" }
+rsi-ui-protocol = { path = "../ui-protocol" }
+rsi-workspace-plugins-api = { path = "../workspace-plugins-api" }
+rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
+rsi-api = { path = "../../rsi-api/core" }
+rsi-sandbox = { path = "../../rsi-sandbox/core" }
+rsi-settings = { path = "../../rsi-settings/core" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

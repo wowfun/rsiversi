@@ -27,6 +27,11 @@ Session-scoped presentation surfaces (`ui_mount` and `ui_unmount`, capped at 8
 surfaces per Session and 32 across an 8 MiB Host `ByteBudget`) reusing
 `rsi-ui-protocol`'s standard declarative view envelope and authorized via
 `SessionReadContract` without moving presentation state into Agent Kernel Facts.
+The [Workspace plugins owner](../workspace-plugins/README.md) and its
+[wire contract](../workspace-plugins-api/README.md) own bounded inert discovery,
+owner-only approval (`rsi.workspace-plugins` in Settings), delivery-time
+single-read `ContentSha256` verification, and two-phase graduation of live
+surfaces into `<workspace>/.rsi/plugins/<plugin_id>/` on Local workspaces.
 The [CLI application](../../../apps/cli/README.md) owns launcher and management parsing, explicit daemon process control,
 process signals, and construction of the Tokio runtime. The Agent Kernel remains the sole durable session state-machine
 owner; the product Host adds live multiplexing and process ownership without

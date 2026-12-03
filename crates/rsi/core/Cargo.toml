@@ -63,6 +63,8 @@ rsi-files-tools = { path = "../../rsi-files/tools" }
 rsi-session-files = { path = "../session-files" }
 rsi-session-surfaces = { path = "../session-surfaces" }
 rsi-session-surfaces-api = { path = "../session-surfaces-api" }
+rsi-workspace-plugins = { path = "../workspace-plugins" }
+rsi-workspace-plugins-api = { path = "../workspace-plugins-api" }
 rsi-ui = { path = "../ui" }
 rsi-ui-api = { path = "../ui-api" }
 rsi-ui-portable = { path = "../ui-portable" }

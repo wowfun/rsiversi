@@ -97,6 +97,31 @@ export type HistoricalSurfaceSummary =
   | { kind: "declarative"; surfaceId: string; view: UiViewWire }
   | { kind: "sandbox_esm"; surfaceId: string; title: string };
 
+export type PluginApprovalStateWire =
+  | "approved"
+  | "approval_required"
+  | "disabled"
+  | "invalid";
+
+export interface DiscoveredWorkspacePluginWire {
+  plugin_id: string;
+  title: string;
+  slot: "right_dock_tab" | "transcript_card";
+  kind: "declarative" | "sandbox_esm";
+  content_sha256?: string;
+  declared_capabilities?: SandboxCapabilityWire[];
+  approval_state: PluginApprovalStateWire;
+  diagnostic?: string;
+}
+
+export interface LoadedWorkspacePluginWire {
+  workspace_id: string;
+  plugin_id: string;
+  content_sha256: string;
+  slot: "right_dock_tab" | "transcript_card";
+  payload: SurfacePayloadWire;
+}
+
 export interface ConversationEntry {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
@@ -201,6 +226,9 @@ export interface WorkbenchModelState {
   turnModelOverride: ModelSelectionWire | null;
   entries: ConversationEntry[];
   liveSurfaces: PublishedSurfaceWire[];
+  workspacePluginsSupported: boolean;
+  workspacePlugins: DiscoveredWorkspacePluginWire[];
+  mountedWorkspacePlugins: LoadedWorkspacePluginWire[];
   composerPrefill: { seq: number; text: string } | null;
   pendingAttachments: PublishedFileRef[];
   uploadingCount: number;
@@ -225,6 +253,7 @@ export interface WorkbenchModelState {
 
 const SESSION_API = "rsi-session-api/43";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
+export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 const FILES_API = "rsi-session-files/7";
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
@@ -560,6 +589,9 @@ export class WorkbenchController {
     turnModelOverride: null,
     entries: [],
     liveSurfaces: [],
+    workspacePluginsSupported: true,
+    workspacePlugins: [],
+    mountedWorkspacePlugins: [],
     composerPrefill: null,
     pendingAttachments: [],
     uploadingCount: 0,
@@ -583,6 +615,7 @@ export class WorkbenchController {
   });
 
   #selectionSeq = 0;
+  #workspacePluginSeq = 0;
   #prefillSeq = 0;
   #localDrafts = new Map<string, SessionSummaryItem>();
   #liveDecoder = new ModelLiveDecoder();
@@ -694,6 +727,153 @@ export class WorkbenchController {
     };
   }
 
+  async refreshWorkspacePlugins(workspaceIdOverride?: string): Promise<void> {
+    const wsId = workspaceIdOverride ?? this.store.getSnapshot().activeWorkspaceId;
+    const seq = ++this.#workspacePluginSeq;
+    if (!wsId || !/^[0-9a-f]{64}$/.test(wsId)) {
+      this.store.setState(s => ({
+        ...s,
+        workspacePluginsSupported: true,
+        workspacePlugins: [],
+        mountedWorkspacePlugins: [],
+      }));
+      return;
+    }
+    try {
+      const rawRes = await this.mux.call<{
+        workspace_id?: string;
+        supported_location?: boolean;
+        plugins?: DiscoveredWorkspacePluginWire[];
+      }>(`/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/list/1/read`, {
+        workspace_id: wsId,
+      });
+      if (seq !== this.#workspacePluginSeq) return;
+      const unwrapped = ((rawRes as unknown as { body?: typeof rawRes })?.body ?? rawRes) ?? {};
+      const supported = Boolean(unwrapped.supported_location ?? true);
+      const discovered = Array.isArray(unwrapped.plugins) ? [...unwrapped.plugins] : [];
+
+      const loaded: LoadedWorkspacePluginWire[] = [];
+      for (let i = 0; i < discovered.length; i += 1) {
+        const item = discovered[i]!;
+        if (item.approval_state !== "approved") continue;
+        try {
+          const loadRes = await this.mux.call<LoadedWorkspacePluginWire>(
+            `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/load/1/read`,
+            { workspace_id: wsId, plugin_id: item.plugin_id },
+          );
+          if (seq !== this.#workspacePluginSeq) return;
+          const loadedItem = ((loadRes as unknown as { body?: LoadedWorkspacePluginWire })?.body ??
+            loadRes) as LoadedWorkspacePluginWire;
+          if (loadedItem && typeof loadedItem.plugin_id === "string") {
+            loaded.push(loadedItem);
+          }
+        } catch (err) {
+          if (seq !== this.#workspacePluginSeq) return;
+          if (err instanceof MuxCallError && err.kind === "domain") {
+            const payload = (err.detail ?? {}) as {
+              code?: string;
+              content_sha256?: string;
+            };
+            if (payload.code === "approval_required") {
+              discovered[i] = {
+                ...item,
+                approval_state: "approval_required",
+                content_sha256: payload.content_sha256 ?? item.content_sha256,
+              };
+            }
+          }
+        }
+      }
+
+      this.store.setState(s => ({
+        ...s,
+        workspacePluginsSupported: supported,
+        workspacePlugins: discovered,
+        mountedWorkspacePlugins: loaded,
+      }));
+    } catch {
+      // Non-fatal on isolated mock transports without workspace-plugins registered.
+    }
+  }
+
+  async setWorkspacePluginApproval(
+    pluginId: string,
+    expectedContentSha256: string,
+    enabled: boolean,
+  ): Promise<boolean> {
+    const wsId = this.store.getSnapshot().activeWorkspaceId;
+    if (!wsId) return false;
+    try {
+      await this.mux.call(
+        `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/set-approval/1/mutation`,
+        {
+          workspace_id: wsId,
+          plugin_id: pluginId,
+          expected_content_sha256: expectedContentSha256,
+          enabled,
+        },
+      );
+      await this.refreshWorkspacePlugins(wsId);
+      return true;
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: String(err instanceof Error ? err.message : err),
+      }));
+      await this.refreshWorkspacePlugins(wsId);
+      return false;
+    }
+  }
+
+  async graduateSurfaceToWorkspace(
+    surfaceId: string,
+    pluginIdOverride?: string,
+    overwrite = true,
+  ): Promise<boolean> {
+    const { activeSessionId, activeHeaderKey, activeWorkspaceId } = this.store.getSnapshot();
+    if (!activeSessionId || !activeHeaderKey) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: "Select an active Session before saving a surface to .rsi/plugins/.",
+      }));
+      return false;
+    }
+    const normalizedId =
+      pluginIdOverride ??
+      (surfaceId
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, "_")
+        .replace(/^[^a-z0-9]+/, "p_")
+        .replace(/\.+$/, "")
+        .slice(0, 64) ||
+        "surface");
+    try {
+      const res = await this.mux.call<{ workspace_id?: string }>(
+        `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/graduate/1/mutation`,
+        {
+          session_id: activeSessionId,
+          header_key: activeHeaderKey,
+          surface_id: surfaceId,
+          plugin_id: normalizedId,
+          overwrite,
+        },
+      );
+      const unwrapped = ((res as unknown as { body?: { workspace_id?: string } })?.body ?? res) ?? {};
+      const targetWs =
+        typeof unwrapped.workspace_id === "string" ? unwrapped.workspace_id : activeWorkspaceId;
+      if (targetWs) {
+        await this.refreshWorkspacePlugins(targetWs);
+      }
+      return true;
+    } catch (err) {
+      this.store.setState(s => ({
+        ...s,
+        lastError: String(err instanceof Error ? err.message : err),
+      }));
+      return false;
+    }
+  }
+
   async initialize(): Promise<void> {
     try {
       await this.mux.connect();
@@ -754,15 +934,27 @@ export class WorkbenchController {
             sshTarget: isSsh && typeof loc.target === "string" ? loc.target : undefined,
           };
         });
+        let chosenId = "";
         this.store.setState(s => {
           const selected = parsed.find(w => w.id === s.activeWorkspaceId) ?? parsed[0]!;
+          chosenId = selected.id;
+          const wsChanged = selected.id !== s.activeWorkspaceId;
           return {
             ...s,
             workspaces: parsed,
             activeWorkspaceId: selected.id,
             activeWorkspace: selected.path,
+            ...(wsChanged
+              ? {
+                  workspacePlugins: [],
+                  mountedWorkspacePlugins: [],
+                }
+              : {}),
           };
         });
+        if (chosenId) {
+          void this.refreshWorkspacePlugins(chosenId);
+        }
       }
     } catch {
       // Preserve existing workspace state on mock transports.
@@ -773,11 +965,21 @@ export class WorkbenchController {
     const snap = this.store.getSnapshot();
     const ws = snap.workspaces.find(w => w.id === workspaceId);
     if (!ws) return;
+    const wsChanged = ws.id !== snap.activeWorkspaceId;
     this.store.setState(s => ({
       ...s,
       activeWorkspaceId: ws.id,
       activeWorkspace: ws.path,
+      ...(wsChanged
+        ? {
+            workspacePlugins: [],
+            mountedWorkspacePlugins: [],
+          }
+        : {}),
     }));
+    if (wsChanged) {
+      void this.refreshWorkspacePlugins(ws.id);
+    }
     const matching = snap.sessions.find(s => s.workspaceId === ws.id || s.cwd === ws.path);
     if (matching) {
       void this.selectSession(matching.sessionId, matching.headerKey ?? null);
