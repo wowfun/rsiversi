@@ -203,7 +203,7 @@ test("DesktopBridgeClient enforces top-frame __RSI_DESKTOP_INVOKE__ closure and 
   }
 });
 
-test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s timeout + retry, navigation kill, >64KiB/rate/capability kills, and one-time workspace_read_text confirmation", async () => {
+test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s timeout + retry, navigation kill, >64KiB/rate/capability kills, and one-time workspace_read_text confirmation", async t => {
   const { doc, win } = makeFakeSandboxEnvironment();
   const pool = new SandboxFramePool(4);
   const readCalls = [];
@@ -291,11 +291,11 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
   port2.onmessage = ev => {
     portReplies.push(JSON.parse(ev.data));
   };
-  await new Promise(r => setTimeout(r, 10));
+  await t.waitFor(() => assert.ok(portReplies.length));
   assert.equal(portReplies[0]?.type, "mount");
 
   port2.postMessage(JSON.stringify({ type: "ready", revision: 1 }));
-  await new Promise(r => setTimeout(r, 10));
+  await t.waitFor(() => assert.ok(iframe1.dataset.sandboxReady === "true"));
   assert.equal(iframe1.dataset.sandboxReady, "true");
 
   // Request workspace_read_text -> pauses at operator confirmation! Deny first, then Allow!
@@ -307,12 +307,12 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
       params: { path: "README.md" },
     }),
   );
-  await new Promise(r => setTimeout(r, 10));
+  await t.waitFor(() => assert.ok(findAll(c1, n => n.dataset?.action === "deny-sandbox-read").length));
   assert.equal(readCalls.length, 0, "must not read workspace file before operator confirmation");
   const denyBtn = findAll(c1, n => n.dataset?.action === "deny-sandbox-read")[0];
   assert.ok(denyBtn);
   denyBtn.click();
-  await new Promise(r => setTimeout(r, 10));
+  await t.waitFor(() => assert.ok(portReplies.some(m => m.id === 1)));
   const deniedReply = portReplies.find(m => m.type === "rpc_result" && m.id === 1);
   assert.equal(deniedReply.ok, false);
   assert.equal(deniedReply.error.code, "permission_denied");
@@ -326,11 +326,11 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
       params: { path: "README.md" },
     }),
   );
-  await new Promise(r => setTimeout(r, 10));
+  await t.waitFor(() => assert.ok(findAll(c1, n => n.dataset?.action === "confirm-sandbox-read").length));
   const allowBtn = findAll(c1, n => n.dataset?.action === "confirm-sandbox-read")[0];
   assert.ok(allowBtn);
   allowBtn.click();
-  await new Promise(r => setTimeout(r, 10));
+  await t.waitFor(() => assert.ok(portReplies.some(m => m.id === 2)));
   const okReply2 = portReplies.find(m => m.type === "rpc_result" && m.id === 2);
   assert.equal(okReply2.ok, true);
   assert.equal(okReply2.result.text, "content:README.md");
@@ -343,7 +343,7 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
       params: { path: "Cargo.toml" },
     }),
   );
-  await new Promise(r => setTimeout(r, 10));
+  await t.waitFor(() => assert.ok(portReplies.some(m => m.id === 3)));
   const okReply3 = portReplies.find(m => m.type === "rpc_result" && m.id === 3);
   assert.equal(okReply3.ok, true);
   assert.deepEqual(readCalls, ["README.md", "Cargo.toml"]);
