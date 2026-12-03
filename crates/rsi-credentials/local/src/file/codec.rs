@@ -1,7 +1,10 @@
 use super::{CredentialRef, CredentialsError, Failure, Result, SecretValue};
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io::Write};
-use zeroize::Zeroizing;
+use serde::{Deserialize, Serialize, Serializer};
+use std::{
+    collections::BTreeMap,
+    io::{self, BufWriter, Write},
+};
+use zeroize::Zeroize;
 pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 pub(super) type Entries = BTreeMap<CredentialRef, SecretValue>;
@@ -46,57 +49,103 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Entries> {
 #[derive(Serialize)]
 struct EncodedDocument<'a> {
     version: u32,
-    entries: Vec<EncodedEntry<'a>>,
+    #[serde(serialize_with = "encode_entries")]
+    entries: &'a Entries,
 }
 #[derive(Serialize)]
 struct EncodedEntry<'a> {
     reference: &'a CredentialRef,
     secret: &'a str,
 }
-pub(super) fn encode(entries: &Entries) -> Result<Zeroizing<Vec<u8>>> {
+fn encode_entries<S: Serializer>(
+    entries: &Entries,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_seq(entries.iter().map(|(reference, secret)| EncodedEntry {
+        reference,
+        secret: secret.expose_secret(),
+    }))
+}
+
+pub(super) fn encode(
+    entries: &Entries,
+    destination: &mut impl Write,
+    map_io: impl FnOnce(io::Error) -> CredentialsError,
+) -> Result<()> {
     if entries.len() > MAX_ENTRIES {
         return Err(failure(Failure::TooLarge));
     }
+    let mut output = BoundedWriter {
+        writer: BufWriter::new(destination),
+        remaining: MAX_BYTES,
+    };
     let document = EncodedDocument {
         version: 1,
-        entries: entries
-            .iter()
-            .map(|(reference, secret)| EncodedEntry {
-                reference,
-                secret: secret.expose_secret(),
-            })
-            .collect(),
+        entries,
     };
-    let mut counter = ByteCount(0);
-    serde_json::to_writer(&mut counter, &document).map_err(|_| failure(Failure::TooLarge))?;
-    let mut bytes = Zeroizing::new(Vec::with_capacity(counter.0));
-    let mut writer = BoundedWriter(&mut bytes);
-    serde_json::to_writer(&mut writer, &document).map_err(|_| failure(Failure::TooLarge))?;
-    Ok(bytes)
-}
-struct BoundedWriter<'a>(&'a mut Vec<u8>);
-struct ByteCount(usize);
-impl Write for ByteCount {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > MAX_BYTES.saturating_sub(self.0) {
-            return Err(std::io::Error::other("credential document exceeds limit"));
+    let result = serde_json::to_writer(&mut output, &document)
+        .map_err(io::Error::from)
+        .and_then(|()| output.flush());
+    let (_, buffer) = output.writer.into_parts();
+    buffer
+        .unwrap_or_else(io::WriterPanicked::into_inner)
+        .zeroize();
+    result.map_err(|error| {
+        if error.kind() == io::ErrorKind::FileTooLarge {
+            failure(Failure::TooLarge)
+        } else {
+            map_io(error)
         }
-        self.0 += bytes.len();
-        Ok(bytes.len())
+    })
+}
+
+struct BoundedWriter<W: Write> {
+    writer: BufWriter<W>,
+    remaining: usize,
+}
+impl<W: Write> Write for BoundedWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.remaining {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let count = self.writer.write(bytes)?;
+        self.remaining -= count;
+        Ok(count)
     }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
     }
 }
-impl Write for BoundedWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > MAX_BYTES.saturating_sub(self.0.len()) {
-            return Err(std::io::Error::other("credential document exceeds limit"));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaped_secrets_round_trip_and_stop_at_the_document_limit() {
+        let mut entries = Entries::new();
+        let value =
+            SecretValue::new("\u{1}".repeat(rsi_credentials_protocol::MAXIMUM_SECRET_BYTES))
+                .unwrap();
+        let first = CredentialRef::new("fixture.provider", "first").unwrap();
+        entries.insert(first.clone(), value.clone());
+        let mut bytes = vec![];
+        encode(&entries, &mut bytes, |_| failure(Failure::Io)).unwrap();
+        assert_eq!(
+            decode(&bytes).unwrap()[&first].expose_secret(),
+            value.expose_secret()
+        );
+
+        for index in 0..10 {
+            entries.insert(
+                CredentialRef::new("fixture.provider", index.to_string()).unwrap(),
+                value.clone(),
+            );
         }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        bytes.clear();
+        assert_eq!(
+            encode(&entries, &mut bytes, |_| failure(Failure::Io)),
+            Err(failure(Failure::TooLarge))
+        );
+        assert!(bytes.len() <= MAX_BYTES);
     }
 }

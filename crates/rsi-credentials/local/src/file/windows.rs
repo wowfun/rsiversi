@@ -1,9 +1,11 @@
 use super::codec::{Entries, MAX_BYTES, decode, encode};
 use super::{CredentialRef, CredentialsError, Failure, Path, Result, SecretValue};
 use rsi_files_native_fs as native;
+#[cfg(test)]
+use std::io::Write;
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::Read,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
@@ -140,12 +142,10 @@ pub(super) fn modify(
     if secret.is_none() && !existed {
         return Ok(false);
     }
-    let bytes = encode(&entries)?;
     let (temporary, mut file) = temporary(&dir)?;
     let result = validate_file(&file).and_then(|()| {
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(io)
+        encode(&entries, &mut file, io)?;
+        file.sync_all().map_err(io)
     });
     drop(file);
     let result = result

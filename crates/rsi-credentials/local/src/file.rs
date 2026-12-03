@@ -98,7 +98,7 @@ mod platform {
     use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
     use std::{
         fs::File,
-        io::{Read, Write},
+        io::Read,
         os::unix::fs::MetadataExt,
         sync::atomic::{AtomicU64, Ordering},
         time::{Duration, Instant},
@@ -107,6 +107,8 @@ mod platform {
 
     #[cfg(test)]
     use super::{FileSecretStore, SecretStore};
+    #[cfg(test)]
+    use std::io::Write;
 
     use super::codec::{Entries, MAX_BYTES, encode};
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -268,18 +270,16 @@ mod platform {
         if secret.is_none() && !existed {
             return Ok(false);
         }
-        let bytes = encode(&entries)?;
-        publish(&dir, path, &bytes)?;
+        publish(&dir, path, &entries)?;
         Ok(existed)
     }
-    fn publish(dir: &Dir, path: &Path, bytes: &[u8]) -> Result<()> {
+    fn publish(dir: &Dir, path: &Path, entries: &Entries) -> Result<()> {
         let (temporary, mut file) = temporary(dir)?;
         let result = (|| {
             #[cfg(test)]
             fail_at(1)?;
-            file.write_all(bytes)
-                .and_then(|()| file.sync_all())
-                .map_err(|error| io(&error))?;
+            encode(entries, &mut file, |error| io(&error))?;
+            file.sync_all().map_err(|error| io(&error))?;
             #[cfg(test)]
             fail_at(2)?;
             renameat(dir, temporary.as_str(), dir, name(path)?).map_err(|e| io(&e.into()))?;
