@@ -2320,15 +2320,25 @@ async fn pre_admission_epoch_mismatch_returns_epoch_stale_distinct_from_generati
     }
 
     let harness = Harness::start().await;
-    let handler = Arc::new(CountingRetiringHandler(std::sync::atomic::AtomicUsize::new(0)));
-    let mutation_spec = spec("mutate_probe", OperationClass::Data, OperationEffect::Mutation);
+    let handler = Arc::new(CountingRetiringHandler(
+        std::sync::atomic::AtomicUsize::new(0),
+    ));
+    let mutation_spec = spec(
+        "mutate_probe",
+        OperationClass::Data,
+        OperationEffect::Mutation,
+    );
     let _registration = harness
         .registry
         .register(mutation_spec, handler.clone())
         .unwrap();
 
     let stale_response = Harness::client()
-        .post(format!("{}{}", harness.origin, harness.path("test/mutate_probe")))
+        .post(format!(
+            "{}{}",
+            harness.origin,
+            harness.path("test/mutate_probe")
+        ))
         .bearer_auth(TOKEN)
         .header("content-type", "application/json")
         .header("x-rsi-wire-version", "2")

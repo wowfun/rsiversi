@@ -9,7 +9,10 @@ pub fn current() -> Result<Option<InstallationOrigin>> {
 
 /// Resolves the installation that recorded this executable via O(1) layout metadata.
 pub fn for_executable(executable: &Path) -> Result<Option<InstallationOrigin>> {
-    if executable.file_name().is_none_or(|name| name != crate::record::CORE) {
+    if executable
+        .file_name()
+        .is_none_or(|name| name != crate::record::CORE)
+    {
         return Ok(None);
     }
     let Some(bin) = executable
@@ -27,7 +30,9 @@ pub fn for_executable(executable: &Path) -> Result<Option<InstallationOrigin>> {
     };
     let meta = std::fs::symlink_metadata(executable)?;
     if !meta.is_file() || meta.len() == 0 {
-        return Err(error("installed core executable must be a nonempty regular file"));
+        return Err(error(
+            "installed core executable must be a nonempty regular file",
+        ));
     }
     let origin = InstallationOrigin {
         id: record.id,

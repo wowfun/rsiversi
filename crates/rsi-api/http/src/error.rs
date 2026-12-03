@@ -64,11 +64,7 @@ mod tests {
                 StatusCode::TOO_MANY_REQUESTS,
                 "capacity",
             ),
-            (
-                ApiError::EpochStale,
-                StatusCode::CONFLICT,
-                "epoch_stale",
-            ),
+            (ApiError::EpochStale, StatusCode::CONFLICT, "epoch_stale"),
             (
                 ApiError::ShuttingDown,
                 StatusCode::CONFLICT,

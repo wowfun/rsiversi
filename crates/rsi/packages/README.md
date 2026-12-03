@@ -35,8 +35,10 @@ The index and expanded
 files together reserve the container's logical byte length once. The materialized payload retains
 its complete PackageLease, so selection changes and GC cannot remove a live tree.
 There is no second expansion cache or installation registry.
-Ordinary acquisition validates each package's manifest metadata and admitted
-`payloads/<export>` directory roots in `O(1)` without repeating installation's
+Ordinary acquisition parses the bounded resolution lock and validates each
+reachable closure package's manifest metadata and admitted `payloads/<export>`
+directory roots (scaling with selection lock size and reachable transitive
+closure rather than payload file count) without repeating installation's
 full-tree SHA-256 disk walk. Installation and candidate object reuse verify every
 file's exact length and SHA-256 against the manifest and payload index before
 publishing the immutable object. Windows excludes the filesystem-owned `.rsi-namespace-pin` guard

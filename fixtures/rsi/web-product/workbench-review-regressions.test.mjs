@@ -1,0 +1,752 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import http from 'node:http';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, extname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
+import { launchBrowserOptions } from './workbench-browser.mjs';
+
+const fixtureDir = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(fixtureDir, '../../..');
+const webRoot = join(repoRoot, 'apps/web');
+
+function mimeFor(pathname) {
+  switch (extname(pathname)) {
+    case '.html':
+      return 'text/html; charset=utf-8';
+    case '.js':
+    case '.mjs':
+      return 'text/javascript; charset=utf-8';
+    case '.css':
+      return 'text/css; charset=utf-8';
+    case '.svg':
+      return 'image/svg+xml';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+test('Real Chromium workbench regressions: R4/R5 collision confirm, R7/R19 workspace sync, R9 33MiB verified export, R10/R14/R20 settings focus & lossless save, R11 model scope, R12 strip replace, R13 dock preservation', async () => {
+  const buildDir = await mkdtemp(join(tmpdir(), 'rsi-wb-review-e2e-'));
+  let serverOrigin = '';
+  const sandboxHtmlBytes = await readFile(join(webRoot, 'plugin-sandbox.html'));
+  const logoSvgBytes = await readFile(join(webRoot, 'public/logo.svg'));
+  await writeOwnedWorkbenchToDirectory(buildDir);
+
+  const oneMiBChunk = 'x'.repeat(1024 * 1024);
+  const sha33Hasher = createHash('sha256');
+  const chunkBuf = Buffer.from(oneMiBChunk, 'utf8');
+  for (let i = 0; i < 33; i += 1) sha33Hasher.update(chunkBuf);
+  const valid33MiBDigest = sha33Hasher.digest('hex');
+
+  const harnessJs = Buffer.from(
+    `import { MuxCallError } from "/document/assets/kernel/mux-client.js";
+import { SlotRegistry } from "/document/assets/kernel/slots.js";
+import { WorkbenchController } from "/document/assets/models/session-store.js";
+import { mountWorkbenchApp } from "/document/assets/plugins/workbench-view.js";
+
+const wsA = "1".repeat(64);
+const wsB = "2".repeat(64);
+const shaV1 = "a".repeat(64);
+const valid33Digest = ${JSON.stringify(valid33MiBDigest)};
+
+const rpcLog = [];
+const streams = new Map();
+let graduateCollision = true;
+let exportMode = "valid_33mib";
+
+const existingDeployment = {
+  provider: "deepseek",
+  config: {
+    deployment: "deepseek-prod",
+    endpoint: "https://api.deepseek.com",
+    protocol: "responses",
+    credential: { owner: "rsi.ai.provider.deepseek", slot: "default" },
+    http_timeouts: { connect_ms: 5000, response_ms: 90000 },
+    language_models: {
+      "deepseek-reasoner": {
+        context_window_tokens: 128000,
+        default_output_reserve_tokens: 1200,
+        max_output_reserve_tokens: 65536,
+      },
+    },
+    reasoning_efforts: {
+      "deepseek-reasoner": {
+        supported: ["low", "high"],
+        default: "high",
+      },
+    },
+  },
+};
+
+const mockMux = {
+  connected: true,
+  hostEpoch: "ep_chromium",
+  deviceId: "dev_chromium",
+  onStatusChange() { return () => {}; },
+  async connect() {},
+  close() {},
+  async ensureHostEpoch() { return "ep_chromium"; },
+  async bootstrapIdentity() { return { deviceId: "dev_chromium", hostEpoch: "ep_chromium" }; },
+  async callRaw(_path, req) {
+    const ws = req?.session_id === "sess_b" ? wsB : wsA;
+    const cwd = req?.session_id === "sess_b" ? "/repo/b" : "/repo/a";
+    return {
+      jsonBytes: new TextEncoder().encode(JSON.stringify({
+        header: { session_id: req?.session_id, workspace_id: ws, working_directory: cwd },
+      })),
+      binaryBytes: new Uint8Array(0),
+    };
+  },
+  async call(path, req) {
+    rpcLog.push({ path, req });
+    if (path.endsWith("/workspace/list/6/read")) {
+      return {
+        records: [
+          { id: wsA, name: "Repo A", coordinates: { location: { kind: "local" }, path: "/repo/a" } },
+          { id: wsB, name: "Repo B", coordinates: { location: { kind: "local" }, path: "/repo/b" } },
+        ],
+      };
+    }
+    if (path.endsWith("/session/recent/11/read")) {
+      return {
+        sessions: [
+          {
+            session_id: "sess_a",
+            header_key: "a".repeat(64),
+            title: "Session A",
+            header: { workspace_id: wsA, working_directory: "/repo/a", title: "Session A" },
+          },
+          {
+            session_id: "sess_b",
+            header_key: "b".repeat(64),
+            title: "Session B",
+            header: { workspace_id: wsB, working_directory: "/repo/b", title: "Session B" },
+          },
+        ],
+      };
+    }
+    if (path.includes("workspace-plugins/list/1/read")) {
+      if (req.workspace_id === wsA) {
+        return {
+          workspace_id: wsA,
+          supported_location: true,
+          plugins: [
+            {
+              plugin_id: "ws_card_a",
+              title: "Workspace A Card",
+              slot: "transcript_card",
+              kind: "declarative",
+              content_sha256: shaV1,
+              approval_state: "approved",
+              loaded: {
+                workspace_id: wsA,
+                plugin_id: "ws_card_a",
+                content_sha256: shaV1,
+                slot: "transcript_card",
+                payload: {
+                  kind: "declarative",
+                  view: { title: "Workspace A Card", elements: [{ kind: "text", text: "Mounted in A" }] },
+                  actions: {},
+                },
+              },
+            },
+            {
+              plugin_id: "ws_stale_disabled",
+              title: "Disabled Legacy Plugin",
+              slot: "transcript_card",
+              kind: "declarative",
+              approval_state: "disabled",
+            },
+          ],
+        };
+      }
+      return { workspace_id: wsB, supported_location: true, plugins: [] };
+    }
+    if (path.includes("workspace-plugins/graduate/1/mutation")) {
+      if (graduateCollision && !req.overwrite) {
+        throw new MuxCallError("domain", "already_exists", {
+          code: "already_exists",
+          message: "plugin directory exists",
+        });
+      }
+      return { workspace_id: wsA, plugin_id: req.plugin_id, content_sha256: shaV1, slot: "transcript_card" };
+    }
+    if (path.includes("workspace-plugins/set-approval/1/mutation")) {
+      return { workspace_id: req.workspace_id, plugin_id: req.plugin_id, enabled: req.enabled };
+    }
+    if (path.includes("configuration/status/1")) {
+      return { allowed: true };
+    }
+    if (path.includes("providers/read/1")) {
+      return {
+        desired_revision: "1",
+        applied_revision: "1",
+        deployments: [existingDeployment],
+        applying: false,
+        diagnostic: null,
+      };
+    }
+    if (path.includes("providers/replace/1")) {
+      return {
+        desired_revision: "2",
+        applied_revision: "2",
+        deployments: req.deployments,
+        applying: false,
+        diagnostic: null,
+      };
+    }
+    if (path.includes("provider-credentials/status/2")) {
+      return {
+        availability: { kind: "configured", source: { kind: "file" } },
+        editable: true,
+        store_path: null,
+      };
+    }
+    if (path.includes("models/list/1")) {
+      return {
+        models: [
+          { deployment: "deepseek-prod", model: "deepseek-reasoner" },
+          { deployment: "deepseek-prod", model: "deepseek-chat" },
+        ],
+        has_more: false,
+      };
+    }
+    if (path.includes("models/describe/1")) {
+      return {
+        model: req,
+        profile: {
+          context_window_tokens: 128000,
+          default_output_reserve_tokens: 1200,
+          max_output_reserve_tokens: 65536,
+          tool_dialect: "responses",
+          supports_freeform_tools: false,
+          image_tool_result: "no",
+          accepted_provider_extensions: [],
+          reasoning_efforts: { supported: ["low", "high"], default: "high" },
+        },
+        config_generation: 1,
+        endpoint_fingerprint: "fp",
+        protocol: "responses",
+        transport: "http",
+        provider_family: "deepseek",
+      };
+    }
+    if (path.includes("settings/read/1")) {
+      return {
+        scope_id: "f".repeat(32),
+        revision: 3,
+        value: {
+          default_model: { deployment: "deepseek-prod", model: "deepseek-reasoner" },
+          default_reasoning_effort: "high",
+        },
+      };
+    }
+    if (path.includes("settings/set_fields/1")) {
+      return { scope_id: "f".repeat(32), revision: 4, value: req.fields };
+    }
+    if (path.includes("session/commands/2")) {
+      return { body: { revision: { kind: "durable", control_seq: 5 }, commands: [] } };
+    }
+    if (path.includes("session/select-model/1")) {
+      return { ok: true };
+    }
+    if (path.includes("session/history/7")) {
+      return { durable_seq: 0, facts: [] };
+    }
+    return {};
+  },
+  subscribe(path, req, handlers) {
+    if (path.includes("session/export/1/stream")) {
+      queueMicrotask(async () => {
+        try {
+          const oneMiB = "x".repeat(1024 * 1024);
+          if (exportMode === "valid_33mib") {
+            await handlers.onItem({ type: "start", format: "json", filename: "sess_a_33m.json" });
+            for (let i = 0; i < 33; i += 1) {
+              await handlers.onItem({
+                type: "chunk",
+                offset: String(i * 1024 * 1024),
+                text: oneMiB,
+              });
+            }
+            await handlers.onItem({
+              type: "complete",
+              bytes: String(33 * 1024 * 1024),
+              sha256: valid33Digest,
+            });
+            await handlers.onEnd?.();
+          } else {
+            await handlers.onItem({ type: "start", format: "markdown", filename: "corrupt.md" });
+            await handlers.onItem({ type: "chunk", offset: "0", text: "# Corrupted\\n" });
+            await handlers.onItem({ type: "complete", bytes: "12", sha256: "0".repeat(64) });
+            await handlers.onEnd?.();
+          }
+        } catch (err) {
+          handlers.onError?.(err instanceof MuxCallError ? err : new MuxCallError("api", String(err?.message ?? err), err));
+        }
+      });
+      return () => {};
+    }
+    const key = path.includes("workspace-plugins/observe")
+      ? \`ws:\${req.workspace_id}\`
+      : path.includes("session-surfaces/observe")
+        ? \`surf:\${req.session_id}\`
+        : \`\${path}:\${JSON.stringify(req)}\`;
+    streams.set(key, { path, req, handlers });
+    return () => streams.delete(key);
+  },
+};
+
+const slots = new SlotRegistry();
+let dockDisposeCount = 0;
+let dockMountCount = 0;
+slots.forGeneration("ext.notes@1", "ext.notes").register({
+  id: "scratchpad",
+  slot: "sidebar.right.tab",
+  order: 5,
+  title: "Live Scratchpad",
+  render(container) {
+    dockMountCount += 1;
+    const inp = document.createElement("input");
+    inp.id = "rsi-e2e-dock-input";
+    inp.type = "text";
+    container.appendChild(inp);
+    return () => {
+      dockDisposeCount += 1;
+    };
+  },
+});
+
+const bridge = {
+  isDesktop: false,
+  bindLifecycle: () => () => {},
+  onBeforeClose: () => () => {},
+  copyText: async () => {},
+  exportCancel: async () => {},
+};
+
+const controller = new WorkbenchController(mockMux);
+const app = mountWorkbenchApp(document.getElementById("root"), { controller, slots, bridge });
+await controller.initialize();
+await controller.selectSession("sess_a", "a".repeat(64));
+
+window.__E2E__ = {
+  wsA,
+  wsB,
+  controller,
+  app,
+  rpcLog,
+  streams,
+  setExportMode(m) { exportMode = m; },
+  getDockStats() { return { dockMountCount, dockDisposeCount }; },
+};
+`,
+    'utf8',
+  );
+
+  const pageHtml = Buffer.from(
+    `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Workbench Review Regressions</title>
+  <link rel="stylesheet" href="/document/assets/workbench.css">
+  <script type="module" src="/e2e-workbench.js"></script>
+</head>
+<body>
+  <div id="root"></div>
+</body>
+</html>`,
+    'utf8',
+  );
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', serverOrigin);
+    if (url.pathname === '/workbench') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(pageHtml);
+      return;
+    }
+    if (url.pathname === '/e2e-workbench.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      res.end(harnessJs);
+      return;
+    }
+    if (url.pathname === '/plugin-sandbox.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(sandboxHtmlBytes);
+      return;
+    }
+    if (url.pathname === '/logo.svg') {
+      res.writeHead(200, { 'content-type': 'image/svg+xml' });
+      res.end(logoSvgBytes);
+      return;
+    }
+    if (url.pathname.startsWith('/document/')) {
+      const rel = url.pathname.slice('/document/'.length) || 'index.html';
+      try {
+        const bytes = await readFile(join(buildDir, 'document', rel));
+        res.writeHead(200, { 'content-type': mimeFor(rel) });
+        res.end(bytes);
+        return;
+      } catch {
+        res.writeHead(404).end();
+        return;
+      }
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const addr = server.address();
+  serverOrigin = `http://127.0.0.1:${addr.port}`;
+
+  const browser = await chromium.launch(launchBrowserOptions());
+  const pageErrors = [];
+
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    await page.goto(`${serverOrigin}/workbench`);
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+
+    // 1. R12 (at 390x844 mobile viewport!): Updating declarative transcript_card rev 1 -> 2 -> 3 throws ZERO NotFoundError!
+    await page.evaluate(() => {
+      const surf = window.__E2E__.streams.get('surf:sess_a');
+      surf.handlers.onItem({
+        session_id: 'sess_a',
+        sequence: 1,
+        surfaces: [
+          {
+            surface_id: 'mobile_card',
+            revision: 1,
+            slot: 'transcript_card',
+            payload: {
+              kind: 'declarative',
+              view: { title: 'Card v1', elements: [{ kind: 'text', text: 'First' }] },
+              actions: {},
+            },
+          },
+        ],
+      });
+      surf.handlers.onItem({
+        session_id: 'sess_a',
+        sequence: 2,
+        surfaces: [
+          {
+            surface_id: 'mobile_card',
+            revision: 2,
+            slot: 'transcript_card',
+            payload: {
+              kind: 'declarative',
+              view: { title: 'Card v2', elements: [{ kind: 'text', text: 'Second' }] },
+              actions: {},
+            },
+          },
+        ],
+      });
+      surf.handlers.onItem({
+        session_id: 'sess_a',
+        sequence: 3,
+        surfaces: [
+          {
+            surface_id: 'mobile_card',
+            revision: 3,
+            slot: 'transcript_card',
+            payload: {
+              kind: 'declarative',
+              view: { title: 'Card v3', elements: [{ kind: 'text', text: 'Third' }] },
+              actions: {},
+            },
+          },
+        ],
+      });
+    });
+
+    assert.deepEqual(pageErrors, [], 'updating transcript_card revisions in real Chromium must throw zero DOM errors');
+    assert.equal(
+      await page.locator('[data-surface-id="mobile_card"]').getAttribute('data-surface-revision'),
+      '3',
+    );
+
+    // Switch to desktop viewport 1440x900 for multi-pane checks
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => window.__E2E__.app.dock.syncViewportWidth(1440));
+
+    // 2. R4 + R5: Save to .rsi/plugins/ sends expected_revision=3 & overwrite=false, shows inline Replace confirmation on collision!
+    await page.locator('[data-surface-id="mobile_card"] button[data-action="graduate-surface"]').click();
+    const confirmBtn = page.locator('[data-surface-id="mobile_card"] button[data-action="confirm-replace-surface"]');
+    await confirmBtn.waitFor({ state: 'visible' });
+    assert.match(await confirmBtn.textContent(), /Replace \.rsi\/plugins\/mobile_card/);
+
+    const firstGradRpc = await page.evaluate(() =>
+      window.__E2E__.rpcLog.findLast(c => c.path.includes('workspace-plugins/graduate/1')),
+    );
+    assert.equal(firstGradRpc.req.expected_revision, 3);
+    assert.equal(firstGradRpc.req.overwrite, false);
+
+    await confirmBtn.click();
+    await page.locator('[data-surface-id="mobile_card"] button[data-action="graduate-surface"]').waitFor({ state: 'visible' });
+    const secondGradRpc = await page.evaluate(() =>
+      window.__E2E__.rpcLog.findLast(c => c.path.includes('workspace-plugins/graduate/1')),
+    );
+    assert.equal(secondGradRpc.req.expected_revision, 3);
+    assert.equal(secondGradRpc.req.overwrite, true);
+
+    // 3. R13: Right-dock plugin preserves exact DOM node, typed value, selection cursor, and focus across unrelated dock state updates!
+    await page.locator('button[data-dock-tab="plugin:ext.notes:scratchpad"]').click();
+    const dockInput = page.locator('#rsi-e2e-dock-input');
+    await dockInput.waitFor({ state: 'visible' });
+    await dockInput.focus();
+    await dockInput.fill('keep-focus-text');
+    await page.evaluate(() => {
+      const inp = document.getElementById('rsi-e2e-dock-input');
+      inp.setSelectionRange(4, 4);
+      window.__savedDockInput = inp;
+      window.__E2E__.controller.store.setState(s => ({
+        ...s,
+        tasks: [{ id: 't1', kind: 'workflow', label: 'Background run', status: 'active' }],
+        terminalOutput: '$ echo tick\n',
+      }));
+    });
+    const dockPreserved = await page.evaluate(() => {
+      const inp = document.getElementById('rsi-e2e-dock-input');
+      return {
+        sameNode: inp === window.__savedDockInput,
+        activeSame: document.activeElement === inp,
+        value: inp?.value,
+        selStart: inp?.selectionStart,
+        stats: window.__E2E__.getDockStats(),
+      };
+    });
+    assert.equal(dockPreserved.sameNode, true, 'right-dock plugin input must keep exact DOM node');
+    assert.equal(dockPreserved.activeSame, true, 'right-dock plugin input must keep document.activeElement');
+    assert.equal(dockPreserved.value, 'keep-focus-text');
+    assert.equal(dockPreserved.selStart, 4);
+    assert.equal(dockPreserved.stats.dockMountCount, 1);
+    assert.equal(dockPreserved.stats.dockDisposeCount, 0);
+
+    // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
+    await page.locator('button[data-dock-tab="files"]').click();
+    const afterSwitchStats = await page.evaluate(() => window.__E2E__.getDockStats());
+    assert.equal(afterSwitchStats.dockDisposeCount, 1);
+
+    // 4. R14 + R10 + R20: Settings dialog preserves secret & focus across live refreshes, traps Tab, saves existing provider losslessly, supports Forget, and closes on Escape!
+    await page.locator('button[data-action="open-settings"]').click();
+    await page.locator('.rsi-modal[role="dialog"]').waitFor({ state: 'visible' });
+
+    // Edit existing `deepseek-prod` deployment (`R10`)
+    await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
+    const secretField = page.locator('#rsi-prov-secret');
+    await secretField.focus();
+    await secretField.fill('sk-live-unwiped');
+    await page.evaluate(() => {
+      window.__savedDialog = document.querySelector('.rsi-modal[role="dialog"]');
+      // Trigger live store refresh while user is typing in `#rsi-prov-secret`!
+      window.__E2E__.controller.setup.store.setState(s => ({ ...s, lastDiagnostic: null }));
+      window.__E2E__.controller.store.setState(s => ({ ...s, writableProfiles: ['default'] }));
+    });
+    const settingsPreserved = await page.evaluate(() => {
+      const sec = document.getElementById('rsi-prov-secret');
+      const dlg = document.querySelector('.rsi-modal[role="dialog"]');
+      return {
+        sameDialog: dlg === window.__savedDialog,
+        activeIsSecret: document.activeElement === sec,
+        secretVal: sec?.value,
+      };
+    });
+    assert.equal(settingsPreserved.sameDialog, true);
+    assert.equal(settingsPreserved.activeIsSecret, true);
+    assert.equal(settingsPreserved.secretVal, 'sk-live-unwiped');
+
+    // Clear transient secret and save edited provider without touching http_timeouts / default_output_reserve_tokens / reasoning_efforts.default (`R10`)
+    await secretField.fill('');
+    await page.locator('#rsi-prov-endpoint').fill('https://api.deepseek.com/');
+    await page.locator('button[data-action="save-provider"]').click();
+    await page.waitForFunction(() =>
+      window.__E2E__.rpcLog.some(c => c.path.includes('providers/replace/1')),
+    );
+    const replaceCall = await page.evaluate(() =>
+      window.__E2E__.rpcLog.findLast(c => c.path.includes('providers/replace/1')),
+    );
+    const savedDep = replaceCall.req.deployments[0];
+    assert.deepEqual(savedDep.config.http_timeouts, { connect_ms: 5000, response_ms: 90000 });
+    assert.equal(
+      savedDep.config.language_models['deepseek-reasoner'].default_output_reserve_tokens,
+      1200,
+    );
+    assert.deepEqual(savedDep.config.reasoning_efforts['deepseek-reasoner'], {
+      supported: ['low', 'high'],
+      default: 'high',
+    });
+    const setFieldsCountAfterEdit = await page.evaluate(
+      () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/1')).length,
+    );
+    assert.equal(setFieldsCountAfterEdit, 0, 'editing existing provider must not overwrite global default model');
+
+    // Switch to Plugins tab -> Forget button (`R20`)
+    await page.locator('button[role="tab"][data-settings-tab="plugins"]').click();
+    const forgetBtn = page.locator('button[data-action="forget-workspace-plugin-ws_stale_disabled"]');
+    await forgetBtn.waitFor({ state: 'visible' });
+    await forgetBtn.click();
+    await page.waitForFunction(() =>
+      window.__E2E__.rpcLog.some(
+        c => c.path.includes('workspace-plugins/set-approval/1') && c.req.remove === true,
+      ),
+    );
+
+    // Tab wrap trap + Escape close (`R14`)
+    await page.evaluate(() => {
+      const focusables = Array.from(
+        document.querySelectorAll('.rsi-modal[role="dialog"] button:not([disabled])'),
+      );
+      focusables.at(-1)?.focus();
+    });
+    await page.keyboard.press('Tab');
+    const wrappedToFirst = await page.evaluate(() => {
+      const dlg = document.querySelector('.rsi-modal[role="dialog"]');
+      return dlg?.contains(document.activeElement) && document.activeElement?.getAttribute('data-action') === 'close-settings';
+    });
+    assert.equal(wrappedToFirst, true, 'Tab on last focusable element inside modal must wrap to first control');
+
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.rsi-modal-backdrop').isHidden(), true, 'Escape must close Settings modal');
+    const restoredOpener = await page.evaluate(
+      () => document.activeElement?.getAttribute('data-action') === 'open-settings',
+    );
+    assert.equal(restoredOpener, true, 'closing Settings must restore focus to opener button');
+
+    // 5. R11: Composer scope `session` vs `default`
+    await page.locator('select[data-action="select-model-scope"]').selectOption('session');
+    await page.locator('select[data-action="select-model"]').selectOption('deepseek-prod/deepseek-chat');
+    await page.waitForFunction(() =>
+      window.__E2E__.rpcLog.some(c => c.path.includes('session/select-model/1')),
+    );
+    assert.equal(
+      await page.evaluate(
+        () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/1')).length,
+      ),
+      0,
+      'Session scope model selection must not mutate global settings',
+    );
+
+    await page.locator('select[data-action="select-model-scope"]').selectOption('default');
+    await page.locator('select[data-action="select-model"]').selectOption('deepseek-prod/deepseek-reasoner');
+    await page.waitForFunction(() =>
+      window.__E2E__.rpcLog.some(c => c.path.includes('settings/set_fields/1')),
+    );
+
+    // 6. R9: Visible Export button streams > 32 MiB (33 MiB) via showSaveFilePicker and aborts sink on SHA mismatch!
+    await page.evaluate(() => {
+      window.__exportCapture = { bytes: 0, closed: false, aborted: false };
+      window.showSaveFilePicker = async () => ({
+        createWritable: async () => ({
+          write: async chunk => {
+            window.__exportCapture.bytes += chunk.byteLength;
+          },
+          close: async () => {
+            window.__exportCapture.closed = true;
+          },
+          abort: async () => {
+            window.__exportCapture.aborted = true;
+          },
+        }),
+      });
+    });
+    await page.locator('button[data-action="export-json"]').click();
+    await page.waitForFunction(() => window.__exportCapture.closed === true);
+    const validExportCapture = await page.evaluate(() => window.__exportCapture);
+    assert.equal(validExportCapture.bytes, 33 * 1024 * 1024);
+    assert.equal(validExportCapture.aborted, false);
+    assert.equal(await page.locator('.rsi-error-banner').isHidden(), true);
+
+    await page.evaluate(() => {
+      window.__exportCapture = { bytes: 0, closed: false, aborted: false };
+      window.__E2E__.setExportMode('corrupt_sha');
+    });
+    await page.locator('button[data-action="export-markdown"]').click();
+    await page.waitForFunction(() => window.__exportCapture.aborted === true);
+    const corruptCapture = await page.evaluate(() => window.__exportCapture);
+    assert.equal(corruptCapture.closed, false, 'corrupted digest must abort writable without closing');
+    assert.equal(await page.locator('.rsi-error-banner').isVisible(), true);
+
+    // 7. R19 + R7: Live `workspace-plugins/observe/1/stream` revocation & cross-workspace session click!
+    assert.equal(await page.locator('[data-surface-id="ws_card_a"]').count(), 1);
+    await page.evaluate(() => {
+      const wsStream = window.__E2E__.streams.get(`ws:${window.__E2E__.wsA}`);
+      wsStream.handlers.onItem({
+        workspace_id: window.__E2E__.wsA,
+        supported_location: true,
+        plugins: [
+          {
+            plugin_id: 'ws_card_a',
+            title: 'Workspace A Card',
+            slot: 'transcript_card',
+            kind: 'declarative',
+            approval_state: 'disabled',
+          },
+        ],
+      });
+    });
+    assert.equal(
+      await page.locator('[data-surface-id="ws_card_a"]').count(),
+      0,
+      'observe/1 revocation must unmount workspace plugin card live',
+    );
+
+    // Re-approve via stream, then click Session B in sidebar (`R7`) -> Workspace switches to wsB and unmounts wsA plugin!
+    await page.evaluate(() => {
+      const wsStream = window.__E2E__.streams.get(`ws:${window.__E2E__.wsA}`);
+      wsStream.handlers.onItem({
+        workspace_id: window.__E2E__.wsA,
+        supported_location: true,
+        plugins: [
+          {
+            plugin_id: 'ws_card_a',
+            title: 'Workspace A Card',
+            slot: 'transcript_card',
+            kind: 'declarative',
+            content_sha256: 'a'.repeat(64),
+            approval_state: 'approved',
+            loaded: {
+              workspace_id: window.__E2E__.wsA,
+              plugin_id: 'ws_card_a',
+              content_sha256: 'a'.repeat(64),
+              slot: 'transcript_card',
+              payload: {
+                kind: 'declarative',
+                view: { title: 'Workspace A Card', elements: [{ kind: 'text', text: 'Mounted in A' }] },
+                actions: {},
+              },
+            },
+          },
+        ],
+      });
+    });
+    assert.equal(await page.locator('[data-surface-id="ws_card_a"]').count(), 1);
+
+    await page.locator('button[data-session-id="sess_b"]').click();
+    await page.waitForFunction(
+      () => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId === window.__E2E__.wsB,
+    );
+    assert.equal(
+      await page.locator('[data-surface-id="ws_card_a"]').count(),
+      0,
+      'clicking recent session in Workspace B must immediately retire Workspace A plugins',
+    );
+    assert.deepEqual(pageErrors, []);
+
+    await context.close();
+  } finally {
+    await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+    await rm(buildDir, { recursive: true, force: true });
+  }
+});

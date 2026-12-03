@@ -1113,17 +1113,12 @@ export function createSettingsDialogController(
               void controller.setWorkspacePluginApproval(wp.plugin_id, sha, true);
             });
             actions.appendChild(enableBtn);
-            const forgetBtn = doc.createElement("button");
-            forgetBtn.type = "button";
-            forgetBtn.className = "rsi-btn-ghost";
-            forgetBtn.dataset.action = `forget-workspace-plugin-${wp.plugin_id}`;
-            forgetBtn.textContent = t("settings.plugins.forget");
-            forgetBtn.addEventListener("click", () => {
-              void controller.forgetWorkspacePlugin(wp.plugin_id);
-            });
-            actions.appendChild(forgetBtn);
           }
-        } else if (setupSnap.allowed && wp.approval_state === "invalid") {
+        }
+        if (
+          setupSnap.allowed &&
+          (wp.approval_state === "disabled" || wp.approval_state === "invalid")
+        ) {
           const forgetBtn = doc.createElement("button");
           forgetBtn.type = "button";
           forgetBtn.className = "rsi-btn-ghost";

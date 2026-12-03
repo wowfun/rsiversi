@@ -23,16 +23,12 @@ pub fn supplement_model(request: &DiscoveryRequest, model: &mut DiscoveredModel)
             "https://api.deepseek.com",
             "deepseek-flash" | "deepseek-v4-pro",
         ) => Some((1_000_000, 384_000)),
-        (
-            ProviderKind::Deepseek,
-            "https://api.deepseek.com",
-            "deepseek-chat",
-        ) => Some((128_000, 8_192)),
-        (
-            ProviderKind::Deepseek,
-            "https://api.deepseek.com",
-            "deepseek-reasoner",
-        ) => Some((128_000, 65_536)),
+        (ProviderKind::Deepseek, "https://api.deepseek.com", "deepseek-chat") => {
+            Some((128_000, 8_192))
+        }
+        (ProviderKind::Deepseek, "https://api.deepseek.com", "deepseek-reasoner") => {
+            Some((128_000, 65_536))
+        }
         _ => None,
     };
     if let Some((context, output)) = known {

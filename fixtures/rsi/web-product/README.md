@@ -8,10 +8,10 @@ isolated temporary Service Host homes in Chromium.
 ## Architecture & Invariants
 
 - **Paired Publication Admission (`pairing.mjs`, `paired-bundle.mjs`, `generation-lease.mjs`)**:
-  Verifies that `rsi web` and `rsi serve --assets` enforce exact `rsi-build.json`
-  digests, family identity, and non-empty verified workbench boot assets
-  (`workbench.tree` or package `workbench` payload) before binding a listener or
-  announcing readiness.
+  Verifies that `rsi web` and `rsi serve --assets` admit verified launcher and
+  open `/document/` workbench assets (`document/` directory or package
+  `workbench` `web_assets` export) before binding a listener or announcing
+  readiness.
 - **Local Launch & Recovery (`local-launch.mjs`)**:
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
   fragment stripping before `/document/` navigation, `HttpOnly` cookie session reuse,

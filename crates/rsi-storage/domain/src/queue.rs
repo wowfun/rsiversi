@@ -1,9 +1,7 @@
 use crate::{
     Change, ChangeEvent, ChangeOperation, DomainSpec, Record, Schema, Snapshot, StorageError,
 };
-use rsi_storage::{
-    Address, DomainRecordAccounting, KvBackend, KvUnit, Mutation, UnitDescriptor,
-};
+use rsi_storage::{Address, DomainRecordAccounting, KvBackend, KvUnit, Mutation, UnitDescriptor};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -466,7 +464,9 @@ fn admit_changes(
                 codec.check_type(record.type_id())?;
                 projected = projected.with_entry(
                     previous,
-                    change.address.raw_entry_bytes(record.encoded.encoded_len())?,
+                    change
+                        .address
+                        .raw_entry_bytes(record.encoded.encoded_len())?,
                 )?;
             } else {
                 if change.address.is_global() {
