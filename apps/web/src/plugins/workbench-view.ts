@@ -347,7 +347,11 @@ export function mountWorkbenchApp(
   const reconciledEntries = new Map<string, { el: HTMLElement; entry: ConversationEntry }>();
   let previousTranscriptMode: "chat" | "trajectory" | undefined;
   let previousTranscriptLocale: LocaleCode | undefined;
-  let emptyPlaceholderEl: HTMLElement | null = null;
+  const emptyPlaceholderEl = doc.createElement("div");
+  emptyPlaceholderEl.className = "rsi-empty-state";
+  const emptyHeading = doc.createElement("h2");
+  const emptyWorkspace = doc.createElement("p");
+  emptyPlaceholderEl.append(emptyHeading, emptyWorkspace);
 
   const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, () => {
     if (previouslyFocusedElement && typeof previouslyFocusedElement.focus === "function") {
@@ -995,28 +999,22 @@ export function mountWorkbenchApp(
           )
         : state.entries;
 
+    mainArea.classList.toggle("rsi-new-conversation", !state.activeSessionId && visibleEntries.length === 0);
     if (visibleEntries.length === 0) {
       for (const [, rec] of reconciledEntries) {
         rec.el.remove();
       }
       reconciledEntries.clear();
-      if (!emptyPlaceholderEl) {
-        emptyPlaceholderEl = doc.createElement("div");
-        emptyPlaceholderEl.className = "rsi-empty-state";
-      }
-      emptyPlaceholderEl.replaceChildren();
-      const h2 = doc.createElement("h2");
-      h2.textContent = t("empty.heading", { workspace: state.activeWorkspace });
-      const p = doc.createElement("p");
-      p.textContent = t("empty.hint");
-      emptyPlaceholderEl.append(h2, p);
+      emptyHeading.textContent = t("empty.heading");
+      emptyWorkspace.textContent = state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.name ?? state.activeWorkspace;
+      emptyWorkspace.title = state.activeWorkspace;
       if (emptyPlaceholderEl.parentElement !== transcript) {
         transcript.appendChild(emptyPlaceholderEl);
       }
       return;
     }
 
-    if (emptyPlaceholderEl?.parentElement === transcript) {
+    if (emptyPlaceholderEl.parentElement === transcript) {
       emptyPlaceholderEl.remove();
     }
 
@@ -1477,6 +1475,7 @@ export function mountWorkbenchApp(
       renderErrorBanner();
     }
     if (
+      sessionChanged ||
       next.entries !== prevModel.entries ||
       next.viewMode !== prevModel.viewMode ||
       next.activeWorkspace !== prevModel.activeWorkspace

@@ -379,6 +379,24 @@ body,
   color: var(--rsi-text-muted);
 }
 
+@media (min-height: 450px) {
+  .rsi-new-conversation .rsi-transcript {
+    flex: 0 0 auto;
+    margin-top: auto;
+    padding: 0 16px;
+  }
+  .rsi-new-conversation .rsi-empty-state {
+    padding: 12px 16px 16px;
+  }
+  .rsi-new-conversation .rsi-empty-state h2 {
+    font-size: 1.6rem;
+  }
+  .rsi-new-conversation .rsi-composer {
+    width: min(calc(100% - 32px), 776px);
+    margin-bottom: auto;
+  }
+}
+
 .rsi-entry {
   max-width: 100%;
   overflow-wrap: anywhere;

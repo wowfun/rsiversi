@@ -22,6 +22,9 @@ centered reading column. The composer carries the keyboard focus ring. Its
 model button displays the current selection and opens the model, reasoning
 effort and scope controls together.
 
+A new conversation centers the workspace label and composer together. Once
+a conversation has entries, the transcript scrolls above the composer.
+
 Add workspace accepts a directory on the Host or a named SSH target. Browse
 reads the directory picker only on request. A manual path remains available
 when browsing is unavailable. Registration selects the returned workspace.
