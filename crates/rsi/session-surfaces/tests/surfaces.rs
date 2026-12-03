@@ -128,9 +128,10 @@ impl SessionReads for StubSessionReads {
             return Err(SessionError::NotFound("header_key mismatch".into()));
         }
         let activity = gate.attach()?.read()?;
+        let retiring = activity.retiring().child_token();
         Ok(SessionReadLease::new(
             header.clone(),
-            CancellationToken::new(),
+            retiring,
             (),
             activity,
         ))
@@ -244,6 +245,35 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
     assert_eq!(stale_err.to_domain_error().code, "stale_surface_revision");
     assert_eq!(owner.get(&s1).surfaces[0].revision, 2);
 
+    // R17 & R18: Drop observer, unmount `metrics` (pruning idle session `s1`), re-mount `metrics` with 0 observers,
+    // verify `revision` is strictly > 2 (never resets to 1!), and verify a newly attached observer immediately sees it!
+    drop(_sub);
+    owner
+        .unmount(
+            &s1,
+            &UnmountSurfaceRequest {
+                surface_id: "metrics".into(),
+                expected_revision: Some(2),
+            },
+        )
+        .unwrap();
+    let r_reincarnated = owner
+        .mount(&s1, None, sample_declarative("metrics", "Metrics v3"))
+        .unwrap();
+    assert!(
+        r_reincarnated.revision > 2,
+        "R18: revision must stay strictly monotonic across unmount and idle session pruning"
+    );
+    let mut sub_late = owner.subscribe(&s1).unwrap();
+    let late_initial = sub_late.receiver_mut().borrow_and_update().clone();
+    assert_eq!(
+        late_initial.surfaces.len(),
+        1,
+        "R17: subscribing after an unobserved mount must immediately yield the authoritative live surface"
+    );
+    assert_eq!(late_initial.surfaces[0].revision, r_reincarnated.revision);
+    let _sub = sub_late;
+
     // 6. Forked session `s_fork` starts completely empty!
     let s_fork = SessionId::new("sess-fork").unwrap();
     assert!(owner.get(&s_fork).surfaces.is_empty());
@@ -251,11 +281,7 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
     // 7. Enforce `<= 8` surfaces per Session and `<= 32` surfaces across the Host!
     for i in 1..MAXIMUM_SURFACES_PER_SESSION {
         owner
-            .mount(
-                &s1,
-                None,
-                sample_declarative(&format!("surf-{i}"), "Extra"),
-            )
+            .mount(&s1, None, sample_declarative(&format!("surf-{i}"), "Extra"))
             .unwrap();
     }
     assert!(matches!(
@@ -291,12 +317,33 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
     assert_eq!(owner.active_surface_count(), 0);
     assert_eq!(owner.retained_bytes(), 0);
 
-    // 9. Tight `ByteBudget` fails upfront BEFORE publication while keeping existing surfaces intact!
-    let tight = SessionSurfaces::with_budget_and_policy(ByteBudget::new(1024).unwrap(), false);
-    tight
-        .mount(&s1, None, sample_declarative("small", "Fits"))
+    // 9. Tight `ByteBudget` fails upfront BEFORE publication while keeping existing surfaces intact,
+    //    AND R22: idempotent `(SessionId, EffectId)` replay succeeds even when `ByteBudget` has no room for a second copy!
+    let tight = SessionSurfaces::with_budget_and_policy(ByteBudget::new(700).unwrap(), false);
+    let eff_tight = EffectId::new("eff-tight-replay").unwrap();
+    let tight_r1 = tight
+        .mount(
+            &s1,
+            Some(&eff_tight),
+            sample_declarative("small", "Fits once"),
+        )
         .unwrap();
     let before_bytes = tight.retained_bytes();
+    assert!(
+        before_bytes > 350,
+        "single surface occupies >50% of tight 700B budget"
+    );
+    let tight_replay = tight
+        .mount(
+            &s1,
+            Some(&eff_tight),
+            sample_declarative("small", "Fits once"),
+        )
+        .unwrap();
+    assert_eq!(
+        tight_replay, tight_r1,
+        "R22: idempotent EffectId replay must succeed before ByteBudget reservation"
+    );
     let big = MountSurfaceRequest {
         surface_id: "too-big".into(),
         slot: SurfaceSlot::RightDockTab,
@@ -341,8 +388,8 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
         revoked: CancellationToken::new(),
     });
 
-    let api = SessionSurfacesApi::register(&registry, execution, surfaces.clone(), reads, None)
-        .unwrap();
+    let api =
+        SessionSurfacesApi::register(&registry, execution, surfaces.clone(), reads, None).unwrap();
 
     let req = SessionSurfacesTargetRequest {
         session_id: s1.as_str().into(),
@@ -358,7 +405,10 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
             .input_budget()
             .encode(&req, spec.maximum_request_bytes)
             .unwrap();
-        assert!(matches!(inv.invoke(bytes).await, Err(ApiError::Unauthorized)));
+        assert!(matches!(
+            inv.invoke(bytes).await,
+            Err(ApiError::Unauthorized)
+        ));
     }
 
     // Authorized `observe/1` receives initial empty snapshot, live mount update, detach, and reattach!
@@ -424,8 +474,47 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
     assert!(revoked_item.is_none_or(|r| matches!(r, Err(ApiError::Unauthorized))));
     drop(stream2);
 
-    // Closing the SessionLifecycle gate retires the session and releases its surfaces on next access!
-    let _closing = SessionLifecycle::close_many(&[gate]).unwrap();
+    // R23: Tentative `close_many` exits any active observer with `Unavailable` WITHOUT destroying retained surfaces
+    // if the tentative close is aborted (`reopen`); confirmed retirement (`release_session`) releases ByteBudget!
+    let inv3 = registry.admit(&obs_spec.call(), CallOrigin::Local).unwrap();
+    let bytes3 = inv3
+        .input_budget()
+        .encode(&req, obs_spec.maximum_request_bytes)
+        .unwrap();
+    let ApiOutput::Stream(mut stream3) = inv3.invoke(bytes3).await.unwrap() else {
+        panic!("expected stream");
+    };
+    let _ = stream3.next().await.unwrap().unwrap();
+    let closing = SessionLifecycle::close_many(std::slice::from_ref(&gate)).unwrap();
+    let closed_item = tokio::time::timeout(Duration::from_secs(2), stream3.next())
+        .await
+        .unwrap();
+    assert!(closed_item.is_none_or(|r| matches!(r, Err(ApiError::Unavailable))));
+    drop(stream3);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(closing);
+    assert_eq!(
+        surfaces.get(&s1).surfaces.len(),
+        1,
+        "R23: aborted tentative close must preserve live session surfaces"
+    );
+    let inv4 = registry.admit(&obs_spec.call(), CallOrigin::Local).unwrap();
+    let bytes4 = inv4
+        .input_budget()
+        .encode(&req, obs_spec.maximum_request_bytes)
+        .unwrap();
+    let ApiOutput::Stream(mut stream4) = inv4.invoke(bytes4).await.unwrap() else {
+        panic!("expected stream after reopen");
+    };
+    let reopened_snap: SessionSurfacesSnapshot =
+        serde_json::from_slice(stream4.next().await.unwrap().unwrap().json.as_bytes()).unwrap();
+    assert_eq!(reopened_snap.surfaces.len(), 1);
+    drop(stream4);
+
+    let confirmed_closing = SessionLifecycle::close_many(&[gate]).unwrap();
+    for item in &confirmed_closing {
+        item.retiring();
+    }
     surfaces.release_session(&s1);
     assert_eq!(surfaces.retained_bytes(), 0);
 
@@ -498,8 +587,11 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
     assert!(big_utf8.len() > 64 * 1024);
     std::fs::write(ws.path().join("big.txt"), big_utf8.as_bytes()).unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(ws.path().join("notes.txt"), ws.path().join("escape_link.txt"))
-        .unwrap();
+    std::os::unix::fs::symlink(
+        ws.path().join("notes.txt"),
+        ws.path().join("escape_link.txt"),
+    )
+    .unwrap();
 
     let execution = Execution::native(tokio::runtime::Handle::current());
     let registry = ApiRegistry::new(execution.clone());
@@ -510,7 +602,9 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
     let read_spec = read_workspace_text_operation();
 
     // Small file read
-    let inv = registry.admit(&read_spec.call(), CallOrigin::Local).unwrap();
+    let inv = registry
+        .admit(&read_spec.call(), CallOrigin::Local)
+        .unwrap();
     let bytes = inv
         .input_budget()
         .encode(
@@ -518,6 +612,7 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
                 session_id: s1.as_str().into(),
                 header_key: header_key.clone(),
                 path: "notes.txt".into(),
+                expected_workspace_id: None,
             },
             read_spec.maximum_request_bytes,
         )
@@ -530,7 +625,9 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
     assert!(!parsed.truncated);
 
     // >64 KiB multi-byte UTF-8 truncation at valid char boundary
-    let inv_big = registry.admit(&read_spec.call(), CallOrigin::Local).unwrap();
+    let inv_big = registry
+        .admit(&read_spec.call(), CallOrigin::Local)
+        .unwrap();
     let bytes_big = inv_big
         .input_budget()
         .encode(
@@ -538,6 +635,7 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
                 session_id: s1.as_str().into(),
                 header_key: header_key.clone(),
                 path: "big.txt".into(),
+                expected_workspace_id: None,
             },
             read_spec.maximum_request_bytes,
         )
@@ -552,7 +650,9 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
     assert_eq!(parsed_big.text.len() % 3, 0);
 
     // Traversal `../notes.txt` rejected
-    let inv_trav = registry.admit(&read_spec.call(), CallOrigin::Local).unwrap();
+    let inv_trav = registry
+        .admit(&read_spec.call(), CallOrigin::Local)
+        .unwrap();
     let bytes_trav = inv_trav
         .input_budget()
         .encode(
@@ -560,6 +660,7 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
                 session_id: s1.as_str().into(),
                 header_key: header_key.clone(),
                 path: "../notes.txt".into(),
+                expected_workspace_id: None,
             },
             read_spec.maximum_request_bytes,
         )
@@ -573,7 +674,9 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
     // Symlink rejected
     #[cfg(unix)]
     {
-        let inv_sym = registry.admit(&read_spec.call(), CallOrigin::Local).unwrap();
+        let inv_sym = registry
+            .admit(&read_spec.call(), CallOrigin::Local)
+            .unwrap();
         let bytes_sym = inv_sym
             .input_budget()
             .encode(
@@ -581,6 +684,7 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
                     session_id: s1.as_str().into(),
                     header_key: header_key.clone(),
                     path: "escape_link.txt".into(),
+                    expected_workspace_id: None,
                 },
                 read_spec.maximum_request_bytes,
             )

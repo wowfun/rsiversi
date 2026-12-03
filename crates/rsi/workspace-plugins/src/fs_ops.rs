@@ -8,8 +8,8 @@ use rsi_ui_protocol::UiView;
 use rsi_workspace_plugins_api::{
     MAXIMUM_DISCOVERED_PLUGINS, MAXIMUM_FILES_PER_PLUGIN, MAXIMUM_PLUGIN_JSON_BYTES,
     MAXIMUM_PLUGIN_MODULE_JS_BYTES, MAXIMUM_PLUGIN_STYLE_CSS_BYTES, MAXIMUM_PLUGIN_VIEW_BYTES,
-    MAXIMUM_SCAN_TOTAL_BYTES, WorkspacePluginDomainError, WorkspacePluginKind,
-    WorkspacePluginManifest, compute_closure_sha256, plugin_id_valid,
+    MAXIMUM_SCAN_TOTAL_BYTES, MAXIMUM_VISITED_PLUGIN_DENTRIES, WorkspacePluginDomainError,
+    WorkspacePluginKind, WorkspacePluginManifest, compute_closure_sha256, plugin_id_valid,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -104,9 +104,6 @@ fn read_bounded_regular_file(
 }
 
 /// Single-read no-follow reader for `<plugin_id>/` inside an already opened `.rsi/plugins` directory.
-/// Validates `plugin.json` (`<= 64 KiB`) BEFORE reading payload files, rejects symlinks, subdirectories,
-/// dot-files, and undeclared extra files, computes `ContentSha256`, and constructs `SurfacePayload`
-/// directly from those exact in-memory buffers without re-reading disk.
 pub(crate) fn read_single_plugin_from_handle(
     plugins_dir: &Directory,
     plugin_id: &str,
@@ -137,7 +134,17 @@ pub(crate) fn read_single_plugin_from_handle(
                 )
             }
         })?;
+    read_plugin_from_dir_handle(&plugin_dir, plugin_id, scan_budget_remaining)
+}
 
+/// Validates `plugin.json` (`<= 128 KiB`) BEFORE reading payload files, rejects symlinks, subdirectories,
+/// dot-files, and undeclared extra files, computes `ContentSha256`, and constructs `SurfacePayload`
+/// directly from those exact in-memory buffers without re-reading disk.
+pub(crate) fn read_plugin_from_dir_handle(
+    plugin_dir: &Directory,
+    plugin_id: &str,
+    scan_budget_remaining: &mut usize,
+) -> Result<VerifiedDiskPlugin, WorkspacePluginDomainError> {
     let mut observed_files = BTreeSet::new();
     for entry_res in plugin_dir
         .entries()
@@ -280,9 +287,8 @@ pub(crate) fn read_single_plugin_from_handle(
                 MAXIMUM_PLUGIN_MODULE_JS_BYTES,
                 scan_budget_remaining,
             )?;
-            let module_js = String::from_utf8(raw_js.clone()).map_err(|_| {
-                domain_err("invalid_utf8", "index.js must be valid UTF-8", None)
-            })?;
+            let module_js = String::from_utf8(raw_js.clone())
+                .map_err(|_| domain_err("invalid_utf8", "index.js must be valid UTF-8", None))?;
             let style_css = if manifest.style.as_deref() == Some("style.css") {
                 let raw_css = read_bounded_regular_file(
                     &plugin_dir,
@@ -318,10 +324,8 @@ pub(crate) fn read_single_plugin_from_handle(
         }
     };
 
-    let sorted_slices: Vec<(&str, &[u8])> = file_map
-        .iter()
-        .map(|(k, v)| (*k, v.as_slice()))
-        .collect();
+    let sorted_slices: Vec<(&str, &[u8])> =
+        file_map.iter().map(|(k, v)| (*k, v.as_slice())).collect();
     let content_sha256 = compute_closure_sha256(&raw_plugin_json, manifest.kind, &sorted_slices);
 
     Ok(VerifiedDiskPlugin {
@@ -378,11 +382,84 @@ pub(crate) fn open_existing_plugins_dir(
     }
 }
 
-/// Lists candidate `<plugin_id>` directory names inside `.rsi/plugins`, ignoring all dot-prefixed entries.
+/// Restores any `.backup-<plugin_id>` left behind if a prior overwrite crashed between
+/// moving `<plugin_id>` aside and renaming `.tmp-stage-<nonce>` into place (`R3`).
+pub(crate) fn recover_interrupted_backups(
+    plugins_dir: &Directory,
+) -> Result<(), WorkspacePluginDomainError> {
+    let mut backups = Vec::new();
+    let mut visited = 0_usize;
+    for entry_res in plugins_dir
+        .entries()
+        .map_err(|e| domain_err("io_error", format!("enumerate .rsi/plugins: {e}"), None))?
+    {
+        visited += 1;
+        if visited > MAXIMUM_VISITED_PLUGIN_DENTRIES {
+            break;
+        }
+        let entry = entry_res
+            .map_err(|e| domain_err("io_error", format!("dir entry .rsi/plugins: {e}"), None))?;
+        let os_name = entry.file_name();
+        let Some(name) = os_name.to_str() else {
+            continue;
+        };
+        if let Some(target_id) = name.strip_prefix(".backup-")
+            && plugin_id_valid(target_id)
+        {
+            backups.push((name.to_owned(), target_id.to_owned()));
+        }
+    }
+    if backups.is_empty() {
+        return Ok(());
+    }
+    let mut mutated = false;
+    for (backup_name, target_id) in backups {
+        match plugins_dir.child_kind(Path::new(&target_id)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                rename_directory_in_parent(plugins_dir, &backup_name, &target_id).map_err(
+                    |re| {
+                        domain_err(
+                            "io_error",
+                            format!(
+                                "restore interrupted backup `{backup_name}` -> `{target_id}`: {re}"
+                            ),
+                            None,
+                        )
+                    },
+                )?;
+                mutated = true;
+            }
+            Ok(EntryKind::Directory) => {
+                remove_child_tree_no_follow(plugins_dir, OsStr::new(&backup_name)).map_err(
+                    |re| {
+                        domain_err(
+                            "io_error",
+                            format!("clean completed backup `{backup_name}`: {re}"),
+                            None,
+                        )
+                    },
+                )?;
+                mutated = true;
+            }
+            _ => {}
+        }
+    }
+    if mutated {
+        plugins_dir.sync_all().map_err(|e| {
+            domain_err("io_error", format!("sync .rsi/plugins recovery: {e}"), None)
+        })?;
+    }
+    Ok(())
+}
+
+/// Lists candidate `<plugin_id>` directory names inside `.rsi/plugins`, ignoring dot-prefixed entries
+/// and bounding visited dentries to `MAXIMUM_VISITED_PLUGIN_DENTRIES` (`R36`).
 pub(crate) fn list_plugin_dir_candidates(
     plugins_dir: &Directory,
-) -> Result<Vec<(String, EntryKind)>, WorkspacePluginDomainError> {
+) -> Result<(Vec<(String, EntryKind)>, bool), WorkspacePluginDomainError> {
     let mut items = Vec::new();
+    let mut visited = 0_usize;
+    let mut truncated = false;
     for entry_res in plugins_dir
         .entries()
         .map_err(|e| domain_err("io_error", format!("enumerate .rsi/plugins: {e}"), None))?
@@ -390,23 +467,37 @@ pub(crate) fn list_plugin_dir_candidates(
         let entry = entry_res
             .map_err(|e| domain_err("io_error", format!("dir entry .rsi/plugins: {e}"), None))?;
         let os_name = entry.file_name();
-        let Some(name) = os_name.to_str().map(str::to_owned) else {
+        let Some(name_ref) = os_name.to_str() else {
+            visited += 1;
+            if visited > MAXIMUM_VISITED_PLUGIN_DENTRIES {
+                truncated = true;
+                break;
+            }
             continue;
         };
-        // Ignore `.`, `..`, `.stage-<nonce>`, `.git`, etc.!
-        if name.starts_with('.') {
+        if matches!(name_ref, "." | "..") {
+            continue;
+        }
+        visited += 1;
+        if visited > MAXIMUM_VISITED_PLUGIN_DENTRIES {
+            truncated = true;
+            break;
+        }
+        // Ignore `.tmp-stage-<nonce>`, `.backup-<id>`, `.git`, etc.!
+        if name_ref.starts_with('.') {
             continue;
         }
         let kind = entry
             .file_type()
-            .map_err(|e| domain_err("io_error", format!("stat `{name}`: {e}"), None))?;
-        items.push((name, kind));
+            .map_err(|e| domain_err("io_error", format!("stat `{name_ref}`: {e}"), None))?;
+        items.push((name_ref.to_owned(), kind));
     }
     items.sort_by(|a, b| a.0.cmp(&b.0));
     if items.len() > MAXIMUM_DISCOVERED_PLUGINS {
+        truncated = true;
         items.truncate(MAXIMUM_DISCOVERED_PLUGINS);
     }
-    Ok(items)
+    Ok((items, truncated))
 }
 
 fn ensure_child_directory_no_follow(
@@ -423,15 +514,20 @@ fn ensure_child_directory_no_follow(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             match create_directory_no_follow(parent, OsStr::new(name)) {
                 Ok(dir) => {
-                    let _ = parent.sync_all();
+                    parent.sync_all().map_err(|se| {
+                        domain_err(
+                            "io_error",
+                            format!("sync parent after mkdir `{name}`: {se}"),
+                            None,
+                        )
+                    })?;
                     Ok(dir)
                 }
                 Err(DirectoryCreationError::NotCreated(err))
                     if err.kind() == std::io::ErrorKind::AlreadyExists =>
                 {
-                    open_relative_directory_no_follow(parent, Path::new(name)).map_err(|e2| {
-                        domain_err("io_error", format!("open `{name}`: {e2}"), None)
-                    })
+                    open_relative_directory_no_follow(parent, Path::new(name))
+                        .map_err(|e2| domain_err("io_error", format!("open `{name}`: {e2}"), None))
                 }
                 Err(err) => Err(domain_err(
                     "io_error",
@@ -491,16 +587,23 @@ pub(crate) fn stage_and_publish_graduated_plugin(
     let rsi_dir = ensure_child_directory_no_follow(&root, ".rsi")?;
     let plugins_dir = ensure_child_directory_no_follow(&rsi_dir, "plugins")?;
 
-    // Reclaim any interrupted `.stage-*` directories left by a prior crash before rename!
+    // R3: First restore any interrupted `.backup-<id>` before sweeping abandoned `.tmp-stage-*` / `.stage-*` dirs!
+    recover_interrupted_backups(&plugins_dir)?;
+
+    let mut visited_sweep = 0_usize;
     for entry_res in plugins_dir
         .entries()
         .map_err(|e| domain_err("io_error", format!("enumerate .rsi/plugins: {e}"), None))?
     {
-        let entry = entry_res
-            .map_err(|e| domain_err("io_error", format!("dir entry: {e}"), None))?;
+        visited_sweep += 1;
+        if visited_sweep > MAXIMUM_VISITED_PLUGIN_DENTRIES {
+            break;
+        }
+        let entry =
+            entry_res.map_err(|e| domain_err("io_error", format!("dir entry: {e}"), None))?;
         let os_name = entry.file_name();
         if let Some(name) = os_name.to_str()
-            && name.starts_with(".stage-")
+            && (name.starts_with(".tmp-stage-") || name.starts_with(".stage-"))
         {
             let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(name));
         }
@@ -527,7 +630,9 @@ pub(crate) fn stage_and_publish_graduated_plugin(
     if exists && !overwrite {
         return Err(domain_err(
             "already_exists",
-            format!("workspace plugin `{plugin_id}` already exists (pass overwrite: true to replace)"),
+            format!(
+                "workspace plugin `{plugin_id}` already exists (pass overwrite: true to replace)"
+            ),
             None,
         ));
     }
@@ -536,7 +641,7 @@ pub(crate) fn stage_and_publish_graduated_plugin(
     getrandom::fill(&mut nonce_bytes)
         .map_err(|e| domain_err("io_error", format!("entropy failed: {e}"), None))?;
     let nonce_hex = hex::encode(nonce_bytes);
-    let stage_name = format!(".stage-{nonce_hex}");
+    let stage_name = format!(".tmp-stage-{nonce_hex}");
 
     let stage_dir = create_directory_no_follow(&plugins_dir, OsStr::new(&stage_name))
         .map_err(|e| domain_err("io_error", format!("create `{stage_name}`: {e}"), None))?;
@@ -612,29 +717,32 @@ pub(crate) fn stage_and_publish_graduated_plugin(
         all_files.insert(name, bytes);
     }
 
-    let write_res = (|| -> Result<(), WorkspacePluginDomainError> {
+    let write_and_verify_res = (|| -> Result<VerifiedDiskPlugin, WorkspacePluginDomainError> {
         for (name, bytes) in &all_files {
             write_stage_file(name, bytes)?;
         }
         stage_dir
             .sync_all()
-            .map_err(|e| domain_err("io_error", format!("sync stage dir: {e}"), None))
+            .map_err(|e| domain_err("io_error", format!("sync stage dir: {e}"), None))?;
+        // R21: Validate staged directory through the exact reader path BEFORE renaming into `<plugin_id>`!
+        let mut verify_budget = MAXIMUM_SCAN_TOTAL_BYTES;
+        read_plugin_from_dir_handle(&stage_dir, plugin_id, &mut verify_budget)
     })();
     drop(stage_dir);
-    if let Err(err) = write_res {
-        let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&stage_name));
-        return Err(err);
-    }
-
-    let sorted_slices: Vec<(&str, &[u8])> = all_files
-        .iter()
-        .map(|(k, v)| (*k, v.as_slice()))
-        .collect();
-    let content_sha256 =
-        compute_closure_sha256(&plugin_json_bytes, manifest.kind, &sorted_slices);
+    let verified = match write_and_verify_res {
+        Ok(v) => v,
+        Err(err) => {
+            let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&stage_name));
+            return Err(err);
+        }
+    };
+    let content_sha256 = verified.content_sha256;
 
     if exists {
-        let backup_name = format!(".stage-prev-{nonce_hex}");
+        // R3: `.backup-<plugin_id>` is never swept blindly; if interrupted before `<plugin_id>` is renamed in,
+        // `recover_interrupted_backups` restores `.backup-<plugin_id>` -> `<plugin_id>`!
+        let backup_name = format!(".backup-{plugin_id}");
+        let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&backup_name));
         rename_directory_in_parent(&plugins_dir, plugin_id, &backup_name).map_err(|e| {
             let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&stage_name));
             domain_err(
@@ -645,6 +753,7 @@ pub(crate) fn stage_and_publish_graduated_plugin(
         })?;
         if let Err(e) = rename_directory_in_parent(&plugins_dir, &stage_name, plugin_id) {
             let _ = rename_directory_in_parent(&plugins_dir, &backup_name, plugin_id);
+            let _ = plugins_dir.sync_all();
             let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&stage_name));
             return Err(domain_err(
                 "io_error",
@@ -652,8 +761,27 @@ pub(crate) fn stage_and_publish_graduated_plugin(
                 None,
             ));
         }
-        let _ = plugins_dir.sync_all();
-        let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&backup_name));
+        plugins_dir.sync_all().map_err(|e| {
+            domain_err(
+                "io_error",
+                format!("sync `.rsi/plugins` after publish: {e}"),
+                None,
+            )
+        })?;
+        remove_child_tree_no_follow(&plugins_dir, OsStr::new(&backup_name)).map_err(|e| {
+            domain_err(
+                "io_error",
+                format!("remove superseded backup `{backup_name}`: {e}"),
+                None,
+            )
+        })?;
+        plugins_dir.sync_all().map_err(|e| {
+            domain_err(
+                "io_error",
+                format!("sync `.rsi/plugins` after backup cleanup: {e}"),
+                None,
+            )
+        })?;
     } else if let Err(e) = rename_directory_in_parent(&plugins_dir, &stage_name, plugin_id) {
         let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&stage_name));
         let code = if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -667,9 +795,14 @@ pub(crate) fn stage_and_publish_graduated_plugin(
             None,
         ));
     } else {
-        let _ = plugins_dir.sync_all();
+        plugins_dir.sync_all().map_err(|e| {
+            domain_err(
+                "io_error",
+                format!("sync `.rsi/plugins` after publish: {e}"),
+                None,
+            )
+        })?;
     }
 
-    let _ = MAXIMUM_SCAN_TOTAL_BYTES;
-    Ok((content_sha256, manifest.capabilities))
+    Ok((content_sha256, verified.manifest.capabilities))
 }

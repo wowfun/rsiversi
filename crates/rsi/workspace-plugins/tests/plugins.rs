@@ -1,8 +1,7 @@
 #![allow(clippy::too_many_lines)]
 
-use rsi_agent_session_protocol::{
-    AgentPresetId, FrozenAgentSettings, SessionHeader, SessionId,
-};
+use futures_util::StreamExt as _;
+use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings, SessionHeader, SessionId};
 use rsi_api::ApiRegistry;
 use rsi_api_protocol::{
     ApiDispatch as _, ApiError, ApiOutput, AuthenticatedDevice, CallOrigin, DeviceId,
@@ -26,13 +25,14 @@ use rsi_settings_protocol::{
 };
 use rsi_ui_protocol::{UiElement, UiView};
 use rsi_workspace_plugins::{
-    GraduateSurfaceReceipt, GraduateSurfaceRequest, ListWorkspacePluginsRequest,
-    LoadWorkspacePluginRequest, LoadedWorkspacePlugin, SetWorkspacePluginApprovalRequest,
-    WorkspacePluginDomainError, WorkspacePluginOwnerPolicy, WorkspacePlugins,
-    WorkspacePluginsApi, WorkspacePluginsListReply, settings_spec,
+    ConfigurationAdmission, GraduateSurfaceReceipt, GraduateSurfaceRequest,
+    ListWorkspacePluginsRequest, LoadWorkspacePluginRequest, LoadedWorkspacePlugin,
+    PluginApprovalState, SetWorkspacePluginApprovalRequest, WorkspacePluginApprovalReceipt,
+    WorkspacePluginDomainError, WorkspacePlugins, WorkspacePluginsApi, WorkspacePluginsListReply,
+    settings_spec,
 };
 use rsi_workspace_plugins_api::{
-    graduate_operation, list_operation, load_operation, set_approval_operation,
+    graduate_operation, list_operation, load_operation, observe_operation, set_approval_operation,
 };
 use rsi_workspace_protocol::{
     ExecutionCoordinates, WorkspaceCursor, WorkspaceDisplayOrder, WorkspaceError, WorkspaceId,
@@ -48,18 +48,33 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
-struct StubOwnerPolicy {
+struct StubOwnerAdmission {
     owner_devices: BTreeSet<DeviceId>,
+    total_leases_acquired: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-impl WorkspacePluginOwnerPolicy for StubOwnerPolicy {
-    fn admit_owner(&self, origin: &CallOrigin) -> rsi_api_protocol::Result<()> {
+struct TrackedLeaseGuard(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for TrackedLeaseGuard {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+impl ConfigurationAdmission for StubOwnerAdmission {
+    fn admit_owner(
+        &self,
+        origin: &CallOrigin,
+    ) -> rsi_api_protocol::Result<Box<dyn std::any::Any + Send + Sync>> {
         match origin {
-            CallOrigin::Local => Ok(()),
+            CallOrigin::Local => Ok(Box::new(TrackedLeaseGuard(Arc::clone(
+                &self.total_leases_acquired,
+            )))),
             CallOrigin::Device(dev)
                 if !dev.revoked.is_cancelled() && self.owner_devices.contains(&dev.id) =>
             {
-                Ok(())
+                Ok(Box::new(TrackedLeaseGuard(Arc::clone(
+                    &self.total_leases_acquired,
+                ))))
             }
             CallOrigin::Device(_) => Err(ApiError::Unauthorized),
         }
@@ -158,10 +173,7 @@ impl WorkspaceRegistry for StubWorkspaceRegistry {
         Err(WorkspaceError::Capacity)
     }
 
-    async fn delete_registration(
-        &self,
-        _id: &WorkspaceId,
-    ) -> rsi_workspace_protocol::Result<bool> {
+    async fn delete_registration(&self, _id: &WorkspaceId) -> rsi_workspace_protocol::Result<bool> {
         Ok(false)
     }
 }
@@ -182,8 +194,11 @@ impl WorkspaceIngress for StubWorkspaceIngress {
         _origin: CallOrigin,
         path: &Path,
     ) -> rsi_workspace_protocol::Result<ExecutionCoordinates> {
-        ExecutionCoordinates::new(ExecutionLocation::Local, path.to_string_lossy().into_owned())
-            .map_err(|e| WorkspaceError::InvalidInput(e.to_string()))
+        ExecutionCoordinates::new(
+            ExecutionLocation::Local,
+            path.to_string_lossy().into_owned(),
+        )
+        .map_err(|e| WorkspaceError::InvalidInput(e.to_string()))
     }
 
     async fn register_local(
@@ -238,7 +253,11 @@ impl StubSessionReads {
         .unwrap();
         self.headers.lock().unwrap().insert(
             session_id.clone(),
-            (header_key.into(), header, Arc::new(SessionLifecycle::default())),
+            (
+                header_key.into(),
+                header,
+                Arc::new(SessionLifecycle::default()),
+            ),
         );
     }
 }
@@ -327,9 +346,7 @@ impl PluginFactory for DurableTestSettingsProvider {
     }
 }
 
-async fn boot_settings_runtime(
-    provider_factory: Arc<DurableTestSettingsProvider>,
-) -> Runtime {
+async fn boot_settings_runtime(provider_factory: Arc<DurableTestSettingsProvider>) -> Runtime {
     let runtime = Runtime::default();
     for (name, factory) in [
         ("provider", provider_factory as Arc<dyn PluginFactory>),
@@ -360,7 +377,7 @@ async fn invoke_op<Req: serde::Serialize>(
 
 #[tokio::test]
 async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_and_restart_roundtrip()
-{
+ {
     let ws_temp = tempfile::tempdir().unwrap();
     let ws_canonical = ws_temp.path().canonicalize().unwrap();
     let ws_str = ws_canonical.to_str().unwrap().to_owned();
@@ -377,8 +394,10 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let owner1 = Arc::new(WorkspacePlugins::new(settings_reg1.scope));
 
     let owner_dev_id = DeviceId::from_bytes([1; 16]);
-    let owner_policy: Arc<dyn WorkspacePluginOwnerPolicy> = Arc::new(StubOwnerPolicy {
+    let lease_completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let owner_policy: Arc<dyn ConfigurationAdmission> = Arc::new(StubOwnerAdmission {
         owner_devices: BTreeSet::from([owner_dev_id.clone()]),
+        total_leases_acquired: Arc::clone(&lease_completions),
     });
     let ws_ingress: Arc<dyn WorkspaceIngress> = Arc::new(StubWorkspaceIngress {
         registry: StubWorkspaceRegistry::new(ws_rec.clone()),
@@ -389,7 +408,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let header_key = "d".repeat(64);
     reads.insert_local(&s1, &header_key, &ws_str);
 
-    surfaces
+    let sbx_mount = surfaces
         .mount(
             &s1,
             None,
@@ -400,7 +419,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
                     title: "Graduated Chart".into(),
                     module_js: "export function render(root) { root.textContent = 'v100'; }".into(),
                     style_css: Some("#sandbox-root { font-weight: 600; }".into()),
-                    props: json!({ "limit": 10 }),
+                    props: json!({ "limit": 10, "largeBlob": "p".repeat(55 * 1024) }),
                     capabilities: vec![
                         SandboxCapability::PrefillPrompt,
                         SandboxCapability::WorkspaceReadText,
@@ -410,7 +429,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         )
         .unwrap();
 
-    surfaces
+    let decl_mount = surfaces
         .mount(
             &s1,
             None,
@@ -443,9 +462,10 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         .unwrap();
 
     let execution = Execution::native(tokio::runtime::Handle::current());
-    let registry1 = ApiRegistry::new(execution);
+    let registry1 = ApiRegistry::new(execution.clone());
     let api1 = WorkspacePluginsApi::register(
         &registry1,
+        execution,
         owner1,
         owner_policy.clone(),
         ws_ingress.clone(),
@@ -470,8 +490,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         },
     )
     .await
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected reply");
     };
     let list0: WorkspacePluginsListReply =
@@ -492,6 +511,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         session_id: s1.as_str().into(),
         header_key: header_key.clone(),
         surface_id: "live_sbx".into(),
+        expected_revision: sbx_mount.revision,
         plugin_id: "latency_chart".into(),
         overwrite: false,
     };
@@ -508,10 +528,29 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
             plugin_id: "latency_chart".into(),
             expected_content_sha256: "a".repeat(64),
             enabled: true,
+            remove: false,
         },
     )
     .await;
     assert!(matches!(res_unauth_app, Err(ApiError::Unauthorized)));
+
+    // R5: Stale `expected_revision` fails closed with `stale_surface_revision` before touching disk!
+    let Err(ApiError::Domain(stale_grad_bytes)) = invoke_op(
+        &registry1,
+        &grad_spec,
+        CallOrigin::Local,
+        &GraduateSurfaceRequest {
+            expected_revision: sbx_mount.revision + 99,
+            ..grad_req.clone()
+        },
+    )
+    .await
+    else {
+        panic!("expected stale_surface_revision domain error");
+    };
+    let stale_grad_err: WorkspacePluginDomainError =
+        serde_json::from_slice(stale_grad_bytes.as_bytes()).unwrap();
+    assert_eq!(stale_grad_err.code, "stale_surface_revision");
 
     // 3. Rapid concurrent double-click graduation (`overwrite: false`) by `browser_owner` device serializes cleanly!
     let browser_owner = CallOrigin::Device(AuthenticatedDevice {
@@ -544,6 +583,10 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         !stale_stage.exists(),
         "interrupted .stage-* tree must be reclaimed"
     );
+    assert!(
+        lease_completions.load(std::sync::atomic::Ordering::Acquire) >= 3,
+        "R6: ConfigurationLease must be acquired and retained through completion"
+    );
 
     // Also graduate declarative surface!
     let decl_grad = invoke_op(
@@ -554,6 +597,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
             session_id: s1.as_str().into(),
             header_key: header_key.clone(),
             surface_id: "live_decl".into(),
+            expected_revision: decl_mount.revision,
             plugin_id: "release_checklist".into(),
             overwrite: false,
         },
@@ -566,7 +610,39 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let _decl_receipt: GraduateSurfaceReceipt =
         serde_json::from_slice(decl_rep.json.as_bytes()).unwrap();
 
-    // 4. `load/1` serves exact verified payload!
+    // S2 + R21: `list/1` returns inline `loaded` payloads directly for `Approved` plugins (including ~55 KiB props -> >55 KiB plugin.json)!
+    let ApiOutput::Reply(rep_list_approved) = invoke_op(
+        &registry1,
+        &list_spec,
+        CallOrigin::Local,
+        &ListWorkspacePluginsRequest {
+            workspace_id: ws_id.clone(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected list reply");
+    };
+    let list_approved: WorkspacePluginsListReply =
+        serde_json::from_slice(rep_list_approved.json.as_bytes()).unwrap();
+    assert_eq!(list_approved.plugins.len(), 2);
+    for p in &list_approved.plugins {
+        assert_eq!(p.approval_state, PluginApprovalState::Approved);
+        assert!(
+            p.loaded.is_some(),
+            "S2: Approved plugin `{}` must carry verified inline loaded payload from single-read scan",
+            p.plugin_id
+        );
+    }
+
+    // R3: Simulate crash mid-overwrite (`latency_chart` renamed to `.backup-latency_chart` before new stage landed):
+    // `load/1` (and `list/1` / `graduate/1`) MUST restore `.backup-latency_chart -> latency_chart` instead of losing it!
+    let live_dir_path = ws_canonical.join(".rsi/plugins/latency_chart");
+    let backup_dir_path = ws_canonical.join(".rsi/plugins/.backup-latency_chart");
+    std::fs::rename(&live_dir_path, &backup_dir_path).unwrap();
+    assert!(!live_dir_path.exists());
+
+    // 4. `load/1` restores interrupted `.backup-latency_chart` and serves exact verified payload!
     let load_spec = load_operation();
     let ApiOutput::Reply(loaded_rep) = invoke_op(
         &registry1,
@@ -578,10 +654,13 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         },
     )
     .await
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected loaded reply");
     };
+    assert!(
+        live_dir_path.exists() && !backup_dir_path.exists(),
+        "R3: interrupted .backup-latency_chart must be automatically restored to latency_chart"
+    );
     let loaded_chart: LoadedWorkspacePlugin =
         serde_json::from_slice(loaded_rep.json.as_bytes()).unwrap();
     assert_eq!(loaded_chart.content_sha256, ok_receipts[0].content_sha256);
@@ -609,7 +688,10 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         f.set_modified(orig_mtime).unwrap();
     }
     assert_eq!(
-        std::fs::metadata(&index_js_path).unwrap().modified().unwrap(),
+        std::fs::metadata(&index_js_path)
+            .unwrap()
+            .modified()
+            .unwrap(),
         orig_mtime
     );
 
@@ -633,6 +715,37 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     assert_ne!(drifted_sha, ok_receipts[0].content_sha256);
 
     // Owner explicitly approves `drifted_sha` -> `load/1` succeeds again!
+    // R19: Also subscribe a second client to `workspace-plugins/observe/1` and verify live approval & disable propagation!
+    let obs_spec = observe_operation();
+    let ApiOutput::Stream(mut obs_stream) = invoke_op(
+        &registry1,
+        &obs_spec,
+        CallOrigin::Local,
+        &ListWorkspacePluginsRequest {
+            workspace_id: ws_id.clone(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected observe stream");
+    };
+    let obs_init_msg = tokio::time::timeout(std::time::Duration::from_secs(2), obs_stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let obs_init: WorkspacePluginsListReply =
+        serde_json::from_slice(obs_init_msg.json.as_bytes()).unwrap();
+    assert_eq!(
+        obs_init
+            .plugins
+            .iter()
+            .find(|p| p.plugin_id == "latency_chart")
+            .unwrap()
+            .approval_state,
+        PluginApprovalState::ApprovalRequired
+    );
+
     invoke_op(
         &registry1,
         &approve_spec,
@@ -642,10 +755,49 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
             plugin_id: "latency_chart".into(),
             expected_content_sha256: drifted_sha.clone(),
             enabled: true,
+            remove: false,
         },
     )
     .await
     .unwrap();
+
+    let obs_approved_msg =
+        tokio::time::timeout(std::time::Duration::from_secs(2), obs_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    let obs_approved: WorkspacePluginsListReply =
+        serde_json::from_slice(obs_approved_msg.json.as_bytes()).unwrap();
+    let obs_chart = obs_approved
+        .plugins
+        .iter()
+        .find(|p| p.plugin_id == "latency_chart")
+        .unwrap();
+    assert_eq!(obs_chart.approval_state, PluginApprovalState::Approved);
+    assert!(obs_chart.loaded.is_some());
+
+    // Remove/forget approval record for `release_checklist`, then verify `removed: true`!
+    let ApiOutput::Reply(rem_rep) = invoke_op(
+        &registry1,
+        &approve_spec,
+        CallOrigin::Local,
+        &SetWorkspacePluginApprovalRequest {
+            workspace_id: ws_id.clone(),
+            plugin_id: "release_checklist".into(),
+            expected_content_sha256: String::new(),
+            enabled: false,
+            remove: true,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected remove receipt");
+    };
+    let rem_receipt: WorkspacePluginApprovalReceipt =
+        serde_json::from_slice(rem_rep.json.as_bytes()).unwrap();
+    assert!(rem_receipt.removed);
+    drop(obs_stream);
 
     // 6. Shut down Host and cold-start a fresh Host instance on the same Settings provider & workspace:
     //    approved plugins remain intact and load cleanly with zero live SessionSurfaces!
@@ -658,9 +810,11 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let settings2 = runtime2.root().lookup_local::<SettingsContract>().unwrap();
     let settings_reg2 = settings2.register(settings_spec()).unwrap();
     let owner2 = Arc::new(WorkspacePlugins::new(settings_reg2.scope));
-    let registry2 = ApiRegistry::new(Execution::native(tokio::runtime::Handle::current()));
+    let exec2 = Execution::native(tokio::runtime::Handle::current());
+    let registry2 = ApiRegistry::new(exec2.clone());
     let api2 = WorkspacePluginsApi::register(
         &registry2,
+        exec2,
         owner2,
         owner_policy,
         ws_ingress,
@@ -679,8 +833,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         },
     )
     .await
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected loaded reply after restart");
     };
     let restarted_chart: LoadedWorkspacePlugin =

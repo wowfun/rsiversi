@@ -33,11 +33,15 @@ scope (excluded from Plan-mode `DEFAULT_ALLOWED_TOOLS`):
 - `ui_mount` returns `{ surface_id, revision, published: true, attached_observers }`,
   explicitly distinguishing Host memory publication (`published: true`) from
   client DOM attachment (`attached_observers`). Exact `(SessionId, EffectId)`
-  replays return the cached receipt without incrementing `revision`; subsequent
-  mounts on the same `surface_id` replace in place and increment `revision`.
+  replays are checked before `ByteBudget` reservation and return the cached
+  receipt without incrementing `revision`; subsequent mounts allocate a strictly
+  monotonic Host-wide `revision` (never resetting on unmount or idle pruning) and
+  update `watch` snapshots via `send_replace` even with zero active observers.
 - `ui_unmount` accepts an optional `expected_revision`; a mismatch fails with
   `stale_surface_revision` and retains the newer surface.
-- Session retirement/purge drops all surfaces for that `SessionId` and releases
-  its `ByteBudget` reservation immediately; Session forks start empty; client
-  detach/reattach re-observes live Host surfaces; cold history reopen and Host
-  restarts never populate live `SessionSurfaces`.
+- Confirmed Session retirement/purge (`SessionRetirementCleanup`) drops all
+  surfaces for that `SessionId` and releases its `ByteBudget` reservation
+  immediately (tentative close exits active observer streams with `Unavailable`
+  without destroying retained state in case close is aborted); Session forks
+  start empty; client detach/reattach re-observes live Host surfaces; cold
+  history reopen and Host restarts never populate live `SessionSurfaces`.

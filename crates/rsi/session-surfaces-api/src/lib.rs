@@ -11,6 +11,7 @@ use rsi_ui_protocol::{
     MAXIMUM_INPUT_BYTES, MAXIMUM_MODEL_REFERENCES, MAXIMUM_VIEW_BYTES, UiElement, UiView, bounded,
     digest_valid, name_valid,
 };
+use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -197,8 +198,9 @@ impl MountSurfaceRequest {
                         "sandbox_esm style_css exceeds 64 KiB".into(),
                     ));
                 }
-                bounded(props, MAXIMUM_SANDBOX_PROPS_BYTES)
-                    .map_err(|e| ValidationError(format!("sandbox_esm props exceed 64 KiB: {e}")))?;
+                bounded(props, MAXIMUM_SANDBOX_PROPS_BYTES).map_err(|e| {
+                    ValidationError(format!("sandbox_esm props exceed 64 KiB: {e}"))
+                })?;
                 let mut seen = BTreeSet::new();
                 for cap in capabilities {
                     if !seen.insert(*cap) {
@@ -361,6 +363,9 @@ pub struct ReadWorkspaceTextRequest {
     pub header_key: String,
     /// Relative workspace file path (no leading `/`, `..`, or symlink traversal).
     pub path: String,
+    /// Optional workspace fence supplied by graduated workspace plugins to reject cross-workspace reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_workspace_id: Option<WorkspaceId>,
 }
 
 impl ReadWorkspaceTextRequest {
@@ -406,7 +411,11 @@ pub struct SurfaceDomainError {
 
 /// Registered wire operations for `rsi-session-surfaces-api` v1.
 pub fn operations() -> [OperationSpec; 3] {
-    [get_operation(), observe_operation(), read_workspace_text_operation()]
+    [
+        get_operation(),
+        observe_operation(),
+        read_workspace_text_operation(),
+    ]
 }
 
 /// Finite `session-surfaces/get/1` operation descriptor.

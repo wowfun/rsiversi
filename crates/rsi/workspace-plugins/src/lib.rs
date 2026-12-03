@@ -7,7 +7,7 @@
 mod api;
 mod fs_ops;
 
-pub use api::{WorkspacePluginOwnerPolicy, WorkspacePluginsApi, WorkspacePluginsFactory};
+pub use api::{ConfigurationAdmission, WorkspacePluginsApi, WorkspacePluginsFactory};
 
 use rsi_files_native_fs::EntryKind;
 use rsi_session_surfaces_api::{PublishedSurface, SandboxCapability, SurfaceSlot};
@@ -16,10 +16,11 @@ use rsi_ui_protocol::digest_valid;
 pub use rsi_workspace_plugins_api::{
     DiscoveredWorkspacePlugin, GraduateSurfaceReceipt, GraduateSurfaceRequest,
     ListWorkspacePluginsRequest, LoadWorkspacePluginRequest, LoadedWorkspacePlugin,
-    MAXIMUM_DISCOVERED_PLUGINS, MAXIMUM_FILES_PER_PLUGIN, MAXIMUM_SCAN_TOTAL_BYTES,
-    PluginApprovalState, SetWorkspacePluginApprovalRequest, WorkspacePluginApprovalReceipt,
-    WorkspacePluginDomainError, WorkspacePluginKind, WorkspacePluginManifest,
-    WorkspacePluginsListReply, compute_closure_sha256, plugin_id_valid,
+    MAXIMUM_DISCOVERED_PLUGINS, MAXIMUM_FILES_PER_PLUGIN, MAXIMUM_LIST_RESPONSE_BYTES,
+    MAXIMUM_SCAN_TOTAL_BYTES, MAXIMUM_VISITED_PLUGIN_DENTRIES, PluginApprovalState,
+    SetWorkspacePluginApprovalRequest, WorkspacePluginApprovalReceipt, WorkspacePluginDomainError,
+    WorkspacePluginKind, WorkspacePluginManifest, WorkspacePluginsListReply,
+    compute_closure_sha256, plugin_id_valid,
 };
 use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
+use tokio::sync::watch;
 
 /// Registered Settings namespace owning workspace plugin content-hash approvals.
 pub const NAMESPACE: &str = "rsi.workspace-plugins";
@@ -151,6 +153,7 @@ pub fn settings_spec() -> SettingsSpec {
 pub struct WorkspacePlugins {
     settings_scope: Arc<dyn SettingsScope>,
     workspace_locks: Mutex<BTreeMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>,
+    change_tx: watch::Sender<u64>,
 }
 
 impl WorkspacePlugins {
@@ -160,7 +163,20 @@ impl WorkspacePlugins {
         Self {
             settings_scope,
             workspace_locks: Mutex::new(BTreeMap::new()),
+            change_tx: watch::channel(0).0,
         }
+    }
+
+    /// Subscribes to instant mutation notifications (`set-approval/1` and `graduate/1`).
+    #[must_use]
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.change_tx.subscribe()
+    }
+
+    /// Current `rsi.workspace-plugins` Settings namespace revision, if readable.
+    #[must_use]
+    pub fn settings_revision(&self) -> Option<u64> {
+        self.settings_scope.get().ok().map(|s| s.revision)
     }
 
     fn workspace_graduation_lock(&self, workspace_id: &WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
@@ -168,6 +184,9 @@ impl WorkspacePlugins {
             .workspace_locks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= 256 && !map.contains_key(workspace_id) {
+            map.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
         Arc::clone(
             map.entry(workspace_id.clone())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
@@ -194,27 +213,36 @@ impl WorkspacePlugins {
         &self,
         workspace_id: &WorkspaceId,
         plugin_id: &str,
-        entry: ApprovedPluginEntry,
+        entry: Option<ApprovedPluginEntry>,
     ) -> Result<(), WorkspacePluginDomainError> {
         let key = approval_key(workspace_id, plugin_id);
         for _attempt in 0..8 {
-            let (ver, raw_opt) =
-                self.settings_scope
-                    .user_value(None)
-                    .await
-                    .map_err(|e| WorkspacePluginDomainError {
-                        code: "settings_unavailable".into(),
-                        message: e.to_string(),
-                        content_sha256: None,
-                    })?;
+            let (ver, raw_opt) = self.settings_scope.user_value(None).await.map_err(|e| {
+                WorkspacePluginDomainError {
+                    code: "settings_unavailable".into(),
+                    message: e.to_string(),
+                    content_sha256: None,
+                }
+            })?;
             let mut section: WorkspacePluginsSettings = match raw_opt {
                 Some(v) => serde_json::from_value(v).unwrap_or_default(),
                 None => WorkspacePluginsSettings::default(),
             };
-            section.approvals.insert(key.clone(), entry.clone());
+            match &entry {
+                Some(next_entry) => {
+                    section.approvals.insert(key.clone(), next_entry.clone());
+                }
+                None => {
+                    section.approvals.remove(&key);
+                }
+            }
             let next_val = serde_json::to_value(&section).expect("serializable approvals");
             match self.settings_scope.replace(ver.revision, next_val).await {
-                Ok(_) => return Ok(()),
+                Ok(_) => {
+                    let next_seq = self.change_tx.borrow().wrapping_add(1);
+                    let _ = self.change_tx.send_replace(next_seq);
+                    return Ok(());
+                }
                 Err(SettingsError::Conflict { .. }) => continue,
                 Err(err) => {
                     return Err(WorkspacePluginDomainError {
@@ -232,7 +260,8 @@ impl WorkspacePlugins {
         })
     }
 
-    /// Inert bounded discovery of `<workspace_root>/.rsi/plugins/` (`<= 32` plugins, `<= 4 MiB` total scan bytes).
+    /// Inert bounded discovery of `<workspace_root>/.rsi/plugins/` (`<= 32` plugins, `<= 4 MiB` total scan bytes),
+    /// returning verified inline `loaded` payloads for `Approved` entries in the same single-read pass (`S2`).
     pub fn list_local_sync(
         &self,
         workspace_id: &WorkspaceId,
@@ -243,10 +272,12 @@ impl WorkspacePlugins {
             return Ok(WorkspacePluginsListReply {
                 workspace_id: workspace_id.clone(),
                 supported_location: true,
+                truncated: false,
                 plugins: Vec::new(),
             });
         };
-        let candidates = fs_ops::list_plugin_dir_candidates(&plugins_dir)?;
+        let _ = fs_ops::recover_interrupted_backups(&plugins_dir);
+        let (candidates, truncated) = fs_ops::list_plugin_dir_candidates(&plugins_dir)?;
         let mut scan_budget = MAXIMUM_SCAN_TOTAL_BYTES;
         let mut discovered = Vec::with_capacity(candidates.len());
 
@@ -265,6 +296,7 @@ impl WorkspacePlugins {
                     } else {
                         "invalid plugin directory identifier".into()
                     }),
+                    loaded: None,
                 });
                 continue;
             }
@@ -281,6 +313,15 @@ impl WorkspacePlugins {
                         }
                         _ => PluginApprovalState::ApprovalRequired,
                     };
+                    let loaded = (approval_state == PluginApprovalState::Approved).then(|| {
+                        LoadedWorkspacePlugin {
+                            workspace_id: workspace_id.clone(),
+                            plugin_id: name.clone(),
+                            content_sha256: verified.content_sha256.clone(),
+                            slot: verified.manifest.slot,
+                            payload: verified.payload,
+                        }
+                    });
                     discovered.push(DiscoveredWorkspacePlugin {
                         plugin_id: name,
                         title: verified.manifest.title,
@@ -290,6 +331,7 @@ impl WorkspacePlugins {
                         declared_capabilities: verified.manifest.capabilities,
                         approval_state,
                         diagnostic: None,
+                        loaded,
                     });
                 }
                 Err(err) => {
@@ -305,6 +347,7 @@ impl WorkspacePlugins {
                         declared_capabilities: Vec::new(),
                         approval_state: PluginApprovalState::Invalid,
                         diagnostic: Some(err.message),
+                        loaded: None,
                     });
                 }
             }
@@ -313,11 +356,12 @@ impl WorkspacePlugins {
         Ok(WorkspacePluginsListReply {
             workspace_id: workspace_id.clone(),
             supported_location: true,
+            truncated,
             plugins: discovered,
         })
     }
 
-    /// Delivery-time single-read verification (`P1-5`): opens `<plugin_id>` no-follow, reads all
+    /// Delivery-time single-read verification: opens `<plugin_id>` no-follow, reads all
     /// files into memory once, computes `ContentSha256`, verifies Settings approval, and returns
     /// those exact in-memory buffers without re-reading disk.
     pub fn load_verified_sync(
@@ -334,6 +378,7 @@ impl WorkspacePlugins {
                 content_sha256: None,
             });
         };
+        let _ = fs_ops::recover_interrupted_backups(&plugins_dir);
         let mut budget = MAXIMUM_SCAN_TOTAL_BYTES;
         let verified =
             fs_ops::read_single_plugin_from_handle(&plugins_dir, plugin_id, &mut budget)?;
@@ -366,13 +411,26 @@ impl WorkspacePlugins {
         }
     }
 
-    /// Verifies on-disk `ContentSha256` against `expected_content_sha256` (when enabling) and commits Settings CAS.
+    /// Verifies on-disk `ContentSha256` against `expected_content_sha256` (when enabling), or removes
+    /// the stored approval entry (`req.remove == true`), and commits Settings CAS.
     pub async fn set_approval(
         &self,
         workspace_id: &WorkspaceId,
         workspace_root: &Path,
         req: &SetWorkspacePluginApprovalRequest,
     ) -> Result<WorkspacePluginApprovalReceipt, WorkspacePluginDomainError> {
+        if req.remove {
+            self.mutate_approval(workspace_id, &req.plugin_id, None)
+                .await?;
+            return Ok(WorkspacePluginApprovalReceipt {
+                workspace_id: workspace_id.clone(),
+                plugin_id: req.plugin_id.clone(),
+                content_sha256: String::new(),
+                enabled: false,
+                removed: true,
+            });
+        }
+
         let root_buf = workspace_root.to_path_buf();
         let pid = req.plugin_id.clone();
         let expected_sha = req.expected_content_sha256.clone();
@@ -387,6 +445,7 @@ impl WorkspacePlugins {
                         content_sha256: None,
                     });
                 };
+                let _ = fs_ops::recover_interrupted_backups(&plugins_dir);
                 let mut budget = MAXIMUM_SCAN_TOTAL_BYTES;
                 fs_ops::read_single_plugin_from_handle(&plugins_dir, &pid, &mut budget)
             })
@@ -429,17 +488,18 @@ impl WorkspacePlugins {
         };
 
         let committed_sha = entry.content_sha256.clone();
-        self.mutate_approval(workspace_id, &req.plugin_id, entry)
+        self.mutate_approval(workspace_id, &req.plugin_id, Some(entry))
             .await?;
         Ok(WorkspacePluginApprovalReceipt {
             workspace_id: workspace_id.clone(),
             plugin_id: req.plugin_id.clone(),
             content_sha256: committed_sha,
             enabled,
+            removed: false,
         })
     }
 
-    /// Performs serialized two-phase graduation (`.stage-<nonce>` atomic publish + Settings CAS).
+    /// Performs serialized two-phase graduation (`.tmp-stage-<nonce>` atomic publish + Settings CAS).
     pub async fn graduate_surface(
         &self,
         workspace_id: &WorkspaceId,
@@ -467,11 +527,11 @@ impl WorkspacePlugins {
         self.mutate_approval(
             workspace_id,
             plugin_id,
-            ApprovedPluginEntry {
+            Some(ApprovedPluginEntry {
                 content_sha256: content_sha256.clone(),
                 capabilities,
                 enabled: true,
-            },
+            }),
         )
         .await?;
 

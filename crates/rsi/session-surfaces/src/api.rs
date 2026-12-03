@@ -7,12 +7,15 @@ use rsi_api_protocol::{
     ApiRegistration, ApiResponseCapacity, CallOrigin, Result, RetainedBytes,
 };
 use rsi_execution::{ExecutionLocation, ExecutionResolver, ExecutionResolverContract};
-use rsi_meta::{ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation,
+};
 use rsi_session_protocol::{SessionError, SessionReadContract, SessionReads, SessionTarget};
 use rsi_session_surfaces_api::{
     ReadWorkspaceTextReply, ReadWorkspaceTextRequest, SessionSurfacesTargetRequest,
     SurfaceDomainError, get_operation, observe_operation, read_workspace_text_operation,
 };
+use rsi_workspace_protocol::{WorkspaceIngress, WorkspaceIngressContract, WorkspaceKey};
 use std::{
     io::Read as _,
     path::{Component, Path},
@@ -31,6 +34,7 @@ struct ApiState {
     surfaces: Arc<SessionSurfaces>,
     reads: Arc<dyn SessionReads>,
     resolver: Option<Arc<dyn ExecutionResolver>>,
+    workspaces: Option<Arc<dyn WorkspaceIngress>>,
     execution: Execution,
     observer_slots: Arc<Semaphore>,
     tasks: TaskTracker,
@@ -53,10 +57,23 @@ impl SessionSurfacesApi {
         reads: Arc<dyn SessionReads>,
         resolver: Option<Arc<dyn ExecutionResolver>>,
     ) -> Result<Self> {
+        Self::register_with_workspaces(registrar, execution, surfaces, reads, resolver, None)
+    }
+
+    /// Registers `session-surfaces/get/1`, `observe/1`, and `read-workspace-text/1` with optional workspace verification.
+    pub fn register_with_workspaces(
+        registrar: &dyn ApiRegistrar,
+        execution: Execution,
+        surfaces: Arc<SessionSurfaces>,
+        reads: Arc<dyn SessionReads>,
+        resolver: Option<Arc<dyn ExecutionResolver>>,
+        workspaces: Option<Arc<dyn WorkspaceIngress>>,
+    ) -> Result<Self> {
         let state = Arc::new(ApiState {
             surfaces,
             reads,
             resolver,
+            workspaces,
             execution,
             observer_slots: Arc::new(Semaphore::new(MAXIMUM_CONCURRENT_OBSERVERS)),
             tasks: TaskTracker::new(),
@@ -156,8 +173,9 @@ impl ApiHandler for GetHandler {
             .acquire(context.origin, &target)
             .await
             .map_err(map_session_error)?;
+        // R23: Tentative `Closing` cancels `lease.is_retiring()` before purge is confirmed (and may reopen!).
+        // Confirmed retirement cleans up via `SessionRetirementCleanup`; read/observe handlers only exit with `Unavailable`.
         if lease.is_retiring() {
-            self.state.surfaces.release_session(&target.session_id);
             return Err(ApiError::Unavailable);
         }
         let snap = self.state.surfaces.get(&target.session_id);
@@ -202,8 +220,9 @@ impl ApiHandler for ObserveHandler {
             .acquire(context.origin.clone(), &target)
             .await
             .map_err(map_session_error)?;
+        // R23: Tentative `Closing` cancels `lease.is_retiring()` before purge is confirmed (and may reopen!).
+        // Confirmed retirement cleans up via `SessionRetirementCleanup`; read/observe handlers only exit with `Unavailable`.
         if lease.is_retiring() {
-            self.state.surfaces.release_session(&target.session_id);
             return Err(ApiError::Unavailable);
         }
         let mut sub = self
@@ -221,7 +240,6 @@ impl ApiHandler for ObserveHandler {
             receiver,
             stop: stop.clone(),
         };
-        let state = self.state.clone();
         let token = self.state.tasks.token();
         self.state.execution.spawn(async move {
             let (_slot, _token) = (slot, token);
@@ -245,13 +263,12 @@ impl ApiHandler for ObserveHandler {
                     }
                     first = false;
                     if fence.is_retiring() {
-                        state.surfaces.release_session(&target.session_id);
                         return Err(ApiError::Unavailable);
                     }
-                    let snap = sub.receiver_mut().borrow_and_update().clone();
+                    let snap = Arc::clone(&*sub.receiver_mut().borrow_and_update());
                     let permit = sender.reserve().await.map_err(|_| ApiError::Unavailable)?;
                     let capacity = budget.reserve(maximum)?;
-                    let json = capacity.encode(&snap)?;
+                    let json = capacity.encode(snap.as_ref())?;
                     permit.send(Ok(ApiMessage { json, binary: None }));
                 }
             };
@@ -260,10 +277,7 @@ impl ApiHandler for ObserveHandler {
                 () = stop.cancelled() => Err(ApiError::ShuttingDown),
                 () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
                 () = revoked.cancelled() => Err(ApiError::Unauthorized),
-                () = fence.retiring().cancelled() => {
-                    state.surfaces.release_session(&target.session_id);
-                    Err(ApiError::Unavailable)
-                }
+                () = fence.retiring().cancelled() => Err(ApiError::Unavailable),
                 res = produce => res,
             };
             drop(sub);
@@ -287,21 +301,20 @@ fn read_confined_workspace_utf8(
     let rel = Path::new(rel_str);
     if rel.as_os_str().is_empty()
         || rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
+        || rel.components().any(|c| !matches!(c, Component::Normal(_)))
     {
         return Err(SurfaceDomainError {
             code: "invalid_path".into(),
             message: "workspace_read_text requires a normalized relative path".into(),
         });
     }
-    let root_dir = rsi_files_native_fs::open_absolute_directory_no_follow(workspace_root).map_err(
-        |e| SurfaceDomainError {
-            code: "workspace_unavailable".into(),
-            message: format!("cannot open workspace root no-follow: {e}"),
-        },
-    )?;
+    let root_dir =
+        rsi_files_native_fs::open_absolute_directory_no_follow(workspace_root).map_err(|e| {
+            SurfaceDomainError {
+                code: "workspace_unavailable".into(),
+                message: format!("cannot open workspace root no-follow: {e}"),
+            }
+        })?;
     let file = rsi_files_native_fs::open_relative_file_no_follow(&root_dir, rel).map_err(|e| {
         let code = if rsi_files_native_fs::is_link_rejection(&e) {
             "symlink_rejected"
@@ -372,9 +385,8 @@ impl ApiHandler for ReadWorkspaceTextHandler {
         if matches!(&context.origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
             return Err(ApiError::Unauthorized);
         }
-        let req: ReadWorkspaceTextRequest = serde_json::from_slice(input.as_bytes()).map_err(
-            |_| ApiError::Invalid("malformed read-workspace-text request".into()),
-        )?;
+        let req: ReadWorkspaceTextRequest = serde_json::from_slice(input.as_bytes())
+            .map_err(|_| ApiError::Invalid("malformed read-workspace-text request".into()))?;
         req.validate()?;
         let session_id = SessionId::new(req.session_id.clone())
             .map_err(|_| ApiError::Invalid("invalid SessionId".into()))?;
@@ -396,8 +408,31 @@ impl ApiHandler for ReadWorkspaceTextHandler {
         }
         if let Some(resolver) = &self.state.resolver {
             let _exec_lease = resolver
-                .lease(context.origin, lease.header().coordinates().location())
+                .lease(
+                    context.origin.clone(),
+                    lease.header().coordinates().location(),
+                )
                 .map_err(|_| ApiError::Unauthorized)?;
+        }
+        // R7: If the caller supplies `expected_workspace_id` (e.g. a workspace-scoped plugin),
+        // enforce that the target Session's coordinates match that exact registered WorkspaceId!
+        if let Some(expected_ws) = &req.expected_workspace_id
+            && let Some(workspaces) = &self.state.workspaces
+        {
+            let ws_rec = workspaces
+                .scoped(context.origin)
+                .get(expected_ws)
+                .await
+                .map_err(|_| ApiError::Unavailable)?;
+            if WorkspaceKey::from_coordinates(&ws_rec.coordinates)
+                != WorkspaceKey::from_coordinates(lease.header().coordinates())
+            {
+                let err = SurfaceDomainError {
+                    code: "workspace_mismatch".into(),
+                    message: "target Session does not belong to expected_workspace_id".into(),
+                };
+                return Err(ApiError::Domain(capacity.encode(&err)?));
+            }
         }
         if !matches!(
             lease.header().coordinates().location(),
@@ -462,15 +497,15 @@ impl PluginFactory for SessionSurfacesApiFactory {
         let registrar = plan.local::<ApiRegistrarContract>()?;
         let surfaces = plan.local::<SessionSurfacesContract>()?;
         let reads = plan.local::<SessionReadContract>()?;
-        let resolver = plan
-            .context()
-            .lookup_local::<ExecutionResolverContract>();
-        let api = SessionSurfacesApi::register(
+        let resolver = plan.context().lookup_local::<ExecutionResolverContract>();
+        let workspaces = plan.context().lookup_local::<WorkspaceIngressContract>();
+        let api = SessionSurfacesApi::register_with_workspaces(
             registrar.as_ref(),
             plan.context().runtime().execution().clone(),
             surfaces,
             reads,
             resolver,
+            workspaces,
         )
         .map_err(|e| MetaError::Activation(e.to_string()))?;
         plan.defer(

@@ -13,5 +13,7 @@ Declarative surfaces carry a validated [`rsi_ui_protocol::UiView`](../ui-protoco
 encoded action bindings) paired with closed Host-mediated actions
 (`prefill_prompt`, `open_diff`, `copy_text`) and placement (`right_dock_tab` or
 `transcript_card`). Each snapshot carries a monotonic per-Session `sequence` and
-per-surface `revision`. Cold history reads and Host restarts never synthesize
-live surfaces on this API.
+a strictly monotonic Host-scoped surface `revision` (never reused after unmount
+or idle pruning). `session-surfaces/read-workspace-text/1` accepts an optional
+`expected_workspace_id` fence to reject cross-workspace reads. Cold history reads
+and Host restarts never synthesize live surfaces on this API.

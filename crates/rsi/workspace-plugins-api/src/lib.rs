@@ -20,10 +20,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum discovered plugins per `.rsi/plugins/` directory scan.
 pub const MAXIMUM_DISCOVERED_PLUGINS: usize = 32;
+/// Maximum raw `.rsi/plugins/` directory entries visited per scan before reporting `truncated: true`.
+pub const MAXIMUM_VISITED_PLUGIN_DENTRIES: usize = 256;
 /// Maximum flat depth-1 regular files inside one `<plugin_id>/` directory.
 pub const MAXIMUM_FILES_PER_PLUGIN: usize = 8;
-/// Maximum bytes for `plugin.json` (`64 KiB`).
-pub const MAXIMUM_PLUGIN_JSON_BYTES: usize = 64 * 1024;
+/// Maximum bytes for `plugin.json` (`128 KiB` so `64 KiB` `props` + manifest envelope always fit).
+pub const MAXIMUM_PLUGIN_JSON_BYTES: usize = 128 * 1024;
 /// Maximum bytes for `view.json` (`128 KiB`).
 pub const MAXIMUM_PLUGIN_VIEW_BYTES: usize = 128 * 1024;
 /// Maximum bytes for `index.js` (`256 KiB`).
@@ -32,6 +34,8 @@ pub const MAXIMUM_PLUGIN_MODULE_JS_BYTES: usize = 256 * 1024;
 pub const MAXIMUM_PLUGIN_STYLE_CSS_BYTES: usize = 64 * 1024;
 /// Maximum aggregate bytes read across one `workspace-plugins/list/1` scan (`4 MiB`).
 pub const MAXIMUM_SCAN_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum encoded wire response bytes for `workspace-plugins/list/1` and `observe/1` (`6 MiB`).
+pub const MAXIMUM_LIST_RESPONSE_BYTES: usize = 6 * 1024 * 1024;
 
 /// Validation error for workspace plugin manifests or wire requests.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -127,8 +131,7 @@ impl WorkspacePluginManifest {
                         "declarative actions exceed 32 or use invalid names".into(),
                     ));
                 }
-                bounded(&self.actions, 64 * 1024)
-                    .map_err(|e| ValidationError(e.to_string()))?;
+                bounded(&self.actions, 64 * 1024).map_err(|e| ValidationError(e.to_string()))?;
             }
             WorkspacePluginKind::SandboxEsm => {
                 if !self.actions.is_empty() {
@@ -216,8 +219,8 @@ pub enum PluginApprovalState {
     Invalid,
 }
 
-/// Summary entry returned by `workspace-plugins/list/1`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Summary entry returned by `workspace-plugins/list/1` and `observe/1`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoveredWorkspacePlugin {
     /// Directory / manifest identifier.
@@ -239,9 +242,12 @@ pub struct DiscoveredWorkspacePlugin {
     /// Diagnostic reason when `approval_state == Invalid`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<String>,
+    /// Verified payload materialized in the same single-read pass when `approval_state == Approved` (`S2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded: Option<LoadedWorkspacePlugin>,
 }
 
-/// Request for `workspace-plugins/list/1`.
+/// Request for `workspace-plugins/list/1` and `workspace-plugins/observe/1`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListWorkspacePluginsRequest {
@@ -249,14 +255,17 @@ pub struct ListWorkspacePluginsRequest {
     pub workspace_id: WorkspaceId,
 }
 
-/// Reply for `workspace-plugins/list/1`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Reply for `workspace-plugins/list/1` and stream frame for `workspace-plugins/observe/1`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspacePluginsListReply {
     /// Echoed `WorkspaceId`.
     pub workspace_id: WorkspaceId,
     /// True when `ExecutionLocation::Local` (`false` on SSH workspaces).
     pub supported_location: bool,
+    /// True when `.rsi/plugins/` exceeded `32` plugins or `256` raw directory entries (`R36`).
+    #[serde(default)]
+    pub truncated: bool,
     /// Deterministically sorted discovered entries (`<= 32`).
     pub plugins: Vec<DiscoveredWorkspacePlugin>,
 }
@@ -305,16 +314,23 @@ pub struct SetWorkspacePluginApprovalRequest {
     pub workspace_id: WorkspaceId,
     /// Target `plugin_id`.
     pub plugin_id: String,
-    /// Exact 64-hex `ContentSha256` being approved (required when `enabled == true`).
+    /// Exact 64-hex `ContentSha256` being approved (required unless `remove == true`).
+    #[serde(default)]
     pub expected_content_sha256: String,
-    /// Desired enablement state.
+    /// Desired enablement state (ignored when `remove == true`).
+    #[serde(default)]
     pub enabled: bool,
+    /// When `true`, removes the stored approval entry from Settings (`rsi.workspace-plugins`), reclaiming map capacity.
+    #[serde(default)]
+    pub remove: bool,
 }
 
 impl SetWorkspacePluginApprovalRequest {
     /// Validates syntax before Settings mutation.
     pub fn validate(&self) -> rsi_api_protocol::Result<()> {
-        if !plugin_id_valid(&self.plugin_id) || !digest_valid(&self.expected_content_sha256) {
+        if !plugin_id_valid(&self.plugin_id)
+            || (!self.remove && !digest_valid(&self.expected_content_sha256))
+        {
             return Err(ApiError::Invalid(
                 "invalid set-approval plugin_id or expected_content_sha256".into(),
             ));
@@ -331,10 +347,13 @@ pub struct WorkspacePluginApprovalReceipt {
     pub workspace_id: WorkspaceId,
     /// Target `plugin_id`.
     pub plugin_id: String,
-    /// Approved `ContentSha256`.
+    /// Approved `ContentSha256` (empty when `removed == true`).
     pub content_sha256: String,
-    /// Committed enablement state.
+    /// Committed enablement state (`false` when `removed == true`).
     pub enabled: bool,
+    /// True when the approval entry was removed from Settings.
+    #[serde(default)]
+    pub removed: bool,
 }
 
 /// Owner-only request for `workspace-plugins/graduate/1`.
@@ -347,9 +366,11 @@ pub struct GraduateSurfaceRequest {
     pub header_key: String,
     /// Live `surface_id` in `SessionSurfaces`.
     pub surface_id: String,
+    /// Exact live surface `revision` displayed to the operator (`R5`; mismatch fails with `stale_surface_revision`).
+    pub expected_revision: u64,
     /// Destination `<plugin_id>` under `.rsi/plugins/`.
     pub plugin_id: String,
-    /// Whether an existing `<plugin_id>` directory may be atomically replaced.
+    /// Whether an existing `<plugin_id>` directory may be atomically replaced (`false` by default; `R4`).
     #[serde(default)]
     pub overwrite: bool,
 }
@@ -361,6 +382,7 @@ impl GraduateSurfaceRequest {
             || self.session_id.len() > 128
             || !digest_valid(&self.header_key)
             || !name_valid(&self.surface_id)
+            || self.expected_revision == 0
             || !plugin_id_valid(&self.plugin_id)
         {
             return Err(ApiError::Invalid("invalid graduate surface request".into()));
@@ -397,9 +419,10 @@ pub struct WorkspacePluginDomainError {
 }
 
 /// Registered wire operations for `rsi-workspace-plugins-api` v1.
-pub fn operations() -> [OperationSpec; 4] {
+pub fn operations() -> [OperationSpec; 5] {
     [
         list_operation(),
+        observe_operation(),
         load_operation(),
         set_approval_operation(),
         graduate_operation(),
@@ -416,7 +439,21 @@ pub fn list_operation() -> OperationSpec {
         effect: OperationEffect::Read,
         encoding: RequestEncoding::Json,
         maximum_request_bytes: 1024,
-        maximum_response_bytes: 512 * 1024,
+        maximum_response_bytes: MAXIMUM_LIST_RESPONSE_BYTES,
+    }
+}
+
+/// Streaming `workspace-plugins/observe/1` operation descriptor (`R19`).
+pub fn observe_operation() -> OperationSpec {
+    OperationSpec {
+        protocol: rsi_api_protocol::wire_contract!(),
+        id: OperationId::new("workspace-plugins", "observe", 1).expect("constant operation"),
+        access: OperationAccess::Authenticated,
+        class: OperationClass::Subscription,
+        effect: OperationEffect::Read,
+        encoding: RequestEncoding::Json,
+        maximum_request_bytes: 1024,
+        maximum_response_bytes: MAXIMUM_LIST_RESPONSE_BYTES,
     }
 }
 

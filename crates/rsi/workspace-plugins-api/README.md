@@ -6,16 +6,26 @@ graduation of live [`rsi-session-surfaces`](../session-surfaces/README.md) surfa
 
 - `workspace-plugins/list/1` (`OperationAccess::Authenticated`, `Data`, `Read`):
   inert bounded scan of `<workspace>/.rsi/plugins/` on `ExecutionLocation::Local`
-  workspaces (`<= 32` plugins, `<= 8` flat depth-1 regular files per plugin,
-  `<= 4 MiB` total bytes per scan, ignoring dot-prefixed entries such as `.stage-*`).
+  workspaces (`<= 32` plugins, `<= 256` visited dentries with explicit `truncated`
+  flag, `<= 8` flat depth-1 regular files per plugin, `plugin.json <= 128 KiB`,
+  `<= 4 MiB` total bytes per scan, ignoring dot-prefixed entries such as `.tmp-stage-*`
+  and `.backup-*`), returning verified inline `loaded` payloads for `Approved`
+  entries in a single read pass.
+- `workspace-plugins/observe/1` (`OperationAccess::Authenticated`, `Subscription`, `Read`):
+  live stream of `WorkspacePluginsListReply` snapshots for `workspace_id`, waking
+  immediately on `set-approval/1`, `graduate/1`, or `rsi.workspace-plugins`
+  Settings revision changes so disables/approvals propagate across tabs and devices.
 - `workspace-plugins/load/1` (`OperationAccess::Authenticated`, `Data`, `Read`):
   delivery-time single-read closure verification computing `ContentSha256` over
   `(format_version = 1, raw_plugin_json, kind, sorted [(rel_path, exact_bytes)])`,
   verifying `(WorkspaceId, ExecutionLocation::Local, PluginId)` approval in Settings,
   and returning those exact in-memory buffers without re-reading disk.
 - `workspace-plugins/set-approval/1` (`OperationAccess::Credential`, `Control`, `Mutation`):
-  owner-only (`CallOrigin::Local` or granted owner device; `403 Unauthorized` on
-  paired non-owner devices) content-hash approval and enablement toggle.
+  owner-only (`CallOrigin::Local` or granted owner device retaining its
+  `ConfigurationLease` across execution; `403 Unauthorized` on paired non-owner
+  devices) content-hash approval, enablement toggle, or record removal (`remove: true`).
 - `workspace-plugins/graduate/1` (`OperationAccess::Credential`, `Data`, `Mutation`):
-  owner-only two-phase graduation (`.stage-<nonce>` atomic directory publish +
-  Settings CAS) of a live Session surface into `.rsi/plugins/<plugin_id>/`.
+  owner-only two-phase graduation (`expected_revision` fence, `.tmp-stage-<nonce>`
+  pre-validated directory staging, crash-recoverable `.backup-<plugin_id>`
+  replacement, `sync_all` durability, + Settings CAS) of a live Session surface
+  into `.rsi/plugins/<plugin_id>/`.

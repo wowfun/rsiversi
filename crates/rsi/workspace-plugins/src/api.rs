@@ -1,5 +1,6 @@
 use crate::{WorkspacePlugins, settings_spec};
 use async_trait::async_trait;
+use futures_util::Stream;
 use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistrarContract,
@@ -7,68 +8,100 @@ use rsi_api_protocol::{
 };
 use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
 use rsi_execution::ExecutionLocation;
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation,
+};
 use rsi_session_protocol::{SessionError, SessionReadContract, SessionReads, SessionTarget};
 use rsi_session_surfaces::{SessionSurfaces, SessionSurfacesContract};
 use rsi_settings_protocol::SettingsContract;
 use rsi_workspace_plugins_api::{
     GraduateSurfaceRequest, ListWorkspacePluginsRequest, LoadWorkspacePluginRequest,
     SetWorkspacePluginApprovalRequest, WorkspacePluginDomainError, WorkspacePluginsListReply,
-    graduate_operation, list_operation, load_operation, set_approval_operation,
+    graduate_operation, list_operation, load_operation, observe_operation, set_approval_operation,
 };
 use rsi_workspace_protocol::{
     WorkspaceError, WorkspaceId, WorkspaceIngress, WorkspaceIngressContract, WorkspaceKey,
 };
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{
+    any::Any,
+    fmt,
+    path::PathBuf,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::sync::{Semaphore, mpsc};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-/// Owner-authority admission check (`CallOrigin::Local` or granted `browser_owner` device).
-pub trait WorkspacePluginOwnerPolicy: fmt::Debug + Send + Sync + 'static {
-    /// Returns `Ok(())` when `origin` holds Host owner / configuration authority, or `Err(ApiError::Unauthorized)` (`403`).
-    fn admit_owner(&self, origin: &CallOrigin) -> Result<()>;
+const MAXIMUM_CONCURRENT_OBSERVERS: usize = 32;
+
+/// Owner-authority admission returning a retained lease guard (`R6`) held across the entire mutation.
+pub trait ConfigurationAdmission: fmt::Debug + Send + Sync + 'static {
+    /// Admits `origin` (`CallOrigin::Local` or granted `browser_owner` device), returning an opaque
+    /// lease guard that keeps configuration gate + concurrency capacity pinned until dropped.
+    fn admit_owner(&self, origin: &CallOrigin) -> Result<Box<dyn Any + Send + Sync>>;
 }
 
-impl WorkspacePluginOwnerPolicy for ConfigurationAccess {
-    fn admit_owner(&self, origin: &CallOrigin) -> Result<()> {
-        self.admit(origin).map(|_| ())
+impl ConfigurationAdmission for ConfigurationAccess {
+    fn admit_owner(&self, origin: &CallOrigin) -> Result<Box<dyn Any + Send + Sync>> {
+        self.admit(origin)
+            .map(|lease| Box::new(lease) as Box<dyn Any + Send + Sync>)
     }
 }
 
 #[derive(Debug)]
 struct ApiState {
     owner: Arc<WorkspacePlugins>,
-    owner_policy: Arc<dyn WorkspacePluginOwnerPolicy>,
+    owner_admission: Arc<dyn ConfigurationAdmission>,
     workspaces: Arc<dyn WorkspaceIngress>,
     reads: Arc<dyn SessionReads>,
     surfaces: Arc<SessionSurfaces>,
+    execution: Execution,
+    observer_slots: Arc<Semaphore>,
+    tasks: TaskTracker,
+    stop: CancellationToken,
 }
 
 /// Registered API owner for `rsi-workspace-plugins-api` v1.
 #[derive(Debug)]
 pub struct WorkspacePluginsApi {
     registrations: Vec<ApiRegistration>,
+    state: Arc<ApiState>,
 }
 
 impl WorkspacePluginsApi {
-    /// Registers `list/1`, `load/1`, `set-approval/1`, and `graduate/1`.
+    /// Registers `list/1`, `observe/1`, `load/1`, `set-approval/1`, and `graduate/1`.
     pub fn register(
         registrar: &dyn ApiRegistrar,
+        execution: Execution,
         owner: Arc<WorkspacePlugins>,
-        owner_policy: Arc<dyn WorkspacePluginOwnerPolicy>,
+        owner_admission: Arc<dyn ConfigurationAdmission>,
         workspaces: Arc<dyn WorkspaceIngress>,
         reads: Arc<dyn SessionReads>,
         surfaces: Arc<SessionSurfaces>,
     ) -> Result<Self> {
         let state = Arc::new(ApiState {
             owner,
-            owner_policy,
+            owner_admission,
             workspaces,
             reads,
             surfaces,
+            execution,
+            observer_slots: Arc::new(Semaphore::new(MAXIMUM_CONCURRENT_OBSERVERS)),
+            tasks: TaskTracker::new(),
+            stop: CancellationToken::new(),
         });
         let registrations = vec![
             registrar.register(
                 list_operation(),
                 Arc::new(ListHandler {
+                    state: state.clone(),
+                }),
+            )?,
+            registrar.register(
+                observe_operation(),
+                Arc::new(ObserveHandler {
                     state: state.clone(),
                 }),
             )?,
@@ -84,16 +117,33 @@ impl WorkspacePluginsApi {
                     state: state.clone(),
                 }),
             )?,
-            registrar.register(graduate_operation(), Arc::new(GraduateHandler { state }))?,
+            registrar.register(
+                graduate_operation(),
+                Arc::new(GraduateHandler {
+                    state: state.clone(),
+                }),
+            )?,
         ];
-        Ok(Self { registrations })
+        Ok(Self {
+            registrations,
+            state,
+        })
     }
 
-    /// Withdraws API registrations cleanly.
+    /// Withdraws API registrations and drains active observer streams cleanly.
     pub async fn close(mut self) {
+        self.state.stop.cancel();
         for reg in std::mem::take(&mut self.registrations) {
             reg.close().await;
         }
+        self.state.tasks.close();
+        self.state.tasks.wait().await;
+    }
+}
+
+impl Drop for WorkspacePluginsApi {
+    fn drop(&mut self) {
+        self.state.stop.cancel();
     }
 }
 
@@ -164,6 +214,7 @@ impl ApiHandler for ListHandler {
             let unsupported = WorkspacePluginsListReply {
                 workspace_id: req.workspace_id,
                 supported_location: false,
+                truncated: false,
                 plugins: Vec::new(),
             };
             return Ok(ApiOutput::Reply(ApiMessage {
@@ -173,9 +224,10 @@ impl ApiHandler for ListHandler {
         };
         let owner = self.state.owner.clone();
         let ws_id = req.workspace_id;
-        let outcome = tokio::task::spawn_blocking(move || owner.list_local_sync(&ws_id, &root_path))
-            .await
-            .map_err(|_| ApiError::Backend("workspace-plugins/list worker failed".into()))?;
+        let outcome =
+            tokio::task::spawn_blocking(move || owner.list_local_sync(&ws_id, &root_path))
+                .await
+                .map_err(|_| ApiError::Backend("workspace-plugins/list worker failed".into()))?;
         match outcome {
             Ok(reply) => Ok(ApiOutput::Reply(ApiMessage {
                 json: capacity.encode(&reply)?,
@@ -183,6 +235,148 @@ impl ApiHandler for ListHandler {
             })),
             Err(domain_err) => Err(ApiError::Domain(capacity.encode(&domain_err)?)),
         }
+    }
+}
+
+#[derive(Debug)]
+struct ObserveHandler {
+    state: Arc<ApiState>,
+}
+
+#[async_trait]
+impl ApiHandler for ObserveHandler {
+    async fn invoke(
+        &self,
+        context: ApiContext,
+        input: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> Result<ApiOutput> {
+        if !matches!(output, ApiResponseCapacity::Subscription { .. }) {
+            return Err(ApiError::Unavailable);
+        }
+        if matches!(&context.origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
+            return Err(ApiError::Unauthorized);
+        }
+        let req: ListWorkspacePluginsRequest = serde_json::from_slice(input.as_bytes())
+            .map_err(|_| ApiError::Invalid("malformed workspace-plugins/observe request".into()))?;
+        let slot = self
+            .state
+            .observer_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::Capacity)?;
+        let root_opt = resolve_workspace_local_root(
+            self.state.workspaces.as_ref(),
+            context.origin.clone(),
+            &req.workspace_id,
+        )
+        .await?;
+
+        let stop = self.state.stop.child_token();
+        let (sender, receiver) = mpsc::channel(1);
+        let stream = ForwardedStream {
+            receiver,
+            stop: stop.clone(),
+        };
+        let state = self.state.clone();
+        let ws_id = req.workspace_id;
+        let token = self.state.tasks.token();
+        self.state.execution.spawn(async move {
+            let (_slot, _token) = (slot, token);
+            let revoked = match context.origin {
+                CallOrigin::Local => CancellationToken::new(),
+                CallOrigin::Device(device) => device.revoked,
+            };
+            let mut change_rx = state.owner.subscribe_changes();
+            let mut last_settings_rev = state.owner.settings_revision();
+
+            let produce = async {
+                let ApiResponseCapacity::Subscription { budget, maximum } = output else {
+                    return Err::<(), ApiError>(ApiError::Unavailable);
+                };
+                let mut first = true;
+                loop {
+                    if !first {
+                        loop {
+                            tokio::select! {
+                                res = change_rx.changed() => {
+                                    res.map_err(|_| ApiError::ShuttingDown)?;
+                                    break;
+                                }
+                                () = tokio::time::sleep(Duration::from_secs(2)) => {
+                                    if state.owner.settings_revision() != last_settings_rev {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    first = false;
+                    let _ = *change_rx.borrow_and_update();
+                    last_settings_rev = state.owner.settings_revision();
+
+                    let reply = match &root_opt {
+                        Some(root_path) => {
+                            let owner = state.owner.clone();
+                            let ws = ws_id.clone();
+                            let root = root_path.clone();
+                            let outcome = tokio::task::spawn_blocking(move || {
+                                owner.list_local_sync(&ws, &root)
+                            })
+                            .await
+                            .map_err(|_| {
+                                ApiError::Backend("workspace-plugins/observe worker failed".into())
+                            })?;
+                            match outcome {
+                                Ok(rep) => rep,
+                                Err(domain_err) => {
+                                    let cap = budget.reserve(maximum)?;
+                                    return Err(ApiError::Domain(cap.encode(&domain_err)?));
+                                }
+                            }
+                        }
+                        None => WorkspacePluginsListReply {
+                            workspace_id: ws_id.clone(),
+                            supported_location: false,
+                            truncated: false,
+                            plugins: Vec::new(),
+                        },
+                    };
+                    let permit = sender.reserve().await.map_err(|_| ApiError::Unavailable)?;
+                    let capacity = budget.reserve(maximum)?;
+                    let json = capacity.encode(&reply)?;
+                    permit.send(Ok(ApiMessage { json, binary: None }));
+                }
+            };
+
+            let result = tokio::select! {
+                biased;
+                () = stop.cancelled() => Err(ApiError::ShuttingDown),
+                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
+                () = revoked.cancelled() => Err(ApiError::Unauthorized),
+                res = produce => res,
+            };
+            if let Err(err) = result {
+                let _ = sender.try_send(Err(err));
+            }
+        });
+        Ok(ApiOutput::Stream(Box::pin(stream)))
+    }
+}
+
+struct ForwardedStream {
+    receiver: mpsc::Receiver<Result<ApiMessage>>,
+    stop: CancellationToken,
+}
+impl Stream for ForwardedStream {
+    type Item = Result<ApiMessage>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.receiver.poll_recv(cx)
+    }
+}
+impl Drop for ForwardedStream {
+    fn drop(&mut self) {
+        self.stop.cancel();
     }
 }
 
@@ -251,10 +445,9 @@ impl ApiHandler for SetApprovalHandler {
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
         let capacity = output.into_finite()?;
-        // Enforce owner-only authority (`CallOrigin::Local` or granted `browser_owner` device; 403 on paired non-owners)!
-        self.state
-            .owner_policy
-            .admit_owner(&context.credential_origin())?;
+        let cred_origin = context.credential_origin();
+        // R6: Acquire AND retain owner lease across the entire async mutation!
+        let _owner_lease = self.state.owner_admission.admit_owner(&cred_origin)?;
         let req: SetWorkspacePluginApprovalRequest = serde_json::from_slice(input.as_bytes())
             .map_err(|_| {
                 ApiError::Invalid("malformed workspace-plugins/set-approval request".into())
@@ -274,6 +467,9 @@ impl ApiHandler for SetApprovalHandler {
             };
             return Err(ApiError::Domain(capacity.encode(&err)?));
         };
+        if matches!(&cred_origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
+            return Err(ApiError::Unauthorized);
+        }
         match self
             .state
             .owner
@@ -303,12 +499,13 @@ impl ApiHandler for GraduateHandler {
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
         let capacity = output.into_finite()?;
-        // Enforce owner-only authority (`CallOrigin::Local` or granted `browser_owner` device; 403 on paired non-owners)!
-        self.state
-            .owner_policy
-            .admit_owner(&context.credential_origin())?;
-        let req: GraduateSurfaceRequest = serde_json::from_slice(input.as_bytes())
-            .map_err(|_| ApiError::Invalid("malformed workspace-plugins/graduate request".into()))?;
+        let cred_origin = context.credential_origin();
+        // R6: Acquire AND retain owner lease across the entire async graduation!
+        let _owner_lease = self.state.owner_admission.admit_owner(&cred_origin)?;
+        let req: GraduateSurfaceRequest =
+            serde_json::from_slice(input.as_bytes()).map_err(|_| {
+                ApiError::Invalid("malformed workspace-plugins/graduate request".into())
+            })?;
         req.validate()?;
 
         let session_id = SessionId::new(req.session_id.clone())
@@ -341,11 +538,10 @@ impl ApiHandler for GraduateHandler {
             return Err(ApiError::Domain(capacity.encode(&err)?));
         }
 
-        let snap = self.state.surfaces.get(&session_id);
-        let Some(live_surface) = snap
+        let Some(live_surface) = self
+            .state
             .surfaces
-            .into_iter()
-            .find(|s| s.surface_id == req.surface_id)
+            .get_surface(&session_id, &req.surface_id)
         else {
             let err = WorkspacePluginDomainError {
                 code: "surface_not_found".into(),
@@ -358,6 +554,18 @@ impl ApiHandler for GraduateHandler {
             };
             return Err(ApiError::Domain(capacity.encode(&err)?));
         };
+        // R5: Enforce optimistic concurrency revision fence on graduation!
+        if live_surface.revision != req.expected_revision {
+            let err = WorkspacePluginDomainError {
+                code: "stale_surface_revision".into(),
+                message: format!(
+                    "expected surface `{}` revision {}, actual is {}",
+                    req.surface_id, req.expected_revision, live_surface.revision
+                ),
+                content_sha256: None,
+            };
+            return Err(ApiError::Domain(capacity.encode(&err)?));
+        }
 
         let ws_key = WorkspaceKey::from_coordinates(lease.header().coordinates());
         let registry = self.state.workspaces.scoped(context.origin);
@@ -368,6 +576,12 @@ impl ApiHandler for GraduateHandler {
                 .await
                 .map_err(map_workspace_error)?,
         };
+        if lease.is_retiring() {
+            return Err(ApiError::Unavailable);
+        }
+        if matches!(&cred_origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
+            return Err(ApiError::Unauthorized);
+        }
         let root_path = PathBuf::from(ws_record.coordinates.path());
 
         match self
@@ -428,6 +642,7 @@ impl PluginFactory for WorkspacePluginsFactory {
 
         let api = WorkspacePluginsApi::register(
             registrar.as_ref(),
+            plan.context().runtime().execution().clone(),
             owner,
             configuration,
             workspaces,
