@@ -39,6 +39,8 @@ replenishment across asynchronous item promises for end-to-end backpressure.
 
 The mux retires an export subscription on completion, disconnect or handler
 failure. The export consumer owns cleanup of its file sink or native reservation.
+Aborting a pending mux call cancels that call. Settlement releases its abort
+listener, including when the caller keeps its signal for subsequent reads.
 Desktop lifecycle and clipboard operations use the top-document bridge injected
 by the carrier.
 

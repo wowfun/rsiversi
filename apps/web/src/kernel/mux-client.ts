@@ -254,6 +254,7 @@ export interface MuxSubscriptionHandlers<T = unknown> {
 }
 
 interface PendingCall {
+  detachAbort?: () => void;
   isMutation: boolean;
   dispatched: boolean;
   resolve: (res: { jsonBytes: Uint8Array; binaryBytes: Uint8Array }) => void;
@@ -422,6 +423,7 @@ export class MuxClient {
         this.#ws = null;
       }
       for (const [, call] of this.#pending) {
+        call.detachAbort?.();
         if (call.isMutation && call.dispatched) {
           call.reject(
             new MuxCallError(
@@ -485,6 +487,7 @@ export class MuxClient {
     const pending = this.#pending.get(frame.muxId);
     if (pending) {
       this.#pending.delete(frame.muxId);
+      pending.detachAbort?.();
       if (frame.kind === MuxFrameKind.ReplyOk) {
         pending.resolve({ jsonBytes: frame.jsonBytes, binaryBytes: frame.binaryBytes });
       } else if (frame.kind === MuxFrameKind.ReplyDomainError) {
@@ -677,6 +680,7 @@ export class MuxClient {
     payload: unknown = {},
     signal?: AbortSignal,
   ): Promise<{ jsonBytes: Uint8Array; binaryBytes: Uint8Array }> {
+    if (signal?.aborted) throw new MuxCallError("api", "Call aborted");
     const isMutation = path.endsWith("/mutation");
     if (!this.connected) {
       const jsonBytes = await this.httpCallRaw(path, payload, signal, true, isMutation);
@@ -694,16 +698,13 @@ export class MuxClient {
       };
       this.#pending.set(muxId, entry);
       if (signal) {
-        signal.addEventListener(
-          "abort",
-          () => {
-            if (this.#pending.delete(muxId)) {
-              this.#sendRaw(encodeMuxFrame(MuxFrameKind.AbortPending, muxId, new Uint8Array(0)));
-              reject(new MuxCallError("api", "Call aborted"));
-            }
-          },
-          { once: true },
-        );
+        const abort = () => {
+          this.#pending.delete(muxId);
+          this.#sendRaw(encodeMuxFrame(MuxFrameKind.AbortPending, muxId, new Uint8Array(0)));
+          reject(new MuxCallError("api", "Call aborted"));
+        };
+        signal.addEventListener("abort", abort, { once: true });
+        entry.detachAbort = () => signal.removeEventListener("abort", abort);
       }
       this.#sendRaw(encodeMuxFrame(MuxFrameKind.OpenCall, muxId, headerBytes, bodyBytes));
     });

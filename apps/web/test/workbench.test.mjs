@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
 import { compileOwnedWorkbenchAssets } from "../scripts/build-workbench.mjs";
 import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
@@ -108,6 +109,18 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     serverSocket.dispatchEvent(ev);
     assert.ok(seenErr instanceof MuxCallError);
     assert.equal(seenErr.kind, "domain");
+    const reads = new AbortController();
+    const settled = client.callRaw("/read", {}, reads.signal);
+    assert.equal(getEventListeners(reads.signal, "abort").length, 1);
+    serverSocket.dispatchEvent(new MessageEvent("message", {
+      data: encodeMuxFrame(MuxFrameKind.ReplyOk, 2, encodeJsonPayload("done")).buffer,
+    }));
+    await settled;
+    assert.equal(getEventListeners(reads.signal, "abort").length, 0);
+    const cancelled = client.callRaw("/read", {}, reads.signal);
+    reads.abort();
+    await assert.rejects(cancelled, /Call aborted/);
+    await assert.rejects(client.callRaw("/read", {}, reads.signal), /Call aborted/);
     client.close();
   } finally {
     globalThis.WebSocket = origWebSocket;
