@@ -23,6 +23,29 @@ import {
   type ModelSelectionWire,
 } from "./setup-store.ts";
 
+export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
+
+interface WorkspaceRecord {
+  id: string;
+  name?: string | null;
+  coordinates: { path: string; location: WorkspaceLocation };
+}
+
+interface DirectoryListing {
+  path: string;
+  entries: Array<{ name: string; path: string }>;
+  truncated: boolean;
+  unrepresentable: boolean;
+}
+
+function workspaceItem(record: WorkspaceRecord): WorkspaceItem {
+  const { path, location } = record.coordinates;
+  return {
+    id: record.id, name: record.name ?? (path.split(/[\\/]/).filter(Boolean).pop() || path),
+    path, locationKind: location.kind, sshTarget: location.kind === "ssh" ? location.target : undefined,
+  };
+}
+
 export interface WorkspaceItem {
   id: string;
   name: string;
@@ -139,6 +162,7 @@ export interface ConversationEntry {
   text: string;
   reasoning?: string;
   toolName?: string;
+  toolResult?: Record<string, unknown>;
   historicalSurface?: HistoricalSurfaceSummary;
   isError?: boolean;
   streaming?: boolean;
@@ -450,7 +474,8 @@ function parseFactIntoEntries(
         toolName,
         historicalSurface,
         isError,
-        text: JSON.stringify(rawResult),
+        text: "",
+        toolResult: rawResult,
       });
     }
   } else if (kind === "turn_terminal") {
@@ -1030,51 +1055,23 @@ export class WorkbenchController {
 
   async refreshWorkspaces(): Promise<void> {
     try {
-      let records: Array<Record<string, unknown>> = [];
-      try {
-        const listRes = await this.mux.call<unknown>(
-          `/api/v2/${WORKSPACE_API}/workspace/list/6/read`,
-          { after: null, limit: 64 },
+      const records: WorkspaceRecord[] = [];
+      let after: { after_order: number } | null = null;
+      do {
+        const page: { records: WorkspaceRecord[]; next: typeof after } = await this.mux.call(
+          `/api/v2/${WORKSPACE_API}/workspace/list/6/read`, { after, limit: 256 },
         );
-        if (Array.isArray(listRes)) {
-          records = listRes as Array<Record<string, unknown>>;
-        } else if (Array.isArray((listRes as { records?: unknown })?.records)) {
-          records = (listRes as { records: Array<Record<string, unknown>> }).records;
-        } else if (Array.isArray((listRes as { items?: unknown })?.items)) {
-          records = (listRes as { items: Array<Record<string, unknown>> }).items;
-        } else if (Array.isArray((listRes as { workspaces?: unknown })?.workspaces)) {
-          records = (listRes as { workspaces: Array<Record<string, unknown>> }).workspaces;
-        }
-      } catch {
-        // Proceed to default workspace initialization if empty or unavailable.
-      }
-      if (records.length === 0) {
-        try {
-          const defWs = await this.mux.call<Record<string, unknown> | null>(
-            `/api/v2/${WORKSPACE_DEFAULT_API}/workspace-default/initialize/3/mutation`,
-            {},
-          );
-          if (defWs && typeof defWs.id === "string") {
-            records = [defWs];
-          }
-        } catch {
-          // Non-fatal in isolated harnesses without workspace-default.
-        }
+        records.push(...page.records);
+        after = page.next;
+      } while (after);
+      if (!records.length) {
+        const initial = await this.mux.call<WorkspaceRecord | null>(
+          `/api/v2/${WORKSPACE_DEFAULT_API}/workspace-default/initialize/3/mutation`, {},
+        );
+        if (initial) records.push(initial);
       }
       if (records.length > 0) {
-        const parsed: WorkspaceItem[] = records.map(r => {
-          const coords = (r.coordinates ?? {}) as Record<string, unknown>;
-          const loc = (coords.location ?? {}) as Record<string, unknown>;
-          const path = String(coords.path ?? r.path ?? "/");
-          const isSsh = loc.kind === "ssh";
-          return {
-            id: String(r.id ?? path),
-            name: String(r.name ?? (path.split(/[\\/]/).filter(Boolean).pop() || path)),
-            path,
-            locationKind: isSsh ? "ssh" : "local",
-            sshTarget: isSsh && typeof loc.target === "string" ? loc.target : undefined,
-          };
-        });
+        const parsed = records.map(workspaceItem);
         let chosenId = "";
         this.store.setState(s => {
           const selected = parsed.find(w => w.id === s.activeWorkspaceId) ?? parsed[0]!;
@@ -1097,9 +1094,30 @@ export class WorkbenchController {
           void this.refreshWorkspacePlugins(chosenId);
         }
       }
-    } catch {
-      // Preserve existing workspace state on mock transports.
+    } catch (error) {
+      this.store.setState(s => ({ ...s, lastError: error instanceof Error ? error.message : String(error) }));
     }
+  }
+
+  async browseWorkspace(location: WorkspaceLocation, path: string | null): Promise<DirectoryListing> {
+    const result = await this.mux.call<{ Ok: DirectoryListing } | { Err: string }>(
+      "/api/v2/rsi-directory-picker-api/5/directory-picker/list/2/read",
+      { location, request: { path } },
+    );
+    if ("Err" in result) throw new Error(result.Err);
+    return result.Ok;
+  }
+
+  async registerWorkspace(location: WorkspaceLocation, path: string): Promise<string> {
+    const record = await this.mux.call<WorkspaceRecord>(
+      `/api/v2/${WORKSPACE_API}/workspace/register/6/mutation`, { location, path },
+    );
+    const workspace = workspaceItem(record);
+    this.store.setState(s => ({
+      ...s,
+      workspaces: [...s.workspaces.filter(item => item.id !== workspace.id), workspace],
+    }));
+    return workspace.id;
   }
 
   selectWorkspace(workspaceId: string): void {

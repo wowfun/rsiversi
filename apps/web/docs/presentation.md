@@ -22,10 +22,18 @@ centered reading column. The composer carries the keyboard focus ring. Its
 model button displays the current selection and opens the model, reasoning
 effort and scope controls together.
 
+Add workspace accepts a directory on the Host or a named SSH target. Browse
+reads the directory picker only on request. A manual path remains available
+when browsing is unavailable. Registration selects the returned workspace.
+
 Sent user text masks recognized provider tokens, private keys and passwords
 in connection URLs. Each value can be revealed independently. Copy message
 and model submission preserve the original text. The display mask is local
 to the rendered message.
+
+Trajectory shows each completed tool by name and exposes its returned data
+in an expandable result. Expanding a result preserves the current scroll
+position and unrelated transcript updates preserve its open state.
 
 Keyboard shortcuts use Command on Apple devices and Control elsewhere.
 Composition keystrokes belong to the input method, including the key that

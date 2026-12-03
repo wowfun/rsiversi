@@ -21,8 +21,8 @@ isolated temporary Service Host homes in Chromium.
   Exercises device-receipt login on a TLS listener, responsive desktop (`1440×900`)
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
   and selective fork lineage (`atSeq` preserving `parentSessionId`).
-- The opt-in `live.mjs` scenario registers an isolated workspace using the public
-  API, configures the DeepSeek deployment in Settings and submits through the
+- The opt-in `live.mjs` scenario registers an isolated workspace in the sidebar,
+  configures the DeepSeek deployment in Settings and submits through the
   mounted composer. It verifies the resulting file bytes, assistant response,
   absence of fixture-provider traffic and sign-out.
 - **Domain Acceptance Probes**:

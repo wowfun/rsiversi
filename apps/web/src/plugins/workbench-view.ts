@@ -1,3 +1,4 @@
+import { openWorkspacePicker } from "./workspace-picker.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon } from "../primitives/icon.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
@@ -399,7 +400,10 @@ export function mountWorkbenchApp(
     newBtn.title = t("nav.newSession");
     newBtn.setAttribute("aria-label", t("nav.newSession"));
     newBtn.append(icon(doc, "plus"));
-    newBtn.addEventListener("click", () => void controller.createSession());
+    newBtn.addEventListener("click", () => {
+      if (controller.store.getSnapshot().activeWorkspaceId) void controller.createSession();
+      else openWorkspacePicker(shell, controller, true);
+    });
 
     const settingsBtn = doc.createElement("button");
     settingsBtn.type = "button";
@@ -436,6 +440,7 @@ export function mountWorkbenchApp(
     brandBar.append(navigationToggle(true));
 
     const wsSelect = doc.createElement("select");
+    wsSelect.dataset.action = "select-workspace";
     wsSelect.className = "rsi-select rsi-full";
     wsSelect.setAttribute("aria-label", t("nav.workspaces"));
     if (state.workspaces.length === 0) {
@@ -452,8 +457,15 @@ export function mountWorkbenchApp(
         wsSelect.appendChild(opt);
       }
     }
+    const addWorkspace = doc.createElement("option");
+    addWorkspace.value = "add";
+    addWorkspace.textContent = t("workspace.add");
+    wsSelect.append(addWorkspace);
     wsSelect.addEventListener("change", () => {
-      if (wsSelect.value) {
+      if (wsSelect.value === "add") {
+        wsSelect.value = state.activeWorkspaceId ?? "";
+        openWorkspacePicker(shell, controller);
+      } else if (wsSelect.value) {
         controller.selectWorkspace(wsSelect.value);
       }
     });
@@ -873,6 +885,7 @@ export function mountWorkbenchApp(
 
     const prevDetails = article.querySelector("details.rsi-reasoning") as HTMLDetailsElement | null;
     const wasOpen = prevDetails?.open ?? false;
+    const toolWasOpen = article.querySelector<HTMLDetailsElement>(".rsi-tool-result")?.open ?? false;
     article.replaceChildren();
 
     if (entry.reasoning && viewMode === "trajectory") {
@@ -900,6 +913,25 @@ export function mountWorkbenchApp(
       copy.append(icon(doc, "copy"));
       copy.addEventListener("click", () => void bridge.copyText(entry.text));
       article.append(copy);
+    } else if (entry.role === "tool") {
+      const result = doc.createElement("details");
+      result.className = "rsi-tool-result";
+      result.open = toolWasOpen;
+      const summary = doc.createElement("summary");
+      summary.textContent = (entry.toolName || t("tool.result")) + (entry.isError ? " · " + t("tool.failed") : "");
+      const pre = doc.createElement("pre");
+      const renderOutput = () => {
+        if (!result.open || pre.hasChildNodes()) return;
+        const content = entry.toolResult?.content;
+        const text = Array.isArray(content)
+          ? content.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n")
+          : "";
+        pre.textContent = text || JSON.stringify(entry.toolResult ?? entry.text, null, 2);
+      };
+      result.addEventListener("toggle", renderOutput);
+      renderOutput();
+      result.append(summary, pre);
+      body.append(result);
     } else {
       renderSafeMarkdown(body, entry.text, code => void bridge.copyText(code));
     }
@@ -1600,7 +1632,7 @@ export function mountWorkbenchApp(
       const guarded = composing || compositionEnded || ev.isComposing || ev.keyCode === 229;
       release();
       if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
-      if (modelMenu.matches(":popover-open")) return;
+      if (modelMenu.matches(":popover-open") || (ev.target instanceof Element && ev.target.closest("dialog[open]"))) return;
       if (settingsDialog.isOpen) settingsDialog.handleKeyDown(ev);
       else shortcuts.handleKeyDown(ev);
     };

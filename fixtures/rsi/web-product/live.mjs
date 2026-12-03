@@ -1,5 +1,5 @@
 import {closePaired} from './paired-env.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions, registerWorkspace} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, launchBrowserOptions} from './workbench-browser.mjs';
 // Explicit opt-in only: no key is read by the deterministic suite.
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
@@ -30,8 +30,11 @@ try {
     networkFailures.push({method:request.method().slice(0,32),path:new URL(request.url()).pathname.slice(0,2048),error:request.failure()?.errorText?.slice(0,1024),elapsed_ms:Date.now()-started});
   });
   await connectWithDeviceReceipt(page, service.origin, service.register('isolated live GUI'));
-  await registerWorkspace(page, service.workspace);
-  await page.reload();
+  await page.locator('[data-action="select-workspace"]').selectOption('add');
+  const picker = page.locator('dialog.rsi-workspace-picker');
+  await picker.locator('input[name="directory"]').fill(service.workspace);
+  await picker.locator('button[type="submit"]').click();
+  await picker.waitFor({state:'detached'});
   await page.locator('[data-action="open-settings"]').click();
   await page.locator('#rsi-prov-family').selectOption('deepseek');
   await page.locator('#rsi-prov-deployment').fill('live-deepseek');
@@ -46,7 +49,7 @@ try {
   await page.locator('[data-action="new-session"]').click();
   await page.locator('.rsi-session-item.is-active').waitFor();
   const input=page.locator('textarea[name="prompt"]');
-  await input.fill('This is an isolated GUI integration test. Use the available bash tool to write exactly 12 UTF-8 bytes: "rsi-live-ok" followed by one LF newline to milestone.txt in the current workspace, then use bash to read that file back. Do not modify any other file. Reply LIVE_GUI_VERIFIED only after the tool has read the file successfully.');
+  await input.fill('This is an isolated GUI integration test. Use the available shell tool to write exactly 12 UTF-8 bytes: "rsi-live-ok" followed by one LF newline to milestone.txt in the current workspace, then read that file back and print its contents as plain text in the shell output. Do not modify any other file. Reply LIVE_GUI_VERIFIED only after the tool has read the file successfully.');
   await page.locator('[data-action="send-prompt"]').click();
   const deadline=Date.now()+420000;let approvals=0;
   while(Date.now()<deadline) {
@@ -68,10 +71,20 @@ try {
   await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await page.screenshot({path:join(report,'live-conversation.png'),fullPage:true});
+  await page.locator('.rsi-segmented button').nth(1).click();
+  const results = page.locator('.rsi-tool-result');
+  const tools = await results.locator('summary').allTextContents();
+  assert(tools.length > 0, 'Trajectory must contain a completed tool invocation');
+  for (const result of await results.all()) await result.locator('summary').click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".rsi-tool-result[open] pre")]
+    .some(result => result.textContent.includes("rsi-live-ok")), null, {timeout:5000});
+  const output = (await results.locator('pre').allTextContents()).join('\n');
+  assert.match(output, /rsi-live-ok/, 'Completed tool evidence must include the file contents');
+  await page.screenshot({path:join(report,'live-trajectory.png'),fullPage:true});
   await writeFile(join(report,'transcript.txt'),transcript);
   assert(await page.locator('.rsi-error-banner').isHidden());
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
-  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,file_bytes:bytes.length,file_text:bytes.toString(),mock_requests:0,clean_sign_out:true},null,2));
+  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,file_bytes:bytes.length,file_text:bytes.toString(),mock_requests:0,clean_sign_out:true},null,2));
 } catch(error) {
   if(page) {await page.screenshot({path:join(report,'failure.png'),fullPage:true}).catch(()=>{});await writeFile(join(report,'failure.txt'),String(error).replaceAll(key,'[REDACTED]'));await writeFile(join(report,'failure-network.json'),JSON.stringify({errors,networkFailures,omittedNetworkFailures},null,2).replaceAll(key,'[REDACTED]'));}
   throw new Error(String(error).replaceAll(key,'[REDACTED]'));

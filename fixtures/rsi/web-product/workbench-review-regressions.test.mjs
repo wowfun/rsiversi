@@ -108,6 +108,13 @@ const mockMux = {
   },
   async call(path, req) {
     rpcLog.push({ path, req });
+    if (path.endsWith("/directory-picker/list/2/read")) {
+      if (req.location.kind === "local") return { Err: "unsupported" };
+      return { Ok: { path: req.request.path ?? "/srv", entries: req.request.path ? [] : [{name:"demo", path:"/srv/demo"}] } };
+    }
+    if (path.endsWith("/workspace/register/6/mutation")) {
+      return { id: "ws_extra", coordinates: { location: req.location, path: req.path } };
+    }
     if (path.endsWith("/workspace/list/6/read")) {
       return {
         records: [
@@ -839,6 +846,23 @@ window.__E2E__ = {
       0,
       'clicking recent session in Workspace B must immediately retire Workspace A plugins',
     );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-action="select-workspace"]').selectOption('add');
+    const picker = page.locator('dialog.rsi-workspace-picker');
+    const browse = picker.getByRole('button', {name: locale === 'en' ? 'Browse directories' : '浏览目录'});
+    await browse.click();
+    await page.waitForFunction(() => document.querySelector('.rsi-workspace-picker [role="status"]')?.textContent.includes('unsupported'));
+    await picker.locator('select').selectOption('ssh');
+    await picker.locator('input[name="sshTarget"]').fill('build-machine');
+    await browse.click();
+    await picker.getByRole('button', {name:'demo', exact:true}).click();
+    await page.waitForFunction(() => document.querySelector('input[name="directory"]')?.value === '/srv/demo');
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith('/directory-picker/list/2/read')).at(-1).req), {
+      location:{kind:'ssh',target:'build-machine'}, request:{path:'/srv/demo'},
+    });
+    await picker.locator('button[type="submit"]').click();
+    await picker.waitFor({state:'detached'});
+    assert.equal(await page.locator('[data-action="select-workspace"]').inputValue(), 'ws_extra');
     assert.deepEqual(pageErrors, []);
 
     await context.close();

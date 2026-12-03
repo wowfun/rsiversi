@@ -1,0 +1,138 @@
+import { t } from "../kernel/i18n.ts";
+import type { WorkbenchController, WorkspaceLocation } from "../models/session-store.ts";
+
+export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchController, createSession = false) {
+  const doc = root.ownerDocument;
+  const dialog = doc.createElement("dialog");
+  dialog.className = "rsi-workspace-picker";
+  const form = doc.createElement("form");
+  const heading = doc.createElement("h2");
+  heading.id = "rsi-workspace-heading";
+  heading.textContent = t("workspace.add");
+  dialog.setAttribute("aria-labelledby", heading.id);
+
+  function field(label: string, input: HTMLElement) {
+    const row = doc.createElement("label");
+    row.textContent = label;
+    row.append(input);
+    return row;
+  }
+  function button(label: string) {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "rsi-btn";
+    btn.textContent = label;
+    return btn;
+  }
+  const location = doc.createElement("select");
+  location.className = "rsi-select";
+  for (const [value, label] of [["local", t("workspace.local")], ["ssh", "SSH"]] as const) {
+    const option = doc.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    location.append(option);
+  }
+  const target = doc.createElement("input");
+  target.name = "sshTarget";
+  target.className = "rsi-input";
+  const targetField = field(t("workspace.target"), target);
+  targetField.hidden = true;
+  const path = doc.createElement("input");
+  path.name = "directory";
+  path.className = "rsi-input";
+  path.required = true;
+  path.autofocus = true;
+  const browse = button(t("workspace.browse"));
+  const back = button(t("workspace.back"));
+  back.hidden = true;
+  const directories = doc.createElement("div");
+  directories.className = "rsi-directory-list";
+  const status = doc.createElement("div");
+  status.setAttribute("role", "status");
+  const actions = doc.createElement("div");
+  actions.className = "rsi-inline-row";
+  const cancel = button(t("settings.close"));
+  const add = button(t("workspace.add"));
+  add.type = "submit";
+  add.classList.add("rsi-btn-primary");
+  cancel.addEventListener("click", () => dialog.close());
+  actions.append(cancel, add);
+  const browseActions = doc.createElement("div");
+  browseActions.className = "rsi-inline-row";
+  browseActions.append(browse, back);
+  form.append(heading, field(t("nav.workspaces"), location), targetField,
+    field(t("workspace.path"), path), browseActions, directories, status, actions);
+  dialog.append(form);
+  root.append(dialog);
+
+  const selectedLocation = (): WorkspaceLocation => location.value === "ssh"
+    ? { kind: "ssh", target: target.value }
+    : { kind: "local" };
+  let request = 0;
+  let current: string | null = null;
+  const history: string[] = [];
+  function resetBrowse() {
+    request++;
+    current = null;
+    history.length = 0;
+    back.hidden = true;
+    directories.replaceChildren();
+    status.textContent = "";
+  }
+  location.addEventListener("change", () => {
+    targetField.hidden = location.value !== "ssh";
+    target.required = !targetField.hidden;
+    path.value = "";
+    resetBrowse();
+  });
+  target.addEventListener("input", resetBrowse);
+  path.addEventListener("input", resetBrowse);
+
+  async function list(directory: string | null, goingBack = false) {
+    if (target.required && !target.reportValidity()) return;
+    const id = ++request;
+    try {
+      const listing = await controller.browseWorkspace(selectedLocation(), directory);
+      if (id !== request || !dialog.open) return;
+      if (goingBack) history.pop();
+      else if (current && current !== listing.path) history.push(current);
+      current = path.value = listing.path;
+      back.hidden = !history.length;
+      directories.replaceChildren();
+      for (const entry of listing.entries) {
+        const open = button(entry.name);
+        open.addEventListener("click", () => void list(entry.path));
+        directories.append(open);
+      }
+      status.textContent = listing.truncated || listing.unrepresentable ? t("workspace.partial") : "";
+    } catch (error) {
+      if (id === request && dialog.open) {
+        status.textContent = t("workspace.manual") + " " + (error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+  browse.addEventListener("click", () => void list(path.value || null));
+  back.addEventListener("click", () => void list(history.at(-1)!, true));
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (add.disabled) return;
+    add.disabled = true;
+    request++;
+    try {
+      const id = await controller.registerWorkspace(selectedLocation(), path.value);
+      if (!dialog.open) return;
+      controller.selectWorkspace(id);
+      dialog.close();
+      if (createSession) await controller.createSession(id);
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      add.disabled = false;
+    }
+  });
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    root.querySelector<HTMLElement>('[data-action="select-workspace"]')?.focus();
+  }, { once: true });
+  dialog.showModal();
+}

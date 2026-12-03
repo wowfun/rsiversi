@@ -988,3 +988,21 @@ body,
 @media (forced-colors: active) {
   .rsi-composer, .rsi-entry-user { outline: 1px solid CanvasText; }
 }
+
+.rsi-workspace-picker {
+  color: var(--rsi-text);
+  background: var(--rsi-surface);
+  border: 1px solid var(--rsi-border);
+  border-radius: 20px;
+  width: min(420px, calc(100vw - 32px));
+  padding: 20px;
+}
+.rsi-workspace-picker::backdrop { background: #0006; }
+.rsi-workspace-picker form, .rsi-workspace-picker label { display: grid; gap: 8px; }
+.rsi-workspace-picker h2 { margin: 0 0 4px; }
+.rsi-directory-list { display: grid; gap: 4px; max-height: 32vh; overflow-y: auto; }
+.rsi-directory-list button { text-align: start; overflow-wrap: anywhere; }
+
+.rsi-tool-result { border-left: 2px solid var(--rsi-border); padding-inline-start: 12px; }
+.rsi-tool-result summary { cursor: pointer; font-weight: 500; }
+.rsi-tool-result pre { white-space: pre-wrap; overflow-wrap: anywhere; }
