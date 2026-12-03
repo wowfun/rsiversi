@@ -50,7 +50,7 @@ pub trait ModelAttemptLease: fmt::Debug + Send {
     /// Activates the clock after the exact `ModelStarted` has been committed.
     fn started(&mut self) -> Result<()>;
     /// Monotonic elapsed time derived from the Kernel's injected clock.
-    fn elapsed_ms(&self) -> u64;
+    fn elapsed_ms(&mut self) -> u64;
     /// Publishes the latest prefix, without affecting durable cursors.
     fn publish(&mut self, prefix: ModelAttemptPrefix) -> Result<()>;
     /// Verifies a sealed accepted settlement against the resident durable watermark.

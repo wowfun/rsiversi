@@ -113,7 +113,9 @@ owner can record a changed Turn in an existing Session after comparison.
 
 `open_model_attempt` opens the exact claim's Session stream synchronously before
 dispatch. The Kernel owns its clock. Dropping the lease allows that Session to
-open its next stream. The lease publishes immutable compact prefixes.
+open its next stream. One executor owns the mutable elapsed clock. Publication
+moves the immutable prefix into the snapshot shared by all observers, including
+when an observer holds an older revision.
 `observe_models` is a separate coalescing stream: revisions are local to an effect,
 never durable cursors. Each delivered snapshot retains observation byte credits;
 slow readers receive the latest complete prefix. Snapshot pages are at most

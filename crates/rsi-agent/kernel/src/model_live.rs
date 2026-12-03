@@ -34,32 +34,57 @@ impl Models {
     }
 }
 struct Lease {
-    inner: Arc<KernelInner>,
+    kernel: AgentKernel,
     claim: TurnClaim,
     channel: Arc<Channel>,
-    snapshot: ModelLiveSnapshot,
+    effect_id: EffectId,
+    purpose: ModelEventPurpose,
+    revision: u64,
+    events: u64,
     began: Option<u64>,
-    elapsed: std::sync::atomic::AtomicU64,
+    elapsed: u64,
     committed: bool,
 }
 impl fmt::Debug for Lease {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ModelAttemptLease")
-            .field("effect", &self.snapshot.effect_id)
+            .field("effect", &self.effect_id)
             .finish_non_exhaustive()
     }
 }
 impl Lease {
-    fn announce(&mut self) -> TurnResult<()> {
-        self.snapshot.revision = self
-            .snapshot
+    fn announce(&mut self, status: ModelLiveStatus, prefix: ModelAttemptPrefix) -> TurnResult<()> {
+        self.revision = self
             .revision
             .checked_add(1)
             .ok_or_else(|| TurnError::Invariant("live model revision overflow".into()))?;
+        self.events = prefix.event_count();
         self.channel
             .snapshots
-            .send_replace(Some(Arc::new(self.snapshot.clone())));
+            .send_replace(Some(Arc::new(ModelLiveSnapshot {
+                session_id: self.claim.session_id().clone(),
+                turn_id: self.claim.turn_id().clone(),
+                effect_id: self.effect_id.clone(),
+                purpose: self.purpose,
+                revision: self.revision,
+                prefix,
+                status,
+            })));
         Ok(())
+    }
+    fn validate_started(&self) -> TurnResult<()> {
+        let state = lock_state(&self.kernel.inner);
+        let turn = self.kernel.validate_claim(&state, &self.claim)?;
+        match turn.effects.get(&self.effect_id) {
+            Some(ActiveEffect::Model {
+                started: true,
+                purpose,
+                ..
+            }) if purpose == &self.purpose => Ok(()),
+            _ => Err(TurnError::Invalid(
+                "live model attempt requires its exact started effect".into(),
+            )),
+        }
     }
 }
 impl ModelAttemptLease for Lease {
@@ -67,74 +92,42 @@ impl ModelAttemptLease for Lease {
         if self.began.is_some() {
             return Err(TurnError::Invalid("model clock already started".into()));
         }
-        let kernel = AgentKernel {
-            inner: self.inner.clone(),
-        };
-        let state = lock_state(&self.inner);
-        let turn = kernel.validate_claim(&state, &self.claim)?;
-        if !matches!(turn.effects.get(&self.snapshot.effect_id), Some(ActiveEffect::Model { started: true, purpose, .. }) if purpose == &self.snapshot.purpose)
-        {
-            return Err(TurnError::Invalid(
-                "model clock requires exact started attempt".into(),
-            ));
-        }
-        self.began = Some(self.inner.clock.now_ms());
+        self.validate_started()?;
+        self.began = Some(self.kernel.inner.clock.now_ms());
         Ok(())
     }
-    fn elapsed_ms(&self) -> u64 {
-        let elapsed = self
-            .began
-            .map_or(0, |began| self.inner.clock.now_ms().saturating_sub(began));
+    fn elapsed_ms(&mut self) -> u64 {
+        if let Some(began) = self.began {
+            self.elapsed = self
+                .elapsed
+                .max(self.kernel.inner.clock.now_ms().saturating_sub(began));
+        }
         self.elapsed
-            .fetch_max(elapsed, Ordering::Relaxed)
-            .max(elapsed)
     }
     fn publish(&mut self, prefix: ModelAttemptPrefix) -> TurnResult<()> {
         if self.began.is_none() {
             return Err(TurnError::Invalid("model clock has not started".into()));
         }
-        let kernel = AgentKernel {
-            inner: self.inner.clone(),
-        };
-        {
-            let state = lock_state(&self.inner);
-            let turn = kernel.validate_claim(&state, &self.claim)?;
-            match turn.effects.get(&self.snapshot.effect_id) {
-                Some(ActiveEffect::Model {
-                    started: true,
-                    purpose,
-                    ..
-                }) if purpose == &self.snapshot.purpose => {}
-                _ => {
-                    return Err(TurnError::Invalid(
-                        "live prefix has no exact started model attempt".into(),
-                    ));
-                }
-            }
-        }
-        if prefix.event_count() < self.snapshot.prefix.event_count() || self.committed {
+        self.validate_started()?;
+        if prefix.event_count() < self.events || self.committed {
             return Err(TurnError::Invalid(
                 "live prefix revision moved backwards or followed commit".into(),
             ));
         }
-        self.snapshot.prefix = prefix;
-        self.announce()
+        self.announce(ModelLiveStatus::Streaming, prefix)
     }
     fn committed(&mut self, receipt: &rsi_agent_turn_protocol::PublishedFacts) -> TurnResult<()> {
         if receipt.claim() != &self.claim {
             return Err(TurnError::StaleClaim);
         }
         let fact_seq = {
-            let kernel = AgentKernel {
-                inner: self.inner.clone(),
-            };
-            let state = lock_state(&self.inner);
+            let state = lock_state(&self.kernel.inner);
             // Equality binds this lease; validate the receipt's issuer and resident
             // header identity once under the same lock as the durable watermark.
-            kernel.validate_claim(&state, receipt.claim())?;
+            self.kernel.validate_claim(&state, receipt.claim())?;
             let mut matches = receipt.facts().iter().filter(|fact| matches!(fact.body(),
                 SessionFactBody::ModelAttemptSettled { turn_id, effect_id, purpose, .. }
-                if turn_id == self.claim.turn_id() && effect_id == &self.snapshot.effect_id && purpose == &self.snapshot.purpose));
+                if turn_id == self.claim.turn_id() && effect_id == &self.effect_id && purpose == &self.purpose));
             let fact = matches.next().ok_or_else(|| {
                 TurnError::Invalid("model completion has no exact settlement".into())
             })?;
@@ -148,18 +141,18 @@ impl ModelAttemptLease for Lease {
             }
             fact.seq()
         };
-        self.snapshot.status = ModelLiveStatus::Committed { fact_seq };
-        self.snapshot.prefix = ModelAttemptPrefix::default();
+        self.announce(
+            ModelLiveStatus::Committed { fact_seq },
+            ModelAttemptPrefix::default(),
+        )?;
         self.committed = true;
-        self.announce()
+        Ok(())
     }
 }
 impl Drop for Lease {
     fn drop(&mut self) {
         if !self.committed {
-            self.snapshot.status = ModelLiveStatus::Abandoned;
-            self.snapshot.prefix = ModelAttemptPrefix::default();
-            let _ = self.announce();
+            let _ = self.announce(ModelLiveStatus::Abandoned, ModelAttemptPrefix::default());
         }
         self.channel.publishing.store(false, Ordering::Release);
     }
@@ -178,23 +171,18 @@ pub(super) fn open(
         ));
     }
     let mut lease = Lease {
-        inner: kernel.inner.clone(),
+        kernel: kernel.clone(),
         claim: claim.clone(),
         channel,
-        snapshot: ModelLiveSnapshot {
-            session_id: claim.session_id().clone(),
-            turn_id: claim.turn_id().clone(),
-            effect_id,
-            purpose,
-            revision: 0,
-            prefix: ModelAttemptPrefix::default(),
-            status: ModelLiveStatus::Streaming,
-        },
+        effect_id,
+        purpose,
+        revision: 0,
+        events: 0,
         began: None,
-        elapsed: std::sync::atomic::AtomicU64::new(0),
+        elapsed: 0,
         committed: false,
     };
-    lease.announce()?;
+    lease.announce(ModelLiveStatus::Streaming, ModelAttemptPrefix::default())?;
     Ok(Box::new(lease))
 }
 pub(super) fn observe(

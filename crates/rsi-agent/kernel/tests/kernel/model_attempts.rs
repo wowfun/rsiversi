@@ -262,6 +262,7 @@ async fn settlement_and_live_commit_require_exact_started_identity_and_durable_s
     let mut live = kernel
         .open_model_attempt(&claim, effect.clone(), ModelEventPurpose::Conversation)
         .unwrap();
+    assert_eq!(live.elapsed_ms(), 0);
     assert!(live.started().is_err());
     assert!(
         live.publish(rsi_agent_session_protocol::ModelAttemptPrefix::default())
@@ -323,6 +324,7 @@ async fn settlement_and_live_commit_require_exact_started_identity_and_durable_s
         )
         .unwrap();
     live.publish(builder.prefix()).unwrap();
+    assert!(live.publish(Default::default()).is_err());
     let large_delta = LanguageEvent::ContentDelta {
         index: 0,
         delta: ContentDelta::Text("x".repeat(128 * 1024)),
@@ -425,6 +427,8 @@ async fn settlement_and_live_commit_require_exact_started_identity_and_durable_s
         ModelLiveStatus::Committed { fact_seq: seq }
     );
     assert_eq!(committed.as_ref().prefix.event_count(), 0);
+    assert_eq!(preview.as_ref().prefix.event_count(), 2);
+    assert_eq!(preview.as_ref().status, ModelLiveStatus::Streaming);
     assert!(
         kernel
             .publish(&claim, vec![settlement.clone()])
