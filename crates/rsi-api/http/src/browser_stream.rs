@@ -157,7 +157,7 @@ impl Pending {
             length,
             revoked,
         } = self;
-        let _scratch = scratch;
+        let mut scratch = scratch;
         let deadline = state.execution.deadline_after(Duration::from_secs(15));
         let upgraded = deadline
             .timeout(upgrade)
@@ -209,10 +209,9 @@ impl Pending {
                 .transpose()
                 .map_err(|_| lost())?,
         };
-        rsi_api_protocol::measure_json(&head, HEAD_BYTES)?;
-        let encoded = serde_json::to_vec(&head).map_err(|_| lost())?;
+        let encoded = scratch.split(HEAD_BYTES)?.encode(&head)?;
         socket
-            .send(Message::Binary(encoded.into()))
+            .send(Message::Binary(encoded.into_bytes()))
             .await
             .map_err(|_| lost())?;
         deliver(&mut socket, response.into_body()).await

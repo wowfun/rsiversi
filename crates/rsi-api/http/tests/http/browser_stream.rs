@@ -49,6 +49,7 @@ async fn connect_request(
         .await
         .unwrap();
     let head = socket.next().await.unwrap().unwrap().into_data();
+    assert!(head.len() <= rsi_api_protocol::browser_stream::HEAD_BYTES);
     let head: Head = serde_json::from_slice(&head).unwrap();
     assert_eq!(head.status, 200);
     assert_eq!(head.epoch, harness.epoch);

@@ -192,8 +192,9 @@ the exact browser Origin. It does not synthesize HTTP CSRF or expected-device
 headers; those remain the ordinary HTTP authentication contract.
 Input admission and separate transport scratch precede message allocation.
 
-The first binary message is the bounded request. The server returns a bounded
-typed response head, then sends at most one 64 KiB body chunk per one-byte pull.
+The first binary message is the bounded request. The server encodes the typed
+response head once within its reserved 1 KiB, then sends at most one 64 KiB
+body chunk per one-byte pull.
 An empty chunk is EOF; the existing finite/error and SSE codecs remain authoritative.
 Extra credit, text messages, wrong lengths and malformed handshakes close the
 connection. Ping and Pong control frames are handled independently of application
