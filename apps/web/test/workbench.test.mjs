@@ -539,3 +539,18 @@ test("compiled ESM workbench modules link cleanly with zero missing exports", as
     await rm(temp, { recursive: true, force: true });
   }
 });
+test("a recent-page refresh follows the saved directory without resetting a running turn", async () => {
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    call: async () => ({sessions: [{
+      header: {session_id: "sess_a", coordinates: {path: "/original"}},
+      working_directory: {seq: 3, coordinates: {path: "/moved/文档"}},
+      last_activity_ms: 42,
+    }]}),
+  });
+  controller.store.setState(s => ({...s, activeSessionId: "sess_a", activeSessionRunning: true}));
+  await controller.refreshRecentSessions();
+  const state = controller.store.getSnapshot();
+  assert.equal(state.activeSessionRunning, true);
+  assert.equal(state.sessions[0].cwd, "/moved/文档");
+});

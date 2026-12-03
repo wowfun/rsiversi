@@ -27,6 +27,8 @@ a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
 Receiving a model delta updates the live tail. Settling the attempt replaces
 it with the durable entry in the same store notification.
+The selected Session's observation controls the Stop button. Refreshing
+recent conversations updates their directories and activity order.
 
 Search conversations opens from the sidebar or the platform's primary shortcut
 with K. Typing filters recent conversation titles and paths locally. Submitting

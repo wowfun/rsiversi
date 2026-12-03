@@ -60,9 +60,7 @@ export interface SessionSummaryItem {
   title: string;
   cwd: string;
   workspaceId?: string;
-  running: boolean;
   attention: boolean;
-  parentSessionId?: string;
   updatedAtMs: number;
 }
 
@@ -1160,17 +1158,14 @@ export class WorkbenchController {
       const items = rawList.map((raw): SessionSummaryItem => {
         const header = (raw.header ?? raw) as Record<string, unknown>;
         const coords = (header.coordinates ?? {}) as Record<string, unknown>;
+        const change = raw.working_directory as { coordinates?: { path: string } } | undefined;
         const sid = String(raw.session_id ?? header.session_id ?? header.id ?? "");
         const cwd = String(
-          raw.working_directory ??
+          change?.coordinates?.path ??
             header.working_directory ??
             header.canonical_cwd ??
             coords.path ??
             "/",
-        );
-        const activity = (raw.activity ?? {}) as Record<string, unknown>;
-        const running = Boolean(
-          raw.running ?? raw.active ?? (activity.state && activity.state !== "idle"),
         );
         return {
           sessionId: sid,
@@ -1183,10 +1178,7 @@ export class WorkbenchController {
               : typeof header.workspace_id === "string"
                 ? header.workspace_id
                 : undefined,
-          running,
           attention: Boolean(raw.attention ?? false),
-          parentSessionId:
-            typeof raw.parent_session_id === "string" ? raw.parent_session_id : undefined,
           updatedAtMs: Number(raw.last_activity_ms ?? header.created_at_ms ?? Date.now()),
         };
       });
@@ -1201,8 +1193,6 @@ export class WorkbenchController {
       this.store.setState(s => ({
         ...s,
         sessions: merged,
-        activeSessionRunning:
-          merged.find(i => i.sessionId === s.activeSessionId)?.running ?? s.activeSessionRunning,
       }));
     } catch (err) {
       this.store.setState(s => ({
@@ -1257,10 +1247,7 @@ export class WorkbenchController {
           title: sessionId.slice(0, 14) || "Session",
           cwd: snap.activeWorkspace || "/",
           workspaceId: wsId,
-          running: false,
           attention: false,
-          parentSessionId:
-            typeof fork?.source_session_id === "string" ? fork.source_session_id : undefined,
           updatedAtMs: Date.now(),
         };
         this.#localDrafts.set(sessionId, draftItem);
