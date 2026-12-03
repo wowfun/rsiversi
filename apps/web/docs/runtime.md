@@ -53,4 +53,6 @@ mismatch without retaining transcript text in document state, while the
 [Desktop adapter](../../desktop/README.md) forwards frames through
 `rsi.desktop.bridge` v7 (`export_open`, `export_write`, `export_finish`,
 `export_cancel` scoped to each request's acquired token) and coordinates
-`close_requested` lifecycle events cleanly without browser draft persistence.
+native close attempts. The document acknowledges an attempt after its close
+hooks settle. A failing hook vetoes that attempt and leaves the window open
+for a subsequent user request.

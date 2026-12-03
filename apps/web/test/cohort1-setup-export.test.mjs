@@ -897,3 +897,34 @@ test("outcome_unknown status reconciliation treats { target, body: null } envelo
   );
   controller.dispose();
 });
+test("a failed desktop close hook vetoes its attempt and a later request can close", async () => {
+  const previous = globalThis.window;
+  const win = new EventTarget();
+  win.top = win;
+  globalThis.window = win;
+  try {
+    let ack;
+    win.__RSI_DESKTOP_INVOKE__ = async payload => {
+      const {operation} = JSON.parse(payload);
+      if (operation.kind === "close") ack(operation);
+    };
+    const bridge = new DesktopBridgeClient();
+    let drained = 0;
+    const removeFailed = bridge.onBeforeClose(async () => { throw Error("Unavailable"); });
+    bridge.onBeforeClose(async () => { drained++; });
+    const dispose = bridge.bindLifecycle();
+    async function request(attempt) {
+      const done = new Promise(resolve => { ack = resolve; });
+      win.dispatchEvent(new CustomEvent("rsi-native-close", { detail: attempt }));
+      return done;
+    }
+    assert.deepEqual(await request(4), { kind: "close", attempt: 4, ready: false });
+    removeFailed();
+    assert.deepEqual(await request(5), { kind: "close", attempt: 5, ready: true });
+    assert.equal(drained, 2);
+    dispose();
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});

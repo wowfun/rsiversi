@@ -90,13 +90,15 @@ export class DesktopBridgeClient {
       const detail = (ev as CustomEvent<unknown>).detail;
       if (typeof detail !== "number") return;
       void (async () => {
-        try {
-          for (const hook of this.#beforeCloseHooks) {
+        let ready = true;
+        for (const hook of this.#beforeCloseHooks) {
+          try {
             await hook();
+          } catch {
+            ready = false;
           }
-        } finally {
-          await this.invoke({ kind: "close", attempt: detail, ready: true }).catch(() => {});
         }
+        await this.invoke({ kind: "close", attempt: detail, ready }).catch(() => {});
       })();
     };
     window.addEventListener("rsi-native-close", onNativeClose);
