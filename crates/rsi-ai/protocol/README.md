@@ -69,7 +69,8 @@ not content, sources, warnings, replay payloads, or provider errors. A valid
 Failed, MaxTokens, or Cancelled stream is admissible evidence; validation alone
 never authorizes Tool execution. `push(Finished)` checks terminal relationships
 before accepting the terminal event; `finish()` verifies terminal presence.
-Discard a validator after an error.
+A rejected event leaves the accepted prefix intact. A caller replacing a
+rejected event with a failure terminal may continue from that prefix.
 `LanguageAssembler` uses that same validator before retaining content in index
 order. It adds output collection and encoded retention accounting only for
 consumers that need assembled output. Its serialized state is diagnostic, not

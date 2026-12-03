@@ -249,6 +249,10 @@ Payload extraction copies contiguous decoded slices across block boundaries;
 it preserves the same raw cursor and canonical-record validation without a
 per-byte dispatch loop. Cross-language consumers use the Rust-owned fixtures.
 
+The attempt builder checks stream grammar as events enter the accepted prefix.
+Sealing a local attempt reuses that validation. Deserializing an attempt checks
+the complete stored stream, including block order and terminal state.
+
 `ModelAttemptSettled` is the only durable language-output record. Its canonical
 version-1 compact stream preserves every accepted normalized event, original
 fragment boundary and elapsed millisecond offset. Text, reasoning and argument

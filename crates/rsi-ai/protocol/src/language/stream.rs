@@ -11,7 +11,7 @@ enum BlockKind {
 /// Incremental stream grammar without retaining event payloads.
 ///
 /// A valid stream may describe failure or incomplete output; validation is not
-/// execution authority. Discard this validator after any error.
+/// execution authority. A rejected event leaves the accepted prefix intact.
 #[derive(Debug, Default)]
 pub struct LanguageStreamValidator {
     blocks: Vec<Option<BlockKind>>,

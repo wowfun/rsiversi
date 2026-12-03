@@ -122,6 +122,13 @@ impl ModelAttemptLog {
                 terminal = Some(event);
             }
         }
+        validator
+            .finish()
+            .map_err(|error| invalid(error.to_string()))?;
+        Self::from_validated_stream(data, terminal)
+    }
+
+    fn from_validated_stream(data: StreamData, terminal: Option<LanguageEvent>) -> Result<Self> {
         let terminal = terminal.ok_or_else(|| invalid("missing terminal event"))?;
         if let Some(retry) = &data.scheduled_retry
             && (data.retain_context
@@ -131,9 +138,6 @@ impl ModelAttemptLog {
         {
             return Err(invalid("invalid scheduled retry for this settlement"));
         }
-        validator
-            .finish()
-            .map_err(|error| invalid(error.to_string()))?;
         Ok(Self {
             data: Arc::new(data),
             terminal: Arc::new(terminal),
@@ -305,7 +309,6 @@ impl ModelAttemptPrefix {
 pub struct ModelPrefixDecoder {
     builder: ModelAttemptBuilder,
     cursor: ModelEventCursor,
-    validator: LanguageStreamValidator,
 }
 impl ModelPrefixDecoder {
     /// Number of accepted raw bytes, for exact transport continuity checks.
@@ -354,7 +357,8 @@ impl ModelPrefixDecoder {
     pub fn prefix(&mut self, expected_events: u64) -> Result<ModelAttemptPrefix> {
         let mut prefix = self.builder.prefix();
         for item in prefix.events_after(&mut self.cursor) {
-            self.validator
+            self.builder
+                .validator
                 .push(&item?.1)
                 .map_err(|error| invalid(error.to_string()))?;
         }
@@ -373,7 +377,8 @@ pub struct ModelAttemptBuilder {
     pending: Vec<u8>,
     raw_bytes: usize,
     elapsed_ms: u64,
-    terminal: bool,
+    terminal: Option<LanguageEvent>,
+    validator: LanguageStreamValidator,
     events: u64,
 }
 impl ModelAttemptBuilder {
@@ -384,12 +389,9 @@ impl ModelAttemptBuilder {
 
     /// Appends exactly one original event and its clock offset.
     pub fn push(&mut self, elapsed_ms: u64, event: &LanguageEvent) -> Result<()> {
-        if self.terminal || elapsed_ms < self.elapsed_ms {
+        if self.terminal.is_some() || elapsed_ms < self.elapsed_ms {
             return Err(invalid("event follows terminal or clock moved backwards"));
         }
-        event
-            .validate()
-            .map_err(|error| invalid(error.to_string()))?;
         // Two u64 varints, one u32 varint and one tag.
         let mut header = [0; 26];
         let mut header_len = 0;
@@ -410,6 +412,10 @@ impl ModelAttemptBuilder {
                 std::borrow::Cow::Borrowed(value.as_bytes())
             }
             event => {
+                // Limit structured fields before allocating their encoded JSON.
+                event
+                    .validate()
+                    .map_err(|error| invalid(error.to_string()))?;
                 put(0);
                 std::borrow::Cow::Owned(
                     serde_json::to_vec(event).map_err(|error| invalid(error.to_string()))?,
@@ -437,6 +443,9 @@ impl ModelAttemptBuilder {
                 actual: encoded,
             });
         }
+        self.validator
+            .push(event)
+            .map_err(|error| invalid(error.to_string()))?;
         for mut remaining in [header, value.as_ref()] {
             while !remaining.is_empty() {
                 let take = remaining.len().min(RAW_CHUNK_BYTES - self.pending.len());
@@ -449,7 +458,9 @@ impl ModelAttemptBuilder {
         }
         self.raw_bytes = raw_bytes;
         self.elapsed_ms = elapsed_ms;
-        self.terminal = is_terminal(event);
+        if is_terminal(event) {
+            self.terminal = Some(event.clone());
+        }
         self.events += 1;
         Ok(())
     }
@@ -472,7 +483,7 @@ impl ModelAttemptBuilder {
         self.pending.clear();
     }
 
-    /// Seals and validates the complete grammar before durable publication.
+    /// Seals an incrementally validated stream for durable publication.
     pub fn finish(self, retain_context: bool) -> Result<ModelAttemptLog> {
         self.finish_with_retry(retain_context, None)
     }
@@ -486,12 +497,15 @@ impl ModelAttemptBuilder {
         if !self.pending.is_empty() {
             self.seal();
         }
-        ModelAttemptLog::validate_data(StreamData {
-            v: 1,
-            retain_context,
-            scheduled_retry,
-            chunks: self.chunks,
-        })
+        ModelAttemptLog::from_validated_stream(
+            StreamData {
+                v: 1,
+                retain_context,
+                scheduled_retry,
+                chunks: self.chunks,
+            },
+            self.terminal,
+        )
     }
 }
 
@@ -685,18 +699,22 @@ mod tests {
             decoder.append(page).unwrap();
         }
         assert_eq!(decoder.prefix(1).unwrap().events().count(), 1);
-        builder
-            .push(
-                1,
-                &LanguageEvent::ContentDelta {
-                    index: 0,
-                    delta: ContentDelta::Reasoning("wrong kind".into()),
-                },
-            )
-            .unwrap();
-        for page in builder.prefix().pages_after(first.raw_len()) {
-            decoder.append(&page).unwrap();
-        }
+        let mismatch = LanguageEvent::ContentDelta {
+            index: 0,
+            delta: ContentDelta::Reasoning("x".into()),
+        };
+        assert!(
+            builder
+                .push(1, &mismatch)
+                .unwrap_err()
+                .to_string()
+                .contains("block type")
+        );
+        assert_eq!(builder.prefix(), first);
+
+        // Independent wire input: dt=1, reasoning delta, text block 0, one byte.
+        let wrong = [1, 2, 0, 1, b'x'];
+        decoder.append(&STANDARD.encode(wrong)).unwrap();
         assert!(
             decoder
                 .prefix(2)
@@ -704,21 +722,13 @@ mod tests {
                 .to_string()
                 .contains("block type")
         );
-        builder
-            .push(2, &LanguageEvent::ContentFinished { index: 0 })
-            .unwrap();
-        builder
-            .push(
-                3,
-                &LanguageEvent::Finished {
-                    reason: FinishReason::Stop,
-                    replay: None,
-                },
-            )
-            .unwrap();
+        let mut raw = STANDARD.decode(first.pages().next().unwrap()).unwrap();
+        raw.extend(wrong);
+        let durable = serde_json::json!({
+            "v": 1, "retain_context": true, "chunks": [STANDARD.encode(raw)]
+        });
         assert!(
-            builder
-                .finish(true)
+            serde_json::from_value::<ModelAttemptLog>(durable)
                 .unwrap_err()
                 .to_string()
                 .contains("block type")

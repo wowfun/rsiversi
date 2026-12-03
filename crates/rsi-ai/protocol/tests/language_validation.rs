@@ -84,6 +84,26 @@ fn invalid_terminal_is_rejected_before_it_can_be_retained_as_evidence() {
 }
 
 #[test]
+fn rejected_events_leave_the_accepted_prefix_intact() {
+    let mut validator = LanguageStreamValidator::new();
+    validator.push(&start(0, false)).unwrap();
+    assert!(validator.push(&end(FinishReason::Stop)).is_err());
+    assert!(
+        validator
+            .push(&LanguageEvent::ContentDelta {
+                index: 0,
+                delta: ContentDelta::Reasoning("invalid block".into()),
+            })
+            .is_err()
+    );
+    validator
+        .push(&LanguageEvent::ContentFinished { index: 0 })
+        .unwrap();
+    validator.push(&end(FinishReason::Stop)).unwrap();
+    validator.finish().unwrap();
+}
+
+#[test]
 fn evidence_validation_preserves_terminal_and_block_grammar() {
     check([], Err("stream.missing_finish"));
     check([end(FinishReason::Stop)], Err("stream.empty_output"));
