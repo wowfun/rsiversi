@@ -67,6 +67,11 @@ of path substrings while excluding hidden dot-segments (unless explicitly
 queried) and ignored build/dependency directories (`node_modules`, `.git`,
 `target`).
 
+The composer reads selectable models, defaults and configuration access at startup.
+Opening Models & Access reads provider deployments and credential status. Opening
+Plugins & Host Profile reads the profile catalog, workspace plugins and paginated
+Host inventory. Appearance uses local preferences.
+
 The Settings dialog (`Models & Access`, `Appearance`, and `Plugins & Host Profile`)
 drives revision-fenced [Configuration](../../../crates/rsi/configuration-api/README.md),
 [Settings](../../../crates/rsi-settings/api/README.md), and paginated `models/list/1`

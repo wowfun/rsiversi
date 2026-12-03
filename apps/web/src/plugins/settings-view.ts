@@ -2,6 +2,7 @@ import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { setThemePreference, themeStore, type ThemePreference } from "../kernel/theme.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
+  HOST_PLUGIN_PAGE_SIZE,
   PROVIDER_OWNER_BY_KIND,
   buildNewProviderDefinition,
   credentialMapKey,
@@ -124,6 +125,14 @@ export function createSettingsDialogController(
 ): SettingsDialogController {
   let openState = false;
   let activeTab: SettingsTabId = "models";
+  function refreshTab(tab: SettingsTabId) {
+    if (tab === "models") void controller.setup.refreshProviderSettings();
+    if (tab === "plugins") {
+      void controller.setup.readHostPlugins();
+      void controller.loadProfileCatalog();
+      void controller.refreshWorkspacePlugins();
+    }
+  }
   let editorOpen = false;
   let editorAutoOpenedOnce = false;
   let draft: ProviderEditorDraft | null = null;
@@ -306,7 +315,7 @@ export function createSettingsDialogController(
     const setupSnap = controller.setup.store.getSnapshot();
     const deployments = setupSnap.providersSnapshot?.deployments ?? [];
 
-    if (!editorAutoOpenedOnce && setupSnap.allowed && deployments.length === 0) {
+    if (!editorAutoOpenedOnce && setupSnap.providersSnapshot && setupSnap.allowed && deployments.length === 0) {
       editorOpen = true;
       editorAutoOpenedOnce = true;
       ensureDefaultDraft();
@@ -434,7 +443,7 @@ export function createSettingsDialogController(
     refreshBtn.disabled = setupSnap.loading || Boolean(setupSnap.busyOperation);
     refreshBtn.addEventListener("click", () => {
       localValidationError = null;
-      void controller.setup.refreshAll();
+      void controller.setup.refreshProviderSettings();
     });
     headerBtns.appendChild(refreshBtn);
 
@@ -1016,11 +1025,6 @@ export function createSettingsDialogController(
     const wbSnap = controller.store.getSnapshot();
     const setupSnap = controller.setup.store.getSnapshot();
 
-    const securityAlert = doc.createElement("p");
-    securityAlert.className = "rsi-security-banner";
-    securityAlert.textContent = t("settings.securityNotice");
-    panel.appendChild(securityAlert);
-
     const wsCard = doc.createElement("div");
     wsCard.className = "rsi-card";
     wsCard.dataset.section = "workspace-plugins";
@@ -1198,25 +1202,40 @@ export function createSettingsDialogController(
       }
     }
 
-    if (setupSnap.hostPlugins.length > 0) {
+    const page = setupSnap.hostPluginPage;
+    if (page && page.total > 0) {
       const card = doc.createElement("div");
       card.className = "rsi-card";
+      card.dataset.section = "host-plugins";
+      card.dataset.offset = String(page.offset);
       const heading = doc.createElement("strong");
-      heading.textContent = `${t("settings.plugins.hostInventory")} (${setupSnap.hostPlugins.length})`;
+      heading.textContent = `${t("settings.plugins.hostInventory")} (${page.total})`;
       card.appendChild(heading);
 
-      for (const row of setupSnap.hostPlugins.slice(0, 16)) {
+      for (const row of page.plugins) {
         const line = doc.createElement("div");
         line.className = "rsi-card-header";
         const label = doc.createElement("span");
-        label.textContent = `${row.id} (${row.plugin})`;
+        const plugin = row.desired_plugin ?? row.observed?.plugin;
+        label.textContent = plugin ? `${row.instance} (${plugin})` : row.instance;
         const statePill = doc.createElement("span");
-        statePill.className = row.state === "active" ? "rsi-pill is-ok" : "rsi-pill";
-        statePill.textContent = row.state;
+        const state = row.observed?.state ?? (row.enabled ? "unobserved" : "disabled");
+        statePill.className = state === "active" ? "rsi-pill is-ok" : "rsi-pill";
+        statePill.textContent = t(`plugin.state.${state}`);
         line.append(label, statePill);
         card.appendChild(line);
       }
-      panel.appendChild(card);
+      const turnPage = (label: string, offset: number) => {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.className = "rsi-btn-ghost";
+        button.textContent = t(label);
+        button.addEventListener("click", () => void controller.setup.readHostPlugins(offset));
+        card.append(button);
+      };
+      if (page.offset) turnPage("page.previous", Math.max(0, page.offset - HOST_PLUGIN_PAGE_SIZE));
+      if (page.next_offset !== null) turnPage("page.next", page.next_offset);
+      wsCard.after(card);
     }
   };
 
@@ -1294,8 +1313,10 @@ export function createSettingsDialogController(
       tabBtn.className = activeTab === id ? "rsi-seg-btn is-active" : "rsi-seg-btn";
       tabBtn.textContent = t(key);
       tabBtn.addEventListener("click", () => {
+        if (id === activeTab) return;
         activeTab = id;
         localValidationError = null;
+        refreshTab(id);
         rerender();
       });
       tabsBarEl.appendChild(tabBtn);
@@ -1337,7 +1358,7 @@ export function createSettingsDialogController(
         target = topCloseBtnEl;
       }
       if (target && typeof target.focus === "function") {
-        target.focus();
+        target.focus({ preventScroll: true });
         const maybeInput = target as HTMLInputElement;
         if (
           priorSelStart !== null &&
@@ -1362,9 +1383,7 @@ export function createSettingsDialogController(
       openState = true;
       activeTab = tab;
       localValidationError = null;
-      void controller.setup.refreshAll();
-      void controller.loadProfileCatalog();
-      void controller.refreshWorkspacePlugins();
+      refreshTab(tab);
       rerender(autoFocus);
     },
     close,

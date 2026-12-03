@@ -109,13 +109,19 @@ export interface SetupReceipt {
   message: string;
 }
 
-export interface HostPluginRow {
-  id: string;
-  plugin: string;
-  origin: string;
-  state: string;
-  diagnostics: string[];
+export interface HostPluginPage {
+  offset: number;
+  next_offset: number | null;
+  total: number;
+  plugins: Array<{
+    instance: string;
+    desired_plugin: string | null;
+    enabled: boolean;
+    observed: { plugin: string; state: string } | null;
+  }>;
 }
+
+export const HOST_PLUGIN_PAGE_SIZE = 32;
 
 export interface SetupModelState {
   loading: boolean;
@@ -130,7 +136,7 @@ export interface SetupModelState {
   defaultReasoningEffort: string | null;
   discoveryRequest: DiscoveryRequestWire | null;
   discoveredModels: DiscoveredModelWire[];
-  hostPlugins: HostPluginRow[];
+  hostPluginPage: HostPluginPage | null;
   receipts: SetupReceipt[];
   lastDiagnostic: string | null;
 }
@@ -259,7 +265,7 @@ export class SetupController {
     defaultReasoningEffort: null,
     discoveryRequest: null,
     discoveredModels: [],
-    hostPlugins: [],
+    hostPluginPage: null,
     receipts: [],
     lastDiagnostic: null,
   });
@@ -385,57 +391,39 @@ export class SetupController {
     }
   }
 
-  async refreshAll(): Promise<void> {
+  async refreshModelChoices(): Promise<boolean> {
+    const [access] = await Promise.all([
+      this.mux.call<{ allowed: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {})
+        .catch(() => ({ allowed: false })),
+      this.refreshConfiguredModels().catch(() => {}),
+      this.refreshAgentDefaults(),
+    ]);
+    this.store.setState(s => s.allowed === access.allowed ? s : { ...s, allowed: access.allowed });
+    return access.allowed;
+  }
+
+  async readHostPlugins(offset = 0): Promise<void> {
+    try {
+      const page = await this.mux.call<HostPluginPage>(
+        `/api/v2/${CONFIG_API}/configuration/plugins/3/read`,
+        { target: { kind: "host" }, offset, limit: HOST_PLUGIN_PAGE_SIZE },
+      );
+      this.store.setState(s => ({ ...s, hostPluginPage: page }));
+    } catch (error) {
+      this.store.setState(s => ({ ...s, hostPluginPage: null, lastDiagnostic: String(error) }));
+    }
+  }
+
+  async refreshProviderSettings(): Promise<void> {
     this.store.setState(s => ({ ...s, loading: true, lastDiagnostic: null }));
     try {
-      const [statusRes, modelsRes] = await Promise.all([
-        this.mux
-          .call<{ allowed?: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {})
-          .catch(() => ({ allowed: false })),
-        this.refreshConfiguredModels().catch(() => [] as ModelRefWire[]),
-        this.refreshAgentDefaults(),
-      ]);
-      void modelsRes;
-      const allowed = Boolean(statusRes?.allowed);
-
+      const allowed = await this.refreshModelChoices();
       let providersSnapshot: ProvidersSnapshotWire | null = null;
-      const credentialByKey: Record<string, CredentialStatusWire> = {
-        ...this.store.getSnapshot().credentialByKey,
-      };
-      let hostPlugins: HostPluginRow[] = [];
-
+      const credentialByKey: Record<string, CredentialStatusWire> = {};
       if (allowed) {
-        const [provSnap, pluginsPage] = await Promise.all([
-          this.mux
-            .call<ProvidersSnapshotWire>(`/api/v2/${CONFIG_API}/providers/read/1/read`, {})
-            .catch(() => null),
-          this.mux
-            .call<{
-              plugins?: Array<{
-                id?: string;
-                plugin?: string;
-                origin?: string;
-                state?: string;
-                diagnostics?: string[];
-              }>;
-            }>(`/api/v2/${CONFIG_API}/configuration/plugins/3/read`, {
-              target: { kind: "host" },
-              offset: 0,
-              limit: 32,
-            })
-            .catch(() => null),
-        ]);
-        providersSnapshot = provSnap;
-        if (Array.isArray(pluginsPage?.plugins)) {
-          hostPlugins = pluginsPage.plugins.map(row => ({
-            id: String(row.id ?? ""),
-            plugin: String(row.plugin ?? ""),
-            origin: String(row.origin ?? "unresolved"),
-            state: String(row.state ?? "unobserved"),
-            diagnostics: Array.isArray(row.diagnostics) ? row.diagnostics.map(String) : [],
-          }));
-        }
-
+        providersSnapshot = await this.mux.call<ProvidersSnapshotWire>(
+          `/api/v2/${CONFIG_API}/providers/read/1/read`, {},
+        );
         const credTargets = new Map<string, { provider: ProviderKind; slot: string }>();
         credTargets.set("deepseek:default", { provider: "deepseek", slot: "default" });
         for (const dep of providersSnapshot?.deployments ?? []) {
@@ -464,7 +452,6 @@ export class SetupController {
         allowed,
         providersSnapshot,
         credentialByKey,
-        hostPlugins,
       }));
     } catch (err) {
       this.store.setState(s => ({

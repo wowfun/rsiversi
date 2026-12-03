@@ -217,6 +217,13 @@ const mockMux = {
     if (path.includes("configuration/status/1")) {
       return { allowed: true };
     }
+    if (path.includes("configuration/plugins/3")) {
+      const start = req.offset;
+      const size = Math.min(req.limit, 33 - start);
+      return {offset:start, next_offset: start + size < 33 ? start + size : null, total:33,
+        plugins:Array.from({length:size}, (_,i) => ({instance:"fixture-" + (start+i),
+          desired_plugin:"rsi.fixture",enabled:true,observed:{plugin:"rsi.fixture",state:"active"}}))};
+    }
     if (path.includes("providers/read/1")) {
       return {
         desired_revision: "1",
@@ -689,6 +696,8 @@ window.__E2E__ = {
     await preview.getByRole('button').click();
 
     // 4. R14 + R10 + R20: Settings dialog preserves secret & focus across live refreshes, traps Tab, saves existing provider losslessly, supports Forget, and closes on Escape!
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
+      /providers\/read|provider-credentials\/status|configuration\/plugins/.test(path))), []);
     await page.locator('button[data-action="open-settings"]').click();
     await page.locator('.rsi-modal[role="dialog"]').waitFor({ state: 'visible' });
 
@@ -750,6 +759,12 @@ window.__E2E__ = {
 
     // Switch to Plugins tab -> Forget button (`R20`)
     await page.locator('button[role="tab"][data-settings-tab="plugins"]').click();
+    await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).waitFor();
+    await page.getByRole('button', {name: locale === 'en' ? 'Next page' : '下一页'}).click();
+    await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor();
+    assert.equal(await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).count(), 0);
+    await page.getByRole('button', {name: locale === 'en' ? 'Previous page' : '上一页'}).click();
+    await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
     const forgetBtn = page.locator('button[data-action="forget-workspace-plugin-ws_stale_disabled"]');
     await forgetBtn.waitFor({ state: 'visible' });
     await forgetBtn.click();

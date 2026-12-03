@@ -437,7 +437,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   };
 
   const controller = new WorkbenchController(fakeMux);
-  await controller.setup.refreshAll();
+  await controller.setup.refreshProviderSettings();
 
   // Multi-page models/list/1 collected all 257 models!
   assert.equal(controller.setup.store.getSnapshot().configuredModels.length, 257);

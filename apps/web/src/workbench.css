@@ -673,16 +673,6 @@ body,
   background: var(--rsi-del-bg);
 }
 
-.rsi-security-banner {
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--rsi-danger);
-  color: var(--rsi-text);
-  background: var(--rsi-surface-muted);
-  font-size: 0.9rem;
-}
-
 .rsi-modal-backdrop {
   position: fixed;
   inset: 0;

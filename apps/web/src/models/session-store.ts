@@ -1042,7 +1042,7 @@ export class WorkbenchController {
     await Promise.all([
       this.refreshWorkspaces(),
       this.refreshRecentSessions(),
-      this.setup.refreshAll(),
+      this.setup.refreshModelChoices(),
     ]);
   }
 
