@@ -957,6 +957,24 @@ window.__E2E__ = {
       button === button.ownerDocument.activeElement), true);
     assert.deepEqual(pageErrors, []);
 
+    await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({
+      ...state, workspaces: [], sessions: [], entries: [], liveEntries: [],
+      activeSessionId: null, activeHeaderKey: null, activeWorkspaceId: null, activeWorkspace: "/",
+    })));
+    const choose = page.locator('[data-action="choose-workspace"]');
+    await choose.click();
+    await picker.getByRole('heading', {name: locale === 'en' ? 'Add workspace' : '添加工作区'}).waitFor();
+    await page.keyboard.press('Escape');
+    const compose = page.locator('textarea[name="prompt"]');
+    await compose.fill('Keep my text while choosing a workspace');
+    await page.locator('[data-action="send-prompt"]').click();
+    await picker.locator('input[name="directory"]').fill('/new');
+    await picker.locator('button[type="submit"]').click();
+    await picker.waitFor({state:'detached'});
+    assert.equal(await compose.inputValue(), 'Keep my text while choosing a workspace');
+    assert.equal(await choose.isVisible(), false);
+    assert.deepEqual(pageErrors, []);
+
     await context.close();
   } finally {
     await browser.close();

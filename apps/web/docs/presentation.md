@@ -45,6 +45,9 @@ The Add workspace button sits beside the workspace selector and accepts a
 directory on the Host or a named SSH target. Browse
 reads the directory picker only on request. A manual path remains available
 when browsing is unavailable. Registration selects the returned workspace.
+With no registered workspace the empty conversation offers the directory picker
+beside the composer. Sending a draft opens the picker and keeps the text in
+the composer for review after registration.
 
 The Files pane opens the attached workspace and reads directories one page at
 a time. Directories expand in place. Opening a file displays its original text

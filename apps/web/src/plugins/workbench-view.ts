@@ -335,6 +335,11 @@ export function mountWorkbenchApp(
   composerForm.addEventListener("submit", ev => {
     ev.preventDefault();
     const toSend = promptInput.value;
+    const state = controller.store.getSnapshot();
+    if (!state.activeSessionId && !state.activeWorkspaceId && (toSend.trim() || state.pendingAttachments.length)) {
+      openWorkspacePicker(shell, controller);
+      return;
+    }
     promptInput.value = "";
     draftText = "";
     void controller.submitPrompt(toSend).then(outcome => {
@@ -352,7 +357,12 @@ export function mountWorkbenchApp(
   emptyPlaceholderEl.className = "rsi-empty-state";
   const emptyHeading = doc.createElement("h2");
   const emptyWorkspace = doc.createElement("p");
-  emptyPlaceholderEl.append(emptyHeading, emptyWorkspace);
+  const chooseWorkspace = doc.createElement("button");
+  chooseWorkspace.type = "button";
+  chooseWorkspace.className = "rsi-btn-ghost";
+  chooseWorkspace.dataset.action = "choose-workspace";
+  chooseWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller));
+  emptyPlaceholderEl.append(emptyHeading, emptyWorkspace, chooseWorkspace);
 
   const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, () => {
     if (previouslyFocusedElement && typeof previouslyFocusedElement.focus === "function") {
@@ -456,19 +466,12 @@ export function mountWorkbenchApp(
     wsSelect.dataset.action = "select-workspace";
     wsSelect.className = "rsi-select rsi-full";
     wsSelect.setAttribute("aria-label", t("nav.workspaces"));
-    if (state.workspaces.length === 0) {
+    for (const ws of state.workspaces) {
       const opt = doc.createElement("option");
-      opt.value = "";
-      opt.textContent = state.activeWorkspace;
+      opt.value = ws.id;
+      opt.textContent = ws.name;
+      opt.selected = ws.id === state.activeWorkspaceId;
       wsSelect.appendChild(opt);
-    } else {
-      for (const ws of state.workspaces) {
-        const opt = doc.createElement("option");
-        opt.value = ws.id;
-        opt.textContent = ws.name;
-        opt.selected = ws.id === state.activeWorkspaceId;
-        wsSelect.appendChild(opt);
-      }
     }
     wsSelect.addEventListener("change", () => {
       if (wsSelect.value) controller.selectWorkspace(wsSelect.value);
@@ -483,7 +486,9 @@ export function mountWorkbenchApp(
     addWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller));
     const workspaceActions = doc.createElement("div");
     workspaceActions.className = "rsi-workspace-actions";
-    workspaceActions.append(wsSelect, addWorkspace);
+    if (state.workspaces.length) workspaceActions.append(wsSelect);
+    else addWorkspace.append(t("workspace.add"));
+    workspaceActions.append(addWorkspace);
 
     const listHeading = doc.createElement("h2");
     listHeading.className = "rsi-section-label";
@@ -1058,6 +1063,9 @@ export function mountWorkbenchApp(
       emptyHeading.textContent = t("empty.heading");
       emptyWorkspace.textContent = state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.name ?? state.activeWorkspace;
       emptyWorkspace.title = state.activeWorkspace;
+      chooseWorkspace.textContent = t("workspace.choose");
+      chooseWorkspace.hidden = Boolean(state.activeWorkspaceId || state.activeSessionId);
+      emptyWorkspace.hidden = !chooseWorkspace.hidden;
       if (!emptyPlaceholderEl.parentElement) transcript.append(emptyPlaceholderEl);
     } else {
       emptyPlaceholderEl.remove();
@@ -1488,6 +1496,8 @@ export function mountWorkbenchApp(
       next.entries !== prevModel.entries ||
       next.liveEntries !== prevModel.liveEntries ||
       next.viewMode !== prevModel.viewMode ||
+      next.workspaces !== prevModel.workspaces ||
+      next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.activeWorkspace !== prevModel.activeWorkspace
     ) {
       renderTranscript();
