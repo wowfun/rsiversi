@@ -81,32 +81,20 @@ export function decodeBase64Strict(b64: string): Uint8Array {
   if (b64.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(b64)) {
     throw new Error("Invalid canonical base64 string");
   }
-  const padMatch = /=+$/.exec(b64);
-  if (padMatch && padMatch[0].length > 2) {
-    throw new Error("Invalid base64 padding");
-  }
-  if (b64.indexOf("=") !== -1 && b64.indexOf("=") < b64.length - (padMatch?.[0].length ?? 0)) {
-    throw new Error("Mid-stream base64 padding is forbidden");
+  const pad = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+  if (pad) {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const last = alphabet.indexOf(b64[b64.length - pad - 1]!);
+    if ((last & (pad === 2 ? 15 : 3)) !== 0) {
+      throw new Error("Noncanonical base64 trailing bits");
+    }
   }
   const binary = atob(b64);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     out[i] = binary.charCodeAt(i);
   }
-  if (encodeBase64Canonical(out) !== b64) {
-    throw new Error("Noncanonical base64 trailing bits");
-  }
   return out;
-}
-
-export function encodeBase64Canonical(bytes: Uint8Array): string {
-  if (bytes.byteLength === 0) return "";
-  let binary = "";
-  const step = 0x8000;
-  for (let i = 0; i < bytes.byteLength; i += step) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + step));
-  }
-  return btoa(binary);
 }
 
 function readVarint(bytes: Uint8Array, pos: number): { value: number; nextPos: number } {

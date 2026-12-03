@@ -182,7 +182,7 @@ export function encodeMuxFrame(
   muxId: number,
   jsonBytes: Uint8Array,
   binaryBytes: Uint8Array = new Uint8Array(0),
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!Number.isInteger(muxId) || muxId <= 0 || muxId > 0xffff_ffff) {
     throw new RangeError(`Invalid muxId: ${muxId}`);
   }
@@ -666,11 +666,9 @@ export class MuxClient {
     }
   }
 
-  #sendRaw(bytes: Uint8Array): void {
+  #sendRaw(bytes: Uint8Array<ArrayBuffer>): void {
     if (this.#ws?.readyState === WebSocket.OPEN) {
-      const frame = new Uint8Array(bytes.byteLength);
-      frame.set(bytes);
-      this.#ws.send(frame);
+      this.#ws.send(bytes);
     }
   }
 

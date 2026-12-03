@@ -5,10 +5,19 @@ import {
   ModelLiveDecoder,
   RAW_CHUNK_BYTES,
   computeEncodedLengthFromRaw,
-  encodeBase64Canonical,
+  decodeBase64Strict,
 } from "../src/models/model-live.ts";
 
 const utf8Encoder = new TextEncoder();
+
+test("model pages accept only canonical padded base64", () => {
+  for (const canonical of ["", "/w==", "//8=", "////", "AA==", "AAA="]) {
+    assert.deepEqual(Buffer.from(decodeBase64Strict(canonical)), Buffer.from(canonical, "base64"));
+  }
+  for (const invalid of ["/x==", "//9=", "A===", "A=AA", "==AA", "A A=", "AAA", "AAA\n"]) {
+    assert.throws(() => decodeBase64Strict(invalid));
+  }
+});
 
 function writeVarint(value) {
   if (!Number.isSafeInteger(value) || value < 0) {
@@ -97,7 +106,7 @@ function buildModelLivePages({
       const skip = c === startChunk ? offset - chunkStart : 0;
       const suffixBytes = rawPrefix.subarray(chunkStart + skip, chunkEnd);
       if (suffixBytes.byteLength > 0) {
-        dataPages.push(encodeBase64Canonical(suffixBytes));
+        dataPages.push(Buffer.from(suffixBytes).toString("base64"));
       }
     }
   }
