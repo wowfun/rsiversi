@@ -29,6 +29,11 @@ surfacing `500 outcome_unknown` without replaying mutations. Binary `/api/v2/mux
 subscriptions execute synchronous handlers inline and defer `GrantCredit`
 replenishment across asynchronous item promises for end-to-end backpressure.
 
+The mux retires an export subscription on completion, disconnect or handler
+failure. The export consumer owns cleanup of its file sink or native reservation.
+Desktop lifecycle and clipboard operations use the top-document bridge injected
+by the carrier.
+
 Session exports (`session/export/1`) verify contiguous byte offsets, total byte
 length, and incremental SHA-256 digests before closing the sink or releasing a
 download: Browser exports stream through `showSaveFilePicker`

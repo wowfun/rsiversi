@@ -30,7 +30,11 @@ function mimeFor(pathname) {
   }
 }
 
-test('Real Chromium workbench regressions: R4/R5 collision confirm, R7/R19 workspace sync, R9 33MiB verified export, R10/R14/R20 settings focus & lossless save, R11 model scope, R12 strip replace, R13 dock preservation', async () => {
+for (const locale of ['en', 'zh-CN']) {
+  test(`Chromium workbench interactions (${locale})`, () => checkWorkbench(locale));
+}
+
+async function checkWorkbench(locale) {
   const buildDir = await mkdtemp(join(tmpdir(), 'rsi-wb-review-e2e-'));
   let serverOrigin = '';
   const sandboxHtmlBytes = await readFile(join(webRoot, 'plugin-sandbox.html'));
@@ -410,7 +414,7 @@ window.__E2E__ = {
   const pageErrors = [];
 
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const context = await browser.newContext({ locale, viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
     page.on('pageerror', err => pageErrors.push(err.message));
 
@@ -484,7 +488,8 @@ window.__E2E__ = {
     await page.locator('[data-surface-id="mobile_card"] button[data-action="graduate-surface"]').click();
     const confirmBtn = page.locator('[data-surface-id="mobile_card"] button[data-action="confirm-replace-surface"]');
     await confirmBtn.waitFor({ state: 'visible' });
-    assert.match(await confirmBtn.textContent(), /Replace \.rsi\/plugins\/mobile_card/);
+    assert.equal(await page.locator('html').getAttribute('lang'), locale);
+    assert.equal(await confirmBtn.textContent(), `${locale === 'en' ? 'Replace' : '覆盖'} .rsi/plugins/mobile_card`);
 
     const firstGradRpc = await page.evaluate(() =>
       window.__E2E__.rpcLog.findLast(c => c.path.includes('workspace-plugins/graduate/1')),
@@ -749,4 +754,4 @@ window.__E2E__ = {
     await new Promise(resolveClose => server.close(resolveClose));
     await rm(buildDir, { recursive: true, force: true });
   }
-});
+}

@@ -83,12 +83,7 @@ export class DesktopBridgeClient {
   }
 
   bindLifecycle(): () => void {
-    if (
-      !this.isDesktop ||
-      typeof window === "undefined" ||
-      (typeof window.__RSI_DESKTOP_INVOKE__ !== "function" &&
-        typeof window.__TAURI_INTERNALS__?.invoke !== "function")
-    ) {
+    if (!this.isDesktop) {
       return () => {};
     }
     const onNativeClose = (ev: Event) => {
@@ -112,12 +107,7 @@ export class DesktopBridgeClient {
   }
 
   async copyText(text: string): Promise<void> {
-    if (
-      this.isDesktop &&
-      typeof window !== "undefined" &&
-      (typeof window.__RSI_DESKTOP_INVOKE__ === "function" ||
-        typeof window.__TAURI_INTERNALS__?.invoke === "function")
-    ) {
+    if (this.isDesktop) {
       await this.invoke({ kind: "clipboard", text });
       return;
     }

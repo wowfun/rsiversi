@@ -2700,11 +2700,10 @@ export class WorkbenchController {
       let filename = `${activeSessionId}.${format === "json" ? "json" : "md"}`;
       let expectedSha = "";
       let sawComplete = false;
-      let unsubStream: (() => void) | null = null;
 
       try {
         const snapshot = await new Promise<ExportResultSnapshot>((resolve, reject) => {
-          unsubStream = this.mux.subscribe<Record<string, unknown>>(
+          this.mux.subscribe<Record<string, unknown>>(
             `/api/v2/${SESSION_API}/session/export/1/stream`,
             { target, input: { format, include: ["header", "messages"] } },
             {
@@ -2737,13 +2736,8 @@ export class WorkbenchController {
                 }
                 await bridge.exportWrite(acquiredToken, ev);
               },
-              onError: err => {
-                unsubStream?.();
-                unsubStream = null;
-                reject(err);
-              },
+              onError: reject,
               onEnd: async () => {
-                unsubStream = null;
                 if (!acquiredToken || !sawComplete) {
                   throw new Error("Incomplete Desktop export stream framing");
                 }
@@ -2766,7 +2760,6 @@ export class WorkbenchController {
         this.store.setState(s => ({ ...s, lastExport: snapshot }));
         return snapshot;
       } catch (err) {
-        unsubStream?.();
         const cancelToken = acquiredToken;
         acquiredToken = null;
         if (cancelToken && this.#activeDesktopExportToken === cancelToken) {
@@ -2792,11 +2785,10 @@ export class WorkbenchController {
     let filename = `${activeSessionId}.${format === "json" ? "json" : "md"}`;
     let totalBytesBig = 0n;
     let serverSha256 = "";
-    let unsubStream: (() => void) | null = null;
 
     try {
       await new Promise<void>((resolve, reject) => {
-        unsubStream = this.mux.subscribe<Record<string, unknown>>(
+        this.mux.subscribe<Record<string, unknown>>(
           `/api/v2/${SESSION_API}/session/export/1/stream`,
           { target, input: { format, include: ["header", "messages"] } },
           {
@@ -2874,13 +2866,8 @@ export class WorkbenchController {
               }
               throw new Error(`Unknown export event type: ${String(ev.type)}`);
             },
-            onError: err => {
-              unsubStream?.();
-              unsubStream = null;
-              reject(err);
-            },
+            onError: reject,
             onEnd: async () => {
-              unsubStream = null;
               if (!sawStart || !sawComplete) {
                 throw new Error("Incomplete export stream framing");
               }
@@ -2930,7 +2917,6 @@ export class WorkbenchController {
       this.store.setState(s => ({ ...s, lastExport: snapshot }));
       return snapshot;
     } catch (err) {
-      unsubStream?.();
       chunks.length = 0;
       if (writable && !writableClosed) {
         await writable.abort(err).catch(() => {});
