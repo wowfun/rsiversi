@@ -1,6 +1,7 @@
 """Execute the paired browser workload and report its measured acceptance result."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -29,6 +30,8 @@ def main():
         if not args.binary or not args.assets:
             parser.error("--shell requires --binary and --assets from the same checkout")
         result = benchmark(directory, reference, args.binary.resolve(), args.assets.resolve(), args.screenshots)
+        with args.binary.open("rb") as executable:
+            result["native_binary_sha256"] = hashlib.file_digest(executable, "sha256").hexdigest()
     else:
         raw = subprocess.check_output(
             ["node", str(directory / "credential-matching.mjs"), str(reference)],
@@ -38,7 +41,7 @@ def main():
         result["target_ratio"] = 10
         result["passed"] = result["ratio"] >= result["target_ratio"]
     result["reference_revision"] = revision
-    result["native_revision"] = subprocess.check_output(
+    result["native_checkout_revision"] = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=root, text=True
     ).strip()
     report = json.dumps(result, indent=2) + "\n"

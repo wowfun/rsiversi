@@ -10,7 +10,13 @@ const [product, home, reference, binary, assets, screenshot] = process.argv.slic
 const native = product === 'native';
 const homes = ['config', 'data', 'cache', 'state', 'tmp'].flatMap(name => [`--${name}-home`, join(home, name)]);
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|LANG|USERPROFILE|HOME|LOCALAPPDATA|APPDATA)$/i.test(key)));
+  /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG)$/i.test(key)));
+env.HOME = home;
+if (process.platform === 'win32') {
+  env.USERPROFILE = home;
+  env.APPDATA = join(home, 'AppData', 'Roaming');
+  env.LOCALAPPDATA = join(home, 'AppData', 'Local');
+}
 if (!native) {
   env.DSH_HOME = home;
   if (process.env.NODE_PATH) env.NODE_PATH = process.env.NODE_PATH;
@@ -40,6 +46,7 @@ const ticket = new Promise((resolve, reject) => {
   }
 });
 let server;
+let page;
 let launched = false;
 try {
   const link = await ticket;
@@ -47,20 +54,21 @@ try {
   server = await chromium.launchServer(launchBrowserOptions());
   const browser = await chromium.connect(server.wsEndpoint());
   const context = await browser.newContext({ locale: 'en', viewport: {width:1440,height:900}, reducedMotion:'reduce' });
-  const page = await context.newPage();
+  page = await context.newPage();
   await page.goto(link, {waitUntil:'domcontentloaded'});
   if (native) {
-    await page.locator('.rsi-composer-input').click();
+    await page.locator('.rsi-composer-input').waitFor();
     if (await page.locator('.rsi-error-banner').isVisible()) throw Error('Native workbench reported a boot error');
   } else {
     await page.getByRole('button', {name:'Continue',exact:true}).click();
     await page.getByRole('heading', {name:'Get started'}).waitFor({state:'visible'});
     await page.getByRole('button', {name:'Close',exact:true}).click();
-    await page.locator('[contenteditable=true]').first().click();
   }
+  await page.getByRole('button', {name:/^new session$/i}).filter({hasText:/new session/i}).click({trial:true});
   const elapsed = performance.now() - started;
   if (screenshot) await page.screenshot({path:screenshot});
-  const roots = [server.process().pid];
+  const browserRoot = server.process().pid;
+  const roots = [browserRoot];
   if (child.exitCode === null && child.signalCode === null) roots.push(child.pid);
   if (native) {
     const status = execFileSync(binary, [...homes,'host','status'], {env,encoding:'utf8',windowsHide:true});
@@ -68,8 +76,13 @@ try {
     if (!host) throw Error('Resident host PID missing from status');
     roots.push(Number(host[1]));
   }
-  console.log(JSON.stringify({roots, cold_launch_ms:elapsed, browser:browser.version()}));
+  console.log(JSON.stringify({roots, browserRoot, cold_launch_ms:elapsed, browser:browser.version()}));
   for await (const _ of process.stdin) {}
+} catch (error) {
+  if (screenshot && page && !page.isClosed()) {
+    await page.screenshot({path:screenshot.replace(/\.png$/, '-failure.png')});
+  }
+  throw error;
 } finally {
   try { await server?.close(); } finally {
     const cleanupErrors = [];

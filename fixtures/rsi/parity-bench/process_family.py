@@ -11,34 +11,42 @@ import tempfile
 import time
 
 
-def windows_families(roots, samples):
+def windows_families(roots, browser_root, samples):
     # One PerfProc snapshot contains PID, parent PID and private working set.
     script = r"""
 $ErrorActionPreference="Stop"
 $roots = @(%s)
+$browserRoot = %d
 for ($i=0; $i -lt %d; $i++) {
   $rows = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess,CreatingProcessID,WorkingSetPrivate
-  $owned = [System.Collections.Generic.HashSet[uint32]]::new()
-  foreach ($root in $roots) { [void]$owned.Add($root) }
+  $owned = [System.Collections.Generic.Dictionary[uint32,bool]]::new()
+  foreach ($root in $roots) { $owned[[uint32]$root] = $root -eq $browserRoot }
   do {
     $previous = $owned.Count
     foreach ($row in $rows) {
-      if ($row.IDProcess -and $owned.Contains($row.CreatingProcessID)) { [void]$owned.Add($row.IDProcess) }
+      if ($row.IDProcess -and !$owned.ContainsKey($row.IDProcess) -and $owned.ContainsKey($row.CreatingProcessID)) {
+        $owned[$row.IDProcess] = $owned[$row.CreatingProcessID]
+      }
     }
   } while ($owned.Count -gt $previous)
-  $found = @($rows | Where-Object { $owned.Contains($_.IDProcess) })
+  $found = @($rows | Where-Object { $owned.ContainsKey($_.IDProcess) })
+  $browser = @($found | Where-Object { $owned[$_.IDProcess] })
   foreach ($root in $roots) { if ($root -notin $found.IDProcess) { throw "Process root $root missing from private working sets (observed $($found.IDProcess -join ","))" } }
-  [pscustomobject]@{bytes=[int64](($found | Measure-Object WorkingSetPrivate -Sum).Sum); processes=$found.Count} | ConvertTo-Json -Compress
+  [pscustomobject]@{
+    bytes=[int64](($found | Measure-Object WorkingSetPrivate -Sum).Sum)
+    browser_bytes=[int64](($browser | Measure-Object WorkingSetPrivate -Sum).Sum)
+    processes=$found.Count
+  } | ConvertTo-Json -Compress
   if ($i+1 -lt %d) { Start-Sleep -Milliseconds 500 }
 }
-""" % (",".join(str(int(pid)) for pid in roots), samples, samples)
+""" % (",".join(str(int(pid)) for pid in roots), int(browser_root), samples, samples)
     raw = subprocess.check_output(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", script], text=True
     )
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
 
 
-def linux_family(roots):
+def linux_family(roots, browser_root):
     proc = Path("/proc")
     parents = {}
     for stat in proc.glob("[0-9]*/stat"):
@@ -46,20 +54,23 @@ def linux_family(roots):
             parents[int(stat.parent.name)] = int(stat.read_text().rsplit(")", 1)[1].split()[1])
         except (FileNotFoundError, ProcessLookupError):
             continue
-    owned = set(roots)
-    while descendants := {pid for pid, parent in parents.items() if parent in owned} - owned:
+    owned = {pid: pid == browser_root for pid in roots}
+    while descendants := {pid: owned[parent] for pid, parent in parents.items() if parent in owned and pid not in owned}:
         owned.update(descendants)
-    total = count = 0
-    for pid in owned:
+    total = browser_bytes = count = 0
+    for pid, in_browser in owned.items():
         try:
             lines = (proc / str(pid) / "smaps_rollup").read_text().splitlines()
         except (FileNotFoundError, ProcessLookupError):
             if pid in roots:
                 raise
             continue
-        total += next(int(line.split()[1]) for line in lines if line.startswith("Pss:")) * 1024
+        pss = next(int(line.split()[1]) for line in lines if line.startswith("Pss:")) * 1024
+        total += pss
+        if in_browser:
+            browser_bytes += pss
         count += 1
-    return {"bytes": total, "processes": count}
+    return {"bytes": total, "browser_bytes": browser_bytes, "processes": count}
 
 
 if os.name == "nt":
@@ -80,12 +91,12 @@ if os.name == "nt":
             return info.allocation
 
 
-def allocation(home):
+def allocation(home, supplied_file=None):
     totals = {"allocated": 0, "logical": 0, "files": 0}
     files = []
     seen = set()
     for path in home.rglob("*"):
-        if not path.is_file() or path.is_symlink():
+        if path == supplied_file or not path.is_file() or path.is_symlink():
             continue
         try:
             stat = path.stat()
@@ -107,6 +118,12 @@ def allocation(home):
 def measure(directory, product, reference, binary, assets, samples, screenshots):
     with tempfile.TemporaryDirectory(prefix="rsi-bench-") as temp:
         home = Path(temp)
+        supplied_file = None
+        if sys.platform.startswith("linux"):
+            (home / "Documents").mkdir()
+            supplied_file = home / ".config" / "user-dirs.dirs"
+            supplied_file.parent.mkdir()
+            supplied_file.write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n', encoding="utf-8")
         args = ["node", str(directory / "idle-shell.mjs"), product, str(home),
                 str(reference), str(binary), str(assets)]
         if screenshots:
@@ -118,18 +135,19 @@ def measure(directory, product, reference, binary, assets, samples, screenshots)
                     raise RuntimeError(f"{product} did not reach shell readiness")
                 result = json.loads(line)
                 roots = result.pop("roots")
+                browser_root = result.pop("browserRoot")
                 if sys.platform == "win32":
-                    memory = windows_families(roots, samples)
+                    memory = windows_families(roots, browser_root, samples)
                 elif sys.platform.startswith("linux"):
                     memory = []
                     for i in range(samples):
                         if i:
                             time.sleep(0.5)
-                        memory.append(linux_family(roots))
+                        memory.append(linux_family(roots, browser_root))
                 else:
                     raise RuntimeError("This workload supports Linux and Windows")
                 result.update(memory_samples=memory, mean_bytes=statistics.mean(m["bytes"] for m in memory),
-                              peak_bytes=max(m["bytes"] for m in memory), home=allocation(home))
+                              peak_bytes=max(m["bytes"] for m in memory), home=allocation(home, supplied_file))
             finally:
                 driver.stdin.close()
             if driver.wait() != 0:
@@ -145,8 +163,18 @@ def benchmark(directory, reference, binary, assets, screenshots):
     native, baseline = runs["native"], runs["reference"]
     avg = baseline["mean_bytes"] / native["mean_bytes"]
     peak = baseline["peak_bytes"] / native["peak_bytes"]
+    filesystem = None
+    if sys.platform.startswith("linux"):
+        filesystem = subprocess.check_output(
+            ["findmnt", "-n", "-o", "FSTYPE", "-T", tempfile.gettempdir()], text=True
+        ).strip()
+    storage_target = min(500, baseline["home"]["allocated"])
+    storage_passed = filesystem not in {"tmpfs", "ramfs"} and native["home"]["allocated"] <= storage_target
+    memory_passed = min(avg, peak) >= 10
     return {"workload": "idle_shell", "platform": sys.platform, "runs": runs,
             "native_binary": str(binary), "assets": str(assets),
             "memory_metric": "Private Working Set" if os.name == "nt" else "PSS",
             "mean_memory_ratio": avg, "peak_memory_ratio": peak, "memory_target": 10,
-            "passed": min(avg, peak) >= 10 and native["home"]["allocated"] <= 500}
+            "filesystem": filesystem, "idle_storage_target_bytes": storage_target,
+            "memory_passed": memory_passed, "storage_passed": storage_passed,
+            "passed": memory_passed and storage_passed}
