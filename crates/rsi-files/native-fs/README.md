@@ -35,6 +35,8 @@ release a child's namespace pin before removing its permanent guard.
 Explicit link removal opens the link itself through the retained parent and
 checks its exact long-name spelling on Windows before marking it for deletion. It
 verifies its reparse/link type before unlinking; it never opens the target.
+On Windows, `remove_child_tree_no_follow` descends through retained directory
+handles and deletes reparse entries as links. Removing an absent child succeeds.
 On Unix, `remove_child_tree_no_follow` recursively removes a validated
 single-component child relative to a borrowed parent descriptor without
 following links: directories are opened with `O_NOFOLLOW`, traversed and

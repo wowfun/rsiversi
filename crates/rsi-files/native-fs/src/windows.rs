@@ -308,6 +308,45 @@ impl DirectoryEntry {
     }
 }
 
+/// Removes a single named subtree through retained handles, unlinking reparse
+/// points themselves. An absent root child has already been removed.
+pub fn remove_child_tree_no_follow(parent: &Directory, name: &std::ffi::OsStr) -> io::Result<()> {
+    let path = Path::new(name);
+    let kind = match parent.child_kind(path) {
+        Ok(kind) => kind,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut directories = Vec::new();
+    let mut next = Some((name.to_owned(), kind));
+    loop {
+        let current = directories.last().map_or(parent, |(dir, _, _)| dir);
+        if let Some((name, kind)) = next.take() {
+            let path = Path::new(&name);
+            match kind {
+                EntryKind::Directory => {
+                    let dir = Directory(native::relative(&current.0, &single_name(path)?, true)?);
+                    let entries = dir.entries()?;
+                    directories.push((dir, entries, name));
+                }
+                EntryKind::Link => current.remove_link(path)?,
+                EntryKind::File => current.remove_child(path)?,
+                EntryKind::Other => return Err(names::invalid("unsupported child object")),
+            }
+        }
+        let Some((_, entries, _)) = directories.last_mut() else {
+            return Ok(());
+        };
+        if let Some(entry) = entries.next().transpose()? {
+            next = Some((entry.name, entry.kind));
+        } else if let Some((dir, entries, name)) = directories.pop() {
+            drop((entries, dir));
+            let parent = directories.last().map_or(parent, |(dir, _, _)| dir);
+            parent.remove_empty_directory(Path::new(&name))?;
+        }
+    }
+}
+
 /// Validate the local Windows root spelling without granting directory authority.
 /// No aliases or existence checks apply here, including when `allow_missing` is false.
 pub fn resolve_absolute_root_alias(path: &Path, _allow_missing: bool) -> io::Result<PathBuf> {

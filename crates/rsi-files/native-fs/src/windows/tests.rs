@@ -9,6 +9,23 @@ use std::{
 };
 
 #[test]
+fn tree_cleanup_unlinks_a_nested_junction_and_accepts_an_absent_root() {
+    let temporary = tempfile::tempdir().unwrap();
+    let base = temporary.path();
+    fs::create_dir_all(base.join("stage/nested")).unwrap();
+    fs::create_dir(base.join("outside")).unwrap();
+    fs::write(base.join("stage/nested/payload"), b"discard").unwrap();
+    fs::write(base.join("outside/keep"), b"retain").unwrap();
+    junction(&base.join("stage/nested/link"), &base.join("outside"));
+    let root = open_absolute_directory_no_follow(base).unwrap();
+    assert!(remove_child_tree_no_follow(&root, "stage/nested".as_ref()).is_err());
+    remove_child_tree_no_follow(&root, "stage".as_ref()).unwrap();
+    remove_child_tree_no_follow(&root, "stage".as_ref()).unwrap();
+    assert!(!base.join("stage").exists());
+    assert_eq!(fs::read(base.join("outside/keep")).unwrap(), b"retain");
+}
+
+#[test]
 fn private_archive_does_not_require_content_write_access() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("archive");
