@@ -368,10 +368,17 @@ body,
   padding: 28px 20px;
   border-radius: 12px;
 }
+.rsi-transcript-rows { display: contents; }
 
 .rsi-empty-state h2 {
   margin: 0 0 8px;
   font-size: 1.15rem;
+}
+
+.rsi-workspace-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
 }
 
 .rsi-empty-state p {
@@ -1016,7 +1023,8 @@ body,
   padding: 20px;
 }
 .rsi-workspace-picker::backdrop { background: #0006; }
-.rsi-workspace-picker form, .rsi-workspace-picker label { display: grid; gap: 8px; }
+.rsi-workspace-picker :is(form, fieldset, label) { display: grid; gap: 8px; }
+.rsi-workspace-picker fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .rsi-workspace-picker h2 { margin: 0 0 4px; }
 .rsi-directory-list { display: grid; gap: 4px; max-height: 32vh; overflow-y: auto; }
 .rsi-directory-list button { text-align: start; overflow-wrap: anywhere; }

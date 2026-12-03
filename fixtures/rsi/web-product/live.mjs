@@ -41,7 +41,7 @@ try {
     networkFailures.push({method:request.method().slice(0,32),path:new URL(request.url()).pathname.slice(0,2048),error:request.failure()?.errorText?.slice(0,1024),elapsed_ms:Date.now()-started});
   });
   await connectWithDeviceReceipt(page, service.origin, service.register('isolated live GUI'));
-  await page.locator('[data-action="select-workspace"]').selectOption('add');
+  await page.locator('[data-action="add-workspace"]').click();
   const picker = page.locator('dialog.rsi-workspace-picker');
   await picker.locator('input[name="directory"]').fill(service.workspace);
   await picker.locator('button[type="submit"]').click();

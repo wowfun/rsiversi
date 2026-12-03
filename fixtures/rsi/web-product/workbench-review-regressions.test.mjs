@@ -847,7 +847,7 @@ window.__E2E__ = {
       'clicking recent session in Workspace B must immediately retire Workspace A plugins',
     );
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator('[data-action="select-workspace"]').selectOption('add');
+    await page.locator('[data-action="add-workspace"]').click();
     const picker = page.locator('dialog.rsi-workspace-picker');
     const browse = picker.getByRole('button', {name: locale === 'en' ? 'Browse directories' : '浏览目录'});
     await browse.click();
@@ -863,6 +863,8 @@ window.__E2E__ = {
     await picker.locator('button[type="submit"]').click();
     await picker.waitFor({state:'detached'});
     assert.equal(await page.locator('[data-action="select-workspace"]').inputValue(), 'ws_extra');
+    assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
+      button === button.ownerDocument.activeElement), true);
     assert.deepEqual(pageErrors, []);
 
     await context.close();
@@ -892,6 +894,21 @@ https://operator:${password}@example.invalid  `;
   assert.equal((await article.innerHTML()).includes(password), false);
   await controls.first().click();
   assert.equal(await controls.first().getAttribute('aria-pressed'), 'true');
+  await page.evaluate(() => {
+    const store = window.__E2E__.controller.store;
+    store.setState(state => ({ ...state, liveEntries: [
+      { id: 'live-proof', role: 'assistant', text: 'stream probe', streaming: true },
+    ] }));
+  });
+  assert.equal(await page.getByText('stream probe', {exact:true}).count(), 1);
+  assert.equal(await controls.first().getAttribute('aria-pressed'), 'true');
+  await page.evaluate(() => {
+    const store = window.__E2E__.controller.store;
+    store.setState(state => ({ ...state, liveEntries: [],
+      entries: [...state.entries, { id: 'settled-proof', role: 'assistant', text: 'stream probe' }],
+    }));
+  });
+  assert.equal(await page.getByText('stream probe', {exact:true}).count(), 1);
   assert.equal((await article.textContent()).includes(sample), true);
   assert.equal((await article.innerHTML()).includes(password), false);
   await page.evaluate(locale => {

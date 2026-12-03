@@ -344,7 +344,6 @@ export function mountWorkbenchApp(
   });
 
   const renderUserMessage = createUserMessageRenderer();
-  const reconciledEntries = new Map<string, { el: HTMLElement; entry: ConversationEntry }>();
   let previousTranscriptMode: "chat" | "trajectory" | undefined;
   let previousTranscriptLocale: LocaleCode | undefined;
   const emptyPlaceholderEl = doc.createElement("div");
@@ -461,18 +460,20 @@ export function mountWorkbenchApp(
         wsSelect.appendChild(opt);
       }
     }
-    const addWorkspace = doc.createElement("option");
-    addWorkspace.value = "add";
-    addWorkspace.textContent = t("workspace.add");
-    wsSelect.append(addWorkspace);
     wsSelect.addEventListener("change", () => {
-      if (wsSelect.value === "add") {
-        wsSelect.value = state.activeWorkspaceId ?? "";
-        openWorkspacePicker(shell, controller);
-      } else if (wsSelect.value) {
-        controller.selectWorkspace(wsSelect.value);
-      }
+      if (wsSelect.value) controller.selectWorkspace(wsSelect.value);
     });
+    const addWorkspace = doc.createElement("button");
+    addWorkspace.type = "button";
+    addWorkspace.className = "rsi-btn";
+    addWorkspace.dataset.action = "add-workspace";
+    addWorkspace.title = t("workspace.add");
+    addWorkspace.setAttribute("aria-label", t("workspace.add"));
+    addWorkspace.append(icon(doc, "plus"));
+    addWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller));
+    const workspaceActions = doc.createElement("div");
+    workspaceActions.className = "rsi-workspace-actions";
+    workspaceActions.append(wsSelect, addWorkspace);
 
     const listHeading = doc.createElement("h2");
     listHeading.className = "rsi-section-label";
@@ -550,7 +551,7 @@ export function mountWorkbenchApp(
     });
 
     footer.append(settingsBtn, logoutBtn);
-    leftAside.append(brandBar, wsSelect, newBtn, listHeading, sessionContainer, footer);
+    leftAside.append(brandBar, workspaceActions, newBtn, listHeading, sessionContainer, footer);
   };
 
   const renderTopbarAndComposer = () => {
@@ -986,72 +987,72 @@ export function mountWorkbenchApp(
     return article;
   };
 
+  const makeTranscriptRows = () => {
+    const root = doc.createElement("div");
+    root.className = "rsi-transcript-rows";
+    transcript.append(root);
+    const reconciledEntries = new Map<string, { el: HTMLElement; entry: ConversationEntry }>();
+    let previous: ConversationEntry[] | undefined;
+    return (entries: ConversationEntry[], mode: "chat" | "trajectory", presentationChanged: boolean) => {
+      if (previous === entries && !presentationChanged) return reconciledEntries.size;
+      previous = entries;
+      const visibleEntries = mode === "chat"
+        ? entries.filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
+        : entries;
+      const activeIds = new Set(visibleEntries.map(e => e.id));
+      for (const [id, rec] of reconciledEntries) {
+        if (!activeIds.has(id)) {
+          rec.el.remove();
+          reconciledEntries.delete(id);
+        }
+      }
+
+      let cursor: ChildNode | null = root.firstChild;
+      for (const entry of visibleEntries) {
+        const existing = reconciledEntries.get(entry.id);
+        let el: HTMLElement;
+        if (existing) {
+          el = existing.el;
+          if (presentationChanged || existing.entry !== entry) {
+            buildOrUpdateArticle(el, entry, mode);
+            existing.entry = entry;
+          }
+        } else {
+          el = buildOrUpdateArticle(null, entry, mode);
+          reconciledEntries.set(entry.id, { el, entry });
+        }
+        if (el !== cursor) {
+          root.insertBefore(el, cursor);
+        } else {
+          cursor = cursor.nextSibling;
+        }
+      }
+
+      return reconciledEntries.size;
+    };
+  };
+  const renderDurableRows = makeTranscriptRows();
+  const renderLiveRows = makeTranscriptRows();
+
   const renderTranscript = () => {
     const state = controller.store.getSnapshot();
     const locale = localeStore.getSnapshot();
-    const nearBottom =
-      transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 48;
-
-    const visibleEntries =
-      state.viewMode === "chat"
-        ? state.entries.filter(
-            e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming),
-          )
-        : state.entries;
-
-    mainArea.classList.toggle("rsi-new-conversation", !state.activeSessionId && visibleEntries.length === 0);
-    if (visibleEntries.length === 0) {
-      for (const [, rec] of reconciledEntries) {
-        rec.el.remove();
-      }
-      reconciledEntries.clear();
-      emptyHeading.textContent = t("empty.heading");
-      emptyWorkspace.textContent = state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.name ?? state.activeWorkspace;
-      emptyWorkspace.title = state.activeWorkspace;
-      if (emptyPlaceholderEl.parentElement !== transcript) {
-        transcript.appendChild(emptyPlaceholderEl);
-      }
-      return;
-    }
-
-    if (emptyPlaceholderEl.parentElement === transcript) {
-      emptyPlaceholderEl.remove();
-    }
-
-    const activeIds = new Set(visibleEntries.map(e => e.id));
-    for (const [id, rec] of reconciledEntries) {
-      if (!activeIds.has(id)) {
-        rec.el.remove();
-        reconciledEntries.delete(id);
-      }
-    }
-
+    const nearBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 48;
     const presentationChanged = previousTranscriptMode !== state.viewMode || previousTranscriptLocale !== locale;
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
-    let cursor: ChildNode | null = transcript.firstChild;
-    for (const entry of visibleEntries) {
-      const existing = reconciledEntries.get(entry.id);
-      let el: HTMLElement;
-      if (existing) {
-        el = existing.el;
-        if (presentationChanged || existing.entry !== entry) {
-          buildOrUpdateArticle(el, entry, state.viewMode);
-          existing.entry = entry;
-        }
-      } else {
-        el = buildOrUpdateArticle(null, entry, state.viewMode);
-        reconciledEntries.set(entry.id, { el, entry });
-      }
-      if (el !== cursor) {
-        transcript.insertBefore(el, cursor);
-      } else {
-        cursor = cursor.nextSibling;
-      }
-    }
-
-    if (nearBottom) {
-      transcript.scrollTop = transcript.scrollHeight;
+    const durable = renderDurableRows(state.entries, state.viewMode, presentationChanged);
+    const live = renderLiveRows(state.liveEntries, state.viewMode, presentationChanged);
+    const empty = durable + live === 0;
+    mainArea.classList.toggle("rsi-new-conversation", !state.activeSessionId && empty);
+    if (empty) {
+      emptyHeading.textContent = t("empty.heading");
+      emptyWorkspace.textContent = state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.name ?? state.activeWorkspace;
+      emptyWorkspace.title = state.activeWorkspace;
+      if (!emptyPlaceholderEl.parentElement) transcript.append(emptyPlaceholderEl);
+    } else {
+      emptyPlaceholderEl.remove();
+      if (nearBottom) transcript.scrollTop = transcript.scrollHeight;
     }
   };
 
@@ -1477,6 +1478,7 @@ export function mountWorkbenchApp(
     if (
       sessionChanged ||
       next.entries !== prevModel.entries ||
+      next.liveEntries !== prevModel.liveEntries ||
       next.viewMode !== prevModel.viewMode ||
       next.activeWorkspace !== prevModel.activeWorkspace
     ) {

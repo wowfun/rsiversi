@@ -256,6 +256,7 @@ export interface WorkbenchModelState {
   sessionCommandRevision: CommandRevisionWire | null;
   turnModelOverride: ModelSelectionWire | null;
   entries: ConversationEntry[];
+  liveEntries: ConversationEntry[];
   liveSurfaces: PublishedSurfaceWire[];
   workspacePluginsSupported: boolean;
   workspacePlugins: DiscoveredWorkspacePluginWire[];
@@ -655,6 +656,7 @@ export class WorkbenchController {
     sessionCommandRevision: null,
     turnModelOverride: null,
     entries: [],
+    liveEntries: [],
     liveSurfaces: [],
     workspacePluginsSupported: true,
     workspacePlugins: [],
@@ -1155,6 +1157,7 @@ export class WorkbenchController {
         sessionCommandRevision: null,
         turnModelOverride: null,
         entries: [],
+        liveEntries: [],
         liveSurfaces: [],
         approvals: [],
         questions: [],
@@ -1403,6 +1406,7 @@ export class WorkbenchController {
       sessionCommandRevision: null,
       turnModelOverride: null,
       entries: [],
+      liveEntries: [],
       liveSurfaces: [],
       approvals: [],
       questions: [],
@@ -1449,7 +1453,11 @@ export class WorkbenchController {
             const snapshot = liveDecoder.push(wrapper.body, bytes);
             if (snapshot) {
               reconciler.applyLiveSnapshot(snapshot);
-              this.#syncReconciledLiveEntries(snapshot.status.state === "streaming", reconciler);
+              const liveEntries = this.#liveEntries(reconciler);
+              this.store.setState(s => ({
+                ...s, liveEntries,
+                activeSessionRunning: this.#durableTurnRunning || snapshot.status.state === "streaming" || liveEntries.length > 0,
+              }));
             }
           },
           onError: () => {
@@ -1493,21 +1501,20 @@ export class WorkbenchController {
                 } else if (signals.sawTurnAccepted) {
                   this.#durableTurnRunning = true;
                 }
+                const liveEntries = this.#liveEntries(reconciler);
                 this.store.setState(s => {
-                  const existingIds = new Set(s.entries.map(e => e.id));
-                  const filtered = s.entries.filter(
-                    e =>
-                      !e.streaming &&
-                      !(e.id.startsWith("optimistic-") && added.some(a => a.role === "user")),
-                  );
-                  const fresh = added.filter(a => !existingIds.has(a.id));
+                  const hasUser = added.some(entry => entry.role === "user");
+                  const durable = hasUser ? s.entries.filter(e => !e.id.startsWith("optimistic-")) : s.entries;
+                  const existingIds = added.length > 1 ? new Set(durable.map(entry => entry.id)) : null;
+                  const fresh = added.filter(entry => existingIds
+                    ? !existingIds.has(entry.id)
+                    : !durable.some(existing => existing.id === entry.id));
                   return {
-                    ...s,
-                    activeSessionRunning: this.#durableTurnRunning,
-                    entries: [...filtered, ...fresh],
+                    ...s, liveEntries,
+                    activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
+                    entries: fresh.length ? [...durable, ...fresh] : durable,
                   };
                 });
-                this.#syncReconciledLiveEntries(false, reconciler);
                 if (added.some(e => e.historicalSurface) || signals.sawTurnTerminal) {
                   this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
                   if (!this.#surfacesStreamOpen) {
@@ -1731,28 +1738,16 @@ export class WorkbenchController {
     }
   }
 
-  #syncReconciledLiveEntries(
-    isStreaming: boolean,
-    reconciler: LiveTurnReconciler = this.#reconciler,
-  ): void {
-    const liveMsgs = reconciler.visibleLiveMessages();
-    this.store.setState(s => {
-      const durableOnly = s.entries.filter(e => !e.streaming);
-      const liveEntries: ConversationEntry[] = liveMsgs.map(m => ({
-        id: `live-${m.effectId}`,
-        role: "assistant",
-        turnId: m.turnId,
-        effectId: m.effectId,
-        text: m.text,
-        reasoning: m.reasoning,
-        streaming: true,
-      }));
-      return {
-        ...s,
-        activeSessionRunning: this.#durableTurnRunning || isStreaming || liveEntries.length > 0,
-        entries: [...durableOnly, ...liveEntries],
-      };
-    });
+  #liveEntries(reconciler: LiveTurnReconciler): ConversationEntry[] {
+    return reconciler.visibleLiveMessages().map(m => ({
+      id: `live-${m.effectId}`,
+      role: "assistant",
+      turnId: m.turnId,
+      effectId: m.effectId,
+      text: m.text,
+      reasoning: m.reasoning,
+      streaming: true,
+    }));
   }
 
   async submitPrompt(text: string): Promise<{ restoreText?: string }> {

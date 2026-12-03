@@ -3,6 +3,7 @@ import type { WorkbenchController, WorkspaceLocation } from "../models/session-s
 
 export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchController, createSession = false) {
   const doc = root.ownerDocument;
+  const opener = doc.activeElement;
   const dialog = doc.createElement("dialog");
   dialog.className = "rsi-workspace-picker";
   const form = doc.createElement("form");
@@ -60,8 +61,10 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
   const browseActions = doc.createElement("div");
   browseActions.className = "rsi-inline-row";
   browseActions.append(browse, back);
-  form.append(heading, field(t("nav.workspaces"), location), targetField,
-    field(t("workspace.path"), path), browseActions, directories, status, actions);
+  const fields = doc.createElement("fieldset");
+  fields.append(field(t("nav.workspaces"), location), targetField,
+    field(t("workspace.path"), path), browseActions, directories);
+  form.append(heading, fields, status, actions);
   dialog.append(form);
   root.append(dialog);
 
@@ -117,6 +120,7 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
     event.preventDefault();
     if (add.disabled) return;
     add.disabled = true;
+    fields.disabled = true;
     request++;
     try {
       const id = await controller.registerWorkspace(selectedLocation(), path.value);
@@ -128,11 +132,14 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
       status.textContent = error instanceof Error ? error.message : String(error);
     } finally {
       add.disabled = false;
+      fields.disabled = false;
     }
   });
   dialog.addEventListener("close", () => {
     dialog.remove();
-    root.querySelector<HTMLElement>('[data-action="select-workspace"]')?.focus();
+    const fallback = createSession ? "new-session" : "add-workspace";
+    if (opener instanceof HTMLElement && root.contains(opener)) opener.focus();
+    else root.querySelector<HTMLElement>(`[data-action="${fallback}"]`)?.focus();
   }, { once: true });
   dialog.showModal();
 }

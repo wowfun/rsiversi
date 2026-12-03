@@ -24,8 +24,12 @@ effort and scope controls together.
 
 A new conversation centers the workspace label and composer together. Once
 a conversation has entries, the transcript scrolls above the composer.
+Chat and Trajectory share durable conversation entries and a live tail.
+Receiving a model delta updates the live tail. Settling the attempt replaces
+it with the durable entry in the same store notification.
 
-Add workspace accepts a directory on the Host or a named SSH target. Browse
+The Add workspace button sits beside the workspace selector and accepts a
+directory on the Host or a named SSH target. Browse
 reads the directory picker only on request. A manual path remains available
 when browsing is unavailable. Registration selects the returned workspace.
 
