@@ -395,11 +395,18 @@ async fn serve(
                 result["tools"] = Value::Array(
                     (0..count)
                         .map(|index| {
-                            let mut tool = first.clone();
-                            if index > 0 {
+                            if index == 0 {
+                                first.clone()
+                            } else if count > 64 {
+                                json!({
+                                    "name": format!("t{index}"),
+                                    "inputSchema": {"type": "object"}
+                                })
+                            } else {
+                                let mut tool = first.clone();
                                 tool["name"] = format!("extra{index}").into();
+                                tool
                             }
-                            tool
                         })
                         .collect(),
                 );

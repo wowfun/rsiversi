@@ -105,7 +105,7 @@ Checks precede credential resolution and remote process work. Local stdio entrie
 cannot be changed through these operations.
 
 The product persists the complete bounded SSH stdio document in its own Storage
-Domain (eight servers, 256 KiB). Its monotonic document revision fences every
+Domain (64 servers, 256 KiB). Its monotonic document revision fences every
 mutation and refresh, including deletion and recreation. Reads return only the
 selected authorized server and the document revision. A committed mutation may
 report a connection-apply error separately; it never pretends to roll back durable

@@ -1,6 +1,6 @@
 # rsi-mcp-protocol
 
-Configuration explicitly enables at most eight server identities and selects raw
+Configuration explicitly enables at most 64 server identities and selects raw
 server Tool names. HTTP URLs are absolute HTTP/S endpoints without user information
 or fragments. Optional bearer credentials and stdio environment credentials use
 owner-local `rsi.mcp` references. Stdio programs and working directories are absolute,
@@ -21,19 +21,39 @@ separately, merging them with the frozen Local stdio configuration.
 
 A complete frozen manifest retains selected flags, original server Tool definitions,
 resource descriptors, protocol version, capabilities and attributed instructions.
-It contains at most 64 advertised Tools and 256 resource entries (including attributed instructions) across its servers;
-actual registration also obeys the Tool Runtime's aggregate 64-tool ceiling. Each
-manifest must fit the existing 256 KiB Domain state limit and the complete Session
-baseline's 1 MiB limit. Nothing is truncated, sharded or replaced by a digest-only
-record. The server target digest includes its explicit non-secret configuration;
-public Tool names always contain a tuple-derived suffix: the ASCII-normalized
-`mcp__{server}__{tool}` prefix truncated to 51 characters, an underscore, then
-the first 12 hexadecimal SHA-256 digits of the canonical JSON `(server, tool)`
-tuple. Names are at most 64 bytes and independent of catalog order or selection.
-Final collision detection rejects any duplicate identity. Raw names are retained
-independently for RPC calls. The manifest Domain uses codec version 3; older
-codecs are explicitly unsupported, including saved empty manifests. Restoration
-never renames saved Tools or substitutes a current catalog.
+It contains at most 1,024 advertised Tools and 4,096 resource entries (including
+parameterized templates and attributed instructions) across its servers; actual
+registration also obeys the Tool Runtime's aggregate 1,024-tool ceiling, reserving
+one slot when the shared MCP resource reader is active. Complete RPC frames are
+bounded to 16 MiB before JSON materialization. Each manifest must fit the existing
+256 KiB Domain state limit and the complete Session baseline's 1 MiB limit. Nothing
+is truncated, sharded or replaced by a digest-only record. The server target digest
+includes its explicit non-secret configuration.
+
+`public_tool_name(server, tool)` is a pure, order-independent function of `(server, tool)`
+that is unambiguous on the clean subset and uses a disjoint collision-resistant
+fallback namespace:
+
+- **Clean subset (`mcp__{server}__{tool}`)**: emitted if and only if both `server`
+  and `tool` are non-empty ASCII `[A-Za-z0-9_-]+`, neither contains `"__"`, `server`
+  neither starts nor ends with `'_'`, `tool` does not start with `'_'`, and the
+  resulting byte length is at most 64. Stripping `"mcp__"` leaves a unique `"__"`
+  boundary at `server.len()`.
+- **Disjoint fallback (`mcp_h__{ascii_prefix}_{12hex}`)**: all other pairs—including
+  server identities containing dots (such as `github.com`), leading/trailing
+  delimiter-adjacent underscores, Unicode names, or clean spellings exceeding 64
+  bytes—map ASCII uppercase to lowercase, replace bytes/characters outside
+  `[a-z0-9_-]` with `'_'`, truncate the prefix to at most 44 ASCII bytes, and append
+  `_` plus the first 12 hexadecimal SHA-256 digits of the canonical JSON
+  `(server, tool)` tuple (`<= 64` bytes). Because clean names begin with `mcp__` and
+  fallback names begin with `mcp_h_`, the two namespaces never overlap. The 48-bit
+  digest prefix is collision-resistant, not a uniqueness proof; `validate_manifest_catalog`
+  and the Tool Runtime still reject any duplicate public name before publication.
+
+Raw names are retained independently for RPC calls. The manifest Domain uses codec
+version 4; older codecs (including codec 3) are explicitly unsupported, including
+saved empty manifests. Restoration never renames saved Tools or substitutes a
+current catalog.
 
 `validate_manifest_catalog` owns aggregate counts, strictly ascending unique
 server identities, and public Tool-name uniqueness for both decoded manifests

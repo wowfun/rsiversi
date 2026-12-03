@@ -41,32 +41,48 @@ fn saved_manifest_round_trips_complete_metadata_and_exact_numbers() {
         public_tool_name("fixture", "tool____")
     );
 }
+fn compact_tool(server: &str, name: &str) -> FrozenTool {
+    FrozenTool {
+        definition: serde_json::from_value(json!({
+            "name": name,
+            "inputSchema": {"type": "object"}
+        }))
+        .unwrap(),
+        selected: true,
+        public_name: public_tool_name(server, name),
+    }
+}
+
 #[test]
 fn bounds_reject_complete_oversize_and_ambiguous_pairs_have_distinct_names() {
-    let mut server = server("fixture");
-    server.tools = (0..65)
-        .map(|i| tool("fixture", &format!("tool{i}")))
+    let mut over_tools = server("fixture");
+    over_tools.tools = (0..=MAXIMUM_TOOLS)
+        .map(|i| compact_tool("fixture", &format!("t{i}")))
         .collect();
-    assert!(
-        McpManifest {
-            servers: vec![server.clone()]
-        }
-        .validate()
-        .is_err()
+    assert_eq!(
+        validate_manifest_catalog([&over_tools]),
+        Err("MCP manifest exceeds server, Tool or resource limits".into())
     );
-    server.tools.truncate(64);
-    for tool in &mut server.tools {
-        tool.definition
-            .extensions
-            .insert("large".into(), "x".repeat(5000).into());
-    }
-    assert!(
+
+    let mut over_bytes = server("fixture");
+    over_bytes.tools = (0..64)
+        .map(|i| {
+            let mut t = tool("fixture", &format!("tool{i}"));
+            t.definition
+                .extensions
+                .insert("large".into(), "x".repeat(5000).into());
+            t
+        })
+        .collect();
+    assert_eq!(
         McpManifest {
-            servers: vec![server]
+            servers: vec![over_bytes]
         }
         .snapshot()
-        .is_err()
+        .unwrap_err(),
+        "Complete MCP manifest exceeds the 256 KiB Domain limit"
     );
+
     let mut one = self::server("a");
     one.tools.push(tool("a", "b__c"));
     let mut two = self::server("a__b");
@@ -158,15 +174,16 @@ fn bearer_endpoints_require_tls_outside_explicit_loopback() {
 fn selected_tools_leave_room_for_the_mcp_resource_reader() {
     let mut server = server("capacity");
     server.tools = (0..MAXIMUM_TOOLS)
-        .map(|i| tool("capacity", &format!("tool{i}")))
+        .map(|i| compact_tool("capacity", &format!("t{i}")))
         .collect();
     let mut manifest = McpManifest {
         servers: vec![server],
     };
     manifest.validate().unwrap();
     manifest.servers[0].instructions = Some("External instructions".into());
-    assert!(
-        manifest.validate().is_err(),
+    assert_eq!(
+        manifest.validate(),
+        Err("Selected MCP Tools and resource reader exceed the shared Tool limit".into()),
         "the resource reader occupies the shared Tool budget"
     );
     manifest.servers[0].tools[0].selected = false;
@@ -174,27 +191,82 @@ fn selected_tools_leave_room_for_the_mcp_resource_reader() {
 }
 
 #[test]
-fn every_public_name_has_a_tuple_digest_even_when_raw_names_are_safe() {
-    for (server, tool) in [
+fn unambiguous_clean_subset_disjoint_fallback_and_v3_corpus_refusal() {
+    // 1. Clean subset: exact `mcp__{server}__{tool}` without hash suffix.
+    assert_eq!(public_tool_name("fixture", "echo"), "mcp__fixture__echo");
+    assert_eq!(
+        public_tool_name("my-srv", "get_item_"),
+        "mcp__my-srv__get_item_"
+    );
+    let exact_64_tool = "t".repeat(64 - "mcp__srv__".len());
+    let clean_64 = public_tool_name("srv", &exact_64_tool);
+    assert_eq!(clean_64.len(), 64);
+    assert_eq!(clean_64, format!("mcp__srv__{exact_64_tool}"));
+
+    // 2. 65-byte clean-character input falls back to `mcp_h__` within 64 ASCII bytes.
+    let over_64_tool = format!("{exact_64_tool}x");
+    let fallback_65 = public_tool_name("srv", &over_64_tool);
+    assert_eq!(fallback_65.len(), 64);
+    assert!(fallback_65.starts_with("mcp_h__"));
+    assert!(fallback_65.is_ascii());
+
+    // 3. Delimiter-adjacent underscores, double underscores, dotted server IDs, and Unicode use `mcp_h__` and never collide.
+    let long_unicode = "Tool🚀Name".repeat(8);
+    let pairs = [
+        ("a_", "b"),
+        ("a", "_b"),
         ("a", "b__c"),
         ("a__b", "c"),
-        ("fixture", "echo"),
+        ("_srv", "tool"),
+        ("github.com", "search_issues"),
         ("a", "中文"),
         ("a", "__"),
-        ("server", "a".repeat(256).as_str()),
-    ] {
-        let name = public_tool_name(server, tool);
-        assert!(name.len() <= 64);
+        ("SRV.Upper", long_unicode.as_str()),
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for (srv, tl) in pairs {
+        let derived = public_tool_name(srv, tl);
+        assert!(derived.starts_with("mcp_h__"), "{srv}/{tl} -> {derived}");
+        assert!(derived.len() <= 64 && derived.is_ascii());
         assert!(
-            name.bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+            derived
+                .bytes()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'_' | b'-'))
         );
-        assert!(name.ends_with(&digest(&(server, tool))[..12]));
+        assert!(derived.ends_with(&digest(&(srv, tl))[..12]));
+        assert!(seen.insert(derived), "unexpected collision on ({srv}, {tl})");
     }
-    assert_ne!(public_tool_name("a", "b__c"), public_tool_name("a__b", "c"));
-    assert_ne!(public_tool_name("a", "中文"), public_tool_name("a", "__"));
+    assert!(
+        public_tool_name("github.com", "search_issues").starts_with("mcp_h__github_com_search_issues_")
+    );
+
+    // 4. Order-independent across servers and explicit codec v4 identity.
+    assert_eq!(
+        (public_tool_name("alpha", "run"), public_tool_name("beta", "run")),
+        ("mcp__alpha__run".to_owned(), "mcp__beta__run".to_owned())
+    );
     let empty = McpManifest::default().snapshot().unwrap();
-    assert_eq!(empty.identity().version(), 3);
+    assert_eq!(empty.identity().version(), 4);
+
+    // 5. Immutable codec v3 fixture remains on disk and its v3 tool spelling is rejected by v4 validation.
+    let v3_raw = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/persistence/mcp_manifest-v3.json"
+    ))
+    .unwrap();
+    let v3_doc: serde_json::Value = serde_json::from_str(&v3_raw).unwrap();
+    assert_eq!(v3_doc["payload"]["version"], 3);
+    assert_ne!(
+        v3_doc["payload"]["version"],
+        u64::from(MANIFEST_CODEC_VERSION)
+    );
+    let v3_nonempty_str = v3_doc["payload"]["samples"][1].as_str().unwrap();
+    let v3_manifest: McpManifest = serde_json::from_str(v3_nonempty_str).unwrap();
+    assert_eq!(
+        v3_manifest.validate(),
+        Err("Invalid MCP Tool identity".into()),
+        "v3 hashed spelling for clean (fixture, lookup) must be refused under v4"
+    );
 }
 
 #[test]
@@ -216,28 +288,21 @@ fn complete_template_metadata_affects_manifest_identity_and_shares_resource_budg
         .extensions
         .insert("title".into(), json!("new title"));
     assert_ne!(server.sha256(), digest);
-    server.resources = (0..255)
+    server.resources = (0..(MAXIMUM_RESOURCES - 1))
         .map(|i| {
             serde_json::from_value(json!({
-                "uri":format!("fixture://{i}"), "name":format!("item{i}")
+                "uri":format!("f://{i}"), "name":"i"
             }))
             .unwrap()
         })
         .collect();
-    McpManifest {
-        servers: vec![server.clone()],
-    }
-    .snapshot()
-    .unwrap();
+    validate_manifest_catalog([&server]).unwrap();
     server
         .resources
-        .push(serde_json::from_value(json!({"uri":"fixture://256","name":"overflow"})).unwrap());
-    assert!(
-        McpManifest {
-            servers: vec![server.clone()]
-        }
-        .snapshot()
-        .is_err()
+        .push(serde_json::from_value(json!({"uri":"f://overflow","name":"o"})).unwrap());
+    assert_eq!(
+        validate_manifest_catalog([&server]),
+        Err("MCP manifest exceeds server, Tool or resource limits".into())
     );
     server.resources.clear();
     let TemplateCatalog::Available { templates } = &mut server.templates else {

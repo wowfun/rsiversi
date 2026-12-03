@@ -4,8 +4,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 /// Stable owning Agent Domain; codec identity is independent of connection epochs.
 pub const MANIFEST_DOMAIN: &str = "rsi.mcp.manifest";
-/// Frozen template discovery and resource reader contract; older codecs are rejected.
-pub const MANIFEST_CODEC_VERSION: u32 = 3;
+/// Frozen template discovery, resource reader and unambiguous tool-identity contract; older codecs are rejected.
+pub const MANIFEST_CODEC_VERSION: u32 = 4;
 /// Negotiated protocol revisions implemented by this integration.
 pub const PROTOCOL_VERSIONS: &[&str] = &[
     LATEST_PROTOCOL_VERSION,
@@ -103,23 +103,49 @@ pub struct McpManifest {
     /// Sorted unique configured servers with verified catalogs.
     pub servers: Vec<ServerManifest>,
 }
-/// Derives a model-safe name without conflating different raw identities.
+fn is_clean_mcp_segment(segment: &str, allow_trailing_underscore: bool) -> bool {
+    !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && !segment.contains("__")
+        && !segment.starts_with('_')
+        && (allow_trailing_underscore || !segment.ends_with('_'))
+}
+
+/// Derives a pure, order-independent model-safe name: unambiguous `mcp__{server}__{tool}`
+/// on the clean ASCII subset (`<= 64` bytes) and disjoint `mcp_h__{ascii_prefix}_{12hex}`
+/// collision-resistant fallback otherwise.
 pub fn public_tool_name(server: &str, tool: &str) -> String {
-    let joined = format!("mcp__{server}__{tool}");
-    let mut normalized: String = joined
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .take(51)
-        .collect();
-    normalized.push('_');
-    normalized.push_str(&digest(&(server, tool))[..12]);
-    normalized
+    if is_clean_mcp_segment(server, false)
+        && is_clean_mcp_segment(tool, true)
+        && 5usize
+            .saturating_add(server.len())
+            .saturating_add(2)
+            .saturating_add(tool.len())
+            <= 64
+    {
+        return format!("mcp__{server}__{tool}");
+    }
+    let mut out = String::with_capacity(64);
+    out.push_str("mcp_h__");
+    for ch in server.chars().chain(std::iter::once('_')).chain(tool.chars()) {
+        if out.len() >= 7 + 44 {
+            break;
+        }
+        let mapped = if ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '_' | '-') {
+            ch
+        } else if ch.is_ascii_uppercase() {
+            ch.to_ascii_lowercase()
+        } else {
+            '_'
+        };
+        out.push(mapped);
+    }
+    out.push('_');
+    out.push_str(&digest(&(server, tool))[..12]);
+    debug_assert!(out.len() <= 64 && out.is_ascii());
+    out
 }
 impl McpTool {
     /// Validates names and complete schema before registration.
@@ -326,5 +352,16 @@ rsi_persistence_testkit::payload_contract!(
             sample.validate().unwrap();
         }
         samples
+    },
+    |path: &std::path::Path, version: u32| {
+        assert_eq!(version, 3);
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let identity =
+            rsi_agent_session_protocol::DomainIdentity::new(MANIFEST_DOMAIN, version).unwrap();
+        assert_ne!(identity.version(), MANIFEST_CODEC_VERSION);
+        let nonempty: McpManifest =
+            serde_json::from_str(fixture["payload"]["samples"][1].as_str().unwrap()).unwrap();
+        assert_eq!(nonempty.validate(), Err("Invalid MCP Tool identity".into()));
     }
 );

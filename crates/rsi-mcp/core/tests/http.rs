@@ -618,7 +618,7 @@ async fn sse_prefix_overflow_still_rejects_without_publishing_a_catalog() {
     let fixture = HttpFixture::start(Mode {
         modern: true,
         sse: true,
-        sse_padding: 100_000,
+        sse_padding: rsi_mcp::MAXIMUM_FRAME_BYTES / ": keepalive\n\n".len() + 1,
         sse_chunk: Some(usize::MAX),
         ..Mode::default()
     })

@@ -57,7 +57,7 @@ for raw in sys.stdin.buffer:
         result = {'protocolVersion': '2025-11-25', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'stdio-fixture', 'version': '1'}}
     elif method == 'tools/list':
         if mode == 'oversize':
-            os.write(1, b'x' * (1024 * 1024 + 1))
+            os.write(1, b'x' * (16 * 1024 * 1024 + 1))
             time.sleep(60)
             continue
         result = {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object', 'properties': {'message': {'type': 'string'}}, 'required': ['message'], 'additionalProperties': False}, 'annotations': {'readOnlyHint': True}}]}

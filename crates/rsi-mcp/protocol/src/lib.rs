@@ -40,15 +40,15 @@ pub const MAXIMUM_TOOLS: usize = rsi_tools_protocol::MAXIMUM_REGISTERED_TOOLS;
 pub const MAXIMUM_RESOURCES: usize = 4_096;
 /// Integration-owned result; diagnostics contain no external transport text.
 pub type Result<T> = std::result::Result<T, String>;
-/// Hashes exact JSON number text and insertion order under repository policy.
+/// Hashes exact JSON number text and insertion order under repository policy
+/// without allocating an intermediate JSON byte buffer.
 ///
 /// # Panics
 /// Panics if the supplied serializer rejects its value. MCP callers supply validated JSON data.
 pub fn digest(value: &impl serde::Serialize) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(value).expect("validated MCP value"))
-    )
+    let mut hasher = Sha256::new();
+    serde_json::to_writer(&mut hasher, value).expect("validated MCP value");
+    format!("{:x}", hasher.finalize())
 }
 fn name(value: &str, maximum: usize) -> bool {
     !value.is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)

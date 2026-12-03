@@ -675,3 +675,128 @@ async fn retained_requests_translate_frozen_defaults_and_explicit_caps_without_r
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn cumulative_and_repeated_usage_snapshots_emit_once_per_request_and_reject_regression() {
+    #[derive(Clone, Default)]
+    struct ScriptedSse(Arc<Mutex<std::collections::VecDeque<Vec<Value>>>>);
+
+    async fn scripted(State(queue): State<ScriptedSse>) -> Response {
+        let frames = queue.0.lock().unwrap().pop_front().expect("scripted stream");
+        let mut body = String::new();
+        for frame in frames {
+            writeln!(&mut body, "data: {frame}\n").unwrap();
+        }
+        body.push_str("data: [DONE]\n\n");
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    let queue = ScriptedSse::default();
+    {
+        let mut q = queue.0.lock().unwrap();
+        // Request 1: pre-content keepalive, tool deltas + mid-stream usage, repeated identical usage, final usage-only frame.
+        q.push_back(vec![
+            json!({"choices":[]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read","arguments":"{\"path\":"}}]},"finish_reason":null}],"usage":{"prompt_tokens":100,"completion_tokens":4,"cache_read_input_tokens":40}}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.rs\"}"}}]},"finish_reason":null}],"usage":{"prompt_tokens":100,"completion_tokens":4,"cache_read_input_tokens":40}}),
+            json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":9,"cache_read_input_tokens":40}}),
+            json!({"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":12,"cache_read_input_tokens":40}}),
+        ]);
+        // Request 2: smaller fresh counters prove per-request cumulative state resets cleanly!
+        q.push_back(vec![
+            json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":2,"cache_read_input_tokens":5}}),
+        ]);
+        // Request 3: decreasing completion_tokens within one stream fails as a protocol error!
+        q.push_back(vec![
+            json!({"choices":[{"delta":{"content":"hi"},"finish_reason":null}],"usage":{"prompt_tokens":20,"completion_tokens":8}}),
+            json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}),
+        ]);
+        // Request 4: truncated stream with usage but no finish_reason emits zero Usage events and fails!
+        q.push_back(vec![
+            json!({"choices":[{"delta":{"content":"partial"},"finish_reason":null}],"usage":{"prompt_tokens":20,"completion_tokens":3}}),
+        ]);
+    }
+
+    let app = Router::new()
+        .route("/v1/chat/completions", post(scripted))
+        .with_state(queue);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let adapter = ChatCompletionsAdapter::new(
+        ChatCompletionsConfig::new(format!("http://{address}"))
+            .unwrap()
+            .with_model_profile("fixture-model", model_limits())
+            .unwrap(),
+        Arc::new(ReqwestTransport::new().unwrap()),
+    );
+
+    // Run Request 1
+    let out1 = complete(
+        &adapter,
+        LanguageRequest::new(vec![Message::user_text("r1").unwrap()]).unwrap(),
+        Arc::new(MissingMediaResolver),
+    )
+    .await
+    .unwrap();
+    let u1 = out1.usage.expect("settled usage 1");
+    assert_eq!(u1.input_tokens(), 100);
+    assert_eq!(u1.output_tokens(), 12);
+    assert_eq!(u1.cache_read_tokens(), Some(40));
+
+    // Run Request 2 (smaller counters succeed -> per-request reset!)
+    let out2 = complete(
+        &adapter,
+        LanguageRequest::new(vec![Message::user_text("r2").unwrap()]).unwrap(),
+        Arc::new(MissingMediaResolver),
+    )
+    .await
+    .unwrap();
+    let u2 = out2.usage.expect("settled usage 2");
+    assert_eq!((u2.input_tokens(), u2.output_tokens(), u2.cache_read_tokens()), (20, 2, Some(5)));
+
+    // Run Request 3 (decreasing counter rejected)
+    let err3 = complete(
+        &adapter,
+        LanguageRequest::new(vec![Message::user_text("r3").unwrap()]).unwrap(),
+        Arc::new(MissingMediaResolver),
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err3:?}").contains("decreased"));
+
+    // Run Request 4 (truncated stream emits zero Usage events before failing)
+    let prepared4 = adapter
+        .prepare(
+            language_context(
+                "chat",
+                "openai-compatible",
+                "fixture-model",
+                Some(credential()),
+                Arc::new(MissingMediaResolver),
+                0,
+            ),
+            "fixture-model".into(),
+            LanguageRequest::new(vec![Message::user_text("r4").unwrap()]).unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut stream4 = prepared4.start(AbortSignal::default()).await.unwrap();
+    let mut saw_usage = false;
+    let mut saw_failed = false;
+    while let Some(ev) = stream4.next().await {
+        match ev.unwrap() {
+            LanguageEvent::Usage { .. } => saw_usage = true,
+            LanguageEvent::Failed { .. } => saw_failed = true,
+            _ => {}
+        }
+    }
+    assert!(!saw_usage, "truncated stream must not emit canonical Usage");
+    assert!(saw_failed);
+
+    server.abort();
+}

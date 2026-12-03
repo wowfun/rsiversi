@@ -75,8 +75,9 @@ no template RPC. MethodNotFound records Unsupported; all other discovery errors
 reject the complete candidate catalog. A malformed enabled template also rejects
 the candidate, preserving the last verified catalog.
 
-Manifest codec 3 records complete template metadata and its discovery state.
-Resources, templates and instructions share the 256-entry and 256 KiB manifest
+Manifest codec 4 records complete template metadata, discovery state and
+unambiguous `mcp__` / `mcp_h__` public Tool identities.
+Resources, templates and instructions share the 4,096-entry and 256 KiB manifest
 bounds. Template metadata participates in the manifest digest; the opt-in belongs
 to the configuration fingerprint. A template-only server still registers the
 shared resource reader. Saved older codecs are rejected explicitly.
@@ -101,8 +102,9 @@ server metadata. Image import does not depend on a model profile. The
 [Context owner](../rsi-agent/context/README.md) chooses the model-visible projection
 for each request. A failed image batch emits diagnostics in all image positions,
 retains raw JSON and does not replay the RPC. Earlier successful immutable imports
-may remain; there is no batch rollback or garbage collector. The 1 MiB frame
-limit remains in force, so many large screenshots cannot enter this path.
+may remain; there is no batch rollback or garbage collector. The 16 MiB frame
+limit remains in force, while individual Tool results still obey the bounded
+output ceiling.
 
 HTTP settings and Local stdio configuration have distinct visibility. The Host
 Profile owns stdio launch inputs; the remotely readable `rsi.mcp` Settings namespace

@@ -37,5 +37,10 @@ The read counter may use any recognized alias (`prompt_cache_hit_tokens`,
 their endpoint; counter values cannot reveal a misconfigured accounting mode.
 In `exclusive` mode, no cache activity must be reported as explicit zero counters;
 omitting either counter cannot prove zero and rejects the usage report.
-Reported aliases must agree; missing optional subsets remain unknown. Impossible
-or conflicting counters terminate the stream as a protocol failure.
+Reported aliases must agree; missing optional subsets remain unknown. Within a
+single SSE response stream, non-null `usage` chunks are treated as cumulative
+per-request snapshots: repeated identical snapshots and monotonically
+non-decreasing counters update the pending snapshot, canonical `Usage` is emitted
+at most once after a valid terminal `finish_reason`, and counter state resets on
+every new request. Decreasing counters, impossible totals, or conflicting aliases
+terminate the stream as a protocol failure.

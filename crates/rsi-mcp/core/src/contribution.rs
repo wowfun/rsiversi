@@ -149,7 +149,7 @@ fn activate_tools(plan: &ActivationPlan, service: &Arc<McpService>) -> rsi_meta:
             executor: Arc::new(ResourceTool(readers)),
         });
     }
-    // Register the whole selected set atomically against the actual shared 64-Tool ceiling.
+    // Register the whole selected set atomically against the actual shared 1,024-Tool ceiling.
     let tool_lease = if tools.is_empty() {
         None
     } else {

@@ -104,7 +104,7 @@ impl McpConfig {
     /// Checks cardinalities and all target inputs before connecting.
     pub fn validate(&self) -> Result<()> {
         if self.servers.len() > MAXIMUM_SERVERS {
-            return Err("MCP configuration exceeds eight servers".into());
+            return Err("MCP configuration exceeds 64 servers".into());
         }
         let mut ids = BTreeSet::new();
         for server in &self.servers {

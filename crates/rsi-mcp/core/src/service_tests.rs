@@ -24,7 +24,7 @@ fn catalog_server(id: &str, tools: usize, resources: usize) -> ServerManifest {
             .collect(),
         resources: (0..resources)
             .map(|index| {
-                serde_json::from_value(json!({"uri":format!("resource:{index}"),"name":"resource"}))
+                serde_json::from_value(json!({"uri":format!("r:{index}"),"name":"r"}))
                     .unwrap()
             })
             .collect(),
@@ -50,12 +50,12 @@ fn check_catalog(servers: Vec<ServerManifest>, accepted: bool) {
 #[test]
 fn frozen_and_decoded_catalogs_share_order_count_and_registration_limits() {
     check_catalog(vec![], true);
-    for count in [8, 9] {
+    for count in [64, 65] {
         check_catalog(
             (0..count)
-                .map(|index| catalog_server(&format!("server{index}"), 0, 0))
+                .map(|index| catalog_server(&format!("server{index:02}"), 0, 0))
                 .collect(),
-            count == 8,
+            count == 64,
         );
     }
     for ids in [["a", "b"], ["b", "a"], ["a", "a"]] {
@@ -65,27 +65,27 @@ fn frozen_and_decoded_catalogs_share_order_count_and_registration_limits() {
         );
     }
     check_catalog(
-        vec![catalog_server("a", 32, 0), catalog_server("b", 32, 0)],
+        vec![catalog_server("a", 512, 0), catalog_server("b", 512, 0)],
         true,
     );
     check_catalog(
-        vec![catalog_server("a", 33, 0), catalog_server("b", 32, 0)],
+        vec![catalog_server("a", 513, 0), catalog_server("b", 512, 0)],
         false,
     );
     check_catalog(
-        vec![catalog_server("a", 0, 128), catalog_server("b", 0, 128)],
+        vec![catalog_server("a", 0, 2048), catalog_server("b", 0, 2048)],
         true,
     );
     check_catalog(
-        vec![catalog_server("a", 0, 128), catalog_server("b", 0, 129)],
+        vec![catalog_server("a", 0, 2048), catalog_server("b", 0, 2049)],
         false,
     );
-    for tools in [63, 64] {
+    for tools in [1023, 1024] {
         let mut reader = catalog_server("b", 0, 0);
         reader.instructions = Some("attributed instructions".into());
-        check_catalog(vec![catalog_server("a", tools, 0), reader], tools == 63);
+        check_catalog(vec![catalog_server("a", tools, 0), reader], tools == 1023);
     }
-    let mut unselected = catalog_server("a", 64, 1);
+    let mut unselected = catalog_server("a", 1024, 1);
     for tool in &mut unselected.tools {
         tool.selected = false;
     }

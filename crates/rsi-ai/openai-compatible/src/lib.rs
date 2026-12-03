@@ -1048,12 +1048,15 @@ fn translate_chat_stream(
                 }
             }
             if let Some(wire) = chunk.usage {
-                if usage.is_some() {
-                    yield Ok(failed(ai_error(ErrorKind::Protocol, ErrorPhase::Stream, DispatchStatus::Dispatched, "provider emitted usage more than once")));
-                    return;
-                }
-                match usage::normalize(wire, accounting) {
-                    Ok(value) => usage = Some(value),
+                let normalized = match usage::normalize(wire, accounting) {
+                    Ok(value) => value,
+                    Err(reason) => {
+                        yield Ok(failed(ai_error(ErrorKind::Protocol, ErrorPhase::Stream, DispatchStatus::Dispatched, reason)));
+                        return;
+                    }
+                };
+                match usage::merge_cumulative(usage, normalized) {
+                    Ok(merged) => usage = Some(merged),
                     Err(reason) => {
                         yield Ok(failed(ai_error(ErrorKind::Protocol, ErrorPhase::Stream, DispatchStatus::Dispatched, reason)));
                         return;

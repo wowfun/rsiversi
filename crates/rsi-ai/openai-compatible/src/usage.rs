@@ -55,6 +55,29 @@ pub(crate) fn normalize(
     .map_err(|error| error.to_string())
 }
 
+pub(crate) fn merge_cumulative(
+    previous: Option<TokenUsage>,
+    next: TokenUsage,
+) -> Result<TokenUsage, &'static str> {
+    let Some(prev) = previous else {
+        return Ok(next);
+    };
+    let monotonic_opt = |old: Option<u64>, cur: Option<u64>| match (old, cur) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(a), Some(b)) => b >= a,
+    };
+    if next.input_tokens() < prev.input_tokens()
+        || next.output_tokens() < prev.output_tokens()
+        || !monotonic_opt(prev.cache_read_tokens(), next.cache_read_tokens())
+        || !monotonic_opt(prev.cache_write_tokens(), next.cache_write_tokens())
+        || !monotonic_opt(prev.reasoning_tokens(), next.reasoning_tokens())
+    {
+        return Err("provider cumulative usage counters decreased across chunks");
+    }
+    Ok(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

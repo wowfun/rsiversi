@@ -363,7 +363,7 @@ async fn real_grants_fence_status_and_hold_refresh_through_reply_loss_and_revoca
 #[tokio::test]
 async fn mcp_selection_obeys_the_actual_shared_tool_ceiling_without_partial_publication() {
     let fixture = HttpFixture::start(Mode {
-        tool_count: Some(64),
+        tool_count: Some(1024),
         ..Mode::default()
     })
     .await;
@@ -386,12 +386,12 @@ async fn mcp_selection_obeys_the_actual_shared_tool_ceiling_without_partial_publ
         .scope("rsi.mcp")
         .unwrap();
     let mut config = fixture.config();
-    config.servers[0].tools = (0..64)
+    config.servers[0].tools = (0..1024)
         .map(|index| {
             if index == 0 {
                 "echo".into()
             } else {
-                format!("extra{index}")
+                format!("t{index}")
             }
         })
         .collect();
@@ -410,12 +410,12 @@ async fn mcp_selection_obeys_the_actual_shared_tool_ceiling_without_partial_publ
     assert_eq!(
         owner.seed().unwrap_err(),
         rsi_mcp::McpError::Capacity,
-        "64 selected Tools plus the resource reader are already impossible before Session creation"
+        "1,024 selected Tools plus the resource reader are already impossible before Session creation"
     );
     assert!(!owner.observation().fresh_ready);
     assert!(
         resolver.pin(&preset, None).await.is_err(),
-        "64 MCP Tools plus ordinary Session Tools must fail the actual shared registrar"
+        "1,024 MCP Tools plus ordinary Session Tools must fail the actual shared registrar"
     );
     assert_eq!(
         before.tools().definitions(),
@@ -440,7 +440,7 @@ async fn mcp_selection_obeys_the_actual_shared_tool_ceiling_without_partial_publ
     );
     assert_eq!(
         owner.status()[0].tools.len(),
-        64,
+        1024,
         "selection must not truncate the complete saved server manifest"
     );
     drop((before, selected, resolver, owner));
