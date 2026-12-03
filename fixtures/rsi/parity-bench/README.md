@@ -9,6 +9,11 @@ plan target returns a failing exit status.
 Use `--reference PATH` for a native-filesystem build of the pinned checkout.
 With `--screenshots`, a readiness failure also captures the visible page.
 
+The runner owns the reference checkout location. The idle-shell driver owns
+the external process's home override and launch announcement. Those two
+fixture entry points may name the compared product. The product and shared
+measurement helpers remain subject to the external-coupling check.
+
 The credential workload runs both shipped matchers synchronously inside one
 browser document on the same deterministic 5,000 messages. Before timing it
 compares every match offset and display string. The reported median uses

@@ -39,6 +39,8 @@ const COUPLING_ALLOWLIST: &[&str] = &[
     "crates/rsi-meta/README.md",
     "crates/rsi-sandbox/local/README.md",
     "crates/rsi-sandbox/local/src/windows/acl.rs",
+    "fixtures/rsi/parity-bench/idle-shell.mjs",
+    "fixtures/rsi/parity-bench/run.py",
     "vendor/pulldown-cmark/LICENSE-DSH",
     "vendor/pulldown-cmark/README.md",
     "vendor/pulldown-cmark/src/conversation.rs",
@@ -639,6 +641,13 @@ mod tests {
     }
     #[test]
     fn rejects_unallowlisted_dsh_or_cordis_coupling_and_permits_allowlist() {
+        assert!(is_coupling_exempt("fixtures/rsi/parity-bench/run.py"));
+        assert!(is_coupling_exempt(
+            "fixtures/rsi/parity-bench/idle-shell.mjs"
+        ));
+        assert!(!is_coupling_exempt(
+            "fixtures/rsi/parity-bench/process_family.py"
+        ));
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join("crates/rsi-meta")).unwrap();
         fs::create_dir_all(root.path().join("crates/product/core/src")).unwrap();
