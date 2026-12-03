@@ -312,18 +312,18 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
     pendingAttachments: [{ id: "file_123", name: "spec.md", bytes: 512 }],
   }));
   submitOutcomeMode = "unknown";
-  const sub1 = await controller.submitPrompt("Review attached spec");
-  assert.equal(sub1.restoreText, "Review attached spec");
+  const sub1 = await controller.submitPrompt("  Review attached spec\n");
+  assert.equal(sub1.restoreText, "  Review attached spec\n");
   assert.equal(controller.store.getSnapshot().pendingAttachments.length, 1, "attachment restored on uncertain failure");
   const firstSubmitCall = calls.findLast(c => c.path.includes("session/submit"));
   assert.deepEqual(firstSubmitCall.payload.input.content, [
-    { kind: "text", text: "Review attached spec" },
+    { kind: "text", text: "  Review attached spec\n" },
     { kind: "file", file: { id: "file_123", name: "spec.md", bytes: 512 } },
   ]);
   assert.equal(firstSubmitCall.payload.input.sandbox, "workspace-write");
 
   submitOutcomeMode = "ok";
-  const sub2 = await controller.submitPrompt("Review attached spec");
+  const sub2 = await controller.submitPrompt("  Review attached spec\n");
   assert.equal(sub2.restoreText, undefined);
   const secondSubmitCall = calls.findLast(c => c.path.includes("session/submit"));
   assert.equal(

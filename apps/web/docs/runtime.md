@@ -11,6 +11,9 @@ require `wasm-bindgen`. The package manifest declares the `rsi-api-protocol` and
 [Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v7 descriptor
 from its owning wire declaration.
 
+The workbench bundles the Montserrat font license and third-party notices.
+Both notices are available as plain text beside the document assets.
+
 At launch, `app.js` strips any one-use `#rsi-launch=` fragment from the URL via
 `history.replaceState` and exchanges it on `POST /api/v2/browser-bootstrap` with
 `x-rsi-csrf: 1` to establish the same-origin HttpOnly device session cookie,

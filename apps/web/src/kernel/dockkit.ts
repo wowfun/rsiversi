@@ -45,7 +45,7 @@ export interface DockLayoutState {
 }
 
 export function createDockStore(initialViewportWidth = 1440) {
-  const compact = initialViewportWidth <= 900;
+  const compact = initialViewportWidth < 768;
   const store = createStore<DockLayoutState>({
     leftOpen: !compact,
     rightOpen: false,
@@ -121,7 +121,7 @@ export function createDockStore(initialViewportWidth = 1440) {
       ),
     syncViewportWidth: (width: number) =>
       store.setState(s => {
-        const isCompact = width <= 900;
+        const isCompact = width < 768;
         if (isCompact === s.isCompactViewport) return s;
         return {
           ...s,

@@ -7,6 +7,10 @@ const LOCALE_STORAGE_KEY = "rsi.web.locale";
 const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
   en: {
     "app.title": "RSIversi",
+    "secret.reveal": "Show credential",
+    "secret.hide": "Hide credential",
+    "message.copy": "Copy message",
+    "nav.toggle": "Toggle navigation",
     "nav.workspaces": "Workspace",
     "nav.sessions": "Sessions",
     "nav.newSession": "New Session",
@@ -35,6 +39,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "composer.model.empty": "No model configured",
     "composer.effort.label": "Reasoning Effort",
     "composer.effort.default": "Model Default",
+    "composer.scope.label": "Apply to",
     "composer.scope.session": "Session",
     "composer.scope.turn": "This Turn Only",
     "composer.scope.default": "Default",
@@ -134,6 +139,10 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.plugins.forget": "Forget",
   },
   "zh-CN": {
+    "secret.reveal": "显示凭据",
+    "secret.hide": "隐藏凭据",
+    "message.copy": "复制消息",
+    "nav.toggle": "切换导航栏",
     "app.title": "RSIversi",
     "nav.workspaces": "工作区",
     "nav.sessions": "会话列表",
@@ -163,6 +172,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "composer.model.empty": "尚未配置模型",
     "composer.effort.label": "推理强度",
     "composer.effort.default": "模型默认",
+    "composer.scope.label": "应用范围",
     "composer.scope.session": "当前会话",
     "composer.scope.turn": "仅本轮",
     "composer.scope.default": "默认全局",

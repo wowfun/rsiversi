@@ -15,6 +15,18 @@ built-in tabs by `(order, pluginId, id)`, truncating labels at 24 characters
 with full `title` tooltips, scrolling horizontally without page overflow at
 `390x844`, and falling back to `files` (or closing when auto-opened) on unmount.
 
+The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
+as a rail. Below 768 pixels it opens over the conversation as a drawer. User
+messages use a right-aligned bubble. The conversation and composer share a
+centered reading column. The composer carries the keyboard focus ring. Its
+model button displays the current selection and opens the model, reasoning
+effort and scope controls together.
+
+Sent user text masks recognized provider tokens, private keys and passwords
+in connection URLs. Each value can be revealed independently. Copy message
+and model submission preserve the original text. The display mask is local
+to the rendered message.
+
 Keyboard shortcuts use Command on Apple devices and Control elsewhere.
 Composition keystrokes belong to the input method, including the key that
 confirms a candidate. A dialog handles its own navigation keys. Sending a

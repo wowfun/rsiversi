@@ -56,6 +56,14 @@ export async function compileOwnedWorkbenchAssets(_options = {}) {
 
   const files = new Map();
   files.set(cssRelPath, cssRaw);
+  for (const [path, source] of [
+    ["assets/icons.svg", join(srcRoot, "primitives/icons.svg")],
+    ["assets/montserrat-medium.woff2", join(srcRoot, "theme/montserrat-medium.woff2")],
+    ["assets/Montserrat-OFL.txt", join(srcRoot, "theme/Montserrat-OFL.txt")],
+    ["assets/THIRD_PARTY_NOTICES.md", join(webDir, "THIRD_PARTY_NOTICES.md")],
+  ]) {
+    files.set(path, await readFile(source));
+  }
 
   const stripped = await buildWithNativeStrip(srcRoot);
   const entryRelPath = stripped.entryPath;

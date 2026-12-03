@@ -69,6 +69,7 @@ fn kind(name: &str) -> Option<AssetType> {
         "css" => Some(AssetType::Css),
         "wasm" => Some(AssetType::Wasm),
         "json" | "map" | "webmanifest" => Some(AssetType::Json),
+        "txt" | "md" => Some(AssetType::Text),
         "png" => Some(AssetType::Png),
         "webp" => Some(AssetType::Webp),
         "jpg" | "jpeg" => Some(AssetType::Jpeg),

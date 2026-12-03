@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -330,7 +330,7 @@ const bridge = {
   isDesktop: false,
   bindLifecycle: () => () => {},
   onBeforeClose: () => () => {},
-  copyText: async () => {},
+  copyText: async value => { window.__E2E__.copied = value; },
   exportCancel: async () => {},
 };
 
@@ -358,6 +358,7 @@ window.__E2E__ = {
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Workbench Review Regressions</title>
   <link rel="stylesheet" href="/document/assets/workbench.css">
   <script type="module" src="/e2e-workbench.js"></script>
@@ -420,6 +421,43 @@ window.__E2E__ = {
 
     await page.goto(`${serverOrigin}/workbench`);
     await page.waitForFunction(() => Boolean(window.__E2E__));
+
+    await checkUserMessage(page, locale);
+    if (process.env.RSI_WEB_REPORT) {
+      await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
+      for (const scale of [1, 2]) {
+        const visual = await browser.newContext({ locale, deviceScaleFactor: scale, reducedMotion: 'reduce' });
+        try {
+          const shot = await visual.newPage();
+          await shot.goto(`${serverOrigin}/workbench`);
+          await shot.waitForFunction(() => Boolean(window.__E2E__));
+          await checkUserMessage(shot, locale);
+          for (const [width, height] of [[1440, 900], [390, 844]]) {
+            await shot.setViewportSize({ width, height });
+            await shot.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
+            for (const colorScheme of ['light', 'dark']) {
+              await shot.emulateMedia({ colorScheme });
+              await shot.evaluate(() => document.fonts.ready);
+              await shot.screenshot({ path: join(process.env.RSI_WEB_REPORT, `shell-${locale}-${width}-${scale}x-${colorScheme}.png`) });
+            }
+          }
+        } finally { await visual.close(); }
+      }
+    }
+    await page.setViewportSize({ width: 768, height: 844 });
+    const left = page.locator('.rsi-pane-left');
+    await left.waitFor({ state: 'visible' });
+    assert.equal((await left.boundingBox()).width, 280);
+    await left.locator('[data-action="toggle-navigation"]').click();
+    assert.equal((await left.boundingBox()).width, 56);
+    assert.equal(await left.locator('[data-action="new-session"]').getAttribute('aria-label'), locale === 'en' ? 'New Session' : '新建会话');
+    await page.setViewportSize({ width: 767, height: 844 });
+    await left.waitFor({ state: 'hidden' });
+    await page.locator('[data-action="toggle-navigation"]').click();
+    await left.waitFor({ state: 'visible' });
+    await left.locator('[data-action="toggle-navigation"]').click();
+    await left.waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 390, height: 844 });
 
     const writes = await page.evaluate(async () => {
       const { bindSystemThemeListener, setThemePreference } = await import('/document/assets/kernel/theme.js');
@@ -680,6 +718,7 @@ window.__E2E__ = {
     assert.equal(restoredOpener, true, 'closing Settings must restore focus to opener button');
 
     // 5. R11: Composer scope `session` vs `default`
+    await page.locator('[data-action="model-options"]').click();
     await page.locator('select[data-action="select-model-scope"]').selectOption('session');
     await page.locator('select[data-action="select-model"]').selectOption('deepseek-prod/deepseek-chat');
     await page.waitForFunction(() =>
@@ -698,6 +737,9 @@ window.__E2E__ = {
     await page.waitForFunction(() =>
       window.__E2E__.rpcLog.some(c => c.path.includes('settings/set_fields/1')),
     );
+
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.rsi-model-menu').isVisible(), false);
 
     // 6. R9: Visible Export button streams > 32 MiB (33 MiB) via showSaveFilePicker and aborts sink on SHA mismatch!
     await page.evaluate(() => {
@@ -805,4 +847,40 @@ window.__E2E__ = {
     await new Promise(resolveClose => server.close(resolveClose));
     await rm(buildDir, { recursive: true, force: true });
   }
+}
+
+async function checkUserMessage(page, locale) {
+  const prefix = locale === 'en' ? 'Review the sample credentials' : '请检查示例凭据';
+  const sample = 'ghp_' + 'a'.repeat(36);
+  const password = 'example-password';
+  const text = `  ${prefix}
+${sample}
+https://operator:${password}@example.invalid  `;
+  await page.evaluate(text => {
+    window.__E2E__.controller.store.setState(state => ({
+      ...state, entries: [{ id: 'mask', role: 'user', text }],
+    }));
+  }, text);
+  const article = page.locator('[data-entry-id="mask"]');
+  const controls = article.locator('.rsi-mask-toggle');
+  assert.equal(await controls.count(), 2);
+  assert.equal((await article.innerHTML()).includes(sample), false);
+  assert.equal((await article.innerHTML()).includes(password), false);
+  await controls.first().click();
+  assert.equal(await controls.first().getAttribute('aria-pressed'), 'true');
+  assert.equal((await article.textContent()).includes(sample), true);
+  assert.equal((await article.innerHTML()).includes(password), false);
+  await page.evaluate(locale => {
+    window.__E2E__.controller.store.setState(state => ({
+      ...state, entries: [...state.entries, {
+        id: 'reply', role: 'assistant',
+        text: locale === 'en' ? 'Both values use recognized credential formats.' : '这两个值均符合可识别的凭据格式。',
+      }],
+    }));
+  }, locale);
+  assert.equal(await controls.first().getAttribute('aria-pressed'), 'true');
+  await controls.first().click();
+  await article.locator('.rsi-copy-message').click();
+  assert.equal(await page.evaluate(() => window.__E2E__.copied), text);
+  await page.locator('textarea[name="prompt"]').focus();
 }

@@ -17,6 +17,8 @@ pub enum AssetType {
     Wasm,
     /// Application JSON data.
     Json,
+    /// A plain-text asset, such as a bundled license.
+    Text,
     /// Raster PNG asset.
     Png,
     /// Raster WebP asset.
@@ -45,6 +47,7 @@ impl AssetType {
             Self::Css => "text/css; charset=utf-8",
             Self::Wasm => "application/wasm",
             Self::Json => "application/json",
+            Self::Text => "text/plain; charset=utf-8",
             Self::Png => "image/png",
             Self::Webp => "image/webp",
             Self::Jpeg => "image/jpeg",

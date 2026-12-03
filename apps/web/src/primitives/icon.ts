@@ -1,0 +1,13 @@
+export type WorkbenchIcon = "sidebar" | "plus" | "settings" | "copy" | "eye" | "eye-off";
+
+export function icon(doc: Document, name: WorkbenchIcon): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "rsi-icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = doc.createElementNS(ns, "use");
+  use.setAttribute("href", `/document/assets/icons.svg#${name}`);
+  svg.append(use);
+  return svg;
+}

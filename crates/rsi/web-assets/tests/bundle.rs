@@ -37,7 +37,14 @@ fn profile(root: &std::path::Path, files: &[&str]) -> Profile {
 #[tokio::test]
 async fn selected_extension_styles_and_fonts_survive_renderer_staging() {
     let root = tempfile::tempdir().unwrap();
-    let files = ["index.html", "font.woff", "font.woff2", "font.ttf"];
+    let files = [
+        "index.html",
+        "font.woff",
+        "font.woff2",
+        "font.ttf",
+        "Montserrat-OFL.txt",
+        "THIRD_PARTY_NOTICES.md",
+    ];
     for file in files {
         std::fs::write(root.path().join(file), b"fixture").unwrap();
     }
@@ -67,6 +74,8 @@ async fn selected_extension_styles_and_fonts_survive_renderer_staging() {
         ("font.woff", "font/woff"),
         ("font.woff2", "font/woff2"),
         ("font.ttf", "font/ttf"),
+        ("Montserrat-OFL.txt", "text/plain; charset=utf-8"),
+        ("THIRD_PARTY_NOTICES.md", "text/plain; charset=utf-8"),
     ] {
         assert_eq!(
             assets

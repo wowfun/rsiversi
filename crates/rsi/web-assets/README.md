@@ -16,7 +16,8 @@ activation. The compiled [bundle manifest](bundle.json) owns the fixed bootstrap
 file's production stage, and initial renderer filenames. Rust admission, the
 frontend producer and development proxy consume that same source. It is build
 input, never a receipt- or renderer-supplied override. Only HTML, JavaScript (`.js`, `.mjs`), CSS, WASM, JSON, source maps, PNG, JPEG,
-GIF, WebP, SVG, ICO, WOFF, WOFF2 and TTF extensions are accepted; names contain
+GIF, WebP, SVG, ICO, WOFF, WOFF2, TTF and plain-text notices (`.txt`, `.md`)
+are accepted. Names contain
 ASCII letters, digits, dot, dash, underscore or relative `/` subpaths and cannot
 begin with dot. At most 4,096 files, 128 bytes per name and 64 MiB of aggregate
 retained file capacity are admitted. When `rsi-build.json` is absent, top-level

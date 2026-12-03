@@ -1739,9 +1739,9 @@ export class WorkbenchController {
   }
 
   async submitPrompt(text: string): Promise<{ restoreText?: string }> {
-    const trimmed = text.trim();
+    const hasText = /\S/.test(text);
     const snap = this.store.getSnapshot();
-    if (!trimmed && snap.pendingAttachments.length === 0) return {};
+    if (!hasText && snap.pendingAttachments.length === 0) return {};
 
     let { activeSessionId, activeHeaderKey } = snap;
     if (!activeSessionId) {
@@ -1763,14 +1763,14 @@ export class WorkbenchController {
     const messageId =
       this.#uncertainSubmission &&
       this.#uncertainSubmission.sessionId === activeSessionId &&
-      this.#uncertainSubmission.text === trimmed &&
+      this.#uncertainSubmission.text === text &&
       this.#uncertainSubmission.attachmentIds === attachmentSignature
         ? this.#uncertainSubmission.messageId
         : `msg_${randomHex(16)}`;
 
     const contentBlocks: Array<Record<string, unknown>> = [];
-    if (trimmed) {
-      contentBlocks.push({ kind: "text", text: trimmed });
+    if (hasText) {
+      contentBlocks.push({ kind: "text", text });
     }
     for (const att of attachments) {
       contentBlocks.push({
@@ -1794,7 +1794,7 @@ export class WorkbenchController {
         {
           id: optimisticId,
           role: "user",
-          text: trimmed || attachments.map(a => `[${a.name}]`).join(" "),
+          text: hasText ? text : attachments.map(a => `[${a.name}]`).join(" "),
         },
       ],
     }));
@@ -1863,7 +1863,7 @@ export class WorkbenchController {
             this.#uncertainSubmission = {
               sessionId: activeSessionId,
               messageId,
-              text: trimmed,
+              text,
               attachmentIds: attachmentSignature,
             };
           }
