@@ -234,6 +234,10 @@ fn built_binary_compact_refuses_missing_locked_and_retiring_stores() {
     let locked = compact();
     assert_eq!(locked.status.code(), Some(2));
     drop(store);
+    let empty = compact();
+    assert!(empty.status.success(), "{empty:?}");
+    assert!(!root.join("sessions.sqlite3").exists());
+    drop(SqliteStore::reset_and_open(&root).unwrap());
     let connection = rusqlite::Connection::open(root.join("sessions.sqlite3")).unwrap();
     connection.execute("INSERT INTO cas_deletions(operation_id,sha256,byte_len,generation,state) VALUES('pending',?1,1,1,'deleting')", ["a".repeat(64)]).unwrap();
     drop(connection);
