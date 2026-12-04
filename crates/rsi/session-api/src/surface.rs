@@ -186,21 +186,20 @@ pub(super) async fn open(
     view: SurfaceView,
 ) -> rsi_session_protocol::Result<SurfaceStream> {
     let operation = Operation::SurfaceObserve;
-    let handle = handle.frozen();
-    let (target, mut stream) = client_stream::open(&handle, operation, view).await?;
-    let mut owners = BTreeSet::from([handle.session_id.to_string()]);
+    let (session, mut stream) = client_stream::open(handle, operation, view).await?;
+    let mut owners = BTreeSet::from([session.target.session_id.to_string()]);
     let mut history = client_stream::History::new(view.cursor());
     let mut model = client_stream::Models::default();
     let mut projection_cursor = None;
     let mut remaining = Some(view);
     Ok(Box::pin(async_stream::try_stream! {
-        let state = &handle.state;
+        let state = &session.state;
         while let Some(message) = stream.next().await {
             let message = message.map_err(|e| client_stream::stream_error(operation, e))?;
             let frame: Frame<'_> = serde_json::from_slice(message.json.as_bytes())
                 .map_err(|_| client::malformed(operation))?;
             if (message.binary.is_some() && (frame.stopped || frame.source != SurfaceSource::Model))
-                || frame.target != target
+                || frame.target != session.target
                 || message.json.len() > wire::surface_frame_limit(frame.source)
                 || !remaining.is_some_and(|sources| sources.includes(frame.source))
             {
@@ -228,7 +227,7 @@ pub(super) async fn open(
                         SurfaceUpdate::History(history.retain(state, body(&frame)?)?)
                     }
                     SurfaceSource::Model => {
-                        let Some(snapshot) = model.page(state, &target, body(&frame)?, message.binary.as_ref().map_or(&[][..], |bytes| bytes.as_bytes()))? else {
+                        let Some(snapshot) = model.page(state, &session.target, body(&frame)?, message.binary.as_ref().map_or(&[][..], |bytes| bytes.as_bytes()))? else {
                             continue;
                         };
                         SurfaceUpdate::Model(snapshot)
@@ -236,14 +235,14 @@ pub(super) async fn open(
                     SurfaceSource::Interactions => {
                         let values: client_stream::Interactions = body(&frame)?;
                         drop(message);
-                        yield SurfaceUpdate::Interactions(values.retain(&handle, &mut owners).await?);
+                        yield SurfaceUpdate::Interactions(values.retain(&session, &mut owners).await?);
                         continue;
                     }
                     SurfaceSource::Projections => {
                         let admission = state.projections.reserve_decode()?;
                         SurfaceUpdate::Projections(client_stream::retain_projection(
                             admission,
-                            &target,
+                            &session.target,
                             &mut projection_cursor,
                             body(&frame)?,
                         )?)

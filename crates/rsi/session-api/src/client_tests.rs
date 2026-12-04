@@ -657,66 +657,71 @@ async fn interactions_reject_foreign_questions_and_release_bytes_only_after_last
     );
 }
 
-#[tokio::test]
-async fn descendant_approvals_use_one_validated_tree_and_reuse_its_membership() {
+fn descendant_approvals_fixture(foreign: bool) -> (Vec<ApprovalRequest>, StoreSessionInspection) {
     use rsi_agent_store_protocol::{
         StoreAgentDescendantStatus, StoreAgentSessionStatus, StoreAgentSubtreeSnapshot,
     };
+    let status = |session_id| StoreAgentSessionStatus {
+        inbox_paused: false,
+        last_settled_control_seq: 0,
+        session_id,
+        durable_control_seq: 0,
+        has_open_turn: false,
+        has_active_activation: false,
+        has_waking_message: false,
+        has_active_program: false,
+    };
+    let descendants = (1..=255)
+        .map(|index| {
+            let task_name = format!("child-{index:03}");
+            StoreAgentDescendantStatus {
+                execution_owner: rsi_agent_session_protocol::ExecutionOwner::TurnActivation {
+                    session_id: header().session_id().clone(),
+                    turn_id: rsi_agent_session_protocol::TurnId::new("parent-turn").unwrap(),
+                },
+                status: status(SessionId::new(&task_name).unwrap()),
+                parent_session_id: header().session_id().clone(),
+                path: rsi_agent_session_protocol::AgentPath::new(vec![index]).unwrap(),
+                task_name,
+            }
+        })
+        .collect::<Vec<_>>();
+    let approvals = descendants
+        .iter()
+        .map(|child| ApprovalRequest {
+            review: None,
+            id: "approval".into(),
+            subject: rsi_approval_protocol::ApprovalSubject::new(
+                child.status.session_id.as_str(),
+                "turn",
+                "effect",
+            )
+            .unwrap(),
+            action: "write".into(),
+            reason: "verify membership".into(),
+        })
+        .collect::<Vec<_>>();
+    let inspection = StoreSessionInspection {
+        header: header(),
+        durable_fact_seq: 0,
+        durable_control_seq: 0,
+        pending: vec![],
+        active_turn_id: None,
+        activation_phase: None,
+        tree: StoreAgentSubtreeSnapshot {
+            session: status(header().session_id().clone()),
+            descendants: if foreign { vec![] } else { descendants },
+        },
+    };
+    inspection.validate().unwrap();
+    (approvals, inspection)
+}
+
+#[tokio::test]
+async fn descendant_approvals_use_one_validated_tree_and_reuse_its_membership() {
     for foreign in [false, true] {
         let (remote, client, handle) = fixture().await;
-        let status = |session_id| StoreAgentSessionStatus {
-            inbox_paused: false,
-            last_settled_control_seq: 0,
-            session_id,
-            durable_control_seq: 0,
-            has_open_turn: false,
-            has_active_activation: false,
-            has_waking_message: false,
-            has_active_program: false,
-        };
-        let descendants = (1..=255)
-            .map(|index| {
-                let task_name = format!("child-{index:03}");
-                StoreAgentDescendantStatus {
-                    execution_owner: rsi_agent_session_protocol::ExecutionOwner::TurnActivation {
-                        session_id: header().session_id().clone(),
-                        turn_id: rsi_agent_session_protocol::TurnId::new("parent-turn").unwrap(),
-                    },
-                    status: status(SessionId::new(&task_name).unwrap()),
-                    parent_session_id: header().session_id().clone(),
-                    path: rsi_agent_session_protocol::AgentPath::new(vec![index]).unwrap(),
-                    task_name,
-                }
-            })
-            .collect::<Vec<_>>();
-        let approvals = descendants
-            .iter()
-            .map(|child| ApprovalRequest {
-                review: None,
-                id: "approval".into(),
-                subject: rsi_approval_protocol::ApprovalSubject::new(
-                    child.status.session_id.as_str(),
-                    "turn",
-                    "effect",
-                )
-                .unwrap(),
-                action: "write".into(),
-                reason: "verify membership".into(),
-            })
-            .collect::<Vec<_>>();
-        let inspection = StoreSessionInspection {
-            header: header(),
-            durable_fact_seq: 0,
-            durable_control_seq: 0,
-            pending: vec![],
-            active_turn_id: None,
-            activation_phase: None,
-            tree: StoreAgentSubtreeSnapshot {
-                session: status(header().session_id().clone()),
-                descendants: if foreign { vec![] } else { descendants },
-            },
-        };
-        inspection.validate().unwrap();
+        let (approvals, inspection) = descendant_approvals_fixture(foreign);
         let snapshot = envelope(json!({"approvals":approvals,"questions":[]}));
         remote.stream(&[snapshot.clone(), snapshot]);
         remote.reply(&envelope(serde_json::to_value(inspection).unwrap()));

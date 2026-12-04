@@ -1,5 +1,5 @@
 use crate::{
-    client::{self, Handle},
+    client::{self, BoundSession, Handle},
     wire::{self, Failure, HandleReply, HandleRequest, Operation, Target},
 };
 use futures_util::StreamExt as _;
@@ -15,20 +15,21 @@ pub(super) async fn open<I: Serialize + Sync>(
     handle: &Handle,
     operation: Operation,
     input: I,
-) -> rsi_session_protocol::Result<(Target, ApiStream)> {
+) -> rsi_session_protocol::Result<(Arc<BoundSession>, ApiStream)> {
     let spec = operation.spec();
+    let session = handle.bound();
     let request = HandleRequest {
-        target: handle.target(),
+        target: &session.target,
         input,
     };
-    let input = handle
+    let input = session
         .state
         .api
         .input_budget(spec.class)
         .encode(&request, spec.maximum_request_bytes)
         .map_err(SessionError::Api)?;
-    match handle.state.api.call(&spec, input).await {
-        Ok(ApiOutput::Stream(stream)) => Ok((request.target, stream)),
+    match session.state.api.call(&spec, input).await {
+        Ok(ApiOutput::Stream(stream)) => Ok((session, stream)),
         Ok(ApiOutput::Reply(_)) => Err(client::malformed(operation)),
         Err(error) => Err(stream_error(operation, error)),
     }
@@ -124,13 +125,13 @@ pub(super) async fn terminal_output(
     request: &rsi_session_protocol::terminal::Request,
 ) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::Reply> {
     let operation = Operation::TerminalOutput;
-    let (target, mut source) = open(handle, operation, request).await?;
+    let (session, mut source) = open(handle, operation, request).await?;
     let message = source
         .next()
         .await
         .ok_or_else(|| client::malformed(operation))?
         .map_err(|error| stream_error(operation, error))?;
-    let page: wire::TerminalPage = decode(&target, operation, &message)?;
+    let page: wire::TerminalPage = decode(&session.target, operation, &message)?;
     let bytes = message
         .binary
         .as_ref()
@@ -161,11 +162,11 @@ pub(super) async fn background_output(
     job: &rsi_session_protocol::BackgroundJobId,
 ) -> rsi_session_protocol::Result<rsi_session_protocol::BackgroundOutputStream> {
     let operation = Operation::ObserveBackgroundOutput;
-    let (target, mut source) = open(handle, operation, job).await?;
+    let (session, mut source) = open(handle, operation, job).await?;
     Ok(Box::pin(async_stream::try_stream! {
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(operation, error))?;
-            let sample = decode(&target, operation, &message)?;
+            let sample = decode(&session.target, operation, &message)?;
             drop(message);
             yield sample;
         }
@@ -176,11 +177,11 @@ pub(super) async fn goal(
     handle: &Handle,
 ) -> rsi_session_protocol::Result<rsi_session_protocol::GoalStream> {
     let operation = Operation::GoalObserve;
-    let (target, mut source) = open(handle, operation, ()).await?;
+    let (session, mut source) = open(handle, operation, ()).await?;
     Ok(Box::pin(async_stream::try_stream! {
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(operation, error))?;
-            let state: rsi_goal::GoalLiveState = decode(&target, operation, &message)?;
+            let state: rsi_goal::GoalLiveState = decode(&session.target, operation, &message)?;
             state.validate().map_err(|_| client::malformed(operation))?;
             drop(message);
             yield state;
@@ -192,12 +193,12 @@ pub(super) async fn draft(
     handle: &Handle,
 ) -> rsi_session_protocol::Result<rsi_session_protocol::DraftRevisionStream> {
     let operation = Operation::DraftObserve;
-    let (target, mut source) = open(handle, operation, ()).await?;
+    let (session, mut source) = open(handle, operation, ()).await?;
     Ok(Box::pin(async_stream::try_stream! {
         let mut previous = None;
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(operation, error))?;
-            let revision: Option<u64> = decode(&target, operation, &message)?;
+            let revision: Option<u64> = decode(&session.target, operation, &message)?;
             if let Some(next) = revision {
                 if previous.is_some_and(|old| next <= old) { Err(client::malformed(operation))?; }
                 previous = Some(next);
@@ -214,15 +215,14 @@ pub(super) async fn projections(
     handle: &Handle,
 ) -> rsi_session_protocol::Result<rsi_session_protocol::ProjectionStream> {
     let operation = Operation::Projections;
-    let (target, mut source) = open(handle, operation, ()).await?;
-    let state = handle.state.clone();
+    let (session, mut source) = open(handle, operation, ()).await?;
     Ok(Box::pin(async_stream::try_stream! {
         let mut cursor = None;
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(operation, error))?;
-            let reservation = state.projections.reserve_decode()?;
-            let snapshot: rsi_agent_session_protocol::SessionProjectionSnapshot = decode(&target, operation, &message)?;
-            let retained = retain_projection(reservation, &target, &mut cursor, snapshot)?;
+            let reservation = session.state.projections.reserve_decode()?;
+            let snapshot: rsi_agent_session_protocol::SessionProjectionSnapshot = decode(&session.target, operation, &message)?;
+            let retained = retain_projection(reservation, &session.target, &mut cursor, snapshot)?;
             drop(message);
             yield retained;
         }
@@ -248,14 +248,13 @@ pub(super) async fn observe(
     handle: &Handle,
     cursor: ObservationCursor,
 ) -> rsi_session_protocol::Result<SessionObservationStream> {
-    let (target, mut source) = open(handle, Operation::Observe, cursor).await?;
-    let state = handle.state.clone();
+    let (session, mut source) = open(handle, Operation::Observe, cursor).await?;
     let mut history = History::new(cursor);
     Ok(Box::pin(async_stream::try_stream! {
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(Operation::Observe, error))?;
-            let update: wire::Observation<AgentControlRecord, SessionFact> = decode(&target, Operation::Observe, &message)?;
-            let retained = history.retain(&state, update)?;
+            let update: wire::Observation<AgentControlRecord, SessionFact> = decode(&session.target, Operation::Observe, &message)?;
+            let retained = history.retain(&session.state, update)?;
             drop(message);
             yield retained;
         }
@@ -346,10 +345,10 @@ pub(super) struct Interactions {
 impl Interactions {
     pub(super) async fn retain(
         self,
-        handle: &Handle,
+        handle: &BoundSession,
         verified: &mut BTreeSet<String>,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::InteractionSnapshot> {
-        client::validate_questions(&self.questions, &handle.session_id)?;
+        client::validate_questions(&self.questions, &handle.target.session_id)?;
         let retained = handle
             .state
             .interactions
@@ -361,15 +360,14 @@ impl Interactions {
 pub(super) async fn interactions(
     handle: &Handle,
 ) -> rsi_session_protocol::Result<InteractionStream> {
-    let handle = handle.frozen();
-    let (target, mut source) = open(&handle, Operation::Interactions, ()).await?;
-    let mut verified = BTreeSet::from([handle.session_id.to_string()]);
+    let (session, mut source) = open(handle, Operation::Interactions, ()).await?;
+    let mut verified = BTreeSet::from([session.target.session_id.to_string()]);
     Ok(Box::pin(async_stream::try_stream! {
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(Operation::Interactions, error))?;
-            let body: Interactions = decode(&target, Operation::Interactions, &message)?;
+            let body: Interactions = decode(&session.target, Operation::Interactions, &message)?;
             drop(message);
-            let retained = body.retain(&handle, &mut verified).await?;
+            let retained = body.retain(&session, &mut verified).await?;
             yield retained;
         }
     }))
@@ -382,13 +380,13 @@ pub(super) async fn export(
     use rsi_session_protocol::export::{ExportEvent, ExportVerifier};
     options.validate()?;
     let operation = Operation::Export;
-    let (target, mut source) = open(handle, operation, &options).await?;
+    let (session, mut source) = open(handle, operation, &options).await?;
     Ok(Box::pin(async_stream::try_stream! {
         let mut verifier = ExportVerifier::default();
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(operation, error))?;
-            let event: ExportEvent = decode(&target, operation, &message)?;
-            verifier.accept(&event, Some((&target.session_id, &target.header_key, &options)))?;
+            let event: ExportEvent = decode(&session.target, operation, &message)?;
+            verifier.accept(&event, Some((&session.target.session_id, &session.target.header_key, &options)))?;
             drop(message);
             yield event;
         }
@@ -400,14 +398,13 @@ pub(super) async fn models(
     handle: &Handle,
 ) -> rsi_session_protocol::Result<rsi_session_protocol::ModelLiveStream> {
     let operation = Operation::ModelObserve;
-    let (target, mut source) = open(handle, operation, ()).await?;
-    let state = handle.state.clone();
+    let (session, mut source) = open(handle, operation, ()).await?;
     Ok(Box::pin(async_stream::try_stream! {
         let mut model = Models::default();
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(operation, error))?;
-            let page: rsi_agent_turn_protocol::ModelLivePage = decode(&target, operation, &message)?;
-            if let Some(snapshot) = model.page(&state, &target, page, message.binary.as_ref().map_or(&[][..], |bytes| bytes.as_bytes()))? {
+            let page: rsi_agent_turn_protocol::ModelLivePage = decode(&session.target, operation, &message)?;
+            if let Some(snapshot) = model.page(&session.state, &session.target, page, message.binary.as_ref().map_or(&[][..], |bytes| bytes.as_bytes()))? {
                 drop(message);
                 yield snapshot;
             }

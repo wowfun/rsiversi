@@ -364,6 +364,7 @@ async fn create_retry_correlates_original_input_while_returning_the_current_sele
 #[tokio::test]
 async fn out_of_order_selection_responses_cannot_regress_the_same_header_revision() {
     let (remote, _, handle) = fixture().await;
+    let original_header = handle.header().await.unwrap();
     let gate = Gate::new();
     remote.gates.lock().unwrap().push_back(gate.clone());
     remote.reply(&envelope(
@@ -377,14 +378,9 @@ async fn out_of_order_selection_responses_cannot_regress_the_same_header_revisio
     remote.reply(&envelope(
         serde_json::to_value(view("standard", 2)).unwrap(),
     ));
-    assert_eq!(
-        handle
-            .select_preset(select("standard", 1))
-            .await
-            .unwrap()
-            .revision,
-        2
-    );
+    let latest = handle.select_preset(select("standard", 1)).await.unwrap();
+    assert_eq!(latest.revision, 2);
+    assert!(Arc::ptr_eq(&original_header, &latest.header));
     gate.release.add_permits(1);
     assert!(matches!(
         earlier.await.unwrap(),
@@ -425,4 +421,27 @@ async fn delayed_finite_reply_uses_its_admitted_binding_after_a_preset_switch() 
     assert!(owner.await.unwrap().unwrap());
     remote.reply(&envelope(json!(true)));
     assert!(handle.is_host_owner().await.is_err());
+}
+
+#[tokio::test]
+async fn pending_approvals_inspects_owners_under_the_requested_binding() {
+    let (remote, _, handle) = fixture().await;
+    let (approvals, inspection) = descendant_approvals_fixture(false);
+    let gate = Gate::new();
+    remote.gates.lock().unwrap().push_back(gate.clone());
+    remote.reply(&envelope(json!(&approvals[..1])));
+    let read = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.pending_approvals().await }
+    });
+    gate.entered.acquire().await.unwrap().forget();
+    remote.reply(&envelope(json!(view("other", 1))));
+    handle.select_preset(select("other", 0)).await.unwrap();
+    remote.reply(&envelope(json!(inspection)));
+    gate.release.add_permits(1);
+    assert_eq!(read.await.unwrap().unwrap(), approvals[..1]);
+    let requests = remote.requests.lock().unwrap();
+    assert_eq!(requests[1].0, Operation::Approvals.spec());
+    assert_eq!(requests[3].0, Operation::Inspect.spec());
+    assert_eq!(requests[1].1["target"], requests[3].1["target"]);
 }

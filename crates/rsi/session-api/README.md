@@ -186,8 +186,9 @@ handle's binding atomically. `preset-view` reads the active preset and its edita
 revision. After publication, `select-published-preset` compares the control
 revision under owner authority and returns the committed sequence. The original
 Header fingerprint continues to identify the same Session and its queued inputs.
-Finite calls retain the target sent at admission through reply validation.
-Streams retain that target for frame validation. The Session identity and
+Finite calls and subscriptions share the current immutable Header and target.
+Reply validation, stream frames and follow-up inspection of approval owners
+use the binding captured when the request was issued. The Session identity and
 Header fingerprint suffice for these checks even if the draft preset changes
 while the request is in flight. A stale selection response cannot overwrite a
 newer binding. Another handle refreshes through attach after a remote switch. Creation replies

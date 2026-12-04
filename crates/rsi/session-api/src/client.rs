@@ -72,18 +72,10 @@ impl SessionClient {
         header: Arc<SessionHeader>,
         draft_revision: Option<u64>,
     ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
-        let target = Target {
-            session_id: header.session_id().clone(),
-            header_key: header
-                .fingerprint()
-                .map_err(|_| malformed(Operation::Attach))?,
-        };
         Ok(Arc::new(Handle {
-            state: self.state.clone(),
             session_id: header.session_id().clone(),
             binding: RwLock::new(Binding {
-                header,
-                target,
+                session: BoundSession::new(&self.state, header, Operation::Attach)?,
                 draft_revision,
             }),
         }))
@@ -488,44 +480,75 @@ impl SessionService for SessionClient {
 
 #[derive(Debug)]
 pub(super) struct Handle {
-    pub state: Arc<State>,
-    pub session_id: SessionId,
+    session_id: SessionId,
     binding: RwLock<Binding>,
 }
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Binding {
-    header: Arc<SessionHeader>,
-    target: Target,
+    session: Arc<BoundSession>,
     draft_revision: Option<u64>,
+}
+#[derive(Debug)]
+pub(super) struct BoundSession {
+    pub(super) state: Arc<State>,
+    pub(super) target: Target,
+    header: Arc<SessionHeader>,
 }
 impl Handle {
     fn binding(&self) -> RwLockReadGuard<'_, Binding> {
         self.binding.read().expect("Session binding poisoned")
     }
-    pub(super) fn target(&self) -> Target {
-        self.binding().target.clone()
+    pub(super) fn bound(&self) -> Arc<BoundSession> {
+        self.binding().session.clone()
     }
-    pub(super) fn frozen(&self) -> Self {
-        Self {
-            state: self.state.clone(),
-            session_id: self.session_id.clone(),
-            binding: RwLock::new(self.binding().clone()),
-        }
+    async fn call<I: Serialize + Sync, O: DeserializeOwned>(
+        &self,
+        operation: Operation,
+        input: &I,
+    ) -> rsi_session_protocol::Result<O> {
+        self.bound().call(operation, input).await
     }
-    pub async fn call<I: Serialize + Sync, O: DeserializeOwned>(
+}
+impl BoundSession {
+    fn new(
+        state: &Arc<State>,
+        header: Arc<SessionHeader>,
+        operation: Operation,
+    ) -> rsi_session_protocol::Result<Arc<Self>> {
+        let target = Target {
+            session_id: header.session_id().clone(),
+            header_key: header.fingerprint().map_err(|_| malformed(operation))?,
+        };
+        Ok(Arc::new(Self {
+            state: state.clone(),
+            target,
+            header,
+        }))
+    }
+    async fn call<I: Serialize + Sync, O: DeserializeOwned>(
         &self,
         operation: Operation,
         input: &I,
     ) -> rsi_session_protocol::Result<O> {
         let request = HandleRequest {
-            target: self.target(),
+            target: &self.target,
             input,
         };
         let reply: HandleReply<O> = self.state.call(operation, &request).await?;
-        if reply.target != request.target {
+        if reply.target != self.target {
             return Err(malformed(operation));
         }
         Ok(reply.body)
+    }
+    async fn inspect(&self) -> rsi_session_protocol::Result<StoreSessionInspection> {
+        let inspection: StoreSessionInspection = self.call(Operation::Inspect, &()).await?;
+        inspection
+            .validate()
+            .map_err(|_| malformed(Operation::Inspect))?;
+        if inspection.header != *self.header {
+            return Err(malformed(Operation::Inspect));
+        }
+        Ok(inspection)
     }
     pub async fn verify_owners(
         &self,
@@ -593,7 +616,7 @@ impl SessionHandle for Handle {
         &self,
         source: SessionId,
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::FrozenReference> {
-        let handle = self.frozen();
+        let handle = self.bound();
         let reference: rsi_agent_session_protocol::FrozenReference = handle
             .call(
                 Operation::CaptureReference,
@@ -614,8 +637,8 @@ impl SessionHandle for Handle {
                 reference.metadata.capture,
                 rsi_agent_session_protocol::ReferenceCapture::Suffix { .. }
             )
-            || reference.metadata.target.session_id != handle.session_id
-            || reference.metadata.target.header_sha256 != handle.target().header_key
+            || reference.metadata.target.session_id != handle.target.session_id
+            || reference.metadata.target.header_sha256 != handle.target.header_key
         {
             return Err(malformed(Operation::CaptureReference));
         }
@@ -632,9 +655,9 @@ impl SessionHandle for Handle {
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         rsi_agent_session_protocol::validate_reference_page_bounds(offset, maximum)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let handle = self.frozen();
-        if reference.metadata.target.session_id != handle.session_id
-            || reference.metadata.target.header_sha256 != handle.target().header_key
+        let handle = self.bound();
+        if reference.metadata.target.session_id != handle.target.session_id
+            || reference.metadata.target.header_sha256 != handle.target.header_key
         {
             return Err(SessionError::Invalid(
                 "reference belongs to another target Header".into(),
@@ -660,9 +683,9 @@ impl SessionHandle for Handle {
         &self,
         request: rsi_agent_session_protocol::ReferenceReadRequest,
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::ReferenceTextPage> {
-        let handle = self.frozen();
+        let handle = self.bound();
         let binding = request
-            .recorded_binding(&handle.binding().header)
+            .recorded_binding(&handle.header)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         let page: rsi_agent_session_protocol::ReferenceTextPage =
             handle.call(Operation::ReadReference, &request).await?;
@@ -684,12 +707,12 @@ impl SessionHandle for Handle {
         request
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let handle = self.frozen();
+        let handle = self.bound();
         let reservation = handle.state.resources.reserve()?;
         let response: rsi_agent_session_protocol::SessionResourceResponse =
             handle.call(Operation::Resource, &request).await?;
-        if response.session_id != handle.session_id
-            || response.header_sha256 != handle.target().header_key
+        if response.session_id != handle.target.session_id
+            || response.header_sha256 != handle.target.header_key
             || response.request != request
         {
             return Err(malformed(Operation::Resource));
@@ -736,12 +759,16 @@ impl SessionHandle for Handle {
         request
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let handle = self.frozen();
+        let handle = self.bound();
         let _permit = handle.state.preview.reserve(web_time::Instant::now())?;
         let page: rsi_agent_turn_protocol::JobPreviewPage =
             handle.call(Operation::PeekJob, &request).await?;
-        page.validate_for(&handle.session_id, &handle.target().header_key, &request)
-            .map_err(|_| malformed(Operation::PeekJob))?;
+        page.validate_for(
+            &handle.target.session_id,
+            &handle.target.header_key,
+            &request,
+        )
+        .map_err(|_| malformed(Operation::PeekJob))?;
         Ok(page)
     }
     async fn evidence(
@@ -763,12 +790,16 @@ impl SessionHandle for Handle {
         request
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let handle = self.frozen();
+        let handle = self.bound();
         let reservation = handle.state.jobs.reserve_decode()?;
         let page: rsi_agent_turn_protocol::TurnJobsPage =
             handle.call(Operation::Jobs, &request).await?;
-        page.validate_for(&handle.session_id, &handle.target().header_key, &request)
-            .map_err(|_| malformed(Operation::Jobs))?;
+        page.validate_for(
+            &handle.target.session_id,
+            &handle.target.header_key,
+            &request,
+        )
+        .map_err(|_| malformed(Operation::Jobs))?;
         reservation.retain(page)
     }
     async fn control_goal(
@@ -957,7 +988,7 @@ impl SessionHandle for Handle {
         self.checked_command_status(request_id).await
     }
     async fn header(&self) -> rsi_session_protocol::Result<Arc<SessionHeader>> {
-        Ok(Arc::clone(&self.binding().header))
+        Ok(Arc::clone(&self.binding().session.header))
     }
     async fn read_message(
         &self,
@@ -1262,15 +1293,7 @@ impl SessionHandle for Handle {
         Ok(result)
     }
     async fn inspect(&self) -> rsi_session_protocol::Result<StoreSessionInspection> {
-        let frozen = self.frozen();
-        let inspection: StoreSessionInspection = frozen.call(Operation::Inspect, &()).await?;
-        inspection
-            .validate()
-            .map_err(|_| malformed(Operation::Inspect))?;
-        if inspection.header != *frozen.binding().header {
-            return Err(malformed(Operation::Inspect));
-        }
-        Ok(inspection)
+        self.bound().inspect().await
     }
     async fn pending_questions(
         &self,
@@ -1300,13 +1323,15 @@ impl SessionHandle for Handle {
         .await
     }
     async fn pending_approvals(&self) -> rsi_session_protocol::Result<Vec<ApprovalRequest>> {
-        let requests: Vec<ApprovalRequest> = self.call(Operation::Approvals, &()).await?;
+        let session = self.bound();
+        let requests: Vec<ApprovalRequest> = session.call(Operation::Approvals, &()).await?;
         validate_approvals(&requests)?;
-        self.verify_owners(
-            &requests,
-            &mut BTreeSet::from([self.session_id.to_string()]),
-        )
-        .await?;
+        session
+            .verify_owners(
+                &requests,
+                &mut BTreeSet::from([self.session_id.to_string()]),
+            )
+            .await?;
         Ok(requests)
     }
     async fn answer_approval(
