@@ -11,8 +11,9 @@ zero-WASM static Web bundle: the launcher document (`index.html`, `app.js`,
 alongside the repository-owned workbench bundle compiled from `apps/web/src/`
 into `document/` (and packaged as the `workbench` `web_assets` export in
 `build.mjs web`). It does not build a native core, spawn a Dedicated Worker, or
-require `wasm-bindgen`. The package manifest declares the `rsi-api-protocol` and
-`rsi-web-assets-api` wire interfaces needed from the Host, and embeds the
+require `wasm-bindgen`. The package manifest declares the exact Host wire
+versions addressed by the launcher and shipped workbench. Installed products
+check these versions during package admission. The launcher embeds the
 [Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v7 descriptor
 from its owning wire declaration.
 

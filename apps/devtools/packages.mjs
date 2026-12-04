@@ -133,23 +133,28 @@ async function bounded(path, limit = 1024 * 1024) {
   if (bytes.length > limit) throw new Error(`File grew beyond limit: ${path}`);
   return bytes;
 }
-async function descriptor(directory) {
-  return wireDescriptor(join(directory, 'wire-contract.json'));
+function descriptor(directory) {
+  return wireDescriptor(join(root, directory, 'wire-contract.json'));
 }
-export async function webRequirements() {
+export function webRequirements() {
   const dirs = [
     'crates/rsi-api/protocol',
+    'crates/rsi-ai/models-api',
+    'crates/rsi-settings/api',
+    'crates/rsi-workspace/api',
+    'crates/rsi/configuration-api',
+    'crates/rsi/directory-picker-api',
+    'crates/rsi/history-api',
+    'crates/rsi/navigation-api',
+    'crates/rsi/session-api',
+    'crates/rsi/session-files',
     'crates/rsi/session-surfaces-api',
     'crates/rsi/web-assets-api',
+    'crates/rsi/workspace-default-api',
     'crates/rsi/workspace-plugins-api',
+    'crates/rsi/workspace-review-api',
   ];
-  const requirements = new Map();
-  for (const rel of dirs) {
-    const value = await descriptor(join(root, rel));
-    if (requirements.has(value.name)) throw new Error(`Duplicate Host interface: ${value.name}`);
-    requirements.set(value.name, value);
-  }
-  return [...requirements.values()].sort((a,b) => a.name.localeCompare(b.name));
+  return dirs.map(descriptor).sort((a,b) => a.name.localeCompare(b.name));
 }
 
 async function collectRegularTree(rootDir, currentDir, prefix, copies) {
@@ -229,7 +234,7 @@ export async function assemble(kind, output, input, uninstaller) {
     }
     manifest.exports.web = {kind:'web_assets',path:'assets'};
     manifest.exports.workbench = {kind:'web_assets',path:'workbench'};
-    manifest.requires = await webRequirements();
+    manifest.requires = webRequirements();
   } else {
     const filename = `${kind === 'core' ? 'rsi' : `rsi-${kind}`}${process.platform === 'win32' ? '.exe' : ''}`;
     copies.push([input, filename, true]);
@@ -240,9 +245,9 @@ export async function assemble(kind, output, input, uninstaller) {
       copies.push([uninstaller, tool, true], [join(root, 'scripts', launcher), launcher, process.platform !== 'win32']);
       manifest.exports.uninstaller = {kind:'executable',path:tool};
     }
-    if (kind === 'ssh-helper') manifest.requires.push(await descriptor(join(root,'crates/rsi-ssh/protocol')));
+    if (kind === 'ssh-helper') manifest.requires.push(descriptor('crates/rsi-ssh/protocol'));
     if (kind === 'desktop') {
-      manifest.requires.push(await descriptor(join(root,'crates/rsi/web-control')));
+      manifest.requires.push(descriptor('crates/rsi/web-control'));
     }
   }
   let total = 0;

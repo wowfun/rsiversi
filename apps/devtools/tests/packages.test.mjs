@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve, dirname, basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generateKeyPairSync, verify, createHash} from 'node:crypto';
-import {assemble, signRepository, webRequirements, validateManifest, parseManifest} from '../packages.mjs';
+import {assemble, signRepository, validateManifest, parseManifest} from '../packages.mjs';
 
 async function cleanup(root) {
   const absolute = resolve(root);
@@ -85,21 +85,7 @@ test('SSH helper is an independent Linux package with its own required interface
   } finally { await cleanup(root); }
 });
 
-test('Web requires the exact zero-WASM launcher Host interfaces and packages a verified workbench payload tree', async () => {
-  const required = await webRequirements();
-  assert.deepEqual(
-    required.map(item => item.name),
-    [
-      'rsi-api-protocol',
-      'rsi-session-surfaces-api',
-      'rsi-web-assets-api',
-      'rsi-workspace-plugins-api',
-    ],
-  );
-  for (const item of required) {
-    assert.equal(typeof item.version, 'number');
-    assert.ok(item.version >= 1);
-  }
+test('Web requires the Host interfaces used by its packaged launcher and workbench', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rsi-package-'));
   try {
     const incomplete = join(root, 'incomplete');
@@ -120,6 +106,12 @@ test('Web requires the exact zero-WASM launcher Host interfaces and packages a v
     assert.equal(built.status, 0, built.stderr || built.stdout);
 
     const manifest = await assemble('web', join(root, 'web-out'), complete);
+    const interfaces = new Set();
+    for (const file of manifest.files.filter(file => file.path.endsWith('.js'))) {
+      const source = await readFile(join(root, 'web-out', file.path), 'utf8');
+      for (const match of source.matchAll(/\brsi-[a-z0-9-]+\/\d+\b/g)) interfaces.add(match[0]);
+    }
+    assert.deepEqual(manifest.requires.map(({name, version}) => name + '/' + version).sort(), [...interfaces].sort());
     assert.deepEqual(manifest.exports.web, {kind: 'web_assets', path: 'assets'});
     assert.deepEqual(manifest.exports.workbench, {kind: 'web_assets', path: 'workbench'});
     assert.ok(manifest.files.some(file => file.path === 'assets/index.html'));
