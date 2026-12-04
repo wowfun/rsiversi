@@ -753,6 +753,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   flex: none;
   width: var(--rsi-column-width);
   margin-bottom: auto;
+  /* Composite the overlapping translucent shadows together on the blank canvas. */
+  will-change: transform;
 }
 @media (max-height: 450px) {
   .rsi-new-conversation .rsi-composer { position: sticky; bottom: 0; }

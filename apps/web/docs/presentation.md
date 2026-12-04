@@ -30,6 +30,8 @@ model button displays the current selection and opens the model, reasoning
 effort and scope controls together.
 
 A new conversation centers the workspace and composer in the same column.
+The blank composer paints its rounded edge, shadows and contents as one surface.
+Its keyboard focus ring and menus remain visible beyond that edge.
 Devices with configuration access can choose an Agent preset beside the
 workspace picker. Opening the picker reads the current Host catalog. The
 workspace's private draft holds the choice until creation, including across

@@ -610,6 +610,21 @@ window.__E2E__ = {
       assert(sendBox.y + sendBox.height <= 390, JSON.stringify(sendBox));
       await editor.fill('');
       assert.equal((await editor.boundingBox()).height, initialHeight);
+      await touchPage.setViewportSize({width:390,height:844});
+      const trigger = touchPage.locator('[data-action="model-options"]');
+      await trigger.focus();
+      await trigger.press('Enter');
+      const menu = touchPage.locator('.rsi-model-menu:popover-open');
+      await menu.waitFor();
+      assert(await menu.evaluate(element => {
+        const {x, y, width, height} = element.getBoundingClientRect();
+        const center = document.elementFromPoint(x + width / 2, y + height / 2);
+        return x >= 0 && y >= 0 && x + width <= innerWidth && y + height <= innerHeight
+          && element.contains(center);
+      }));
+      await touchPage.keyboard.press('Escape');
+      await menu.waitFor({state:'hidden'});
+      assert(await trigger.evaluate(element => document.activeElement === element));
     } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
