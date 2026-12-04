@@ -22,7 +22,7 @@ async fn collect(
     members: &[SessionId],
 ) -> Result<InteractionSnapshot> {
     if members.is_empty() {
-        return retention.retain(Vec::new(), Vec::new());
+        return Ok(InteractionSnapshot::default());
     }
     let reservation = retention.reserve_collection().await?;
     let approval_snapshot = approvals.pending_for_sessions(members).await?;
@@ -57,6 +57,7 @@ pub(super) async fn observe(
     };
     let initial = collect(&retention, &approvals, questions.as_ref(), &root, &members).await?;
     Ok(Box::pin(async_stream::try_stream! {
+        let mut was_empty = initial.is_empty();
         yield initial;
         loop {
             let membership_changed = tokio::select! {
@@ -70,7 +71,12 @@ pub(super) async fn observe(
             }
             // The selected revision has been marked before collecting; changes
             // during collection remain pending for the next iteration.
-            yield collect(&retention, &approvals, questions.as_ref(), &root, &members).await?;
+            let next = collect(&retention, &approvals, questions.as_ref(), &root, &members).await?;
+            let empty = next.is_empty();
+            if !empty || !was_empty {
+                yield next;
+            }
+            was_empty = empty;
         }
     }))
 }

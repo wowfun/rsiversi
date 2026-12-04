@@ -54,16 +54,16 @@ struct RetainedSnapshot {
 }
 
 /// Immutable complete live baseline; clones share the payload and its byte lease.
-#[derive(Clone)]
-pub struct InteractionSnapshot(Arc<RetainedSnapshot>);
+#[derive(Clone, Default)]
+pub struct InteractionSnapshot(Option<Arc<RetainedSnapshot>>);
 impl fmt::Debug for InteractionSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.data.fmt(f)
+        self.data().fmt(f)
     }
 }
 impl PartialEq for InteractionSnapshot {
     fn eq(&self, other: &Self) -> bool {
-        self.0.data == other.0.data
+        self.data() == other.data()
     }
 }
 impl Serialize for InteractionSnapshot {
@@ -71,17 +71,30 @@ impl Serialize for InteractionSnapshot {
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        self.0.data.serialize(serializer)
+        self.data().serialize(serializer)
     }
 }
 impl InteractionSnapshot {
+    fn data(&self) -> &SnapshotData {
+        static EMPTY: SnapshotData = SnapshotData {
+            approvals: Vec::new(),
+            questions: Vec::new(),
+        };
+        self.0.as_deref().map_or(&EMPTY, |retained| &retained.data)
+    }
+
+    /// Whether both pending lists are empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// Current pending approvals throughout the attached root's tree.
     pub fn approvals(&self) -> &[ApprovalRequest] {
-        &self.0.data.approvals
+        &self.data().approvals
     }
     /// Current pending human questions for the attached root.
     pub fn questions(&self) -> &[QuestionRequest] {
-        &self.0.data.questions
+        &self.data().questions
     }
 }
 
@@ -112,15 +125,27 @@ impl InteractionRetention {
         approvals: Vec<ApprovalRequest>,
         questions: Vec<QuestionRequest>,
     ) -> Result<InteractionSnapshot> {
-        let data = SnapshotData {
+        SnapshotData {
             approvals,
             questions,
-        };
-        let bytes = validate_snapshot(&data)?;
-        Ok(InteractionSnapshot(Arc::new(RetainedSnapshot {
-            data,
-            _reservation: self.reserve(bytes)?,
-        })))
+        }
+        .retain(|bytes| self.reserve(bytes))
+    }
+}
+
+impl SnapshotData {
+    fn retain(
+        self,
+        reserve: impl FnOnce(usize) -> Result<Reservation>,
+    ) -> Result<InteractionSnapshot> {
+        if self.approvals.is_empty() && self.questions.is_empty() {
+            return Ok(InteractionSnapshot::default());
+        }
+        let reservation = reserve(validate_snapshot(&self)?)?;
+        Ok(InteractionSnapshot(Some(Arc::new(RetainedSnapshot {
+            data: self,
+            _reservation: reservation,
+        }))))
     }
 }
 
@@ -194,15 +219,14 @@ impl InteractionCollection<'_> {
         approvals: Vec<ApprovalRequest>,
         questions: Vec<QuestionRequest>,
     ) -> Result<InteractionSnapshot> {
-        let data = SnapshotData {
+        SnapshotData {
             approvals,
             questions,
-        };
-        self.reservation.shrink(validate_snapshot(&data)?);
-        Ok(InteractionSnapshot(Arc::new(RetainedSnapshot {
-            data,
-            _reservation: self.reservation,
-        })))
+        }
+        .retain(|bytes| {
+            self.reservation.shrink(bytes);
+            Ok(self.reservation)
+        })
     }
 }
 impl InteractionRetention {
@@ -313,6 +337,28 @@ mod tests {
         drop(reservation);
         assert_eq!(pool.retained_bytes(), 0);
         assert!(question(0, 70_000).validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn empty_snapshots_have_no_retained_charge() {
+        let pool = InteractionRetention::default();
+        let collected = pool
+            .reserve_collection()
+            .await
+            .unwrap()
+            .retain(vec![], vec![])
+            .unwrap();
+        assert_eq!(
+            serde_json::to_string(&collected).unwrap(),
+            r#"{"approvals":[],"questions":[]}"#
+        );
+        assert_eq!(pool.retained_bytes(), 0);
+        let _full = pool.reserve(MAXIMUM_BYTES).unwrap();
+        assert_eq!(pool.retain(vec![], vec![]).unwrap(), collected);
+        assert!(matches!(
+            pool.retain(vec![approval(0)], vec![]),
+            Err(SessionError::Capacity)
+        ));
     }
 
     #[tokio::test]

@@ -413,8 +413,11 @@ snapshot. An attaching client inspects, reads history at the captured Fact
 boundary, then observes with both captured cursors across subsequent Turns.
 `observe_interactions` produces one complete initial snapshot of tree approvals
 and this root's questions, followed by coalesced scoped changes. Each reconnect
-gets a fresh baseline. The immutable snapshot handle retains its share of one
-64 MiB application budget until the last clone drops. Concurrent local readers
+gets a fresh baseline. An empty baseline is a shared value with no retained
+payload charge. After the baseline, the stream emits an empty snapshot only
+when it clears previously pending interactions. It follows tree membership even
+while empty. Each nonempty snapshot retains its share of one 64 MiB application
+budget until the last clone drops. Concurrent local readers
 take turns collecting from the brokers. Each reserves room for at most 16 MiB
 of approvals, 256 questions of at most 64 KiB, and JSON framing before copying.
 After collection, only the snapshot's exact bytes remain charged. If retained

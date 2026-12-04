@@ -2444,7 +2444,12 @@ async fn fresh_interactions_release_composition_pin_and_follow_tree_publication_
     }
     assert_eq!(tree.reads.load(Ordering::SeqCst), 1);
     tree.publish(vec![root.clone()]);
-    assert!(stream.next().await.unwrap().unwrap().approvals().is_empty());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(tree.reads.load(Ordering::SeqCst), 2);
     let request = ApprovalRequest {
         review: None,
         id: "child-request".into(),
@@ -2475,6 +2480,18 @@ async fn fresh_interactions_release_composition_pin_and_follow_tree_publication_
         tree_reads,
         "broker-only change reread tree metadata"
     );
+    let approval_reads = approvals.reads.load(Ordering::SeqCst);
+    approvals
+        .changes
+        .as_ref()
+        .unwrap()
+        .send_modify(|revision| *revision += 1);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(approvals.reads.load(Ordering::SeqCst), approval_reads + 1);
 }
 
 #[tokio::test]
