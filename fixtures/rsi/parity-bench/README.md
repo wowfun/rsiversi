@@ -51,6 +51,11 @@ report counts pixels with any RGB difference outside the visible logo and
 wordmark bounds. Every pair must be at or below 5%. Use `--screenshots DIR`
 to retain the original captures.
 
+Use `--shell-visual shortcuts` to open each product's keyboard shortcut dialog
+with Ctrl+/ and compare it across the same matrix. The dialog capture includes
+the backdrop and all visible controls. Brand masks apply outside the two dialog
+bounds so a covered logo cannot mask differences in the controls.
+
 Use `--session-storage --binary PATH --assets DIRECTORY` to measure 45
 submitted prompts in each product. Both browsers use the same prompt and
 reply text and local streaming providers. The report records requests,

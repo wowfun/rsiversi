@@ -6,9 +6,21 @@ import { launchShell } from './shell-process.mjs';
 import { openIdleWorkbench } from './idle-workbench.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
-const [product, home, reference, binary, assets, output] = process.argv.slice(2);
+const [product, home, reference, binary, assets, output, surface = 'blank'] = process.argv.slice(2);
 const native = product === 'native';
 const shell = launchShell({ product, home, reference, binary, assets });
+
+function pixelRects(locator) {
+  return locator.evaluateAll(nodes => nodes.flatMap(node => {
+    const rect = node.getBoundingClientRect();
+    const left = Math.max(0, Math.floor(rect.left * devicePixelRatio));
+    const top = Math.max(0, Math.floor(rect.top * devicePixelRatio));
+    const right = Math.min(innerWidth * devicePixelRatio, Math.ceil(rect.right * devicePixelRatio));
+    const bottom = Math.min(innerHeight * devicePixelRatio, Math.ceil(rect.bottom * devicePixelRatio));
+    return right > left && bottom > top ? [[left, top, right, bottom]] : [];
+  }));
+}
+
 let browser;
 try {
   const ticket = await shell.ticket;
@@ -52,6 +64,11 @@ try {
             });
             assert.ok(distinctGlyphs, 'Chinese glyphs look identical in the composer font. Install a Simplified Chinese font.');
           }
+          const dialog = page.getByRole('dialog', { name: /shortcuts|快捷键/i });
+          if (surface === 'shortcuts') {
+            await page.keyboard.press('Control+/');
+            await dialog.waitFor();
+          }
           for (const theme of ['light', 'dark']) {
             await page.emulateMedia({ colorScheme: theme });
             await page.waitForFunction(({ native, theme }) => {
@@ -65,17 +82,11 @@ try {
             const brand = page.locator(native
               ? '[data-slot="sidebar.brand.mark"] img, .rsi-brand-bar > strong, [data-slot="conversation.hero.brand.mark"] img'
               : '[class*="brandMark"] svg, [class*="brandName"] svg, [class*="localBuildTitle"], [class*="fishHitbox"] svg');
-            const masks = await brand.evaluateAll(nodes => nodes.flatMap(node => {
-              const rect = node.getBoundingClientRect();
-              const left = Math.max(0, Math.floor(rect.left * devicePixelRatio));
-              const top = Math.max(0, Math.floor(rect.top * devicePixelRatio));
-              const right = Math.min(innerWidth * devicePixelRatio, Math.ceil(rect.right * devicePixelRatio));
-              const bottom = Math.min(innerHeight * devicePixelRatio, Math.ceil(rect.bottom * devicePixelRatio));
-              return right > left && bottom > top ? [[left, top, right, bottom]] : [];
-            }));
+            const masks = await pixelRects(brand);
+            const dialogs = surface === 'shortcuts' ? await pixelRects(dialog) : [];
             const id = `${name}-${theme}`;
             await page.screenshot({ path: join(output, id + '.png'), animations: 'disabled' });
-            views.push({ id, locale, language, viewport, density, theme, masks, workspace });
+            views.push({ id, locale, language, viewport, density, theme, masks, dialogs, workspace });
           }
         } catch (error) {
           await page.screenshot({ path: join(output, name + '-failure.png') });

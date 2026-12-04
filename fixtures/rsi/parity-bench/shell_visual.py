@@ -24,6 +24,9 @@ def compare(root, native, reference):
             images.append(image.convert("RGB"))
         for rect in view["masks"]:
             mask.paste(0, tuple(rect))
+    for view in (native, reference):
+        for rect in view["dialogs"]:
+            mask.paste(255, tuple(rect))
     red, green, blue = ImageChops.difference(*images).split()
     difference = ImageChops.lighter(ImageChops.lighter(red, green), blue)
     histogram = difference.histogram(mask)
@@ -35,7 +38,7 @@ def compare(root, native, reference):
             "passed": changed * 20 <= compared}
 
 
-def benchmark(directory, reference, binary, assets, screenshots):
+def benchmark(directory, reference, binary, assets, screenshots, surface="blank"):
     with tempfile.TemporaryDirectory(prefix="rsi-shell-visual-") as temp:
         root = Path(temp)
         captures = (screenshots or root).resolve()
@@ -47,7 +50,7 @@ def benchmark(directory, reference, binary, assets, screenshots):
             output = captures / product
             output.mkdir(parents=True, exist_ok=True)
             args = ["node", str(directory / "shell-visual.mjs"), product, str(home),
-                    str(reference), str(binary), str(assets), str(output)]
+                    str(reference), str(binary), str(assets), str(output), surface]
             runs[product] = json.loads(subprocess.check_output(args, text=True, encoding="utf-8"))
         if runs["native"]["browser"] != runs["reference"]["browser"]:
             raise ValueError("Captured different Chromium versions")
@@ -56,6 +59,6 @@ def benchmark(directory, reference, binary, assets, screenshots):
             if native["id"] != baseline["id"]:
                 raise ValueError("Capture configurations differ")
             paired.append(compare(captures, native, baseline))
-        return {"workload": "idle_shell_visual", "platform": sys.platform,
+        return {"workload": "idle_shell_visual" if surface == "blank" else "shortcuts_visual", "platform": sys.platform,
                 "browser": runs["native"]["browser"], "target_ratio": 0.05, "views": paired,
                 "passed": all(view["passed"] for view in paired)}

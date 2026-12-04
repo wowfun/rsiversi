@@ -14,7 +14,8 @@ def main():
     parser.add_argument("--reference", type=Path, help="built reference checkout at the pinned commit")
     workloads = parser.add_mutually_exclusive_group()
     workloads.add_argument("--shell", action="store_true", help="measure idle process families and disk")
-    workloads.add_argument("--shell-visual", action="store_true", help="compare the idle shell across locales, sizes, densities and themes")
+    workloads.add_argument("--shell-visual", nargs="?", const="blank", choices=("blank", "shortcuts"),
+                           help="compare a workbench surface across locales, sizes, densities and themes")
     workloads.add_argument("--session-storage", action="store_true", help="measure drafts and 45 durable turns")
     workloads.add_argument("--conversation-open", action="store_true", help="measure opening a saved 240-turn conversation")
     workloads.add_argument("--trajectory-switch", action="store_true", help="measure switching from Chat to Trajectory in a 240-turn conversation")
@@ -40,6 +41,8 @@ def main():
         if not args.binary or not args.assets:
             parser.error("this workload requires --binary and --assets from the same checkout")
         options = {}
+        if args.shell_visual:
+            options["surface"] = args.shell_visual
         if args.conversation_open or args.trajectory_switch:
             options["timing"] = "trajectory_switch" if args.trajectory_switch else "conversation_open"
         result = benchmark(directory, reference, args.binary.resolve(), args.assets.resolve(), args.screenshots, **options)

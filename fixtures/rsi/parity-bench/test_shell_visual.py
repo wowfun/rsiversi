@@ -12,8 +12,8 @@ class VisualGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             native = {"id": "test", "viewport": {"width": 23, "height": 1},
-                      "density": 1, "masks": [[0, 0, 2, 1]]}
-            reference = {**native, "masks": [[1, 0, 3, 1]]}
+                      "density": 1, "masks": [[0, 0, 2, 1]], "dialogs": [], "workspace": "native workspace"}
+            reference = {**native, "masks": [[1, 0, 3, 1]], "workspace": "reference workspace"}
             for product in ("native", "reference"):
                 (root / product).mkdir()
             blank = Image.new("RGB", (23, 1))
@@ -22,8 +22,14 @@ class VisualGateTest(unittest.TestCase):
             sample.paste((0, 1, 0), (0, 0, 4, 1))
             sample.save(root / "reference/test.png")
             result = compare(root, native, reference)
+            self.assertEqual(result["workspace"], {"native": "native workspace", "reference": "reference workspace"})
             self.assertEqual((result["compared"], result["masked"], result["changed"]), (20, 3, 1))
             self.assertTrue(result["passed"])
+            reference["dialogs"] = [[1, 0, 2, 1]]
+            dialog = compare(root, native, reference)
+            self.assertEqual((dialog["compared"], dialog["masked"], dialog["changed"]), (21, 2, 2))
+            self.assertFalse(dialog["passed"])
+            reference["dialogs"] = []
             sample.putpixel((4, 0), (0, 0, 1))
             sample.save(root / "reference/test.png")
             self.assertFalse(compare(root, native, reference)["passed"])
