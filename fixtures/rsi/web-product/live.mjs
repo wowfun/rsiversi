@@ -240,7 +240,10 @@ try {
   const savedConversation = search.locator('[data-history="recent"] button[data-session-id]').filter({hasText:pinnedTitle});
   await savedConversation.waitFor({timeout:10000});
   assert.equal(await savedConversation.getAttribute('data-session-id'), target.session_id);
+  await page.locator('.rsi-session-item').getByText(pinnedTitle, {exact:true}).waitFor();
   await page.screenshot({path:join(report,'live-saved-conversation.png')});
+  await query.fill(pinnedTitle);
+  assert.deepEqual(await search.locator('[data-history="recent"] button[data-session-id]').allTextContents(), [pinnedTitle]);
   await query.fill('milestone');
   await query.press('Enter');
   const indexed = search.locator('[data-history="messages"] p').filter({hasText:/milestone/i});

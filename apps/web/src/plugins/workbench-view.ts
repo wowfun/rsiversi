@@ -1,5 +1,5 @@
 import { fileCompletion } from "./file-completion.ts";
-import { createWorkspaceBrowser } from "./workspace-browser.ts";
+import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
 import { mountWorkspaceFiles } from "./workspace-files.ts";
@@ -499,14 +499,12 @@ export function mountWorkbenchApp(
     showConversation();
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
   });
-  const renderLeftSidebar = () => {
+  const renderSidebarFrame = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     const rail = !dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.hidden = dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.classList.toggle("is-rail", rail);
-    const scrollTop = leftAside.querySelector(".rsi-session-scroll")?.scrollTop ?? 0;
-    const focused = doc.activeElement instanceof HTMLElement && leftAside.contains(doc.activeElement) ? doc.activeElement.dataset : null;
     leftAside.replaceChildren();
     renderDrawerScrim();
     if (leftAside.hidden) return;
@@ -625,11 +623,17 @@ export function mountWorkbenchApp(
 
     footer.append(settingsBtn, logoutBtn);
     leftAside.append(brandBar, newBtn, pluginsBtn, workspaceActions, sessionContainer, footer);
-    sessionContainer.scrollTop = scrollTop;
-    const selector = focused?.sessionId ? `[data-session-id="${CSS.escape(focused.sessionId)}"]` :
-      focused?.action ? `[data-action="${CSS.escape(focused.action)}"]` +
-        (focused.workspaceId === undefined ? "" : `[data-workspace-id="${CSS.escape(focused.workspaceId)}"]`) : null;
-    if (selector) leftAside.querySelector<HTMLElement>(selector)?.focus({preventScroll:true});
+  };
+  const renderLeftSidebar = (directoryOnly = false) => {
+    const directory = workspaceBrowser.root;
+    if (directoryOnly && !leftAside.contains(directory)) return;
+    const region = directoryOnly ? directory : leftAside;
+    const scrollTop = directory.scrollTop;
+    const focused = doc.activeElement instanceof HTMLElement && region.contains(doc.activeElement) ? doc.activeElement : null;
+    if (directoryOnly) workspaceBrowser.render(Boolean(pluginArea.hidden));
+    else renderSidebarFrame();
+    directory.scrollTop = scrollTop;
+    findSidebarControl(leftAside, focused)?.focus({preventScroll:true});
   };
 
   const toggleInspector = (tab?: RightDockTab) => {
@@ -1595,15 +1599,15 @@ export function mountWorkbenchApp(
       slots.setActiveSession(next.activeSessionId);
       renderComposerPluginSlots();
     }
-    if (
+    if (next.connected !== prevModel.connected) renderLeftSidebar();
+    else if (
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.sessions !== prevModel.sessions ||
       next.recentNext !== prevModel.recentNext || next.recentError !== prevModel.recentError ||
-      sessionChanged ||
-      next.connected !== prevModel.connected
+      sessionChanged
     ) {
-      renderLeftSidebar();
+      renderLeftSidebar(true);
     }
     if (sessionChanged) renderTopbar();
     else if (next.viewMode !== prevModel.viewMode) selectViewTab();

@@ -597,6 +597,45 @@ test("a recent-page refresh follows the saved directory without resetting a runn
   assert.equal(state.sessions[0].cwd, "/moved/文档");
 });
 
+test("title search refreshes the saved directory once on a changed revision", async () => {
+  let revision = "1";
+  let fullReads = 0;
+  let waitForRefresh;
+  const renamed = {session:"s",metadata:{title:"Renamed",pinned:true},path:"/repo",location:{kind:"local"}};
+  const controller = new WorkbenchController({
+    onStatusChange:() => () => {},
+    async call(path, request) {
+      if (path.includes("/pinned/")) return {metadata_revision:revision,
+        entries:revision === "2" ? [{status:"available",entry:renamed}] : []};
+      if (request.filter.query === "") {
+        fullReads++;
+        if (waitForRefresh) await waitForRefresh.promise;
+      }
+      return {metadata_revision:revision, next:null,
+        entries:revision === "1" ? [{...renamed,metadata:{title:"Original",pinned:false}}] : []};
+    },
+  });
+  const query = (signal = new AbortController().signal) => controller.searchConversations("name", null, signal);
+  await controller.refreshRecentSessions();
+  await query();
+  assert.equal(fullReads, 1);
+  revision = "2";
+  await query(AbortSignal.abort());
+  assert.equal(fullReads, 1);
+  waitForRefresh = Promise.withResolvers();
+  await query();
+  await query();
+  assert.equal(fullReads, 2);
+  const updated = Promise.withResolvers();
+  const unsubscribe = controller.store.subscribe(updated.resolve);
+  waitForRefresh.resolve();
+  await updated.promise;
+  unsubscribe();
+  assert.deepEqual(controller.store.getSnapshot().sessions.map(row => [row.title,row.pinned]), [["Renamed",true]]);
+  await query();
+  assert.equal(fullReads, 2);
+});
+
 test("navigation paging releases superseded reads and recovers from expired cursors", async () => {
   const tail = Promise.withResolvers();
   const row = session => ({session, last_activity_ms:"42", path:"/project", location:{kind:"local"}, workspace:null, metadata:{title:session}});

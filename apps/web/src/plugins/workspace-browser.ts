@@ -13,6 +13,15 @@ interface Group {
 
 const pageSize = 5;
 
+export function findSidebarControl(root: HTMLElement, control: HTMLElement | null) {
+  if (!control) return null;
+  const {sessionId, action, workspaceId} = control.dataset;
+  const selector = sessionId ? `[data-session-id="${CSS.escape(sessionId)}"]` :
+    action ? `[data-action="${CSS.escape(action)}"]` +
+      (workspaceId === undefined ? "" : `[data-workspace-id="${CSS.escape(workspaceId)}"]`) : null;
+  return selector ? root.querySelector<HTMLElement>(selector) : null;
+}
+
 export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void) {
   const root = doc.createElement("nav");
   root.className = "rsi-session-scroll";

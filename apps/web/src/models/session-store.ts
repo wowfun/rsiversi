@@ -684,6 +684,7 @@ export class WorkbenchController {
   #workspacePluginWatch?: { stop?: () => void };
   #prefillSeq = 0;
   #recentRead?: AbortController;
+  #directoryRevision?: string | null;
   #localDrafts = new Map<string, SessionSummaryItem>();
   #workspaceRead?: Promise<void>;
   #attachedWorkspace?: WorkspaceCoordinates;
@@ -1136,6 +1137,16 @@ export class WorkbenchController {
     if (wsChanged) this.#watchWorkspacePlugins(ws.id);
   }
 
+  async searchConversations(query: string, after: object | null, signal: AbortSignal) {
+    const revision = this.#directoryRevision;
+    const page = await readConversations(this.mux, query, after, signal);
+    if (!signal.aborted && this.#directoryRevision === revision && page.metadata_revision !== revision) {
+      this.#directoryRevision = page.metadata_revision;
+      void this.refreshRecentSessions();
+    }
+    return page;
+  }
+
   async refreshRecentSessions(page: "first" | "next" = "first"): Promise<void> {
     const after = page === "next" ? this.store.getSnapshot().recentNext : null;
     if (page === "next" && (!after || this.#recentRead)) return;
@@ -1143,8 +1154,9 @@ export class WorkbenchController {
     const read = new AbortController();
     this.#recentRead = read;
     try {
-      const {entries, next} = await readConversations(this.mux, "", after, read.signal);
+      const {entries, next, metadata_revision} = await readConversations(this.mux, "", after, read.signal);
       if (read.signal.aborted) return;
+      this.#directoryRevision = metadata_revision;
       const rows = new Map<string, SessionSummaryItem>();
       if (after) {
         for (const item of this.store.getSnapshot().sessions) rows.set(item.sessionId, item);
@@ -1167,6 +1179,7 @@ export class WorkbenchController {
       this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null}));
     } catch (error) {
       if (!read.signal.aborted) {
+        this.#directoryRevision = undefined;
         this.store.setState(s => ({...s, recentError:error instanceof Error ? error.message : String(error)}));
       }
     } finally {

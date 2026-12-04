@@ -1,7 +1,8 @@
 import { t } from "../kernel/i18n.ts";
-import type { WorkbenchController } from "../models/session-store.ts";
+import type { SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
-import { conversationTitle, readConversations } from "../models/navigation.ts";
+import { conversationTitle } from "../models/navigation.ts";
+import { findSidebarControl } from "./workspace-browser.ts";
 
 interface Coverage {
   discovery_complete: boolean;
@@ -33,7 +34,8 @@ function matchesTitle(title: string, query: string): boolean {
 
 export function openHistorySearch(root: HTMLElement, controller: WorkbenchController) {
   const doc = root.ownerDocument;
-  const opener = doc.activeElement;
+  const opener = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+  const sidebar = opener?.closest<HTMLElement>("#rsi-navigation");
   const dialog = doc.createElement("dialog");
   dialog.className = "rsi-history-search";
   dialog.setAttribute("aria-labelledby", "rsi-history-title");
@@ -75,13 +77,16 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   const mask = createUserMessageRenderer();
   const range = { kind: "accessible_host" };
   const api = "/api/v2/rsi-history-api/5/history/";
-  const sessions = controller.store.getSnapshot().sessions;
   const titles = new Map<string, string>();
-  const index = sessions.map(({sessionId, title, blank, cwd}) => {
-    const label = conversationTitle(title, blank);
-    titles.set(sessionId, label);
-    return {item:{sessionId, title:label, cwd}, title:label.toLowerCase(), path:cwd.toLowerCase(), id:sessionId.toLowerCase()};
-  });
+  function indexSessions(sessions: SessionSummaryItem[]) {
+    return sessions.map(({sessionId, title, blank, cwd}) => {
+      const label = conversationTitle(title, blank);
+      titles.set(sessionId, label);
+      return {item:{sessionId, title:label, cwd}, title:label.toLowerCase(), path:cwd.toLowerCase(), id:sessionId.toLowerCase()};
+    });
+  }
+  let sessions = controller.store.getSnapshot().sessions;
+  let index = indexSessions(sessions);
   let revision = 0;
   let titleTimer: number | undefined;
   let pendingTitles: AbortController | undefined;
@@ -103,6 +108,11 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
     cancelTitles();
     revision++;
     const query = input.value.trim().toLowerCase();
+    const currentSessions = controller.store.getSnapshot().sessions;
+    if (sessions !== currentSessions) {
+      sessions = currentSessions;
+      index = indexSessions(sessions);
+    }
     const found: {sessionId: string; title: string; cwd: string}[] = [];
     for (const {item, title, path, id} of index) {
       if (!query || matchesTitle(title, query) || path.includes(query) || id.includes(query)) found.push(item);
@@ -135,7 +145,7 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       const request = new AbortController();
       pendingTitles = request;
       try {
-        const matches = await readConversations(controller.mux, query, after, request.signal);
+        const matches = await controller.searchConversations(query, after, request.signal);
         if (request.signal.aborted || !dialog.open) return;
         const previousCount = found.length;
         for (const hit of matches.entries) {
@@ -253,8 +263,8 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   dialog.addEventListener("close", () => {
     cancelTitles();
     dialog.remove();
-    if (opener instanceof HTMLElement && root.contains(opener)) opener.focus();
-    else root.querySelector<HTMLElement>('[data-action="search-history"]')?.focus();
+    const restore = opener && root.contains(opener) ? opener : sidebar && findSidebarControl(sidebar, opener);
+    (restore ?? root.querySelector<HTMLElement>('[data-action="search-history"]'))?.focus();
   }, { once: true });
   filterRecent();
   dialog.showModal();

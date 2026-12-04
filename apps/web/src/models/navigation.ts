@@ -22,11 +22,12 @@ export async function readConversations(mux: MuxClient, query: string, after: ob
   const api = "/api/v2/rsi-navigation-api/17/navigation/";
   const filter = {query, archived:false, workspace:{kind:"all"}};
   const [page, pins] = await Promise.all([
-    mux.call<{entries: Entry[]; next: object | null}>(api + "query/5/read", {filter, after}, signal),
-    after ? undefined : mux.call<{entries: Pin[]}>(api + "pinned/5/read", filter, signal),
+    mux.call<{entries: Entry[]; next: object | null; metadata_revision: string}>(api + "query/5/read", {filter, after}, signal),
+    after ? undefined : mux.call<{entries: Pin[]; metadata_revision: string}>(api + "pinned/5/read", filter, signal),
   ]);
-  if (!pins?.entries.length) return page;
+  if (!pins || (!pins.entries.length && pins.metadata_revision === page.metadata_revision)) return page;
   const entries = pins.entries.flatMap(pin => pin.status === "available" ? [pin.entry] : []);
   entries.push(...page.entries);
-  return {entries, next:page.next};
+  const revision = pins.metadata_revision === page.metadata_revision ? page.metadata_revision : null;
+  return {entries, next:page.next, metadata_revision:revision};
 }

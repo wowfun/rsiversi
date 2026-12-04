@@ -99,7 +99,10 @@ Search conversations opens from the sidebar or the platform's primary shortcut
 with K. Typing filters recent conversation titles and paths locally. After a
 pause in typing, Navigation searches saved titles, identities and workspace
 paths, including available pins. Older matches load on request, even when the
-preceding scan returned no visible rows. Editing or closing cancels the
+preceding scan returned no visible rows. When a title search observes a changed
+Navigation metadata revision, the sidebar rereads the saved directory and pin
+order. Directory updates keep sidebar controls mounted so keyboard focus can
+return to the opener. Subsequent local searches use the updated directory. Editing or closing cancels the
 previous title search. Composing text with an IME waits for commitment. Submitting
 searches authorized saved message text through the History service. The dialog
 offers the next page and further indexing when the Host reports partial coverage.

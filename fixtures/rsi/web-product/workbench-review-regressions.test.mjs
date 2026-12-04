@@ -1276,6 +1276,14 @@ window.__E2E__ = {
     await query.fill('ssnb');
     assert.equal(await search.locator('[data-history="recent"] button').count(), 1);
     assert.equal(await search.locator('[data-history="recent"] button').textContent(), 'Session B');
+    const addWorkspaceControl = await page.locator('[data-action="add-workspace"]').elementHandle();
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+      ...s, sessions:s.sessions.map(row => row.sessionId === 'sess_b' ? {...row,title:'Renamed during search'} : row),
+    })));
+    await query.fill('renamed during search');
+    assert.deepEqual(await search.locator('[data-history="recent"] button').allTextContents(), ['Renamed during search']);
+    assert.equal(await addWorkspaceControl.evaluate(button => button.isConnected), true);
+    await addWorkspaceControl.dispose();
     await query.press('Enter');
     await search.getByText('indexed excerpt', {exact: true}).waitFor();
     await search.getByRole('button', {name:'External conversation'}).click();
@@ -1285,6 +1293,15 @@ window.__E2E__ = {
     assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
       button === button.ownerDocument.activeElement), true);
     assert.deepEqual(pageErrors, []);
+
+    const sessionOpener = page.locator('.rsi-session-item[data-session-id="sess_b"]');
+    await sessionOpener.focus();
+    await page.keyboard.press('Control+k');
+    await query.waitFor();
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,sessions:[...s.sessions]})));
+    await query.press('Escape');
+    await search.waitFor({state:'detached'});
+    assert.equal(await sessionOpener.evaluate(button => button === document.activeElement), true);
 
     const { wsA, wsB, beforeCreates } = await page.evaluate(() => {
       const { controller, wsA, wsB, rpcLog } = window.__E2E__;
