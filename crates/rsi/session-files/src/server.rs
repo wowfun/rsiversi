@@ -136,7 +136,7 @@ where
                 let _on_drop = cancellation.clone().drop_guard();
                 let result = tokio::select! {
                     biased;
-                    () = lease.retiring().cancelled() => Err(FilesError::Cancelled),
+                    () = lease.fence().retired() => Err(FilesError::Cancelled),
                     result = call(files, binding, request.input.clone(), cancellation) => result,
                 }?;
                 Ok::<_, SessionFilesError>(Reply {
@@ -213,7 +213,7 @@ where
                 let _on_drop = cancellation.clone().drop_guard();
                 let result = tokio::select! {
                     biased;
-                    () = lease.retiring().cancelled() => Err(FilesError::Cancelled),
+                    () = lease.fence().retired() => Err(FilesError::Cancelled),
                     result = call(
                         files,
                         binding,

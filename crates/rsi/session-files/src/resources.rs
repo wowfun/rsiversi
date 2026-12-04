@@ -48,11 +48,11 @@ impl FileOwners {
                 let released = entry.released.clone();
                 let owners = Arc::downgrade(self);
                 let token = opened.token.clone();
-                let retiring = entry.read.retiring().clone();
+                let fence = entry.read.clone();
                 let expiry = tokio::time::Instant::from_std(entry.expires);
                 entries.insert(opened.token.clone(), entry);
                 tokio::spawn(async move {
-                    tokio::select! { () = released.cancelled() => return, () = retiring.cancelled() => {}, () = tokio::time::sleep_until(expiry) => {} }
+                    tokio::select! { () = released.cancelled() => return, () = fence.retired() => {}, () = tokio::time::sleep_until(expiry) => {} }
                     if let (Some(owner), Some(marker)) = (owners.upgrade(), marker.upgrade()) {
                         let removed = {
                             let mut entries = owner
@@ -275,7 +275,7 @@ impl FilesView {
         let (reply, result) = oneshot::channel();
         tokio::spawn(async move {
             let opened = files.open(binding, path, kind, cancellation).await;
-            let fence = read.fence();
+            let fence = read.fence().clone();
             drop(read);
             let _ = reply.send(opened.map(|opened| {
                 let entry = Arc::new(Entry {

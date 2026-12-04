@@ -147,7 +147,8 @@ impl SessionReads for Reads {
         self.active.fetch_add(1, Ordering::SeqCst);
         Ok(SessionReadLease::new(
             Arc::clone(&self.header),
-            self.retiring.child_token(),
+            self.retiring.clone(),
+            None,
             Activity(self.active.clone()),
             self.lifecycle.attach()?.read()?,
         ))

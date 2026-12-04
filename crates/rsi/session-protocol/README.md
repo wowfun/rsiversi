@@ -100,9 +100,9 @@ epoch; old handles never regain admission. Durable retirement cannot reopen.
 Recording acknowledged durable retirement is an infallible, idempotent transition
 on the unique closing owner. Callers drain reads before Store admission; once the
 Store commits, this transition cannot abandon another selected gate halfway through.
-`SessionReadLease::is_retiring` checks the Session gate synchronously as well as
-scope revocation. Resource publication uses this check; `retiring()` is a wakeup
-notification and may observe the Session transition after a relay is scheduled.
+`SessionReadLease::is_retiring` checks the Session generation, service lifetime
+and any protected View directly. Resource publication checks the same signals
+that a pending read waits on. A read requires no background notification task.
 An idle resource retains only `SessionReadFence`, the revocation and retirement
 signals. It retains neither draft activity nor a lifecycle read count. Actual I/O
 retains its fresh finite read lease until provider completion, even if its waiter

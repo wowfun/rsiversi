@@ -886,7 +886,7 @@ async fn idle_read_fence_allows_immediate_draft_release_without_waiting_for_expi
         .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
         .await
         .unwrap();
-    let fence = read.fence();
+    let fence = read.fence().clone();
     assert_eq!(
         service.release_draft(&target.session_id),
         DraftRelease::Busy
@@ -940,9 +940,9 @@ async fn workspace_read_binding_rejects_wrong_header_and_service_retirement_canc
         .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
         .await
         .unwrap();
-    assert!(!read.retiring().is_cancelled());
+    assert!(!read.is_retiring());
     service.stop().await.unwrap();
-    assert!(read.retiring().is_cancelled());
+    assert!(read.is_retiring());
     assert!(matches!(
         service
             .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())

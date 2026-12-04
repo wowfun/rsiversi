@@ -520,7 +520,7 @@ async fn purge_scenario(scenario: u8) {
         service.purge(selected).await.unwrap().unwrap_err().blockers,
         expected
     );
-    assert!(!read.retiring().is_cancelled());
+    assert!(!read.is_retiring());
     // A rejected selection releases earlier reservations.
     drop(
         kernel
@@ -537,12 +537,9 @@ async fn purge_scenario(scenario: u8) {
         let request = request.clone();
         async move { service.purge(request).await }
     });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        read.retiring().cancelled(),
-    )
-    .await
-    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), read.fence().retired())
+        .await
+        .unwrap();
     assert!(matches!(
         exporting.next().await,
         Some(Err(SessionError::ShuttingDown))

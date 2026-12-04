@@ -281,6 +281,7 @@ impl SessionReads for StubSessionReads {
         Ok(SessionReadLease::new(
             Arc::clone(header),
             CancellationToken::new(),
+            None,
             (),
             activity,
         ))

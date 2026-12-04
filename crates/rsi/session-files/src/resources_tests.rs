@@ -752,6 +752,7 @@ fn test_read() -> Arc<rsi_session_protocol::SessionReadLease> {
     Arc::new(rsi_session_protocol::SessionReadLease::new(
         Arc::new(header),
         CancellationToken::new(),
+        None,
         (),
         gate.attach().unwrap().read().unwrap(),
     ))

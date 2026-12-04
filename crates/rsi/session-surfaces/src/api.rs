@@ -247,7 +247,7 @@ impl ApiHandler for ObserveHandler {
                 CallOrigin::Local => CancellationToken::new(),
                 CallOrigin::Device(device) => device.revoked,
             };
-            let fence = lease.fence();
+            let fence = lease.fence().clone();
             drop(lease);
             let produce = async {
                 let ApiResponseCapacity::Subscription { budget, maximum } = output else {
@@ -277,7 +277,7 @@ impl ApiHandler for ObserveHandler {
                 () = stop.cancelled() => Err(ApiError::ShuttingDown),
                 () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
                 () = revoked.cancelled() => Err(ApiError::Unauthorized),
-                () = fence.retiring().cancelled() => Err(ApiError::Unavailable),
+                () = fence.retired() => Err(ApiError::Unavailable),
                 res = produce => res,
             };
             drop(sub);

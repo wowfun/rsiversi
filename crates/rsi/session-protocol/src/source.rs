@@ -26,11 +26,11 @@ impl SessionSourceLease {
     pub fn execution(&self) -> &ExecutionLease {
         &self.execution
     }
-    /// Session-provider retirement cancels subsequent source work.
-    pub fn retiring(&self) -> &tokio_util::sync::CancellationToken {
-        self.read.retiring()
+    /// Signals that cancel pending source work.
+    pub fn fence(&self) -> &crate::SessionReadFence {
+        self.read.fence()
     }
-    /// Synchronous Session-generation fence, independent of notification relay timing.
+    /// Check whether the source has retired.
     pub fn is_retiring(&self) -> bool {
         self.read.is_retiring()
     }

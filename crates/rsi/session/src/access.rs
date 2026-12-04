@@ -118,14 +118,15 @@ impl LocalSessionHandle {
     pub(super) fn protection_lease_for(
         &self,
         origin: &rsi_api_protocol::CallOrigin,
-    ) -> Result<tokio_util::sync::CancellationToken> {
+    ) -> Result<Option<tokio_util::sync::CancellationToken>> {
         match &self.scope {
-            None => Ok(tokio_util::sync::CancellationToken::new()),
+            None => Ok(None),
             Some(scope) => self
                 .protection
                 .as_ref()
                 .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?
-                .view(scope, origin),
+                .view(scope, origin)
+                .map(Some),
         }
     }
     pub(super) fn admit_mutation(&self) -> Result<Option<rsi_execution::ExecutionOperation>> {
@@ -312,19 +313,20 @@ impl LocalSessionHandle {
         &self,
         stream: impl futures_util::Stream<Item = Result<T>> + Send + 'static,
     ) -> std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<T>> + Send>> {
-        use futures_util::StreamExt as _;
+        use futures_util::{StreamExt as _, future::OptionFuture};
+        use tokio_util::sync::CancellationToken;
         // Retain only access, never the draft handle or composition pin.
         let resolver = self.resolver.clone();
         let origin = self.origin.clone();
         let location = self.coordinates.location().clone();
-        let protected = self.protection_lease_for(&origin).unwrap_or_else(|_| {
-            let token = tokio_util::sync::CancellationToken::new();
-            token.cancel();
-            token
-        });
+        let Ok(protected) = self.protection_lease_for(&origin) else {
+            return Box::pin(futures_util::stream::once(async {
+                Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
+            }));
+        };
         let revoked = match &origin {
-            rsi_api_protocol::CallOrigin::Local => tokio_util::sync::CancellationToken::new(),
-            rsi_api_protocol::CallOrigin::Device(device) => device.revoked.clone(),
+            rsi_api_protocol::CallOrigin::Local => None,
+            rsi_api_protocol::CallOrigin::Device(device) => Some(device.revoked.clone()),
         };
         let activity = match self.lifecycle.read() {
             Ok(activity) => activity,
@@ -332,7 +334,7 @@ impl LocalSessionHandle {
         };
         let retiring = activity.retiring().clone();
         let stopped = self.projection_stopped.clone();
-        let detached = tokio_util::sync::CancellationToken::new();
+        let detached = CancellationToken::new();
         let dropped = detached.clone().drop_guard();
         let (demand, mut requests) =
             tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<Option<Result<T>>>>(1);
@@ -343,14 +345,21 @@ impl LocalSessionHandle {
         drop(self.execution.spawn(async move {
             let _activity = activity;
             let mut stream = Box::pin(stream);
+            let cancelled = async {
+                tokio::select! {
+                    biased;
+                    () = detached.cancelled() => {},
+                    () = worker_retiring.cancelled() => {},
+                    () = worker_stopped.cancelled() => {},
+                    Some(()) = OptionFuture::from(worker_protected.as_ref().map(CancellationToken::cancelled)) => {},
+                    Some(()) = OptionFuture::from(worker_revoked.as_ref().map(CancellationToken::cancelled)) => {},
+                }
+            };
+            tokio::pin!(cancelled);
             loop {
                 let request = tokio::select! {
                     biased;
-                    ()=detached.cancelled()=>break,
-                    ()=worker_retiring.cancelled()=>break,
-                    ()=worker_stopped.cancelled()=>break,
-                    ()=worker_protected.cancelled()=>break,
-                    ()=worker_revoked.cancelled()=>break,
+                    () = &mut cancelled => break,
                     request=requests.recv()=>request,
                 };
                 let Some(reply) = request else {
@@ -358,11 +367,7 @@ impl LocalSessionHandle {
                 };
                 let item = tokio::select! {
                     biased;
-                    ()=detached.cancelled()=>break,
-                    ()=worker_retiring.cancelled()=>break,
-                    ()=worker_stopped.cancelled()=>break,
-                    ()=worker_protected.cancelled()=>break,
-                    ()=worker_revoked.cancelled()=>break,
+                    () = &mut cancelled => break,
                     item=stream.next()=>item,
                 };
                 let finished = item.as_ref().is_none_or(Result::is_err);
@@ -373,8 +378,10 @@ impl LocalSessionHandle {
         }));
         Box::pin(async_stream::stream! {
             let _dropped = dropped;
+            let access_revoked = || protected.as_ref().is_some_and(CancellationToken::is_cancelled)
+                || revoked.as_ref().is_some_and(CancellationToken::is_cancelled);
             loop {
-                if protected.is_cancelled() || revoked.is_cancelled() {
+                if access_revoked() {
                     yield Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized)); break;
                 }
                 if retiring.is_cancelled() || stopped.is_cancelled() { yield Err(SessionError::ShuttingDown); break; }
@@ -382,7 +389,7 @@ impl LocalSessionHandle {
                 let (reply,receive)=tokio::sync::oneshot::channel();
                 if demand.send(reply).await.is_err() { yield Err(SessionError::ShuttingDown); break; }
                 let item=receive.await.ok().flatten();
-                if protected.is_cancelled() || revoked.is_cancelled() {
+                if access_revoked() {
                     yield Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized)); break;
                 }
                 if retiring.is_cancelled() || stopped.is_cancelled() { yield Err(SessionError::ShuttingDown); break; }

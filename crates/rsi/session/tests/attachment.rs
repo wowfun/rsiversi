@@ -1957,6 +1957,8 @@ async fn attach_and_history_need_only_the_durable_store() {
     );
 
     let initial_reads = store.activity_read_counts().2;
+    let runtime = tokio::runtime::Handle::current().metrics();
+    let initial_tasks = runtime.num_alive_tasks();
     let read = rsi_session_protocol::SessionReads::acquire(
         &application,
         rsi_api_protocol::CallOrigin::Local,
@@ -1966,6 +1968,11 @@ async fn attach_and_history_need_only_the_durable_store() {
     .unwrap();
     assert_eq!(read.header(), &header);
     assert_eq!(store.activity_read_counts().2 - initial_reads, 1);
+    assert_eq!(
+        runtime.num_alive_tasks(),
+        initial_tasks,
+        "finite read spawned a task"
+    );
     drop(read);
     let handle = application.attach(&session_id).await.unwrap();
     let snapshot = handle.header().await.unwrap();

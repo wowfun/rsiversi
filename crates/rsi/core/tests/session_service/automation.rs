@@ -562,7 +562,7 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
     policy.grants.clear();
     owner.policy.update(1, policy).unwrap();
     assert!(
-        read_lease.retiring().is_cancelled(),
+        read_lease.is_retiring(),
         "file/source view must revoke synchronously"
     );
     assert!(stream.next().await.unwrap().is_err());

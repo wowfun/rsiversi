@@ -8,21 +8,30 @@ use tokio_util::sync::CancellationToken;
 
 /// Revocation signals for idle resources, without retaining finite read activity.
 #[derive(Clone, Debug)]
-pub struct SessionReadFence(Arc<ReadFence>);
-#[derive(Debug)]
-struct ReadFence {
-    retiring: CancellationToken,
+pub struct SessionReadFence {
+    service: CancellationToken,
     lifecycle: CancellationToken,
-    _guard: tokio_util::sync::DropGuard,
+    protection: Option<CancellationToken>,
 }
 impl SessionReadFence {
-    /// Notification of scope revocation or Session retirement.
-    pub fn retiring(&self) -> &CancellationToken {
-        &self.0.retiring
+    /// Wait for service shutdown, Session retirement or protected View revocation.
+    pub async fn retired(&self) {
+        use futures_util::future::OptionFuture;
+        tokio::select! {
+            biased;
+            () = self.service.cancelled() => {},
+            () = self.lifecycle.cancelled() => {},
+            Some(()) = OptionFuture::from(self.protection.as_ref().map(CancellationToken::cancelled)) => {},
+        }
     }
-    /// Check retirement synchronously, without waiting for the notification relay.
+    /// Check the owning signals before publishing a resource.
     pub fn is_retiring(&self) -> bool {
-        self.0.retiring.is_cancelled() || self.0.lifecycle.is_cancelled()
+        self.service.is_cancelled()
+            || self.lifecycle.is_cancelled()
+            || self
+                .protection
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
     }
 }
 
@@ -70,17 +79,18 @@ impl SessionReadLease {
     /// Construct from an already validated Header and its provider-owned activity.
     pub fn new(
         header: Arc<SessionHeader>,
-        retiring: CancellationToken,
+        service: CancellationToken,
+        protection: Option<CancellationToken>,
         activity: impl Send + Sync + 'static,
         lifecycle: crate::SessionLifecycleActivity,
     ) -> Self {
         Self {
             header,
-            fence: SessionReadFence(Arc::new(ReadFence {
-                _guard: retiring.clone().drop_guard(),
-                retiring,
+            fence: SessionReadFence {
+                service,
                 lifecycle: lifecycle.retiring().clone(),
-            })),
+                protection,
+            },
             _activity: Box::new(activity),
             lifecycle,
         }
@@ -89,17 +99,13 @@ impl SessionReadLease {
     pub fn header(&self) -> &SessionHeader {
         &self.header
     }
-    /// Cancel a read when its owning Session service retires or scoped View is revoked.
-    pub fn retiring(&self) -> &CancellationToken {
-        self.fence.retiring()
-    }
     /// Synchronously rejects a closed Session generation or revoked read scope.
     pub fn is_retiring(&self) -> bool {
         self.fence.is_retiring()
     }
-    /// Retain revocation signals without retaining this finite read's activity.
-    pub fn fence(&self) -> SessionReadFence {
-        self.fence.clone()
+    /// Borrow the retirement signals. A clone can outlive the finite read.
+    pub fn fence(&self) -> &SessionReadFence {
+        &self.fence
     }
     pub(crate) fn promote(&mut self) -> Result<()> {
         self.lifecycle.promote()
@@ -142,9 +148,30 @@ impl rsi_meta_contract::LocalContract for SessionReadContract {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt as _;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn standing_waiter_observes_service_and_protection_revocation() {
+        for protected in [false, true] {
+            let service = CancellationToken::new();
+            let protection = protected.then(CancellationToken::new);
+            let fence = SessionReadFence {
+                service: service.clone(),
+                protection: protection.clone(),
+                lifecycle: CancellationToken::new(),
+            };
+            let wait = fence.retired();
+            tokio::pin!(wait);
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            protection.as_ref().unwrap_or(&service).cancel();
+            assert!(fence.is_retiring());
+            assert_eq!(wait.now_or_never(), Some(()));
+        }
+    }
+
     #[test]
-    fn retirement_check_does_not_wait_for_notification_relay() {
+    fn session_retirement_is_immediately_visible_to_a_waiter() {
         use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings};
         let header = SessionHeader::new_local(
             SessionId::new("read-fence").unwrap(),
@@ -165,13 +192,15 @@ mod tests {
         let lease = SessionReadLease::new(
             Arc::new(header),
             CancellationToken::new(),
+            None,
             (),
             gate.attach().unwrap().read().unwrap(),
         );
         assert!(!lease.is_retiring());
+        assert!(lease.fence().retired().now_or_never().is_none());
         let closing = crate::SessionLifecycle::close_many(&[gate]).unwrap();
-        assert!(!lease.retiring().is_cancelled(), "no relay has run");
         assert!(lease.is_retiring());
+        assert!(lease.fence().retired().now_or_never().is_some());
         drop(lease);
         drop(closing);
     }

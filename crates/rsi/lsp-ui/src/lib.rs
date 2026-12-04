@@ -302,7 +302,7 @@ async fn read(
             }
         }
     };
-    tokio::select! { biased; () = source.retiring().cancelled() => Err(UiError::Retired), result = work => result }
+    tokio::select! { biased; () = source.fence().retired() => Err(UiError::Retired), result = work => result }
 }
 fn query_view(
     results: &Mutex<Results>,

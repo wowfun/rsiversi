@@ -129,10 +129,10 @@ impl SessionReads for StubSessionReads {
             return Err(SessionError::NotFound("header_key mismatch".into()));
         }
         let activity = gate.attach()?.read()?;
-        let retiring = activity.retiring().child_token();
         Ok(SessionReadLease::new(
             Arc::clone(header),
-            retiring,
+            CancellationToken::new(),
+            None,
             (),
             activity,
         ))

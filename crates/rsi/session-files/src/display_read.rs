@@ -109,12 +109,12 @@ impl ApiHandler for DisplayHandler {
         let read = async {
             let (lease, execution, binding) = self.0.access(&context.origin, &target).await?;
             let files = execution.files().map_err(|_| FilesError::Cancelled)?;
-            let fence = lease.fence();
+            let fence = lease.fence().clone();
             let permits =
                 u32::try_from(maximum).expect("display byte ceilings fit the scratch pool");
             let scratch = tokio::select! {
                 biased;
-                () = fence.retiring().cancelled() => return Err(FilesError::Cancelled.into()),
+                () = fence.retired() => return Err(FilesError::Cancelled.into()),
                 permit = self.0.scratch.clone().acquire_many_owned(permits) => {
                     permit.map_err(|_| ApiError::ShuttingDown)?
                 }
@@ -136,7 +136,7 @@ impl ApiHandler for DisplayHandler {
             });
             tokio::select! {
                 biased;
-                () = fence.retiring().cancelled() => Err(FilesError::Cancelled.into()),
+                () = fence.retired() => Err(FilesError::Cancelled.into()),
                 result = work => Ok::<_, SessionFilesError>(result.map_err(|_| FilesError::Io)??),
             }
         };
