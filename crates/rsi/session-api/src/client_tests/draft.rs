@@ -403,8 +403,20 @@ async fn delayed_finite_reply_uses_its_admitted_binding_after_a_preset_switch() 
         }
     });
     gate.entered.acquire().await.unwrap().forget();
+    let owner_gate = Gate::new();
+    remote.gates.lock().unwrap().push_back(owner_gate.clone());
+    remote.reply(&envelope(json!(true)));
+    let owner = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.is_host_owner().await }
+    });
+    owner_gate.entered.acquire().await.unwrap().forget();
     remote.reply(&envelope(serde_json::to_value(view("other", 1)).unwrap()));
     handle.select_preset(select("other", 0)).await.unwrap();
     gate.release.add_permits(1);
+    owner_gate.release.add_permits(1);
     assert!(earlier.await.unwrap().unwrap().is_none());
+    assert!(owner.await.unwrap().unwrap());
+    remote.reply(&envelope(json!(true)));
+    assert!(handle.is_host_owner().await.is_err());
 }

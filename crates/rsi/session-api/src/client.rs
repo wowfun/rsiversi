@@ -565,9 +565,7 @@ impl SessionHandle for Handle {
         snapshot
             .validate()
             .map_err(|e| SessionError::Invalid(e.to_string()))?;
-        self.frozen()
-            .call(Operation::ReleaseReference, &snapshot)
-            .await
+        self.call(Operation::ReleaseReference, &snapshot).await
     }
 
     async fn terminal(
@@ -582,11 +580,10 @@ impl SessionHandle for Handle {
         } else {
             Operation::Terminal
         };
-        let handle = self.frozen();
         let reply = if request.is_output() {
-            crate::client_stream::terminal_output(&handle, &request).await?
+            crate::client_stream::terminal_output(self, &request).await?
         } else {
-            handle.call(operation, &request).await?
+            self.call(operation, &request).await?
         };
         request
             .validate_reply(&reply)
@@ -708,7 +705,7 @@ impl SessionHandle for Handle {
             rsi_agent_turn_protocol::ObservationCursor::default(),
         )
         .one(rsi_session_protocol::SurfaceSource::BackgroundJobs);
-        let mut surface = crate::surface::open(self.frozen().into(), view).await?;
+        let mut surface = crate::surface::open(self, view).await?;
         Ok(Box::pin(async_stream::try_stream! {
             while let Some(update) = futures_util::StreamExt::next(&mut surface).await {
                 match update? {
@@ -720,19 +717,19 @@ impl SessionHandle for Handle {
         }))
     }
     async fn is_host_owner(&self) -> rsi_session_protocol::Result<bool> {
-        self.frozen().call(Operation::IsHostOwner, &()).await
+        self.call(Operation::IsHostOwner, &()).await
     }
     async fn observe_background_output(
         &self,
         job: rsi_session_protocol::BackgroundJobId,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::BackgroundOutputStream> {
-        crate::client_stream::background_output(&self.frozen(), &job).await
+        crate::client_stream::background_output(self, &job).await
     }
     async fn stop_background_job(
         &self,
         job: rsi_session_protocol::BackgroundJobId,
     ) -> rsi_session_protocol::Result<()> {
-        self.frozen().call(Operation::StopBackgroundJob, &job).await
+        self.call(Operation::StopBackgroundJob, &job).await
     }
     async fn peek_job(
         &self,
@@ -755,7 +752,7 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<rsi_session_protocol::EvidencePage> {
         request.validate()?;
         let response: rsi_session_protocol::EvidencePage =
-            self.frozen().call(Operation::Evidence, &request).await?;
+            self.call(Operation::Evidence, &request).await?;
         response
             .validate(&request)
             .map_err(|_| malformed(Operation::Evidence))?;
@@ -822,14 +819,13 @@ impl SessionHandle for Handle {
     async fn preset_view(
         &self,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::SessionPresetView> {
-        self.frozen().call(Operation::PresetView, &()).await
+        self.call(Operation::PresetView, &()).await
     }
     async fn select_published_preset(
         &self,
         request: rsi_session_protocol::SelectPublishedPreset,
     ) -> rsi_session_protocol::Result<u64> {
         let seq = self
-            .frozen()
             .call(Operation::SelectPublishedPreset, &request)
             .await?;
         if seq != request.control_seq && request.control_seq.checked_add(1) != Some(seq) {
@@ -1139,7 +1135,7 @@ impl SessionHandle for Handle {
         self: Arc<Self>,
         view: rsi_session_protocol::SurfaceView,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::SurfaceStream> {
-        crate::surface::open(self, view).await
+        crate::surface::open(&self, view).await
     }
     async fn observe_models(
         &self,
@@ -1156,9 +1152,7 @@ impl SessionHandle for Handle {
         crate::client_stream::interactions(self).await
     }
     async fn metrics(&self) -> rsi_session_protocol::Result<rsi_session_protocol::MetricsRead> {
-        let frozen = self.frozen();
-        let metrics: rsi_session_protocol::MetricsRead =
-            frozen.call(Operation::Metrics, &()).await?;
+        let metrics: rsi_session_protocol::MetricsRead = self.call(Operation::Metrics, &()).await?;
         metrics
             .validate()
             .map_err(|_| malformed(Operation::Metrics))?;
@@ -1171,9 +1165,8 @@ impl SessionHandle for Handle {
         &self,
         refresh: bool,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::TreeMetricsRead> {
-        let frozen = self.frozen();
         let metrics: rsi_session_protocol::TreeMetricsRead =
-            frozen.call(Operation::TreeMetrics, &refresh).await?;
+            self.call(Operation::TreeMetrics, &refresh).await?;
         metrics
             .validate()
             .map_err(|_| malformed(Operation::TreeMetrics))?;
@@ -1185,10 +1178,8 @@ impl SessionHandle for Handle {
     async fn workflow_readiness(
         &self,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::WorkflowReadiness> {
-        let result: rsi_session_protocol::WorkflowReadiness = self
-            .frozen()
-            .call(Operation::WorkflowReadiness, &())
-            .await?;
+        let result: rsi_session_protocol::WorkflowReadiness =
+            self.call(Operation::WorkflowReadiness, &()).await?;
         if result
             .generation
             .as_ref()
@@ -1208,10 +1199,8 @@ impl SessionHandle for Handle {
             .workflow_bytes
             .reserve(4 * 1024 * 1024)
             .map_err(SessionError::Api)?;
-        let mut page: rsi_session_protocol::WorkflowPage = self
-            .frozen()
-            .call(Operation::ListWorkflows, &request)
-            .await?;
+        let mut page: rsi_session_protocol::WorkflowPage =
+            self.call(Operation::ListWorkflows, &request).await?;
         page.validate(&self.session_id, &request)
             .map_err(|_| malformed(Operation::ListWorkflows))?;
         let guard = Arc::new(reservation);
@@ -1230,10 +1219,8 @@ impl SessionHandle for Handle {
             .workflow_bytes
             .reserve(2 * 1024 * 1024)
             .map_err(SessionError::Api)?;
-        let mut detail: rsi_session_protocol::WorkflowDetail = self
-            .frozen()
-            .call(Operation::ReadWorkflow, &request)
-            .await?;
+        let mut detail: rsi_session_protocol::WorkflowDetail =
+            self.call(Operation::ReadWorkflow, &request).await?;
         detail
             .validate(&self.session_id, &request)
             .map_err(|_| malformed(Operation::ReadWorkflow))?;
@@ -1245,7 +1232,6 @@ impl SessionHandle for Handle {
         run: &rsi_agent_session_protocol::ProgramRunId,
     ) -> rsi_session_protocol::Result<rsi_agent_turn_protocol::ProgramCancelReceipt> {
         let result: rsi_agent_turn_protocol::ProgramCancelReceipt = self
-            .frozen()
             .call(Operation::CancelWorkflow, run)
             .await
             .map_err(|error| match error {

@@ -182,10 +182,11 @@ handle's binding atomically. `preset-view` reads the active preset and its edita
 revision. After publication, `select-published-preset` compares the control
 revision under owner authority and returns the committed sequence. The original
 Header fingerprint continues to identify the same Session and its queued inputs.
-Each stream checks its frames against the target
-sent at admission. Frame validation needs only the Session identity and Header
-fingerprint. A stale selection response cannot overwrite a newer binding;
-another handle refreshes through attach after a remote switch. Creation replies
+Finite calls retain the target sent at admission through reply validation.
+Streams retain that target for frame validation. The Session identity and
+Header fingerprint suffice for these checks even if the draft preset changes
+while the request is in flight. A stale selection response cannot overwrite a
+newer binding. Another handle refreshes through attach after a remote switch. Creation replies
 echo the original creation input alongside the current draft snapshot, so a retry
 after selection can return the actual draft without changing its creation identity.
 All DTOs are closed; receipts, history, recent pages, inspections, observation

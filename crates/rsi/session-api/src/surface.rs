@@ -10,7 +10,7 @@ use rsi_session_protocol::{
     SessionService, SurfaceSource, SurfaceStream, SurfaceUpdate, SurfaceView,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 // A borrowed payload lets the decoder reserve the source's retention before materializing it.
 #[derive(Deserialize)]
@@ -182,7 +182,7 @@ fn body<T: DeserializeOwned>(frame: &Frame<'_>) -> rsi_session_protocol::Result<
     serde_json::from_str(frame.body.get()).map_err(|_| client::malformed(Operation::SurfaceObserve))
 }
 pub(super) async fn open(
-    handle: Arc<Handle>,
+    handle: &Handle,
     view: SurfaceView,
 ) -> rsi_session_protocol::Result<SurfaceStream> {
     let operation = Operation::SurfaceObserve;
