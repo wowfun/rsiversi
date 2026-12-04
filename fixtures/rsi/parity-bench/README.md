@@ -77,3 +77,11 @@ running. The report compares the medians of seven opens against the 10×
 feature target and records each sample separately. Provider calls during setup
 include each product's own history maintenance. Opening history must issue zero
 provider calls.
+
+Use `--trajectory-switch` with the same release inputs to measure switching
+from Chat to Trajectory on the settled 240-turn corpus. Seven samples time
+the tab's click event through the first animation frame with Trajectory
+selected and a seeded message visible and hit-testable in its records. Both
+products use the same viewport and sample points. Chat must show the last
+answer before each switch. The switch must make zero provider requests.
+The report retains the individual timings and compares medians against 10×.

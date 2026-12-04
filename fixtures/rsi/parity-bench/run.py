@@ -17,6 +17,7 @@ def main():
     workloads.add_argument("--shell-visual", action="store_true", help="compare the idle shell across locales, sizes, densities and themes")
     workloads.add_argument("--session-storage", action="store_true", help="measure drafts and 45 durable turns")
     workloads.add_argument("--conversation-open", action="store_true", help="measure opening a saved 240-turn conversation")
+    workloads.add_argument("--trajectory-switch", action="store_true", help="measure switching from Chat to Trajectory in a 240-turn conversation")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--screenshots", type=Path, help="retain browser captures for the selected workload")
@@ -29,7 +30,7 @@ def main():
     ).strip()
     if revision != "841f76d3c51966375ebed9b25512ebce4ac02079":
         parser.error(f"unexpected reference revision {revision}")
-    if args.shell or args.session_storage or args.shell_visual or args.conversation_open:
+    if args.shell or args.session_storage or args.shell_visual or args.conversation_open or args.trajectory_switch:
         if args.shell:
             from process_family import benchmark
         elif args.shell_visual:
@@ -38,7 +39,9 @@ def main():
             from session_storage import benchmark
         if not args.binary or not args.assets:
             parser.error("this workload requires --binary and --assets from the same checkout")
-        options = {"conversation_open": True} if args.conversation_open else {}
+        options = {}
+        if args.conversation_open or args.trajectory_switch:
+            options["timing"] = "trajectory_switch" if args.trajectory_switch else "conversation_open"
         result = benchmark(directory, reference, args.binary.resolve(), args.assets.resolve(), args.screenshots, **options)
         with args.binary.open("rb") as executable:
             result["native_binary_sha256"] = hashlib.file_digest(executable, "sha256").hexdigest()

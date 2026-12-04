@@ -34,7 +34,7 @@ def snapshot(product, home, stopped):
     return result
 
 
-def benchmark(directory, reference, binary, assets, screenshots, *, conversation_open=False):
+def benchmark(directory, reference, binary, assets, screenshots, *, timing=None):
     with tempfile.TemporaryDirectory(prefix="rsi-session-bench-") as temporary:
         root = Path(temporary)
         reference_home = root / "reference-home"
@@ -48,15 +48,16 @@ def benchmark(directory, reference, binary, assets, screenshots, *, conversation
                     str(reference), str(binary), str(assets), str(report.resolve())]
             if screenshots:
                 args.append("--screenshots")
-            if conversation_open:
-                args.append("--conversation-open")
+            if timing:
+                args.append("--" + timing.replace("_", "-"))
             subprocess.run(args, check=True, env={**os.environ, "RSI_STORAGE_PYTHON": sys.executable})
             runs[product] = json.loads((report / "result.json").read_text(encoding="utf-8"))
 
-    if conversation_open:
-        medians = {name: median(run["open_ms"]) for name, run in runs.items()}
+    if timing:
+        metric = "switch_ms" if timing == "trajectory_switch" else "open_ms"
+        medians = {name: median(run[metric]) for name, run in runs.items()}
         ratio = medians["reference"] / medians["native"]
-        return {"workload": "conversation_open", "turns": runs["native"]["turns"],
+        return {"workload": timing, "turns": runs["native"]["turns"],
                 "platform": sys.platform, "runs": runs, "median_ms": medians,
                 "ratio": ratio, "target_ratio": 10, "passed": ratio >= 10}
 

@@ -80,3 +80,49 @@ export async function measureConversationOpen(page, row, answer, ready) {
   }
   return result;
 }
+
+export async function measureTrajectorySwitch(page, prompt, product) {
+  const chat = page.getByRole('tab', {name:'Chat', exact:true});
+  const trajectory = page.getByRole('tab', {name:'Trajectory', exact:true});
+  const answer = page.getByText('Reviewed: ' + prompt, {exact:true}).last();
+  const selectors = product === 'native'
+    ? { viewport: '.rsi-transcript[aria-labelledby="rsi-tab-trajectory"]', row: 'article[data-entry-id]' }
+    : { viewport: '[data-trajectory-scroll]', row: 'tr[data-trajectory-row-key]' };
+  const samples = [];
+  for (let i = 0; i < 7; i++) {
+    await chat.click();
+    await answer.scrollIntoViewIfNeeded();
+    assert.equal(await chat.getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator(selectors.viewport).count(), 0);
+    await trajectory.click({trial:true});
+    await trajectory.evaluate((tab, {viewport, row}) => {
+      window.trajectorySwitchSample = new Promise((resolve, reject) => {
+        tab.addEventListener('click', () => {
+          const start = performance.now();
+          function measure() {
+            const pane = document.querySelector(viewport);
+            if (pane && document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim() === 'Trajectory') {
+              const rect = pane.getBoundingClientRect();
+              const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
+              const top = Math.max(0, rect.top);
+              const height = Math.min(innerHeight, rect.bottom) - top;
+              for (let i = 1; i < 20; i++) {
+                const hit = document.elementFromPoint(x, top + height * i / 20)?.closest(row);
+                if (hit && pane.contains(hit) && hit.textContent.includes('Storage corpus turn ')) {
+                  resolve(performance.now() - start);
+                  return;
+                }
+              }
+            }
+            if (performance.now() - start >= 10_000) reject(Error('No seeded message was hit-testable in Trajectory'));
+            else requestAnimationFrame(measure);
+          }
+          requestAnimationFrame(measure);
+        }, {capture:true, once:true});
+      });
+    }, selectors);
+    await trajectory.click();
+    samples.push(await page.evaluate(() => window.trajectorySwitchSample));
+  }
+  return samples;
+}
