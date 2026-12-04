@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { launchBrowserOptions } from '../web-product/workbench-browser.mjs';
 import { launchShell } from './shell-process.mjs';
+import { openIdleWorkbench } from './idle-workbench.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, output] = process.argv.slice(2);
@@ -27,15 +28,7 @@ try {
         const name = `${locale}-${viewport.width}x${viewport.height}-${density}x`;
         try {
           if (cookies) await context.addCookies(cookies);
-          await page.goto(workbench ?? ticket, { waitUntil: 'domcontentloaded' })
-            .catch(() => { throw Error('Shell navigation failed'); });
-          if (!native) {
-            if (!views.length) await page.getByRole('button', { name: /^(Continue|继续)$/ }).click();
-            await page.getByRole('heading', { name: /^(Get started|开始使用|开始设置)$/ }).waitFor();
-            await page.getByRole('button', { name: /^(Close|关闭)$/ }).click();
-          }
-          const composer = page.locator(native ? '.rsi-composer-input' : '[data-input-scroll] [data-placeholder]');
-          await composer.waitFor({ state: 'visible' });
+          const {composer, workspace} = await openIdleWorkbench(page, workbench ?? ticket, native, !views.length);
           if (native && !cookies) {
             cookies = await context.cookies();
             workbench = page.url();
@@ -82,7 +75,7 @@ try {
             }));
             const id = `${name}-${theme}`;
             await page.screenshot({ path: join(output, id + '.png'), animations: 'disabled' });
-            views.push({ id, locale, language, viewport, density, theme, masks });
+            views.push({ id, locale, language, viewport, density, theme, masks, workspace });
           }
         } catch (error) {
           await page.screenshot({ path: join(output, name + '-failure.png') });

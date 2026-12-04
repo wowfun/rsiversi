@@ -30,6 +30,7 @@ def compare(root, native, reference):
     changed = sum(histogram[1:])
     compared = sum(histogram)
     return {"id": native["id"], "compared": compared, "changed": changed,
+            "workspace": {"native": native["workspace"], "reference": reference["workspace"]},
             "masked": size[0] * size[1] - compared, "ratio": changed / compared,
             "passed": changed * 20 <= compared}
 

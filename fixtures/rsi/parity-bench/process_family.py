@@ -116,8 +116,8 @@ def allocation(home, supplied_file=None):
 
 
 def prepare_home(home):
+    (home / "Documents").mkdir()
     if sys.platform.startswith("linux"):
-        (home / "Documents").mkdir()
         supplied = home / ".config/user-dirs.dirs"
         supplied.parent.mkdir()
         supplied.write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n', encoding="utf-8")

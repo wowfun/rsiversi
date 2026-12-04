@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { launchBrowserOptions } from '../web-product/workbench-browser.mjs';
 import { launchShell } from './shell-process.mjs';
+import { openIdleWorkbench } from './idle-workbench.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, screenshot] = process.argv.slice(2);
@@ -15,15 +16,8 @@ try {
   const browser = await chromium.connect(server.wsEndpoint());
   const context = await browser.newContext({ locale: 'en', viewport: {width:1440,height:900}, reducedMotion:'reduce' });
   page = await context.newPage();
-  await page.goto(link, {waitUntil:'domcontentloaded'});
-  if (native) {
-    await page.locator('.rsi-composer-input').waitFor();
-    if (await page.locator('.rsi-error-banner').isVisible()) throw Error('Native workbench reported a boot error');
-  } else {
-    await page.getByRole('button', {name:'Continue',exact:true}).click();
-    await page.getByRole('heading', {name:'Get started'}).waitFor({state:'visible'});
-    await page.getByRole('button', {name:'Close',exact:true}).click();
-  }
+  const {workspace} = await openIdleWorkbench(page, link, native, true);
+  if (native && await page.locator('.rsi-error-banner').isVisible()) throw Error('Native workbench reported a boot error');
   await page.getByRole('button', {name:/^new session$/i}).filter({hasText:/new session/i}).click({trial:true});
   const elapsed = performance.now() - started;
   if (screenshot) await page.screenshot({path:screenshot});
@@ -36,7 +30,7 @@ try {
     if (!host) throw Error('Resident host PID missing from status');
     roots.push(Number(host[1]));
   }
-  console.log(JSON.stringify({roots, browserRoot, cold_launch_ms:elapsed, browser:browser.version()}));
+  console.log(JSON.stringify({roots, browserRoot, cold_launch_ms:elapsed, browser:browser.version(), workspace}));
   for await (const _ of process.stdin) {}
 } catch (error) {
   if (screenshot && page && !page.isClosed()) {
