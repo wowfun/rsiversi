@@ -12,10 +12,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--reference", type=Path, help="built reference checkout at the pinned commit")
-    parser.add_argument("--shell", action="store_true", help="measure idle process families and disk")
+    workloads = parser.add_mutually_exclusive_group()
+    workloads.add_argument("--shell", action="store_true", help="measure idle process families and disk")
+    workloads.add_argument("--session-storage", action="store_true", help="measure drafts and 45 durable turns")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--assets", type=Path)
-    parser.add_argument("--screenshots", type=Path, help="capture both interactive idle shells")
+    parser.add_argument("--screenshots", type=Path, help="retain browser captures for the selected workload")
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
     root = directory.parents[2]
@@ -25,10 +27,13 @@ def main():
     ).strip()
     if revision != "841f76d3c51966375ebed9b25512ebce4ac02079":
         parser.error(f"unexpected reference revision {revision}")
-    if args.shell:
-        from process_family import benchmark
+    if args.shell or args.session_storage:
+        if args.shell:
+            from process_family import benchmark
+        else:
+            from session_storage import benchmark
         if not args.binary or not args.assets:
-            parser.error("--shell requires --binary and --assets from the same checkout")
+            parser.error("this workload requires --binary and --assets from the same checkout")
         result = benchmark(directory, reference, args.binary.resolve(), args.assets.resolve(), args.screenshots)
         with args.binary.open("rb") as executable:
             result["native_binary_sha256"] = hashlib.file_digest(executable, "sha256").hexdigest()

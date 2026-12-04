@@ -9,7 +9,7 @@ plan target returns a failing exit status.
 Use `--reference PATH` for a native-filesystem build of the pinned checkout.
 With `--screenshots`, a readiness failure also captures the visible page.
 
-The runner owns the reference checkout location. The idle-shell driver owns
+The runner owns the reference checkout location. The process launcher owns
 the external process's home override and launch announcement. Those two
 fixture entry points may name the compared product. The product and shared
 measurement helpers remain subject to the external-coupling check.
@@ -38,3 +38,17 @@ checks allocation against both 500 bytes and the reference home, and reports
 the memory and storage results separately. The executable digest identifies
 the measured build independently of the native checkout revision recorded at
 run time. This workload covers the idle shell.
+
+Use `--session-storage --binary PATH --assets DIRECTORY` to measure 45
+submitted prompts in each product. Both browsers use the same prompt and
+reply text and local streaming providers. The report records requests,
+allocated file bytes before and after typing an unsent draft, live and
+stopped storage, and the native SQLite columns after clean shutdown.
+The native fixture also opens an explicit shared blank. The reference
+starts in its default workspace. Native state and reference session storage
+are reported separately from each product's managed home total. The
+native home total includes the fixture's provider and application Profiles
+and the four managed config, data, state and cache roots. The stopped state
+subtotal includes the session database, compression logs, Base domains and
+checkpoints. The report checks both the 60,000-byte ceiling and the
+reference's allocated home total.

@@ -15,6 +15,10 @@ import { tmpdir } from "node:os";
 import { join, dirname, basename } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 
+export function fixtureReply(prompt) {
+  return `Reviewed: ${prompt}\n\nThe workspace keeps this conversation separate from the other pane.\n\n<script>window.untrustedExecuted = true</script>`;
+}
+
 // Playwright's waitForFunction polls synchronously; do not pass async predicates.
 export async function waitUntil(probe, label, ms = 30_000) {
   const expires = Date.now() + ms;
@@ -133,7 +137,7 @@ async function startProvider(onRequest) {
       if (name) {
         response.end(sse({ tool_calls: [{ index: 0, id: `web-tool-${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(argumentsValue) } }] }, "tool_calls"));
       } else {
-        response.end(sse({ content: completedTool ? "The tool result has been reviewed. The conversation can continue." : `Reviewed: ${prompt}\n\nThe workspace keeps this conversation separate from the other pane.\n\n<script>window.untrustedExecuted = true</script>` }));
+        response.end(sse({ content: completedTool ? "The tool result has been reviewed. The conversation can continue." : fixtureReply(prompt) }));
       }
     } catch { if (!response.headersSent) response.writeHead(400); response.end(); }
   });
