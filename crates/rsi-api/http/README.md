@@ -297,7 +297,8 @@ Application processes may own unversioned `/api` resources. Versioned native
 A preparing application may declare prefixes before publishing its loopback
 endpoint or in-process handler. Waiting requests consume the same per-process capacity and stop
 on device revocation or retirement. The published endpoint or handler must own each
-forwarded path.
+forwarded path. Public webhook recognition starts when the in-process handler
+publishes its routes. Requests arriving during preparation require a browser credential.
 An authenticated user may open an application document directly from the
 location bar. The read-only navigation carries Fetch Metadata with site
 `none`, mode `navigate` and destination `document`.

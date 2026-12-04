@@ -637,7 +637,7 @@ impl State {
             RequestEncoding::Json => "application/json",
             RequestEncoding::Binary => "application/octet-stream",
         };
-        if content_type != Some(mime) {
+        if content_type != mime {
             return Err(ApiError::Invalid(
                 "request encoding does not match operation".into(),
             ));
@@ -669,15 +669,15 @@ impl State {
     }
 }
 
-fn request_content_type(headers: &http::HeaderMap) -> Result<Option<&str>> {
-    let content_type = one(headers, "content-type")?;
-    if !matches!(
-        content_type,
-        Some("application/json" | "application/octet-stream")
-    ) {
-        return Err(ApiError::Invalid("unsupported request encoding".into()));
+fn request_content_type(headers: &http::HeaderMap) -> Result<&str> {
+    match one(headers, "content-type")? {
+        Some(mime @ ("application/json" | "application/octet-stream"))
+            if !headers.contains_key(http::header::CONTENT_ENCODING) =>
+        {
+            Ok(mime)
+        }
+        _ => Err(ApiError::Invalid("unsupported request encoding".into())),
     }
-    Ok(content_type)
 }
 
 pub(crate) fn operation(path: &str) -> Result<rsi_api_protocol::OperationCall> {

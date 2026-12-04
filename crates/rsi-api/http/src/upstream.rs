@@ -746,13 +746,13 @@ impl ApplicationUpstream {
             return Err(ApiError::Unauthorized);
         }
         let safe_read = !upgrade && matches!(*incoming.method(), Method::GET | Method::HEAD);
-        let mut endpoint = self.endpoint.subscribe();
-        let target = tokio::select! {biased;
-            ()=self.retired.cancelled()=>return Err(ApiError::ShuttingDown),
-            ready=endpoint.wait_for(Option::is_some)=>ready.map_err(|_|ApiError::Unavailable)?.as_ref().ok_or(ApiError::Unavailable)?.0.clone(),
-        };
+        let published = self
+            .endpoint
+            .borrow()
+            .as_ref()
+            .map(|(target, _)| target.clone());
         if !upgrade
-            && let EndpointTarget::InProcess(ref handler) = target
+            && let Some(EndpointTarget::InProcess(ref handler)) = published
             && handler.is_public_webhook(incoming.uri().path())
         {
             if self.retired.is_cancelled() {
@@ -806,6 +806,21 @@ impl ApplicationUpstream {
         if device.revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
+        let target = match published {
+            Some(target) => target,
+            None => {
+                let mut endpoint = self.endpoint.subscribe();
+                tokio::select! {
+                    biased;
+                    () = self.retired.cancelled() => return Err(ApiError::ShuttingDown),
+                    () = device.revoked.cancelled() => return Err(ApiError::Unauthorized),
+                    ready = endpoint.wait_for(Option::is_some) => {
+                        ready.map_err(|_| ApiError::Unavailable)?
+                            .as_ref().ok_or(ApiError::Unavailable)?.0.clone()
+                    }
+                }
+            }
+        };
         match target {
             EndpointTarget::InProcess(handler) => {
                 self.forward_in_process(
