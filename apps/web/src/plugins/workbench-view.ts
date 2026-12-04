@@ -1127,8 +1127,8 @@ export function mountWorkbenchApp(
     transcript.append(root);
     const reconciledEntries = new Map<string, { el: HTMLElement; entry: ConversationEntry }>();
     let previous: ConversationEntry[] | undefined;
-    return (entries: ConversationEntry[], mode: "chat" | "trajectory", presentationChanged: boolean) => {
-      if (previous === entries && !presentationChanged) return reconciledEntries.size;
+    return (entries: ConversationEntry[], mode: "chat" | "trajectory", modeChanged: boolean, localeChanged: boolean) => {
+      if (previous === entries && !modeChanged && !localeChanged) return reconciledEntries.size;
       previous = entries;
       const visibleEntries = mode === "chat"
         ? entries.filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
@@ -1147,7 +1147,7 @@ export function mountWorkbenchApp(
         let el: HTMLElement;
         if (existing) {
           el = existing.el;
-          if (presentationChanged || existing.entry !== entry) {
+          if (existing.entry !== entry || localeChanged || (modeChanged && entry.reasoning)) {
             buildOrUpdateArticle(el, entry, mode);
             existing.entry = entry;
           }
@@ -1179,11 +1179,12 @@ export function mountWorkbenchApp(
     earlierHistory.hidden = state.earlierHistoryBefore === null;
     earlierHistory.setAttribute("aria-disabled", String(state.loadingEarlierHistory));
     earlierHistory.textContent = t("history.earlier");
-    const presentationChanged = previousTranscriptMode !== state.viewMode || previousTranscriptLocale !== locale;
+    const modeChanged = previousTranscriptMode !== state.viewMode;
+    const localeChanged = previousTranscriptLocale !== locale;
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
-    const durable = renderDurableRows(state.entries, state.viewMode, presentationChanged);
-    const live = renderLiveRows(state.liveEntries, state.viewMode, presentationChanged);
+    const durable = renderDurableRows(state.entries, state.viewMode, modeChanged, localeChanged);
+    const live = renderLiveRows(state.liveEntries, state.viewMode, modeChanged, localeChanged);
     const empty = durable + live === 0;
     mainArea.classList.toggle("rsi-new-conversation", !state.activeSessionId && empty);
     if (empty) {

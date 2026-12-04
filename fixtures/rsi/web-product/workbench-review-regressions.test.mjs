@@ -1393,6 +1393,13 @@ https://operator:${password}@example.invalid  `;
   assert.equal((await article.innerHTML()).includes(password), false);
   await controls.first().click();
   assert.equal(await controls.first().getAttribute('aria-pressed'), 'true');
+  const firstToggle = await controls.first().elementHandle();
+  const choices = page.getByRole('tablist', {name:locale === 'en' ? 'Conversation views' : '会话视图'});
+  await choices.getByRole('tab').last().click();
+  assert(await firstToggle.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'),
+    'switching to Trajectory must retain a shared user message and its disclosure');
+  await choices.getByRole('tab').first().click();
+  assert(await firstToggle.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'));
   await page.evaluate(() => {
     const store = window.__E2E__.controller.store;
     store.setState(state => ({ ...state, liveEntries: [

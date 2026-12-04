@@ -42,6 +42,8 @@ Chat and Trajectory share durable conversation entries and a live tail.
 Their tab list exposes the current view and labels the transcript panel.
 Left and Right switch views with wraparound. Home and End select the first
 and last views. Switching views keeps focus on the selected tab.
+Messages displayed the same way in both views retain their controls and
+the user's disclosure choices when the view changes.
 Receiving a model delta updates the live tail. Settling the attempt replaces
 it with the durable entry in the same store notification.
 Each settled answer offers copy, positive and negative feedback, and a fork
