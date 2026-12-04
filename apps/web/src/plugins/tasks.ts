@@ -1,6 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { SESSION_API } from "../models/session-store.ts";
+import { mountBackgroundJobs } from "./background-jobs.ts";
 
 interface ScheduleGroup {
   archived: boolean;
@@ -100,5 +101,9 @@ export function mountTasks(root: HTMLElement, mux: MuxClient, target: {session_i
       status: run.outcome?.status ?? (run.orphaned ? "orphaned" : run.cancelling ? "cancelling" : run.started ? "running" : "queued"),
     })), next: body.next};
   });
-  return () => reads.abort();
+  const stopJobs = target && mountBackgroundJobs(root, mux, target);
+  return () => {
+    reads.abort();
+    stopJobs?.();
+  };
 }

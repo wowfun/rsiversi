@@ -126,7 +126,11 @@ async function startProvider(onRequest) {
       } else if (!completedTool && prompt.includes("record an inline patch")) {
         name = "apply_patch"; argumentsValue = { patch: "*** Begin Patch\n*** Update File: card.txt\n@@\n-before\n+after · 界\n*** End Patch\n" };
       } else if (!completedTool && prompt.includes("observe background job")) {
-        name = "bash"; argumentsValue = { command: "printf 'job-ready\\n'; while [ ! -f job-release ]; do sleep 0.05; done; printf 'job-done\\n'", run_in_background: true };
+        name = process.platform === "win32" ? "pwsh" : "bash";
+        const command = name === "pwsh"
+          ? "Write-Output job-ready; while (-not (Test-Path -LiteralPath job-release)) { Start-Sleep -Milliseconds 100 }; Write-Output job-done"
+          : "printf 'job-ready\\n'; while [ ! -f job-release ]; do sleep 0.1; done; printf 'job-done\\n'";
+        argumentsValue = { command, run_in_background: true };
       } else if (!completedTool && prompt.includes("inspect a child task")) {
         name = "spawn_agent"; argumentsValue = { task_name: "inspect-child", message: "Child inspector evidence", fork_turns: "none" };
       } else if (!completedTool && prompt.includes("ask a question")) {

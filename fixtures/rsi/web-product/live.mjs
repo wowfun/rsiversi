@@ -195,6 +195,9 @@ try {
   await page.locator('[data-dock-tab="tasks"]').click();
   await page.getByRole('region', {name:'Scheduled reminders'}).getByText('No scheduled reminders').waitFor();
   await page.getByRole('region', {name:'Conversation workflows'}).getByText('No workflow runs in this conversation').waitFor();
+  const jobs = page.locator('[data-section="background-jobs"]:not([aria-busy])');
+  await jobs.waitFor({state:'attached'});
+  assert.equal(await jobs.isHidden(), true, 'The Host acknowledged an empty background job roster');
   await page.screenshot({path:join(report,'live-task-catalog.png')});
   await page.locator('[data-dock-tab="tasks"]').click();
   await page.locator('[data-action="search-history"]').click();

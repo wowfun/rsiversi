@@ -32,6 +32,7 @@ isolated temporary Service Host homes in Chromium.
   - `workflow-verify.mjs`: Canonical `run_workflow` completion, restart durability, and Node child reaping on cancellation.
   - `terminal-verify.mjs`: Checks the Host's reason for declining a terminal on a blank session, publishes the session with one local fixture turn, then opens and closes the PTY. Only executed shell output can contain the expected marker. Terminal operations make zero model requests.
   - `sheet-verify.mjs` opens generated XLSX, XLS, CSV and TSV files in the mounted Files inspector using a paired Host and Web build. It checks the served preview policy, keyboard selection, copy, visible worksheets, virtual rendering and localized errors.
+  - `job-roster-verify.mjs` submits a background shell job through the composer, observes the running row in Tasks and releases the process through its fixture workspace. The finished disclosure must then show its completed outcome.
   - `export-verify.mjs`: Authenticated `session/export/1/stream` conversation export downloads.
   - `automation-verify.mjs` & `ssh-targets.mjs`: Local operator grants, SSH `sshd` + helper lifecycle, and revocation enforcement.
 - **Canonical Fact Evidence (`fact-evidence.mjs`, `program-fixture.mjs`)**:

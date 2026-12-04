@@ -804,9 +804,41 @@ window.__E2E__ = {
     await workflows.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'}).click();
     await workflows.getByText('Review notes').waitFor();
     await workflows.getByText(locale === 'en' ? 'Completed' : '已完成', {exact:true}).waitFor();
+    const jobs = page.locator('[data-section="background-jobs"]');
+    const emitJobs = rows => page.evaluate(items => {
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/3/stream'));
+      if (stream.req.input.sources !== 32) throw new Error('Expected a background-jobs-only subscription');
+      stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
+    }, rows);
+    await emitJobs([]);
+    assert.equal(await jobs.isHidden(), true);
+    const runningJob = {name:'Preparing the report',status:'running',started_ms:100,finished_ms:null};
+    const savedJob = {name:'Saved notes',status:'completed',started_ms:20,finished_ms:70};
+    await emitJobs([savedJob, runningJob]);
+    await jobs.getByText('Preparing the report').waitFor();
+    assert.equal(await jobs.getByText('Saved notes').isHidden(), true);
+    await jobs.locator('summary').click();
+    await jobs.getByText('Saved notes').waitFor();
+    await emitJobs([{...runningJob,status:'stopping'},savedJob]);
+    await jobs.getByText(locale === 'en' ? 'Stopping' : '正在停止', {exact:true}).waitFor();
+    assert.equal(await jobs.getByText('Saved notes').isVisible(), true);
+    await emitJobs(Array.from({length:7}, (_, i) => ({...runningJob, name:'Job '+i, started_ms:i+1})));
+    assert.equal(await jobs.getByRole('listitem').count(), 5);
+    await jobs.getByRole('button', {name:locale === 'en' ? 'Show 2 more' : '再显示 2 项'}).click();
+    assert.equal(await jobs.getByRole('listitem').count(), 7);
+    await jobs.getByRole('button', {name:locale === 'en' ? 'Show less' : '收起'}).click();
+    assert.equal(await jobs.getByRole('listitem').count(), 5);
+    await page.evaluate(() => [...window.__E2E__.streams.values()].find(s =>
+      s.path.endsWith('/session/surface-observe/3/stream')).handlers.onError(new Error('Job service interrupted')));
+    await jobs.getByText('Job service interrupted').waitFor();
+    await jobs.getByRole('button', {name:locale === 'en' ? 'Retry' : '重试'}).click();
+    await emitJobs([savedJob]);
+    await jobs.getByText('Saved notes').waitFor();
 
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await page.locator('button[data-dock-tab="terminal"]').click();
+    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].some(s =>
+      s.path.endsWith('/session/surface-observe/3/stream'))), false);
     const command = page.locator('input[name="terminal-command"]');
     await command.fill('echo unfinished');
     const terminalDraft = await command.evaluate(input => {

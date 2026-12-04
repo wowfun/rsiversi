@@ -113,6 +113,12 @@ and retry action. An empty scan with a continuation offers the next page.
 Reminders show their delivery state and workflows show their recorded outcome
 or current phase. Closing the inspector or switching Sessions cancels the
 reads and releases their rows.
+For an attached Session the inspector also subscribes to its background-job
+roster. Live jobs appear first. Finished jobs share a disclosure that starts
+folded while work is running. An empty roster occupies no space. Closing the
+inspector releases the subscription. Each group initially shows five jobs
+when at least two additional rows would be hidden. A failed subscription
+offers Retry.
 
 Spreadsheet previews open CSV, TSV, XLSX and XLS files as read-only grids.
 The first row stays visible during scrolling. Selecting a cell shows its full
