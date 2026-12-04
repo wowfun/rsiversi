@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 use rsi_meta::{FiberState, ResolvedFactory, Runtime, UpdateMode};
 use rsi_storage::{
     Address, EncodedValue, Layout, Mutation, RecordPolicy, StorageFactory, StorageHubContract,

@@ -3,7 +3,7 @@ mod access;
 use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
 use rsi_storage::StorageFactory;
 use rsi_storage_domain::DomainFactory;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use rsi_storage_json::JsonStorageFactory;
 use rsi_workspace::WorkspaceFactory;
 use rsi_workspace_protocol::{WorkspaceRegistryContract, WorkspaceStatus};
@@ -1045,8 +1045,7 @@ async fn assert_exhaustion_and_divergence(
     assert_eq!(registry.get(&kept.id).await.unwrap(), *kept);
 }
 
-// This fixture verifies the JSON backend's original bytes; that backend is Unix-only.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn legacy_shared_json_backend_is_refused_byte_for_byte() {
     use sha2::{Digest, Sha256};

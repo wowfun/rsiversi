@@ -2,8 +2,7 @@ use super::{
     Address, BTreeMap, Deserialize, DomainRecordAccounting, EncodedValue, JSON_STORAGE_FORMAT,
     MAXIMUM_STORAGE_RECORDS, Mutation, Path, PathBuf, RecordPolicy, Recovery, RecoveryCause,
     Serialize, StorageError, UnitOwner, UnitSnapshot, UnitState, atomic_write, check_size, corrupt,
-    directory_exists, ensure_directory, fs, hash, io, io_error, read_optional,
-    sync_parent_directory,
+    directory_exists, fs, hash, io, io_error, read_optional, sync_parent_directory,
 };
 use serde_json::value::RawValue;
 
@@ -263,25 +262,35 @@ pub(super) fn write(
 
 // Moving to an exclusive owned name preserves source bytes without a second
 // full-body copy. Both source and quarantine names are durable before omission.
+#[cfg(any(unix, windows))]
 pub(super) fn backup(owner: &UnitOwner, path: &Path) -> Result<PathBuf, StorageError> {
     let directory = owner.backend.config.path.join(".quarantine");
-    ensure_directory(&directory)?;
-    let (backup, file) = io::create_temporary_file(&directory, "record")?;
+    let handle = io::publication_directory(&directory)?;
+    let (name, file) = io::create_temporary_file(&handle, "record")?;
+    let backup = directory.join(name);
     drop(file);
     if let Err(error) = fs::rename(path, &backup) {
         let _ = fs::remove_file(&backup);
         return Err(io_error(error));
     }
-    sync_parent_directory(&directory)
+    handle
+        .sync_all()
+        .map_err(io_error)
         .and_then(|()| sync_parent_directory(path.parent().expect("source parent")))
         .map_err(|error| StorageError::OutcomeUnknown(error.to_string()))?;
     Ok(backup)
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
+pub(super) fn backup(_: &UnitOwner, _: &Path) -> Result<PathBuf, StorageError> {
+    Err(StorageError::Unsupported(
+        "native file publication is unavailable".into(),
+    ))
+}
+#[cfg(not(any(unix, windows)))]
 pub(super) fn delete_many(_paths: impl Iterator<Item = PathBuf>) -> Result<(), StorageError> {
     super::require_native_platform()
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn delete_many(paths: impl Iterator<Item = PathBuf>) -> Result<(), StorageError> {
     use rsi_files_native_fs as native;
     let paths: Vec<_> = paths.collect();
@@ -300,8 +309,11 @@ pub(super) fn delete_many(paths: impl Iterator<Item = PathBuf>) -> Result<(), St
         for path in &paths {
             let parent = &parents[path.parent().expect("record parent")];
             let source = Path::new(path.file_name().expect("record name"));
-            let temporary = deletion_name(parent)?;
-            if let Err(error) = rustix::fs::renameat(parent, source, parent, &temporary) {
+            let (temporary, reservation) = io::create_temporary_file(parent, "deleted")?;
+            drop(reservation);
+            if let Err(error) =
+                parent.publish_child(source, &temporary, native::EntryKind::File, true)
+            {
                 let _ = parent.remove_child(&temporary);
                 return Err(io_error(error));
             }
@@ -314,9 +326,11 @@ pub(super) fn delete_many(paths: impl Iterator<Item = PathBuf>) -> Result<(), St
     })();
     if let Err(error) = staged {
         for (parent, source, temporary) in moved.iter().rev() {
-            rustix::fs::renameat(*parent, temporary, *parent, *source).map_err(|restore| {
-                StorageError::OutcomeUnknown(format!("{error}; restore: {restore}"))
-            })?;
+            parent
+                .publish_child(temporary, source, native::EntryKind::File, true)
+                .map_err(|restore| {
+                    StorageError::OutcomeUnknown(format!("{error}; restore: {restore}"))
+                })?;
         }
         for parent in parents.values() {
             parent.sync_all().map_err(|restore| {
@@ -331,25 +345,6 @@ pub(super) fn delete_many(paths: impl Iterator<Item = PathBuf>) -> Result<(), St
     }
     Ok(())
 }
-#[cfg(unix)]
-fn deletion_name(parent: &rsi_files_native_fs::Directory) -> Result<PathBuf, StorageError> {
-    for _ in 0..super::MAXIMUM_TEMPORARY_NAME_ATTEMPTS {
-        let sequence = super::NEXT_TEMPORARY_SEQUENCE.fetch_add(1, super::Ordering::Relaxed);
-        let name = PathBuf::from(format!(".deleted-{}-{sequence}.tmp", std::process::id()));
-        match rsi_files_native_fs::create_relative_private_file_no_follow(parent, &name) {
-            Ok(file) => {
-                drop(file);
-                return Ok(name);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io_error(error)),
-        }
-    }
-    Err(StorageError::Io(
-        "temporary deletion names exhausted".into(),
-    ))
-}
-
 fn record_paths<'a>(
     root: &Path,
     tables: &BTreeMap<String, &'a str>,

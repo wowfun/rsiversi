@@ -1,12 +1,12 @@
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
+#[cfg(unix)]
 use rsi_meta::FiberState;
 use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
 use rsi_storage::{StorageFactory, StorageHubContract};
 use rsi_storage_domain::{DomainFacilityContract, DomainFactory, DomainSpec, Schema};
 use rsi_storage_json::JsonStorageFactory;
 use serde_json::{Value, json};
-#[cfg(unix)]
 use std::fs;
 use std::sync::Arc;
 
@@ -69,6 +69,17 @@ async fn committed_record_survives_backend_reactivation() {
         .put("record", json!({"path":"/tmp/a"}))
         .await
         .unwrap();
+    #[cfg(windows)]
+    {
+        let root = rsi_files_native_fs::open_absolute_directory_no_follow(&path).unwrap();
+        root.verify_private().unwrap();
+        let name = format!("{}.json", hash(b"workspace"));
+        rsi_files_native_fs::open_relative_private_file_no_follow(
+            &root,
+            std::path::Path::new(&name),
+        )
+        .unwrap();
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

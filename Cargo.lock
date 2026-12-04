@@ -8291,8 +8291,6 @@ dependencies = [
  "rsi-meta",
  "rsi-storage",
  "rsi-storage-domain",
- "rustix 1.1.4",
- "same-file",
  "serde",
  "serde_json",
  "sha2",

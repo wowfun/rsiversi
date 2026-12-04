@@ -1,6 +1,6 @@
 # rsi-storage-json
 
-This Unix backend owns an explicit directory of non-session domain units. It
+This Unix and Windows backend owns an explicit directory of non-session domain units. It
 never imports the former shared-file layout. An existing file at the configured
 root is rejected without modification. Malformed configuration is InvalidInput;
 valid configuration on an unsupported platform is Unsupported before filesystem
@@ -13,6 +13,12 @@ Opening a unit reserves its name until its last handle and admitted worker finis
 There is no cross-process merge or external-edit watcher; composition supplies
 one writer for the root. Existing caller parent permissions are preserved; new
 owned directories and files are private, and final symlinks are rejected.
+Document publication creates a private temporary file in the retained parent,
+flushes its contents, replaces the named child and flushes that same directory.
+Bulk deletion stages and restores children through their retained parents on
+both platforms.
+Windows reads one regular child through its no-reparse directory handle. The
+open file supplies both the size check and the bytes.
 
 Single layout retains only that open unit's shared encoded records and exact size
 accounting. A mutation measures only changed entries, applies the batch with an

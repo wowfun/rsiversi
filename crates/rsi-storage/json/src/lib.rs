@@ -1,4 +1,4 @@
-//! Unix JSON persistence for typed non-session domains.
+//! Native JSON persistence for typed non-session domains.
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 #![allow(clippy::missing_errors_doc)]
@@ -10,13 +10,12 @@ use rsi_storage::{
     Address, BackendLease, BackendOperations, BoundedWriter, Capabilities, DomainRecordAccounting,
     EncodedValue, KvBackend, KvUnit, Layout, MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_RECORDS,
     Mutation, OpenedUnit, RecordPolicy, Recovery, RecoveryCause, StorageError, StorageHubContract,
-    UnitDescriptor, UnitLease, UnitNames, UnitSnapshot, admit_mutations,
-    create_private_directories, validate_identifier,
+    UnitDescriptor, UnitLease, UnitNames, UnitSnapshot, admit_mutations, validate_identifier,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
@@ -267,10 +266,6 @@ fn directory_exists(path: &Path) -> Result<bool, StorageError> {
         Err(e) => Err(io_error(e)),
     }
 }
-fn ensure_directory(path: &Path) -> Result<(), StorageError> {
-    directory_exists(path)?;
-    create_private_directories(path)
-}
 fn io_error(error: impl std::fmt::Display) -> StorageError {
     StorageError::Io(error.to_string())
 }
@@ -340,7 +335,7 @@ impl PluginFactory for JsonStorageFactory {
     }
 }
 
-#[cfg(all(test, not(unix)))]
+#[cfg(all(test, not(any(unix, windows))))]
 mod unsupported_platform_tests {
     use super::*;
 
@@ -385,7 +380,7 @@ mod factory_preparation_tests {
             Err(MetaError::InvalidInput(_))
         ));
         let result = JsonStorageFactory.prepare(&serde_json::json!({"name":"test","path":root.path().join("missing/state.json"),"maximum_document_bytes":1024}));
-        if cfg!(unix) {
+        if cfg!(any(unix, windows)) {
             result.unwrap();
         } else {
             assert!(matches!(result, Err(MetaError::Activation(_))));

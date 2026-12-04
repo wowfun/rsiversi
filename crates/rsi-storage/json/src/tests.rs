@@ -8,7 +8,7 @@ fn config(path: PathBuf) -> JsonStorageConfig {
         maximum_document_bytes: 1024 * 1024,
     }
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn spec(layout: Layout, version: u32) -> UnitDescriptor {
     UnitDescriptor::new(
         "unit".into(),
@@ -20,7 +20,7 @@ fn spec(layout: Layout, version: u32) -> UnitDescriptor {
     )
     .unwrap()
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn change(key: &str, value: Option<serde_json::Value>) -> Mutation {
     Mutation {
         address: Address::record("rows", key).unwrap(),
@@ -65,7 +65,7 @@ fn byte_limit_and_underlying_invalid_input_are_distinct() {
     ));
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod native {
     use super::*;
     fn assert_single_accounting(unit: &JsonUnit) {
@@ -150,6 +150,7 @@ mod native {
         assert_single_accounting(&unit);
     }
     #[tokio::test]
+    #[cfg(unix)]
     async fn writes_reject_replaced_root_symlinks_in_both_layouts() {
         for layout in [Layout::Single, Layout::PerRecord] {
             let directory = tempfile::tempdir().unwrap();
@@ -176,6 +177,7 @@ mod native {
         }
     }
     #[tokio::test]
+    #[cfg(unix)]
     async fn deleting_records_rejects_a_replaced_table_parent_without_touching_its_target() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("storage");
@@ -535,7 +537,7 @@ mod native {
         let root = tempfile::tempdir().unwrap();
         let backend = JsonBackend::open(config(root.path().join("storage"))).unwrap();
         let unit_root = backend.config.path.join(hash(b"unit"));
-        ensure_directory(&unit_root).unwrap();
+        io::publication_directory(&unit_root).unwrap();
         fs::write(unit_root.join(".unit.json.1.1.tmp"), b"incomplete").unwrap();
         let opened = backend.open(spec(Layout::PerRecord, 1)).await.unwrap();
         assert!(opened.snapshot.records.is_empty());
