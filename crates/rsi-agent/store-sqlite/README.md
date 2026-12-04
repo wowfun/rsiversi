@@ -171,8 +171,10 @@ so a second Store process cannot publish or collect objects concurrently.
 A new Store generation establishes full reference coverage before deletion.
 Maintenance audits retain the writer lane through one immediate transaction and
 proof publication; ordinary readers remain independent. A successful audit is
-cached against the writer's commit-attempt counter
-and SQLite data version. Successful Store-owned transactions maintain this proof.
+cached against the writer's commit-attempt counter and SQLite data version.
+A maintenance request installs this tracking on its writer before opening the audit transaction.
+Earlier session writes need no reference-proof lock or commit callback.
+Successful Store-owned transactions maintain the cached proof.
 A refused writer call whose transaction rolled back preserves it. Failed calls
 that attempted a commit and unaccounted changes invalidate it. The proof's own
 stamp must match external writes; sampling a newer stamp cannot authenticate them.

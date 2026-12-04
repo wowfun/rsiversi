@@ -332,6 +332,7 @@ impl StoreMaintenance for SqliteStore {
         }
         let owner = self.inner.clone();
         self.with_writer(move |connection| {
+            let audit = owner.track_references(connection)?;
             let mut journal = session_log::LogRollbackJournal::new(&owner.root);
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -347,7 +348,7 @@ impl StoreMaintenance for SqliteStore {
                     .map(Ok)
                     .ok_or_else(|| StoreError::Corrupt("missing purge receipt".into()));
             }
-            super::reference_validation::ensure(&owner, &transaction)?;
+            audit.ensure(&owner, &transaction)?;
             let (admission, locations) = preview(&transaction, &request)?;
             if !admission.blockers.is_empty() {
                 return Ok(Err(admission));

@@ -147,6 +147,10 @@ async fn canonical_writes_preserve_the_reference_audit() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     seed(&store, "first-proof", 1).await;
+    assert!(
+        store.inner.reference_audit.get().is_none(),
+        "ordinary session creation counted reference maintenance commits before its first audit"
+    );
     store.validate_references().await.unwrap();
     drop(
         store
@@ -381,14 +385,14 @@ async fn proof_stamp_cannot_skip_an_external_commit_between_entry_observations()
     {
         let mut slot = store.inner.connections.writer.lock().unwrap();
         let connection = slot.as_mut().unwrap();
-        reference_validation::check_cached(&store.inner, connection).unwrap();
+        let audit = store.inner.reference_audit.get().unwrap();
+        audit.check_cached(connection).unwrap();
         let external = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         external
             .execute(EXTRA_EDGE, params!["stamp-gap", "header", 0])
             .unwrap();
-        let _newer_observation =
-            reference_validation::Stamp::read(&store.inner, connection).unwrap();
-        reference_validation::after_write(&store.inner, connection, true).unwrap();
+        let _newer_observation = audit.stamp(connection).unwrap();
+        audit.after_write(connection, true).unwrap();
     }
     assert!(matches!(
         store.preview_cas_gc(1).await,

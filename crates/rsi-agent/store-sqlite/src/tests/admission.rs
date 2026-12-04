@@ -69,7 +69,15 @@ async fn unhealthy_connections_close_admission_instead_of_being_recycled() {
             );
             if writer {
                 assert!(
-                    store.inner.reference_proof.lock().unwrap().is_some(),
+                    store
+                        .inner
+                        .reference_audit
+                        .get()
+                        .unwrap()
+                        .cached
+                        .lock()
+                        .unwrap()
+                        .is_some(),
                     "condemned writers must skip proof maintenance"
                 );
             }

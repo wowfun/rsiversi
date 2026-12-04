@@ -108,12 +108,13 @@ impl SqliteStore {
         let selected = target.clone();
         let owner = self.inner.clone();
         self.with_writer(move |connection| {
+            let audit = owner.track_references(connection)?;
             let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
             if let Some(receipt)=status(&transaction,&id)? {
                 if receipt.target!=selected { return Err(StoreError::Invalid("CAS collection identity reused".into())); }
                 return Ok(());
             }
-            super::reference_validation::ensure(&owner, &transaction)?;
+            audit.ensure(&owner, &transaction)?;
             cas_ownership::available(&transaction,&selected.object.sha256)?;
             let current=transaction.query_row("SELECT byte_len,generation FROM cas_objects WHERE sha256=?1",[&selected.object.sha256],|row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))).optional().map_err(sql_error)?.ok_or_else(|| StoreError::NotFound(selected.object.sha256.clone()))?;
             if decode_u64("CAS bytes",current.0)?!=selected.object.byte_len || decode_u64("CAS generation",current.1)?!=selected.generation { return Err(StoreError::Invalid("CAS publication changed".into())); }

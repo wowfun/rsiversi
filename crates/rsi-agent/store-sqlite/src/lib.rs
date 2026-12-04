@@ -270,8 +270,7 @@ impl ForkBoundaryCache {
 
 struct StoreInner {
     retirement_started: AtomicBool,
-    reference_proof: Mutex<Option<reference_validation::Proof>>,
-    reference_commits: Arc<AtomicU64>,
+    reference_audit: std::sync::OnceLock<reference_validation::ReferenceAudit>,
     #[cfg(feature = "test-support")]
     purge_admission_fault: Mutex<Option<bool>>,
     #[cfg(feature = "test-support")]
@@ -444,7 +443,7 @@ impl Drop for StoreInner {
                 let drained =
                     session_log::drain_null_operation_reclamations(&mut writer, &self.root)
                         .unwrap_or(0);
-                if sealed > 0 || drained > 0 || self.reference_commits.load(Ordering::Relaxed) > 0 {
+                if sealed > 0 || drained > 0 || writer.total_changes() > 0 {
                     let has_pending_retirements = writer
                         .query_row(
                             "SELECT EXISTS(SELECT 1 FROM purge_operations WHERE complete=0)
@@ -659,14 +658,6 @@ impl SqliteStore {
         let second_reader = open_reader(&database_path)?;
         #[cfg(windows)]
         namespace.sync_all().map_err(io_error)?;
-        let reference_commits = Arc::new(AtomicU64::new(0));
-        let commits = reference_commits.clone();
-        writer_connection
-            .commit_hook(Some(move || {
-                commits.fetch_add(1, Ordering::Relaxed);
-                false
-            }))
-            .map_err(sql_error)?;
         Ok(Self {
             inner: Arc::new(StoreInner {
                 retirement_started: AtomicBool::new(
@@ -678,8 +669,7 @@ impl SqliteStore {
                         )
                         .map_err(sql_error)?,
                 ),
-                reference_proof: Mutex::new(None),
-                reference_commits,
+                reference_audit: std::sync::OnceLock::new(),
                 #[cfg(feature = "test-support")]
                 purge_admission_fault: Mutex::new(None),
                 #[cfg(feature = "test-support")]
@@ -833,10 +823,14 @@ impl SqliteStore {
                     let _admitted = session_log::AdmittedControlObserver::enter(
                         owner.admitted_control_decodes.clone(),
                     );
-                    reference_validation::check_cached(&owner, connection)?;
+                    if let Some(audit) = owner.reference_audit.get() {
+                        audit.check_cached(connection)?;
+                    }
                     let result = operation(connection);
-                    if connection.is_autocommit() {
-                        reference_validation::after_write(&owner, connection, result.is_ok())?;
+                    if connection.is_autocommit()
+                        && let Some(audit) = owner.reference_audit.get()
+                    {
+                        audit.after_write(connection, result.is_ok())?;
                     }
                     result
                 })
