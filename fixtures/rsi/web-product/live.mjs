@@ -168,7 +168,10 @@ try {
   await writeFile(join(report,'message-feedback.json'),JSON.stringify({message_seq:fact.seq, feedback}, null, 2));
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await page.screenshot({path:join(report,'live-conversation.png'),fullPage:true});
-  await page.locator('.rsi-segmented button').nth(1).click();
+  await page.getByRole('tab', {name:'Chat', selected:true}).press('ArrowRight');
+  const trajectory = page.getByRole('tab', {name:'Trajectory', selected:true});
+  assert(await trajectory.evaluate(el => el === document.activeElement));
+  await page.getByRole('tabpanel', {name:'Trajectory'}).waitFor();
   const results = page.locator('.rsi-tool-result');
   const tools = await results.locator('summary').allTextContents();
   assert(tools.length > 0, 'Trajectory must contain a completed tool invocation');

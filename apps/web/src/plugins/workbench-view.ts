@@ -129,6 +129,7 @@ export function mountWorkbenchApp(
   errorBanner.hidden = true;
 
   const transcript = doc.createElement("section");
+  transcript.id = "rsi-conversation-transcript";
   transcript.className = "rsi-transcript";
   transcript.setAttribute("aria-live", "polite");
   transcript.tabIndex = -1;
@@ -641,6 +642,16 @@ export function mountWorkbenchApp(
     }
   };
 
+  const selectViewTab = () => {
+    const { viewMode } = controller.store.getSnapshot();
+    for (const tab of topbar.querySelectorAll<HTMLButtonElement>("[data-view-mode]")) {
+      const selected = tab.dataset.viewMode === viewMode;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      if (selected) transcript.setAttribute("aria-labelledby", tab.id);
+    }
+  };
+
   const renderTopbar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -650,17 +661,44 @@ export function mountWorkbenchApp(
     if (state.activeSessionId) {
       const modeGroup = doc.createElement("div");
       modeGroup.className = "rsi-segmented";
+      modeGroup.setAttribute("role", "tablist");
+      modeGroup.setAttribute("aria-label", t("view.tabs"));
       for (const mode of ["chat", "trajectory"] as const) {
         const btn = doc.createElement("button");
         btn.type = "button";
-        btn.className = state.viewMode === mode ? "rsi-seg-btn is-active" : "rsi-seg-btn";
+        btn.id = `rsi-tab-${mode}`;
+        btn.dataset.viewMode = mode;
+        btn.setAttribute("role", "tab");
+        btn.setAttribute("aria-controls", transcript.id);
+        btn.className = "rsi-seg-btn";
         btn.textContent = t(`view.${mode}`);
         btn.addEventListener("click", () => {
-          controller.store.setState(s => ({ ...s, viewMode: mode }));
+          controller.store.setState(s => s.viewMode === mode ? s : { ...s, viewMode: mode });
         });
         modeGroup.appendChild(btn);
       }
+      modeGroup.onkeydown = event => {
+        let next: Element | null;
+        switch (event.key) {
+          case "ArrowRight": next = doc.activeElement?.nextElementSibling ?? modeGroup.firstElementChild; break;
+          case "ArrowLeft": next = doc.activeElement?.previousElementSibling ?? modeGroup.lastElementChild; break;
+          case "Home": next = modeGroup.firstElementChild; break;
+          case "End": next = modeGroup.lastElementChild; break;
+          default: return;
+        }
+        event.preventDefault();
+        const tab = next as HTMLButtonElement;
+        tab.focus();
+        tab.click();
+      };
       topbar.append(modeGroup);
+      transcript.setAttribute("role", "tabpanel");
+      transcript.tabIndex = 0;
+      selectViewTab();
+    } else {
+      transcript.removeAttribute("role");
+      transcript.removeAttribute("aria-labelledby");
+      transcript.tabIndex = -1;
     }
 
     const dockToggles = doc.createElement("div");
@@ -1566,7 +1604,8 @@ export function mountWorkbenchApp(
     ) {
       renderLeftSidebar();
     }
-    if (sessionChanged || next.viewMode !== prevModel.viewMode) renderTopbar();
+    if (sessionChanged) renderTopbar();
+    else if (next.viewMode !== prevModel.viewMode) selectViewTab();
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) stopBtn.hidden = !next.activeSessionRunning;
     if (next.sandboxMode !== prevModel.sandboxMode) sandboxSelect.value = next.sandboxMode;
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||

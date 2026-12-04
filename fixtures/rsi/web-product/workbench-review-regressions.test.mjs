@@ -677,6 +677,23 @@ window.__E2E__ = {
       return {afterSuggestions, duringUpload};
     });
     assert.deepEqual(focusDuringUpdate, {afterSuggestions:true, duringUpload:true});
+    const exportButton = await page.locator('[data-action="export-markdown"]').elementHandle();
+    await page.locator('.rsi-topbar .rsi-seg-btn').last().click();
+    assert(await page.locator('.rsi-topbar .rsi-seg-btn').last().evaluate(el => el === document.activeElement),
+      'switching conversation views must retain focus on the tab');
+    const viewTabs = page.getByRole('tablist', {name:locale === 'en' ? 'Conversation views' : '会话视图'});
+    const chat = viewTabs.getByRole('tab', {name:locale === 'en' ? 'Chat' : '对话视图'});
+    const trajectory = viewTabs.getByRole('tab', {name:locale === 'en' ? 'Trajectory' : '执行轨迹'});
+    for (const [from, key, to] of [[trajectory, 'ArrowRight', chat], [chat, 'ArrowLeft', trajectory],
+        [trajectory, 'Home', chat], [chat, 'End', trajectory]]) {
+      await from.press(key);
+      assert(await to.evaluate(el => el === document.activeElement && el.tabIndex === 0
+        && el.getAttribute('aria-selected') === 'true'
+        && document.getElementById(el.getAttribute('aria-controls'))?.getAttribute('aria-labelledby') === el.id));
+      assert.equal(await from.getAttribute('tabindex'), '-1');
+    }
+    await chat.click();
+    assert(await exportButton.evaluate(el => el.isConnected), 'view changes must retain the toolbar');
     await prompt.fill('');
     assert.equal(await send.isDisabled(), true);
     await prompt.fill('   ');

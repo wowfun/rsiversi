@@ -39,6 +39,9 @@ have localized accessible names. Send becomes available when the draft has
 text or an attached file. Once
 a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
+Their tab list exposes the current view and labels the transcript panel.
+Left and Right switch views with wraparound. Home and End select the first
+and last views. Switching views keeps focus on the selected tab.
 Receiving a model delta updates the live tail. Settling the attempt replaces
 it with the durable entry in the same store notification.
 Each settled answer offers copy, positive and negative feedback, and a fork

@@ -955,6 +955,25 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   border-color: var(--rsi-danger);
 }
 
+.rsi-topbar [role="tab"] {
+  position: relative;
+  min-height: 35px;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--rsi-text-muted);
+}
+.rsi-topbar [role="tab"]:hover { color: var(--rsi-text); }
+.rsi-topbar [role="tab"][aria-selected="true"] { color: var(--rsi-accent); }
+.rsi-topbar [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
 .rsi-full {
   width: 100%;
   text-align: left;
