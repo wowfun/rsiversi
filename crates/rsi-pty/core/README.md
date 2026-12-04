@@ -16,8 +16,9 @@ Each follower retains at most 2 MiB of live output plus its admitted snapshot.
 The generation admits at most 32 followers; detached shells need no follower
 reservation. Follower reclamation follows the [family lease contract](../README.md).
 Pages coalesce consecutive native chunks into at most 16 KiB of UTF-8 bytes;
-one-byte echoes do not require one remote request each. Reads wait at most 200 ms and permit
-one outstanding reader per attachment. Overflow starts a new snapshot stream
+one-byte echoes do not require one remote request each. Finite reads wait at most
+200 ms. A follower can wait for the next change and holds the attachment's single
+reader permit while waiting. Overflow starts a new snapshot stream
 epoch; neither transcript acknowledgements nor a browser's claimed controller
 state participates in this data path.
 

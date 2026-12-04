@@ -27,9 +27,10 @@ impl Scope {
                 attachment,
                 stream_epoch,
                 cursor,
+                wait_for_output,
             } => Ok(Reply::Output(
                 self.term(&terminal)?
-                    .read(&attachment, stream_epoch, cursor)
+                    .read(&attachment, stream_epoch, cursor, wait_for_output)
                     .await?,
             )),
             Operation::Input {

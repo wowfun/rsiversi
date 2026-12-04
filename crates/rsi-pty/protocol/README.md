@@ -7,7 +7,9 @@ Typed live terminal scope, bounded operation and attachment contracts. Scope
 possession is trusted in-process authority. Product adapters authenticate and
 narrow Session targets before using it. No type here is a durable Session record.
 
-Read cursors count UTF-8 bytes in one attachment stream epoch. Snapshot pages
+Read cursors count UTF-8 bytes in one attachment stream epoch. The optional
+`wait_for_output` flag makes an idle read wait for data, a reset or exit.
+Snapshot pages
 precede live output. Epoch changes reset the cursor and presentation; stale or
 expired output cursors require a fresh snapshot. Input epochs are independent
 controller authority. An input sequence is submitted at most once and its

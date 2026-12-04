@@ -17,10 +17,11 @@ typed grammar. Decoding caps the entire path at 300 bytes, validates each identi
 and requires exact re-encoding, rejecting alternate numeric spellings, escaping,
 extra segments and trailing slashes. HTTP and browser transports share this codec.
 
-A completed ByteReceiver can transfer its allocation into another explicit byte
-budget. It compacts unused capacity and acquires the destination lease before
-releasing the source lease; rejection releases the unfinished transfer. Immutable
-clones and slices then retain the destination lease until their last owner drops.
+A completed ByteReceiver transfers its allocation between budgets by compacting
+unused capacity and acquiring the destination lease before releasing the source
+lease. Rejection releases the unfinished transfer. A separately bounded producer
+can move its existing vector into a reservation covering its full capacity.
+Immutable clones and slices retain the destination lease until their last owner drops.
 
 LocalCompatibilityKey is an opaque 256-bit deployment-selection fence for native
 local transports. The caller owns its derivation and build/launch policy; the

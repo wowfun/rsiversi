@@ -315,7 +315,7 @@ const mockMux = {
     return {};
   },
   subscribe(path, req, handlers) {
-    if (path.includes("session/terminal-output/3/stream")) {
+    if (path.includes("session/terminal-output/4/stream")) {
       queueMicrotask(() => handlers.onEnd?.());
       return () => {};
     }

@@ -45,22 +45,6 @@ fn frames() -> Vec<(Value, Vec<u8>)> {
     frames
 }
 
-fn stream_frames(remote: &Remote, frames: Vec<(Value, Vec<u8>)>) {
-    let messages = frames
-        .into_iter()
-        .map(|(header, bytes)| {
-            let mut item = remote.message(&header);
-            item.binary = (!bytes.is_empty()).then(|| remote.output.copy(&bytes).unwrap());
-            Ok(item)
-        })
-        .collect::<Vec<_>>();
-    remote
-        .replies
-        .lock()
-        .unwrap()
-        .push_back(Ok(ApiOutput::Stream(Box::pin(stream::iter(messages)))));
-}
-
 #[tokio::test]
 async fn remote_live_deltas_reconstruct_snapshots_and_keep_decoder_credits_until_drop() {
     let (remote, client, handle) = fixture().await;

@@ -53,7 +53,7 @@ test("StreamingDiffParser handles cross-64KiB hunk assembly, truncates >256KiB l
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/44/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/45/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -93,7 +93,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const client = new MuxClient();
     await client.connect();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/44/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/45/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -370,28 +370,15 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
       binaryBytes: new Uint8Array(0),
     }),
     subscribe: (path, payload, handlers) => {
-      subRequests.push({ path, payload });
+      subRequests.push({ path, payload, handlers });
       if (path.includes("session/terminal-output")) {
-        queueMicrotask(() => {
-          handlers.onItem?.({
-            target: payload.target,
-            body: {
-              type: "output",
-              value: {
-                terminal: { id: "term-live-1", controller_epoch: 3 },
-                attachment: "att-live-1",
-                stream_epoch: 2,
-                reset: false,
-                cursor: payload.input.operation.cursor,
-                next_cursor: payload.input.operation.cursor + 16,
-                text: "isolated-pty-ok\n",
-              },
-            },
-          });
-          handlers.onEnd?.();
-        });
+        queueMicrotask(() => handlers.onItem({
+          target:payload.target,
+          body: {terminal:{id:"term-live-1"}, attachment:"att-live-1", stream_epoch:2,
+            reset:false, cursor:0, next_cursor:16},
+        }, new Uint8Array(), new TextEncoder().encode("isolated-pty-ok\n")));
       }
-      return () => {};
+      return () => { subRequests.at(-1).stopped = true; };
     },
     call: async (path, payload) => {
       calls.push({ path, payload });
@@ -448,6 +435,9 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   assert.equal(opened, true);
   assert.equal(controller.store.getSnapshot().terminalOutput, "isolated-pty-ok\n");
   assert.equal(subRequests[0]?.payload.input.operation.stream_epoch, 2);
+  await controller.sendTerminalCommand("echo ready\r\n");
+  const sent = calls.find(call => call.path.includes("terminal-input")).payload.input.operation;
+  assert.equal(new TextDecoder().decode(Uint8Array.from(sent.bytes)), "echo ready\r");
 
   await controller.loadDiffReview("card.txt");
   const snap = controller.store.getSnapshot();
@@ -466,6 +456,20 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   const step2 = stripTerminalAnsiChunk(step1.pending, "04hbash-5.3$ isolated-pty-ok · 界\r\n");
   assert.equal(step2.pending, "");
   assert.equal(step2.visible, "bash-5.3$ isolated-pty-ok · 界\n");
+  assert.equal(subRequests.filter(s => s.path.includes("terminal-output")).length, 1);
+  const subscription = subRequests[0];
+  const later = {target:subscription.payload.target, body:{terminal:{id:"term-live-1"}, attachment:"att-live-1",
+    stream_epoch:2, reset:false, cursor:16, next_cursor:19}};
+  subscription.handlers.onItem(later, new Uint8Array(), new TextEncoder().encode("界"));
+  assert.equal(controller.store.getSnapshot().terminalOutput, "isolated-pty-ok\n界");
+  await controller.closeTerminal();
+  fakeMux.call = async () => {
+    throw new MuxCallError("domain", "Domain operation failed: terminal", {
+      code: "terminal", error: {type:"unavailable", message:"persist this Session before opening a terminal"},
+    });
+  };
+  assert.equal(await controller.openTerminal(), false);
+  assert.equal(controller.store.getSnapshot().lastError, "persist this Session before opening a terminal");
 });
 
 test("SlotRegistry isolates multi-instance contributions and invalidates stale action tokens on session switch", () => {

@@ -281,7 +281,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-const SESSION_API = "rsi-session-api/44";
+const SESSION_API = "rsi-session-api/45";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/7";
@@ -612,6 +612,8 @@ function unwrapNullableSessionReply(raw: unknown): Record<string, unknown> | nul
 
 interface ActiveTerminalBinding {
   sessionId: string;
+  headerKey: string;
+  stopObserving?: () => void;
   key: string;
   terminalId: string;
   attachmentId: string;
@@ -620,6 +622,17 @@ interface ActiveTerminalBinding {
   cursor: number;
   sequence: number;
   ansiPending: string;
+}
+
+function terminalErrorMessage(error: unknown): string {
+  if (error instanceof MuxCallError && error.kind === "domain") {
+    const detail = error.detail as { code?: string; error?: { type?: string; message?: string } } | null;
+    if (detail?.code === "terminal") {
+      if (typeof detail.error?.message === "string") return detail.error.message;
+      if (typeof detail.error?.type === "string") return detail.error.type;
+    }
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 interface UncertainSubmission {
@@ -730,6 +743,7 @@ export class WorkbenchController {
         }
         if (activeSessionId) {
           void this.selectSession(activeSessionId, activeHeaderKey);
+          if (this.#terminal?.sessionId === activeSessionId) this.#observeTerminal(this.#terminal);
         }
       }
     });
@@ -1170,10 +1184,14 @@ export class WorkbenchController {
     } else {
       this.#selectionSeq += 1;
       this.#disposeSessionStreams();
+      this.#terminal?.stopObserving?.();
+      this.#terminal = null;
       const draft = this.#selectComposer(`workspace:${ws.id}`);
       this.store.setState(s => ({
         ...s,
         activeSessionId: null,
+        terminalOpen: false,
+        terminalOutput: "",
         draft,
         lastError: draft.error,
         autocompleteSuggestions: [],
@@ -1398,6 +1416,7 @@ export class WorkbenchController {
     this.#toolIntentsByEffect = toolIntentsByEffect;
 
     if (this.#terminal && this.#terminal.sessionId !== sessionId) {
+      this.#terminal.stopObserving?.();
       this.#terminal = null;
     }
 
@@ -2300,7 +2319,9 @@ export class WorkbenchController {
     const key = `term_${randomHex(8)}`;
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
     try {
-      const res = await this.mux.call<Record<string, unknown>>(
+      const { body } = await this.mux.call<{
+        body: {type: "attached"; value: {id: string; stream_epoch: number; terminal: {id: string; controller_epoch: number}}};
+      }>(
         `/api/v2/${SESSION_API}/session/terminal/3/mutation`,
         {
           target,
@@ -2311,131 +2332,86 @@ export class WorkbenchController {
           },
         },
       );
-      const unwrapped = ((res as { Ok?: unknown })?.Ok ?? res ?? {}) as Record<string, unknown>;
-      const body = (unwrapped?.body ?? unwrapped) as Record<string, unknown>;
-      const attached = (
-        body.type === "attached" && body.value && typeof body.value === "object"
-          ? body.value
-          : body.attached ?? body
-      ) as Record<string, unknown>;
-      const terminalObj = (attached.terminal ?? {}) as Record<string, unknown>;
-      const terminalId = String(terminalObj.id ?? "");
-      const attachmentId = String(attached.id ?? "");
-      if (!terminalId || !attachmentId) {
+      const attached = body?.value;
+      if (body?.type !== "attached" || !attached?.id || !attached.terminal?.id ||
+          !Number.isSafeInteger(attached.stream_epoch) || attached.stream_epoch < 1 ||
+          !Number.isSafeInteger(attached.terminal.controller_epoch) || attached.terminal.controller_epoch < 1) {
         throw new Error("PTY terminal attachment missing live coordinates");
       }
-      this.#terminal = {
+      if (this.store.getSnapshot().activeSessionId !== activeSessionId || this.#terminal) {
+        await this.#closeTerminalKey(target, key);
+        return this.#terminal?.sessionId === activeSessionId;
+      }
+      const binding: ActiveTerminalBinding = {
         sessionId: activeSessionId,
+        headerKey: activeHeaderKey,
         key,
-        terminalId,
-        attachmentId,
-        epoch: Number(attached.epoch ?? terminalObj.controller_epoch ?? 1),
-        streamEpoch: Number(attached.stream_epoch ?? terminalObj.stream_epoch ?? 1),
+        terminalId: attached.terminal.id,
+        attachmentId: attached.id,
+        epoch: attached.terminal.controller_epoch,
+        streamEpoch: attached.stream_epoch,
         cursor: 0,
         sequence: 1,
         ansiPending: "",
       };
-      this.store.setState(s => ({ ...s, terminalOpen: true }));
-      await this.readTerminalOutputOnce();
+      this.#terminal = binding;
+      this.store.setState(s => ({ ...s, terminalOpen: true, terminalOutput: "" }));
+      this.#observeTerminal(binding);
       return true;
     } catch (err) {
       this.store.setState(s => ({
         ...s,
-        lastError: String(err instanceof Error ? err.message : err),
+        lastError: terminalErrorMessage(err),
       }));
       return false;
     }
   }
 
-  async readTerminalOutputOnce(): Promise<string> {
-    const binding = this.#terminal;
-    const { activeHeaderKey } = this.store.getSnapshot();
-    if (!binding || !activeHeaderKey || !this.mux.connected) return "";
-    const target = { session_id: binding.sessionId, header_key: activeHeaderKey };
-    const page = await new Promise<Record<string, unknown> | null>(resolve => {
-      let settled = false;
-      let captured: Record<string, unknown> | null = null;
-      this.mux.subscribe<Record<string, unknown>>(
-        `/api/v2/${SESSION_API}/session/terminal-output/3/stream`,
-        {
-          target,
-          input: {
-            type: "operate",
-            operation: {
-              type: "read",
-              terminal: binding.terminalId,
-              attachment: binding.attachmentId,
-              stream_epoch: binding.streamEpoch,
-              cursor: binding.cursor,
-            },
-          },
+  #observeTerminal(binding: ActiveTerminalBinding): void {
+    const target = { session_id: binding.sessionId, header_key: binding.headerKey };
+    const decoder = new TextDecoder("utf-8", {fatal:true});
+    type Page = {
+      target: typeof target;
+      body: { terminal: {id: string}; attachment: string; cursor: number; next_cursor: number; stream_epoch: number; reset: boolean };
+    };
+    binding.stopObserving = this.mux.subscribe<Page>(
+      `/api/v2/${SESSION_API}/session/terminal-output/4/stream`,
+      {
+        target,
+        input: { type: "operate", operation: {
+          type: "read", terminal: binding.terminalId, attachment: binding.attachmentId,
+          stream_epoch: binding.streamEpoch, cursor: binding.cursor, wait_for_output: true,
+        } },
+      },
+      {
+        onItem: (page, _json, bytes) => {
+          if (this.#terminal !== binding) return;
+          const output = page.body;
+          if (page.target.session_id !== binding.sessionId || page.target.header_key !== binding.headerKey ||
+              output.terminal.id !== binding.terminalId || output.attachment !== binding.attachmentId ||
+              !Number.isSafeInteger(output.next_cursor) || !Number.isSafeInteger(output.stream_epoch) ||
+              (output.reset ? output.stream_epoch <= binding.streamEpoch || output.cursor !== 0 :
+                output.stream_epoch !== binding.streamEpoch || output.cursor !== binding.cursor) ||
+              output.next_cursor - output.cursor !== bytes.length) {
+            throw new Error("Invalid terminal output coordinates");
+          }
+          const stripped = stripTerminalAnsiChunk(output.reset ? "" : binding.ansiPending, decoder.decode(bytes));
+          binding.ansiPending = stripped.pending;
+          binding.cursor = output.next_cursor;
+          binding.streamEpoch = output.stream_epoch;
+          if (stripped.visible || output.reset) {
+            this.store.setState(s => ({
+              ...s, terminalOutput: ((output.reset ? "" : s.terminalOutput) + stripped.visible).slice(-65_536),
+            }));
+          }
         },
-        {
-          onItem: item => {
-            if (!captured) {
-              const unwrapped = ((item as { Ok?: unknown })?.Ok ?? item) as Record<string, unknown>;
-              captured = (unwrapped?.body ?? unwrapped) as Record<string, unknown>;
-            }
-          },
-          onError: () => {
-            if (!settled) {
-              settled = true;
-              resolve(captured);
-            }
-          },
-          onEnd: () => {
-            if (!settled) {
-              settled = true;
-              resolve(captured);
-            }
-          },
+        onError: error => {
+          if (this.#terminal === binding) {
+            this.store.setState(s => ({ ...s, lastError: terminalErrorMessage(error) }));
+          }
         },
-      );
-    });
-    if (!page) return "";
-    const output = (
-      page.type === "output" && page.value && typeof page.value === "object"
-        ? page.value
-        : page.output ?? page
-    ) as Record<string, unknown>;
-    if (typeof output.stream_epoch === "number" && output.stream_epoch > 0) {
-      binding.streamEpoch = output.stream_epoch;
-    }
-    const chunkText =
-      typeof output.text === "string"
-        ? output.text
-        : typeof output.data === "string"
-          ? output.data
-          : Array.isArray(output.bytes)
-            ? utf8Decoder.decode(new Uint8Array((output.bytes as number[]).map(n => Number(n) & 0xff)))
-            : "";
-    if (typeof output.next_cursor === "number") {
-      binding.cursor = output.next_cursor;
-    } else if (chunkText) {
-      binding.cursor += utf8Encoder.encode(chunkText).byteLength;
-    }
-    if (output.reset === true) {
-      binding.ansiPending = "";
-      const stripped = stripTerminalAnsiChunk("", chunkText);
-      binding.ansiPending = stripped.pending;
-      this.store.setState(s => ({
-        ...s,
-        terminalOutput: stripped.visible.slice(-65_536),
-      }));
-      return stripped.visible;
-    }
-    if (chunkText) {
-      const stripped = stripTerminalAnsiChunk(binding.ansiPending, chunkText);
-      binding.ansiPending = stripped.pending;
-      if (stripped.visible) {
-        this.store.setState(s => ({
-          ...s,
-          terminalOutput: (s.terminalOutput + stripped.visible).slice(-65_536),
-        }));
-      }
-      return stripped.visible;
-    }
-    return "";
+      },
+    );
   }
 
   async sendTerminalCommand(commandLine: string): Promise<void> {
@@ -2444,11 +2420,9 @@ export class WorkbenchController {
       if (!opened) return;
     }
     const binding = this.#terminal;
-    const { activeHeaderKey } = this.store.getSnapshot();
-    if (!binding || !activeHeaderKey) return;
-    const target = { session_id: binding.sessionId, header_key: activeHeaderKey };
-    const normalized = commandLine.endsWith("\n") ? commandLine : `${commandLine}\n`;
-    const bytes = Array.from(utf8Encoder.encode(normalized));
+    if (!binding) return;
+    const target = { session_id: binding.sessionId, header_key: binding.headerKey };
+    const bytes = Array.from(utf8Encoder.encode(commandLine.replace(/\r?\n$|\r$/, "") + "\r"));
     const seq = binding.sequence++;
 
     try {
@@ -2466,29 +2440,26 @@ export class WorkbenchController {
           },
         },
       });
-      for (let attempt = 0; attempt < 15; attempt += 1) {
-        const read = await this.readTerminalOutputOnce();
-        if (read.length > 0 && attempt >= 1) break;
-        await new Promise(r => setTimeout(r, 40));
-      }
     } catch (err) {
       this.store.setState(s => ({
         ...s,
-        lastError: String(err instanceof Error ? err.message : err),
+        lastError: terminalErrorMessage(err),
       }));
     }
   }
 
   async closeTerminal(): Promise<void> {
     const binding = this.#terminal;
-    const { activeHeaderKey } = this.store.getSnapshot();
+    binding?.stopObserving?.();
     this.#terminal = null;
     this.store.setState(s => ({ ...s, terminalOpen: false }));
-    if (!binding || !activeHeaderKey) return;
+    if (binding) await this.#closeTerminalKey({session_id:binding.sessionId, header_key:binding.headerKey}, binding.key);
+  }
+
+  async #closeTerminalKey(target: {session_id: string; header_key: string}, key: string): Promise<void> {
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/terminal/3/mutation`, {
-        target: { session_id: binding.sessionId, header_key: activeHeaderKey },
-        input: { type: "close_key", key: binding.key },
+        target, input: {type:"close_key", key},
       });
     } catch {
       // Best-effort close on session/dock teardown.
@@ -3105,6 +3076,8 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    this.#terminal?.stopObserving?.();
+    this.#terminal = null;
     const token = this.#activeDesktopExportToken;
     this.#activeDesktopExportToken = null;
     if (token && this.#bridge) {

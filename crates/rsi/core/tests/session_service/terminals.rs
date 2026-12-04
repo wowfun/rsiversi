@@ -36,6 +36,7 @@ async fn output(handle: &Arc<dyn SessionHandle>, attachment: &Attachment, needle
                         attachment: attachment.id.clone(),
                         stream_epoch: epoch,
                         cursor,
+                        wait_for_output: false,
                     },
                 })
                 .await

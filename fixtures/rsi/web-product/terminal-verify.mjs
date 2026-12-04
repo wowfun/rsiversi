@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
+import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
 import { startService, waitUntil } from './service.mjs';
 import {
   connectWithDeviceReceipt,
   disconnectBrowser,
   isSessionSettled,
   launchBrowserOptions,
+  protocols,
   registerWorkspace,
+  rsiApi,
   waitForWorkbench,
 } from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
@@ -26,12 +29,36 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   const browser = await engine.launch(launchBrowserOptions());
   let service, context, page;
   const errors = [];
+  const terminal = {subscriptions:0, pages:0, binaryBytes:0};
   try {
     service = await startService({ binary, assets, report: directory });
     context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
     page.on('pageerror', error => errors.push(error.message));
+    page.on('websocket', socket => {
+      let outputId;
+      socket.on('framesent', ({payload}) => {
+        if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.OpenCall) return;
+        const frame = decodeMuxFrame(payload);
+        const path = JSON.parse(Buffer.from(frame.jsonBytes).toString()).path;
+        if (path.endsWith('/session/terminal-output/4/stream')) {
+          outputId = frame.muxId;
+          terminal.subscriptions++;
+        }
+      });
+      socket.on('framereceived', ({payload}) => {
+        if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.StreamItem) return;
+        const frame = decodeMuxFrame(payload);
+        if (frame.muxId !== outputId) return;
+        const {body} = JSON.parse(Buffer.from(frame.jsonBytes).toString());
+        if (Object.hasOwn(body, 'text') || body.next_cursor - body.cursor !== frame.binaryBytes.length) {
+          errors.push('terminal frame did not carry the exact output bytes');
+        }
+        terminal.pages++;
+        terminal.binaryBytes += frame.binaryBytes.length;
+      });
+    });
     await page.addInitScript(() => {
       window.terminalStyleViolations = [];
       document.addEventListener('securitypolicyviolation', event => {
@@ -45,33 +72,36 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const ws = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator('select[aria-label="Workspace"]').selectOption(ws.id);
-
-    // Publish the isolated terminal Session first (PTY creation requires a persisted Session),
-    // then verify all terminal operations run strictly through the mounted UI without invoking the model.
-    await page.locator('button[data-action="new-session"]').click();
-    const activeItem = page.locator('.rsi-session-item.is-active');
-    await activeItem.waitFor({ state: 'visible' });
-    const sessionId = await activeItem.getAttribute('data-session-id');
-    assert(sessionId, 'expected active session id');
-
-    await page.locator('textarea[name="prompt"]').fill('Publish the isolated terminal Session');
-    await page.locator('button[data-action="send-prompt"]').click();
-    await waitUntil(
-      async () =>
-        (await isSessionSettled(page, sessionId)) &&
-        (await page.locator('.rsi-entry-assistant').first().textContent().catch(() => '')).includes(
-          'Publish the isolated terminal Session',
-        ),
-      'isolated terminal Session publication',
-    );
-
-    const requestsBefore = service.provider.requests.length;
+    const sessionId = 'sess_terminal_fixture';
+    const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1,
+      'mutation', {workspace_id: ws.id, fresh: sessionId, agent_preset_id: null});
+    assert.equal(opened.status, 200);
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.locator(`[data-session-id="${sessionId}"]`).click();
 
     await page.locator('button[data-dock-tab="terminal"]').click();
-    await page.locator('button[data-action="close-terminal"]').waitFor({ state: 'visible' });
+    const closeTerminal = page.locator('button[data-action="close-terminal"]');
+    const errorBanner = page.locator('.rsi-error-banner:visible');
+    await errorBanner.getByText('persist this Session before opening a terminal', {exact:true}).waitFor();
+    await errorBanner.getByRole('button').click();
+    assert.equal(service.provider.requests.length, 0);
 
-    await page.locator('input[name="terminal-command"]').fill("printf 'isolated-pty-ok\\n'");
+    const prompt = 'Publish the isolated terminal Session';
+    await page.locator('textarea[name="prompt"]').fill(prompt);
+    await page.locator('[data-action="send-prompt"]').click();
+    await page.locator('.rsi-entry-assistant').filter({hasText:prompt}).waitFor();
+    await waitUntil(() => isSessionSettled(page, sessionId), 'terminal session publication');
+    const setupRequests = service.provider.requests.length;
+    assert.equal(setupRequests, 1);
+    await page.locator('button[data-action="open-terminal"]').click();
+    await closeTerminal.or(errorBanner).first().waitFor();
+    if (await errorBanner.isVisible()) throw Error(await errorBanner.innerText());
+
+    const command = process.platform === 'win32'
+      ? "Write-Output ('isolated-' + 'pty-ok')"
+      : "printf '%s%s\\n' 'isolated-' 'pty-ok'";
+    await page.locator('input[name="terminal-command"]').fill(command);
     await page.locator('.rsi-terminal-form button[type="submit"]').click();
 
     await waitUntil(async () => {
@@ -79,22 +109,23 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       return out.includes('isolated-pty-ok');
     }, 'rendered terminal output');
 
-    // Keep terminal open for the visual screenshot before verifying clean teardown!
     await page.screenshot({ path: join(directory, 'terminal.png') });
 
     await page.locator('button[data-action="close-terminal"]').click();
     await page.locator('button[data-action="open-terminal"]').waitFor({ state: 'visible' });
 
-    assert.equal(service.provider.requests.length, requestsBefore, 'terminal operation must not invoke the model');
+    assert.equal(service.provider.requests.length, setupRequests, 'terminal operation must not invoke the model');
     assert.deepEqual(await page.evaluate(() => window.terminalStyleViolations), [], 'terminal blocked by product CSP');
     await disconnectBrowser(page);
     assert.deepEqual(errors, []);
+    assert.equal(terminal.subscriptions, 1);
+    assert(terminal.binaryBytes > 0);
     await writeFile(
       join(directory, 'result.json'),
-      JSON.stringify({ status: 'passed', browser: browser.version(), terminal_model_requests: 0 }, null, 2),
+      JSON.stringify({ status: 'passed', browser: browser.version(), terminal_model_requests: 0, terminal }, null, 2),
     );
   } catch (error) {
-    await recordTaskFailure(page, directory, { error: String(error), errors });
+    await recordTaskFailure(page, directory, { error: String(error), errors, terminal });
     throw error;
   } finally {
     await context?.close().catch(() => {});

@@ -78,6 +78,22 @@ struct Remote {
     gates: Mutex<VecDeque<Arc<Gate>>>,
 }
 
+fn stream_frames(remote: &Remote, frames: Vec<(Value, Vec<u8>)>) {
+    let messages = frames
+        .into_iter()
+        .map(|(header, bytes)| {
+            let mut item = remote.message(&header);
+            item.binary = (!bytes.is_empty()).then(|| remote.output.copy(&bytes).unwrap());
+            Ok(item)
+        })
+        .collect::<Vec<_>>();
+    remote
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Ok(ApiOutput::Stream(Box::pin(stream::iter(messages)))));
+}
+
 #[derive(Debug)]
 struct Gate {
     entered: tokio::sync::Semaphore,
@@ -765,6 +781,7 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
             attachment: "view".into(),
             stream_epoch: 1,
             cursor: 0,
+            wait_for_output: false,
         },
     };
     let reply = Reply::Output(OutputPage {
@@ -790,10 +807,16 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
         session_id: header().session_id().clone(),
         header_key: header().fingerprint().unwrap(),
     };
-    remote.stream(&[json!(HandleReply {
+    let mut metadata = json!(&reply)["value"].clone();
+    let text = metadata.as_object_mut().unwrap().remove("text").unwrap();
+    let frame = json!(HandleReply {
         target: target.clone(),
-        body: reply.clone()
-    })]);
+        body: &metadata
+    });
+    stream_frames(
+        &remote,
+        vec![(frame.clone(), text.as_str().unwrap().as_bytes().to_vec())],
+    );
     assert_eq!(handle.terminal(request.clone()).await.unwrap(), reply);
     assert_eq!(
         remote.requests.lock().unwrap().last().unwrap().0.class,
@@ -806,6 +829,10 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
         handle.terminal(request.clone()).await,
         Err(SessionError::Terminal(PtyError::Unavailable(_)))
     ));
+    stream_frames(&remote, vec![(frame.clone(), vec![0xff; 3])]);
+    assert!(handle.terminal(request.clone()).await.is_err());
+    stream_frames(&remote, vec![(frame, vec![b'x'])]);
+    assert!(handle.terminal(request.clone()).await.is_err());
     remote.stream(&[]);
     assert!(handle.terminal(request.clone()).await.is_err());
     remote.stream(&[json!(HandleReply {
@@ -813,7 +840,7 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
             header_key: "a".repeat(64),
             ..target
         },
-        body: reply
+        body: metadata
     })]);
     assert!(handle.terminal(request).await.is_err());
     assert_eq!(remote.output.used(), 0);

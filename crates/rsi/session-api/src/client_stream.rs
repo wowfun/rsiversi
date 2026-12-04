@@ -47,7 +47,12 @@ fn decode<T: DeserializeOwned>(
     operation: Operation,
     message: &ApiMessage,
 ) -> rsi_session_protocol::Result<T> {
-    if message.binary.is_some() && operation != Operation::ModelObserve {
+    if message.binary.is_some()
+        && !matches!(
+            operation,
+            Operation::ModelObserve | Operation::TerminalOutput
+        )
+    {
         return Err(client::malformed(operation));
     }
     let reply: HandleReply<T> = serde_json::from_slice(message.json.as_bytes())
@@ -125,7 +130,30 @@ pub(super) async fn terminal_output(
         .await
         .ok_or_else(|| client::malformed(operation))?
         .map_err(|error| stream_error(operation, error))?;
-    decode(&target, operation, &message)
+    let page: wire::TerminalPage = decode(&target, operation, &message)?;
+    let bytes = message
+        .binary
+        .as_ref()
+        .map_or(&[][..], |data| data.as_bytes());
+    if bytes.len() > rsi_session_protocol::terminal::MAXIMUM_OUTPUT_PAGE_BYTES
+        || page.next_cursor.checked_sub(page.cursor) != Some(bytes.len() as u64)
+    {
+        return Err(client::malformed(operation));
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| client::malformed(operation))?
+        .to_owned();
+    Ok(rsi_session_protocol::terminal::Reply::Output(
+        rsi_session_protocol::terminal::OutputPage {
+            terminal: page.terminal,
+            attachment: page.attachment,
+            stream_epoch: page.stream_epoch,
+            reset: page.reset,
+            cursor: page.cursor,
+            next_cursor: page.next_cursor,
+            text,
+        },
+    ))
 }
 
 pub(super) async fn background_output(

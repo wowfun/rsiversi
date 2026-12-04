@@ -195,36 +195,59 @@ async fn terminal_output(
     budget: rsi_api_protocol::ByteBudget,
     maximum: usize,
 ) -> rsi_api_protocol::Result<ApiOutput> {
-    let request: HandleRequest<rsi_session_protocol::terminal::Request> =
-        serde_json::from_slice(input.as_bytes())
-            .map_err(|_| ApiError::Invalid("invalid terminal output request".into()))?;
-    let result = async {
-        request.input.validate()?;
-        if !request.input.is_output() {
-            return Err(rsi_session_protocol::SessionError::Invalid(
-                "terminal output accepts only reads".into(),
-            ));
-        }
-        handle(service, &request.target)
-            .await?
-            .terminal(request.input)
-            .await
+    use rsi_session_protocol::terminal::{Operation as PtyOperation, Phase, Reply, Request};
+    let request: HandleRequest<Request> = serde_json::from_slice(input.as_bytes())
+        .map_err(|_| ApiError::Invalid("invalid terminal output request".into()))?;
+    if let Err(failure) = wire::domain(request.input.validate().map_err(Into::into))? {
+        return Err(ApiError::Domain(budget.encode(&failure, maximum)?));
     }
-    .await;
-    let body = match wire::domain(result)? {
-        Ok(body) => body,
+    let Request::Operate {
+        operation:
+            PtyOperation::Read {
+                terminal,
+                attachment,
+                mut cursor,
+                mut stream_epoch,
+                mut wait_for_output,
+            },
+    } = request.input
+    else {
+        return Err(ApiError::Invalid(
+            "terminal output accepts only reads".into(),
+        ));
+    };
+    let owner = match wire::domain(handle(service, &request.target).await)? {
+        Ok(owner) => owner,
         Err(failure) => return Err(ApiError::Domain(budget.encode(&failure, maximum)?)),
     };
-    let json = budget.encode(
-        &HandleReply {
-            target: request.target,
-            body,
-        },
-        maximum,
-    )?;
-    Ok(ApiOutput::Stream(Box::pin(futures_util::stream::once(
-        async move { Ok(ApiMessage { json, binary: None }) },
-    ))))
+    Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
+        loop {
+            let read = Request::Operate { operation: PtyOperation::Read {
+                terminal: terminal.clone(), attachment: attachment.clone(), stream_epoch, cursor, wait_for_output
+            }};
+            let page = match wire::domain(owner.terminal(read).await)? {
+                Ok(Reply::Output(page)) => page,
+                Ok(_) => Err(ApiError::Backend("invalid terminal output reply".into()))?,
+                Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))?,
+            };
+            let done = page.text.is_empty() && !matches!(page.terminal.phase, Phase::Running);
+            cursor = page.next_cursor;
+            stream_epoch = page.stream_epoch;
+            wait_for_output = true;
+            let binary = if page.text.is_empty() {
+                None
+            } else {
+                Some(budget.reserve(page.text.capacity())?.retain_vec(page.text.into_bytes())?)
+            };
+            let body = wire::TerminalPage {
+                terminal: page.terminal, attachment: page.attachment, stream_epoch, reset: page.reset,
+                cursor: page.cursor, next_cursor: cursor,
+            };
+            let json = budget.encode(&HandleReply { target: &request.target, body }, maximum)?;
+            yield ApiMessage { json, binary };
+            if done { break; }
+        }
+    })))
 }
 async fn goal(
     service: &dyn SessionService,

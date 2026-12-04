@@ -286,7 +286,6 @@ impl LocalSessionHandle {
     }
     pub(super) async fn terminal_request(&self, request: Request) -> Result<Reply> {
         let admission = self.admit_mutation()?;
-        let activity = self.begin_activity()?;
         request.validate()?;
         if self.projection_stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
@@ -295,6 +294,15 @@ impl LocalSessionHandle {
             .terminals
             .as_ref()
             .ok_or_else(|| unavailable("terminal provider is absent"))?;
+        if let Request::Operate {
+            operation: operation @ Operation::Read { .. },
+        } = request
+        {
+            return self
+                .read_until_retired(terminals.operate(&self.session_id, operation, None))
+                .await;
+        }
+        let activity = self.begin_activity()?;
         let (key, create) = match request {
             Request::Create { key, size } => {
                 let header = self.header_snapshot().await?;

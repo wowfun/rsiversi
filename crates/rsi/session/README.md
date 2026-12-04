@@ -366,8 +366,10 @@ before Kernel submission. Validation neither clones the replacement payload nor
 converts it through an intermediate wire representation; committed retries still
 resolve their receipt before reading media or workspace state.
 
-Terminal creation resolves one execution lease for the authenticated caller,
-verifies the durable workspace through that lease, and freezes the terminal
+Output observation retains the terminal caller's admission. Session retirement
+or projection shutdown cancels an idle read. Terminal creation resolves one
+execution lease for the authenticated caller, verifies the durable workspace
+through that lease, and freezes the terminal
 program/environment and restricted plan. Remote shells use the target's
 `terminal` selector; native-only embeddings retain their explicit Local path.
 The retained scope is Session-owned. Each input and resize selects the current

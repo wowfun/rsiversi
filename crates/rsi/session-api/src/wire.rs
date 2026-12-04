@@ -361,7 +361,7 @@ impl Operation {
     #[allow(clippy::match_same_arms)]
     const fn version(self) -> u16 {
         match self {
-            Self::Cancel => 4,
+            Self::Cancel | Self::TerminalOutput => 4,
             Self::Create => 12,
             Self::SurfaceObserve | Self::ModelObserve => 3,
             Self::Recent => 11,
@@ -370,7 +370,6 @@ impl Operation {
             Self::ExecuteCommand
             | Self::MessageStatus
             | Self::Terminal
-            | Self::TerminalOutput
             | Self::Jobs
             | Self::MutateQueue
             | Self::Projections
@@ -402,9 +401,19 @@ pub(crate) struct HandleRequest<T> {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct HandleReply<T> {
-    pub target: Target,
+pub(crate) struct HandleReply<T, Address = Target> {
+    pub target: Address,
     pub body: T,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TerminalPage {
+    pub terminal: rsi_session_protocol::terminal::Terminal,
+    pub attachment: String,
+    pub stream_epoch: u64,
+    pub reset: bool,
+    pub cursor: u64,
+    pub next_cursor: u64,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -736,7 +745,7 @@ mod terminal_admission_tests {
         let spec = Operation::TerminalOutput.spec();
         assert_eq!(spec.class, OperationClass::Subscription);
         assert_eq!(spec.effect, OperationEffect::Read);
-        assert_eq!(spec.id.version(), 3);
+        assert_eq!(spec.id.version(), 4);
         assert_eq!(Operation::Terminal.spec().id.version(), 3);
     }
 }

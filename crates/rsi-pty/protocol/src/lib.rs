@@ -177,6 +177,8 @@ pub enum Operation {
         attachment: String,
         stream_epoch: u64,
         cursor: u64,
+        #[serde(default)]
+        wait_for_output: bool,
     },
     Input {
         terminal: String,
@@ -447,6 +449,7 @@ mod tests {
                 attachment: "view".into(),
                 stream_epoch: 0,
                 cursor: 0,
+                wait_for_output: false,
             },
             Operation::Input {
                 terminal: "pty".into(),
@@ -497,7 +500,8 @@ mod tests {
                 terminal: "pty".into(),
                 attachment: "view".into(),
                 stream_epoch: 1,
-                cursor: 0
+                cursor: 0,
+                wait_for_output: false,
             }
             .validate()
             .is_ok()

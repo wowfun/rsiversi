@@ -234,10 +234,10 @@ impl ByteReservation {
             None,
         ))
     }
-    /// Retains an allocation made after acquiring this reservation, without copying.
+    /// Moves a bounded allocation into this reservation without copying.
     ///
-    /// The caller must reserve before allocating; capacity, including unused space,
-    /// must fit the reservation and remains charged until the last owner drops.
+    /// Reserve before allocating a new buffer or before taking ownership from
+    /// another bounded producer. Its full capacity remains charged until the last owner drops.
     pub fn retain_vec(mut self, data: Vec<u8>) -> Result<RetainedBytes> {
         self.shrink(data.capacity())?;
         let capacity = data.capacity();

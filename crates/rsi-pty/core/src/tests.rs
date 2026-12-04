@@ -330,15 +330,41 @@ async fn cancelled_waiter_keeps_one_write_and_exact_receipt_no_replay() {
     scope.retire().await.unwrap();
 }
 #[tokio::test]
+async fn idle_observer_keeps_its_attachment_and_wakes_on_output() {
+    let (scope, term, _) = fixture();
+    let first = term.read("writer", 1, 0, false).await.unwrap();
+    let mut next = Box::pin(term.read("writer", first.stream_epoch, first.next_cursor, true));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), &mut next)
+            .await
+            .is_err()
+    );
+    {
+        let mut state = lock(&term.inner);
+        let now = std::time::Instant::now();
+        state.followers.get_mut("writer").unwrap().last_read = now - FOLLOWER_IDLE;
+        state.reclaim_followers(now);
+        assert!(state.followers.contains_key("writer"));
+    }
+    term.feed("later 界".as_bytes()).unwrap();
+    let page = next.await.unwrap();
+    assert_eq!(page.text, "later 界");
+    assert_eq!(page.cursor, first.next_cursor);
+    scope.retire().await.unwrap();
+}
+#[tokio::test]
 async fn slow_follower_resets_to_bounded_unicode_screen_and_queue_accounts_tiny_chunks() {
     let (scope, term, _) = fixture();
-    let initial = term.read("writer", 1, 0).await.unwrap();
+    let initial = term.read("writer", 1, 0, false).await.unwrap();
     // One-byte writes also charge their retained allocation/queue metadata.
     for _ in 0..50_000 {
         term.feed(b"x").unwrap();
     }
     term.feed("\x1b[2J\x1b[H界e\u{301}".as_bytes()).unwrap();
-    let page = term.read("writer", 1, initial.next_cursor).await.unwrap();
+    let page = term
+        .read("writer", 1, initial.next_cursor, false)
+        .await
+        .unwrap();
     assert!(page.reset);
     assert_eq!(page.cursor, 0);
     assert_eq!(page.stream_epoch, 2);
@@ -428,14 +454,20 @@ async fn maximum_styled_screen_snapshot_stays_within_preallocation_bound() {
 #[tokio::test]
 async fn output_page_coalesces_small_native_chunks_without_splitting_utf8() {
     let (scope, term, _) = fixture();
-    let initial = term.read("writer", 1, 0).await.unwrap();
+    let initial = term.read("writer", 1, 0, false).await.unwrap();
     for _ in 0..8193 {
         term.feed("界".as_bytes()).unwrap();
     }
-    let page = term.read("writer", 1, initial.next_cursor).await.unwrap();
+    let page = term
+        .read("writer", 1, initial.next_cursor, false)
+        .await
+        .unwrap();
     assert_eq!(page.text.len(), 16383);
     assert_eq!(page.text, "界".repeat(5461));
-    let rest = term.read("writer", 1, page.next_cursor).await.unwrap();
+    let rest = term
+        .read("writer", 1, page.next_cursor, false)
+        .await
+        .unwrap();
     assert_eq!(rest.text, "界".repeat(2732));
     scope.retire().await.unwrap();
 }
@@ -720,7 +752,7 @@ async fn exhausted_snapshot_budget_still_allows_refresh_and_resize() {
     for _ in 0..40 {
         term.feed(&vec![b'x'; 65536]).unwrap();
     }
-    let page = term.read("writer", 2, cursor).await.unwrap();
+    let page = term.read("writer", 2, cursor, false).await.unwrap();
     assert!(page.reset);
     assert!(!page.text.is_empty());
     term.resize("writer", 1, size, None).await.unwrap();
@@ -735,7 +767,12 @@ async fn exhausted_snapshot_budget_still_allows_refresh_and_resize() {
     for _ in 0..40 {
         term.feed(&vec![b'y'; 65536]).unwrap();
     }
-    assert!(term.read("writer", epoch, cursor).await.unwrap().reset);
+    assert!(
+        term.read("writer", epoch, cursor, false)
+            .await
+            .unwrap()
+            .reset
+    );
     term.resize("writer", 1, size, None).await.unwrap();
     assert_eq!(term.shared.snapshots.available_permits(), 0);
     drop(remaining);
@@ -931,7 +968,7 @@ async fn abandoned_followers_release_capacity_and_authority_without_killing_the_
         follower.last_read = expired;
     }
     // This one remains live even when the rest of the client's followers disappear.
-    term.read("writer", 1, 0).await.unwrap();
+    term.read("writer", 1, 0, false).await.unwrap();
     let next = term.attach().unwrap();
     assert_eq!(lock(&term.inner).followers.len(), 2);
     assert_eq!(next.terminal.controller.as_deref(), Some("writer"));
@@ -1155,12 +1192,15 @@ async fn unattended_terminal_skips_follower_delivery_and_snapshots_on_later_atta
     term.feed("hello 界\r\n".as_bytes()).unwrap();
     term.feed(&[0xff]).unwrap();
     let attached = term.attach().unwrap();
-    let page = term.read(&attached.id, 1, 0).await.unwrap();
+    let page = term.read(&attached.id, 1, 0, false).await.unwrap();
     let mut restored = vt100::Parser::new(24, 80, 0);
     restored.process(page.text.as_bytes());
     assert!(restored.screen().contents().contains("hello 界"));
     term.feed(b"live-after").unwrap();
-    let live = term.read(&attached.id, 1, page.next_cursor).await.unwrap();
+    let live = term
+        .read(&attached.id, 1, page.next_cursor, false)
+        .await
+        .unwrap();
     assert_eq!(live.text, "live-after");
     scope.retire().await.unwrap();
 }

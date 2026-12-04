@@ -1,7 +1,7 @@
 //! Authenticated Session operations over generation-owned terminal scopes.
 pub use rsi_pty_protocol::{
-    Attachment, InputReceipt, InputState, MAXIMUM_INPUT_BYTES, Operation, OutputPage, Phase,
-    PtyError, Reply, Size, Terminal,
+    Attachment, InputReceipt, InputState, MAXIMUM_INPUT_BYTES, MAXIMUM_OUTPUT_PAGE_BYTES,
+    Operation, OutputPage, Phase, PtyError, Reply, Size, Terminal,
 };
 use serde::{Deserialize, Serialize};
 /// One live terminal visible under its creator's Session key.
@@ -122,6 +122,7 @@ impl Request {
                             attachment,
                             stream_epoch,
                             cursor,
+                            ..
                         },
                 },
                 Reply::Output(value),
@@ -238,6 +239,7 @@ mod tests {
                 attachment: "writer".into(),
                 stream_epoch: 2,
                 cursor: 7,
+                wait_for_output: false,
             },
         };
         let page = OutputPage {

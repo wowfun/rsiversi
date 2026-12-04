@@ -69,6 +69,10 @@ selector. Changing the right dock also preserves these composer controls.
 
 The terminal pane displays output received from its terminal. Output and
 background task updates preserve the partially typed command, caret and focus.
+When the Host declines a terminal operation, the pane reports its typed reason.
+Submitting a command sends the line followed by the terminal Enter key (CR).
+An open terminal follows output before, during and after command execution.
+Switching sessions or closing the terminal releases its observation.
 
 The Files pane opens the attached workspace and reads directories one page at
 a time. Directories expand in place. Opening a file displays its original text

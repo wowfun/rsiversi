@@ -44,8 +44,9 @@ service generation. Process restart leaves old terminal IDs unavailable.
 Create and attach reclaim followers only when attachment, queue or snapshot
 capacity is exhausted. Per-terminal exhaustion scans only that terminal; shared
 queue or snapshot exhaustion may scan the bounded generation. Followers that
-have not read output for 60 seconds are eligible. Reads renew this lease; abandoned
-clients cannot permanently exhaust attachment capacity. Reclamation releases the snapshot,
+have not read output for 60 seconds are eligible when no read is in progress.
+An attached observer waiting for new output remains active. Disconnecting
+releases its read permit. Reclamation releases the snapshot,
 queue and controller authority without killing the shell or discarding pending
 input receipts. A suspended client may need to reattach and explicitly take control.
 

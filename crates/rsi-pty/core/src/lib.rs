@@ -210,7 +210,8 @@ struct TermState {
 impl TermState {
     fn reclaim_followers(&mut self, now: std::time::Instant) {
         self.followers.retain(|_, follower| {
-            now.saturating_duration_since(follower.last_read) < FOLLOWER_IDLE
+            follower.reading.available_permits() == 0
+                || now.saturating_duration_since(follower.last_read) < FOLLOWER_IDLE
         });
         if self
             .status

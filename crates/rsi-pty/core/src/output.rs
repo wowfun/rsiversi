@@ -296,6 +296,7 @@ impl Term {
         attachment: &str,
         epoch: u64,
         cursor: u64,
+        wait_for_output: bool,
     ) -> Result<OutputPage> {
         let reading = {
             let state = lock(&self.inner);
@@ -309,13 +310,19 @@ impl Term {
         let _permit = reading
             .try_acquire_owned()
             .map_err(|_| PtyError::Capacity)?;
-        let changed = self.changed.notified();
-        let page = self.page(attachment, epoch, cursor)?;
-        if !page.text.is_empty() || page.reset || !matches!(page.terminal.phase, Phase::Running) {
-            return Ok(page);
+        loop {
+            let changed = self.changed.notified();
+            let page = self.page(attachment, epoch, cursor)?;
+            if !page.text.is_empty() || page.reset || !matches!(page.terminal.phase, Phase::Running)
+            {
+                return Ok(page);
+            }
+            if !wait_for_output {
+                let _ = tokio::time::timeout(Duration::from_millis(200), changed).await;
+                return self.page(attachment, epoch, cursor);
+            }
+            changed.await;
         }
-        let _ = tokio::time::timeout(Duration::from_millis(200), changed).await;
-        self.page(attachment, epoch, cursor)
     }
     pub(super) async fn resize(
         self: &Arc<Self>,
