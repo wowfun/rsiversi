@@ -77,8 +77,17 @@ Switching sessions or closing the terminal releases its observation.
 The Files pane opens the attached workspace and reads directories one page at
 a time. Directories expand in place. Opening a file displays its original text
 or image through the Session Files binary read, including files with no Git
-changes. A sandboxed local frame renders the selected content. Closing the pane
-or switching sessions releases its reads and preview.
+changes. A sandboxed local frame renders the selected content. A preview can
+show the same directory tree alongside it. The tree retains its expansion and
+scroll position and marks the selected file. On narrow panes the tree covers
+the preview until a file is selected or the tree is dismissed. Escape returns
+from the tree to the preview. Closing the preview returns focus to the selected
+file. Closing the pane or switching sessions releases its reads and preview.
+
+On desktop, drag the divider at the left edge of the inspector to adjust its
+width. With the divider focused, the Left and Right arrows adjust its width,
+and Home and End select its minimum and maximum. The workbench keeps the width
+for the current window.
 
 Sent user text masks recognized provider tokens, private keys and passwords
 in connection URLs. Each value can be revealed independently. Copy message

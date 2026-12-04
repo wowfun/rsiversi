@@ -26,7 +26,7 @@ try {
     await writeFile(join(config,'settings.json'),JSON.stringify({'rsi.agent':{output_budgets:[{model:{deployment:'live-deepseek',model:process.env.RSI_LIVE_MODEL},max_output_tokens:limits.default_output_reserve_tokens}]}}));
     await writeFile(join(config,'host-profiles/fixture/host.profile.toml'),'format = 1\n');
   }});
-  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:980}});
+  const context=await browser.newContext({ignoreHTTPSErrors:true,locale:'en',viewport:{width:1440,height:980}});
   page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
   let settingsOpened = false;
   const observeStartup = path => {
@@ -118,8 +118,19 @@ try {
   const preview = page.locator('.rsi-file-preview');
   const filePreview = await preview.frameLocator('iframe').locator('pre').textContent({timeout:10000});
   assert.equal(filePreview, bytes.toString());
+  const divider = page.getByRole('separator', {name:'Resize inspector'});
+  await divider.press('End');
+  await preview.getByRole('button', {name:'File navigator'}).click();
+  assert.equal(await fileButton.getAttribute('aria-current'), 'true');
+  const navigatorBounds = await preview.getByRole('navigation').boundingBox();
+  const viewerBounds = await preview.locator('iframe').boundingBox();
+  assert(viewerBounds && navigatorBounds && viewerBounds.x + viewerBounds.width <= navigatorBounds.x);
   await page.screenshot({path:join(report,'live-file.png'),fullPage:true});
-  await preview.getByRole('button').click();
+  await preview.getByRole('button', {name:'Close file preview'}).click();
+  assert.equal(await fileButton.evaluate(el => document.activeElement === el), true);
+  await writeFile(join(report, 'file-navigator.json'), JSON.stringify({
+    file:'milestone.txt', viewer:viewerBounds, navigator:navigatorBounds, focus_restored:true,
+  }, null, 2));
   await page.locator('[data-dock-tab="files"]').click();
   await page.locator('[data-action="search-history"]').click();
   const search = page.locator('dialog.rsi-history-search');

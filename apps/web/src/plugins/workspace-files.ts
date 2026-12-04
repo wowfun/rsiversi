@@ -20,12 +20,14 @@ export function mountWorkspaceFiles(
 ): () => void {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
-  const tree = doc.createElement("div");
+  const tree = doc.createElement("nav");
+  tree.id = "rsi-file-navigator";
+  tree.setAttribute("aria-label", t("files.navigator"));
   const preview = doc.createElement("section");
   preview.className = "rsi-file-preview";
-  preview.hidden = true;
-  content.append(tree, preview);
+  content.append(preview);
   let read: AbortController | undefined;
+  let selected: HTMLButtonElement | undefined;
 
   function button(label: string) {
     const node = doc.createElement("button");
@@ -35,27 +37,70 @@ export function mountWorkspaceFiles(
     return node;
   }
 
+  const toolbar = doc.createElement("header");
+  const heading = doc.createElement("strong");
+  const back = button(t("files.close"));
+  const toggle = button(t("files.navigator"));
+  toggle.setAttribute("aria-controls", tree.id);
+  toggle.setAttribute("aria-expanded", "false");
+  toolbar.append(heading, toggle, back);
+  toolbar.hidden = true;
+  const layout = doc.createElement("div");
+  layout.className = "rsi-file-layout";
+  const viewer = doc.createElement("div");
+  viewer.className = "rsi-file-viewer";
+  viewer.hidden = true;
+  layout.append(viewer, tree);
+  preview.append(toolbar, layout);
+
+  function showNavigator(show: boolean) {
+    tree.hidden = !show;
+    toggle.setAttribute("aria-expanded", String(show));
+    layout.classList.toggle("is-browsing", show);
+  }
+  toggle.addEventListener("click", () => {
+    showNavigator(Boolean(tree.hidden));
+    if (!tree.hidden) selected?.focus();
+  });
+  tree.addEventListener("keydown", event => {
+    if (!selected || event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    showNavigator(false);
+    toggle.focus();
+  });
+  back.addEventListener("click", () => {
+    read?.abort();
+    viewer.replaceChildren();
+    viewer.hidden = true;
+    toolbar.hidden = true;
+    showNavigator(true);
+    selected?.removeAttribute("aria-current");
+    selected?.focus();
+    selected = undefined;
+  });
+
   async function open(entry: TreeEntry, opener: HTMLButtonElement) {
+    const replacing = Boolean(selected);
+    // Where the navigator covers the preview, selecting a row reveals the file.
+    if (!replacing || !viewer.getClientRects().length) {
+      showNavigator(false);
+      toolbar.hidden = false;
+      toggle.focus();
+    }
+    if (selected === opener) return;
+    selected?.removeAttribute("aria-current");
+    selected = opener;
+    selected.setAttribute("aria-current", "true");
     read?.abort();
     const request = new AbortController();
     read = request;
-    tree.hidden = true;
-    preview.hidden = false;
-    const back = button(t("files.close"));
-    back.addEventListener("click", () => {
-      request.abort();
-      preview.replaceChildren();
-      preview.hidden = true;
-      tree.hidden = false;
-      opener.focus();
-    });
-    const heading = doc.createElement("strong");
+    viewer.hidden = false;
     heading.textContent = entry.name;
+    heading.title = entry.name;
     const status = doc.createElement("p");
     status.setAttribute("role", "status");
     status.textContent = t("files.loading");
-    preview.replaceChildren(back, heading, status);
-    back.focus();
+    viewer.replaceChildren(status);
     try {
       const endpoint = /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(entry.name) ? "image" : "document";
       const { jsonBytes, binaryBytes } = await mux.callRaw(

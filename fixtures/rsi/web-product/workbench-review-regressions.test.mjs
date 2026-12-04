@@ -99,6 +99,7 @@ const mockMux = {
   async bootstrapIdentity() { return { deviceId: "dev_chromium", hostEpoch: "ep_chromium" }; },
   async callRaw(path, req) {
     if (path.endsWith("/files/document/2/read") || path.endsWith("/files/image/2/read")) {
+      rpcLog.push({ path, req });
       const image = path.endsWith("/image/2/read");
       return {
         jsonBytes: new TextEncoder().encode(JSON.stringify(image ? "image/svg+xml" : "text/plain")),
@@ -749,13 +750,60 @@ window.__E2E__ = {
     assert.equal(await frame.locator('pre').textContent(), '<strong>Workspace 文本</strong>');
     assert.equal(await frame.locator('strong').count(), 0);
     assert.equal(await preview.locator('iframe').evaluate(f => f.contentDocument), null);
-    await preview.getByRole('button').click();
+    const navigator = preview.getByRole('navigation');
+    const toggleFiles = preview.getByRole('button', {name: locale === 'en' ? 'File navigator' : '文件导航'});
+    const closeFile = preview.getByRole('button', {name: locale === 'en' ? 'Close file preview' : '关闭文件预览'});
+    const divider = page.getByRole('separator', {name: locale === 'en' ? 'Resize inspector' : '调整检查器宽度'});
+    const fileReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      /\/files\/(image|document|tree)\//.test(c.path)).length);
+    const firstReads = await fileReads();
+    await divider.press('End');
+    await toggleFiles.click();
+    assert.equal(await notes.getAttribute('aria-current'), 'true');
+    assert.equal(await notes.evaluate(el => document.activeElement === el), true);
+    const viewer = preview.locator('iframe');
+    const wideViewer = await viewer.boundingBox();
+    const wideTree = await navigator.boundingBox();
+    assert(wideViewer && wideTree && wideViewer.x + wideViewer.width <= wideTree.x);
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `files-beside-${locale}.png`)});
+    }
+    await notes.press('Escape');
+    assert.equal(await toggleFiles.evaluate(el => document.activeElement === el), true);
+    await divider.press('Home');
+    await divider.press('ArrowLeft');
+    assert.equal(await divider.getAttribute('aria-valuenow'), '296');
+    await toggleFiles.click();
+    assert.equal(await viewer.isVisible(), false);
+    await notes.click();
+    assert.equal(await viewer.isVisible(), true);
+    assert.equal(await fileReads(), firstReads);
+    await closeFile.click();
     assert.equal(await notes.evaluate(el => document.activeElement === el), true);
     await page.getByRole('button', {name: locale === 'en' ? 'Show more files' : '显示更多文件'}).click();
-    await page.getByRole('button', { name: 'icon.svg', exact: true }).click();
+    await notes.click();
+    await divider.press('End');
+    const handle = await divider.boundingBox();
+    const grabX = handle.x + handle.width / 2, grabY = handle.y + 60;
+    await page.mouse.move(grabX, grabY);
+    await page.mouse.down();
+    await page.mouse.move(grabX + Number(await divider.getAttribute('aria-valuenow')) - 500, grabY);
+    await page.mouse.up();
+    assert.equal(await divider.getAttribute('aria-valuenow'), '500');
+    await toggleFiles.click();
+    const overViewer = await viewer.boundingBox();
+    const overTree = await navigator.boundingBox();
+    assert(overViewer && overTree && overViewer.x < overTree.x && overViewer.x + overViewer.width > overTree.x);
+    const iconFile = page.getByRole('button', { name: 'icon.svg', exact: true });
+    await iconFile.click();
     await frame.locator('img').waitFor();
     assert.equal(await frame.locator('img').evaluate(async img => { await img.decode(); return img.naturalWidth; }), 4);
-    await preview.getByRole('button').click();
+    assert.equal(await iconFile.getAttribute('aria-current'), 'true');
+    assert.equal(await notes.getAttribute('aria-current'), null);
+    assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
+    assert.equal(await fileReads(), firstReads + 3);
+    await closeFile.click();
+    assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
 
     // 4. R14 + R10 + R20: Settings dialog preserves secret & focus across live refreshes, traps Tab, saves existing provider losslessly, supports Forget, and closes on Escape!
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>

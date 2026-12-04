@@ -3,6 +3,7 @@ import { mountWorkspaceFiles } from "./workspace-files.ts";
 import { openHistorySearch } from "./history-search.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon } from "../primitives/icon.ts";
+import { createInspectorDivider } from "../primitives/inspector-divider.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   BUILTIN_RIGHT_DOCK_TABS,
@@ -83,6 +84,7 @@ export function mountWorkbenchApp(
   mainArea.className = "rsi-pane-main";
 
   const rightAside = doc.createElement("aside");
+  rightAside.id = "rsi-inspector";
   rightAside.className = "rsi-pane-right";
   rightAside.setAttribute("aria-label", "Workspace Inspector");
 
@@ -90,7 +92,8 @@ export function mountWorkbenchApp(
   settingsModal.className = "rsi-modal-backdrop";
   settingsModal.hidden = true;
 
-  shell.append(drawerScrim, leftAside, mainArea, rightAside, settingsModal);
+  const inspectorSize = createInspectorDivider(shell, rightAside);
+  shell.append(drawerScrim, leftAside, mainArea, inspectorSize.divider, rightAside, settingsModal);
   root.replaceChildren(shell);
 
   const topbar = doc.createElement("header");
@@ -1231,6 +1234,8 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     rightAside.hidden = !dockState.rightOpen;
+    inspectorSize.divider.hidden = rightAside.hidden;
+    inspectorSize.divider.setAttribute("aria-label", t("dock.resize"));
     renderDrawerScrim();
     const showFiles = dockState.rightOpen && dockState.rightTab.kind === "builtin" && dockState.rightTab.tab === "files";
     if (filesPane) {
@@ -1691,7 +1696,10 @@ export function mountWorkbenchApp(
         dock.closeCompactDrawers();
       },
     });
-    const onResize = () => dock.syncViewportWidth(window.innerWidth);
+    const onResize = () => {
+      inspectorSize.sync(window.innerWidth);
+      dock.syncViewportWidth(window.innerWidth);
+    };
     let composing = false;
     let compositionEnded = false;
     const startComposition = () => { composing = true; };
@@ -1713,7 +1721,8 @@ export function mountWorkbenchApp(
     window.addEventListener("keyup", release, { ...options, capture: true });
     window.addEventListener("blur", reset, options);
     window.addEventListener("keydown", onKey, options);
-    window.matchMedia("(width < 768px)").addEventListener("change", onResize, options);
+    inspectorSize.sync(window.innerWidth);
+    window.addEventListener("resize", onResize, options);
     return () => listeners.abort();
   })();
 
