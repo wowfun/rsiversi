@@ -72,10 +72,10 @@ configuration operations; neither submits a search.
 
 ## Verification
 
-Default tests use injected DNS/transport and isolated HTTP servers. Production
-has no private-address override. Test the public-address policy independently
-from the actual pinned HTTP connection, then test their composition. External
-fetch, Exa and model integrations are opt-in and are separate evidence classes.
-
-Use an isolated DNS server to verify resolver initialization recovery and cache
-reuse without granting a production private-address override.
+Resolver initialization tests use an in-memory hosts table. Transport tests
+exercise real DNS packets, a stalled DNS server and HTTP responses from
+loopback listeners. On Windows the default test run opens no network listeners.
+Windows CI runs the full retrieval suite with
+`cargo test --locked -p rsi-retrieval --lib -- --include-ignored`. Running that
+command locally can prompt Windows Firewall for the Cargo test executable.
+External fetch, Exa and model integrations are opt-in.

@@ -1008,6 +1008,10 @@ jobs:
         if: ${{ !cancelled() && steps.native_toolchain.outcome == 'success' }}
         timeout-minutes: 20
         run: cargo test --locked -p rsi-process-local -p rsi-sandbox-local -p rsi-files -p rsi-credentials-local -p rsi-acp-application --all-targets --no-fail-fast
+      - name: Test retrieval with native Windows DNS and HTTP listeners
+        if: ${{ !cancelled() && steps.native_toolchain.outcome == 'success' }}
+        timeout-minutes: 10
+        run: cargo test --locked -p rsi-retrieval --lib -- --include-ignored
       - name: Lint every Windows workspace target
         if: ${{ !cancelled() && steps.native_toolchain.outcome == 'success' }}
         timeout-minutes: 50

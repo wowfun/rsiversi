@@ -22,6 +22,26 @@ struct DnsFixture {
     deny_discovery: Arc<std::sync::atomic::AtomicBool>,
     server: tokio::task::JoinHandle<()>,
 }
+
+fn static_resolver() -> Arc<TokioResolver> {
+    let mut hosts = hickory_resolver::Hosts::default();
+    let records = concat!(
+        "8.8.8.8 public.example\n",
+        "2606:4700:4700::1111 public.example mixed.example\n",
+        "127.0.0.1 mixed.example\n",
+        "192.0.0.170 ipv4only.arpa\n",
+        "2606:4700:1234::c000:aa ipv4only.arpa\n",
+    );
+    hosts.read_hosts_conf(records.as_bytes()).unwrap();
+    let mut builder = TokioResolver::builder_with_config(
+        ResolverConfig::from_name_servers(vec![]),
+        TokioRuntimeProvider::default(),
+    );
+    builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+    let mut resolver = builder.build().unwrap();
+    resolver.set_hosts(Arc::new(hosts));
+    Arc::new(resolver)
+}
 async fn dns_fixture() -> DnsFixture {
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let mut nameserver = NameServerConfig::udp_and_tcp("127.0.0.1".parse().unwrap());
@@ -110,7 +130,7 @@ async fn invalid_and_ipv4_destinations_do_not_initialize_dns() {
 
 #[tokio::test]
 async fn public_resolver_retries_initialization_and_reuses_only_success() {
-    let fixture = dns_fixture().await;
+    let dns = static_resolver();
     let resolver = crate::PublicDestinationResolver::new();
     let attempts = std::sync::atomic::AtomicUsize::new(0);
     assert_eq!(
@@ -124,7 +144,7 @@ async fn public_resolver_retries_initialization_and_reuses_only_success() {
     );
     let initialize = || {
         attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(fixture.resolver.clone())
+        Ok(dns.clone())
     };
     let (first, second) = tokio::join!(
         resolver.resolve_with("public.example", 443, initialize),
@@ -135,8 +155,6 @@ async fn public_resolver_retries_initialization_and_reuses_only_success() {
             panic!("successful initialization must be shared");
         })
         .await;
-    fixture.server.abort();
-    assert!(fixture.server.await.unwrap_err().is_cancelled());
     assert_eq!(first.unwrap().len(), 2);
     assert_eq!(second.unwrap().len(), 2);
     assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -145,7 +163,7 @@ async fn public_resolver_retries_initialization_and_reuses_only_success() {
 
 #[tokio::test]
 async fn fetch_urls_share_retryable_initialization_without_broker_syntax_changes() {
-    let fixture = dns_fixture().await;
+    let dns = static_resolver();
     let resolver = crate::PublicDestinationResolver::new();
     let url = parse_url("https://public.example./path").unwrap();
     assert_eq!(
@@ -157,7 +175,7 @@ async fn fetch_urls_share_retryable_initialization_without_broker_syntax_changes
     let attempts = std::sync::atomic::AtomicUsize::new(0);
     let initialize = || {
         attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(fixture.resolver.clone())
+        Ok(dns.clone())
     };
     let (first, second) = tokio::join!(
         resolver.resolve_url_with(&url, initialize),
@@ -174,11 +192,10 @@ async fn fetch_urls_share_retryable_initialization_without_broker_syntax_changes
         resolver.resolve("public.example", 443).await.unwrap().len(),
         2
     );
-    fixture.server.abort();
-    assert!(fixture.server.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "opens a loopback UDP DNS server")]
 async fn real_dns_answers_are_checked_and_dns64_discovery_is_cached_without_fallback() {
     let DnsFixture {
         resolver,
@@ -405,6 +422,7 @@ async fn fixture(reply: Vec<u8>) -> (SocketAddr, tokio::task::JoinHandle<String>
     (address, task)
 }
 #[tokio::test]
+#[cfg_attr(windows, ignore = "opens a loopback HTTP listener")]
 async fn actual_pinned_connection_preserves_host_and_compressed_wire_bytes_without_dns() {
     // The test supplies an address directly only to the private transport primitive.
     // Production can reach it only after resolve() has validated the complete set.
@@ -437,7 +455,8 @@ async fn actual_pinned_connection_preserves_host_and_compressed_wire_bytes_witho
     );
 }
 #[tokio::test]
-async fn declared_chunked_and_duplicate_response_metadata_fail_at_wire_boundary() {
+#[cfg_attr(windows, ignore = "opens a loopback HTTP listener")]
+async fn declared_and_chunked_responses_enforce_wire_limits() {
     let reply = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
         MAX_WIRE + 1
@@ -461,6 +480,10 @@ async fn declared_chunked_and_duplicate_response_metadata_fail_at_wire_boundary(
     let response = send(&url, &[address], None).await.unwrap();
     assert!(matches!(body(url, response).await, Err(Error::Capacity)));
     task.await.unwrap();
+}
+
+#[test]
+fn ambiguous_response_metadata_is_rejected() {
     let mut headers = HeaderMap::new();
     headers.append("content-type", HeaderValue::from_static("text/plain"));
     headers.append("content-type", HeaderValue::from_static("text/html"));
@@ -468,6 +491,7 @@ async fn declared_chunked_and_duplicate_response_metadata_fail_at_wire_boundary(
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "opens a loopback HTTP listener")]
 async fn credential_post_keeps_exact_body_and_never_follows_redirects() {
     let payload = serde_json::json!({"query":"中文 source", "numResults":5});
     let bytes = serde_json::to_vec(&payload).unwrap();

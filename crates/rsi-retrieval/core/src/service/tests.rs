@@ -206,6 +206,7 @@ fn unusable_search_urls_do_not_hide_other_provider_sources() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "opens a loopback UDP DNS server")]
 async fn dns_deadlines_release_all_operation_slots_and_do_not_hold_shutdown() {
     use hickory_resolver::{
         TokioResolver,
