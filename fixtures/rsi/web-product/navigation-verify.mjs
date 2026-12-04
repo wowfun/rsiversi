@@ -82,14 +82,16 @@ try {
     const workspace = page.getByRole('group', {name:'workspace-' + index,exact:true});
     const toggle = workspace.locator('[data-action="toggle-workspace"]');
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.press('Enter');
-    assert.equal(await workspace.locator('.rsi-session-item').textContent(), 'conversation-0' + index);
+    const blank = workspace.getByRole('button', {name:'Shared draft', exact:true});
+    assert.equal(await blank.getAttribute('aria-description'), 'conversation-0' + index);
   }
   await more.focus();
   await more.press('Enter');
   const oldest = page.locator('button[data-session-id="conversation-00"]');
   await oldest.waitFor();
-  assert.equal(await oldest.textContent(), 'conversation-00');
-  assert.equal(new Set(await rows.allTextContents()).size, await rows.count());
+  assert.equal(await oldest.textContent(), 'Shared draft');
+  assert.equal(await oldest.getAttribute('title'), 'conversation-00');
+  assert.equal(new Set(await rows.evaluateAll(items => items.map(row => row.dataset.sessionId))).size, await rows.count());
   assert.equal(await oldest.evaluate(el => el === document.activeElement), true);
   assert(await rows.count() < count);
   assert.equal(await more.count(), 0);

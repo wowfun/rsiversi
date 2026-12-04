@@ -196,7 +196,7 @@ const mockMux = {
         const entry = (session, title, workspace, path) => ({session, metadata:{title}, workspace, path, location:{kind:"local"}, last_activity_ms:"100"});
         if (req.after) return {entries: [entry("sess_older", "A conversation from last week", wsA, "/repo/a")], next:null};
         return {entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b"),
-          ...Array.from({length:6}, (_,i) => entry("extra_b_"+i, "Issue "+i, wsB, "/repo/b"))], next:{token:"sidebar-cut"}};
+          ...Array.from({length:6}, (_,i) => ({...entry("extra_b_"+i, i < 2 ? null : "Issue "+i, wsB, "/repo/b"), blank:i === 0}))], next:{token:"sidebar-cut"}};
       }
       if (req.filter.query === "delayed") return new Promise(resolve => {
         window.__E2E__.releaseTitleSearch = () => resolve({entries: [
@@ -1157,6 +1157,10 @@ window.__E2E__ = {
     const disclosure = secondGroup.locator('[data-action="toggle-workspace"]');
     if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.press('Enter');
     assert.equal(await secondGroup.locator('.rsi-session-item').count(), 5);
+    const blank = secondGroup.getByRole('button', {name:locale === 'en' ? 'Shared draft' : '共享草稿', exact:true});
+    const unnamed = secondGroup.getByRole('button', {name:locale === 'en' ? 'Untitled' : '未命名', exact:true});
+    assert.equal(await blank.getAttribute('aria-description'), 'extra_b_0');
+    assert.equal(await unnamed.getAttribute('aria-description'), 'extra_b_1');
     await secondGroup.locator('[data-action="more-in-workspace"]').press('Enter');
     assert.equal(await secondGroup.locator('.rsi-session-item').count(), 7);
     assert.equal(await secondGroup.locator('[data-session-id="extra_b_4"]').evaluate(el => el === document.activeElement), true);
@@ -1192,6 +1196,9 @@ window.__E2E__ = {
     await page.keyboard.press('Control+k');
     const search = page.locator('dialog.rsi-history-search');
     const query = search.getByRole('searchbox');
+    await query.fill('EXTRA_B_1');
+    const unnamedHit = search.locator('[data-history="recent"] [data-session-id="extra_b_1"]');
+    assert.equal(await unnamedHit.textContent(), locale === 'en' ? 'Untitled' : '未命名');
     await query.evaluate(el => {
       el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
       el.value = '候';

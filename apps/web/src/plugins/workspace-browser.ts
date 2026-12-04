@@ -1,4 +1,5 @@
 import { t } from "../kernel/i18n.ts";
+import { conversationTitle } from "../models/navigation.ts";
 import { sameWorkspace, type SessionSummaryItem, type WorkbenchController, type WorkspaceItem } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 
@@ -71,7 +72,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (activeSessionId && !currentListed) append({
       sessionId:activeSessionId, headerKey:activeHeaderKey ?? undefined,
       workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace,
-      title:activeSessionId, attention:false,
+      title:null, attention:false,
     });
     lastSelected = activeSessionId;
     root.replaceChildren();
@@ -140,14 +141,15 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           row.type = "button";
           row.className = "rsi-session-item";
           row.dataset.sessionId = item.sessionId;
-          row.title = item.title;
+          row.title = item.title ?? item.sessionId;
+          if (item.title === null) row.setAttribute("aria-description", item.sessionId);
           if (conversationVisible && item.sessionId === activeSessionId) {
             row.classList.add("is-active");
             row.setAttribute("aria-current", "page");
           }
           const title = doc.createElement("span");
           title.className = "rsi-session-title";
-          title.textContent = item.title;
+          title.textContent = conversationTitle(item.title, item.blank);
           row.append(title);
           if (item.attention) {
             const badge = doc.createElement("span");

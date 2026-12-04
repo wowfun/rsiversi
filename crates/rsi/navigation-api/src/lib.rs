@@ -23,7 +23,7 @@ pub use order::{
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionMetadata {
-    /// Optional user title; absent uses the immutable Session identity.
+    /// User-supplied display title, if one has been saved.
     pub title: Option<String>,
     /// Whether normal navigation hides this Session.
     pub archived: bool,

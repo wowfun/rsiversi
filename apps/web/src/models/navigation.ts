@@ -1,8 +1,10 @@
+import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import type { WorkspaceLocation } from "./session-store.ts";
 
 interface Entry {
   session: string;
+  blank?: boolean;
   path: string;
   location: WorkspaceLocation;
   working_directory?: string;
@@ -10,6 +12,10 @@ interface Entry {
   metadata: { title: string | null; pinned: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
+
+export function conversationTitle(title: string | null, blank?: boolean): string {
+  return title ?? t(blank ? "nav.sharedDraft" : "nav.untitled");
+}
 
 /** Pins have their own order and are omitted from the Host's ordinary pages. */
 export async function readConversations(mux: MuxClient, query: string, after: object | null, signal: AbortSignal) {

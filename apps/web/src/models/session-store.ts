@@ -58,7 +58,8 @@ export interface WorkspaceItem {
 export interface SessionSummaryItem {
   sessionId: string;
   headerKey?: string;
-  title: string;
+  title: string | null;
+  blank?: boolean;
   cwd: string;
   workspaceCoordinates?: WorkspaceCoordinates;
   workspaceId?: string;
@@ -1169,7 +1170,8 @@ export class WorkbenchController {
         if (this.#localDrafts.delete(entry.session)) rows.delete(entry.session);
         rows.set(entry.session, {
           sessionId: entry.session,
-          title: entry.metadata.title ?? entry.session,
+          title: entry.metadata.title,
+          blank: entry.blank,
           cwd: entry.working_directory ?? entry.path,
           workspaceCoordinates: {location:entry.location, path:entry.path},
           workspaceId: entry.workspace ?? undefined,
@@ -1231,7 +1233,8 @@ export class WorkbenchController {
         const draftItem: SessionSummaryItem = {
           sessionId,
           headerKey: headerKey ?? undefined,
-          title: sessionId,
+          title: null,
+          blank: true,
           cwd: snap.activeWorkspace || "/",
           workspaceId: wsId,
           attention: false,

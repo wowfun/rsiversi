@@ -122,6 +122,7 @@ try {
   assert.equal(service.provider.requests.length,0,'live scenario must not use the fixture provider');
   assert(modelStream.binary_bytes > 0, 'Expected compact model bytes in at least one mux item');
   await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);
+  await page.locator('.rsi-session-item').getByText('Untitled', {exact:true}).waitFor();
   const answer = page.locator('.rsi-entry-assistant').filter({hasText:'LIVE_GUI_VERIFIED'}).last();
   const {target} = await attachSession(page, await page.locator('.rsi-session-item').getAttribute('data-session-id'));
   const history = await rsiApi(page, protocols.session, 'session', 'history', 7, 'read',

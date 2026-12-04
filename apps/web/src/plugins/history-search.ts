@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
-import { readConversations } from "../models/navigation.ts";
+import { conversationTitle, readConversations } from "../models/navigation.ts";
 
 interface Coverage {
   discovery_complete: boolean;
@@ -76,8 +76,12 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   const range = { kind: "accessible_host" };
   const api = "/api/v2/rsi-history-api/5/history/";
   const sessions = controller.store.getSnapshot().sessions;
-  const titles = new Map(sessions.map(s => [s.sessionId, s.title]));
-  const index = sessions.map(item => ({ item, title: item.title.toLowerCase(), path: item.cwd.toLowerCase() }));
+  const titles = new Map<string, string>();
+  const index = sessions.map(({sessionId, title, blank, cwd}) => {
+    const label = conversationTitle(title, blank);
+    titles.set(sessionId, label);
+    return {item:{sessionId, title:label, cwd}, title:label.toLowerCase(), path:cwd.toLowerCase(), id:sessionId.toLowerCase()};
+  });
   let revision = 0;
   let titleTimer: number | undefined;
   let pendingTitles: AbortController | undefined;
@@ -100,8 +104,8 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
     revision++;
     const query = input.value.trim().toLowerCase();
     const found: {sessionId: string; title: string; cwd: string}[] = [];
-    for (const {item, title, path} of index) {
-      if (!query || matchesTitle(title, query) || path.includes(query)) found.push(item);
+    for (const {item, title, path, id} of index) {
+      if (!query || matchesTitle(title, query) || path.includes(query) || id.includes(query)) found.push(item);
     }
     const positions = new Map(found.map((item, i) => [item.sessionId, i]));
     let start = 0;
@@ -135,7 +139,7 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
         if (request.signal.aborted || !dialog.open) return;
         const previousCount = found.length;
         for (const hit of matches.entries) {
-          const title = hit.metadata.title ?? hit.session;
+          const title = conversationTitle(hit.metadata.title, hit.blank);
           titles.set(hit.session, title);
           const position = positions.get(hit.session) ?? found.length;
           positions.set(hit.session, position);
