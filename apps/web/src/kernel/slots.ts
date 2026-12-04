@@ -156,16 +156,16 @@ export class SlotRegistry {
     container: HTMLElement,
     instanceId: string,
     props?: Record<string, unknown>,
+    scope: "session" | "root" = "session",
   ): () => void {
     const capturedEpoch = this.#sessionEpoch;
-    const capturedSession = this.#activeSessionId;
     let disposed = false;
     let cleanup: void | (() => void);
 
     const context: SlotRenderContext = {
-      sessionId: capturedSession,
+      sessionId: scope === "root" ? null : this.#activeSessionId,
       instanceId,
-      isActionValid: () => !disposed && this.#sessionEpoch === capturedEpoch,
+      isActionValid: () => !disposed && (scope === "root" || this.#sessionEpoch === capturedEpoch),
       props,
     };
 

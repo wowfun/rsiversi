@@ -95,6 +95,14 @@ body,
   font: 500 16px Montserrat, sans-serif;
 }
 
+:is([data-slot="sidebar.brand.mark"], [data-slot="conversation.hero.brand.mark"]) {
+  display: inline-flex;
+  align-items: center;
+}
+[data-slot="sidebar.brand.mark"] img, [data-slot="conversation.hero.brand.mark"] img { display: block; }
+.is-rail [data-action="toggle-navigation"]:not(:hover, :focus-visible) > .rsi-icon,
+.is-rail [data-action="toggle-navigation"]:is(:hover, :focus-visible) > [data-slot="sidebar.brand.mark"] { display: none; }
+
 .rsi-pane-left.is-rail {
   width: 56px;
   padding: 12px 6px;

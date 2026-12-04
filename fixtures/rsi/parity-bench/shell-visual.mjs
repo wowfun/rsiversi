@@ -63,7 +63,7 @@ try {
               await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             });
             const brand = page.locator(native
-              ? '.rsi-brand-bar > img, .rsi-brand-bar > strong, .rsi-empty-state h2 > img'
+              ? '[data-slot="sidebar.brand.mark"] img, .rsi-brand-bar > strong, [data-slot="conversation.hero.brand.mark"] img'
               : '[class*="brandMark"] svg, [class*="brandName"] svg, [class*="localBuildTitle"], [class*="fishHitbox"] svg');
             const masks = await brand.evaluateAll(nodes => nodes.flatMap(node => {
               const rect = node.getBoundingClientRect();

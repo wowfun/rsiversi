@@ -1,4 +1,5 @@
 import { createInteractionCards } from "./interaction-cards.ts";
+import { brandSlot } from "./brand-slot.ts";
 import { fileCompletion } from "./file-completion.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
@@ -463,16 +464,22 @@ export function mountWorkbenchApp(
   const emptyPlaceholderEl = doc.createElement("div");
   emptyPlaceholderEl.className = "rsi-empty-state";
   const emptyHeading = doc.createElement("h2");
-  const heroLogo = doc.createElement("img");
-  heroLogo.src = "/logo.svg";
-  heroLogo.alt = "";
-  heroLogo.width = 34;
-  heroLogo.height = 25;
+  const logo = (width: number, height: number) => {
+    const image = doc.createElement("img");
+    image.src = "/logo.svg";
+    image.alt = "";
+    image.width = width;
+    image.height = height;
+    return image;
+  };
+  const heroMark = brandSlot(slots, "conversation.hero.brand.mark", logo(34, 25), 34);
+  const sidebarMark = brandSlot(slots, "sidebar.brand.mark", logo(24, 24), 24);
+  const sidebarName = brandSlot(slots, "sidebar.brand.name", doc.createTextNode(t("app.title")));
   const heroTitle = doc.createElement("span");
   const headingText = doc.createElement("span");
   const previewLabel = doc.createElement("small");
   heroTitle.append(headingText, previewLabel);
-  emptyHeading.append(heroLogo, heroTitle);
+  emptyHeading.append(heroMark.element, heroTitle);
   const emptyWorkspace = doc.createElement("p");
   const workspaceChip = doc.createElement("label");
   workspaceChip.className = "rsi-workspace-chip";
@@ -522,6 +529,7 @@ export function mountWorkbenchApp(
     disposePlugins = undefined;
     pluginArea.hidden = true;
     mainArea.hidden = false;
+    heroMark.show(mainArea.classList.contains("rsi-new-conversation"));
     shell.classList.remove("is-managing-plugins");
     renderLeftSidebar();
     const opener = leftAside.querySelector<HTMLButtonElement>('[data-action="open-plugins"]');
@@ -530,6 +538,7 @@ export function mountWorkbenchApp(
   function openPlugins() {
     if (!pluginArea.hidden) return;
     mainArea.hidden = true;
+    heroMark.show(false);
     pluginArea.hidden = false;
     shell.classList.add("is-managing-plugins");
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
@@ -574,7 +583,11 @@ export function mountWorkbenchApp(
     leftAside.classList.toggle("is-rail", rail);
     leftAside.replaceChildren();
     renderDrawerScrim();
-    if (leftAside.hidden) return;
+    if (leftAside.hidden) {
+      sidebarMark.show(false);
+      sidebarName.show(false);
+      return;
+    }
 
     const newBtn = doc.createElement("button");
     newBtn.type = "button";
@@ -618,7 +631,11 @@ export function mountWorkbenchApp(
       settingsDialog.open("models", true);
     });
     if (rail) {
-      leftAside.append(navigationToggle(false), newBtn, pluginsBtn, searchBtn, settingsBtn);
+      const expand = navigationToggle(false);
+      expand.prepend(sidebarMark.element);
+      leftAside.append(expand, newBtn, pluginsBtn, searchBtn, settingsBtn);
+      sidebarName.show(false);
+      sidebarMark.show(true);
       return;
     }
     newBtn.append(t("nav.newSession"));
@@ -627,17 +644,10 @@ export function mountWorkbenchApp(
 
     const brandBar = doc.createElement("div");
     brandBar.className = "rsi-brand-bar";
-    const logoImg = doc.createElement("img");
-    logoImg.src = "/logo.svg";
-    logoImg.alt = "";
-    logoImg.width = 24;
-    logoImg.height = 24;
-    const brandTitle = doc.createElement("strong");
-    brandTitle.textContent = t("app.title");
     const connBadge = doc.createElement("span");
     connBadge.className = state.connected ? "rsi-status-dot is-online" : "rsi-status-dot";
     connBadge.title = state.connected ? t("status.connected") : t("status.reconnecting");
-    brandBar.append(logoImg, brandTitle, connBadge);
+    brandBar.append(sidebarMark.element, sidebarName.element, connBadge);
 
     brandBar.append(navigationToggle(true));
 
@@ -690,6 +700,8 @@ export function mountWorkbenchApp(
 
     footer.append(settingsBtn, logoutBtn);
     leftAside.append(brandBar, newBtn, pluginsBtn, workspaceActions, sessionContainer, footer);
+    sidebarMark.show(true);
+    sidebarName.show(true);
   };
   const renderLeftSidebar = (directoryOnly = false) => {
     const directory = workspaceBrowser.root;
@@ -1337,7 +1349,7 @@ export function mountWorkbenchApp(
     if (empty) {
       headingText.textContent = t("empty.heading");
       previewLabel.textContent = t("empty.preview");
-      heroLogo.hidden = previewLabel.hidden = Boolean(state.activeSessionId);
+      heroMark.element.hidden = previewLabel.hidden = Boolean(state.activeSessionId);
       emptyWorkspace.textContent = state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.name ?? state.activeWorkspace;
       emptyWorkspace.title = state.activeWorkspace;
       chooseWorkspace.textContent = t("workspace.choose");
@@ -1357,6 +1369,7 @@ export function mountWorkbenchApp(
       } else if (!trajectoryQuery && nearBottom) transcript.scrollTop = transcript.scrollHeight;
     }
     if (transferFocus) transcript.focus({ preventScroll: true });
+    heroMark.show(empty && !state.activeSessionId && !mainArea.hidden);
   };
   trajectoryFilter.addEventListener("input", () => {
     const text = trajectoryFilter.value.trim();
@@ -1879,6 +1892,9 @@ export function mountWorkbenchApp(
       unsubInspectorSlots();
       sessionSurfacesView.dispose();
       clearComposerPluginSlots();
+      sidebarMark.show(false);
+      sidebarName.show(false);
+      heroMark.show(false);
       unmountRightPlugin();
       unsubKey();
       unsubBridge();

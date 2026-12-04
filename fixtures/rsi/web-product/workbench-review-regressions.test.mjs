@@ -571,6 +571,7 @@ window.__E2E__ = {
     await checkClosedReview(page, locale);
     await checkUserMessage(page, locale);
     await checkAnswerActions(page, locale);
+    await checkBrandSlots(context, serverOrigin, locale);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
       const touchPage = await touch.newPage();
@@ -1514,6 +1515,66 @@ window.__E2E__ = {
     await new Promise(resolveClose => server.close(resolveClose));
     await rm(buildDir, { recursive: true, force: true });
   }
+}
+
+async function checkBrandSlots(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440, height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const name = locale === 'en' ? 'Notebook' : '笔记本';
+    const sidebar = page.locator('.rsi-pane-left');
+    assert.equal(await sidebar.locator('[data-slot="sidebar.brand.name"]').innerText(), 'RSIversi');
+    await page.evaluate(name => {
+      const slots = window.__E2E__.app.slots;
+      const registrar = slots.forGeneration('brand@1', 'notebook');
+      const seen = new Map();
+      window.__brandMounts = seen;
+      for (const [slot, label, size] of [
+        ['sidebar.brand.name', name, undefined], ['sidebar.brand.mark', 'N', 24],
+        ['conversation.hero.brand.mark', 'N', 34],
+      ]) {
+        registrar.register({id:slot, slot, order:0, render(el, ctx) {
+          if (ctx.sessionId !== null || ctx.props?.size !== size) throw Error('Incorrect root brand context');
+          el.textContent = label;
+          seen.set(slot, ctx);
+        }});
+      }
+    }, name);
+    assert.equal(await sidebar.locator('strong').innerText(), name);
+    const shadow = await page.evaluate(() => {
+      const slot = 'sidebar.brand.name';
+      const previous = window.__brandMounts.get(slot);
+      const undo = window.__E2E__.app.slots.forGeneration('cover@1', 'cover').register({
+        id:'cover', slot, order:-1, render(host) { host.textContent = 'Cover'; },
+      });
+      const title = document.querySelector('.rsi-brand-bar strong').textContent;
+      undo();
+      return {title, previousValid:previous.isActionValid()};
+    });
+    assert.deepEqual(shadow, {title:'Cover', previousValid:false});
+    assert.equal(await sidebar.locator('strong').innerText(), name);
+    assert.equal(await page.evaluate(() => window.__brandMounts.has('conversation.hero.brand.mark')), false);
+    const mark = await sidebar.locator('[data-slot="sidebar.brand.mark"]').elementHandle();
+    await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
+    const hero = page.locator('[data-slot="conversation.hero.brand.mark"]');
+    assert.equal(await hero.innerText(), 'N');
+    assert(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.mark').isActionValid()));
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `brand-workbench-${locale}.png`)});
+    }
+    await sidebar.locator('[data-action="toggle-navigation"]').click();
+    await page.mouse.move(500, 300);
+    assert(await mark.evaluate(el => el.isConnected && Boolean(el.closest('button'))));
+    assert.equal(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.name').isActionValid()), false);
+    await page.setViewportSize({width:390, height:844});
+    await sidebar.waitFor({state:'hidden'});
+    assert.equal(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.mark').isActionValid()), false);
+    await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('brand@1'));
+    assert.equal(await hero.locator('img').getAttribute('src'), '/logo.svg');
+    assert.equal(await page.evaluate(() => window.__brandMounts.get('conversation.hero.brand.mark').isActionValid()), false);
+  } finally { await page.close(); }
 }
 
 async function checkUserMessage(page, locale) {
