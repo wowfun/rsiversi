@@ -32,6 +32,11 @@ try {
       const title = locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键';
       const dialog = page.getByRole('dialog',{name:title,exact:true});
       await dialog.waitFor({timeout:5000});
+      const resetAll = dialog.getByRole('button',{name:locale==='en'?'Restore all defaults':'还原全部默认快捷键',exact:true});
+      const confirmation = page.getByRole('dialog',{name:locale==='en'?'Restore default shortcuts?':'还原默认快捷键？',exact:true});
+      const cancel = confirmation.getByRole('button',{name:locale==='en'?'Cancel':'取消',exact:true});
+      const confirm = confirmation.getByRole('button',{name:locale==='en'?'Restore':'还原',exact:true});
+      assert(await resetAll.isDisabled({timeout:3000}));
       const commands = await dialog.locator('dt').allTextContents();
       assert(commands.includes(locale === 'en' ? 'Search conversations' : '搜索会话'));
       assert(await dialog.getByText('Ctrl',{exact:true}).first().isVisible());
@@ -152,6 +157,23 @@ try {
       const winners = Object.keys(overrides).filter(id => overrides[id] === 'Mod+Alt+KeyM');
       assert.equal(new Set(statuses).size,2,JSON.stringify({statuses,winners}));
       assert.equal(winners.length,1,JSON.stringify({statuses,winners}));
+      await resetAll.click();
+      assert(await cancel.evaluate(el=>el===document.activeElement));
+      await page.keyboard.press('Escape');
+      await confirmation.waitFor({state:'detached'});
+      assert.deepEqual(await readFile(page),overrides);
+      assert(await resetAll.evaluate(el=>el===document.activeElement));
+      await resetAll.click();
+      await peerDialog.locator('[data-shortcut="open-settings"]').click();
+      await peer.keyboard.press('Control+Alt+u');
+      const changedSettings = peerDialog.locator('[data-reset-shortcut="open-settings"]');
+      await changedSettings.waitFor();
+      await confirm.click();
+      await confirmation.waitFor({state:'detached'});
+      await dialog.getByRole('status').filter({hasText:locale==='en'?'another window':'其他窗口'}).waitFor();
+      assert.deepEqual(await readFile(page),{...overrides,'open-settings':'Mod+Alt+KeyU'});
+      await changedSettings.click();
+      await changedSettings.waitFor({state:'detached'});
       await peer.close();
       // A previous tab may still expose obsolete preference keys after a reset.
       await page.evaluate(() => localStorage.setItem('rsi.shortcut.search-history','Mod+Alt+KeyZ'));
@@ -185,6 +207,14 @@ try {
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
       const session = await page.locator('.rsi-session-item[aria-current="page"]').getAttribute('data-session-id',{timeout:5000});
       assert(session);
+      await page.keyboard.press('Control+/');
+      await resetAll.click();
+      await page.screenshot({path:join(report,locale+'-confirm-restore.png')});
+      await confirm.click();
+      await confirmation.waitFor({state:'detached'});
+      assert.deepEqual(await readFile(page),{});
+      assert(await resetAll.isDisabled());
+      assert(await filter.evaluate(el=>el===document.activeElement));
       results.push({locale,width,commands,custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session});
     } finally {await context.close();}
   }

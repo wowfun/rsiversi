@@ -39,6 +39,12 @@ export function openKeyboardShortcuts(
   empty.textContent = t("shortcuts.noMatches");
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
+  const footer = doc.createElement("footer");
+  const resetAll = doc.createElement("button");
+  resetAll.type = "button";
+  resetAll.textContent = t("shortcuts.restoreAll");
+  const customCount = doc.createElement("span");
+  footer.append(resetAll, customCount);
   let recording: {id: string; expected: string} | undefined;
   let saving = false;
 
@@ -68,6 +74,9 @@ export function openKeyboardShortcuts(
   });
 
   function render(focusId?: string) {
+    const count = Object.keys(shortcuts.overrides).length;
+    customCount.textContent = count ? t("shortcuts.modifiedCount", {count}) : "";
+    resetAll.disabled = !count || saving;
     list.replaceChildren();
     for (const row of shortcuts.bindings()) {
       const name = doc.createElement("dt");
@@ -134,6 +143,57 @@ export function openKeyboardShortcuts(
     status.textContent = t("shortcuts." + result);
     render(id);
   }
+  resetAll.addEventListener("click", () => {
+    if (saving) return;
+    const expected = shortcuts.overrides;
+    recording = undefined;
+    status.textContent = "";
+    render();
+    const confirmation = doc.createElement("dialog");
+    confirmation.className = "rsi-shortcut-confirm";
+    const heading = doc.createElement("h2");
+    heading.id = "rsi-shortcut-confirm-title";
+    heading.textContent = t("shortcuts.confirmTitle");
+    const description = doc.createElement("p");
+    description.id = "rsi-shortcut-confirm-description";
+    description.textContent = t("shortcuts.confirmDescription");
+    confirmation.setAttribute("aria-labelledby", heading.id);
+    confirmation.setAttribute("aria-describedby", description.id);
+    const notice = doc.createElement("p");
+    notice.setAttribute("role", "status");
+    const actions = doc.createElement("div");
+    const cancel = doc.createElement("button");
+    cancel.className = "rsi-btn";
+    cancel.textContent = t("settings.cancel");
+    cancel.autofocus = true;
+    cancel.onclick = () => confirmation.close();
+    const accept = doc.createElement("button");
+    accept.className = "rsi-btn rsi-btn-primary";
+    accept.textContent = t("shortcuts.confirmRestore");
+    accept.onclick = async () => {
+      saving = cancel.disabled = accept.disabled = true;
+      const result = await shortcuts.restoreDefaults(expected);
+      saving = cancel.disabled = accept.disabled = false;
+      if (!dialog.open) return;
+      if (result === "unavailable") {
+        notice.textContent = t("shortcuts.unavailable");
+        accept.focus();
+        return;
+      }
+      status.textContent = t(result === "saved" ? "shortcuts.restored" : "shortcuts.staleReset");
+      render();
+      confirmation.close();
+    };
+    confirmation.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
+    confirmation.addEventListener("close", () => {
+      confirmation.remove();
+      if (dialog.open) (resetAll.disabled ? search : resetAll).focus();
+    }, {once:true});
+    actions.append(cancel, accept);
+    confirmation.append(heading, description, notice, actions);
+    dialog.append(confirmation);
+    confirmation.showModal();
+  });
   dialog.addEventListener("keydown", event => {
     if (!recording || isCompositionKey(event)) return;
     if (event.key === "Escape") {
@@ -157,7 +217,7 @@ export function openKeyboardShortcuts(
   };
   shortcuts.onBindingsChanged = changed;
   render();
-  dialog.append(header, searchBar, list, empty, status);
+  dialog.append(header, searchBar, list, empty, status, footer);
   root.append(dialog);
   dialog.addEventListener("close", () => {
     if (shortcuts.onBindingsChanged === changed) shortcuts.onBindingsChanged = undefined;

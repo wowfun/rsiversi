@@ -173,35 +173,49 @@ export class ShortcutRegistry {
     void refresh();
   }
 
-  async change(id: string, expected: string, binding: string) {
-    const item = this.#items.get(id);
-    if (!item || item.combo === "Escape" || (binding !== "" && !recordable(binding))) return "invalid";
+  get overrides(): Readonly<Overrides> { return this.#overrides; }
+
+  async #edit(edit: (values: Overrides) => Overrides | "saved" | "changed" | "conflict") {
     try {
       return await navigator.locks.request(FILE, async () => {
         const values = await this.#snapshot();
-        const current = values[id] ?? item.combo;
-        let result: "saved" | "conflict" | "changed" = "saved";
-        if (current !== expected) result = "changed";
-        else if (binding !== current) {
-          for (const row of this.#items.values()) {
-            if (binding && row !== item && (values[row.id] ?? row.combo) === binding) {
-              result = "conflict";
-              break;
-            }
-          }
-          if (result === "saved") {
-            if (binding === item.combo) delete values[id];
-            else values[id] = binding;
-            await writeOverrides(this.#dir!, values);
-            this.#channel?.postMessage(null);
-          }
+        const result = edit(values);
+        if (typeof result === "string") {
+          this.#apply(values);
+          return result;
         }
-        this.#apply(values);
-        return result;
+        await writeOverrides(this.#dir!, result);
+        this.#apply(result);
+        this.#channel?.postMessage(null);
+        return "saved" as const;
       });
     } catch {
-      return "unavailable";
+      return "unavailable" as const;
     }
+  }
+
+  async change(id: string, expected: string, binding: string) {
+    const item = this.#items.get(id);
+    if (!item || item.combo === "Escape" || (binding !== "" && !recordable(binding))) return "invalid";
+    return this.#edit(values => {
+      const current = values[id] ?? item.combo;
+      if (current !== expected) return "changed";
+      if (binding === current) return "saved";
+      for (const row of this.#items.values()) {
+        if (binding && row !== item && (values[row.id] ?? row.combo) === binding) return "conflict";
+      }
+      if (binding === item.combo) delete values[id];
+      else values[id] = binding;
+      return values;
+    });
+  }
+
+  restoreDefaults(expected: Readonly<Overrides>) {
+    return this.#edit(values => {
+      const keys = Object.keys(values);
+      if (keys.length !== Object.keys(expected).length || keys.some(id => values[id] !== expected[id])) return "changed";
+      return keys.length ? Object.create(null) as Overrides : "saved";
+    });
   }
 
   handleKeyDown = (event: KeyboardEvent): boolean => {

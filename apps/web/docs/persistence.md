@@ -20,7 +20,10 @@ then the first registered custom command. Other claimants become unassigned.
 An editor acquires the origin's shortcut Web Lock, reads the current file,
 checks the expected and conflicting bindings, and closes its write before
 releasing the lock. Other workbenches on the origin receive a broadcast and
-reload the file. Keyboard dispatch uses the in-memory bindings. An unreadable,
+reload the file. Restoring all defaults compares the current file with the
+overrides shown at confirmation and commits an empty object in one write.
+A concurrent change leaves the newly committed preferences intact.
+Keyboard dispatch uses the in-memory bindings. An unreadable,
 malformed, or oversized file (over 64 KiB) is preserved when an edit fails.
 
 Composer input lives in memory on the active document and submits directly to

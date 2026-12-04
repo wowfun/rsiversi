@@ -1560,6 +1560,13 @@ button.rsi-shortcut-keys { cursor: pointer; }
 .rsi-shortcut-keys:is(:focus-visible, [aria-pressed="true"]) { outline: 2px solid var(--rsi-accent); }
 .rsi-shortcuts [role="status"] { margin: 0 24px 12px; font-size: 13px; }
 .rsi-shortcuts [role="status"]:empty { display: none; }
+.rsi-shortcuts > footer { flex: none; margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 0 24px; border-top: 1px solid var(--rsi-border); color: var(--rsi-text-muted); font-size: 12px; }
+.rsi-shortcuts > footer button { padding: 6px 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.rsi-shortcuts > footer button:disabled { opacity: .45; cursor: default; }
+.rsi-shortcut-confirm { width: min(380px, calc(100% - 40px)); padding: 24px; border: 0; border-radius: 16px; background: var(--rsi-surface); color: var(--rsi-text); }
+.rsi-shortcut-confirm::backdrop { background: rgb(0 0 0 / 32%); }
+.rsi-shortcut-confirm p { margin: 12px 0 20px; font-size: 14px; line-height: 1.5; }
+.rsi-shortcut-confirm > div { display: flex; justify-content: flex-end; gap: 8px; }
 @media (pointer: coarse) {
   .rsi-shortcut-search input { font-size: 16px; }
 }

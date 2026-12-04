@@ -265,6 +265,9 @@ Choose a binding to record a replacement or remove it. Reset restores its defaul
 The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab
 navigation available. A conflicting change leaves the existing bindings active.
+The shortcut reference shows how many bindings are customized. Restoring all
+defaults requires confirmation with Cancel initially focused. Cancelling returns
+to the reference with the current bindings and search intact.
 Composition keystrokes belong to the input method, including the key that
 confirms a candidate. A dialog handles its own navigation keys. Sending a
 draft from the keyboard requires focus in the composer.
