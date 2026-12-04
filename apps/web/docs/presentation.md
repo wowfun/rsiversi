@@ -254,7 +254,8 @@ Keyboard shortcuts use Command on Apple devices and Control elsewhere.
 The primary modifier with slash opens the keyboard shortcut reference.
 Appearance settings opens the same dialog. Its labels and key combinations
 come from the commands registered in the current workbench.
-Choose a binding to record a replacement or restore its default. The recorder
+Choose a binding to record a replacement or remove it. Reset restores its default.
+The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab
 navigation available. A conflicting change leaves the existing bindings active.
 Composition keystrokes belong to the input method, including the key that

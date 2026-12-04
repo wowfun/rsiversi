@@ -19,14 +19,14 @@ function recordable(binding: string): boolean {
   if (/^(?:Tab|Escape|Unidentified|(?:Alt|Shift|Control|Meta)(?:Left|Right))$/.test(code)) return false;
   return Boolean(parts[1] || parts[2] || /^F(?:[1-9]|1\d|2[0-4])$/.test(code));
 }
-type Item = ShortcutSpec & {binding: string; code: string; mod: boolean; alt: boolean; shift: boolean};
+type Item = ShortcutSpec & {binding: string; code: string | null; mod: boolean; alt: boolean; shift: boolean};
 
 function bind(item: Item, value: string | null) {
-  const candidate = value || item.combo;
+  const candidate = item.combo === "Escape" ? item.combo : value ?? item.combo;
   if (candidate === item.binding) return;
-  item.binding = candidate === item.combo || recordable(candidate) && item.combo !== "Escape" ? candidate : item.combo;
+  item.binding = candidate === "" || candidate === item.combo || recordable(candidate) ? candidate : item.combo;
   const parts = item.binding.split("+");
-  item.code = parts.pop()!;
+  item.code = parts.pop() || null;
   item.mod = parts.includes("Mod");
   item.alt = parts.includes("Alt");
   item.shift = parts.includes("Shift");
@@ -38,7 +38,7 @@ export class ShortcutRegistry {
   onBindingsChanged?: () => void;
 
   register(spec: ShortcutSpec): () => void {
-    const item = { ...spec, binding: "", code: "", mod:false, alt:false, shift:false };
+    const item: Item = { ...spec, binding: "", code: null, mod:false, alt:false, shift:false };
     let override = null;
     try {
       if (spec.combo !== "Escape") override = localStorage.getItem(PREFIX + spec.id);
@@ -54,9 +54,9 @@ export class ShortcutRegistry {
 
   *bindings() {
     for (const item of this.#items.values()) {
-      const keys = item.binding.split("+").map(key =>
+      const keys = item.binding ? item.binding.split("+").map(key =>
         key === "Mod" ? (this.#apple ? "⌘" : "Ctrl") : KEY_NAMES[key] ?? key.replace(/^(?:Key|Digit)/,""),
-      );
+      ) : [];
       yield {id: item.id, label: item.label(), keys, binding:item.binding, defaultBinding:item.combo};
     }
   }
@@ -82,7 +82,7 @@ export class ShortcutRegistry {
 
   async change(id: string, expected: string, binding: string) {
     const item = this.#items.get(id);
-    if (!item || item.combo === "Escape" || !recordable(binding)) return "invalid";
+    if (!item || item.combo === "Escape" || (binding !== "" && !recordable(binding))) return "invalid";
     try {
       return await navigator.locks.request(PREFIX, () => {
         for (const row of this.#items.values()) {
@@ -90,8 +90,10 @@ export class ShortcutRegistry {
         }
         if (item.binding !== expected) return "changed";
         if (binding === item.binding) return "saved";
-        for (const row of this.#items.values()) {
-          if (row !== item && row.binding === binding) return "conflict";
+        if (binding) {
+          for (const row of this.#items.values()) {
+            if (row !== item && row.binding === binding) return "conflict";
+          }
         }
         if (binding === item.combo) localStorage.removeItem(PREFIX + id);
         else localStorage.setItem(PREFIX + id, binding);

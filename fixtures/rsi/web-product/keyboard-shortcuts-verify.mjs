@@ -78,10 +78,38 @@ try {
       await peer.locator('textarea[name="prompt"]').focus();
       await peer.keyboard.press('Control+Alt+y');
       await peer.locator('dialog.rsi-history-search[open]').waitFor();
+      await peer.keyboard.press('Escape');
+      await search.click();
+      await search.press('Tab');
+      const clear = dialog.getByRole('button',{name:locale==='en'?'Remove shortcut':'移除快捷键',exact:true});
+      await clear.waitFor({timeout:3000});
+      assert(await clear.evaluate(button=>button===document.activeElement));
+      await clear.press('Enter');
+      const unassigned = locale==='en'?'Unassigned':'未分配';
+      await search.filter({hasText:unassigned}).waitFor();
+      assert.equal(await stored(),'');
+      await page.screenshot({path:join(report,locale+'-unassigned.png')});
+      await peer.reload();
+      await peer.locator('textarea[name="prompt"]').focus();
+      for (const key of ['Control+Alt+y','Control+k']) {
+        await peer.keyboard.press(key);
+        assert.equal(await peer.locator('dialog.rsi-history-search[open]').count(),0);
+      }
+      await peer.keyboard.press('Control+/');
+      await peerDialog.locator('[data-shortcut="search-history"]').filter({hasText:unassigned}).waitFor();
+      await peerDialog.locator('[data-shortcut="toggle-left"]').click();
+      await peer.keyboard.press('Control+k');
+      const peerReset = peerDialog.locator('[data-reset-shortcut="toggle-left"]');
+      await peerReset.waitFor();
+      await dialog.locator('[data-reset-shortcut="search-history"]').click();
+      await dialog.getByRole('status').filter({hasText:locale==='en'?'Another command':'其他命令'}).waitFor();
+      assert.equal(await stored(),'');
+      await peerReset.click();
+      await peerReset.waitFor({state:'detached'});
+      await peer.keyboard.press('Escape');
       await dialog.locator('[data-reset-shortcut="search-history"]').click();
       await dialog.locator('[data-reset-shortcut="search-history"]').waitFor({state:'detached'});
       assert.equal(await stored(),null);
-      await peer.keyboard.press('Escape');
       await peer.locator('textarea[name="prompt"]').focus();
       await peer.keyboard.press('Control+k');
       await peer.locator('dialog.rsi-history-search[open]').waitFor();
@@ -104,7 +132,7 @@ try {
         .filter(id => localStorage.getItem('rsi.shortcut.'+id)==='Mod+Alt+KeyM'));
       assert.equal(winners.length,1);
       await peer.close();
-      results.push({locale,width,commands,custom:'Control+Alt+Y',restored:'Control+K',statuses,winners});
+      results.push({locale,width,commands,custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners});
     } finally {await context.close();}
   }
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,results},null,2));

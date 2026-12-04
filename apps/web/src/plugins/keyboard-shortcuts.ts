@@ -38,7 +38,7 @@ export function openKeyboardShortcuts(
         keys.type = "button";
         keys.id = "rsi-shortcut-" + row.id;
         keys.dataset.shortcut = row.id;
-        keys.setAttribute("aria-label", t("shortcuts.record", {action:row.label, keys:row.keys.join(" + ")}));
+        keys.setAttribute("aria-label", t("shortcuts.record", {action:row.label, keys:row.keys.join(" + ") || t("shortcuts.unassigned")}));
         keys.setAttribute("aria-pressed", String(recording?.id === row.id));
         keys.addEventListener("click", () => {
           if (saving) return;
@@ -47,12 +47,22 @@ export function openKeyboardShortcuts(
           render(row.id);
         });
       }
+      if (!row.keys.length) keys.textContent = t("shortcuts.unassigned");
       for (const key of row.keys) {
         const cap = doc.createElement("kbd");
         cap.textContent = key;
         keys.append(cap, " ");
       }
       binding.append(keys);
+      if (recording?.id === row.id && row.binding) {
+        const clear = doc.createElement("button");
+        clear.type = "button";
+        clear.className = "rsi-btn-ghost";
+        clear.textContent = t("shortcuts.clear");
+        const expected = recording.expected;
+        clear.addEventListener("click", () => void save(row.id, expected, ""));
+        binding.append(clear);
+      }
       if (row.binding !== row.defaultBinding) {
         const reset = doc.createElement("button");
         reset.type = "button";
@@ -80,14 +90,15 @@ export function openKeyboardShortcuts(
   }
   dialog.addEventListener("keydown", event => {
     if (!recording || isCompositionKey(event)) return;
-    if (event.key === "Tab" || event.key === "Escape") {
+    if (event.key === "Escape") {
       const id = recording.id;
       recording = undefined;
       status.textContent = "";
-      if (event.key === "Escape") event.preventDefault();
+      event.preventDefault();
       render(id);
       return;
     }
+    if (event.key === "Tab" || (event.target as HTMLElement | null)?.dataset.shortcut !== recording.id) return;
     event.preventDefault();
     if (event.repeat || ["Control","Meta","Alt","Shift","AltGraph"].includes(event.key)) return;
     const value = shortcuts.recorded(event);
