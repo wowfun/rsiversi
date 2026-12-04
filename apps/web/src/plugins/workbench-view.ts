@@ -515,7 +515,11 @@ export function mountWorkbenchApp(
     blankWorkspace.setAttribute("aria-label", t("workspace.choose"));
   };
 
-  const showShortcuts = () => openKeyboardShortcuts(shell, shortcuts);
+  let composing = false;
+  let compositionEnded = false;
+  const isCompositionKey = (event: KeyboardEvent) =>
+    composing || compositionEnded || event.isComposing || event.keyCode === 229;
+  const showShortcuts = () => openKeyboardShortcuts(shell, shortcuts, isCompositionKey);
   const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, slots, showShortcuts, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
@@ -1804,20 +1808,20 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "search-history",
       label: () => t("history.title"),
-      combo: "Mod+k",
+      combo: "Mod+KeyK",
       allowInInput: true,
       handler: searchConversations,
     });
     shortcuts.register({
       id: "toggle-left",
       label: () => t("shortcuts.left"),
-      combo: "Mod+b",
+      combo: "Mod+KeyB",
       handler: () => dock.toggleLeft(),
     });
     shortcuts.register({
       id: "toggle-right",
       label: () => t("shortcuts.right"),
-      combo: "Mod+j",
+      combo: "Mod+KeyJ",
       handler: () => { if (pluginArea.hidden) dock.toggleRight(); },
     });
     shortcuts.register({
@@ -1834,7 +1838,7 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "keyboard-shortcuts",
       label: () => t("shortcuts.title"),
-      combo: "Mod+/",
+      combo: "Mod+Slash",
       allowInInput: true,
       handler: showShortcuts,
     });
@@ -1842,14 +1846,12 @@ export function mountWorkbenchApp(
       inspectorSize.sync(window.innerWidth);
       dock.syncViewportWidth(window.innerWidth);
     };
-    let composing = false;
-    let compositionEnded = false;
     const startComposition = () => { composing = true; };
     const endComposition = () => { composing = false; compositionEnded = true; };
     const release = () => { compositionEnded = false; };
     const reset = () => { composing = false; release(); };
     const onKey = (ev: KeyboardEvent) => {
-      const guarded = composing || compositionEnded || ev.isComposing || ev.keyCode === 229;
+      const guarded = isCompositionKey(ev);
       release();
       if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
       if (modelMenu.matches(":popover-open") || (ev.target instanceof Element && ev.target.closest("dialog[open], :popover-open"))) return;
@@ -1864,6 +1866,7 @@ export function mountWorkbenchApp(
     window.addEventListener("keyup", release, { ...options, capture: true });
     window.addEventListener("blur", reset, options);
     window.addEventListener("keydown", onKey, options);
+    window.addEventListener("storage", shortcuts.storageChanged, options);
     inspectorSize.sync(window.innerWidth);
     window.addEventListener("resize", onResize, options);
     return () => listeners.abort();

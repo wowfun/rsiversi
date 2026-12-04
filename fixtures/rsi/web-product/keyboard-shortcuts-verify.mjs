@@ -40,7 +40,71 @@ try {
       await dialog.getByRole('button',{name:locale==='en'?'Close':'关闭',exact:true}).click();
       await dialog.waitFor({state:'detached'});
       assert(await opener.evaluate(el=>el===document.activeElement));
-      results.push({locale,width,commands});
+      await opener.click();
+      const search = dialog.locator('[data-shortcut="search-history"]');
+      const stored = () => page.evaluate(()=>localStorage.getItem('rsi.shortcut.search-history'));
+      assert.equal(await stored(),null);
+      await search.click();
+      await search.evaluate(button => {
+        const key = () => button.dispatchEvent(new KeyboardEvent('keydown', {
+          key:'y',code:'KeyY',ctrlKey:true,altKey:true,bubbles:true,cancelable:true,
+        }));
+        button.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+        key();
+        button.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+        key();
+      });
+      assert.equal(await search.getAttribute('aria-pressed'),'true');
+      assert.equal(await stored(),null);
+      await page.keyboard.press('Control+b');
+      await dialog.getByRole('status').filter({hasText:locale==='en'?'Another command':'其他命令'}).waitFor();
+      assert.equal(await stored(),null);
+      const peer = await context.newPage();
+      await peer.goto(service.origin+'/document/');
+      await peer.locator('textarea[name="prompt"]').focus();
+      await peer.keyboard.press('Control+/');
+      const peerDialog = peer.getByRole('dialog',{name:title,exact:true});
+      await peerDialog.locator('[data-shortcut="search-history"]').click();
+      await search.click();
+      await page.keyboard.press('Control+Alt+y');
+      await dialog.getByRole('status').filter({hasText:locale==='en'?'Shortcut saved':'快捷键已保存'}).waitFor();
+      assert.equal(await stored(),'Mod+Alt+KeyY');
+      await peerDialog.locator('[data-shortcut="search-history"] kbd').filter({hasText:'Y'}).waitFor();
+      await peer.keyboard.press('Control+Alt+u');
+      await peerDialog.getByRole('status').filter({hasText:locale==='en'?'another window':'其他窗口'}).waitFor();
+      assert.equal(await stored(),'Mod+Alt+KeyY');
+      await page.screenshot({path:join(report,locale+'-custom-shortcut.png')});
+      await peer.reload();
+      await peer.locator('textarea[name="prompt"]').focus();
+      await peer.keyboard.press('Control+Alt+y');
+      await peer.locator('dialog.rsi-history-search[open]').waitFor();
+      await dialog.locator('[data-reset-shortcut="search-history"]').click();
+      await dialog.locator('[data-reset-shortcut="search-history"]').waitFor({state:'detached'});
+      assert.equal(await stored(),null);
+      await peer.keyboard.press('Escape');
+      await peer.locator('textarea[name="prompt"]').focus();
+      await peer.keyboard.press('Control+k');
+      await peer.locator('dialog.rsi-history-search[open]').waitFor();
+      await peer.keyboard.press('Escape');
+      await peer.locator('textarea[name="prompt"]').focus();
+      await peer.keyboard.press('Control+/');
+      await Promise.all([
+        dialog.locator('[data-shortcut="toggle-left"]').click(),
+        peerDialog.locator('[data-shortcut="toggle-right"]').click(),
+      ]);
+      await Promise.all([page.keyboard.press('Control+Alt+m'),peer.keyboard.press('Control+Alt+m')]);
+      const completed = locale==='en' ? /Shortcut saved|Another command/ : /快捷键已保存|其他命令/;
+      const statuses = await Promise.all([dialog,peerDialog].map(async el => {
+        const status = el.getByRole('status').filter({hasText:completed});
+        await status.waitFor();
+        return status.textContent();
+      }));
+      assert.equal(new Set(statuses).size,2);
+      const winners = await page.evaluate(() => ['toggle-left','toggle-right']
+        .filter(id => localStorage.getItem('rsi.shortcut.'+id)==='Mod+Alt+KeyM'));
+      assert.equal(winners.length,1);
+      await peer.close();
+      results.push({locale,width,commands,custom:'Control+Alt+Y',restored:'Control+K',statuses,winners});
     } finally {await context.close();}
   }
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,results},null,2));

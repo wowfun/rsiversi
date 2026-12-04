@@ -1,7 +1,9 @@
 import { t } from "../kernel/i18n.ts";
 import type { ShortcutRegistry } from "../kernel/shortcuts.ts";
 
-export function openKeyboardShortcuts(root: HTMLElement, shortcuts: ShortcutRegistry): void {
+export function openKeyboardShortcuts(
+  root: HTMLElement, shortcuts: ShortcutRegistry, isCompositionKey: (event: KeyboardEvent) => boolean,
+): void {
   if (root.querySelector("dialog.rsi-shortcuts[open]")) return;
   const doc = root.ownerDocument;
   const dialog = doc.createElement("dialog");
@@ -18,19 +20,91 @@ export function openKeyboardShortcuts(root: HTMLElement, shortcuts: ShortcutRegi
   close.addEventListener("click", () => dialog.close());
   header.append(title, close);
   const list = doc.createElement("dl");
-  for (const { label, keys } of shortcuts.bindings()) {
-    const name = doc.createElement("dt");
-    name.textContent = label;
-    const binding = doc.createElement("dd");
-    for (const key of keys) {
-      const cap = doc.createElement("kbd");
-      cap.textContent = key;
-      binding.append(cap, " ");
+  const status = doc.createElement("p");
+  status.setAttribute("role", "status");
+  let recording: {id: string; expected: string} | undefined;
+  let saving = false;
+
+  function render(focusId?: string) {
+    list.replaceChildren();
+    for (const row of shortcuts.bindings()) {
+      const name = doc.createElement("dt");
+      name.textContent = row.label;
+      const binding = doc.createElement("dd");
+      const editable = row.defaultBinding !== "Escape";
+      const keys = editable ? doc.createElement("button") : doc.createElement("span");
+      keys.className = "rsi-shortcut-keys";
+      if (keys instanceof HTMLButtonElement) {
+        keys.type = "button";
+        keys.id = "rsi-shortcut-" + row.id;
+        keys.dataset.shortcut = row.id;
+        keys.setAttribute("aria-label", t("shortcuts.record", {action:row.label, keys:row.keys.join(" + ")}));
+        keys.setAttribute("aria-pressed", String(recording?.id === row.id));
+        keys.addEventListener("click", () => {
+          if (saving) return;
+          recording = {id: row.id, expected: row.binding};
+          status.textContent = t("shortcuts.press");
+          render(row.id);
+        });
+      }
+      for (const key of row.keys) {
+        const cap = doc.createElement("kbd");
+        cap.textContent = key;
+        keys.append(cap, " ");
+      }
+      binding.append(keys);
+      if (row.binding !== row.defaultBinding) {
+        const reset = doc.createElement("button");
+        reset.type = "button";
+        reset.className = "rsi-btn-ghost";
+        reset.dataset.resetShortcut = row.id;
+        reset.textContent = t("shortcuts.restore");
+        reset.setAttribute("aria-label", t("shortcuts.restoreAction", {action:row.label}));
+        reset.addEventListener("click", () => void save(row.id,row.binding,row.defaultBinding));
+        binding.append(reset);
+      }
+      list.append(name, binding);
     }
-    list.append(name, binding);
+    if (focusId) doc.getElementById("rsi-shortcut-" + focusId)?.focus();
   }
-  dialog.append(header, list);
+
+  async function save(id: string, expected: string, value: string) {
+    if (saving) return;
+    saving = true;
+    const result = await shortcuts.change(id, expected, value);
+    saving = false;
+    recording = undefined;
+    if (!dialog.open) return;
+    status.textContent = t("shortcuts." + result);
+    render(id);
+  }
+  dialog.addEventListener("keydown", event => {
+    if (!recording || isCompositionKey(event)) return;
+    if (event.key === "Tab" || event.key === "Escape") {
+      const id = recording.id;
+      recording = undefined;
+      status.textContent = "";
+      if (event.key === "Escape") event.preventDefault();
+      render(id);
+      return;
+    }
+    event.preventDefault();
+    if (event.repeat || ["Control","Meta","Alt","Shift","AltGraph"].includes(event.key)) return;
+    const value = shortcuts.recorded(event);
+    if (value) void save(recording.id,recording.expected,value);
+    else status.textContent = t("shortcuts.invalid");
+  });
+  const changed = () => {
+    const focusId = (doc.activeElement as HTMLElement | null)?.dataset.shortcut;
+    render(focusId);
+  };
+  shortcuts.onBindingsChanged = changed;
+  render();
+  dialog.append(header, list, status);
   root.append(dialog);
-  dialog.addEventListener("close", () => dialog.remove(), {once: true});
+  dialog.addEventListener("close", () => {
+    if (shortcuts.onBindingsChanged === changed) shortcuts.onBindingsChanged = undefined;
+    dialog.remove();
+  }, {once: true});
   dialog.showModal();
 }

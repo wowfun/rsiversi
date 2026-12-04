@@ -1517,6 +1517,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-shortcuts dl { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; margin-bottom: 0; }
 .rsi-shortcuts dd { margin: 0; justify-content: end; }
 .rsi-shortcuts kbd { padding: 2px 6px; border: 1px solid var(--rsi-border); border-radius: 5px; }
+.rsi-shortcut-keys { display: inline-flex; align-items: center; gap: 4px; color: inherit; background: transparent; border: 0; padding: 4px; }
+button.rsi-shortcut-keys { cursor: pointer; }
+.rsi-shortcut-keys:is(:focus-visible, [aria-pressed="true"]) { outline: 2px solid var(--rsi-accent); border-radius: 5px; }
+.rsi-shortcuts [role="status"]:empty { margin: 0; }
 .rsi-feedback { width: min(26rem, calc(100vw - 32px)); max-height: 85dvh; overflow-y: auto; }
 .rsi-feedback form, .rsi-feedback fieldset, .rsi-feedback label { display: grid; gap: 8px; }
 .rsi-feedback fieldset { margin: 0; padding: 0; border: 0; min-width: 0; gap: 16px; }
