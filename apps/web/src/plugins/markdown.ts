@@ -24,6 +24,21 @@ export function sanitizeLinkHref(rawHref: string): string | null {
   }
 }
 
+/** Reads a bounded prefix from the existing message, skipping code-block controls. */
+export function renderedMarkdownPrefix(container: Element, limit: number): string {
+  const walker = container.ownerDocument.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let previousBlock: Element | null = null;
+  let text = "";
+  for (let node = walker.nextNode(); node && text.length < limit; node = walker.nextNode()) {
+    const block = node.parentElement?.closest("p, li, pre, h2, h3, h4, h5");
+    if (!block) continue;
+    if (previousBlock && previousBlock !== block) text += " ";
+    text += (node as Text).substringData(0, limit - text.length);
+    previousBlock = block;
+  }
+  return text;
+}
+
 function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): void {
   const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[([^\]]+)\]\(([^)]+)\))/g;
   let lastIndex = 0;

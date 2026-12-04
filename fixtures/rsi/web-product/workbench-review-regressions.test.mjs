@@ -1504,11 +1504,13 @@ https://operator:${password}@example.invalid  `;
   assert(await page.getByText(locale === 'en' ? 'No matching records' : '没有匹配的记录', {exact:true}).isVisible());
   await page.evaluate(() => {
     window.__E2E__.controller.store.setState(state => ({ ...state, liveEntries: [
-      {id:'live-filter', role:'assistant', text:'still running', reasoning:'the needle', streaming:true},
+      {id:'live-filter', role:'assistant', text:'**Still running**: [status](https://example.invalid/private)\n\n```js\nlet x = 1;\n```', reasoning:'the needle', streaming:true},
       {id:'tool-filter', role:'tool', text:'', toolName:'read', toolResult:{content:[{type:'text',text:'another needle'}]}},
     ] }));
   });
   assert(await page.locator('[data-entry-id="live-filter"]').isVisible());
+  assert.equal(await page.locator('[data-entry-id="live-filter"] .rsi-record-toggle span').last().innerText(),
+    'Still running: status let x = 1;');
   const toolOutput = page.locator('[data-entry-id="tool-filter"] pre');
   assert.equal(await toolOutput.textContent(), '', 'filtering must leave the tool output disclosure lazy');
   assert(await page.locator('[data-entry-id="tool-filter"]').isVisible());

@@ -59,7 +59,8 @@ or an older page follows the active filter. Clearing it restores the rows and
 their disclosure state. Leaving Trajectory clears the query.
 Trajectory presents message records in compact rows labelled by role. Activating
 a row reveals its full message and actions. Tool rows open their existing
-result disclosure. A user-message summary ends at its first masked value.
+result disclosure. Assistant summaries use the visible Markdown text, including
+link labels and code, in one line. A user-message summary ends at its first masked value.
 Returning to Chat restores the full messages and preserves their controls.
 Their tab list exposes the current view and labels the transcript panel.
 Left and Right switch views with wraparound. Home and End select the first

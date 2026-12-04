@@ -33,7 +33,7 @@ import {
   type WorkspaceItem,
 } from "../models/session-store.ts";
 import { modelRouteKey, parseModelRouteKey } from "../models/setup-store.ts";
-import { renderSafeMarkdown } from "./markdown.ts";
+import { renderedMarkdownPrefix, renderSafeMarkdown } from "./markdown.ts";
 import { openMessageFeedback } from "./message-feedback.ts";
 import {
   createSessionSurfacesCoordinator,
@@ -1086,12 +1086,14 @@ export function mountWorkbenchApp(
       prefix = first instanceof Text ? first.substringData(0, limit) : "";
       continued = !!first?.nextSibling || (first instanceof Text && first.length > limit);
     } else {
-      const source = entry.text || entry.reasoning || "";
+      const source = entry.text
+        ? renderedMarkdownPrefix(article.querySelector(".rsi-entry-body")!, limit + 1)
+        : entry.reasoning || "";
       prefix = source.slice(0, limit);
       continued = source.length > limit;
     }
     toggle.firstElementChild!.textContent = t(`trajectory.${entry.role}`);
-    toggle.lastElementChild!.textContent = prefix.replace(/[\uD800-\uDBFF]$/u, "").trim() + (continued ? "…" : "");
+    toggle.lastElementChild!.textContent = prefix.replace(/[\uD800-\uDBFF]$/u, "").replace(/\s+/gu, " ").trim() + (continued ? "…" : "");
     article.prepend(toggle);
   };
 
