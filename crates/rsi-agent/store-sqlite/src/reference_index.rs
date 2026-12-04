@@ -256,6 +256,47 @@ pub(super) fn verify_database(root: &Path, connection: &Connection) -> Result<()
     observer.finish(root)
 }
 
+fn visit_remaining(
+    mut after: u64,
+    through: u64,
+    mut visit: impl FnMut(&[u64]) -> Result<()>,
+) -> Result<()> {
+    let mut seqs = Vec::new();
+    while after < through {
+        let end = after.saturating_add(256).min(through);
+        seqs.extend(after + 1..=end);
+        visit(&seqs)?;
+        seqs.clear();
+        after = end;
+    }
+    Ok(())
+}
+
+#[test]
+fn remaining_batches_start_after_the_cursor_and_stop_at_the_first_error() {
+    for len in [0, 1, 256, 257, 513] {
+        let after = u64::MAX - len;
+        let mut last = after;
+        visit_remaining(after, u64::MAX, |seqs| {
+            assert_eq!(seqs.len() as u64, (u64::MAX - last).min(256));
+            for &seq in seqs {
+                assert_eq!(seq, last + 1);
+                last = seq;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(last, u64::MAX);
+    }
+    let mut visited = 0;
+    let result = visit_remaining(0, i64::MAX as u64, |seqs| {
+        visited += seqs.len();
+        Err(StoreError::Corrupt("incomplete frame".into()))
+    });
+    assert!(matches!(result, Err(StoreError::Corrupt(_))));
+    assert_eq!(visited, 256);
+}
+
 fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
     validate_retirement_bindings(connection, None)?;
     let mut statement = connection
@@ -267,75 +308,56 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
              ORDER BY t.session_id",
         )
         .map_err(sql_error)?;
-    let retiring: Vec<(String, i64, i64)> = statement
-        .query_map([], |row| {
-            Ok((bounded_text(row, 0, 256)?, row.get(1)?, row.get(2)?))
-        })
-        .map_err(sql_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sql_error)?;
+    let mut rows = statement.query([]).map_err(sql_error)?;
     let mut edges = 0_u64;
-    for (id_str, purged_fact_raw, purged_control_raw) in retiring {
-        let id = SessionId::new(id_str).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        let purged_fact = decode_u64("retiring purged Fact cursor", purged_fact_raw)?;
-        let purged_control = decode_u64("retiring purged control cursor", purged_control_raw)?;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let purged_fact = decode_u64(
+            "retiring purged Fact cursor",
+            row.get(1).map_err(sql_error)?,
+        )?;
+        let purged_control = decode_u64(
+            "retiring purged control cursor",
+            row.get(2).map_err(sql_error)?,
+        )?;
         let state = session_log::load_any_session_log_state(connection, &id)?;
         let mut cache = super::session_index_pages::PagedIndexCache::default();
-        edges += verify_encoded(connection, &id, "header", 0, &state.header_json)?;
-        if purged_fact < state.durable_seq {
-            let seqs: Vec<u64> = ((purged_fact + 1)..=state.durable_seq).collect();
-            for chunk in seqs.chunks(256) {
-                let facts = session_log::read_facts_admitted(
-                    root, connection, &id, &state, &mut cache, chunk,
-                )?;
-                for fact in &facts {
-                    edges += verify_fact(connection, &id, fact)?;
-                }
+        edges += verify_stored_header(connection, &id, &state.header_json)?;
+        visit_remaining(purged_fact, state.durable_seq, |seqs| {
+            for fact in
+                session_log::read_facts_admitted(root, connection, &id, &state, &mut cache, seqs)?
+            {
+                edges += verify_fact(connection, &id, &fact)?;
             }
-        }
-        if purged_control < state.control_seq {
-            let seqs: Vec<u64> = ((purged_control + 1)..=state.control_seq).collect();
-            for chunk in seqs.chunks(256) {
-                let controls = session_log::read_controls_admitted(
-                    root,
-                    connection,
-                    &id,
-                    &state,
-                    &mut cache,
-                    chunk,
-                    MAXIMUM_STORE_CONTROL_PAGE_BYTES,
-                )?;
-                for (control, _) in &controls {
-                    edges += verify_control(connection, &id, control)?;
-                }
+            Ok(())
+        })?;
+        visit_remaining(purged_control, state.control_seq, |seqs| {
+            for (control, _) in session_log::read_controls_admitted(
+                root,
+                connection,
+                &id,
+                &state,
+                &mut cache,
+                seqs,
+                MAXIMUM_STORE_CONTROL_PAGE_BYTES,
+            )? {
+                edges += verify_control(connection, &id, &control)?;
             }
-        }
+            Ok(())
+        })?;
     }
     Ok(edges)
 }
 
-pub(super) fn verify_encoded(
+pub(super) fn verify_stored_header(
     connection: &Connection,
     id: &SessionId,
-    stream: &str,
-    seq: u64,
     encoded: &str,
 ) -> Result<u64> {
-    let refs = if stream == "header" {
-        let value: SessionHeader =
-            serde_json::from_str(encoded).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        header_references(&value)?
-    } else {
-        let value: AgentControlRecord =
-            serde_json::from_str(encoded).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        if value.seq() != seq {
-            return Err(StoreError::Corrupt(
-                "retiring control sequence differs".into(),
-            ));
-        }
-        control_references(&value)?
-    };
-    verify(connection, id, stream, seq, &refs)
+    let value: SessionHeader =
+        serde_json::from_str(encoded).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    verify(connection, id, "header", 0, &header_references(&value)?)
 }
 
 pub(super) fn verify_fact(

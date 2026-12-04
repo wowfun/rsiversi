@@ -1048,11 +1048,9 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 if bytes + header_bytes > MAXIMUM_BATCH_PAYLOAD {
                     full = true;
                 } else {
-                    let expected = reference_index::verify_encoded(
+                    let expected = reference_index::verify_stored_header(
                         transaction,
                         &id,
-                        "header",
-                        0,
                         &state.header_json,
                     )?;
                     let extra: bool = transaction

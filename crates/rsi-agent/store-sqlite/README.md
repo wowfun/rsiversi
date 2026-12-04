@@ -187,6 +187,9 @@ timeout. Opening the Store still validates an existing database schema.
 Open holds an exclusive OS writer lease across all Store connections and CAS jobs,
 so a second Store process cannot publish or collect objects concurrently.
 A new Store generation establishes full reference coverage before deletion.
+For an interrupted purge, this audit visits retiring Sessions one at a time
+and checks only the records after each committed purge cursor, in batches of
+up to 256 coordinates.
 Maintenance audits retain the writer lane through one immediate transaction and
 proof publication; ordinary readers remain independent. A successful audit is
 cached against the writer's commit-attempt counter and SQLite data version.
