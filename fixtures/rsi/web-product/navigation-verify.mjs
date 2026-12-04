@@ -50,15 +50,23 @@ try {
   const rows = page.locator('.rsi-session-item');
   const more = page.getByRole('button', {name:'More conversations'});
   await more.waitFor();
-  assert.equal(await rows.count(), 64);
+  assert.equal(await page.locator('[data-action="select-workspace"]').filter({hasText:/^workspace-\d+$/}).count(), count);
+  const initiallyMounted = await rows.count();
+  assert(initiallyMounted <= 1);
+  for (const index of [1,2]) {
+    const workspace = page.getByRole('group', {name:'workspace-' + index,exact:true});
+    const toggle = workspace.locator('[data-action="toggle-workspace"]');
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.press('Enter');
+    assert.equal(await workspace.locator('.rsi-session-item').textContent(), 'conversation-0' + index);
+  }
   await more.focus();
   await more.press('Enter');
   const oldest = page.locator('button[data-session-id="conversation-00"]');
   await oldest.waitFor();
   assert.equal(await oldest.textContent(), 'conversation-00');
-  assert.equal(new Set(await rows.allTextContents()).size, count);
+  assert.equal(new Set(await rows.allTextContents()).size, await rows.count());
   assert.equal(await oldest.evaluate(el => el === document.activeElement), true);
-  assert.equal(await rows.count(), count);
+  assert(await rows.count() < count);
   assert.equal(await more.count(), 0);
   const focusRing = await oldest.evaluate(el => {
     const row = el.getBoundingClientRect();
@@ -79,7 +87,7 @@ try {
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report,'result.json'), JSON.stringify({browser:browser.version(),platform:process.platform,
     first_page:64,total:count,focused:'conversation-00',attached:'conversation-00',provider_requests:0,
-    recent, navigation, pin_bytes:pinBytes, focus_ring:focusRing},null,2));
+    recent, navigation, pin_bytes:pinBytes, focus_ring:focusRing, initially_mounted:initiallyMounted},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(report,'failure.png'),timeout:5000}).catch(() => {});

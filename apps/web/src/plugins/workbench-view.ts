@@ -1,3 +1,4 @@
+import { createWorkspaceBrowser } from "./workspace-browser.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
 import { mountWorkspaceFiles } from "./workspace-files.ts";
@@ -492,6 +493,10 @@ export function mountWorkbenchApp(
     return button;
   };
 
+  const workspaceBrowser = createWorkspaceBrowser(doc, controller, () => {
+    showConversation();
+    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
+  });
   const renderLeftSidebar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -567,16 +572,8 @@ export function mountWorkbenchApp(
     connBadge.title = state.connected ? t("status.connected") : t("status.reconnecting");
     brandBar.append(logoImg, brandTitle, connBadge);
 
-    brandBar.append(searchBtn, navigationToggle(true));
+    brandBar.append(navigationToggle(true));
 
-    const wsSelect = doc.createElement("select");
-    wsSelect.dataset.action = "select-workspace";
-    wsSelect.className = "rsi-select rsi-full";
-    wsSelect.setAttribute("aria-label", t("nav.workspaces"));
-    fillWorkspaceOptions(wsSelect, state.workspaces, state.activeWorkspaceId);
-    wsSelect.addEventListener("change", () => {
-      if (wsSelect.value) controller.selectWorkspace(wsSelect.value);
-    });
     const addWorkspace = doc.createElement("button");
     addWorkspace.type = "button";
     addWorkspace.className = "rsi-btn";
@@ -587,82 +584,12 @@ export function mountWorkbenchApp(
     addWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller));
     const workspaceActions = doc.createElement("div");
     workspaceActions.className = "rsi-workspace-actions";
-    if (state.workspaces.length) workspaceActions.append(wsSelect);
-    else addWorkspace.append(t("workspace.add"));
-    workspaceActions.append(addWorkspace);
-
-    const listHeading = doc.createElement("h2");
-    listHeading.className = "rsi-section-label";
-    listHeading.textContent = t("nav.sessions");
-
-    const sessionContainer = doc.createElement("div");
-    sessionContainer.className = "rsi-session-scroll";
-    if (state.sessions.length === 0 && !state.recentNext && !state.recentError) {
-      const emptyHint = doc.createElement("p");
-      emptyHint.className = "rsi-muted-note";
-      emptyHint.textContent = t("nav.emptySessions");
-      sessionContainer.appendChild(emptyHint);
-    } else {
-      const sessionList = doc.createElement("ul");
-      sessionList.className = "rsi-session-list";
-      for (const item of state.sessions) {
-        const li = doc.createElement("li");
-        const btn = doc.createElement("button");
-        btn.type = "button";
-        btn.dataset.sessionId = item.sessionId;
-        btn.title = item.title;
-        const current = pluginArea.hidden && item.sessionId === state.activeSessionId;
-        btn.className = current ? "rsi-session-item is-active" : "rsi-session-item";
-        if (current) btn.setAttribute("aria-current", "page");
-        const titleSpan = doc.createElement("span");
-        titleSpan.className = "rsi-session-title";
-        titleSpan.textContent = item.title;
-        btn.appendChild(titleSpan);
-        if (item.attention) {
-          const badge = doc.createElement("span");
-          badge.className = "rsi-badge-attention";
-          badge.textContent = t("nav.attention");
-          btn.appendChild(badge);
-        }
-        btn.addEventListener("click", () => {
-          showConversation();
-          void controller.selectSession(item.sessionId, item.headerKey ?? null);
-          if (dock.store.getSnapshot().isCompactViewport) {
-            dock.closeCompactDrawers();
-          }
-        });
-        li.appendChild(btn);
-        sessionList.appendChild(li);
-      }
-      sessionContainer.appendChild(sessionList);
-    }
-    if (state.recentError) {
-      const error = doc.createElement("p");
-      error.setAttribute("role", "status");
-      error.textContent = state.recentError;
-      sessionContainer.append(error);
-    }
-    if (state.recentNext || state.recentError) {
-      const more = doc.createElement("button");
-      more.type = "button";
-      more.className = "rsi-btn-ghost rsi-full";
-      more.dataset.action = "page-sessions";
-      more.textContent = t(state.recentError ? "tasks.refresh" : "history.moreTitles");
-      more.onclick = async () => {
-        more.setAttribute("aria-busy", "true");
-        await controller.refreshRecentSessions(state.recentError ? "first" : "next");
-        more.removeAttribute("aria-busy");
-        const view = controller.store.getSnapshot();
-        if (view.recentError || !leftAside.isConnected) return;
-        const next = state.recentError ? view.sessions[0] : view.sessions[state.sessions.length];
-        const opener = leftAside.querySelector<HTMLElement>('[data-action="page-sessions"]');
-        if (doc.activeElement === opener || doc.activeElement === doc.body) {
-          const first = next && leftAside.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(next.sessionId)}"]`);
-          (first || opener || leftAside.querySelector<HTMLElement>('[data-action="search-history"]'))?.focus();
-        }
-      };
-      sessionContainer.append(more);
-    }
+    const heading = doc.createElement("h2");
+    heading.className = "rsi-section-label";
+    heading.textContent = t("nav.workspaceList");
+    workspaceActions.append(heading, searchBtn, addWorkspace);
+    workspaceBrowser.render(Boolean(pluginArea.hidden));
+    const sessionContainer = workspaceBrowser.root;
 
     const footer = doc.createElement("div");
     footer.className = "rsi-sidebar-footer";
@@ -695,10 +622,11 @@ export function mountWorkbenchApp(
     });
 
     footer.append(settingsBtn, logoutBtn);
-    leftAside.append(brandBar, newBtn, pluginsBtn, workspaceActions, listHeading, sessionContainer, footer);
+    leftAside.append(brandBar, newBtn, pluginsBtn, workspaceActions, sessionContainer, footer);
     sessionContainer.scrollTop = scrollTop;
     const selector = focused?.sessionId ? `[data-session-id="${CSS.escape(focused.sessionId)}"]` :
-      focused?.action ? `[data-action="${CSS.escape(focused.action)}"]` : null;
+      focused?.action ? `[data-action="${CSS.escape(focused.action)}"]` +
+        (focused.workspaceId === undefined ? "" : `[data-workspace-id="${CSS.escape(focused.workspaceId)}"]`) : null;
     if (selector) leftAside.querySelector<HTMLElement>(selector)?.focus({preventScroll:true});
   };
 

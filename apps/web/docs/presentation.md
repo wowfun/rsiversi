@@ -71,6 +71,14 @@ ellipsis when a label exceeds the available width. Keyboard focus remains
 visible along all four edges of the row inside the scrollable list. Private drafts remain
 visible until their durable rows arrive.
 
+The sidebar groups conversations by their registered workspace. A workspace
+name selects its latest conversation or unsent draft. Its disclosure opens
+the list without changing the conversation. An expanded workspace offers
+its unsent draft and five conversations, with more rows available on request.
+Opening a conversation reveals its row. Pins remain available after a reload
+and unregistered conversations remain accessible in their own group. Folding
+and paging a group are local to the open document.
+
 Search conversations opens from the sidebar or the platform's primary shortcut
 with K. Typing filters recent conversation titles and paths locally. After a
 pause in typing, Navigation searches saved titles, identities and workspace

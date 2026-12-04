@@ -90,7 +90,7 @@ async function nativeCorpus(page) {
     const workspace = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator('[data-action="select-workspace"]').selectOption(workspace.id);
+    await page.locator(`[data-action="select-workspace"][data-workspace-id="${workspace.id}"]`).click();
     const editor = page.locator('textarea[name="prompt"]');
     await privateDraft(editor, root);
     const fresh = 'sess_storage_fixture';

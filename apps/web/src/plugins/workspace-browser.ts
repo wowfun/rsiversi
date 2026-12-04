@@ -1,0 +1,215 @@
+import { t } from "../kernel/i18n.ts";
+import { sameWorkspace, type SessionSummaryItem, type WorkbenchController, type WorkspaceItem } from "../models/session-store.ts";
+import { icon } from "../primitives/icon.ts";
+
+interface Group {
+  workspace?: WorkspaceItem;
+  rows: SessionSummaryItem[];
+  minimum: number;
+  hasPin: boolean;
+  draw?: () => void;
+}
+
+const pageSize = 5;
+
+export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void) {
+  const root = doc.createElement("nav");
+  root.className = "rsi-session-scroll";
+  // An absent group follows the current workspace and pins. Zero folds the group.
+  const rowsShown = new Map<string, number>();
+  let lastSelected: string | null = null;
+  let reveal = (_session: string): HTMLElement | undefined => undefined;
+
+  function button(action: string, label: string) {
+    const el = doc.createElement("button");
+    el.type = "button";
+    el.dataset.action = action;
+    el.textContent = label;
+    return el;
+  }
+
+  function render(conversationVisible: boolean) {
+    const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeHeaderKey,
+      recentNext, recentError} = controller.store.getSnapshot();
+    root.setAttribute("aria-label", t("nav.workspaceList"));
+    const groups = new Map<string, Group>();
+    for (const workspace of workspaces) {
+      groups.set(workspace.id, {workspace, rows:[], minimum:pageSize, hasPin:false});
+    }
+    let paths: Map<string, WorkspaceItem[]> | undefined;
+    let currentListed = false;
+    function append(item: SessionSummaryItem) {
+      let id = item.workspaceId;
+      if (!id && item.workspaceCoordinates) {
+        if (!paths) {
+          paths = new Map();
+          for (const ws of workspaces) {
+            const samePath = paths.get(ws.path);
+            if (samePath) samePath.push(ws);
+            else paths.set(ws.path, [ws]);
+          }
+        }
+        id = paths.get(item.workspaceCoordinates.path)?.find(ws => sameWorkspace(ws, item.workspaceCoordinates))?.id;
+      }
+      const key = id && groups.has(id) ? id : "";
+      let group = groups.get(key);
+      if (!group) {
+        group = {rows:[], minimum:pageSize, hasPin:false};
+        groups.set(key, group);
+      }
+      const index = group.rows.push(item);
+      if (item.pinned) group.hasPin = true;
+      if (item.sessionId === activeSessionId) {
+        currentListed = true;
+        if (lastSelected !== item.sessionId) rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
+        group.minimum = Math.max(group.minimum, index);
+      } else if (item.pinned || (item.attention && index <= 50)) {
+        group.minimum = Math.max(group.minimum, index);
+      }
+    }
+    for (const item of sessions) append(item);
+    if (activeSessionId && !currentListed) append({
+      sessionId:activeSessionId, headerKey:activeHeaderKey ?? undefined,
+      workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace,
+      title:activeSessionId, attention:false,
+    });
+    lastSelected = activeSessionId;
+    root.replaceChildren();
+    for (const [key, group] of groups) {
+      const ws = group.workspace;
+      const name = ws ? (ws.sshTarget ? ws.name + " · " + ws.sshTarget : ws.name) : t("nav.otherSessions");
+      const section = doc.createElement("div");
+      section.setAttribute("role", "group");
+      section.className = "rsi-workspace-group";
+      section.setAttribute("aria-label", name);
+      const heading = doc.createElement("div");
+      heading.className = "rsi-workspace-row";
+      const toggle = button("toggle-workspace", "");
+      toggle.dataset.workspaceId = key;
+      toggle.className = "rsi-disclosure";
+      toggle.setAttribute("aria-label", t("nav.toggleWorkspace", {workspace:name}));
+      heading.append(toggle);
+      const select = ws ? button("select-workspace", name) : doc.createElement("span");
+      select.className = "rsi-workspace-name";
+      if (ws) {
+        const label = doc.createElement("span");
+        label.className = "rsi-session-title";
+        label.textContent = name;
+        select.replaceChildren(icon(doc, "folder"), label);
+        select.dataset.workspaceId = key;
+        select.title = ws.sshTarget ? ws.sshTarget + ":" + ws.path : ws.path;
+        select.setAttribute("aria-description", select.title);
+        if (key === activeWorkspaceId) select.setAttribute("aria-current", "true");
+        select.onclick = () => {
+          rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
+          navigate();
+          controller.selectWorkspace(key);
+        };
+      } else select.textContent = name;
+      heading.append(select);
+      section.append(heading);
+      root.append(section);
+      let children: HTMLUListElement | undefined;
+      function draw() {
+        const limit = rowsShown.get(key) ?? (key === activeWorkspaceId || !ws || group.hasPin ? pageSize : 0);
+        toggle.setAttribute("aria-expanded", String(limit > 0));
+        children?.remove();
+        children = undefined;
+        if (!limit) return;
+        const list = doc.createElement("ul");
+        list.className = "rsi-session-list";
+        children = list;
+        section.append(list);
+        function addRow(control: HTMLButtonElement) {
+          const li = doc.createElement("li");
+          li.append(control);
+          list.append(li);
+        }
+        if (ws) {
+          const draft = button("workspace-draft", t("empty.heading"));
+          draft.dataset.workspaceId = key;
+          draft.className = "rsi-workspace-draft";
+          if (conversationVisible && key === activeWorkspaceId && !activeSessionId) draft.setAttribute("aria-current", "page");
+          draft.onclick = () => { navigate(); controller.selectWorkspace(key, "blank"); };
+          addRow(draft);
+        }
+        const count = Math.min(group.rows.length, Math.max(group.minimum, limit));
+        for (let i = 0; i < count; ++i) {
+          const item = group.rows[i]!;
+          const row = doc.createElement("button");
+          row.type = "button";
+          row.className = "rsi-session-item";
+          row.dataset.sessionId = item.sessionId;
+          row.title = item.title;
+          if (conversationVisible && item.sessionId === activeSessionId) {
+            row.classList.add("is-active");
+            row.setAttribute("aria-current", "page");
+          }
+          const title = doc.createElement("span");
+          title.className = "rsi-session-title";
+          title.textContent = item.title;
+          row.append(title);
+          if (item.attention) {
+            const badge = doc.createElement("span");
+            badge.className = "rsi-badge-attention";
+            badge.textContent = t("nav.attention");
+            row.append(badge);
+          }
+          row.onclick = () => { navigate(); void controller.selectSession(item.sessionId, item.headerKey ?? null); };
+          addRow(row);
+        }
+        if (count < group.rows.length) {
+          const more = button("more-in-workspace", t("history.moreTitles"));
+          more.dataset.workspaceId = key;
+          more.className = "rsi-workspace-more";
+          more.setAttribute("aria-label", t("nav.moreInWorkspace", {workspace:name}));
+          more.onclick = () => {
+            rowsShown.set(key, count + pageSize);
+            draw();
+            section.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(group.rows[count]!.sessionId)}"]`)?.focus();
+          };
+          addRow(more);
+        }
+      }
+      toggle.onclick = () => {
+        const open = toggle.getAttribute("aria-expanded") !== "true";
+        rowsShown.set(key, open ? pageSize : 0);
+        draw();
+      };
+      group.draw = draw;
+      draw();
+    }
+    reveal = session => {
+      for (const [key, group] of groups) {
+        const index = group.rows.findIndex(item => item.sessionId === session);
+        if (index < 0) continue;
+        rowsShown.set(key, Math.max(pageSize, index + 1, rowsShown.get(key) ?? 0));
+        group.draw?.();
+        return root.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(session)}"]`) ?? undefined;
+      }
+    };
+    if (recentError) {
+      const error = doc.createElement("p");
+      error.setAttribute("role", "status");
+      error.textContent = recentError;
+      root.append(error);
+    }
+    if (recentNext || recentError) {
+      const more = button("page-sessions", t(recentError ? "tasks.refresh" : "history.moreTitles"));
+      more.className = "rsi-btn-ghost rsi-full";
+      more.onclick = async () => {
+        more.setAttribute("aria-busy", "true");
+        await controller.refreshRecentSessions(recentError ? "first" : "next");
+        more.removeAttribute("aria-busy");
+        const view = controller.store.getSnapshot();
+        if (view.recentError || !root.isConnected) return;
+        const opener = root.querySelector<HTMLElement>('[data-action="page-sessions"]');
+        if (doc.activeElement !== opener && doc.activeElement !== doc.body) return;
+        const next = view.sessions[recentError ? 0 : sessions.length];
+        (next && reveal(next.sessionId) || opener || root.parentElement?.querySelector<HTMLElement>('[data-action="search-history"]'))?.focus();
+      };
+      root.append(more);
+    }
+  }
+  return {root, render};
+}

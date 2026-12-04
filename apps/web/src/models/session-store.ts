@@ -63,9 +63,10 @@ export interface SessionSummaryItem {
   workspaceCoordinates?: WorkspaceCoordinates;
   workspaceId?: string;
   attention: boolean;
+  pinned?: boolean;
 }
 
-function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinates | undefined): boolean {
+export function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinates | undefined): boolean {
   return !!coordinates && ws.path === coordinates.path && ws.locationKind === coordinates.location.kind &&
     (coordinates.location.kind === "local" || ws.sshTarget === coordinates.location.target);
 }
@@ -1230,6 +1231,7 @@ export class WorkbenchController {
           workspaceCoordinates: {location:entry.location, path:entry.path},
           workspaceId: entry.workspace ?? undefined,
           attention: false,
+          pinned: entry.metadata.pinned,
         });
       }
       this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null}));

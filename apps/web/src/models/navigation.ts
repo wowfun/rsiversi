@@ -7,7 +7,7 @@ interface Entry {
   location: WorkspaceLocation;
   working_directory?: string;
   workspace: string | null;
-  metadata: { title: string | null };
+  metadata: { title: string | null; pinned: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
 

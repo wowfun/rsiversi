@@ -157,7 +157,8 @@ const mockMux = {
       if (req.filter.query === "") {
         const entry = (session, title, workspace, path) => ({session, metadata:{title}, workspace, path, location:{kind:"local"}, last_activity_ms:"100"});
         if (req.after) return {entries: [entry("sess_older", "A conversation from last week", wsA, "/repo/a")], next:null};
-        return {entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b")], next:{token:"sidebar-cut"}};
+        return {entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b"),
+          ...Array.from({length:6}, (_,i) => entry("extra_b_"+i, "Issue "+i, wsB, "/repo/b"))], next:{token:"sidebar-cut"}};
       }
       if (req.filter.query === "delayed") return new Promise(resolve => {
         window.__E2E__.releaseTitleSearch = () => resolve({entries: [
@@ -1149,6 +1150,14 @@ window.__E2E__ = {
     await olderSession.waitFor();
     assert.equal(await olderSession.evaluate(el => el === document.activeElement), true);
     assert.equal(await olderSessions.count(), 0);
+    const secondGroup = page.locator('.rsi-workspace-group').filter({has:page.locator('[data-action="select-workspace"][data-workspace-id="' + await page.evaluate(() => window.__E2E__.wsB) + '"]')});
+    const disclosure = secondGroup.locator('[data-action="toggle-workspace"]');
+    if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.press('Enter');
+    assert.equal(await secondGroup.locator('.rsi-session-item').count(), 5);
+    await secondGroup.locator('[data-action="more-in-workspace"]').press('Enter');
+    assert.equal(await secondGroup.locator('.rsi-session-item').count(), 7);
+    assert.equal(await secondGroup.locator('[data-session-id="extra_b_4"]').evaluate(el => el === document.activeElement), true);
+    assert.equal(await page.locator('[data-surface-id="ws_card_a"]').count(), 1);
     await page.locator('button[data-session-id="sess_b"]').click();
     await page.waitForFunction(
       () => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId === window.__E2E__.wsB,
@@ -1174,7 +1183,7 @@ window.__E2E__ = {
     });
     await picker.locator('button[type="submit"]').click();
     await picker.waitFor({state:'detached'});
-    assert.equal(await page.locator('[data-action="select-workspace"]').inputValue(), 'ws_extra');
+    assert.equal(await page.locator('[data-action="select-workspace"][aria-current]').getAttribute('data-workspace-id'), 'ws_extra');
     assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
       button === button.ownerDocument.activeElement), true);
     await page.keyboard.press('Control+k');
