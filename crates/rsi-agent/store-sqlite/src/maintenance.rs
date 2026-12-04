@@ -34,6 +34,9 @@ impl SqliteStore {
         if let Some(after) = after {
             MaintenanceOperationId::new(after).map_err(|e| StoreError::Invalid(e.to_string()))?;
         }
+        if self.inner.connections.get().is_none() {
+            return Ok(Vec::new());
+        }
         let after = after.unwrap_or("").to_owned();
         self.with_reader(move |connection| {
             let mut statement = connection

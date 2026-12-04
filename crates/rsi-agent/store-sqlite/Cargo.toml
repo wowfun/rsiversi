@@ -14,6 +14,7 @@ test-support = []
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 async-trait.workspace = true
 hex.workspace = true
+once_cell = "1.21"
 rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-agent-store-protocol = { path = "../store-protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }

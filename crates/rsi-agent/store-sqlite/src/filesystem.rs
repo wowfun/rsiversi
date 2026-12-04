@@ -60,25 +60,33 @@ impl Drop for SynchronousFullGuard<'_> {
 }
 
 pub(super) fn open_offline_store(path: &Path) -> Result<OfflineStore> {
+    open_offline_catalog(path)?
+        .ok_or_else(|| StoreError::NotFound(path.join("sessions.sqlite3").display().to_string()))
+}
+
+pub(super) fn open_offline_catalog(path: &Path) -> Result<Option<OfflineStore>> {
     let root = existing_root(path)?;
-    let database_path = root.join("sessions.sqlite3");
-    let metadata = fs::symlink_metadata(&database_path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            StoreError::NotFound(database_path.display().to_string())
-        } else {
-            io_error(error)
-        }
-    })?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(StoreError::Corrupt(
-            "SQLite database is not a regular file".into(),
-        ));
-    }
     let writer_lock = match acquire_existing_writer_lock(&root) {
         Ok(lease) => Some(lease),
         Err(StoreError::NotFound(_)) => None,
         Err(error) => return Err(error),
     };
+    let database_path = root.join("sessions.sqlite3");
+    let metadata = match fs::symlink_metadata(&database_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if writer_lock.is_some() && empty_store_root(&root)? {
+                return Ok(None);
+            }
+            return Err(StoreError::NotFound(database_path.display().to_string()));
+        }
+        Err(error) => return Err(io_error(error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(StoreError::Corrupt(
+            "SQLite database is not a regular file".into(),
+        ));
+    }
     #[cfg(windows)]
     let namespace = if writer_lock.is_some() {
         pin_store_root(&root)?
@@ -96,16 +104,26 @@ pub(super) fn open_offline_store(path: &Path) -> Result<OfflineStore> {
         });
     }
     validate_schema_shape(&connection)?;
-    Ok(OfflineStore {
+    Ok(Some(OfflineStore {
         connection,
         root,
         writer_lock,
         #[cfg(windows)]
         _namespace: namespace,
-    })
+    }))
 }
 
-const WRITER_LOCK: &str = ".writer.lock";
+pub(super) const WRITER_LOCK: &str = ".writer.lock";
+
+pub(super) fn empty_store_root(root: &Path) -> Result<bool> {
+    let mut entries = fs::read_dir(root).map_err(io_error)?;
+    let Some(first) = entries.next().transpose().map_err(io_error)? else {
+        return Ok(true);
+    };
+    Ok(first.file_name() == WRITER_LOCK
+        && first.file_type().map_err(io_error)?.is_file()
+        && entries.next().transpose().map_err(io_error)?.is_none())
+}
 
 #[cfg(windows)]
 pub(super) fn pin_store_root(root: &Path) -> Result<rsi_files_native_fs::NamespaceLease> {

@@ -231,7 +231,7 @@ fn exact_schema_rejects_missing_or_changed_waiting_predicate() {
         "CREATE INDEX active_activations_waiting ON active_activations (session_id) WHERE phase = 'running'",
     ] {
         let root = private_tempdir();
-        drop(SqliteStore::open(root.path()).unwrap());
+        drop(SqliteStore::initialize(root.path()).unwrap());
         let path = root.path().join("sessions.sqlite3");
         let connection = Connection::open(&path).unwrap();
         assert_eq!(

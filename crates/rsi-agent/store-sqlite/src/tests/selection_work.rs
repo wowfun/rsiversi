@@ -9,7 +9,7 @@ pub(super) fn trace_readers(
     mask: TraceEventCodes,
     trace: Option<fn(TraceEvent<'_>)>,
 ) {
-    for (_, connection) in store.inner.connections.readers.lock().unwrap().iter_mut() {
+    for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
         connection.trace_v2(mask, trace).unwrap();
     }
 }
@@ -73,7 +73,7 @@ async fn activity_summaries_use_one_query_preserve_order_and_do_not_read_headers
         queries, 1,
         "a bounded summary batch needs one metadata query"
     );
-    store.inner.connections.readers.lock().unwrap().reverse();
+    store.test_catalog().readers.lock().unwrap().reverse();
     SUMMARY_QUERIES.store(0, Ordering::Relaxed);
     assert_eq!(store.activity_summaries(&requested).await.unwrap(), rows);
     assert_eq!(
@@ -307,7 +307,7 @@ async fn waiting_selection_work_and_pagination_ignore_unrelated_activations() {
         trace_readers(&store, TraceEventCodes::empty(), None);
         eprintln!("waiting unrelated={unrelated} vm={samples:?}");
         work.push(samples);
-        let readers = store.inner.connections.readers.lock().unwrap();
+        let readers = store.test_catalog().readers.lock().unwrap();
         let connection = &readers.last().unwrap().1;
         for sql in [
             session_store::LIST_WAITING_ACTIVATIONS_FIRST_SQL,
@@ -705,8 +705,7 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
             }
             if statistics {
                 store
-                    .inner
-                    .connections
+                    .test_catalog()
                     .writer
                     .lock()
                     .unwrap()
@@ -716,8 +715,7 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                     .unwrap();
             }
             let plan = store
-                .inner
-                .connections
+                .test_catalog()
                 .readers
                 .lock()
                 .unwrap()
@@ -738,8 +736,7 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
             );
             eprintln!("ready roots statistics={statistics} duplicates={duplicates} plan={plan}");
             let first_plan = store
-                .inner
-                .connections
+                .test_catalog()
                 .readers
                 .lock()
                 .unwrap()

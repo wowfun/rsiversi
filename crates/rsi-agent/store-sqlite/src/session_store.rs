@@ -67,6 +67,9 @@ pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str =
 
 impl SqliteStore {
     async fn read_summary_row(&self, session_id: &SessionId) -> Result<StoreRecentSession> {
+        if self.inner.connections.get().is_none() {
+            return Err(StoreError::NotFound(session_id.to_string()));
+        }
         let session_id = session_id.clone();
         self.with_reader_named(StoreOperation::Header, move |connection| {
             let mut statement = validation::live_headers(connection)?;
@@ -289,6 +292,12 @@ impl SessionStore for SqliteStore {
     ) -> Result<rsi_agent_store_protocol::StoreProgramNoticePage> {
         use rsi_agent_store_protocol::{StoreProgramNotice, StoreProgramNoticePage};
         validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(StoreProgramNoticePage {
+                notices: Vec::new(),
+                has_more: false,
+            });
+        }
         let after = after.cloned();
         self.with_reader(move |connection| {
             let sql = if after.is_some() {
@@ -570,6 +579,12 @@ impl SessionStore for SqliteStore {
         sessions: &[SessionId],
     ) -> Result<Vec<Result<rsi_agent_store_protocol::StoreSessionAccess>>> {
         rsi_agent_store_protocol::validate_access_selection(sessions)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(sessions
+                .iter()
+                .map(|id| Err(StoreError::NotFound(id.to_string())))
+                .collect());
+        }
         let sessions = sessions.to_vec();
         self.with_reader_named(StoreOperation::AccessBatch, move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
@@ -1549,6 +1564,13 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<rsi_agent_store_protocol::StoreSessionPage> {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(rsi_agent_store_protocol::StoreSessionPage {
+                after: after.cloned(),
+                sessions: Vec::new(),
+                has_more: false,
+            });
+        }
         let after = after.cloned();
         self.with_reader(move |connection| {
             let sqlite_limit = i64::try_from(limit + 1)
@@ -1608,6 +1630,13 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<rsi_agent_store_protocol::StoreSessionPage> {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(rsi_agent_store_protocol::StoreSessionPage {
+                after: after.cloned(),
+                sessions: Vec::new(),
+                has_more: false,
+            });
+        }
         let domain = domain.to_owned();
         let after = after.cloned();
         self.with_reader(move |connection| {
@@ -1656,6 +1685,13 @@ impl SessionStore for SqliteStore {
         edited_domain: Option<&str>,
     ) -> Result<StoreRecentSessionPage> {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(StoreRecentSessionPage {
+                after: after.cloned(),
+                sessions: Vec::new(),
+                has_more: false,
+            });
+        }
         let locations = locations.clone();
         let after = after.cloned();
         let edited_domain = edited_domain.map(str::to_owned);
@@ -1717,6 +1753,13 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<rsi_agent_store_protocol::StoreSessionPage> {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(rsi_agent_store_protocol::StoreSessionPage {
+                after: after.cloned(),
+                sessions: Vec::new(),
+                has_more: false,
+            });
+        }
         let after = after.cloned();
         self.with_reader(move |connection| {
             let sqlite_limit = i64::try_from(limit + 1)
@@ -2574,6 +2617,13 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<StoreWaitingActivationPage> {
         validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(StoreWaitingActivationPage {
+                after: after.cloned(),
+                sessions: Vec::new(),
+                has_more: false,
+            });
+        }
         let after = after.cloned();
         self.with_reader(move |connection| {
             let sql = if after.is_some() {
@@ -2618,6 +2668,13 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<StoreReadyRootPage> {
         validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(StoreReadyRootPage {
+                after: after.cloned(),
+                roots: Vec::new(),
+                has_more: false,
+            });
+        }
         let after = after.cloned();
         self.with_reader(move |connection| {
             let transaction = connection

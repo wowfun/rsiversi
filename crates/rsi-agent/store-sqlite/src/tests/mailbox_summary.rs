@@ -66,7 +66,7 @@ async fn validation_mailbox() -> (tempfile::TempDir, SqliteStore, SessionId) {
 #[tokio::test]
 async fn cold_mailbox_validation_does_not_reload_acceptance_bodies() {
     let (root, store, id) = validation_mailbox().await;
-    let mut writer = store.inner.connections.writer.lock().unwrap();
+    let mut writer = store.test_catalog().writer.lock().unwrap();
     let writer = writer.as_mut().unwrap();
     crate::session_log::ADMITTED_CONTROL_DECODES.set(0);
     validation::validate_session(root.path(), writer, &id).unwrap();
@@ -80,7 +80,7 @@ async fn cold_mailbox_validation_does_not_reload_acceptance_bodies() {
 #[tokio::test]
 async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
     let (root, store, id) = validation_mailbox().await;
-    let mut writer = store.inner.connections.writer.lock().unwrap();
+    let mut writer = store.test_catalog().writer.lock().unwrap();
     let writer = writer.as_mut().unwrap();
     let expected = validation::read_indexed_agent_message(
         root.path(),
@@ -248,7 +248,7 @@ async fn summary_observes_pending_step_order_without_materializing_bodies() {
     static BODY_SELECTS: AtomicU64 = AtomicU64::new(0);
     let (root, store, id) = summary_mailbox().await;
     store.validate_session(&id).await.unwrap();
-    for (_, connection) in store.inner.connections.readers.lock().unwrap().iter_mut() {
+    for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
         connection
             .trace_v2(
                 TraceEventCodes::SQLITE_TRACE_STMT,
@@ -286,7 +286,7 @@ async fn summary_observes_pending_step_order_without_materializing_bodies() {
         "source lookup stays in the existing summary query"
     );
     assert_eq!(BODY_SELECTS.load(Ordering::Relaxed), 0);
-    for (_, connection) in store.inner.connections.readers.lock().unwrap().iter_mut() {
+    for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
         connection
             .trace_v2(
                 TraceEventCodes::empty(),

@@ -1,5 +1,86 @@
 use super::*;
 
+impl SqliteStore {
+    fn test_catalog(&self) -> &DatabaseConnections {
+        self.inner.database().expect("fixture catalog")
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn fresh_catalog_stays_absent_through_recovery_and_opens_once_for_concurrent_writes() {
+    use rsi_agent_store_protocol::{ActivityScope, ExecutionLocations};
+
+    let root = private_tempdir();
+    let catalog = root.path().join("sessions.sqlite3");
+    let store = SqliteStore::open(root.path()).unwrap();
+    let locations = ExecutionLocations::all();
+    let cursor = SessionId::new("previous").unwrap();
+    let selection = std::slice::from_ref(&cursor);
+    assert_eq!(
+        store.session_summary(&cursor).await.unwrap_err(),
+        StoreError::NotFound(cursor.to_string())
+    );
+    assert!(store.session_access(selection).await.unwrap()[0].is_err());
+    assert!(store.session_activity_cuts(selection).await.unwrap()[0].is_err());
+    assert_eq!(
+        store.session_activity_summaries(selection).await.unwrap(),
+        vec![None]
+    );
+    let page = store.list_sessions(Some(&cursor), 8).await.unwrap();
+    assert_eq!(page.after.as_ref(), Some(&cursor));
+    assert!(page.sessions.is_empty() && !page.has_more);
+    store.list_waiting_activations(None, 8).await.unwrap();
+    store.list_ready_roots(None, 8).await.unwrap();
+    store.list_open_sessions(None, 8).await.unwrap();
+    store.list_active_program_runs(None, 8).await.unwrap();
+    store.list_program_notices(None, 8).await.unwrap();
+    store
+        .list_recent_sessions(&locations, None, 8, None)
+        .await
+        .unwrap();
+    store
+        .list_session_activity(&locations, ActivityScope::All, None, 8)
+        .await
+        .unwrap();
+    store.session_order_seed(&locations, None).await.unwrap();
+    assert!(store.list_sessions(None, 0).await.is_err());
+    assert!(!catalog.exists());
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+
+    let store = SqliteStore::open(root.path()).unwrap();
+    assert!(!catalog.exists());
+    let append = |name| {
+        let header = test_header(name);
+        store.append(AppendBatch {
+            session_id: header.session_id().clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts: vec![test_fact(1).into()],
+        })
+    };
+    let invalid_cas = root.path().join("cas");
+    fs::write(&invalid_cas, b"invalid directory").unwrap();
+    assert!(append("first").await.is_err());
+    fs::remove_file(invalid_cas).unwrap();
+    let (first, second) = tokio::join!(append("first"), append("second"));
+    first.unwrap();
+    second.unwrap();
+    assert!(catalog.is_file());
+    drop(store);
+    let reopened = SqliteStore::open(root.path()).unwrap();
+    assert_eq!(
+        reopened
+            .list_sessions(None, 8)
+            .await
+            .unwrap()
+            .sessions
+            .len(),
+        2
+    );
+}
+
 fn private_tempdir() -> tempfile::TempDir {
     let base =
         rsi_workspace_path::canonical_native_path(std::env::temp_dir().canonicalize().unwrap());
@@ -191,8 +272,7 @@ async fn cold_control_replay_scans_canonical_rows_once() {
     let store = SqliteStore::open(root.path()).unwrap();
     assert!(
         store
-            .inner
-            .connections
+            .test_catalog()
             .validation_reader
             .lock()
             .unwrap()
@@ -203,8 +283,7 @@ async fn cold_control_replay_scans_canonical_rows_once() {
     let store = SqliteStore::open(root.path()).unwrap();
     assert!(
         store
-            .inner
-            .connections
+            .test_catalog()
             .validation_reader
             .lock()
             .unwrap()
@@ -272,8 +351,7 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
                 "{step:?} {phase:?}"
             );
             let count: i64 = store
-                .inner
-                .connections
+                .test_catalog()
                 .readers
                 .lock()
                 .unwrap()
@@ -306,8 +384,7 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
             );
             assert_eq!(store.put_cas(bytes).await.unwrap(), reference);
             let count: i64 = store
-                .inner
-                .connections
+                .test_catalog()
                 .readers
                 .lock()
                 .unwrap()
@@ -325,7 +402,7 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
 #[cfg(any(unix, windows))]
 async fn cas_existing_corrupt_or_linked_target_is_never_replaced() {
     let root = private_tempdir();
-    let store = SqliteStore::open(root.path()).unwrap();
+    let store = SqliteStore::initialize(root.path()).unwrap();
     let bytes: Arc<[u8]> = Arc::from(b"right".as_slice());
     let digest = hex::encode(Sha256::digest(&bytes));
     let cas = root.path().join("cas");
@@ -529,7 +606,7 @@ async fn forward_window_skips_large_holes_but_stops_before_aggregate_overflow() 
 #[cfg(unix)]
 async fn factory_retains_only_safe_startup_facts_for_its_owner() {
     let root = private_tempdir();
-    drop(SqliteStore::open(root.path()).unwrap());
+    drop(SqliteStore::initialize(root.path()).unwrap());
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection.pragma_update(None, "user_version", 42).unwrap();
     drop(connection);
@@ -681,7 +758,7 @@ async fn online_validation_sql_work() {
 async fn offline_validation_pages_every_session_and_rejects_late_corruption() {
     for count in [0, 256, 257, 513] {
         let root = private_tempdir();
-        let store = SqliteStore::open(root.path()).unwrap();
+        let store = SqliteStore::initialize(root.path()).unwrap();
         for index in 0..count {
             let header = test_header(&format!("page-{index:04}"));
             store
@@ -883,7 +960,7 @@ async fn control_projection_replay_enforces_the_individual_control_bound() {
         })
         .await
         .unwrap();
-    let mut slot = store.inner.connections.writer.lock().unwrap();
+    let mut slot = store.test_catalog().writer.lock().unwrap();
     let writer = slot.as_mut().unwrap();
     let record = AgentControlRecord::new(
         1,
@@ -1017,7 +1094,7 @@ fn cache_insertion_returns_the_retained_proof_and_reuses_it_on_hits() {
 fn recent_session_cursor_seeks_both_columns_of_the_ordering_index() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let readers = store.inner.connections.readers.lock().unwrap();
+    let readers = store.test_catalog().readers.lock().unwrap();
     let connection = &readers.last().unwrap().1;
     let detail = connection
         .query_row(
@@ -1038,7 +1115,7 @@ fn recent_session_cursor_seeks_both_columns_of_the_ordering_index() {
 fn agent_cursor_queries_seek_their_complete_ordering_keys() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let readers = store.inner.connections.readers.lock().unwrap();
+    let readers = store.test_catalog().readers.lock().unwrap();
     let connection = &readers.last().unwrap().1;
 
     let ready_messages = connection
@@ -1286,7 +1363,7 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
     assert_eq!(after.durable_seq, 2);
     assert_eq!(after.facts.len(), 2);
 
-    let readers = store.inner.connections.readers.lock().unwrap();
+    let readers = store.test_catalog().readers.lock().unwrap();
     let reader = &readers.last().unwrap().1;
     assert_eq!(
         reader
@@ -1307,7 +1384,7 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
 async fn cancelled_blocking_jobs_retain_the_root_writer_lease() {
     for kind in ["reader", "validation", "writer", "cas", "publication"] {
         let root = private_tempdir();
-        let store = SqliteStore::open(root.path()).unwrap();
+        let store = SqliteStore::initialize(root.path()).unwrap();
         let owner = Arc::downgrade(&store.inner);
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -1448,7 +1525,7 @@ fn schema_initialization_preserves_foreign_unversioned_catalogs() {
 #[cfg(unix)]
 fn null_schema_definition_is_corruption() {
     let root = private_tempdir();
-    drop(SqliteStore::open(root.path()).unwrap());
+    drop(SqliteStore::initialize(root.path()).unwrap());
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection.execute_batch("PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql=NULL WHERE type='index' AND name='cas_deletions_pending'").unwrap();
     drop(connection);
@@ -1477,7 +1554,7 @@ async fn missing_subtree_session_is_corruption() {
         })
         .await
         .unwrap();
-    store.inner.connections.writer.lock().unwrap().as_ref().unwrap().execute_batch(
+    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute_batch(
         "PRAGMA foreign_keys=OFF;
          INSERT INTO agent_nodes VALUES ('missing-session', 'orphan-root', 'orphan-root', '[1]', 'child', '{}');
          PRAGMA foreign_keys=ON;"
@@ -1502,7 +1579,7 @@ fn schema_literals_are_compared_without_normalization() {
             format!("{literal};"),
         ] {
             let root = private_tempdir();
-            drop(SqliteStore::open(root.path()).unwrap());
+            drop(SqliteStore::initialize(root.path()).unwrap());
             SqliteStore::verify(root.path()).unwrap();
             let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
             let observed: String = db
@@ -1704,7 +1781,7 @@ async fn subtree_snapshot_rejects_cycles_and_oversized_lineage_fields() {
         ("execution_owner_json", " ".repeat(4097)),
     ] {
         let original: String = {
-            let mut slot = store.inner.connections.writer.lock().unwrap();
+            let mut slot = store.test_catalog().writer.lock().unwrap();
             let writer = slot.as_mut().unwrap();
             let original = writer
                 .query_row(
@@ -1726,8 +1803,7 @@ async fn subtree_snapshot_rejects_cycles_and_oversized_lineage_fields() {
             Err(StoreError::Corrupt(_))
         ));
         store
-            .inner
-            .connections
+            .test_catalog()
             .writer
             .lock()
             .unwrap()
@@ -1739,7 +1815,7 @@ async fn subtree_snapshot_rejects_cycles_and_oversized_lineage_fields() {
             )
             .unwrap();
     }
-    store.inner.connections.writer.lock().unwrap().as_ref().unwrap().execute(
+    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute(
         "INSERT INTO agent_nodes VALUES ('subtree-root', 'subtree-root', 'subtree-child', '[2]', 'root', '{}')",
         [],
     ).unwrap();
@@ -1937,7 +2013,7 @@ async fn control_pages_admit_stored_lengths_before_materializing_the_next_body()
         .await
         .unwrap();
     {
-        let mut slot = store.inner.connections.writer.lock().unwrap();
+        let mut slot = store.test_catalog().writer.lock().unwrap();
         let writer = slot.as_mut().unwrap();
         // Valid JSON whitespace exercises the stored-byte bound independently of
         // the much smaller canonical record. No mailbox projection is consulted.
@@ -3364,7 +3440,7 @@ async fn cancelled_checkpoint_read_keeps_deferred_admission_in_actual_worker() {
         })
         .await
         .unwrap();
-    let readers = store.inner.connections.readers.lock().unwrap();
+    let readers = store.test_catalog().readers.lock().unwrap();
     let guard = Arc::new(());
     let weak = Arc::downgrade(&guard);
     let pool = rsi_api_protocol::ByteBudget::default();
@@ -3909,7 +3985,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
         }
     }
     let root = private_tempdir();
-    let _store = SqliteStore::open(root.path()).unwrap();
+    let _store = SqliteStore::initialize(root.path()).unwrap();
     let mut connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     configure_writer(&connection).unwrap();
     connection

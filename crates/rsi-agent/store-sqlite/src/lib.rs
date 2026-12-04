@@ -287,11 +287,9 @@ struct StoreInner {
     epoch_notify: (Mutex<()>, Condvar),
     #[cfg(test)]
     reader_snapshot_barrier: Mutex<Option<FactPagePause>>,
-    connections: DatabaseConnections,
+    connections: once_cell::sync::OnceCell<DatabaseConnections>,
     #[cfg(windows)]
-    _namespace: rsi_files_native_fs::NamespaceLease,
-    #[cfg(windows)]
-    _database: File,
+    namespace: rsi_files_native_fs::NamespaceLease,
     writer_admission: Arc<Semaphore>,
     reader_admission: Arc<Semaphore>,
     validated_sessions: Arc<Mutex<ValidatedSessionCache>>,
@@ -352,8 +350,74 @@ struct StoreInner {
 }
 
 impl StoreInner {
+    fn database(&self) -> Result<&DatabaseConnections> {
+        self.connections.get_or_try_init(|| self.open_database())
+    }
+
+    fn open_database(&self) -> Result<DatabaseConnections> {
+        let root = self.root.as_path();
+        let cas_dir = self.cas_dir.as_path();
+        let database_path = root.join("sessions.sqlite3");
+        #[cfg(windows)]
+        let database = filesystem::private_file(&database_path, true).map_err(io_error)?;
+        reject_symlink_if_present(&database_path, "SQLite database")?;
+        let may_initialize = match fs::metadata(&database_path) {
+            Ok(metadata) => metadata.len() == 0,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => return Err(io_error(error)),
+        };
+        let validated_reader = if may_initialize {
+            None
+        } else {
+            let mut reader = open_reader(&database_path)?;
+            initialize_or_validate_schema(&mut reader, false)?;
+            Some(reader)
+        };
+        prepare_owned_directory(cas_dir, "CAS directory")?;
+        prepare_cas_staging_directory(&cas_dir.join("staging"))?;
+        let mut writer_connection = Connection::open_with_flags(
+            &database_path,
+            OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sql_error)?;
+        if may_initialize {
+            writer_connection
+                .execute_batch("PRAGMA page_size = 512; PRAGMA auto_vacuum = INCREMENTAL;")
+                .map_err(sql_error)?;
+        }
+        configure_writer(&writer_connection)?;
+        if may_initialize {
+            initialize_or_validate_schema(&mut writer_connection, true)?;
+        }
+        session_log::reconcile_staged_log_intents(root, &writer_connection)?;
+        session_log::drain_null_operation_reclamations(&mut writer_connection, root)?;
+        let reader_connection = if let Some(reader) = validated_reader {
+            reader
+        } else {
+            open_reader(&database_path)?
+        };
+        let second_reader = open_reader(&database_path)?;
+        #[cfg(windows)]
+        self.namespace.sync_all().map_err(io_error)?;
+        let retired = writer_connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_tombstones)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        self.retirement_started.store(retired, Ordering::Release);
+        Ok(DatabaseConnections {
+            readers: Mutex::new(vec![(0, reader_connection), (1, second_reader)]),
+            validation_reader: Mutex::new(None),
+            writer: Mutex::new(Some(writer_connection)),
+            #[cfg(windows)]
+            _database: database,
+        })
+    }
+
     fn validation_reader(&self) -> Result<std::sync::MutexGuard<'_, Option<Connection>>> {
-        let mut slot = self.connections.validation_reader.lock().map_err(|_| {
+        let mut slot = self.database()?.validation_reader.lock().map_err(|_| {
             self.validation_admission.close();
             StoreError::Io("SQLite validation connection mutex was poisoned".into())
         })?;
@@ -428,13 +492,16 @@ impl Drop for ReaderEpochGuard<'_> {
 
 impl Drop for StoreInner {
     fn drop(&mut self) {
-        if let Ok(mut readers) = self.connections.readers.lock() {
+        let Some(database) = self.connections.get_mut() else {
+            return;
+        };
+        if let Ok(mut readers) = database.readers.lock() {
             readers.clear();
         }
-        if let Ok(mut val_reader) = self.connections.validation_reader.lock() {
+        if let Ok(mut val_reader) = database.validation_reader.lock() {
             drop(val_reader.take());
         }
-        if let Ok(mut guard) = self.connections.writer.lock()
+        if let Ok(mut guard) = database.writer.lock()
             && let Some(mut writer) = guard.take()
         {
             if !std::thread::panicking() && writer.is_autocommit() {
@@ -472,22 +539,25 @@ struct DatabaseConnections {
     readers: Mutex<Vec<(usize, Connection)>>,
     validation_reader: Mutex<Option<Connection>>,
     writer: Mutex<Option<Connection>>,
+    #[cfg(windows)]
+    _database: File,
 }
 
-struct ReaderLease {
+struct ReaderLease<'a> {
     slot: usize,
     connection: Option<Connection>,
-    owner: Arc<StoreInner>,
+    readers: &'a Mutex<Vec<(usize, Connection)>>,
+    admission: &'a Semaphore,
 }
-impl Drop for ReaderLease {
+impl Drop for ReaderLease<'_> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
             if std::thread::panicking() || !connection.is_autocommit() {
-                self.owner.reader_admission.close();
+                self.admission.close();
             } else {
-                match self.owner.connections.readers.lock() {
+                match self.readers.lock() {
                     Ok(mut readers) => readers.push((self.slot, connection)),
-                    Err(_) => self.owner.reader_admission.close(),
+                    Err(_) => self.admission.close(),
                 }
             }
         }
@@ -604,71 +674,16 @@ impl std::fmt::Debug for SqliteStore {
 }
 
 impl SqliteStore {
-    /// Opens or creates one exact-schema Store after acquiring its writer lease.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Store startup validates schema before any writable preparation"
-    )]
+    /// Acquires the writer lease, recovering an existing catalog or deferring a new one.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = prepare_root(root.as_ref())?;
         let writer_lock = acquire_writer_lock(&root)?;
         #[cfg(windows)]
         let namespace = filesystem::pin_store_root(&root)?;
         let cas_dir = root.join("cas");
-        let cas_staging_dir = cas_dir.join("staging");
-        let database_path = root.join("sessions.sqlite3");
-        #[cfg(windows)]
-        let database = filesystem::private_file(&database_path, true).map_err(io_error)?;
-        reject_symlink_if_present(&database_path, "SQLite database")?;
-        let may_initialize = match fs::metadata(&database_path) {
-            Ok(metadata) => metadata.len() == 0,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Err(error) => return Err(io_error(error)),
-        };
-        let validated_reader = if may_initialize {
-            None
-        } else {
-            let mut reader = open_reader(&database_path)?;
-            initialize_or_validate_schema(&mut reader, false)?;
-            Some(reader)
-        };
-        prepare_owned_directory(&cas_dir, "CAS directory")?;
-        prepare_cas_staging_directory(&cas_staging_dir)?;
-        let mut writer_connection = Connection::open_with_flags(
-            &database_path,
-            OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(sql_error)?;
-        if may_initialize {
-            writer_connection
-                .execute_batch("PRAGMA page_size = 512; PRAGMA auto_vacuum = INCREMENTAL;")
-                .map_err(sql_error)?;
-        }
-        configure_writer(&writer_connection)?;
-        if may_initialize {
-            initialize_or_validate_schema(&mut writer_connection, true)?;
-        }
-        session_log::reconcile_staged_log_intents(&root, &writer_connection)?;
-        session_log::drain_null_operation_reclamations(&mut writer_connection, &root)?;
-        let reader_connection = if let Some(reader) = validated_reader {
-            reader
-        } else {
-            open_reader(&database_path)?
-        };
-        let second_reader = open_reader(&database_path)?;
-        #[cfg(windows)]
-        namespace.sync_all().map_err(io_error)?;
-        Ok(Self {
+        let store = Self {
             inner: Arc::new(StoreInner {
-                retirement_started: AtomicBool::new(
-                    writer_connection
-                        .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM session_tombstones)",
-                            [],
-                            |row| row.get(0),
-                        )
-                        .map_err(sql_error)?,
-                ),
+                retirement_started: AtomicBool::new(false),
                 reference_audit: std::sync::OnceLock::new(),
                 #[cfg(feature = "test-support")]
                 purge_admission_fault: Mutex::new(None),
@@ -686,15 +701,9 @@ impl SqliteStore {
                 epoch_notify: (Mutex::new(()), Condvar::new()),
                 #[cfg(test)]
                 reader_snapshot_barrier: Mutex::new(None),
-                connections: DatabaseConnections {
-                    readers: Mutex::new(vec![(0, reader_connection), (1, second_reader)]),
-                    validation_reader: Mutex::new(None),
-                    writer: Mutex::new(Some(writer_connection)),
-                },
+                connections: once_cell::sync::OnceCell::new(),
                 #[cfg(windows)]
-                _namespace: namespace,
-                #[cfg(windows)]
-                _database: database,
+                namespace,
                 writer_admission: Arc::new(Semaphore::new(1)),
                 reader_admission: Arc::new(Semaphore::new(2)),
                 validated_sessions: Arc::new(Mutex::new(ValidatedSessionCache::default())),
@@ -743,12 +752,24 @@ impl SqliteStore {
                 cas_dir: Arc::new(cas_dir),
                 _writer_lock: writer_lock,
             }),
-        })
+        };
+        if !filesystem::empty_store_root(&store.inner.root)? {
+            store.inner.database()?;
+        }
+        Ok(store)
+    }
+
+    fn initialize(root: &Path) -> Result<Self> {
+        let store = Self::open(root)?;
+        store.inner.database()?;
+        Ok(store)
     }
 
     /// Verifies an existing Store without creating any database or CAS path.
     pub fn verify(root: impl AsRef<Path>) -> Result<()> {
-        let offline = filesystem::open_offline_store(root.as_ref())?;
+        let Some(offline) = filesystem::open_offline_catalog(root.as_ref())? else {
+            return Ok(());
+        };
         offline_maintenance::require_settled(&offline.connection)?;
         session_log::reconcile_staged_log_intents(&offline.root, &offline.connection)?;
         reference_index::verify_database(&offline.root, &offline.connection)
@@ -814,7 +835,7 @@ impl SqliteStore {
             #[cfg(feature = "test-support")]
             Some(self.inner.writer_measurements.clone()),
             move || {
-                let mut connection = owner.connections.writer.lock().map_err(|_| {
+                let mut connection = owner.database()?.writer.lock().map_err(|_| {
                     owner.writer_admission.close();
                     StoreError::Io("SQLite writer connection mutex was poisoned".into())
                 })?;
@@ -861,9 +882,8 @@ impl SqliteStore {
             #[cfg(feature = "test-support")]
             Some(self.inner.reader_measurements.clone()),
             move || {
-                let (slot, connection) = owner
-                    .connections
-                    .readers
+                let readers = &owner.database()?.readers;
+                let (slot, connection) = readers
                     .lock()
                     .map_err(|_| {
                         owner.reader_admission.close();
@@ -874,12 +894,11 @@ impl SqliteStore {
                 let mut lease = ReaderLease {
                     slot,
                     connection: Some(connection),
-                    owner,
+                    readers,
+                    admission: &owner.reader_admission,
                 };
-                let admission = lease.owner.reader_admission.clone();
-                let epoch_owner = Arc::clone(&lease.owner);
-                let _epoch_guard = epoch_owner.enter_reader_epoch(slot);
-                run_connection(&mut lease.connection, &admission, operation)
+                let _epoch_guard = owner.enter_reader_epoch(slot);
+                run_connection(&mut lease.connection, &owner.reader_admission, operation)
             },
         )
         .await
@@ -1317,7 +1336,7 @@ mod windows_store_tests {
     fn native_schema_refusal_preserves_existing_cas_and_version() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("private-store");
-        drop(SqliteStore::open(&root).unwrap());
+        SqliteStore::open(&root).unwrap().inner.database().unwrap();
         let path = root.join("sessions.sqlite3");
         let connection = Connection::open(&path).unwrap();
         connection

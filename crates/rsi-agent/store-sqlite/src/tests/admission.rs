@@ -214,8 +214,7 @@ async fn validation_panic_wakes_queued_reads_without_dispatching_them() {
     assert!(!ran.load(Ordering::SeqCst));
     assert!(
         store
-            .inner
-            .connections
+            .test_catalog()
             .validation_reader
             .lock()
             .unwrap()
@@ -302,5 +301,5 @@ async fn healthy_concurrent_reader_is_retained_for_ordered_shutdown() {
     );
     release.send(()).unwrap();
     healthy.await.unwrap().unwrap();
-    assert_eq!(store.inner.connections.readers.lock().unwrap().len(), 1);
+    assert_eq!(store.test_catalog().readers.lock().unwrap().len(), 1);
 }

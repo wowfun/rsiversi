@@ -44,7 +44,7 @@ impl SqliteStore {
     pub fn reset_and_open(
         root: impl AsRef<Path>,
     ) -> std::result::Result<(Self, SqliteStoreResetReceipt), SqliteStoreResetError> {
-        reset_and_open_with(root.as_ref(), |root| Self::open(root))
+        reset_and_open_with(root.as_ref(), Self::initialize)
     }
 }
 
@@ -118,14 +118,11 @@ fn reset_and_open_with(
 // Layout recognition is intentionally independent of SQLite decoding or schema.
 // Check before creating a lock so a mistaken root remains completely untouched.
 fn is_store_reset_target(root: &Path) -> Result<bool> {
-    if fs::read_dir(root)
-        .map_err(io_error)?
-        .next()
-        .transpose()
-        .map_err(io_error)?
-        .is_none()
-    {
-        return Ok(false);
+    if filesystem::empty_store_root(root)? {
+        return root
+            .join(filesystem::WRITER_LOCK)
+            .try_exists()
+            .map_err(io_error);
     }
     for (name, directory) in [("sessions.sqlite3", false), ("cas", true)] {
         match fs::symlink_metadata(root.join(name)) {

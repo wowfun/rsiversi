@@ -248,7 +248,7 @@ async fn inspection_detects_missing_length_and_digest_errors_without_hiding_othe
 #[tokio::test]
 async fn inspection_bounds_corrupt_keys_and_continues_across_negative_rowids_and_pages() {
     let root = private_tempdir();
-    let store = SqliteStore::open(root.path()).unwrap();
+    let store = SqliteStore::initialize(root.path()).unwrap();
     drop(store);
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
@@ -435,7 +435,7 @@ async fn inspection_reports_stop_and_cancellation_and_safely_restarts() {
 #[tokio::test]
 async fn inspection_refuses_active_writer_wal_and_missing_root_without_creation() {
     let root = private_tempdir();
-    let store = SqliteStore::open(root.path()).unwrap();
+    let store = SqliteStore::initialize(root.path()).unwrap();
     let error = SqliteStore::inspect_cas(
         root.path(),
         CasInspectionMode::Metadata,
@@ -645,7 +645,7 @@ async fn full_inspection_checks_frozen_references_in_controls_and_facts() {
 #[tokio::test]
 async fn inspection_bounds_multibyte_filename_previews() {
     let root = private_tempdir();
-    drop(SqliteStore::open(root.path()).unwrap());
+    drop(SqliteStore::initialize(root.path()).unwrap());
     let name = "界".repeat(66);
     fs::write(root.path().join("cas").join(name), b"unowned").unwrap();
     let (_, events) = inspect(root.path(), CasInspectionMode::Metadata).await;

@@ -296,8 +296,7 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
             expected_seq += 3;
         }
         let spilled_pages: i64 = store
-            .inner
-            .connections
+            .test_catalog()
             .readers
             .lock()
             .unwrap()
@@ -539,8 +538,7 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
     };
     store.begin_purge(request).await.unwrap().unwrap();
     let other_has_tail: bool = store
-        .inner
-        .connections
+        .test_catalog()
         .readers
         .lock()
         .unwrap()

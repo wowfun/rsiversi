@@ -79,8 +79,7 @@ async fn access_batch_preserves_blank_and_started_slots_after_a_corrupt_header()
     let blank = test_header("access-blank");
     store.save_blank(blank.clone(), None).await.unwrap();
     store
-        .inner
-        .connections
+        .test_catalog()
         .writer
         .lock()
         .unwrap()
@@ -118,7 +117,7 @@ async fn cuts_keep_per_item_corruption_separate_from_valid_sessions() {
     let good = seed_session(&store, "cut-good").await;
     let bad = seed_session(&store, "cut-corrupt").await;
     {
-        let mut slot = store.inner.connections.writer.lock().unwrap();
+        let mut slot = store.test_catalog().writer.lock().unwrap();
         slot.as_mut()
             .unwrap()
             .execute("DELETE FROM open_turns WHERE session_id=?1", [bad.as_str()])

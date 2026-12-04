@@ -38,6 +38,11 @@ Message feedback is stored once in its canonical control. A partial index on
 Session, answer sequence and control sequence seeks the last change for one
 answer. Appends and replay check the predecessor and local Fact anchor.
 
+A new Store acquires its exclusive writer lease at activation. Listing empty
+session and recovery queues does not create a catalog, WAL or shared-memory
+file. The first catalog operation requiring SQLite opens the database under
+that lease. Existing catalogs undergo schema admission and recovery at startup.
+
 Schema 64 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints

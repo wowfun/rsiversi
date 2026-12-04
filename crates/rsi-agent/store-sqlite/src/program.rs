@@ -221,6 +221,12 @@ impl SqliteStore {
         limit: usize,
     ) -> Result<StoreProgramPage> {
         validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(StoreProgramPage {
+                runs: Vec::new(),
+                has_more: false,
+            });
+        }
         let after = after.cloned();
         self.with_reader(move |connection| {
             let sql = if after.is_some() {

@@ -1663,7 +1663,7 @@ fn verify_accepts_a_clean_read_only_store_copy() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("store ?#% copy");
     std::fs::create_dir(&root).unwrap();
-    let store = SqliteStore::open(&root).unwrap();
+    let (store, _) = SqliteStore::reset_and_open(&root).unwrap();
     drop(store);
     let database = root.join("sessions.sqlite3");
     let writer_lock = root.join(".writer.lock");
@@ -1712,7 +1712,7 @@ fn verify_refuses_a_snapshot_with_an_uncheckpointed_wal() {
 #[test]
 fn fresh_databases_use_small_pages_and_reopen_preserves_existing_geometry() {
     let root = tempfile::tempdir().unwrap();
-    let store = SqliteStore::open(root.path()).unwrap();
+    let (store, _) = SqliteStore::reset_and_open(root.path()).unwrap();
     drop(store);
     let path = root.path().join("sessions.sqlite3");
     let page_size = |connection: &Connection| {
@@ -1840,6 +1840,10 @@ fn store_tightens_owned_directories_before_opening_durable_files() {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let store = SqliteStore::open(&root).unwrap();
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(store.put_cas(Arc::from(&b"permissions"[..])))
+        .unwrap();
     assert_eq!(
         std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
         0o700

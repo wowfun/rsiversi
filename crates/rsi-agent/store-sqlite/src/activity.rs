@@ -28,6 +28,12 @@ impl SqliteStore {
         sessions: &[SessionId],
     ) -> Result<Vec<Result<rsi_agent_store_protocol::StoreActivityCut>>> {
         rsi_agent_store_protocol::validate_activity_cut_selection(sessions)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(sessions
+                .iter()
+                .map(|id| Err(StoreError::NotFound(id.to_string())))
+                .collect());
+        }
         // Keep the proofs alive through the reader job, independently of LRU eviction.
         // Acquiring multiple bounded pin leases here could wait on our own permits.
         let mut proofs = Vec::with_capacity(sessions.len());
@@ -80,6 +86,9 @@ impl SqliteStore {
         sessions: &[SessionId],
     ) -> Result<Vec<Option<StoreActivityRow>>> {
         rsi_agent_store_protocol::validate_activity_summaries(sessions)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(vec![None; sessions.len()]);
+        }
         if sessions.is_empty() {
             return Ok(Vec::new());
         }
@@ -120,6 +129,14 @@ impl SqliteStore {
         limit: usize,
     ) -> Result<StoreActivityPage> {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(StoreActivityPage {
+                after: after.cloned(),
+                sessions: Vec::new(),
+                newest: None,
+                has_more: false,
+            });
+        }
         let locations = locations.clone();
         let coordinates = scope.coordinates().cloned();
         let ordering = if matches!(scope, ActivityScope::WorkspaceWithoutFacts(_)) {
@@ -167,6 +184,12 @@ impl SqliteStore {
         locations: &ExecutionLocations,
         coordinates: Option<&ExecutionCoordinates>,
     ) -> Result<StoreOrderSeed> {
+        if self.inner.connections.get().is_none() {
+            return Ok(StoreOrderSeed::Available {
+                groups: Vec::new(),
+                members: Vec::new(),
+            });
+        }
         let key = coordinates.map(coordinates_key).transpose()?;
         let locations = locations.clone();
         self.with_reader(move |connection| {

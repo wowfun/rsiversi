@@ -7,7 +7,7 @@ fn reset_archives_current_and_old_schema_bytes_without_opening_them() {
     for version in [AGENT_STORE_SCHEMA_VERSION, AGENT_STORE_SCHEMA_VERSION - 1] {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("agent");
-        drop(SqliteStore::open(&root).unwrap());
+        drop(SqliteStore::initialize(&root).unwrap());
         let db = Connection::open(root.join("sessions.sqlite3")).unwrap();
         db.pragma_update(None, "user_version", version).unwrap();
         drop(db);
@@ -74,7 +74,7 @@ fn missing_store_initializes_without_a_backup() {
 fn active_writer_prevents_reset_and_later_backups_never_overwrite() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("agent");
-    let store = SqliteStore::open(&root).unwrap();
+    let store = SqliteStore::initialize(&root).unwrap();
     let error = SqliteStore::reset_and_open(&root).unwrap_err();
     assert!(matches!(error.source, StoreError::WriterLocked));
     assert!(error.receipt.backup.is_none());
@@ -93,7 +93,7 @@ fn active_writer_prevents_reset_and_later_backups_never_overwrite() {
 fn failure_after_backup_preserves_and_reports_the_old_root() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("agent");
-    drop(SqliteStore::open(&root).unwrap());
+    drop(SqliteStore::initialize(&root).unwrap());
     let before = fs::read(root.join("sessions.sqlite3")).unwrap();
     let error = reset_and_open_with(&root, |_| {
         Err(StoreError::Io("injected open failure".into()))
@@ -109,7 +109,7 @@ fn failure_after_backup_preserves_and_reports_the_old_root() {
 fn a_moved_lock_handle_cannot_authorize_the_replacement_store() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("agent");
-    drop(SqliteStore::open(&root).unwrap());
+    drop(SqliteStore::initialize(&root).unwrap());
     let old = OpenOptions::new()
         .read(true)
         .write(true)
@@ -136,7 +136,7 @@ fn root_symlink_suffixes_cannot_bypass_open_verify_or_reset_checks() {
     for suffix in ["", "/", "/.", "///./."] {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("agent");
-        drop(SqliteStore::open(&root).unwrap());
+        drop(SqliteStore::initialize(&root).unwrap());
         let before = fs::read(root.join("sessions.sqlite3")).unwrap();
         let alias = temporary.path().join("alias");
         symlink(&root, &alias).unwrap();
@@ -174,7 +174,7 @@ fn reset_rejects_root_symlinks_and_inaccessible_backup_parent() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("agent");
-    drop(SqliteStore::open(&root).unwrap());
+    drop(SqliteStore::initialize(&root).unwrap());
     let alias = temporary.path().join("alias");
     symlink(&root, &alias).unwrap();
     assert!(matches!(

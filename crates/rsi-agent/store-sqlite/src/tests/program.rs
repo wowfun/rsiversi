@@ -101,7 +101,7 @@ async fn activation_counterpart_lookup_work_is_independent_of_control_history() 
             })
             .await
             .unwrap();
-        let slot = store.inner.connections.writer.lock().unwrap();
+        let slot = store.test_catalog().writer.lock().unwrap();
         let connection = slot.as_ref().unwrap();
         let (facts, _) = load_raw_records(root.path(), connection, &id);
         let mut controls = Vec::with_capacity(history as usize);

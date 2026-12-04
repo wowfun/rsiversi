@@ -5379,6 +5379,7 @@ dependencies = [
  "flate2",
  "hex",
  "jsonschema",
+ "once_cell",
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
  "rsi-agent-testkit",
