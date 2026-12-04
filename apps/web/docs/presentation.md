@@ -61,6 +61,8 @@ Matching a conversation to the workspace selector uses its registered
 identity or its original directory on the same execution target. A working
 directory change affects the displayed path. Equal path strings on different
 machines identify different workspaces.
+When the workspace list arrives after attachment, only the attached Session's
+registered identity or original coordinates can select its workspace plugins.
 The sidebar reads authorized pins and activity-ordered conversations from
 Navigation. Older conversations load on request. A scan with no visible
 matches can still offer a continuation. Selecting an entry attaches that
@@ -89,6 +91,9 @@ Selecting a registered workspace opens its unsent draft, even when it has
 recent sessions. The selector can also open the directory picker. With no
 registered workspace, choosing one or sending a draft opens the picker and
 keeps the text in the composer for review after registration.
+A startup workspace listing shares the first draft with the workspace that
+receives it. Registering and choosing another workspace while the listing
+is in flight preserves that selection and its draft.
 
 Each conversation and each workspace's unsent conversation keeps its text
 and attachments in memory for the lifetime of the document. Switching away

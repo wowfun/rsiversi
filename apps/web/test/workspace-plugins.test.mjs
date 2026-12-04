@@ -8,6 +8,78 @@ import {
   WorkbenchController,
 } from "../src/models/session-store.ts";
 
+test("late registry pages bind a searched Session only to its attached execution target", async () => {
+  const local = {id:"a".repeat(64), coordinates:{location:{kind:"local"}, path:"/repo"}};
+  const remote = {id:"b".repeat(64), coordinates:{location:{kind:"ssh",target:"build"}, path:"/repo"}};
+  const scans = [];
+  const controller = new WorkbenchController({
+    onStatusChange() {}, subscribe() { return () => {}; }, close() {},
+    async callRaw(_path, {session_id}) {
+      const coordinates = session_id === "build" ? remote.coordinates : {location:{kind:"ssh",target:"other"},path:"/repo"};
+      return {jsonBytes:new TextEncoder().encode(JSON.stringify({coordinates}))};
+    },
+    async call(path, request) {
+      if (path.includes("/workspace/list/")) return {records:[local,remote],next:null};
+      if (path.includes("/workspace-plugins/list/")) {
+        scans.push(request.workspace_id);
+        return {workspace_id:request.workspace_id, supported_location:false, plugins:[]};
+      }
+      if (path.includes("/history/")) return {body:{durable_seq:0,facts:[]}};
+      return {body:[]};
+    },
+  });
+  try {
+    await controller.selectSession("build");
+    const draft = controller.store.getSnapshot().draft;
+    await controller.refreshWorkspaces();
+    assert.equal(controller.store.getSnapshot().activeWorkspaceId, remote.id);
+    assert.equal(controller.store.getSnapshot().draft, draft);
+    await controller.selectSession("unregistered");
+    await controller.refreshWorkspaces();
+    const state = controller.store.getSnapshot();
+    assert.equal(state.activeWorkspaceId, null);
+    assert.equal(state.activeWorkspace, "/repo");
+    assert.deepEqual(scans, [remote.id]);
+  } finally { controller.dispose(); }
+});
+
+test("a workspace listing preserves a registration and its draft made while the page was in flight", async () => {
+  const listing = Promise.withResolvers();
+  const local = {id:"a".repeat(64), coordinates:{location:{kind:"local"}, path:"/repo"}};
+  const remote = {id:"b".repeat(64), coordinates:{location:{kind:"ssh", target:"build"}, path:"/repo"}};
+  const scans = [];
+  let listReads = 0;
+  const controller = new WorkbenchController({
+    onStatusChange() {}, subscribe() { return () => {}; }, close() {},
+    async call(path, request) {
+      if (path.includes("/workspace/list/")) { listReads++; return listing.promise; }
+      if (path.includes("/workspace/register/")) return remote;
+      if (path.includes("/workspace-plugins/list/")) {
+        scans.push(request.workspace_id);
+        return {workspace_id:request.workspace_id, supported_location:false, plugins:[]};
+      }
+      throw Error(path);
+    },
+  });
+  try {
+    const first = controller.refreshWorkspaces();
+    const second = controller.refreshWorkspaces();
+    const draft = controller.store.getSnapshot().draft;
+    draft.text = "review the remote build";
+    const id = await controller.registerWorkspace(remote.coordinates.location, remote.coordinates.path);
+    controller.selectWorkspace(id, "blank");
+    listing.resolve({records:[local], next:null});
+    await Promise.all([first, second]);
+    const state = controller.store.getSnapshot();
+    assert.equal(state.activeWorkspaceId, remote.id);
+    assert.equal(state.draft, draft);
+    assert.equal(state.draft.text, "review the remote build");
+    assert.deepEqual(state.workspaces.map(ws => ws.id), [local.id, remote.id]);
+    assert.deepEqual(scans, [remote.id]);
+    assert.equal(listReads, 1);
+  } finally { controller.dispose(); }
+});
+
 test("WorkbenchController projects inline loaded workspace plugins with zero load/1 RPCs, observes live revocations, fences out-of-order scans, and enforces workspace authority", async () => {
   setLocale("en");
   const wsA = "1".repeat(64);

@@ -698,6 +698,8 @@ export class WorkbenchController {
   #prefillSeq = 0;
   #recentRead?: AbortController;
   #localDrafts = new Map<string, SessionSummaryItem>();
+  #workspaceRead?: Promise<void>;
+  #attachedWorkspace?: WorkspaceCoordinates;
   #reconciler = new LiveTurnReconciler();
   #seenUserTurns = new Set<string>();
   #toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
@@ -1080,48 +1082,54 @@ export class WorkbenchController {
     ]);
   }
 
-  async refreshWorkspaces(): Promise<void> {
+  refreshWorkspaces(): Promise<void> {
+    return this.#workspaceRead ??= this.#readWorkspaces().finally(() => {
+      this.#workspaceRead = undefined;
+    });
+  }
+
+  async #readWorkspaces(): Promise<void> {
+    const initial = this.store.getSnapshot().workspaces;
     try {
-      const records: WorkspaceRecord[] = [];
+      let workspaces: WorkspaceItem[] = [];
       let after: { after_order: number } | null = null;
       do {
         const page: { records: WorkspaceRecord[]; next: typeof after } = await this.mux.call(
           `/api/v2/${WORKSPACE_API}/workspace/list/6/read`, { after, limit: 256 },
         );
-        records.push(...page.records);
+        for (const record of page.records) workspaces.push(workspaceItem(record));
         after = page.next;
       } while (after);
-      if (!records.length) {
-        const initial = await this.mux.call<WorkspaceRecord | null>(
+      if (!workspaces.length && initial === this.store.getSnapshot().workspaces) {
+        const defaultWorkspace = await this.mux.call<WorkspaceRecord | null>(
           `/api/v2/${WORKSPACE_DEFAULT_API}/workspace-default/initialize/3/mutation`, {},
         );
-        if (initial) records.push(initial);
+        if (defaultWorkspace) workspaces.push(workspaceItem(defaultWorkspace));
       }
-      if (records.length > 0) {
-        const parsed = records.map(workspaceItem);
-        let chosenId = "";
-        this.store.setState(s => {
-          const selected = parsed.find(w => w.id === s.activeWorkspaceId) ?? parsed[0]!;
-          chosenId = selected.id;
-          const wsChanged = selected.id !== s.activeWorkspaceId;
-          return {
-            ...s,
-            workspaces: parsed,
-            activeWorkspaceId: selected.id,
-            activeWorkspace: selected.path,
-            draft: s.activeSessionId ? s.draft : this.#selectComposer(`workspace:${selected.id}`),
-            ...(wsChanged
-              ? {
-                  workspacePlugins: [],
-                  mountedWorkspacePlugins: [],
-                }
-              : {}),
-          };
-        });
-        if (chosenId) {
-          void this.refreshWorkspacePlugins(chosenId);
-        }
+      const state = this.store.getSnapshot();
+      if (initial !== state.workspaces) {
+        // Registrations accepted while paging are newer than this inventory.
+        const previous = new Set(initial);
+        const merged = new Map(workspaces.map(w => [w.id, w]));
+        for (const w of state.workspaces) if (!previous.has(w)) merged.set(w.id, w);
+        workspaces = [...merged.values()];
       }
+      if (state.activeSessionId) {
+        this.#syncWorkspaceForSession(state.activeSessionId, workspaces);
+        return;
+      }
+      const selected = workspaces.find(w => w.id === state.activeWorkspaceId) ?? workspaces[0];
+      if (!selected) return;
+      const changed = selected.id !== state.activeWorkspaceId;
+      this.store.setState(s => ({
+        ...s,
+        workspaces,
+        activeWorkspaceId: selected.id,
+        activeWorkspace: selected.path,
+        draft: this.#selectComposer(`workspace:${selected.id}`),
+        ...(changed ? {workspacePlugins: [], mountedWorkspacePlugins: []} : {}),
+      }));
+      if (changed) void this.refreshWorkspacePlugins(selected.id);
     } catch (error) {
       this.store.setState(s => ({ ...s, lastError: error instanceof Error ? error.message : String(error) }));
     }
@@ -1344,29 +1352,29 @@ export class WorkbenchController {
 
   #syncWorkspaceForSession(
     sessionId: string,
-    attachedCoordinates?: WorkspaceCoordinates,
+    workspaces = this.store.getSnapshot().workspaces,
   ): void {
     const snap = this.store.getSnapshot();
     const item = snap.sessions.find(i => i.sessionId === sessionId);
-    const coords = attachedCoordinates ?? item?.workspaceCoordinates;
+    const coords = this.#attachedWorkspace ?? item?.workspaceCoordinates;
     const matchedWs = item?.workspaceId
-      ? snap.workspaces.find(w => w.id === item.workspaceId)
-      : snap.workspaces.find(w => sameWorkspace(w, coords));
-    if (!matchedWs && !coords) return;
+      ? workspaces.find(w => w.id === item.workspaceId)
+      : workspaces.find(w => sameWorkspace(w, coords));
     const targetWsId = matchedWs?.id ?? null;
-    const targetWsPath = matchedWs?.path ?? coords!.path;
-    if (targetWsId === snap.activeWorkspaceId && targetWsPath === snap.activeWorkspace) {
+    const targetWsPath = matchedWs?.path ?? coords?.path ?? "";
+    const changed = targetWsId !== snap.activeWorkspaceId;
+    if (!changed && targetWsPath === snap.activeWorkspace && workspaces === snap.workspaces) {
       return;
     }
-    this.#disposeWorkspacePluginsStream();
+    if (changed) this.#disposeWorkspacePluginsStream();
     this.store.setState(s => ({
       ...s,
+      workspaces,
       activeWorkspaceId: targetWsId,
       activeWorkspace: targetWsPath,
-      workspacePlugins: [],
-      mountedWorkspacePlugins: [],
+      ...(changed ? {workspacePlugins: [], mountedWorkspacePlugins: []} : {}),
     }));
-    if (targetWsId) void this.refreshWorkspacePlugins(targetWsId);
+    if (changed && targetWsId) void this.refreshWorkspacePlugins(targetWsId);
   }
 
   async selectSession(sessionId: string, headerKey: string | null = null, inherit?: ComposerDraft): Promise<void> {
@@ -1386,6 +1394,7 @@ export class WorkbenchController {
       this.#terminal = null;
     }
 
+    if (sessionId !== this.store.getSnapshot().activeSessionId) this.#attachedWorkspace = undefined;
     this.#syncWorkspaceForSession(sessionId);
     const draft = this.#selectComposer(`session:${sessionId}`, inherit);
 
@@ -1417,7 +1426,8 @@ export class WorkbenchController {
       const attached = await this.#resolveSessionAttachment(sessionId);
       if (seq !== this.#selectionSeq) return;
       resolvedHeaderKey = attached.headerKey;
-      this.#syncWorkspaceForSession(sessionId, attached.workspaceCoordinates);
+      this.#attachedWorkspace = attached.workspaceCoordinates;
+      this.#syncWorkspaceForSession(sessionId);
     } else if (seq !== this.#selectionSeq) {
       return;
     }
