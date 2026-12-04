@@ -291,6 +291,7 @@ export class SetupController {
     lastDiagnostic: null,
   });
 
+  #catalogGeneration = 0;
   #describeInFlight = new Map<string, Promise<LanguageModelDescriptionWire | null>>();
 
   constructor(mux: MuxClient) {
@@ -309,43 +310,52 @@ export class SetupController {
     }));
   }
 
-  async refreshConfiguredModels(): Promise<ModelRefWire[]> {
+  async refreshConfiguredModels(): Promise<void> {
+    const generation = ++this.#catalogGeneration;
     const routes: ModelRefWire[] = [];
     let after: ModelRefWire | null = null;
-    for (let pageIdx = 0; pageIdx < 16; pageIdx += 1) {
-      const page = await this.mux.call<{ models?: ModelRefWire[]; has_more?: boolean }>(
-        `/api/v2/${MODELS_API}/models/list/1/read`,
-        { after, limit: 256 },
-      );
-      const batch = Array.isArray(page?.models) ? page.models : [];
-      for (const item of batch) {
-        if (
-          item &&
-          typeof item.deployment === "string" &&
-          typeof item.model === "string"
-        ) {
-          routes.push({ deployment: item.deployment, model: item.model });
+    try {
+      for (;;) {
+        const page = await this.mux.call<{ models: ModelRefWire[]; has_more: boolean }>(
+          `/api/v2/${MODELS_API}/models/list/1/read`, { after, limit: 256 },
+        );
+        if (generation !== this.#catalogGeneration) return;
+        if (!Array.isArray(page.models) || page.models.length > 256 || typeof page.has_more !== "boolean" ||
+            (page.has_more && page.models.length !== 256)) {
+          throw Error("Invalid model catalog page.");
         }
+        for (const route of page.models) {
+          if (typeof route?.deployment !== "string" || typeof route.model !== "string") {
+            throw Error("Invalid model catalog route.");
+          }
+          routes.push(route);
+        }
+        if (!page.has_more) break;
+        const next: ModelRefWire = page.models[page.models.length - 1]!;
+        if (after && (next.deployment < after.deployment ||
+            (next.deployment === after.deployment && next.model <= after.model))) {
+          throw Error("Model catalog cursor did not advance.");
+        }
+        after = next;
       }
-      if (!page?.has_more || batch.length === 0) {
-        break;
-      }
-      after = routes[routes.length - 1] ?? null;
+    } catch (error) {
+      if (generation === this.#catalogGeneration) throw error;
+      return;
     }
-    this.#describeInFlight.clear();
+    this.#describeInFlight = new Map();
     this.store.setState(s => ({
       ...s,
       configuredModels: routes,
       descriptionsByRoute: {},
     }));
-    return routes;
   }
 
   async describeModel(model: ModelRefWire): Promise<LanguageModelDescriptionWire | null> {
     const key = modelRouteKey(model);
     const cached = this.store.getSnapshot().descriptionsByRoute[key];
     if (cached) return cached;
-    const inflight = this.#describeInFlight.get(key);
+    const pending = this.#describeInFlight;
+    const inflight = pending.get(key);
     if (inflight) return inflight;
 
     const promise = (async () => {
@@ -354,7 +364,7 @@ export class SetupController {
           `/api/v2/${MODELS_API}/models/describe/1/read`,
           { deployment: model.deployment, model: model.model },
         );
-        if (!desc?.model || !desc?.profile) return null;
+        if (pending !== this.#describeInFlight || !desc?.model || !desc?.profile) return null;
         this.store.setState(s => {
           const entries = Object.entries(s.descriptionsByRoute);
           const trimmed =
@@ -368,11 +378,11 @@ export class SetupController {
       } catch {
         return null;
       } finally {
-        this.#describeInFlight.delete(key);
+        pending.delete(key);
       }
     })();
 
-    this.#describeInFlight.set(key, promise);
+    pending.set(key, promise);
     return promise;
   }
 
@@ -401,9 +411,6 @@ export class SetupController {
           defaultModel,
           defaultReasoningEffort,
         }));
-        if (defaultModel) {
-          void this.describeModel(defaultModel);
-        }
       }
     } catch {
       // Optional settings surface when ungranted or absent.
@@ -834,9 +841,6 @@ export class SetupController {
         defaultModel: model,
         defaultReasoningEffort: reasoningEffort,
       }));
-      if (model) {
-        void this.describeModel(model);
-      }
       this.#pushReceipt(
         "default-model",
         "confirmed",

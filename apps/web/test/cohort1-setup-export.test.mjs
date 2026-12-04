@@ -19,10 +19,85 @@ import {
   WorkbenchController,
 } from "../src/models/session-store.ts";
 import {
+  SetupController,
   formatCapacity,
   parseCapacity,
   supplementDiscoveredModel,
 } from "../src/models/setup-store.ts";
+
+test("model choices follow the last catalog page and obsolete reads cannot replace newer choices", async () => {
+  const models = Array.from({length:4097}, (_,i) => ({deployment:"lab",model:String(i).padStart(4,"0")}));
+  const held = Promise.withResolvers();
+  let calls = 0;
+  const setup = new SetupController({async call(_path, {after,limit}) {
+    if (++calls === 1) return held.promise;
+    const start = after ? Number(after.model) + 1 : 0;
+    return {models:models.slice(start,start+limit),has_more:start+limit < models.length};
+  }});
+  const older = setup.refreshConfiguredModels();
+  await setup.refreshConfiguredModels();
+  assert.deepEqual(setup.store.getSnapshot().configuredModels,models);
+  held.resolve({models:[],has_more:false});
+  await older;
+  assert.deepEqual(setup.store.getSnapshot().configuredModels,models);
+  assert.equal(calls,18);
+});
+
+test("a description from an old catalog cannot publish or retire the new request for the same route", async () => {
+  const route = {deployment:"lab",model:"chat"};
+  const pending = [];
+  const setup = new SetupController({async call(path) {
+    if (path.includes("models/list")) return {models:[route],has_more:false};
+    const request = Promise.withResolvers();
+    pending.push(request);
+    return request.promise;
+  }});
+  const older = setup.describeModel(route);
+  await setup.refreshConfiguredModels();
+  const newer = setup.describeModel(route);
+  pending[0].resolve({model:route,profile:{context_window_tokens:8192}});
+  assert.equal(await older,null);
+  assert.deepEqual(setup.store.getSnapshot().descriptionsByRoute,{});
+  const joined = setup.describeModel(route);
+  assert.equal(pending.length,2);
+  const current = {model:route,profile:{context_window_tokens:65536}};
+  pending[1].resolve(current);
+  assert.equal(await newer,current);
+  assert.equal(await joined,current);
+  assert.equal(await setup.describeModel(route),current);
+  assert.equal(pending.length,2);
+});
+
+test("a delayed session metrics read preserves its selection without restoring an obsolete catalog profile", async () => {
+  const route = {deployment:"lab",model:"chat"};
+  const metrics = Promise.withResolvers();
+  const controller = new WorkbenchController({onStatusChange() {}, async call(path) {
+    if (path.includes("session/metrics")) return metrics.promise;
+    if (path.includes("session/commands")) return {body:{}};
+    return {models:[route],has_more:false};
+  }});
+  const request = controller.refreshSessionModelAndRevision("session","header");
+  await controller.setup.refreshConfiguredModels();
+  const selection = {model:route,reasoning_effort:null};
+  metrics.resolve({body:{current_model:{selection,availability:{status:"available",description:{
+    model:route,profile:{context_window_tokens:8192},
+  }}}}});
+  await request;
+  assert.deepEqual(controller.setup.store.getSnapshot().descriptionsByRoute,{});
+  assert.deepEqual(controller.store.getSnapshot().sessionModelSelection,selection);
+});
+
+test("catalog enumeration stops when a continued page repeats its cursor", async () => {
+  const models = Array.from({length:256}, (_,i) => ({deployment:"lab",model:String(i).padStart(3,"0")}));
+  let reads = 0;
+  const setup = new SetupController({async call() {
+    assert(++reads <= 2);
+    return {models,has_more:true};
+  }});
+  await assert.rejects(setup.refreshConfiguredModels(),/cursor did not advance/);
+  assert.equal(reads,2);
+  assert.deepEqual(setup.store.getSnapshot().configuredModels,[]);
+});
 
 test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS work without page reload", async () => {
   for (const sample of ["", "abc", "RSIversi live capability 🚀\n".repeat(50)]) {

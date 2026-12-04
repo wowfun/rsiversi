@@ -263,6 +263,11 @@ queried) and ignored build/dependency directories (`node_modules`, `.git`,
 `target`).
 
 The composer reads selectable models, defaults and configuration access at startup.
+Model enumeration follows the Host's exclusive cursor through its final page.
+Only the most recent catalog refresh publishes choices. Descriptions completed
+against a replaced catalog cannot supply reasoning efforts for the new one.
+The composer shows the selected model while closed. Its option elements exist
+only while the model menu is open.
 Opening Models & Access reads provider deployments and credential status.
 The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash

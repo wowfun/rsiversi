@@ -35,7 +35,7 @@ import {
   type SandboxMode,
   type WorkspaceItem,
 } from "../models/session-store.ts";
-import { modelRouteKey } from "../models/setup-store.ts";
+import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown } from "./markdown.ts";
 import { openMessageFeedback } from "./message-feedback.ts";
@@ -234,17 +234,14 @@ export function mountWorkbenchApp(
   const modelSelect = doc.createElement("select");
   modelSelect.className = "rsi-select";
   modelSelect.dataset.action = "select-model";
-  modelSelect.setAttribute("aria-label", "Model Route");
 
   const effortSelect = doc.createElement("select");
   effortSelect.className = "rsi-select";
   effortSelect.dataset.action = "select-effort";
-  effortSelect.setAttribute("aria-label", "Reasoning Effort");
 
   const scopeSelect = doc.createElement("select");
   scopeSelect.className = "rsi-select";
   scopeSelect.dataset.action = "select-model-scope";
-  scopeSelect.setAttribute("aria-label", "Model Selection Scope");
 
   const modelMenu = doc.createElement("div");
   modelMenu.className = "rsi-model-menu";
@@ -255,7 +252,6 @@ export function mountWorkbenchApp(
   modelButton.dataset.action = "model-options";
   modelButton.popoverTargetElement = modelMenu;
   const modelFields = [modelSelect, effortSelect, scopeSelect].map(select => {
-    select.removeAttribute("aria-label");
     const label = doc.createElement("label");
     const name = doc.createElement("span");
     label.append(name, select);
@@ -939,7 +935,9 @@ export function mountWorkbenchApp(
     }
   };
 
-  const renderModelOptions = () => {
+  let menuRoutes: readonly ModelRefWire[] | undefined;
+  let extraModelOption: HTMLOptionElement | undefined;
+  const renderModelOptions = (open = modelMenu.matches(":popover-open")) => {
     const state = controller.store.getSnapshot();
     const setupSnap = controller.setup.store.getSnapshot();
     const configuredModels = setupSnap.configuredModels;
@@ -957,40 +955,30 @@ export function mountWorkbenchApp(
     modelButton.hidden = configuredModels.length === 0;
     if (configuredModels.length === 0) {
       if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
-      modelSelect.hidden = true;
-      effortSelect.hidden = true;
-      scopeSelect.hidden = true;
       configureModelBtn.hidden = false;
       configureModelBtn.textContent = t("composer.model.configure");
     } else {
       modelButton.textContent = effectiveSelection?.model.model ?? t("composer.model.label");
       modelButton.title = activeRouteKey || t("composer.model.label");
+      configureModelBtn.hidden = true;
+      if (!open) return;
       modelFields[0]!.textContent = t("composer.model.label");
       modelFields[1]!.textContent = t("composer.effort.label");
       modelFields[2]!.textContent = t("composer.scope.label");
-      configureModelBtn.hidden = true;
-      modelSelect.hidden = false;
-      modelSelect.replaceChildren();
-
-      let hasSelection = false;
-      if (!activeRouteKey) {
-        const placeholderOpt = doc.createElement("option");
-        placeholderOpt.value = "";
-        placeholderOpt.textContent = t("composer.model.empty");
-        placeholderOpt.selected = true;
-        modelSelect.appendChild(placeholderOpt);
+      if (menuRoutes !== configuredModels) {
+        menuRoutes = configuredModels;
+        modelSelect.replaceChildren();
+        for (const route of configuredModels) modelSelect.append(modelOption(doc, route));
       }
-      for (const route of configuredModels) {
-        const opt = modelOption(doc, route);
-        opt.selected = opt.value === activeRouteKey;
-        if (opt.selected) hasSelection = true;
-        modelSelect.appendChild(opt);
-      }
-      if (effectiveSelection && !hasSelection) {
-        const unavailOpt = modelOption(doc, effectiveSelection.model);
-        unavailOpt.textContent += " (!)";
-        unavailOpt.selected = true;
-        modelSelect.prepend(unavailOpt);
+      extraModelOption?.remove();
+      extraModelOption = undefined;
+      if (modelSelect.value !== activeRouteKey) modelSelect.value = activeRouteKey;
+      if (modelSelect.selectedIndex < 0) {
+        extraModelOption = effectiveSelection ? modelOption(doc, effectiveSelection.model) : doc.createElement("option");
+        extraModelOption.value = activeRouteKey;
+        extraModelOption.textContent = effectiveSelection ? activeRouteKey + " (!)" : t("composer.model.empty");
+        modelSelect.prepend(extraModelOption);
+        extraModelOption.selected = true;
       }
 
       if (effectiveSelection?.model && !setupSnap.descriptionsByRoute[activeRouteKey]) {
@@ -1043,6 +1031,18 @@ export function mountWorkbenchApp(
       }
     }
   };
+
+  modelMenu.addEventListener("beforetoggle", event => {
+    if (event.newState === "open") {
+      renderModelOptions(true);
+    } else {
+      menuRoutes = undefined;
+      extraModelOption = undefined;
+      modelSelect.replaceChildren();
+      effortSelect.replaceChildren();
+      scopeSelect.replaceChildren();
+    }
+  });
 
   const renderAttachments = () => {
     const { files, uploading } = controller.store.getSnapshot().draft.media.getSnapshot();

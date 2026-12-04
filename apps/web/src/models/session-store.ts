@@ -2319,6 +2319,7 @@ export class WorkbenchController {
     expectedSeq = this.#selectionSeq,
   ): Promise<void> {
     if (!headerKey) return;
+    const catalog = this.setup.store.getSnapshot().configuredModels;
     const target = { session_id: sessionId, header_key: headerKey };
     try {
       const [metricsRes, commandsRes] = await Promise.all([
@@ -2346,6 +2347,7 @@ export class WorkbenchController {
       } | null;
 
       if (
+        this.setup.store.getSnapshot().configuredModels === catalog &&
         currentModel?.availability?.status === "available" &&
         currentModel.availability.description?.model
       ) {
@@ -2378,9 +2380,6 @@ export class WorkbenchController {
 
   setTurnModelOverride(override: ModelSelectionWire | null): void {
     this.store.setState(s => ({ ...s, turnModelOverride: override }));
-    if (override) {
-      void this.setup.describeModel(override.model);
-    }
   }
 
   async selectSessionModel(selection: ModelSelectionWire): Promise<boolean> {
@@ -2448,7 +2447,6 @@ export class WorkbenchController {
         sessionModelUnavailableReason: null,
         turnModelOverride: null,
       }));
-      void this.setup.describeModel(selection.model);
       await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
       return true;
     } catch (err) {

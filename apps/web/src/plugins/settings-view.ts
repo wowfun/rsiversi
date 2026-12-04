@@ -382,6 +382,7 @@ export function createSettingsDialogController(
       const activeDesc = currentDefaultKey
         ? setupSnap.descriptionsByRoute[currentDefaultKey]
         : undefined;
+      if (!activeDesc && setupSnap.defaultModel) void controller.setup.describeModel(setupSnap.defaultModel);
       const supportedEfforts = activeDesc?.profile?.reasoning_efforts?.supported ?? [];
 
       const effortSelect = doc.createElement("select");

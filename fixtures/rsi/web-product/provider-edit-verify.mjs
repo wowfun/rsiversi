@@ -80,6 +80,13 @@ try {
   await second.getByLabel('界面语言',{exact:true}).selectOption('en');
   await second.getByRole('tab',{name:'Models & Access',exact:true}).click();
   assert.equal(await second.locator('.rsi-receipt-list > :first-child').innerText(),'Default conversation model saved.');
+  await second.locator('[data-action="close-settings"]').click();
+  const modelPicker = second.locator('[data-action="select-model"]');
+  assert.equal(await modelPicker.locator('option').count(),0);
+  await second.locator('[data-action="model-options"]').click();
+  assert.equal(await modelPicker.locator('option:checked').innerText(),'collaboration / '+modelId);
+  await second.keyboard.press('Escape');
+  await modelPicker.locator('option').first().waitFor({state:'detached'});
   await first.locator('[data-action="remove-provider-collaboration"]').click();
   const confirmation = first.locator('[data-action="confirm-remove-collaboration"]');
   assert(await confirmation.isVisible());
