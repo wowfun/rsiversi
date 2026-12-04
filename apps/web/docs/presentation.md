@@ -322,3 +322,11 @@ newest first, separately from provider convergence diagnostics and the
 default model selection. The composer distinguishes persistent Session model
 selection (`session/select-model/1`) from single-Turn overrides (`session/submit/7`),
 populating reasoning-effort choices from `models/describe/1`.
+A model-selection reply updates the composer that requested it. Switching
+conversations preserves the new conversation's model, single-Turn override
+and errors. Choosing a single-Turn override while a Session write is pending
+keeps that override for the next submission. A confirmed write to an inactive conversation is visible when
+that conversation is reopened.
+An uncertain model change keeps its original request ID, selection and
+predecessor for an explicit retry. The workbench checks the receipt once
+after a lost reply.

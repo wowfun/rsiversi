@@ -87,6 +87,88 @@ test("a delayed session metrics read preserves its selection without restoring a
   assert.deepEqual(controller.store.getSnapshot().sessionModelSelection,selection);
 });
 
+test("late model-selection replies belong to their original conversation", async () => {
+  for (const outcome of ["confirmed", "reconciled", "refused"]) {
+    const reply = Promise.withResolvers();
+    const sent = Promise.withResolvers();
+    const oldModel = {model:{deployment:"lab",model:"old"},reasoning_effort:null};
+    const nextModel = {model:{deployment:"lab",model:"next"},reasoning_effort:null};
+    const calls = [];
+    let requestId;
+    const controller = new WorkbenchController({onStatusChange() {}, async call(path, payload) {
+      calls.push(path);
+      if (path.includes("select-model")) {
+        requestId = payload.input.request_id;
+        sent.resolve();
+        return reply.promise;
+      }
+      if (path.includes("command-status")) return {body:{request_id:requestId,command:"rsi.model-selection.command"}};
+      if (path.includes("session/history")) return {target:payload.target, body:{facts:[],durable_seq:0,has_more:false}};
+      if (path.includes("session/commands")) return {body:{revision:{kind:"durable",control_seq:9}}};
+      if (path.includes("session/metrics")) return {body:{current_model:{selection:payload.target.session_id==="old"?oldModel:nextModel}}};
+      return {};
+    }});
+    await controller.selectSession("old","old-header");
+    const saving = controller.selectSessionModel(oldModel);
+    await sent.promise;
+    await controller.selectSession("next","next-header");
+    await new Promise(resolve => setImmediate(resolve));
+    controller.setTurnModelOverride(nextModel);
+    const before = calls.filter(path => path.includes("session/metrics")).length;
+    if (outcome === "confirmed") reply.resolve({});
+    else reply.reject(new MuxCallError(outcome==="refused" ? "domain" : "outcome_unknown","old reply"));
+    assert.equal(await saving,outcome !== "refused");
+    const state = controller.store.getSnapshot();
+    assert.deepEqual(state.sessionModelSelection,nextModel);
+    assert.equal(state.turnModelOverride,nextModel);
+    assert.equal(state.lastError,null);
+    assert.equal(calls.filter(path => path.includes("session/metrics")).length,before);
+  }
+});
+
+test("an explicit retry of an uncertain model change preserves the dispatched command", async () => {
+  const selection = { model: { deployment: "lab", model: "chat" }, reasoning_effort: null };
+  for (const receipt of ["absent", "different request", "different command"]) {
+    const requests = [];
+    const retry = Promise.withResolvers();
+    const controller = new WorkbenchController({
+      onStatusChange() {},
+      async call(path, { input }) {
+        if (path.includes("select-model")) {
+          requests.push(input);
+          if (requests.length === 1) throw new MuxCallError("outcome_unknown", "disconnected");
+          if (requests.length === 2) return retry.promise;
+          return {};
+        }
+        if (path.includes("command-status")) return { body: receipt === "absent" ? null : {
+          request_id: receipt === "different request" ? "another-request" : input,
+          command: receipt === "different command" ? "another-command" : "rsi.model-selection.command",
+        } };
+        return { body: {} };
+      },
+    });
+    const setRevision = control_seq => controller.store.setState(s => ({
+      ...s, activeSessionId: "here", activeHeaderKey: "header",
+      sessionCommandRevision: { kind: "durable", control_seq },
+    }));
+    setRevision(2);
+    assert.equal(await controller.selectSessionModel(selection), false);
+    assert.equal(requests.length, 1);
+    setRevision(5);
+    const saving = controller.selectSessionModel(selection);
+    const override = { model: { deployment: "lab", model: "turn" }, reasoning_effort: null };
+    controller.setTurnModelOverride(override);
+    retry.resolve({});
+    assert.equal(await saving, true);
+    assert.deepEqual(requests[1], requests[0]);
+    assert.equal(requests[1].expected_revision.control_seq, 2);
+    assert.equal(controller.store.getSnapshot().turnModelOverride, override);
+    assert.equal(await controller.selectSessionModel(selection), true);
+    assert.notEqual(requests[2].request_id, requests[1].request_id);
+    assert.equal(requests[2].expected_revision.control_seq, 5);
+  }
+});
+
 test("catalog enumeration stops when a continued page repeats its cursor", async () => {
   const models = Array.from({length:256}, (_,i) => ({deployment:"lab",model:String(i).padStart(3,"0")}));
   let reads = 0;

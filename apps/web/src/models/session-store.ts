@@ -705,7 +705,12 @@ export class WorkbenchController {
   #terminal: ActiveTerminalBinding | null = null;
   #composerKey: string | null = null;
   #inactiveComposers = new Map<string, ComposerDraft>();
-  #uncertainModelCommand: { sessionId: string; requestId: string; selection: ModelSelectionWire } | null = null;
+  #modelEdit = 0;
+  readonly #modelRequests = new Map<string, {
+    request_id: string;
+    expected_revision: CommandRevisionWire;
+    selection: ModelSelectionWire;
+  }>();
   #bridge: DesktopBridgeClient | null = null;
   #unsubBridgeClose: (() => void) | null = null;
   #activeDesktopExportToken: string | null = null;
@@ -2320,6 +2325,7 @@ export class WorkbenchController {
   ): Promise<void> {
     if (!headerKey) return;
     const catalog = this.setup.store.getSnapshot().configuredModels;
+    const edit = this.#modelEdit;
     const target = { session_id: sessionId, header_key: headerKey };
     try {
       const [metricsRes, commandsRes] = await Promise.all([
@@ -2336,7 +2342,7 @@ export class WorkbenchController {
           )
           .catch(() => null),
       ]);
-      if (expectedSeq !== this.#selectionSeq) return;
+      if (expectedSeq !== this.#selectionSeq || edit !== this.#modelEdit) return;
 
       const metricsBody = (metricsRes?.body ?? metricsRes ?? {}) as Record<string, unknown>;
       const currentModel = (metricsBody.current_model ?? null) as {
@@ -2385,12 +2391,15 @@ export class WorkbenchController {
   async selectSessionModel(selection: ModelSelectionWire): Promise<boolean> {
     const snap = this.store.getSnapshot();
     const { activeSessionId } = snap;
+    const scope = this.#selectionSeq;
+    const edit = ++this.#modelEdit;
+    const current = () => scope === this.#selectionSeq && edit === this.#modelEdit;
     if (!activeSessionId) {
       const ok = await this.setup.setDefaultConversationModel(
         selection.model,
         selection.reasoning_effort,
       );
-      if (!ok && this.setup.store.getSnapshot().lastDiagnostic) {
+      if (!ok && current() && this.setup.store.getSnapshot().lastDiagnostic) {
         this.store.setState(s => ({
           ...s,
           lastError: this.setup.store.getSnapshot().lastDiagnostic,
@@ -2400,6 +2409,7 @@ export class WorkbenchController {
     }
 
     const headerKey = snap.activeHeaderKey ?? (await this.resolveHeaderKey(activeSessionId));
+    if (!current()) return false;
     if (!headerKey) {
       this.store.setState(s => ({
         ...s,
@@ -2408,89 +2418,65 @@ export class WorkbenchController {
       return false;
     }
 
-    let expectedRevision = this.store.getSnapshot().sessionCommandRevision;
-    if (!expectedRevision) {
-      await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
-      expectedRevision = this.store.getSnapshot().sessionCommandRevision;
-    }
-    if (!expectedRevision) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: "Session command revision is unavailable; refresh Session before selecting model.",
-      }));
-      return false;
-    }
-
     const target = { session_id: activeSessionId, header_key: headerKey };
-    const reused =
-      this.#uncertainModelCommand &&
-      this.#uncertainModelCommand.sessionId === activeSessionId &&
-      this.#uncertainModelCommand.selection.model.deployment === selection.model.deployment &&
-      this.#uncertainModelCommand.selection.model.model === selection.model.model &&
-      this.#uncertainModelCommand.selection.reasoning_effort === selection.reasoning_effort
-        ? this.#uncertainModelCommand.requestId
-        : `model_sel_${randomHex(16)}`;
+    let request = this.#modelRequests.get(activeSessionId);
+    if (
+      !request ||
+      request.selection.model.deployment !== selection.model.deployment ||
+      request.selection.model.model !== selection.model.model ||
+      request.selection.reasoning_effort !== selection.reasoning_effort
+    ) {
+      let expected = snap.sessionCommandRevision;
+      if (!expected) {
+        await this.refreshSessionModelAndRevision(activeSessionId, headerKey, scope);
+        if (!current()) return false;
+        expected = this.store.getSnapshot().sessionCommandRevision;
+      }
+      if (!expected) {
+        this.store.setState(s => ({ ...s, lastError: "Session command revision is unavailable; refresh Session before selecting model." }));
+        return false;
+      }
+      request = { request_id: `model_sel_${randomHex(16)}`, expected_revision: expected, selection };
+      this.#modelRequests.set(activeSessionId, request);
+    }
 
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/select-model/1/mutation`, {
-        target,
-        input: {
-          request_id: reused,
-          expected_revision: expectedRevision,
-          selection,
-        },
+        target, input: request,
       });
-      this.#uncertainModelCommand = null;
-      this.store.setState(s => ({
-        ...s,
-        sessionModelSelection: selection,
-        sessionModelUnavailableReason: null,
-        turnModelOverride: null,
-      }));
-      await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
-      return true;
     } catch (err) {
+      let confirmed = false;
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
         try {
           const statusRes = await this.mux.call<{ body?: unknown } | null>(
             `/api/v2/${SESSION_API}/session/command-status/1/read`,
-            { target, input: reused },
+            { target, input: request.request_id },
           );
           const found = unwrapNullableSessionReply(statusRes);
-          if (
-            found &&
-            (typeof found.request_id !== "string" || found.request_id === reused)
-          ) {
-            this.#uncertainModelCommand = null;
-            this.store.setState(s => ({
-              ...s,
-              sessionModelSelection: selection,
-              sessionModelUnavailableReason: null,
-              turnModelOverride: null,
-            }));
-            await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
-            return true;
-          }
-          this.#uncertainModelCommand = null;
-        } catch {
-          this.#uncertainModelCommand = {
-            sessionId: activeSessionId,
-            requestId: reused,
-            selection,
-          };
-        }
+          confirmed = found?.request_id === request.request_id && found.command === "rsi.model-selection.command";
+        } catch { /* The original request remains available for an explicit retry. */ }
       } else {
-        this.#uncertainModelCommand = null;
-        if (err instanceof MuxCallError && err.kind === "domain") {
-          await this.refreshSessionModelAndRevision(activeSessionId, headerKey);
+        if (this.#modelRequests.get(activeSessionId) === request) this.#modelRequests.delete(activeSessionId);
+        if (current() && err instanceof MuxCallError && err.kind === "domain") {
+          await this.refreshSessionModelAndRevision(activeSessionId, headerKey, scope);
         }
       }
+      if (!confirmed) {
+        if (current()) this.store.setState(s => ({ ...s, lastError: err instanceof Error ? err.message : String(err) }));
+        return false;
+      }
+    }
+    if (this.#modelRequests.get(activeSessionId) === request) this.#modelRequests.delete(activeSessionId);
+    if (current()) {
       this.store.setState(s => ({
         ...s,
-        lastError: String(err instanceof Error ? err.message : err),
+        sessionModelSelection: selection,
+        sessionModelUnavailableReason: null,
+        turnModelOverride: s.turnModelOverride === snap.turnModelOverride ? null : s.turnModelOverride,
       }));
-      return false;
+      await this.refreshSessionModelAndRevision(activeSessionId, headerKey, scope);
     }
+    return true;
   }
 
   async exportActiveSession(
