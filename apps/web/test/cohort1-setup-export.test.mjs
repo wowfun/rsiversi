@@ -318,6 +318,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   const calls = [];
   let credSetMode = "unknown";
   let providersApplying = false;
+  let catalogUnavailable = false;
 
   const page1Models = Array.from({ length: 256 }, (_, i) => ({
     deployment: "deepseek",
@@ -342,6 +343,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
     call: async (path, payload) => {
       calls.push({ path, payload });
       if (path.includes("models/list/1")) {
+        if (catalogUnavailable) throw Error("Catalog temporarily unavailable");
         if (!payload.after) {
           return { models: page1Models, has_more: true };
         }
@@ -460,7 +462,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   assert.equal(calls.filter(c => c.path.includes("provider-credentials/set/2")).length, 1);
   assert.equal(controller.setup.store.getSnapshot().receipts.at(-1)?.outcome, "unknown");
 
-  // Provider replace with `applying: true` blocks auto-setting default model
+  // A provider write returns its committed revision while convergence is pending.
   providersApplying = true;
   const provPending = await controller.setup.saveProviderDeployment(
     {
@@ -479,10 +481,22 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
         },
       },
     },
-    { setDefaultModel: { deployment: "deepseek", model: "deepseek-chat" } },
+    controller.setup.store.getSnapshot().providersSnapshot.desired_revision,
+    null,
   );
-  assert.equal(provPending, false);
+  assert.equal(provPending.applying, true);
+  assert.equal(provPending, controller.setup.store.getSnapshot().providersSnapshot);
   assert.equal(calls.filter(c => c.path.includes("settings/set_fields/1")).length, 0);
+  const committedDefinition = provPending.deployments[0];
+  assert.equal(await controller.setup.saveProviderDeployment(committedDefinition, "4", null), null);
+  assert.equal(calls.filter(c => c.path.includes("providers/replace/1")).length, 1);
+  providersApplying = false;
+  catalogUnavailable = true;
+  assert.equal((await controller.setup.saveProviderDeployment(committedDefinition, "4", "deepseek")).applying, false);
+  assert.deepEqual(controller.setup.store.getSnapshot().receipts.slice(-2).map(r => [r.operation,r.outcome]), [
+    ["providers-replace", "confirmed"], ["models-list", "failed"],
+  ]);
+  catalogUnavailable = false;
 
   // Active Session model selection vs inherited Turn submission vs explicit single-Turn override!
   await controller.selectSession("sess_m1", "hk_m1");

@@ -297,6 +297,7 @@ const mockMux = {
       };
     }
     if (path.includes("providers/replace/1")) {
+      if (window.__E2E__.rejectProvider) throw Error("Provider revision conflict");
       return {
         desired_revision: "2",
         applied_revision: "2",
@@ -305,6 +306,7 @@ const mockMux = {
         diagnostic: null,
       };
     }
+    if (path.includes("provider-credentials/set/2")) return {operation:"set"};
     if (path.includes("provider-credentials/status/2")) {
       return {
         availability: { kind: "configured", source: { kind: "file" } },
@@ -1152,17 +1154,32 @@ window.__E2E__ = {
     assert.equal(settingsPreserved.activeIsSecret, true);
     assert.equal(settingsPreserved.secretVal, 'sk-live-unwiped');
 
-    // Clear transient secret and save edited provider without touching http_timeouts / default_output_reserve_tokens / reasoning_efforts.default (`R10`)
-    await secretField.fill('');
+    await page.locator('[data-action="add-provider"]').click();
+    assert.equal(await secretField.inputValue(), '');
+    await secretField.fill('fixture-new-draft');
+    await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
+    assert.equal(await secretField.inputValue(), '');
+    await secretField.fill('fixture-uncommitted-key');
+    await page.evaluate(() => { window.__E2E__.rejectProvider = true; });
+    await page.locator('[data-action="save-provider"]').click();
+    await page.getByRole('alert').filter({hasText:'Provider revision conflict'}).waitFor();
+    assert.equal(await secretField.inputValue(), '');
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('provider-credentials/set/2')).length), 0);
+    await page.evaluate(() => { window.__E2E__.rejectProvider = false; });
+    await secretField.fill('fixture-accepted-key');
+    await page.locator('[data-action="add-model-row"]').click();
+    await page.locator('#rsi-model-id-1').fill('__proto__');
     await page.locator('#rsi-prov-endpoint').fill('https://api.deepseek.com/');
     await page.locator('button[data-action="save-provider"]').click();
-    await page.waitForFunction(() =>
-      window.__E2E__.rpcLog.some(c => c.path.includes('providers/replace/1')),
-    );
-    const replaceCall = await page.evaluate(() =>
-      window.__E2E__.rpcLog.findLast(c => c.path.includes('providers/replace/1')),
-    );
-    const savedDep = replaceCall.req.deployments[0];
+    await page.locator('[data-section="provider-editor"]').waitFor({state:'hidden'});
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog
+      .filter(c => /providers\/replace|provider-credentials\/set/.test(c.path))
+      .map(c => c.path.includes('providers/replace') ? 'provider' : 'key')), ['provider','provider','key']);
+    const savedDep = JSON.parse(await page.evaluate(() =>
+      JSON.stringify(window.__E2E__.rpcLog.findLast(c => c.path.includes('providers/replace/1')).req.deployments[0]),
+    ));
+    assert(Object.hasOwn(savedDep.config.language_models, '__proto__'));
+    assert.equal(savedDep.config.language_models.__proto__.max_output_reserve_tokens, 8192);
     assert.deepEqual(savedDep.config.http_timeouts, { connect_ms: 5000, response_ms: 90000 });
     assert.equal(
       savedDep.config.language_models['deepseek-reasoner'].default_output_reserve_tokens,

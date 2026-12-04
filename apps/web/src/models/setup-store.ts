@@ -657,17 +657,11 @@ export class SetupController {
 
   async saveProviderDeployment(
     definition: ManagedProviderWire,
-    options?: {
-      previousDeploymentName?: string | null;
-      setDefaultModel?: ModelRefWire | null;
-      defaultEffort?: string | null;
-    },
-  ): Promise<boolean> {
+    expectedRevision: string,
+    previousName: string | null,
+  ): Promise<ProvidersSnapshotWire | null> {
     const currentProviders = this.store.getSnapshot().providersSnapshot;
-    if (!currentProviders) {
-      this.#pushReceipt("providers-replace", "failed", "Refresh model setup before saving providers.");
-      return false;
-    }
+    if (!currentProviders) return null;
     const deploymentName = String(definition.config.deployment ?? "").trim();
     if (!IDENTIFIER_RE.test(deploymentName)) {
       this.#pushReceipt(
@@ -675,43 +669,35 @@ export class SetupController {
         "failed",
         "Deployment name must be 1..=128 ASCII letters, digits, '.', '_', or '-'.",
       );
-      return false;
+      return null;
     }
 
-    const nextDeployments = [...currentProviders.deployments];
-    const replaceKey = options?.previousDeploymentName || deploymentName;
-    const existingIdx = nextDeployments.findIndex(
-      d => String(d.config?.deployment ?? "") === replaceKey,
-    );
+    const deployments = currentProviders.deployments;
     if (
-      replaceKey !== deploymentName &&
-      nextDeployments.some(d => String(d.config?.deployment ?? "") === deploymentName)
+      previousName !== deploymentName &&
+      deployments.some(d => d.config.deployment === deploymentName)
     ) {
       this.#pushReceipt(
         "providers-replace",
         "failed",
         `Deployment "${deploymentName}" already exists.`,
       );
-      return false;
+      return null;
     }
-    if (existingIdx >= 0) {
-      nextDeployments[existingIdx] = definition;
-    } else {
-      nextDeployments.push(definition);
-    }
+    const nextDeployments = previousName === null
+      ? [...deployments, definition]
+      : deployments.map(row => row.config.deployment === previousName ? definition : row);
 
     this.store.setState(s => ({ ...s, busyOperation: "providers-replace", lastDiagnostic: null }));
     try {
       const updated = await this.mux.call<ProvidersSnapshotWire>(
         `/api/v2/${CONFIG_API}/providers/replace/1/mutation`,
         {
-          expected_revision: currentProviders.desired_revision,
+          expected_revision: expectedRevision,
           deployments: nextDeployments,
         },
       );
       this.store.setState(s => ({ ...s, providersSnapshot: updated }));
-      await this.refreshConfiguredModels();
-
       if (
         updated.applying ||
         updated.applied_revision !== updated.desired_revision ||
@@ -722,7 +708,7 @@ export class SetupController {
           "Provider configuration saved, while runtime routes are still converging.";
         this.#pushReceipt("providers-replace", "confirmed", detail);
         this.store.setState(s => ({ ...s, lastDiagnostic: detail }));
-        return false;
+        return updated;
       }
 
       this.#pushReceipt(
@@ -730,14 +716,8 @@ export class SetupController {
         "confirmed",
         `Saved and converged provider deployment "${deploymentName}" (rev ${updated.applied_revision}).`,
       );
-
-      if (options?.setDefaultModel) {
-        return await this.setDefaultConversationModel(
-          options.setDefaultModel,
-          options.defaultEffort ?? null,
-        );
-      }
-      return true;
+      await this.#refreshAfterProviderWrite();
+      return updated;
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
         this.#pushReceipt(
@@ -752,13 +732,13 @@ export class SetupController {
           String(err instanceof Error ? err.message : err),
         );
       }
-      return false;
+      return null;
     } finally {
       this.store.setState(s => ({ ...s, busyOperation: null }));
     }
   }
 
-  async removeProviderDeployment(deploymentName: string): Promise<boolean> {
+  async removeProviderDeployment(deploymentName: string, expectedRevision: string): Promise<boolean> {
     const currentProviders = this.store.getSnapshot().providersSnapshot;
     if (!currentProviders) return false;
     const nextDeployments = currentProviders.deployments.filter(
@@ -771,17 +751,17 @@ export class SetupController {
       const updated = await this.mux.call<ProvidersSnapshotWire>(
         `/api/v2/${CONFIG_API}/providers/replace/1/mutation`,
         {
-          expected_revision: currentProviders.desired_revision,
+          expected_revision: expectedRevision,
           deployments: nextDeployments,
         },
       );
       this.store.setState(s => ({ ...s, providersSnapshot: updated }));
-      await this.refreshConfiguredModels();
       this.#pushReceipt(
         "providers-remove",
         "confirmed",
         `Removed provider deployment "${deploymentName}".`,
       );
+      await this.#refreshAfterProviderWrite();
       return true;
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
@@ -800,6 +780,14 @@ export class SetupController {
       return false;
     } finally {
       this.store.setState(s => ({ ...s, busyOperation: null }));
+    }
+  }
+
+  async #refreshAfterProviderWrite(): Promise<void> {
+    try {
+      await this.refreshConfiguredModels();
+    } catch (error) {
+      this.#pushReceipt("models-list", "failed", String(error instanceof Error ? error.message : error));
     }
   }
 

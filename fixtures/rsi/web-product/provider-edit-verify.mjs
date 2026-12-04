@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import {mkdir, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {chromium} from 'playwright';
+import {closePaired, paired} from './paired-env.mjs';
+import {startService} from './service.mjs';
+import {connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+
+const report = process.env.RSI_WEB_REPORT;
+assert(report, 'Set RSI_WEB_REPORT to the output directory');
+await mkdir(report, {recursive:true});
+let service, browser;
+try {
+  service = await startService({binary:paired.binary, assets:paired.assets, report});
+  browser = await chromium.launch(launchBrowserOptions());
+  async function device(label) {
+    const context = await browser.newContext({locale:'en',ignoreHTTPSErrors:true,viewport:{width:1120,height:850}});
+    const page = await context.newPage();
+    await connectWithDeviceReceipt(page, service.origin, service.register(label));
+    return page;
+  }
+  const first = await device('first provider editor');
+  const second = await device('second provider editor');
+  const read = () => rsiApi(first, protocols.configuration, 'providers', 'read', 1, 'read', {});
+  const initial = await read();
+  assert.equal(initial.status, 200);
+  const definition = {provider:'deepseek',config:{
+    deployment:'collaboration', endpoint:'https://initial.invalid',protocol:'chat-completions',
+    credential:{owner:'rsi.ai.provider.deepseek',slot:'provider-edit-test'},
+    language_models:{test:{context_window_tokens:128000,default_output_reserve_tokens:4096,max_output_reserve_tokens:8192}},
+  }};
+  const seeded = await rsiApi(first,protocols.configuration,'providers','replace',1,'mutation',{
+    expected_revision:initial.body.desired_revision, deployments:[definition],
+  });
+  assert.equal(seeded.status, 200, seeded.rawText);
+  for (const page of [first,second]) {
+    await page.locator('[data-action="open-settings"]').click();
+    await page.locator('[data-action="edit-provider-collaboration"]').click();
+  }
+  const winner = 'https://second-editor.invalid';
+  const older = 'https://first-editor.invalid';
+  await first.locator('#rsi-prov-endpoint').fill(older);
+  await second.locator('#rsi-prov-endpoint').fill(winner);
+  await second.locator('[data-action="save-provider"]').click();
+  await second.locator('[data-section="provider-editor"]').waitFor({state:'hidden'});
+  const committed = (await read()).body;
+  assert.equal(committed.deployments[0].config.endpoint, winner);
+  await first.locator('[data-action="remove-provider-collaboration"]').click();
+  const confirmation = first.locator('[data-action="confirm-remove-collaboration"]');
+  assert(await confirmation.isVisible());
+  await first.locator('[data-action="refresh-setup"]').click();
+  await first.locator('[data-deployment="collaboration"]').getByText(winner,{exact:false}).waitFor();
+  assert(await confirmation.isHidden(), 'a confirmation for the older deployment must expire');
+  assert.equal(await first.locator('#rsi-prov-endpoint').inputValue(), older);
+  await first.locator('[data-action="save-provider"]').click();
+  await first.waitForFunction(() => !document.querySelector('[data-section="provider-editor"]') ||
+    document.querySelector('.rsi-settings-panel [role="alert"]'));
+  const observed = (await read()).body;
+  await first.screenshot({path:join(report,'after-stale-save.png')});
+  await writeFile(join(report,'result.json'),JSON.stringify({
+    platform:process.platform, browser:browser.version(),opened:seeded.body.desired_revision,
+    winner:committed.desired_revision,after:observed.desired_revision,endpoint:observed.deployments[0].config.endpoint,
+    draft_visible:await first.locator('#rsi-prov-endpoint').isVisible(), provider_requests:service.provider.requests.length,
+  },null,2));
+  assert.deepEqual(observed, committed, 'a refreshed older editor must leave the committed provider unchanged');
+  assert.equal(await first.locator('#rsi-prov-endpoint').inputValue(), older);
+  const error = first.getByRole('alert').filter({hasText:'Provider settings changed'});
+  assert(await error.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return document.activeElement === el && el.contains(document.elementFromPoint(rect.x+rect.width/2, rect.y+rect.height/2));
+  }));
+  assert.equal(service.provider.requests.length, 0);
+} finally {
+  try { await browser?.close(); }
+  finally { try { await service?.close(); } finally { await closePaired(); } }
+}

@@ -28,6 +28,8 @@ interface ModelRowDraft {
 }
 
 interface ProviderEditorDraft {
+  openedAt: string;
+  secret: string;
   editingExistingName: string | null;
   baseDefinition: ManagedProviderWire | null;
   provider: ProviderKind;
@@ -61,7 +63,7 @@ function makeField(doc: Document, id: string, labelText: string, control: HTMLEl
   return wrap;
 }
 
-function hydrateDraftFromProvider(entry: ManagedProviderWire): ProviderEditorDraft {
+function providerDraft(entry: ManagedProviderWire, openedAt: string, existing = false): ProviderEditorDraft {
   const cfg = entry.config ?? {};
   const deployment = typeof cfg.deployment === "string" ? cfg.deployment : entry.provider;
   const endpoint = typeof cfg.endpoint === "string" ? cfg.endpoint : "";
@@ -99,12 +101,11 @@ function hydrateDraftFromProvider(entry: ManagedProviderWire): ProviderEditorDra
       rows.push({ id: "", contextText: "128K", outputText: "8192", effortsText: "" });
     }
   }
-  const isExisting = Boolean(entry.config.language_models && Object.keys(rawModels).length > 0);
   return {
-    editingExistingName: isExisting ? deployment : null,
-    baseDefinition: isExisting
-      ? (JSON.parse(JSON.stringify(entry)) as ManagedProviderWire)
-      : null,
+    openedAt,
+    secret: "",
+    editingExistingName: existing ? deployment : null,
+    baseDefinition: existing ? entry : null,
     provider: entry.provider,
     deployment,
     endpoint,
@@ -114,7 +115,7 @@ function hydrateDraftFromProvider(entry: ManagedProviderWire): ProviderEditorDra
     allowImageInput: Boolean(cfg.allow_image_input ?? false),
     openaiImage: Boolean(cfg.image ?? false),
     rows,
-    setAsDefault: !isExisting,
+    setAsDefault: !existing,
   };
 }
 
@@ -131,11 +132,9 @@ export function createSettingsDialogController(
   function refreshTab(tab: Tab) {
     if (tab === "models") void controller.setup.refreshProviderSettings();
   }
-  let editorOpen = false;
   let editorAutoOpenedOnce = false;
   let draft: ProviderEditorDraft | null = null;
-  let transientSecretDraft = "";
-  let pendingDeleteDeployment: string | null = null;
+  let pendingDelete: {name: string; revision: string} | null = null;
   let localValidationError: string | null = null;
   let dialogEl: HTMLElement | null = null;
   let headingEl: HTMLElement | null = null;
@@ -160,8 +159,8 @@ export function createSettingsDialogController(
     navSections = undefined;
     navSelected = undefined;
     activeTab = "models";
-    transientSecretDraft = "";
-    pendingDeleteDeployment = null;
+    if (draft) draft.secret = "";
+    pendingDelete = null;
     localValidationError = null;
     dialogEl = null;
     headingEl = null;
@@ -171,14 +170,6 @@ export function createSettingsDialogController(
     backdropEl.hidden = true;
     backdropEl.replaceChildren();
     onAfterClose?.();
-  };
-
-  const ensureDefaultDraft = () => {
-    if (draft) return draft;
-    const existing = controller.setup.store.getSnapshot().providersSnapshot?.deployments ?? [];
-    const base = buildNewProviderDefinition("deepseek", undefined, existing);
-    draft = hydrateDraftFromProvider(base);
-    return draft;
   };
 
   const buildValidatedDefinition = (
@@ -198,15 +189,11 @@ export function createSettingsDialogController(
       return { error: "Enter a valid HTTP or HTTPS endpoint URL." };
     }
     const slot = d.slot.trim() || "default";
-    const languageModels: Record<string, LanguageModelLimitsWire> = {};
-    const reasoningEfforts: Record<string, { supported: string[]; default: string | null }> = {};
+    const languageModels: Record<string, LanguageModelLimitsWire> = Object.create(null);
+    const reasoningEfforts: Record<string, { supported: string[]; default: string | null }> = Object.create(null);
     let firstModelId = "";
-    const seenIds = new Set<string>();
 
-    const baseCfg =
-      d.baseDefinition && d.baseDefinition.provider === d.provider
-        ? (JSON.parse(JSON.stringify(d.baseDefinition.config ?? {})) as Record<string, unknown>)
-        : null;
+    const baseCfg = d.baseDefinition?.config;
     const baseModels = ((baseCfg?.language_models ?? {}) as Record<
       string,
       Partial<LanguageModelLimitsWire>
@@ -222,10 +209,9 @@ export function createSettingsDialogController(
       if (!/^[A-Za-z0-9._:/-]{1,128}$/.test(id)) {
         return { error: `Invalid model ID "${id}".` };
       }
-      if (seenIds.has(id)) {
+      if (Object.hasOwn(languageModels, id)) {
         return { error: `Duplicate model ID "${id}".` };
       }
-      seenIds.add(id);
       if (!firstModelId) firstModelId = id;
 
       const enriched = supplementDiscoveredModel(
@@ -294,7 +280,7 @@ export function createSettingsDialogController(
       return { error: "Add at least one model ID before saving the provider." };
     }
 
-    const config: Record<string, unknown> = baseCfg ? { ...baseCfg } : {};
+    const config: Record<string, unknown> = { ...baseCfg };
     config.deployment = deployment;
     config.endpoint = endpoint;
     config.credential = {
@@ -327,10 +313,11 @@ export function createSettingsDialogController(
     const setupSnap = controller.setup.store.getSnapshot();
     const deployments = setupSnap.providersSnapshot?.deployments ?? [];
 
-    if (!editorAutoOpenedOnce && setupSnap.providersSnapshot && setupSnap.allowed && deployments.length === 0) {
-      editorOpen = true;
+    const revision = setupSnap.providersSnapshot?.desired_revision;
+    if (pendingDelete && pendingDelete.revision !== revision) pendingDelete = null;
+    if (!editorAutoOpenedOnce && revision !== undefined && setupSnap.allowed && deployments.length === 0) {
       editorAutoOpenedOnce = true;
-      ensureDefaultDraft();
+      draft ??= providerDraft(buildNewProviderDefinition("deepseek"), revision);
     }
 
     if (!setupSnap.allowed && !setupSnap.loading) {
@@ -356,12 +343,14 @@ export function createSettingsDialogController(
       panel.appendChild(convBanner);
     }
 
-    if (localValidationError || setupSnap.lastDiagnostic) {
-      const diag = doc.createElement("div");
-      diag.className = "rsi-receipt is-failed";
+    const errorText = localValidationError ?? setupSnap.lastDiagnostic;
+    const diag = errorText ? doc.createElement("div") : null;
+    if (diag) {
+      diag.className = "rsi-receipt is-failed rsi-provider-error";
       diag.setAttribute("role", "alert");
-      diag.textContent = localValidationError ?? setupSnap.lastDiagnostic ?? "";
-      panel.appendChild(diag);
+      diag.tabIndex = -1;
+      diag.textContent = errorText;
+      if (!draft || !setupSnap.allowed) panel.append(diag);
     }
 
     // Default conversation model selector when routes exist
@@ -459,7 +448,7 @@ export function createSettingsDialogController(
     });
     headerBtns.appendChild(refreshBtn);
 
-    if (setupSnap.allowed) {
+    if (setupSnap.allowed && revision !== undefined) {
       const addBtn = doc.createElement("button");
       addBtn.type = "button";
       addBtn.className = "rsi-btn rsi-btn-primary";
@@ -469,8 +458,7 @@ export function createSettingsDialogController(
       addBtn.addEventListener("click", () => {
         localValidationError = null;
         const base = buildNewProviderDefinition("deepseek", undefined, deployments);
-        draft = hydrateDraftFromProvider(base);
-        editorOpen = true;
+        draft = providerDraft(base, revision);
         rerender();
       });
       headerBtns.appendChild(addBtn);
@@ -515,7 +503,7 @@ export function createSettingsDialogController(
 
       const actions = doc.createElement("div");
       actions.className = "rsi-inline-row";
-      if (setupSnap.allowed) {
+      if (setupSnap.allowed && revision !== undefined) {
         const editBtn = doc.createElement("button");
         editBtn.type = "button";
         editBtn.className = "rsi-btn";
@@ -523,22 +511,20 @@ export function createSettingsDialogController(
         editBtn.textContent = t("settings.models.edit");
         editBtn.addEventListener("click", () => {
           localValidationError = null;
-          draft = hydrateDraftFromProvider(entry);
-          draft.editingExistingName = depName;
-          editorOpen = true;
+          draft = providerDraft(entry, revision, true);
           rerender();
         });
         actions.appendChild(editBtn);
 
-        if (pendingDeleteDeployment === depName) {
+        if (pendingDelete?.name === depName) {
           const confirmBtn = doc.createElement("button");
           confirmBtn.type = "button";
           confirmBtn.className = "rsi-btn rsi-btn-danger";
           confirmBtn.dataset.action = `confirm-remove-${depName}`;
           confirmBtn.textContent = t("settings.models.confirmRemove");
           confirmBtn.addEventListener("click", () => {
-            pendingDeleteDeployment = null;
-            void controller.setup.removeProviderDeployment(depName);
+            pendingDelete = null;
+            void controller.setup.removeProviderDeployment(depName, revision);
           });
           actions.appendChild(confirmBtn);
         } else {
@@ -548,7 +534,7 @@ export function createSettingsDialogController(
           delBtn.dataset.action = `remove-provider-${depName}`;
           delBtn.textContent = t("settings.models.remove");
           delBtn.addEventListener("click", () => {
-            pendingDeleteDeployment = depName;
+            pendingDelete = {name: depName, revision};
             rerender();
           });
           actions.appendChild(delBtn);
@@ -564,8 +550,8 @@ export function createSettingsDialogController(
     }
 
     // Provider Editor Card (Add or Edit)
-    if (editorOpen && setupSnap.allowed) {
-      const d = ensureDefaultDraft();
+    if (draft && setupSnap.allowed) {
+      const d = draft;
       const editorCard = doc.createElement("div");
       editorCard.className = "rsi-card";
       editorCard.dataset.section = "provider-editor";
@@ -581,7 +567,7 @@ export function createSettingsDialogController(
       cancelEdBtn.className = "rsi-btn-ghost";
       cancelEdBtn.textContent = t("settings.cancel");
       cancelEdBtn.addEventListener("click", () => {
-        editorOpen = false;
+        draft = null;
         localValidationError = null;
         rerender();
       });
@@ -606,8 +592,7 @@ export function createSettingsDialogController(
       kindSelect.addEventListener("change", () => {
         const nextKind = kindSelect.value as ProviderKind;
         const fresh = buildNewProviderDefinition(nextKind, undefined, deployments);
-        transientSecretDraft = "";
-        draft = hydrateDraftFromProvider(fresh);
+        draft = providerDraft(fresh, d.openedAt);
         void controller.setup.checkCredentialStatus(draft.provider, draft.slot);
         rerender();
       });
@@ -718,14 +703,14 @@ export function createSettingsDialogController(
       secretInput.autocomplete = "off";
       secretInput.spellcheck = false;
       secretInput.className = "rsi-input";
-      secretInput.value = transientSecretDraft;
+      secretInput.value = d.secret;
       secretInput.placeholder = credReadOnly
         ? "Read-only credential store"
         : "sk-… (never echoed or retained)";
       secretInput.disabled = credReadOnly || Boolean(setupSnap.busyOperation);
       secretInput.setAttribute("aria-label", "API Key");
       secretInput.addEventListener("input", () => {
-        transientSecretDraft = secretInput.value;
+        d.secret = secretInput.value;
       });
 
       const saveKeyBtn = doc.createElement("button");
@@ -737,7 +722,7 @@ export function createSettingsDialogController(
       saveKeyBtn.addEventListener("click", () => {
         const captured = secretInput.value;
         secretInput.value = "";
-        transientSecretDraft = "";
+        d.secret = "";
         localValidationError = null;
         void controller.setup.saveCredential(d.provider, d.slot || "default", captured);
       });
@@ -751,7 +736,7 @@ export function createSettingsDialogController(
       discoverBtn.addEventListener("click", () => {
         const transient = secretInput.value;
         secretInput.value = "";
-        transientSecretDraft = "";
+        d.secret = "";
         localValidationError = null;
         void controller.setup.discoverModels(
           {
@@ -773,7 +758,7 @@ export function createSettingsDialogController(
         unsetBtn.disabled = Boolean(setupSnap.busyOperation);
         unsetBtn.addEventListener("click", () => {
           secretInput.value = "";
-          transientSecretDraft = "";
+          d.secret = "";
           void controller.setup.unsetCredential(d.provider, d.slot || "default");
         });
         secretRow.appendChild(unsetBtn);
@@ -934,52 +919,46 @@ export function createSettingsDialogController(
       saveProviderBtn.disabled = Boolean(setupSnap.busyOperation);
       saveProviderBtn.textContent = t("settings.models.saveProvider");
       saveProviderBtn.addEventListener("click", () => {
-        // If user also typed an unsaved key into secretInput, save it independently first?
-        // Per contract: credential writes and provider replacement have independent receipts!
-        // Wipe any residual secret text if user forgot to click Save Key, or save key first if non-empty.
         void (async () => {
           localValidationError = null;
-          const built = buildValidatedDefinition(d);
+          const built = revision === d.openedAt ? buildValidatedDefinition(d) : {error: t("settings.models.conflict")};
           if ("error" in built) {
             localValidationError = built.error;
             rerender();
+            panelEl?.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
             return;
           }
-          const typedKey = secretInput.value;
+          const key = d.secret;
+          const slot = d.slot.trim() || "default";
+          const model = {deployment: String(built.definition.config.deployment), model: built.firstModelId};
+          const setDefault = d.setAsDefault;
+          const sessionId = controller.store.getSnapshot().activeSessionId;
+          d.secret = "";
           secretInput.value = "";
-          transientSecretDraft = "";
-          if (typedKey.trim()) {
-            const keySaved = await controller.setup.saveCredential(
-              d.provider,
-              d.slot || "default",
-              typedKey,
-            );
-            if (!keySaved) return;
+          const saved = await controller.setup.saveProviderDeployment(built.definition, d.openedAt, d.editingExistingName);
+          if (!saved) {
+            if (draft === d) panelEl?.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
+            return;
           }
-          const deploymentName = String(built.definition.config.deployment);
-          const ok = await controller.setup.saveProviderDeployment(built.definition, {
-            previousDeploymentName: d.editingExistingName,
-            setDefaultModel: d.setAsDefault
-              ? { deployment: deploymentName, model: built.firstModelId }
-              : null,
-            defaultEffort: null,
-          });
-          if (ok) {
-            // If an active Session exists, also select this model on the Session if none was usable!
-            const wbSnap = controller.store.getSnapshot();
-            if (d.setAsDefault && wbSnap.activeSessionId) {
-              await controller.selectSessionModel({
-                model: { deployment: deploymentName, model: built.firstModelId },
-                reasoning_effort: null,
-              });
+          d.openedAt = saved.desired_revision;
+          d.baseDefinition = built.definition;
+          d.editingExistingName = model.deployment;
+          if (key.trim() && !await controller.setup.saveCredential(d.provider, slot, key)) return;
+          if (saved.applying || saved.applied_revision !== saved.desired_revision || saved.diagnostic) return;
+          if (setDefault) {
+            if (!await controller.setup.setDefaultConversationModel(model, null)) return;
+            if (sessionId && controller.store.getSnapshot().activeSessionId === sessionId) {
+              await controller.selectSessionModel({model, reasoning_effort: null});
             }
-            editorOpen = false;
+          }
+          if (draft === d) {
             draft = null;
             rerender();
           }
         })();
       });
       saveRow.appendChild(saveProviderBtn);
+      if (diag) editorCard.append(diag);
       editorCard.appendChild(saveRow);
 
       panel.appendChild(editorCard);

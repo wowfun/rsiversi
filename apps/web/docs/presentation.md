@@ -258,6 +258,16 @@ queried) and ignored build/dependency directories (`node_modules`, `.git`,
 
 The composer reads selectable models, defaults and configuration access at startup.
 Opening Models & Access reads provider deployments and credential status.
+A provider form saves against the revision the operator opened. Refreshing
+the list keeps the draft at that revision. A conflicting save preserves the
+draft and the other editor's configuration. A refused form save focuses
+the explanation beside its Save button. Creating a deployment requires
+an unused name. Saving the form writes an entered key only after the Host
+accepts the provider definition. Save Key remains an independent action.
+An open removal confirmation expires when the provider revision changes.
+Changing or cancelling an editor discards its unsubmitted key.
+Unedited provider fields keep their values, including model identifiers
+that match JavaScript object property names.
 Settings lists root `settings.section` contributions after the built-in tabs.
 A section owns its visible panel and receives a close action for that mount.
 Background updates and changes to other sections preserve its form and focus.
