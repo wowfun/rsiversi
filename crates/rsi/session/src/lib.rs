@@ -358,26 +358,18 @@ impl LocalSessionService {
         state: HandleState,
         lease: Option<drafts::DraftLease>,
     ) -> Result<Arc<LocalSessionHandle>> {
-        let lifecycle = self.lifecycles.attach(state.header()?.session_id())?;
-        self.activity.opened(
-            state
-                .header()
-                .expect("new handle has a Header")
-                .session_id(),
-        );
+        let header = state.header()?;
+        let lifecycle = self.lifecycles.attach(header.session_id())?;
+        self.activity.opened(header.session_id());
         Ok(Arc::new(LocalSessionHandle {
             lifecycle,
             origin: self.origin.clone(),
             protection: self.protection.clone(),
-            scope: state.header().expect("new handle").protection().cloned(),
+            scope: header.protection().cloned(),
             private_owner: self.frozen.is_some(),
             workflow: self.workflow.clone(),
             resolver: self.resolver.clone(),
-            coordinates: state
-                .header()
-                .expect("new handle has a Header")
-                .coordinates()
-                .clone(),
+            coordinates: header.coordinates().clone(),
             terminals: self.terminals.clone(),
             references: self.references.clone(),
             resources: self.resources.clone(),
@@ -398,11 +390,7 @@ impl LocalSessionService {
             evidence: self.evidence.clone(),
             execution: self.execution.clone(),
             projection_changes: Arc::new(tokio::sync::watch::channel(()).0),
-            session_id: state
-                .header()
-                .expect("new handle has a Header")
-                .session_id()
-                .clone(),
+            session_id: header.session_id().clone(),
             published: Arc::new(std::sync::atomic::AtomicBool::new(matches!(
                 state,
                 HandleState::Attached(_)
@@ -629,7 +617,7 @@ impl LocalSessionService {
             })?;
         if register {
             self.store
-                .save_blank(draft.header().clone(), None)
+                .save_blank(draft.header().as_ref().clone(), None)
                 .await
                 .map_err(map_store_error)?;
         }
@@ -1051,7 +1039,7 @@ enum HandleState {
 }
 
 impl HandleState {
-    fn header(&self) -> Result<&SessionHeader> {
+    fn header(&self) -> Result<&Arc<SessionHeader>> {
         match self {
             Self::Fresh(draft) => Ok(draft.header()),
             Self::Attached(header) => Ok(header),
@@ -1207,11 +1195,7 @@ impl LocalSessionHandle {
 
     async fn header_snapshot(&self) -> Result<Arc<SessionHeader>> {
         self.lifecycle.check()?;
-        let state = self.state.lock().await;
-        match &*state {
-            HandleState::Attached(header) => Ok(Arc::clone(header)),
-            _ => state.header().cloned().map(Arc::new),
-        }
+        self.state.lock().await.header().cloned()
     }
 
     fn begin_read(
@@ -1282,18 +1266,16 @@ impl LocalSessionHandle {
             let Ok(header) = self.store.header(self.session_id()).await else {
                 return Ok(());
             };
-            state.header().is_ok_and(|candidate| candidate == &header)
+            state
+                .header()
+                .is_ok_and(|candidate| candidate.as_ref() == &header)
         };
         self.finish_fresh(state, matching).await
     }
 
     async fn finish_fresh(&self, state: &mut HandleState, matching: bool) -> Result<()> {
         if matching {
-            let header = state
-                .header()
-                .expect("fresh publication has a Header")
-                .clone();
-            *state = HandleState::Attached(Arc::new(header));
+            *state = HandleState::Attached(Arc::clone(state.header()?));
             self.published
                 .store(true, std::sync::atomic::Ordering::Release);
         } else {
@@ -1359,7 +1341,9 @@ impl LocalSessionHandle {
             Err(StoreError::NotFound(_)) => return Ok(false),
             Err(error) => return Err(map_store_error(error)),
         };
-        let matching = state.header().is_ok_and(|header| header == &durable);
+        let matching = state
+            .header()
+            .is_ok_and(|header| header.as_ref() == &durable);
         self.finish_fresh(&mut state, matching).await?;
         if matching {
             Ok(true)

@@ -516,7 +516,7 @@ fn draft_view(state: &HandleState) -> Result<SessionDraftView> {
         unreachable!("draft owns a draft revision")
     };
     Ok(SessionDraftView {
-        header: draft.header().clone(),
+        header: Arc::clone(draft.header()),
         revision,
         command_inputs: draft
             .command_inputs()

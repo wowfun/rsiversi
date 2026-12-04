@@ -157,7 +157,7 @@ async fn view(draft: &AgentSessionDraft) -> serde_json::Value {
         panic!("draft revision");
     };
     let context = SessionProjectionContext::new(
-        Arc::new(draft.header().clone()),
+        Arc::clone(draft.header()),
         ProjectionCursor::Draft { revision },
         draft
             .baseline()
@@ -241,7 +241,7 @@ async fn reserve_callback_rejects_any_input_differing_from_its_proposed_allocati
         outcome: None,
         history: None,
         request_id,
-        header: Arc::new(draft.header().clone()),
+        header: Arc::clone(draft.header()),
         revision: CommandRevision::Durable { control_seq: 1 },
         domains: draft
             .baseline()
@@ -404,7 +404,7 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
         history: None,
         request_id: reservation.request_id,
         continuation_input: Some(reservation.input),
-        header: Arc::new(draft.header().clone()),
+        header: Arc::clone(draft.header()),
         revision: draft.revision(),
         domains: draft
             .baseline()
@@ -532,7 +532,7 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
         let context = ContributionContext {
             working_directory: None,
             execution: None,
-            header: Arc::new(draft.header().clone()),
+            header: Arc::clone(draft.header()),
             turn_id: turn.clone(),
             accepted_fact_seq: 1,
             pending_input_range: Some(1..=1),

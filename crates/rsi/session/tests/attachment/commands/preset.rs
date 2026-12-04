@@ -101,6 +101,11 @@ async fn published_input_checks_the_selected_workflow_before_acceptance() {
 async fn preset_failure_preserves_values_and_success_resets_defaults_on_the_same_lease() {
     let fixture = Fixture::new().await;
     let handle = fixture.create("preset").await;
+    let original_header = handle.header().await.unwrap();
+    assert!(Arc::ptr_eq(
+        &original_header,
+        &handle.header().await.unwrap()
+    ));
     let invocation = fixture.invoke(&handle, "enable", true).await;
     fixture.callback.release.add_permits(1);
     let receipt = handle.execute_command(invocation.clone()).await.unwrap();
@@ -131,7 +136,13 @@ async fn preset_failure_preserves_values_and_success_resets_defaults_on_the_same
         Err(SessionError::CommandRevisionConflict { .. })
     ));
     let reconnected = fixture.create("preset").await;
-    assert_eq!(*reconnected.header().await.unwrap(), selected.header);
+    let selected_header = reconnected.header().await.unwrap();
+    assert!(Arc::ptr_eq(
+        &selected_header,
+        &handle.header().await.unwrap()
+    ));
+    assert!(!Arc::ptr_eq(&original_header, &selected_header));
+    assert!(Arc::ptr_eq(&selected_header, &selected.header));
     assert_eq!(
         reconnected
             .command_status(&invocation.request_id)
@@ -146,6 +157,10 @@ async fn preset_failure_preserves_values_and_success_resets_defaults_on_the_same
     submit_text(handle.clone(), "first", "publish")
         .await
         .unwrap();
+    assert!(Arc::ptr_eq(
+        &selected_header,
+        &handle.header().await.unwrap()
+    ));
     let states = fixture
         .store
         .read_domain_states(&SessionId::new("preset").unwrap(), None, None)
@@ -164,7 +179,7 @@ async fn preset_failure_preserves_values_and_success_resets_defaults_on_the_same
             .header(&SessionId::new("preset").unwrap())
             .await
             .unwrap(),
-        selected.header
+        *selected.header
     );
     assert!(matches!(
         handle.select_preset(select("fixture", 2)).await,

@@ -1,5 +1,9 @@
 # rsi-agent-composition-protocol
 
+Draft readers, command callbacks and first-publication attempts share the
+immutable Header of the selected preset. A successful preset change installs a
+new Header and outstanding readers retain the one they captured.
+
 Session resource readers receive the immutable Session identity and the working
 coordinates at the Host's last committed move. After a pre-Turn preset change,
 projections and resources use the selected generation and validate the Header

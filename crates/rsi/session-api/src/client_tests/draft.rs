@@ -204,7 +204,7 @@ async fn draft_withdrawal_requires_a_bound_snapshot_without_selected_inputs() {
         message_ids: vec![input.message.message_id.clone()],
     };
     let mut remaining = view("standard", 4);
-    remaining.header = header();
+    remaining.header = Arc::new(header());
     remaining.command_inputs.push(input);
     remote.reply(&envelope(serde_json::to_value(&remaining).unwrap()));
     assert!(handle.discard_draft_inputs(request.clone()).await.is_err());
@@ -230,7 +230,8 @@ fn view(preset: &str, revision: u64) -> SessionDraftView {
         command_inputs: vec![],
         header: header()
             .with_agent_preset_id(AgentPresetId::new(preset).unwrap())
-            .unwrap(),
+            .unwrap()
+            .into(),
         revision,
     }
 }
@@ -250,14 +251,19 @@ async fn selection_updates_one_atomic_binding_and_already_open_streams_keep_the_
         handle.select_preset(select("other", 3)).await.unwrap(),
         selected
     );
-    assert_eq!(*handle.header().await.unwrap(), selected.header);
+    assert_eq!(handle.header().await.unwrap(), selected.header);
     assert!(stream.next().await.unwrap().unwrap().approvals().is_empty());
     assert!(stream.next().await.unwrap().is_err());
     remote.reply(&envelope_at(
         &selected.header,
         &serde_json::to_value(&selected).unwrap(),
     ));
-    assert_eq!(handle.draft_snapshot().await.unwrap(), selected);
+    let snapshot = handle.draft_snapshot().await.unwrap();
+    assert!(Arc::ptr_eq(
+        &handle.header().await.unwrap(),
+        &snapshot.header
+    ));
+    assert_eq!(snapshot, selected);
     let requests = remote.requests.lock().unwrap();
     assert_eq!(
         requests.last().unwrap().1["target"]["header_key"],
@@ -320,7 +326,7 @@ async fn create_retry_correlates_original_input_while_returning_the_current_sele
         draft: selected.clone(),
     });
     let handle = client.create(request.clone()).await.unwrap();
-    assert_eq!(*handle.header().await.unwrap(), selected.header);
+    assert_eq!(handle.header().await.unwrap(), selected.header);
     let stale = SessionDraftView {
         header: selected.header.clone(),
         revision: 1,

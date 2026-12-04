@@ -303,7 +303,7 @@ impl AgentSessionDraft {
                     history: None,
                     request_id: invocation.request_id.clone(),
                     continuation_input: None,
-                    header: Arc::new(self.header.clone()),
+                    header: Arc::clone(&self.header),
                     revision: self.revision(),
                     domains,
                 },

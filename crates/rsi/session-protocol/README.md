@@ -450,9 +450,9 @@ for a read. The cache remains independent of durable Session history.
 workspace reads. Wire adapters supply the `SessionTarget` observed by the
 caller and require its Header to match at admission. A server-side UI source
 already bound to a Session can acquire its current Header directly by ID. Both
-return a non-cloneable `SessionReadLease`. Handles and finite leases
-share their immutable published Header snapshot. Draft edits produce a new
-snapshot for subsequent reads. Admission receives the actual
+return a non-cloneable `SessionReadLease`. Handles, draft views and finite
+leases share their captured immutable Header. A draft preset change installs
+a new Header for subsequent reads. Admission receives the actual
 trusted ingress `CallOrigin` and checks its current execution-location access;
 the target and fingerprint never substitute for the caller. That lease keeps an unpublished
 draft active only for the admitted read and exposes the Session service's

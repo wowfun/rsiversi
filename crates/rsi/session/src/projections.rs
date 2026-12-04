@@ -32,7 +32,7 @@ impl LocalSessionHandle {
                         HandleState::Fresh(draft) => {
                             let CommandRevision::Draft { revision } = draft.revision() else { unreachable!("draft revision") };
                             let context = SessionProjectionContext::new(
-                                Arc::new(draft.header().clone()), ProjectionCursor::Draft { revision },
+                                Arc::clone(draft.header()), ProjectionCursor::Draft { revision },
                                 draft.baseline().initial_states().into_iter().map(|snapshot| DomainStateView { revision: DomainRevision::new(0), snapshot }).collect(),
                             ).map_err(|error| SessionError::Invalid(error.to_string()))?;
                             Some((SessionProjectionAdapter::new(draft.composition().clone()), context))

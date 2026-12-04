@@ -480,7 +480,7 @@ pub struct PreparedFreshSession {
 struct PreparedFreshSessionInner {
     start_draft: bool,
     execution: Option<rsi_execution::ExecutionLease>,
-    header: SessionHeader,
+    header: Arc<SessionHeader>,
     composition: AgentCompositionPin,
     baseline: DomainBaseline,
     command_inputs: Vec<PreparedCommandInput>,
@@ -522,7 +522,7 @@ impl PreparedFreshSession {
             inner: Box::new(PreparedFreshSessionInner {
                 start_draft: false,
                 execution: None,
-                header,
+                header: Arc::new(header),
                 composition,
                 baseline,
                 command_inputs: vec![],
@@ -531,7 +531,7 @@ impl PreparedFreshSession {
     }
 
     /// Returns the immutable candidate Header.
-    pub const fn header(&self) -> &SessionHeader {
+    pub fn header(&self) -> &SessionHeader {
         &self.inner.header
     }
 
@@ -587,7 +587,7 @@ impl PreparedFreshSession {
     }
 
     /// Consumes the fresh admission into its exact owned parts.
-    pub fn into_parts(self) -> (SessionHeader, AgentCompositionPin, DomainBaseline) {
+    pub fn into_parts(self) -> (Arc<SessionHeader>, AgentCompositionPin, DomainBaseline) {
         let inner = *self.inner;
         (inner.header, inner.composition, inner.baseline)
     }
@@ -602,7 +602,7 @@ pub struct AgentSessionDraft {
         rsi_agent_session_protocol::DomainRequestId,
         rsi_agent_session_protocol::SessionCommandReceipt,
     >,
-    header: SessionHeader,
+    header: Arc<SessionHeader>,
     composition_service: Arc<dyn AgentComposition>,
     composition: AgentCompositionPin,
     baseline: DomainBaseline,
@@ -700,7 +700,7 @@ impl AgentSessionDraft {
         }
         let baseline = DomainBaseline::new(composition.domains().clone())?;
         Ok(Self {
-            header,
+            header: Arc::new(header),
             composition_service,
             composition,
             baseline,
@@ -712,12 +712,12 @@ impl AgentSessionDraft {
     }
 
     /// Returns the actual candidate Header, including the currently selected preset.
-    pub const fn header(&self) -> &SessionHeader {
+    pub const fn header(&self) -> &Arc<SessionHeader> {
         &self.header
     }
 
     /// Returns the currently selected logical preset identity.
-    pub const fn agent_preset_id(&self) -> &AgentPresetId {
+    pub fn agent_preset_id(&self) -> &AgentPresetId {
         self.header.agent_preset_id()
     }
 
@@ -769,7 +769,7 @@ impl AgentSessionDraft {
             inner: Box::new(PreparedFreshSessionInner {
                 start_draft: false,
                 execution: None,
-                header: self.header.clone(),
+                header: Arc::clone(&self.header),
                 composition: self.composition.clone(),
                 baseline: self.baseline.clone(),
                 command_inputs: self.command_inputs.clone(),
@@ -801,11 +801,11 @@ impl AgentSessionDraft {
         let expected_revision = self.revision;
         let identity = self.identity.clone();
         let service = self.composition_service.clone();
-        let header = self.header.clone();
+        let header = Arc::clone(&self.header);
         let captured = self.header.history_origin().map(|_| self.baseline.clone());
         async move {
             next?;
-            let header = header
+            let header = Arc::unwrap_or_clone(header)
                 .with_agent_preset_id(preset_id.clone())
                 .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?;
             let composition = service.pin_session(&header, None).await?;
@@ -848,7 +848,7 @@ impl AgentSessionDraft {
                 actual: self.revision(),
             });
         }
-        self.header = prepared.header;
+        self.header = Arc::new(prepared.header);
         self.composition = prepared.composition;
         self.baseline = prepared.baseline;
         self.command_inputs.clear();

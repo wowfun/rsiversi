@@ -1357,8 +1357,8 @@ impl AgentKernel {
             delegated_sandbox(request.session.header(), mode)?;
         }
         let session_id = request.session.session_id().clone();
-        let requested_header = request.session.header().clone();
-        let root_session_id = agent_root_and_path(&requested_header).0;
+        let requested_header = request.session.header();
+        let root_session_id = agent_root_and_path(requested_header).0;
         if let SubmitSession::Resume(prepared) = &request.session {
             self.inner.resume_issuer.inspect(prepared)?;
         }
@@ -1381,13 +1381,13 @@ impl AgentKernel {
         };
         let fresh_reservation =
             if matches!(&request.session, SubmitSession::Fresh(_)) && durable_header.is_none() {
-                Some(self.reserve_fresh_session(&requested_header, true).await?)
+                Some(self.reserve_fresh_session(requested_header, true).await?)
             } else {
                 None
             };
         if durable_header
             .as_ref()
-            .is_some_and(|header| header != &requested_header)
+            .is_some_and(|header| header != requested_header)
         {
             return Err(TurnError::Invalid(
                 "message submission Header disagrees with the durable session".into(),
@@ -1551,7 +1551,7 @@ impl AgentKernel {
         let (header, baseline_resources) = match request.session {
             SubmitSession::Fresh(prepared) => {
                 let (header, _composition, baseline) = prepared.into_parts();
-                (Some(header), Some(baseline))
+                (Some(Arc::unwrap_or_clone(header)), Some(baseline))
             }
             SubmitSession::Resume(prepared) => {
                 let _parts = self.inner.resume_issuer.consume(prepared)?;

@@ -252,7 +252,7 @@ async fn driver_fixture(
         DomainStateValue::new(serde_json::to_value(&state).unwrap()).unwrap(),
     );
     let snapshot = GoalSnapshot {
-        header: header.clone(),
+        header: Arc::new(header.clone()),
         revision: if draft {
             CommandRevision::Draft { revision: 1 }
         } else {

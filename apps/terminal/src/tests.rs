@@ -592,7 +592,7 @@ impl SessionHandle for UnknownThenAcceptedHandle {
                 .draft_header
                 .lock()
                 .unwrap()
-                .as_deref()
+                .as_ref()
                 .expect("fixture draft")
                 .clone(),
             revision: 0,

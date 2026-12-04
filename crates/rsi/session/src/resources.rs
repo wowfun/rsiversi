@@ -28,7 +28,7 @@ impl LocalSessionHandle {
                     let state = self.state.lock().await;
                     match &*state {
                         HandleState::Fresh(draft) => Some((
-                            Arc::new(draft.header().clone()),
+                            Arc::clone(draft.header()),
                             draft.composition().clone(),
                         )),
                         HandleState::Attached(_) => None,

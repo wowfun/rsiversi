@@ -3,6 +3,7 @@
 Control DTOs and observation contracts are portable. The controller factory and
 driver compile only for native Hosts; browser clients use Session API and do
 not create a local scheduling owner.
+Each in-process Goal snapshot retains its captured immutable Session Header.
 
 The Host-generation Goal controller owns a bounded set of at most 64 live
 Session drivers, with one lease per Session. GUI detach leaves that owner

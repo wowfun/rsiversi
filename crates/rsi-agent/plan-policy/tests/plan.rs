@@ -246,7 +246,7 @@ async fn view(draft: &AgentSessionDraft) -> serde_json::Value {
         panic!("draft revision")
     };
     let context = SessionProjectionContext::new(
-        Arc::new(draft.header().clone()),
+        Arc::clone(draft.header()),
         ProjectionCursor::Draft { revision },
         draft
             .baseline()

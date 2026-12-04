@@ -22,7 +22,7 @@ rsi-media-protocol = { path = "../../rsi-media/protocol" }
 rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }
 async-trait.workspace = true
 futures-util.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
 rsi-meta-contract = { path = "../../rsi-meta/contract" }

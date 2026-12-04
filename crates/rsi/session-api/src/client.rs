@@ -69,7 +69,7 @@ impl SessionClient {
     }
     fn handle(
         &self,
-        header: SessionHeader,
+        header: Arc<SessionHeader>,
         draft_revision: Option<u64>,
     ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
         let target = Target {
@@ -82,7 +82,7 @@ impl SessionClient {
             state: self.state.clone(),
             session_id: header.session_id().clone(),
             binding: RwLock::new(Binding {
-                header: Arc::new(header),
+                header,
                 target,
                 draft_revision,
             }),
@@ -399,7 +399,7 @@ impl SessionService for SessionClient {
         &self,
         request: rsi_session_protocol::OpenWorkspaceConversation,
     ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
-        let header: SessionHeader = self
+        let header: Arc<SessionHeader> = self
             .state
             .call(Operation::WorkspaceConversation, &request)
             .await?;
@@ -415,7 +415,7 @@ impl SessionService for SessionClient {
         &self,
         session_id: &SessionId,
     ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
-        let header: SessionHeader = self
+        let header: Arc<SessionHeader> = self
             .state
             .call(
                 Operation::Attach,

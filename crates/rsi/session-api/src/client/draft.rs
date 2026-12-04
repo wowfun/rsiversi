@@ -29,14 +29,16 @@ impl Handle {
     fn adopt_draft_view(
         &self,
         frozen: &Self,
-        view: SessionDraftView,
+        mut view: SessionDraftView,
         operation: Operation,
     ) -> Result<SessionDraftView> {
-        if view.validate().is_err() || view.header != *frozen.binding().header {
+        let observed = frozen.binding();
+        if view.validate().is_err() || view.header != observed.header {
             return Err(malformed(operation));
         }
+        view.header = observed.header.clone();
         let mut binding = self.binding.write().expect("Session binding poisoned");
-        if binding.target == frozen.binding().target {
+        if binding.target == observed.target {
             binding.draft_revision = Some(binding.draft_revision.unwrap_or(0).max(view.revision));
         }
         Ok(view)
@@ -66,7 +68,7 @@ impl Handle {
         let view = result?;
         if view.validate().is_err()
             || !view.command_inputs.is_empty()
-            || view.header != expected_header
+            || *view.header != expected_header
             || view.revision != revision
         {
             return Err(malformed(Operation::SelectPreset));
@@ -83,7 +85,7 @@ impl Handle {
             .header
             .fingerprint()
             .map_err(|_| malformed(Operation::SelectPreset))?;
-        binding.header = expected_header.into();
+        binding.header = view.header.clone();
         binding.draft_revision = Some(revision);
         Ok(view)
     }

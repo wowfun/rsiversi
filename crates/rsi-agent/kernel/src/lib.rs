@@ -874,7 +874,7 @@ impl SessionRuntime {
     }
 
     fn new(
-        header: SessionHeader,
+        header: impl Into<Arc<SessionHeader>>,
         header_fingerprint: String,
         composition: AgentCompositionPin,
         durable_seq: u64,
@@ -889,7 +889,7 @@ impl SessionRuntime {
             permanent_error: None,
         });
         Self {
-            header: Arc::new(header),
+            header: header.into(),
             working_directory: None,
             header_fingerprint,
             composition,

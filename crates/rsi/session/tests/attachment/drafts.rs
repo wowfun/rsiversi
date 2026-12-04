@@ -236,7 +236,7 @@ async fn shared_blank_restores_its_selected_preset_for_another_authorized_device
     let reader = cold.scoped(device(2));
     let rows = reader.list_recent(None, 8).await.unwrap().sessions;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].header, changed.header);
+    assert_eq!(rows[0].header, *changed.header);
     assert!(rows[0].is_blank());
     let handle = reader.attach(&input.session_id).await.unwrap();
     let restored = handle.draft_snapshot().await.unwrap();

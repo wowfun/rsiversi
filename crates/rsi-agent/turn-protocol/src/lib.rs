@@ -237,7 +237,7 @@ impl SubmitSession {
     }
 
     /// Returns the selected session identity.
-    pub const fn session_id(&self) -> &SessionId {
+    pub fn session_id(&self) -> &SessionId {
         match self {
             Self::Fresh(prepared) => prepared.header().session_id(),
             Self::Resume(prepared) => prepared.header().session_id(),
@@ -245,7 +245,7 @@ impl SubmitSession {
     }
 
     /// Returns the exact immutable header selected for submission.
-    pub const fn header(&self) -> &SessionHeader {
+    pub fn header(&self) -> &SessionHeader {
         match self {
             Self::Fresh(prepared) => prepared.header(),
             Self::Resume(prepared) => prepared.header(),

@@ -63,6 +63,8 @@ single outstanding admission before proceeding. Internal binding resolution does
 not require execution grants; receipt reads and new mutations still do. Failed
 resolution retains its owners and returns Capacity without revealing another
 caller's operation identity.
+Draft and attached handles share the captured immutable Header with their
+readers. First publication retains that Header for the attached handle.
 Attachment retains its lifecycle gate before reading a Header. This joins any
 concurrent retirement even when no older handle survives; durable tombstones
 reject later attachments without retaining every retired identity in memory.

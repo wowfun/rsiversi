@@ -158,7 +158,7 @@ pub enum GoalDriverStage {
 #[derive(Clone, Debug)]
 pub struct GoalSnapshot {
     /// Exact candidate or durable Header.
-    pub header: SessionHeader,
+    pub header: Arc<SessionHeader>,
     /// Captured draft or control revision.
     pub revision: CommandRevision,
     /// Opaque complete domain and its exact CAS revision.

@@ -331,6 +331,7 @@ async fn freezing_and_failed_switch_preserve_mutated_initial_state_but_success_r
         .apply_domain_initial_batch(&[handle.propose(DomainRevision::new(0), &true).unwrap()])
         .unwrap();
     let frozen = draft.freeze();
+    assert!(std::ptr::eq(frozen.header(), draft.header().as_ref()));
     assert_ne!(frozen.baseline().digest(), default_digest);
     assert_eq!(frozen.baseline().digest(), draft.baseline().digest());
     assert!(

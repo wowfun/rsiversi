@@ -226,7 +226,7 @@ impl DiscardDraftInputs {
 #[serde(deny_unknown_fields)]
 pub struct SessionDraftView {
     /// Current Header, including the selected preset.
-    pub header: SessionHeader,
+    pub header: Arc<SessionHeader>,
     /// Current lease-local mutation revision.
     pub revision: u64,
     /// Ordered held inputs; their assigned identities survive first publication.
