@@ -1,5 +1,4 @@
 use super::bounded_text;
-use super::feedback::read_control_from_state_or_staged;
 use super::session_log::{
     self, ControlEntryMeta, FactEntryMeta, IndexedCommandFact, IndexedTurn, RawLogRecord,
     SessionIndex, SessionLogState, SettledMessageEntry,
@@ -14,6 +13,7 @@ use super::{
     advance_fact_prefix_digest, decode_sha256, decode_u64, encode_json, optional_text, params,
     read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn validate_sqlite_activation_guards(
@@ -386,9 +386,9 @@ pub(super) fn apply_atomic_sqlite_append(
     let mut claimed_acceptances = Vec::new();
     let mut directory_change = None;
     let mut settled_seq = None;
-    let mut control_staged: Vec<RawLogRecord> = Vec::with_capacity(append.controls.len());
 
     for (index, record) in append.controls.iter().enumerate() {
+        let staged = &append.controls[..index];
         match record.body() {
             AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
                 directory_change = Some((
@@ -411,7 +411,7 @@ pub(super) fn apply_atomic_sqlite_append(
                 transaction,
                 &append.session_id,
                 &state,
-                &control_staged,
+                staged,
                 message_id,
             )?
             .ok_or_else(|| {
@@ -425,7 +425,7 @@ pub(super) fn apply_atomic_sqlite_append(
                 transaction,
                 &append.session_id,
                 &state,
-                &control_staged,
+                staged,
                 predecessor_id,
             )?
             .ok_or_else(|| {
@@ -438,16 +438,13 @@ pub(super) fn apply_atomic_sqlite_append(
                 &append.controls[index + 2],
             )?;
         }
-        let json = encode_json("control record", record)?;
-        let encoded_bytes = u32::try_from(json.len())
-            .map_err(|_| StoreError::Invalid("control record exceeds u32 byte bound".into()))?;
         references.control(record)?;
         if let Some(claim) = (ControlIndexer {
             root,
             transaction,
             session_id: &append.session_id,
             state: &mut state,
-            control_staged: &control_staged,
+            control_staged: staged,
             facts: &append.facts,
             resolved_claims: &resolved_claims,
             minimum_claimed_fact_seq,
@@ -476,15 +473,10 @@ pub(super) fn apply_atomic_sqlite_append(
             }
             turn.terminal_control_seq = Some(record.seq());
         }
-        control_staged.push(RawLogRecord::Control {
-            seq: record.seq(),
-            meta: ControlEntryMeta(durable_fact_seq, encoded_bytes),
-            json,
-        });
     }
 
     claimed_acceptances.sort_unstable_by_key(|&(seq, _)| seq);
-    let mut all_records = Vec::with_capacity(pending_facts.len() + control_staged.len());
+    let mut all_records = Vec::with_capacity(pending_facts.len() + append.controls.len());
     for (seq, mut meta, body) in pending_facts {
         let physical_json = match body {
             StagedFactBody::Encoded(json) => json,
@@ -503,7 +495,15 @@ pub(super) fn apply_atomic_sqlite_append(
             physical_json,
         });
     }
-    all_records.extend(control_staged);
+    for record in &append.controls {
+        let json = encode_json("control record", record)?;
+        let bytes = u32::try_from(json.len()).expect("bounded control");
+        all_records.push(RawLogRecord::Control {
+            seq: record.seq(),
+            meta: ControlEntryMeta(durable_fact_seq, bytes),
+            json,
+        });
+    }
 
     let pending_write = session_log::append_records_to_state(
         &append.session_id,
@@ -585,7 +585,7 @@ struct ControlIndexer<'a, 'connection> {
     transaction: &'a Transaction<'connection>,
     session_id: &'a SessionId,
     state: &'a mut SessionLogState,
-    control_staged: &'a [RawLogRecord],
+    control_staged: &'a [AgentControlRecord],
     facts: &'a [std::sync::Arc<SessionFact>],
     resolved_claims: &'a BTreeMap<u64, u64>,
     minimum_claimed_fact_seq: u64,
@@ -987,7 +987,6 @@ impl ControlIndexer<'_, '_> {
                 )?;
                 entry.accepted_control_seq
             };
-        let _ = step_id;
         self.transaction
             .execute(
                 "DELETE FROM ready_messages WHERE session_id = ?1 AND message_id = ?2",
@@ -1313,12 +1312,35 @@ pub(super) fn message_exists_in_state(
     .is_some())
 }
 
+pub(super) fn read_control_from_state_or_staged<'a>(
+    root: &Path,
+    connection: &Connection,
+    session: &SessionId,
+    state: &SessionLogState,
+    staged: &'a [AgentControlRecord],
+    target_seq: u64,
+    maximum: usize,
+) -> Result<Cow<'a, AgentControlRecord>> {
+    if let Some(first) = staged.first()
+        && let Some(offset) = target_seq.checked_sub(first.seq())
+        && let Some(record) = usize::try_from(offset).ok().and_then(|i| staged.get(i))
+    {
+        if record.encoded_len() > maximum {
+            return Err(StoreError::Corrupt(format!(
+                "Agent control exceeds {maximum} encoded bytes"
+            )));
+        }
+        return Ok(Cow::Borrowed(record));
+    }
+    session_log::read_control(root, connection, session, state, target_seq, maximum).map(Cow::Owned)
+}
+
 pub(super) fn decode_pending_message_from_row(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
-    staged: &[RawLogRecord],
+    staged: &[AgentControlRecord],
     row: &PendingRowData,
 ) -> Result<StoreAgentMessage> {
     let acceptance = read_control_from_state_or_staged(
@@ -1331,7 +1353,7 @@ pub(super) fn decode_pending_message_from_row(
         MAXIMUM_SESSION_FACT_BYTES,
     )?;
     build_store_agent_message(
-        acceptance,
+        acceptance.into_owned(),
         &row.message_id,
         row.accepted_control_seq,
         row.accepted_timestamp_ms,
@@ -1353,7 +1375,7 @@ pub(super) fn decode_settled_message(
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
-    staged: &[RawLogRecord],
+    staged: &[AgentControlRecord],
     entry: &SettledMessageEntry,
 ) -> Result<StoreAgentMessage> {
     let acceptance = read_control_from_state_or_staged(
@@ -1386,7 +1408,7 @@ pub(super) fn decode_settled_message(
             turn_id,
             step_id,
             claimed_fact_seq,
-        } = settled.into_body()
+        } = settled.into_owned().into_body()
         else {
             return Err(StoreError::Corrupt(
                 "settled claim message does not point to a MessageClaimed control".into(),
@@ -1405,7 +1427,7 @@ pub(super) fn decode_settled_message(
         }
     };
     build_store_agent_message(
-        acceptance,
+        acceptance.into_owned(),
         &entry.message_id,
         entry.accepted_control_seq,
         entry.accepted_timestamp_ms,
@@ -1515,7 +1537,7 @@ pub(super) fn read_pending_message_in_state(
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
-    staged: &[RawLogRecord],
+    staged: &[AgentControlRecord],
     message_id: &MessageId,
 ) -> Result<Option<StoreAgentMessage>> {
     let Some(row) = read_pending_row(connection, session_id, message_id)? else {
@@ -1529,7 +1551,7 @@ pub(super) fn read_message_in_state(
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
-    staged: &[RawLogRecord],
+    staged: &[AgentControlRecord],
     message_id: &MessageId,
 ) -> Result<Option<StoreAgentMessage>> {
     if let Some(pending) =

@@ -1,8 +1,8 @@
 //! Bounded receipt lookup and immutable queue-slot projections over `SessionIndex`, `session_index_pages`, and `.log.zst`.
 
-use super::feedback::read_control_from_state_or_staged;
+use super::append::read_control_from_state_or_staged;
 use super::session_index_pages::find_queue_mutation_seq;
-use super::session_log::{self, RawLogRecord, SessionIndex, SessionLogState};
+use super::session_log::{self, SessionIndex, SessionLogState};
 use super::{
     AgentControlRecord, AgentControlRecordBody as Body, Connection, Path, Result, SessionId,
     StoreError,
@@ -19,7 +19,7 @@ pub(super) fn acceptance_slot(
     connection: &Connection,
     session: &SessionId,
     state: &SessionLogState,
-    staged: &[RawLogRecord],
+    staged: &[AgentControlRecord],
     acceptance: &AgentControlRecord,
 ) -> Result<QueueSlot> {
     if acceptance.seq() > 1 {
@@ -90,12 +90,11 @@ pub(super) fn read(
     else {
         return Ok(None);
     };
-    let record = read_control_from_state_or_staged(
+    let record = session_log::read_control(
         root,
         connection,
         session,
         &state,
-        &[],
         seq,
         MAXIMUM_RECEIPT_CONTROL_BYTES,
     )?;
@@ -144,21 +143,19 @@ pub(super) fn validate_successor(
     predecessor: &super::StoreAgentMessage,
     link: &AgentControlRecord,
 ) -> Result<()> {
-    let acceptance = read_control_from_state_or_staged(
+    let acceptance = session_log::read_control(
         root,
         connection,
         session,
         state,
-        &[],
         link.seq() + 1,
         MAXIMUM_SESSION_FACT_BYTES,
     )?;
-    let receipt = read_control_from_state_or_staged(
+    let receipt = session_log::read_control(
         root,
         connection,
         session,
         state,
-        &[],
         link.seq() + 2,
         MAXIMUM_RECEIPT_CONTROL_BYTES,
     )?;
@@ -189,12 +186,11 @@ pub(super) fn validate_receipt_boundary(
         .filter(|seq| *seq > 0)
         .ok_or_else(|| StoreError::Corrupt("queue receipt has no mutation boundary".into()))?;
     for seq in start..record.seq() {
-        records.push(read_control_from_state_or_staged(
+        records.push(session_log::read_control(
             root,
             connection,
             session,
             state,
-            &[],
             seq,
             MAXIMUM_SESSION_FACT_BYTES,
         )?);

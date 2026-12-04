@@ -1,6 +1,5 @@
 //! Canonical domain positions, revision admission and bounded historical reads.
 
-use super::feedback::read_control_from_state_or_staged;
 use super::session_index_pages::{
     PagedIndexCache, find_domain_request, max_domain_seq_at, read_domain_membership_at,
     read_domain_version_at, read_generation_position_at, turn_domain_usage,
@@ -192,12 +191,11 @@ fn read_domain_control(
     state: &SessionLogState,
     seq: u64,
 ) -> Result<AgentControlRecord> {
-    let record = read_control_from_state_or_staged(
+    let record = session_log::read_control(
         root,
         connection,
         session,
         state,
-        &[],
         seq,
         MAXIMUM_DOMAIN_CONTROL_BYTES,
     )?;

@@ -2318,6 +2318,28 @@ pub(super) fn read_fact_at(
         .ok_or_else(|| StoreError::Corrupt("absent canonical Fact".into()))
 }
 
+pub(super) fn read_control(
+    root: &Path,
+    connection: &Connection,
+    session: &SessionId,
+    state: &SessionLogState,
+    seq: u64,
+    maximum: usize,
+) -> Result<AgentControlRecord> {
+    read_controls_admitted(
+        root,
+        connection,
+        session,
+        state,
+        &mut PagedIndexCache::default(),
+        &[seq],
+        maximum,
+    )?
+    .pop()
+    .map(|(record, _)| record)
+    .ok_or_else(|| StoreError::Corrupt("absent canonical control".into()))
+}
+
 /// Materializes an ordered slice of pre-admitted control sequences, decompressing each touched
 /// segment at most once across paged and hot `SessionIndex` slices.
 pub(super) fn read_controls_admitted(

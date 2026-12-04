@@ -87,6 +87,10 @@ to its canonical control in the same query and bound that control before allocat
 its JSON. Typed decoding transfers the accepted message without cloning its body;
 the exact compact message byte count uses a counting writer rather than a JSON copy.
 Metadata-only queue inspection and summary queries do not decode control bodies.
+Within an atomic append, earlier controls in the same batch are available by
+sequence as typed input. Reading a control from an earlier commit uses the
+indexed frame in the transaction's SQLite snapshot. Both paths apply the
+caller's control-size limit.
 Claim selection reads the optional waking body and uses canonical command
 provenance to group that command's inputs; other selected inputs carry only
 identities and ordering coordinates. Canonical replay

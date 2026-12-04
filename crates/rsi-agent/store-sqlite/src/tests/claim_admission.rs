@@ -121,6 +121,33 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
         .await
         .unwrap();
     let mut append = claim_append(&session, &message, 3, true);
+    {
+        let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+        let state = crate::session_log::load_any_session_log_state(&db, &session).unwrap();
+        let staged = &append.controls[..1];
+        let lookup = |seq, maximum| {
+            crate::append::read_control_from_state_or_staged(
+                root.path(),
+                &db,
+                &session,
+                &state,
+                staged,
+                seq,
+                maximum,
+            )
+        };
+        let record = &staged[0];
+        assert!(
+            matches!(lookup(record.seq(), record.encoded_len()).unwrap(),
+            std::borrow::Cow::Borrowed(found) if std::ptr::eq(found, record))
+        );
+        assert!(lookup(record.seq(), record.encoded_len() - 1).is_err());
+        assert!(lookup(append.controls[1].seq(), MAXIMUM_SESSION_FACT_BYTES).is_err());
+        assert!(matches!(
+            lookup(1, MAXIMUM_SESSION_FACT_BYTES).unwrap(),
+            std::borrow::Cow::Owned(_)
+        ));
+    }
     append.facts.pop();
     let mut wrong = append.clone();
     wrong.controls[1] = AgentControlRecord::new(

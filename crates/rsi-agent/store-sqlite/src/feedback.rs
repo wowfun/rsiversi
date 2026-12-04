@@ -1,7 +1,8 @@
 //! Indexed reads of canonical message feedback over `SessionIndex`, `session_index_pages`, and `.log.zst`.
 
+use super::append::read_control_from_state_or_staged;
 use super::session_index_pages::{PagedIndexCache, find_feedback_control_seq};
-use super::session_log::{self, RawLogRecord, SessionLogState};
+use super::session_log::{self, SessionLogState};
 use super::{
     AgentControlRecord, AgentControlRecordBody, Connection, MAXIMUM_SESSION_FACT_BYTES, Path,
     Result, SessionFact, SessionId, StoreError,
@@ -14,7 +15,7 @@ pub(super) fn read_from_state(
     connection: &Connection,
     session: &SessionId,
     state: &SessionLogState,
-    staged: &[RawLogRecord],
+    staged: &[AgentControlRecord],
     message: NonZeroU64,
     through: u64,
 ) -> Result<Option<SavedMessageFeedback>> {
@@ -33,7 +34,7 @@ pub(super) fn read_from_state(
         MAXIMUM_SESSION_FACT_BYTES,
     )?;
     let version = NonZeroU64::new(record.seq()).expect("validated control");
-    match record.into_body() {
+    match record.into_owned().into_body() {
         AgentControlRecordBody::MessageFeedbackChanged { change }
             if change.message_seq == message =>
         {
@@ -64,7 +65,7 @@ pub(super) fn validate_and_insert(
     connection: &Connection,
     session: &SessionId,
     state: &mut SessionLogState,
-    staged_records: &[RawLogRecord],
+    staged_records: &[AgentControlRecord],
     batch_facts: &[std::sync::Arc<SessionFact>],
     change: &MessageFeedbackChange,
     control_seq: u64,
@@ -155,52 +156,4 @@ pub(super) fn validate_change_replay(
             .pop()
             .is_some_and(|fact| fact.body().is_feedback_target()))
     })
-}
-
-pub(super) fn read_control_from_state_or_staged(
-    root: &Path,
-    connection: &Connection,
-    session: &SessionId,
-    state: &SessionLogState,
-    staged: &[RawLogRecord],
-    target_seq: u64,
-    maximum: usize,
-) -> Result<AgentControlRecord> {
-    for item in staged {
-        if let RawLogRecord::Control { seq, meta, json } = item
-            && *seq == target_seq
-        {
-            if meta.encoded_bytes() > maximum {
-                return Err(StoreError::Corrupt(format!(
-                    "Agent control exceeds {maximum} encoded bytes"
-                )));
-            }
-            let record: AgentControlRecord = super::cas::decode_projected_json(
-                "Agent control record",
-                (
-                    i64::try_from(meta.encoded_bytes()).expect("bounded control"),
-                    Some(json.as_str()),
-                ),
-                maximum,
-            )?;
-            if record.seq() != target_seq {
-                return Err(StoreError::Corrupt("control cursor differs".into()));
-            }
-            return Ok(record);
-        }
-    }
-    let mut cache = PagedIndexCache::default();
-    let mut records = session_log::read_controls_admitted(
-        root,
-        connection,
-        session,
-        state,
-        &mut cache,
-        &[target_seq],
-        maximum,
-    )?;
-    records
-        .pop()
-        .map(|(record, _)| record)
-        .ok_or_else(|| StoreError::Corrupt("absent canonical control".into()))
 }
