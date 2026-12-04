@@ -845,6 +845,41 @@ test("workspace selection distinguishes Host and SSH sessions with the same path
   assert.equal(controller.store.getSnapshot().draft.text, "Host draft");
 });
 
+test("a preset-only workspace draft supplies exactly the requested Session creation", async () => {
+  const creates = [];
+  let accept = false;
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    async call(path, req) {
+      if (path.includes("/session/create/")) {
+        creates.push(req);
+        if (!accept) throw Error("Preset unavailable");
+        return {session_id:req.session_id};
+      }
+      return {entries:[], next:null};
+    },
+  });
+  const workspaces = ["a", "b"].map(id => ({id, name:id, path:"/" + id, locationKind:"local"}));
+  controller.store.setState(s => ({...s,workspaces}));
+  controller.refreshWorkspacePlugins = async () => {};
+  controller.selectSession = async () => {};
+  controller.selectWorkspace("a", "blank");
+  const draft = controller.store.getSnapshot().draft;
+  draft.preset = {id:"notes",name:null};
+  controller.selectWorkspace("b", "blank");
+  assert.equal(controller.store.getSnapshot().draft.preset, null);
+  controller.selectWorkspace("a", "blank");
+  assert.equal(controller.store.getSnapshot().draft, draft);
+  assert.equal(await controller.createSession(), null);
+  assert.equal(draft.preset.id, "notes");
+  accept = true;
+  await controller.createSession("b");
+  await controller.createSession("a", {source_session_id:"source"});
+  await controller.createSession();
+  assert.deepEqual(creates.map(req => req.agent_preset_id), ["notes", null, null, "notes"]);
+  assert.equal(draft.preset, null);
+});
+
 test("opening history rejects an unrelated reply before mounting data or subscribing", async () => {
   const key = "a".repeat(64);
   for (const [expected, returned] of [

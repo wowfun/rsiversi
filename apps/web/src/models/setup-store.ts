@@ -5,6 +5,14 @@ export const CONFIG_API = "rsi-configuration-api/6";
 export const MODELS_API = "rsi-ai-models-api/3";
 export const SETTINGS_API = "rsi-settings-api/4";
 
+export interface AgentPresetRow {
+  id: string;
+  name: string | null;
+  description: string | null;
+  is_default: boolean;
+  broken: string | null;
+}
+
 export type ProviderKind = "deepseek" | "openai" | "openai-compatible";
 
 export const PROVIDER_OWNER_BY_KIND: Record<ProviderKind, string> = {
@@ -413,6 +421,12 @@ export class SetupController {
     return this.mux.call<HostPluginPage>(
       `/api/v2/${CONFIG_API}/configuration/plugins/3/read`,
       { target: { kind: "host" }, offset, limit: HOST_PLUGIN_PAGE_SIZE },
+    );
+  }
+
+  readAgentPresets(signal: AbortSignal) {
+    return this.mux.call<{presets: AgentPresetRow[]}>(
+      `/api/v2/${CONFIG_API}/agent-presets/list/1/read`, {}, signal,
     );
   }
 

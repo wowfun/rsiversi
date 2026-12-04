@@ -1,6 +1,7 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { brandSlot } from "./brand-slot.ts";
+import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { fileCompletion } from "./file-completion.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
@@ -501,7 +502,11 @@ export function mountWorkbenchApp(
   chooseWorkspace.className = "rsi-btn-ghost";
   chooseWorkspace.dataset.action = "choose-workspace";
   chooseWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller, "blank"));
-  emptyPlaceholderEl.append(emptyHeading, emptyWorkspace, chooseWorkspace, workspaceChip);
+  const preset = agentPresetPicker(doc, controller);
+  const blankChoices = doc.createElement("div");
+  blankChoices.className = "rsi-blank-choices";
+  blankChoices.append(chooseWorkspace, workspaceChip, preset.button, preset.menu);
+  emptyPlaceholderEl.append(emptyHeading, emptyWorkspace, blankChoices);
   const renderBlankWorkspaceOptions = () => {
     const state = controller.store.getSnapshot();
     if (state.activeSessionId) return;
@@ -1625,6 +1630,7 @@ export function mountWorkbenchApp(
       renderAttachments();
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
+    if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
     if (next.activeHeaderKey !== prevModel.activeHeaderKey) suggestions.close();
     if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
@@ -1714,7 +1720,10 @@ export function mountWorkbenchApp(
 
   const unsubSetup = controller.setup.store.subscribe(() => {
     const nextSetup = controller.setup.store.getSnapshot();
-    if (nextSetup.allowed !== prevSetup.allowed) sessionSurfacesView.sync();
+    if (nextSetup.allowed !== prevSetup.allowed) {
+      preset.sync();
+      sessionSurfacesView.sync();
+    }
     if (
       nextSetup.allowed !== prevSetup.allowed ||
       nextSetup.configuredModels !== prevSetup.configuredModels ||
@@ -1749,6 +1758,7 @@ export function mountWorkbenchApp(
   });
 
   const unsubLocale = localeStore.subscribe(() => {
+    preset.sync();
     renderBlankWorkspaceOptions();
     renderLeftSidebar();
     renderTopbar();
@@ -1865,6 +1875,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      if (preset.menu.matches(":popover-open")) preset.menu.hidePopover();
       suggestions.close();
       settingsDialog.close();
       disposePlugins?.();

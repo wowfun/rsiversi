@@ -30,6 +30,12 @@ model button displays the current selection and opens the model, reasoning
 effort and scope controls together.
 
 A new conversation centers the workspace and composer in the same column.
+Devices with configuration access can choose an Agent preset beside the
+workspace picker. Opening the picker reads the current Host catalog. The
+workspace's private draft holds the choice until creation, including across
+workspace switches. The default choice lets the Host resolve its current
+default at creation. Broken entries show the Host diagnostic. A staged choice
+can be cleared if catalog access changes. A fork inherits its source preset.
 The column follows the available pane width when the sidebar or inspector
 changes size. The blank heading identifies the developer preview. Its logo
 wraps above the title when the two no longer fit together. A short draft

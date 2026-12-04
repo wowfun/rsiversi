@@ -19,6 +19,7 @@ import {
 import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
 import {
   SetupController,
+  type AgentPresetRow,
   modelRouteKey,
   type LanguageModelDescriptionWire,
   type ModelSelectionWire,
@@ -631,6 +632,7 @@ interface UncertainSubmission {
 
 class ComposerDraft {
   text = "";
+  preset: Pick<AgentPresetRow, "id" | "name"> | null = null;
   readonly media = createStore<{files: PublishedFileRef[]; uploading: number}>({files: [], uploading: 0});
   submitting = 0;
   creating: Promise<string | null> | null = null;
@@ -639,7 +641,7 @@ class ComposerDraft {
 
   get retained() {
     const { files, uploading } = this.media.getSnapshot();
-    return Boolean(this.text || files.length || uploading || this.submitting || this.retry || this.error);
+    return Boolean(this.text || this.preset || files.length || uploading || this.submitting || this.retry || this.error);
   }
 }
 
@@ -1201,7 +1203,10 @@ export class WorkbenchController {
     inherit?: ComposerDraft,
   ): Promise<string | null> {
     const selection = this.#selectionSeq;
-    let wsId = workspaceIdOverride ?? this.store.getSnapshot().activeWorkspaceId;
+    const opening = this.store.getSnapshot();
+    let wsId = workspaceIdOverride ?? opening.activeWorkspaceId;
+    const preset = !fork && !opening.activeSessionId && wsId === opening.activeWorkspaceId
+      ? opening.draft.preset : null;
     if (!wsId) {
       await this.refreshWorkspaces();
       wsId = this.store.getSnapshot().activeWorkspaceId;
@@ -1215,7 +1220,7 @@ export class WorkbenchController {
       const payload: Record<string, unknown> = {
         workspace_id: wsId,
         session_id: freshSessionId,
-        agent_preset_id: null,
+        agent_preset_id: preset?.id ?? null,
         ...(fork ? { fork } : {}),
       };
       const res = await this.mux.call<Record<string, unknown>>(
@@ -1250,6 +1255,7 @@ export class WorkbenchController {
           ...s,
           sessions: [draftItem, ...s.sessions.filter(i => i.sessionId !== sessionId)],
         }));
+        if (preset && opening.draft.preset === preset) opening.draft.preset = null;
         if (selection === this.#selectionSeq) await this.selectSession(sessionId, headerKey, inherit);
         await this.refreshRecentSessions();
       }

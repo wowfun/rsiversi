@@ -280,6 +280,13 @@ const mockMux = {
     if (path.includes("configuration/status/1")) {
       return { allowed: true };
     }
+    if (path.includes("agent-presets/list/1")) {
+      return {presets:[
+        {id:"standard",name:"Standard",description:null,is_default:true,broken:null},
+        {id:"notes",name:"Notebook",description:"For taking notes",is_default:false,broken:null},
+        {id:"broken",name:null,description:null,is_default:false,broken:"Invalid preset source"},
+      ]};
+    }
     if (path.includes("configuration/plugins/3")) {
       const start = req.offset;
       const size = Math.min(req.limit, 33 - start);
@@ -1458,12 +1465,32 @@ window.__E2E__ = {
     });
     const blankWorkspace = page.getByRole('combobox', {name: locale === 'en' ? 'Choose workspace' : '选择工作区', exact:true});
     await blankWorkspace.waitFor({timeout:3000});
+    const preset = page.locator('[data-action="choose-agent-preset"]');
+    const presetReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/agent-presets/list/')).length);
+    assert.equal(await presetReads(), 0);
+    await preset.focus();
+    await preset.press('Enter');
+    const notesPreset = page.getByRole('button', {name:'Notebook',exact:true});
+    await notesPreset.waitFor();
+    assert(await page.getByRole('button',{name:/broken · Invalid preset source/}).isDisabled());
+    assert.equal(await page.locator('[data-preset=""]').getAttribute('aria-pressed'), 'true');
+    await notesPreset.click();
+    assert.equal(await preset.textContent(), 'Notebook');
+    assert(await preset.evaluate(el => el === document.activeElement));
     await prompt.fill('Draft in workspace A');
     await blankWorkspace.selectOption(wsB);
+    assert.equal(await preset.textContent(), locale === 'en' ? 'Default preset' : '默认预设');
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId), null);
     assert.equal(await prompt.inputValue(), '');
     await prompt.fill('Draft in workspace B');
     await blankWorkspace.selectOption(wsA);
+    assert.equal(await preset.textContent(), 'Notebook');
+    await preset.click();
+    await notesPreset.waitFor();
+    assert.equal(await notesPreset.getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('Escape');
+    assert(await preset.evaluate(el => el === document.activeElement));
+    assert.equal(await presetReads(), 2);
     assert.equal(await prompt.inputValue(), 'Draft in workspace A');
     await blankWorkspace.selectOption(wsB);
     assert.equal(await prompt.inputValue(), 'Draft in workspace B');
