@@ -345,13 +345,13 @@ export async function submitSessionPrompt(page, sessionId, text, delivery = 'ste
 }
 
 export async function readSessionHistory(page, sessionId, limit = 128) {
-  const { target } = await attachSession(page, sessionId);
-  const resp = await rsiApi(page, protocols.session, 'session', 'history', 7, 'read', {
-    target,
+  const resp = await rsiApi(page, protocols.session, 'session', 'history', 8, 'read', {
+    target:sessionId,
     input: { before: null, limit },
   });
   assert.equal(resp.status, 200, `session/history failed: ${resp.rawText}`);
-  return resp.body?.body ?? resp.body;
+  assert.equal(resp.body.target.session_id, sessionId);
+  return resp.body.body;
 }
 
 export async function isSessionSettled(page, sessionId) {

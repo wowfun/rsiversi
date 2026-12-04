@@ -1,5 +1,5 @@
 import {closePaired} from './paired-env.mjs';
-import {attachSession, connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 // Explicit opt-in only: no key is read by the deterministic suite.
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
@@ -138,12 +138,14 @@ try {
   await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);
   await page.locator('.rsi-session-item').getByText('Untitled', {exact:true}).waitFor();
   const answer = page.locator('.rsi-entry-assistant').filter({hasText:'LIVE_GUI_VERIFIED'}).last();
-  const {target} = await attachSession(page, await page.locator('.rsi-session-item').getAttribute('data-session-id'));
-  const history = await rsiApi(page, protocols.session, 'session', 'history', 7, 'read',
-    {target, input: {before:null, limit:128}});
+  const sessionId = await page.locator('.rsi-session-item').getAttribute('data-session-id');
+  const history = await rsiApi(page, protocols.session, 'session', 'history', 8, 'read',
+    {target:sessionId, input: {before:null, limit:128}});
   assert.equal(history.status, 200);
+  const target = history.body.target;
+  assert.equal(target.session_id, sessionId);
   const answerId = await answer.getAttribute('data-entry-id');
-  const fact = (history.body.body ?? history.body).facts.find(f => {
+  const fact = history.body.body.facts.find(f => {
     const body = f.body ?? f;
     return body.type === 'model_attempt_settled' && 'assistant-' + body.effect_id === answerId;
   });

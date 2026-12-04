@@ -159,8 +159,13 @@ impl SessionTargetClient {
     pub fn allowed_keys(&self) -> Arc<[rsi_api_protocol::OperationKey]> {
         self.operations.clone()
     }
+    fn grants(&self, operation: &OperationSpec) -> bool {
+        self.operations
+            .iter()
+            .any(|key| key.id == operation.id && key.protocol == operation.protocol)
+    }
     fn validate_target(&self, operation: &OperationSpec, input: &RetainedBytes) -> Result<()> {
-        if !self.operations.contains(&operation.key()) {
+        if !self.grants(operation) {
             return Err(ApiError::Unauthorized);
         }
         if input.len() > operation.maximum_request_bytes {
@@ -168,25 +173,40 @@ impl SessionTargetClient {
                 "Session request exceeds its operation bound".into(),
             ));
         }
-        let session = if operation.id == Operation::Attach.spec().id {
-            let request: wire::Attach =
-                serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
-            request.session_id
-        } else if operation.id == Operation::CaptureReference.spec().id {
-            let request: wire::HandleRequest<wire::Attach> =
-                serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
-            request.target.validate().map_err(|_| invalid())?;
-            if request.input.session_id != self.session {
-                return Err(ApiError::Unauthorized);
+        let session = match operation.id.name() {
+            wire::ATTACH_NAME => {
+                let request: wire::Attach =
+                    serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
+                request.session_id
             }
-            request.target.session_id
-        } else {
-            // Inspect only the closed target envelope, without allocating a second
-            // copy of potentially large Image or message content.
-            let request: wire::HandleRequest<serde::de::IgnoredAny> =
-                serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
-            request.target.validate().map_err(|_| invalid())?;
-            request.target.session_id
+            wire::HISTORY_NAME => {
+                let request: wire::HistoryRequest =
+                    serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
+                match request.target {
+                    wire::HistoryAddress::Latest(session) => session,
+                    wire::HistoryAddress::Exact(target) => {
+                        target.validate().map_err(|_| invalid())?;
+                        target.session_id
+                    }
+                }
+            }
+            wire::CAPTURE_REFERENCE_NAME => {
+                let request: wire::HandleRequest<wire::Attach> =
+                    serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
+                request.target.validate().map_err(|_| invalid())?;
+                if request.input.session_id != self.session {
+                    return Err(ApiError::Unauthorized);
+                }
+                request.target.session_id
+            }
+            _ => {
+                // Inspect only the closed target envelope, without allocating a second
+                // copy of potentially large Image or message content.
+                let request: wire::HandleRequest<serde::de::IgnoredAny> =
+                    serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
+                request.target.validate().map_err(|_| invalid())?;
+                request.target.session_id
+            }
         };
         if session != self.session {
             return Err(ApiError::Unauthorized);
@@ -211,7 +231,7 @@ impl ApiClient for SessionTargetClient {
         rsi_api_protocol::OperationCatalog::new(
             current
                 .into_iter()
-                .filter(|spec| self.operations.contains(&spec.key()))
+                .filter(|spec| self.grants(spec))
                 .collect(),
         )
     }

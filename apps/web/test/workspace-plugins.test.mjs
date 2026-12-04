@@ -12,19 +12,20 @@ test("late registry pages bind a searched Session only to its attached execution
   const local = {id:"a".repeat(64), coordinates:{location:{kind:"local"}, path:"/repo"}};
   const remote = {id:"b".repeat(64), coordinates:{location:{kind:"ssh",target:"build"}, path:"/repo"}};
   const scans = [];
+  const attachmentReads = [];
   const controller = new WorkbenchController({
     onStatusChange() {}, subscribe() { return () => {}; }, close() {},
-    async callRaw(_path, {session_id}) {
-      const coordinates = session_id === "build" ? remote.coordinates : {location:{kind:"ssh",target:"other"},path:"/repo"};
-      return {jsonBytes:new TextEncoder().encode(JSON.stringify({coordinates}))};
-    },
+    async callRaw(path) { attachmentReads.push(path); throw Error("unexpected attachment read"); },
     async call(path, request) {
       if (path.includes("/workspace/list/")) return {records:[local,remote],next:null};
       if (path.includes("/workspace-plugins/list/")) {
         scans.push(request.workspace_id);
         return {workspace_id:request.workspace_id, supported_location:false, plugins:[]};
       }
-      if (path.includes("/history/")) return {body:{durable_seq:0,facts:[]}};
+      if (path.includes("/history/")) {
+        const coordinates = request.target === "build" ? remote.coordinates : {location:{kind:"ssh",target:"other"},path:"/repo"};
+        return {target:{session_id:request.target,header_key:"b".repeat(64)}, coordinates, body:{durable_seq:0,facts:[]}};
+      }
       return {body:[]};
     },
   });
@@ -40,6 +41,7 @@ test("late registry pages bind a searched Session only to its attached execution
     assert.equal(state.activeWorkspaceId, null);
     assert.equal(state.activeWorkspace, "/repo");
     assert.deepEqual(scans, [remote.id]);
+    assert.deepEqual(attachmentReads, []);
   } finally { controller.dispose(); }
 });
 
@@ -245,8 +247,8 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
           {session:"sess_b1", metadata:{title:"B1"}, workspace:wsB, path:"/repo/b", location:{kind:"local"}, last_activity_ms:"42"},
         ], next:null};
       }
-      if (path.endsWith("/session/history/7/read")) {
-        return { durable_seq: 0, facts: [] };
+      if (path.endsWith("/session/history/8/read")) {
+        return {target:req.target, body:{durable_seq:0, facts:[]}};
       }
       return {};
     },

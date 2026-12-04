@@ -111,8 +111,9 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
         return {};
       }
       if (path.includes("/session/history/")) {
-        if (req?.target?.session_id === "sess_cold") {
-          return {
+        const target = typeof req.target === "string" ? {session_id:req.target, header_key:"c".repeat(64)} : req.target;
+        if (target.session_id === "sess_cold") {
+          return {target, body:{
             durable_seq: 4,
             facts: [
               {
@@ -168,9 +169,9 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
                 },
               },
             ],
-          };
+          }};
         }
-        return { body: { facts: [], durable_fact_seq: 0 } };
+        return { target, body: { facts: [], durable_seq: 0 } };
       }
       return {};
     },

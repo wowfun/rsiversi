@@ -750,7 +750,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::Inspect, 10),
         (Operation::Submit, 7),
         (Operation::Observe, 10),
-        (Operation::History, 7),
+        (Operation::History, 8),
         (Operation::ReadMessage, 7),
         (Operation::ReadSummary, 1),
         (Operation::DiscardDraftInputs, 2),

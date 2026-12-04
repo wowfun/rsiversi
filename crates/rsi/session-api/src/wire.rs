@@ -9,6 +9,9 @@ use rsi_session_protocol::{RecentSessionCursor, SessionError};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const HEADER_REPLY: usize = rsi_agent_session_protocol::MAXIMUM_SESSION_HEADER_BYTES;
+pub(crate) const ATTACH_NAME: &str = "attach";
+pub(crate) const HISTORY_NAME: &str = "history";
+pub(crate) const CAPTURE_REFERENCE_NAME: &str = "reference-capture";
 pub(crate) const MODEL_REPLY: usize = 256 * 1024;
 pub(crate) const GOAL_REPLY: usize = 16 * 1024;
 const DRAFT_REPLY: usize =
@@ -222,7 +225,7 @@ impl Operation {
                 ("workspace-conversation", Data, Mutation, 8192, HEADER_REPLY)
             }
             Self::ReadSummary => ("read-summary", Data, Read, 4096, HEADER_REPLY + 256),
-            Self::Attach => ("attach", Data, Read, 4096, HEADER_REPLY),
+            Self::Attach => (ATTACH_NAME, Data, Read, 4096, HEADER_REPLY),
             Self::Recent => ("recent", Data, Read, 4096, LARGE_REPLY),
             Self::ScheduledTasks => ("scheduled-tasks", Data, Read, 4096, LARGE_REPLY),
             Self::DeleteScheduledTask => ("delete-scheduled-task", Data, Mutation, 4096, 4096),
@@ -278,7 +281,7 @@ impl Operation {
             Self::ReadMessage => ("read-message", Data, Read, 8192, OBSERVATION_REPLY),
             Self::Cancel => ("cancel", Control, Mutation, 128 * 1024, 8192),
             Self::WaitIdle => ("wait-idle", Control, Read, 8192, 8192),
-            Self::History => ("history", Data, Read, 8192, LARGE_REPLY),
+            Self::History => (HISTORY_NAME, Data, Read, 8192, LARGE_REPLY),
             Self::ModelObserve => ("model-observe", Subscription, Read, 8192, MODEL_REPLY),
             Self::Observe => ("observe", Subscription, Read, 8192, OBSERVATION_REPLY),
             Self::SurfaceObserve => (
@@ -300,7 +303,7 @@ impl Operation {
                 32 * 1024,
                 rsi_agent_session_protocol::MAXIMUM_SESSION_RESOURCE_BYTES + 64 * 1024,
             ),
-            Self::CaptureReference => ("reference-capture", Data, Read, 8192, 64 * 1024),
+            Self::CaptureReference => (CAPTURE_REFERENCE_NAME, Data, Read, 8192, 64 * 1024),
             Self::PreviewReference => ("reference-preview", Data, Read, 64 * 1024, 512 * 1024),
             Self::ReleaseReference => ("reference-release", Control, Mutation, 8192, 8192),
             Self::ReadReference => ("reference-read", Data, Read, 8192, 512 * 1024),
@@ -366,7 +369,8 @@ impl Operation {
             Self::SurfaceObserve | Self::ModelObserve => 3,
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
-            Self::Submit | Self::History | Self::ReadMessage => 7,
+            Self::History => 8,
+            Self::Submit | Self::ReadMessage => 7,
             Self::ExecuteCommand
             | Self::MessageStatus
             | Self::Terminal
@@ -395,8 +399,8 @@ impl Operation {
 pub(crate) type Target = rsi_session_protocol::SessionTarget;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct HandleRequest<T> {
-    pub target: Target,
+pub(crate) struct HandleRequest<T, Address = Target> {
+    pub target: Address,
     pub input: T,
 }
 #[derive(Deserialize, Serialize)]
@@ -446,6 +450,20 @@ pub(crate) struct Recent {
 pub(crate) struct History {
     pub before: Option<u64>,
     pub limit: usize,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum HistoryAddress {
+    Latest(SessionId),
+    Exact(Target),
+}
+pub(crate) type HistoryRequest = HandleRequest<History, HistoryAddress>;
+#[derive(Serialize)]
+pub(crate) struct HistoryReply {
+    pub target: Target,
+    pub body: rsi_session_protocol::SessionHistoryPage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinates: Option<rsi_agent_session_protocol::ExecutionCoordinates>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

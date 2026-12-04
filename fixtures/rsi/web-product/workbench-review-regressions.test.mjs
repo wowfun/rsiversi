@@ -353,15 +353,16 @@ const mockMux = {
     if (path.includes("session/select-model/1")) {
       return { ok: true };
     }
-    if (path.includes("session/history/7")) {
-      if (req.target.session_id === "paged-fixture") {
+    if (path.includes("session/history/8")) {
+      const target = typeof req.target === "string" ? {session_id:req.target,header_key:"a".repeat(64)} : req.target;
+      if (target.session_id === "paged-fixture") {
         const start = req.input.before === null ? 33 : 1;
         if (req.input.before !== null && req.input.before !== 33) throw Error("Unexpected history cursor");
-        return {body:{durable_seq:64, has_more:start === 33, facts:Array.from({length:32}, (_, i) => ({
+        return {target,body:{durable_seq:64, has_more:start === 33, facts:Array.from({length:32}, (_, i) => ({
           seq:start + i, body:{type:"turn_accepted", turn_id:"t-" + (start + i), text:"Message " + (start + i)},
         }))}};
       }
-      return { durable_seq: 0, facts: [] };
+      return {target,body:{durable_seq:0,facts:[]}};
     }
     if (path.includes("session/terminal/3/mutation") && req.input.type === "create") {
       const terminal = {id:"terminal-a", size:req.input.size, phase:"running", controller:"view-a",

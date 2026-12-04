@@ -1,5 +1,7 @@
 use crate::wire::{self, HandleReply, HandleRequest, Operation, Target, domain};
-use rsi_agent_session_protocol::{DomainRequestId, MessageId, SessionCommandInvocation};
+use rsi_agent_session_protocol::{
+    DomainRequestId, MessageId, SessionCommandInvocation, SessionHeader, SessionId,
+};
 use rsi_api_protocol::{ApiHandler, ApiRegistrar, ApiRegistration, json_handler};
 use rsi_session_protocol::{
     CreateSession, SessionHandle, SessionIngress, SessionService, SubmitDirectImage, SubmitInput,
@@ -12,19 +14,29 @@ pub(super) async fn handle(
     target: &Target,
 ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
     target.validate()?;
-    let handle = service.attach(&target.session_id).await?;
-    let header = handle.header().await?;
-    if header.session_id() != &target.session_id
-        || header
-            .fingerprint()
-            .map_err(|error| rsi_session_protocol::SessionError::Backend(error.to_string()))?
-            != target.header_key
-    {
+    let (handle, _, key) = attach_header(service, &target.session_id).await?;
+    if key != target.header_key {
         return Err(rsi_session_protocol::SessionError::NotFound(
             "Session Header no longer matches".into(),
         ));
     }
     Ok(handle)
+}
+async fn attach_header(
+    service: &dyn SessionService,
+    session_id: &SessionId,
+) -> rsi_session_protocol::Result<(Arc<dyn SessionHandle>, Arc<SessionHeader>, String)> {
+    let handle = service.attach(session_id).await?;
+    let header = handle.header().await?;
+    if header.session_id() != session_id {
+        return Err(rsi_session_protocol::SessionError::NotFound(
+            "Session Header no longer matches".into(),
+        ));
+    }
+    let key = header
+        .fingerprint()
+        .map_err(|error| rsi_session_protocol::SessionError::Backend(error.to_string()))?;
+    Ok((handle, header, key))
 }
 fn finite<I, O, F, Fut>(service: Arc<dyn SessionIngress>, call: F) -> Arc<dyn ApiHandler>
 where
@@ -141,6 +153,9 @@ fn register_root_operations(
         ),
         root!(Attach, |owner, request: wire::Attach| {
             owner.attach(&request.session_id).await?.header().await
+        }),
+        root!(History, |owner, request: wire::HistoryRequest| {
+            read_history(owner.as_ref(), request).await
         }),
         root!(ReadSummary, |owner, request: wire::Attach| owner
             .read_summary(&request.session_id)
@@ -439,11 +454,6 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
             WaitIdle,
             |owner, (): ()| async move { owner.wait_idle().await }
         ),
-        add!(History, |owner, request: wire::History| async move {
-            Ok(bound_history(
-                owner.history_before(request.before, request.limit).await?,
-            ))
-        }),
         add!(
             Metrics,
             |owner, (): ()| async move { owner.metrics().await }
@@ -482,6 +492,41 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
             }
         ),
     ]
+}
+
+async fn read_history(
+    owner: &dyn SessionService,
+    request: wire::HistoryRequest,
+) -> rsi_session_protocol::Result<wire::HistoryReply> {
+    let (session, target, coordinates) = match request.target {
+        wire::HistoryAddress::Exact(target) => (handle(owner, &target).await?, target, None),
+        wire::HistoryAddress::Latest(session_id) => {
+            if request.input.before.is_some() {
+                return Err(rsi_session_protocol::SessionError::Invalid(
+                    "history cursor requires a Session target".into(),
+                ));
+            }
+            let (session, header, header_key) = attach_header(owner, &session_id).await?;
+            (
+                session,
+                Target {
+                    session_id,
+                    header_key,
+                },
+                Some(header.coordinates().clone()),
+            )
+        }
+    };
+    let body = bound_history(
+        session
+            .history_before(request.input.before, request.input.limit)
+            .await?,
+    );
+    Ok(wire::HistoryReply {
+        target,
+        body,
+        coordinates,
+    })
 }
 
 fn bound_history(

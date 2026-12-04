@@ -275,7 +275,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/45";
+export const SESSION_API = "rsi-session-api/46";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/8";
@@ -284,7 +284,6 @@ const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
 const REVIEW_API = "rsi-workspace-review-api/6";
 
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 
 export async function computeWorkspaceKey(ws: Pick<WorkspaceItem, "path" | "locationKind" | "sshTarget">): Promise<string> {
   const coordinates = ws.locationKind === "ssh" && ws.sshTarget
@@ -1253,35 +1252,16 @@ export class WorkbenchController {
     });
   }
 
-  async #resolveSessionAttachment(
-    sessionId: string,
-  ): Promise<{ headerKey: string | null; workspaceCoordinates?: WorkspaceCoordinates }> {
+  async resolveHeaderKey(sessionId: string): Promise<string | null> {
     try {
       const { jsonBytes } = await this.mux.callRaw(
         `/api/v2/${SESSION_API}/session/attach/9/read`,
         { session_id: sessionId },
       );
-      if (jsonBytes.byteLength > 0) {
-        const headerKey = await sha256Hex(jsonBytes);
-        let workspaceCoordinates: WorkspaceCoordinates | undefined;
-        try {
-          const parsed = JSON.parse(utf8Decoder.decode(jsonBytes)) as Record<string, unknown>;
-          const header = (parsed.header ?? parsed) as Record<string, unknown>;
-          workspaceCoordinates = header.coordinates as WorkspaceCoordinates | undefined;
-        } catch {
-          // Minimal mock tests may return non-JSON attach bytes.
-        }
-        return { headerKey, workspaceCoordinates };
-      }
+      return jsonBytes.byteLength ? await sha256Hex(jsonBytes) : null;
     } catch {
-      // Fallback when running against minimal mock tests.
+      return null;
     }
-    return { headerKey: null };
-  }
-
-  async resolveHeaderKey(sessionId: string): Promise<string | null> {
-    const attached = await this.#resolveSessionAttachment(sessionId);
-    return attached.headerKey;
   }
 
   #syncWorkspaceForSession(
@@ -1353,36 +1333,37 @@ export class WorkbenchController {
       terminalOutput: this.#terminal?.sessionId === sessionId ? s.terminalOutput : "",
     }));
 
-    let resolvedHeaderKey = headerKey;
-    if (!resolvedHeaderKey) {
-      const attached = await this.#resolveSessionAttachment(sessionId);
+    let page;
+    const entries: ConversationEntry[] = [];
+    let running = false;
+    try {
+      page = await this.#readHistoryPage(sessionId, headerKey, null);
       if (seq !== this.#selectionSeq) return;
-      resolvedHeaderKey = attached.headerKey;
-      this.#attachedWorkspace = attached.workspaceCoordinates;
-      this.#syncWorkspaceForSession(sessionId);
-    } else if (seq !== this.#selectionSeq) {
+      for (const fact of page.facts) {
+        const sig = parseFactIntoEntries(fact, entries, seenUserTurns, reconciler, page.durableSeq, toolIntentsByEffect);
+        if (sig.sawTurnAccepted) running = true;
+        if (sig.sawTurnTerminal) running = false;
+      }
+    } catch (err) {
+      if (seq === this.#selectionSeq) this.store.setState(s => ({
+        ...s, lastError: err instanceof Error ? err.message : String(err),
+      }));
       return;
     }
-
+    const { resolvedHeaderKey, durableSeq } = page;
+    if (page.coordinates) {
+      this.#attachedWorkspace = page.coordinates;
+      this.#syncWorkspaceForSession(sessionId);
+    }
+    this.#durableTurnRunning = running;
     this.store.setState(s => ({
-      ...s,
-      activeHeaderKey: resolvedHeaderKey,
+      ...s, activeHeaderKey: resolvedHeaderKey, entries, earlierHistoryBefore: page.before, activeSessionRunning: running,
     }));
-
-    const durableSeq = await this.loadSessionHistory(
-      sessionId,
-      resolvedHeaderKey,
-      seq,
-      seenUserTurns,
-      reconciler,
-      toolIntentsByEffect,
-    );
-    if (seq !== this.#selectionSeq) return;
 
     void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
     void this.refreshSessionModelAndRevision(sessionId, resolvedHeaderKey, seq);
 
-    if (this.mux.connected && resolvedHeaderKey) {
+    if (this.mux.connected) {
       const target = { session_id: sessionId, header_key: resolvedHeaderKey };
       const unsubModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
         `/api/v2/${SESSION_API}/session/model-observe/3/stream`,
@@ -1475,7 +1456,7 @@ export class WorkbenchController {
       );
       this.#sessionUnsubs.push(unsubModel, unsubObserve);
       this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
-    } else if (resolvedHeaderKey) {
+    } else {
       void this.refreshSessionSurfaces(sessionId, resolvedHeaderKey, seq);
     }
   }
@@ -1525,19 +1506,30 @@ export class WorkbenchController {
   }
 
   async #readHistoryPage(sessionId: string, headerKey: string | null, before: number | null) {
-    const target = headerKey ? { session_id: sessionId, header_key: headerKey } : { session_id: sessionId };
-    type Page = { facts?: Record<string, unknown>[]; durable_seq?: number; has_more?: boolean };
-    const reply = await this.mux.call<Page & { body?: Page }>(
-      `/api/v2/${SESSION_API}/session/history/7/read`, { target, input: { before, limit: 128 } },
+    const target = headerKey ? { session_id: sessionId, header_key: headerKey } : sessionId;
+    type Reply = {
+      target: { session_id: string; header_key: string }; coordinates?: WorkspaceCoordinates;
+      body: { facts: Record<string, unknown>[]; durable_seq: number; has_more: boolean };
+    };
+    const reply = await this.mux.call<Reply>(
+      `/api/v2/${SESSION_API}/session/history/8/read`, { target, input: { before, limit: 128 } },
     );
-    const page = reply.body ?? reply;
-    const facts = page.facts ?? [];
-    return { facts, durableSeq: page.durable_seq ?? 0, before: page.has_more ? Number(facts[0]!.seq) : null };
+    if (reply.target?.session_id !== sessionId ||
+        (headerKey ? reply.target.header_key !== headerKey : !/^[0-9a-f]{64}$/.test(reply.target.header_key))) {
+      throw new Error("Session history target mismatch");
+    }
+    const { facts, durable_seq, has_more } = reply.body;
+    if (!Array.isArray(facts) || !Number.isSafeInteger(durable_seq) || durable_seq < 0 ||
+        (has_more && !Number.isSafeInteger(facts[0]?.seq))) {
+      throw new Error("Invalid session history page");
+    }
+    return { resolvedHeaderKey: reply.target.header_key, coordinates: reply.coordinates, facts,
+      durableSeq: durable_seq, before: has_more ? Number(facts[0]!.seq) : null };
   }
 
   async loadEarlierHistory(): Promise<void> {
     const { activeSessionId, activeHeaderKey, earlierHistoryBefore, loadingEarlierHistory } = this.store.getSnapshot();
-    if (!activeSessionId || earlierHistoryBefore === null || loadingEarlierHistory) return;
+    if (!activeSessionId || !activeHeaderKey || earlierHistoryBefore === null || loadingEarlierHistory) return;
     const selection = this.#selectionSeq;
     this.store.setState(s => ({ ...s, loadingEarlierHistory: true }));
     try {
@@ -1569,40 +1561,6 @@ export class WorkbenchController {
       if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s, loadingEarlierHistory: false, lastError: err instanceof Error ? err.message : String(err),
       }));
-    }
-  }
-
-  async loadSessionHistory(
-    sessionId: string,
-    headerKey: string | null,
-    expectedSeq = this.#selectionSeq,
-    seenUserTurns = this.#seenUserTurns,
-    reconciler = this.#reconciler,
-    toolIntentsByEffect = this.#toolIntentsByEffect,
-  ): Promise<number> {
-    try {
-      const {facts, durableSeq, before} = await this.#readHistoryPage(sessionId, headerKey, null);
-      if (expectedSeq !== this.#selectionSeq) return 0;
-      const entries: ConversationEntry[] = [];
-
-      let running = false;
-      for (const f of facts) {
-        const sig = parseFactIntoEntries(
-          f,
-          entries,
-          seenUserTurns,
-          reconciler,
-          durableSeq,
-          toolIntentsByEffect,
-        );
-        if (sig.sawTurnAccepted) running = true;
-        if (sig.sawTurnTerminal) running = false;
-      }
-
-      this.store.setState(s => ({ ...s, entries, earlierHistoryBefore: before, activeSessionRunning: running }));
-      return durableSeq;
-    } catch {
-      return 0;
     }
   }
 

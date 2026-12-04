@@ -330,6 +330,7 @@ struct Stack {
     kernel: Arc<AgentKernel>,
     workers: rsi_agent_kernel::KernelWorkers,
     api: SessionApi,
+    transport: Arc<InProcessApiClient>,
     client: SessionClient,
 }
 
@@ -369,12 +370,13 @@ impl Stack {
             host_epoch: HostEpoch::from_bytes([8; 16]),
         };
         let local_api = Arc::new(InProcessApiClient::new(registry, desc));
-        let client = SessionClient::new(local_api);
+        let client = SessionClient::new(local_api.clone());
         Self {
             store,
             kernel,
             workers,
             api,
+            transport: local_api,
             client,
         }
     }
@@ -387,6 +389,51 @@ impl Stack {
 
 fn text_input(text: &str) -> ValidatedSessionInput {
     ValidatedSessionInput::try_from(vec![SessionInput::Text { text: text.into() }]).unwrap()
+}
+
+#[tokio::test]
+async fn opening_history_returns_the_bound_page_and_rejects_unbound_or_stale_continuations() {
+    use rsi_agent_session_protocol::SessionId;
+    use serde_json::Value;
+
+    let temp = tempfile::tempdir().unwrap();
+    let stack = Stack::open(&temp.path().join("store"), temp.path()).await;
+    let session_id = SessionId::new("history-reader").unwrap();
+    let handle = stack
+        .client
+        .create(CreateSession {
+            fork: None,
+            workspace_id: workspace_id(),
+            session_id: session_id.clone(),
+            agent_preset_id: None,
+        })
+        .await
+        .unwrap();
+    let header = handle.header().await.unwrap();
+    let operation = rsi_session_api::Operation::History.spec();
+    let read = async |target: Value, before: Option<u64>| {
+        rsi_api_protocol::call_json::<_, Value, Value>(
+            stack.transport.as_ref(),
+            &operation,
+            &json!({"target":target,"input":{"limit":1,"before":before}}),
+        )
+        .await
+        .unwrap()
+    };
+    let opened = read(json!(session_id), None).await.unwrap();
+    let target = json!({"session_id":session_id,"header_key":header.fingerprint().unwrap()});
+    assert_eq!(opened["target"], target);
+    assert_eq!(opened["coordinates"], json!(header.coordinates()));
+    let bound = read(target, Some(1)).await.unwrap();
+    assert_eq!(bound["body"], opened["body"]);
+    assert!(bound.get("coordinates").is_none());
+    assert_eq!(
+        read(json!(session_id), Some(1)).await.unwrap_err()["code"],
+        "invalid"
+    );
+    let stale = json!({"session_id":session_id,"header_key":"0".repeat(64)});
+    assert_eq!(read(stale, Some(1)).await.unwrap_err()["code"], "not_found");
+    stack.close().await;
 }
 
 async fn run_simulated_turn(

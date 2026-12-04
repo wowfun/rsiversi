@@ -54,7 +54,7 @@ test("StreamingDiffParser handles cross-64KiB hunk assembly, truncates >256KiB l
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/45/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/46/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -94,7 +94,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const client = new MuxClient();
     await client.connect();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/45/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/46/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -204,6 +204,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
           return pendingHistoryResolvers.get(sid);
         }
         return {
+          target: payload.target,
           body: {
             durable_seq: 5,
             facts: [
@@ -304,6 +305,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   const pA = controller.selectSession("sess_slow_A", "hk-a");
   await controller.selectSession("sess_fast_B", "hk-b");
   resolveSlowA({
+    target: {session_id: "sess_slow_A", header_key: "hk-a"},
     body: {
       durable_seq: 1,
       facts: [{ seq: 1, body: { type: "turn_accepted", turn_id: "ta", text: "STALE FROM A" } }],
@@ -639,10 +641,10 @@ test("late submissions and completions belong to the conversation that requested
   const completion = Promise.withResolvers();
   const controller = new WorkbenchController({
     onStatusChange: () => () => {}, subscribe: () => () => {},
-    call: async path => {
+    call: async (path, request) => {
       if (path.includes("/session/submit/")) return submission.promise;
       if (path.includes("/files/complete-reference/")) return completion.promise;
-      if (path.includes("/session/history/")) return {facts: []};
+      if (path.includes("/session/history/")) return {target:request.target, body:{facts:[],durable_seq:0}};
       return {};
     },
   });
@@ -707,32 +709,62 @@ test("workspace selection distinguishes Host and SSH sessions with the same path
   assert.equal(controller.store.getSnapshot().draft.text, "Host draft");
 });
 
+test("opening history rejects an unrelated reply before mounting data or subscribing", async () => {
+  const key = "a".repeat(64);
+  for (const [expected, returned] of [
+    [null, {session_id:"other", header_key:key}],
+    [null, {session_id:"session", header_key:"invalid"}],
+    [key, {session_id:"session", header_key:"b".repeat(64)}],
+  ]) {
+    const requests = [];
+    const controller = new WorkbenchController({
+      connected:true, onStatusChange:() => () => {},
+      async call(path) {
+        requests.push(path);
+        return {target:returned, body:{facts:[], durable_seq:0, has_more:false}};
+      },
+      subscribe() { assert.fail("mismatched history must not start a stream"); },
+    });
+    await controller.selectSession("session", expected);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0], /\/session\/history\/8\/read$/);
+    assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
+    assert.deepEqual(controller.store.getSnapshot().entries, []);
+  }
+});
+
 test("earlier history joins split turns and tools without losing a concurrent live update", async () => {
   let finishEarlier;
   let reads = 0;
   const fact = (seq, type, fields) => ({seq, body: {type, turn_id: "turn-a", ...fields}});
+  const bound = {session_id:"session",header_key:"a".repeat(64)};
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
-    call: async (_path, {input}) => {
-      if (input.before === null) return {body: {durable_seq: 5, has_more: true, facts: [
-        fact(3, "input_message_claimed", {content:[{type:"text",text:"newer claim"}]}),
-        fact(4, "tool_result", {effect_id:"effect-a", result:{}}),
-        fact(5, "turn_terminal", {}),
-      ]}};
+    call: async (path, {target,input}) => {
+      if (!path.includes("/session/history/")) return {};
+      if (input.before === null) {
+        assert.equal(target, "session");
+        return {target:bound, body: {durable_seq: 5, has_more: true, facts: [
+          fact(3, "input_message_claimed", {content:[{type:"text",text:"newer claim"}]}),
+          fact(4, "tool_result", {effect_id:"effect-a", result:{}}),
+          fact(5, "turn_terminal", {}),
+        ]}};
+      }
+      assert.deepEqual(target,bound);
       assert.equal(input.before, 3);
       reads++;
       return new Promise(resolve => { finishEarlier = resolve; });
     },
   });
-  controller.store.setState(s => ({...s, activeSessionId:"session"}));
-  await controller.loadSessionHistory("session", null);
+  await controller.selectSession("session");
+  assert.equal(controller.store.getSnapshot().activeHeaderKey, bound.header_key);
   const pending = controller.loadEarlierHistory();
   await controller.loadEarlierHistory();
   assert.equal(reads, 1);
   controller.store.setState(s => ({...s, activeSessionRunning:true, entries:[
     ...s.entries, {id:"new-turn", role:"user", turnId:"turn-b", text:"arrived during paging"},
   ]}));
-  finishEarlier({body: {durable_seq:6, has_more:false, facts:[
+  finishEarlier({target:bound, body: {durable_seq:6, has_more:false, facts:[
     fact(1,"turn_accepted",{text:"original prompt"}), fact(2,"tool_intent",{effect_id:"effect-a", name:"read_file"}),
   ]}});
   await pending;

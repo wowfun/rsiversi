@@ -199,6 +199,14 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
     let target = |id: &str| serde_json::json!({"session_id":id,"header_key":"a".repeat(64)});
     let mut requests = vec![
         (
+            Operation::History,
+            serde_json::json!({"target":"other","input":{"limit":1}}),
+        ),
+        (
+            Operation::History,
+            serde_json::json!({"target":target("other"),"input":{"limit":1}}),
+        ),
+        (
             Operation::CaptureReference,
             serde_json::json!({"target":target("allowed"),"input":{"session_id":"other"}}),
         ),
@@ -246,6 +254,10 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     for (operation, request) in [
         (
+            Operation::History,
+            serde_json::json!({"target":"allowed","input":{"limit":1}}),
+        ),
+        (
             Operation::Attach,
             serde_json::json!({"session_id":"allowed"}),
         ),
@@ -265,7 +277,7 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
             .unwrap();
         assert!(client.call(&operation, input).await.is_ok());
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
     device.revoked.cancel();
     let operation = Operation::Attach.spec();
     let input = client
@@ -279,7 +291,7 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
         client.call(&operation, input).await,
         Err(ApiError::Unauthorized)
     ));
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
     for registration in registrations {
         registration.close().await;
     }
