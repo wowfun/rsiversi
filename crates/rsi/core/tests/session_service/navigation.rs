@@ -403,7 +403,7 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
     let service = running.session_service().unwrap();
     let activity = service.activity().await.unwrap();
     let header = service.read_summary(&session).await.unwrap().header;
-    assert_eq!(header, handle.header().await.unwrap());
+    assert_eq!(&header, handle.header().await.unwrap().as_ref());
     assert_eq!(
         service.activity().await.unwrap(),
         activity,
@@ -487,7 +487,7 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
         .await,
         Err(ApiError::Unauthorized)
     ));
-    assert_eq!(handle.header().await.unwrap(), header);
+    assert_eq!(handle.header().await.unwrap().as_ref(), &header);
     assert_eq!(handle.inspect().await.unwrap(), before);
     assert!(matches!(
         wire(
@@ -525,7 +525,7 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
         .attach(&session)
         .await
         .unwrap();
-    assert_eq!(handle.header().await.unwrap(), header);
+    assert_eq!(handle.header().await.unwrap().as_ref(), &header);
     wire(
         &running,
         CallOrigin::Local,
