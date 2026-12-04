@@ -62,14 +62,19 @@ struct PublicationGuard {
 }
 impl PublicationGuard {
     fn uncertain(&mut self) {
-        let replaced = self
+        let mut inner = self
             .state
             .inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let replaced = inner
             .pending
             .insert(self.namespace.clone(), self.recovery.clone());
+        if let Some(entry) = inner.namespaces.get(&self.namespace) {
+            entry.wake_readers();
+        }
         self.armed = false;
+        drop(inner);
         drop(replaced);
     }
 }
@@ -130,6 +135,7 @@ async fn reconcile(
         {
             entry.resolved = resolved;
             entry.revision = revision;
+            entry.wake_readers();
         }
         inner.pending.remove(namespace)
     };
@@ -150,6 +156,7 @@ struct NamespaceState {
     registration: u64,
     scope_id: SettingsScopeId,
     revision: u64,
+    changes: Option<tokio::sync::watch::Sender<()>>,
     resolved: Value,
     defaults: Value,
     base: Value,
@@ -157,6 +164,14 @@ struct NamespaceState {
     validator: Arc<dyn rsi_settings_protocol::SettingsValidator>,
     in_flight: usize,
     retiring: bool,
+}
+
+impl NamespaceState {
+    fn wake_readers(&self) {
+        if let Some(changes) = &self.changes {
+            let _ = changes.send(());
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -501,6 +516,7 @@ impl Service {
                 registration,
                 scope_id,
                 revision: 0,
+                changes: None,
                 resolved,
                 defaults: spec.defaults,
                 base: spec.base,
@@ -536,6 +552,7 @@ impl Service {
                         inner.namespaces.remove(&namespace)
                     } else {
                         entry.retiring = true;
+                        entry.wake_readers();
                         None
                     }
                 } else {
@@ -561,6 +578,31 @@ fn check_namespace_vacant(state: &ServiceInner, namespace: &str, migrating: bool
 
 #[async_trait]
 impl SettingsScope for Scope {
+    async fn wait_for_revision(&self, after: Option<u64>) -> Result<u64> {
+        loop {
+            let mut receiver = {
+                let state = self
+                    .state
+                    .upgrade()
+                    .ok_or_else(|| SettingsError::StaleRegistration(self.namespace.clone()))?;
+                let mut inner = state
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entry = active_entry_mut(&mut inner, &self.namespace, self.registration)?;
+                if after != Some(entry.revision) {
+                    return Ok(entry.revision);
+                }
+                entry
+                    .changes
+                    .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
+                    .subscribe()
+            };
+            // Removal closes the channel. Rechecking the scope also covers retirement and recovery.
+            let _ = receiver.changed().await;
+        }
+    }
+
     fn get(&self) -> Result<SettingsSnapshot> {
         let state = self
             .state
@@ -801,6 +843,7 @@ fn publish_settings_commit(
                         .checked_add(1)
                         .expect("write admission checked revision capacity");
                     entry.resolved = resolve(&entry.defaults, &entry.base, committed.as_ref());
+                    entry.wake_readers();
                     Ok(SettingsSnapshot {
                         scope_id: entry.scope_id.clone(),
                         revision: entry.revision,

@@ -29,7 +29,6 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
 };
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -287,36 +286,28 @@ impl ApiHandler for ObserveHandler {
                 CallOrigin::Local => CancellationToken::new(),
                 CallOrigin::Device(device) => device.revoked,
             };
-            let mut change_rx = state.owner.subscribe_changes();
-            let mut last_settings_rev = state.owner.settings_revision();
-
             let produce = async {
                 let ApiResponseCapacity::Subscription { budget, maximum } = output else {
                     return Err::<(), ApiError>(ApiError::Unavailable);
                 };
-                let mut first = true;
+                let mut last_revision = None;
                 loop {
-                    if !first {
-                        loop {
-                            tokio::select! {
-                                res = change_rx.changed() => {
-                                    res.map_err(|_| ApiError::ShuttingDown)?;
-                                    break;
-                                }
-                                () = tokio::time::sleep(Duration::from_secs(2)) => {
-                                    if state.owner.settings_revision() != last_settings_rev {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    first = false;
-                    let _ = *change_rx.borrow_and_update();
-                    last_settings_rev = state.owner.settings_revision();
-
                     let reply = match &root_opt {
                         Some(root_path) => {
+                            let revision = state
+                                .owner
+                                .settings_scope
+                                .wait_for_revision(last_revision)
+                                .await;
+                            match revision {
+                                Ok(current) => last_revision = Some(current),
+                                Err(error) => {
+                                    let cap = budget.reserve(maximum)?;
+                                    return Err(ApiError::Domain(
+                                        cap.encode(&crate::settings_unavailable(error))?,
+                                    ));
+                                }
+                            }
                             let owner = state.owner.clone();
                             let ws = ws_id.clone();
                             let root = root_path.clone();
@@ -346,6 +337,9 @@ impl ApiHandler for ObserveHandler {
                     let capacity = budget.reserve(maximum)?;
                     let json = capacity.encode(&reply)?;
                     permit.send(Ok(ApiMessage { json, binary: None }));
+                    if root_opt.is_none() {
+                        return std::future::pending().await;
+                    }
                 }
             };
 

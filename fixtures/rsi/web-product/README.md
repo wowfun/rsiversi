@@ -34,6 +34,7 @@ isolated temporary Service Host homes in Chromium.
   - `sheet-verify.mjs` opens generated XLSX, XLS, CSV and TSV files in the mounted Files inspector using a paired Host and Web build. It checks the served preview policy, keyboard selection, copy, visible worksheets, virtual rendering and localized errors.
   - `job-roster-verify.mjs` submits a background shell job through the composer, reads its first output in Tasks and releases the process through its fixture workspace. The finished disclosure must show its completed outcome and retained final output.
   - `navigation-verify.mjs` opens 65 shared blank conversations in isolated workspaces. The sidebar must show the Host's next page, focus the older conversation and attach it without a model request.
+  - `workspace-plugins-verify.mjs` opens a declarative plugin in two independently registered browsers. Approving and disabling it in one browser must update the other's open inventory.
   - `export-verify.mjs`: Authenticated `session/export/1/stream` conversation export downloads.
   - `automation-verify.mjs` & `ssh-targets.mjs`: Local operator grants, SSH `sshd` + helper lifecycle, and revocation enforcement.
 - **Canonical Fact Evidence (`fact-evidence.mjs`, `program-fixture.mjs`)**:

@@ -221,12 +221,23 @@ async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
             "list":[2]
         })
     );
+    assert_eq!(registration.scope.wait_for_revision(None).await.unwrap(), 0);
+    let mut change = registration.scope.wait_for_revision(Some(0));
+    tokio::select! { biased;
+        result = &mut change => panic!("woke before commit: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
     let updated = registration
         .scope
         .replace(0, json!({"model":"next"}))
         .await
         .unwrap();
     let projected = settings.scope("agent").unwrap();
+    assert_eq!(change.await.unwrap(), updated.revision);
+    assert_eq!(
+        projected.wait_for_revision(Some(0)).await.unwrap(),
+        updated.revision
+    );
     assert_eq!(projected.get().unwrap(), updated);
     assert_eq!(
         projected.user_value(Some("list")).await.unwrap(),
@@ -250,7 +261,16 @@ async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
             actual: 1
         })
     ));
+    let mut retirement = projected.wait_for_revision(Some(updated.revision));
+    tokio::select! { biased;
+        result = &mut retirement => panic!("woke before retirement: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
     drop(registration.lease);
+    assert!(matches!(
+        retirement.await,
+        Err(SettingsError::StaleRegistration(_))
+    ));
     assert!(projected.get().is_err());
     assert!(matches!(
         projected.user_value(Some("model")).await,

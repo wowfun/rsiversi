@@ -781,6 +781,36 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     assert_eq!(obs_chart.approval_state, PluginApprovalState::Approved);
     assert!(obs_chart.loaded.is_some());
 
+    let approvals = settings1.scope(rsi_workspace_plugins::NAMESPACE).unwrap();
+    let before = approvals.get().unwrap();
+    let mut disabled = before.value.clone();
+    let key = rsi_workspace_plugins::approval_key(&ws_id, "latency_chart");
+    disabled["approvals"][key]["enabled"] = json!(false);
+    let committed = approvals.replace(before.revision, disabled).await.unwrap();
+    let since = std::time::Instant::now();
+    let message = tokio::time::timeout(std::time::Duration::from_secs(5), obs_stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let changed: WorkspacePluginsListReply =
+        serde_json::from_slice(message.json.as_bytes()).unwrap();
+    let chart = changed
+        .plugins
+        .iter()
+        .find(|p| p.plugin_id == "latency_chart")
+        .unwrap();
+    assert_eq!(chart.approval_state, PluginApprovalState::Disabled);
+    assert!(chart.loaded.is_none());
+    eprintln!(
+        "external settings commit to observed inventory: {:?}",
+        since.elapsed()
+    );
+    approvals
+        .replace(committed.revision, before.value)
+        .await
+        .unwrap();
+
     // Remove/forget approval record for `release_checklist`, then verify `removed: true`!
     let ApiOutput::Reply(rem_rep) = invoke_op(
         &registry1,

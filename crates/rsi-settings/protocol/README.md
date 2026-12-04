@@ -10,6 +10,11 @@ its original registration identity: retirement makes it stale even if a new
 owner registers the same name. Reads and CAS writes share the owner's validator
 and last committed value.
 
+A scope can wait for its revision to change. An initial read returns the
+current revision. A waiter observes a newer commit, a required recovery, or
+registration retirement. Repeated changes may coalesce before the consumer
+reads the resolved value.
+
 A field assignment writes the named top-level properties to the current raw user
 object in one revision. Omitted properties keep their existing layer. A supplied
 object replaces that whole property and JSON null is a value. An absent section

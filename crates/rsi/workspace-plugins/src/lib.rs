@@ -30,10 +30,17 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
-use tokio::sync::watch;
 
 /// Registered Settings namespace owning workspace plugin content-hash approvals.
 pub const NAMESPACE: &str = "rsi.workspace-plugins";
+
+fn settings_unavailable(error: SettingsError) -> WorkspacePluginDomainError {
+    WorkspacePluginDomainError {
+        code: "settings_unavailable".into(),
+        message: error.to_string(),
+        content_sha256: None,
+    }
+}
 
 /// Durable Settings record for `(WorkspaceId, ExecutionLocation::Local, PluginId)`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -153,7 +160,6 @@ pub fn settings_spec() -> SettingsSpec {
 pub struct WorkspacePlugins {
     settings_scope: Arc<dyn SettingsScope>,
     workspace_locks: Mutex<BTreeMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>,
-    change_tx: watch::Sender<u64>,
 }
 
 impl WorkspacePlugins {
@@ -163,20 +169,7 @@ impl WorkspacePlugins {
         Self {
             settings_scope,
             workspace_locks: Mutex::new(BTreeMap::new()),
-            change_tx: watch::channel(0).0,
         }
-    }
-
-    /// Subscribes to instant mutation notifications (`set-approval/1` and `graduate/1`).
-    #[must_use]
-    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
-        self.change_tx.subscribe()
-    }
-
-    /// Current `rsi.workspace-plugins` Settings namespace revision, if readable.
-    #[must_use]
-    pub fn settings_revision(&self) -> Option<u64> {
-        self.settings_scope.get().ok().map(|s| s.revision)
     }
 
     fn workspace_graduation_lock(&self, workspace_id: &WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
@@ -194,14 +187,7 @@ impl WorkspacePlugins {
     }
 
     fn current_settings(&self) -> Result<WorkspacePluginsSettings, WorkspacePluginDomainError> {
-        let snap = self
-            .settings_scope
-            .get()
-            .map_err(|e| WorkspacePluginDomainError {
-                code: "settings_unavailable".into(),
-                message: e.to_string(),
-                content_sha256: None,
-            })?;
+        let snap = self.settings_scope.get().map_err(settings_unavailable)?;
         serde_json::from_value(snap.value).map_err(|e| WorkspacePluginDomainError {
             code: "settings_corrupt".into(),
             message: e.to_string(),
@@ -238,11 +224,7 @@ impl WorkspacePlugins {
             }
             let next_val = serde_json::to_value(&section).expect("serializable approvals");
             match self.settings_scope.replace(ver.revision, next_val).await {
-                Ok(_) => {
-                    let next_seq = self.change_tx.borrow().wrapping_add(1);
-                    let _ = self.change_tx.send_replace(next_seq);
-                    return Ok(());
-                }
+                Ok(_) => return Ok(()),
                 Err(SettingsError::Conflict { .. }) => continue,
                 Err(err) => {
                     return Err(WorkspacePluginDomainError {

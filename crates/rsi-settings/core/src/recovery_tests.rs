@@ -108,10 +108,19 @@ async fn failed_recovery_fences_only_target_and_survives_lease_retirement() {
         let target = service.register(spec("target")).unwrap();
         let old_id = target.scope.get().unwrap().scope_id;
         let sibling = service.register(spec("sibling")).unwrap();
+        let mut change = target.scope.wait_for_revision(Some(0));
+        tokio::select! { biased;
+            result = &mut change => panic!("woke before uncertain write: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
         provider.fail_reads.store(true, Ordering::SeqCst);
         assert!(matches!(
             target.scope.replace(0, json!({"value":1})).await,
             Err(SettingsError::OutcomeUnknown(_))
+        ));
+        assert!(matches!(
+            change.await,
+            Err(SettingsError::RecoveryRequired(_))
         ));
         assert!(matches!(
             target.scope.get(),

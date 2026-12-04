@@ -3,6 +3,9 @@ use super::*;
 struct SettingsFixture(Option<Value>);
 #[async_trait::async_trait]
 impl SettingsScope for SettingsFixture {
+    async fn wait_for_revision(&self, _: Option<u64>) -> rsi_settings_protocol::Result<u64> {
+        unreachable!("retrieval reads settings when admitting a request")
+    }
     async fn user_value(
         &self,
         _: Option<&str>,
