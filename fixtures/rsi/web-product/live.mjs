@@ -188,8 +188,7 @@ try {
   await page.screenshot({path:join(report,'live-history.png'),fullPage:true});
   await query.press('Escape');
   await search.waitFor({state:'detached'});
-  await page.locator('[data-action="open-settings"]').click();
-  await page.locator('[data-settings-tab="plugins"]').click();
+  await page.locator('[data-action="open-plugins"]').click();
   const inventory = page.locator('[data-section="host-plugins"]');
   await inventory.waitFor({timeout:10000});
   const historyPlugin = inventory.locator('.rsi-card-header').filter({hasText:'rsi.history.api'});
@@ -197,12 +196,12 @@ try {
   while (!await historyPlugin.count() && await nextPage.count()) {
     const previous = await inventory.getAttribute('data-offset');
     await nextPage.click();
-    await page.locator(`[data-section="host-plugins"][data-offset="${previous}"]`).waitFor({state:'detached',timeout:5000});
+    await page.locator(`[data-section="host-plugins"][data-offset]:not([data-offset="${previous}"])`).waitFor({timeout:10000});
   }
   await historyPlugin.first().scrollIntoViewIfNeeded({timeout:5000});
   const historyInstance = await historyPlugin.first().innerText();
   await page.screenshot({path:join(report,'live-host-plugins.png'),fullPage:true});
-  await page.keyboard.press('Escape');
+  await page.locator('[data-action="close-plugins"]').click();
   await writeFile(join(report,'settings.json'),JSON.stringify({startup,host_history_plugin:historyInstance},null,2));
   await writeFile(join(report,'transcript.txt'),transcript);
   assert(await page.locator('.rsi-error-banner').isHidden());

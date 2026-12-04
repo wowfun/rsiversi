@@ -498,6 +498,7 @@ window.__E2E__ = {
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
       await checkAnswerActions(touchPage, locale);
+      await checkPlugins(touchPage, locale, true);
     } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
@@ -883,28 +884,6 @@ window.__E2E__ = {
     );
     assert.equal(setFieldsCountAfterEdit, 0, 'editing existing provider must not overwrite global default model');
 
-    // Switch to Plugins tab -> Forget button (`R20`)
-    await page.locator('button[role="tab"][data-settings-tab="plugins"]').click();
-    await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).waitFor();
-    await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).scrollIntoViewIfNeeded();
-    assert.ok(await page.locator('[data-action="close-settings"]').evaluate(el => {
-      const bounds = el.getBoundingClientRect();
-      return bounds.top >= 0 && bounds.bottom <= innerHeight;
-    }));
-    await page.getByRole('button', {name: locale === 'en' ? 'Next page' : '下一页'}).click();
-    await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor();
-    assert.equal(await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).count(), 0);
-    await page.getByRole('button', {name: locale === 'en' ? 'Previous page' : '上一页'}).click();
-    await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
-    const forgetBtn = page.locator('button[data-action="forget-workspace-plugin-ws_stale_disabled"]');
-    await forgetBtn.waitFor({ state: 'visible' });
-    await forgetBtn.click();
-    await page.waitForFunction(() =>
-      window.__E2E__.rpcLog.some(
-        c => c.path.includes('workspace-plugins/set-approval/1') && c.req.remove === true,
-      ),
-    );
-
     // Tab wrap trap + Escape close (`R14`)
     await page.evaluate(() => {
       const focusables = Array.from(
@@ -925,6 +904,8 @@ window.__E2E__ = {
       () => document.activeElement?.getAttribute('data-action') === 'open-settings',
     );
     assert.equal(restoredOpener, true, 'closing Settings must restore focus to opener button');
+
+    await checkPlugins(page, locale, false);
 
     // 5. R11: Composer scope `session` vs `default`
     await page.locator('[data-action="model-options"]').click();
@@ -1192,7 +1173,7 @@ async function checkAnswerActions(page, locale) {
   const rating = last.getByRole('button', { name: locale === 'en' ? 'Helpful' : '有帮助', exact: true });
   assert.equal(await rating.getAttribute('aria-pressed'), 'false');
   await rating.click();
-  const dialog = page.getByRole('dialog');
+  const dialog = page.locator('dialog.rsi-feedback');
   await dialog.getByRole('combobox').selectOption('task-result');
   await dialog.getByRole('textbox').fill('  Reviewed 界  ');
   if (process.env.RSI_WEB_REPORT) {
@@ -1237,4 +1218,59 @@ async function checkAnswerActions(page, locale) {
   await dialog.waitFor({state:'detached'});
   assert.equal(await page.evaluate(() => window.__E2E__.feedback.value.note), 'Keep this draft');
   await page.locator('textarea[name="prompt"]').focus();
+}
+
+async function checkPlugins(page, locale, compact) {
+    const prompt = page.locator('textarea[name="prompt"]');
+    const previousDraft = await prompt.inputValue();
+    await prompt.fill('Draft still on this page');
+    const opener = page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    const profileReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('profile-leaves/catalog')).length);
+    const reads = await profileReads();
+    await opener.click();
+    const main = page.getByRole('main', {name: locale === 'en' ? 'Plugins' : '插件', exact:true});
+    await main.waitFor();
+    assert(await main.getByRole('tab').evaluateAll(tabs =>
+      tabs.every(tab => document.getElementById(tab.getAttribute('aria-controls'))?.getAttribute('aria-labelledby') === tab.id)));
+    assert.equal(await page.locator('.rsi-session-item.is-active').count(), 0);
+    assert.equal(await prompt.isVisible(), false);
+    assert.equal(await main.locator('h1').evaluate(el => document.activeElement === el), true);
+    await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
+    if (process.env.RSI_WEB_REPORT) {
+      await mkdir(process.env.RSI_WEB_REPORT, {recursive:true});
+      await page.screenshot({ path: join(process.env.RSI_WEB_REPORT, `plugins-${locale}-${compact ? "touch" : "desktop"}.png`) });
+    }
+    await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).waitFor();
+    await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).scrollIntoViewIfNeeded();
+    assert.ok(await page.locator('[data-action="close-plugins"]').evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      return bounds.top >= 0 && bounds.bottom <= innerHeight;
+    }));
+    await page.getByRole('button', {name: locale === 'en' ? 'Next page' : '下一页'}).click();
+    await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor();
+    assert.equal(await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).count(), 0);
+    await page.getByRole('button', {name: locale === 'en' ? 'Previous page' : '上一页'}).click();
+    await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
+    const installed = page.getByRole('tab', {name: locale === 'en' ? 'Installed' : '已安装', exact:true});
+    await installed.press('ArrowRight');
+    const workspace = page.locator('[data-plugin-tab="workspace"]');
+    assert.equal(await workspace.getAttribute('aria-selected'), 'true');
+    assert.equal(await workspace.evaluate(el => document.activeElement === el), true);
+    const forgetBtn = page.locator('button[data-action="forget-workspace-plugin-ws_stale_disabled"]');
+    await forgetBtn.waitFor({ state: 'visible' });
+    await forgetBtn.click();
+    await page.waitForFunction(() =>
+      window.__E2E__.rpcLog.some(
+        c => c.path.includes('workspace-plugins/set-approval/1') && c.req.remove === true,
+      ),
+    );
+
+    assert.equal(await profileReads(), reads);
+    await workspace.press('End');
+    assert.equal(await page.locator('[data-plugin-tab="profile"]').getAttribute('aria-selected'), 'true');
+    await page.locator('[data-action="close-plugins"]').click();
+    assert.equal(await prompt.inputValue(), 'Draft still on this page');
+    assert.equal(await (compact ? prompt : opener).evaluate(el => document.activeElement === el), true);
+    await prompt.fill(previousDraft);
 }

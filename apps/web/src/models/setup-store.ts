@@ -136,7 +136,6 @@ export interface SetupModelState {
   defaultReasoningEffort: string | null;
   discoveryRequest: DiscoveryRequestWire | null;
   discoveredModels: DiscoveredModelWire[];
-  hostPluginPage: HostPluginPage | null;
   receipts: SetupReceipt[];
   lastDiagnostic: string | null;
 }
@@ -265,7 +264,6 @@ export class SetupController {
     defaultReasoningEffort: null,
     discoveryRequest: null,
     discoveredModels: [],
-    hostPluginPage: null,
     receipts: [],
     lastDiagnostic: null,
   });
@@ -402,16 +400,11 @@ export class SetupController {
     return access.allowed;
   }
 
-  async readHostPlugins(offset = 0): Promise<void> {
-    try {
-      const page = await this.mux.call<HostPluginPage>(
-        `/api/v2/${CONFIG_API}/configuration/plugins/3/read`,
-        { target: { kind: "host" }, offset, limit: HOST_PLUGIN_PAGE_SIZE },
-      );
-      this.store.setState(s => ({ ...s, hostPluginPage: page }));
-    } catch (error) {
-      this.store.setState(s => ({ ...s, hostPluginPage: null, lastDiagnostic: String(error) }));
-    }
+  readHostPlugins(offset = 0): Promise<HostPluginPage> {
+    return this.mux.call<HostPluginPage>(
+      `/api/v2/${CONFIG_API}/configuration/plugins/3/read`,
+      { target: { kind: "host" }, offset, limit: HOST_PLUGIN_PAGE_SIZE },
+    );
   }
 
   async refreshProviderSettings(): Promise<void> {

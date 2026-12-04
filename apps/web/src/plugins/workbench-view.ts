@@ -1,5 +1,6 @@
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountWorkspaceFiles } from "./workspace-files.ts";
+import { mountPluginWorkspace } from "./plugin-workspace.ts";
 import { openHistorySearch } from "./history-search.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
@@ -84,6 +85,12 @@ export function mountWorkbenchApp(
   const mainArea = doc.createElement("main");
   mainArea.className = "rsi-pane-main";
 
+  const pluginArea = doc.createElement("main");
+  pluginArea.className = "rsi-pane-main rsi-plugins";
+  pluginArea.setAttribute("aria-labelledby", "rsi-plugins-title");
+  pluginArea.hidden = true;
+  let disposePlugins: (() => void) | undefined;
+
   const rightAside = doc.createElement("aside");
   rightAside.id = "rsi-inspector";
   rightAside.className = "rsi-pane-right";
@@ -94,7 +101,7 @@ export function mountWorkbenchApp(
   settingsModal.hidden = true;
 
   const inspectorSize = createInspectorDivider(shell, rightAside);
-  shell.append(drawerScrim, leftAside, mainArea, inspectorSize.divider, rightAside, settingsModal);
+  shell.append(drawerScrim, leftAside, mainArea, pluginArea, inspectorSize.divider, rightAside, settingsModal);
   root.replaceChildren(shell);
 
   const topbar = doc.createElement("header");
@@ -389,9 +396,33 @@ export function mountWorkbenchApp(
     settingsDialog.open("models", true);
   });
 
+  function showConversation(focus = false) {
+    if (pluginArea.hidden) return;
+    disposePlugins?.();
+    disposePlugins = undefined;
+    pluginArea.hidden = true;
+    mainArea.hidden = false;
+    shell.classList.remove("is-managing-plugins");
+    renderLeftSidebar();
+    const opener = leftAside.querySelector<HTMLButtonElement>('[data-action="open-plugins"]');
+    if (focus) (leftAside.hidden ? promptInput : opener ?? promptInput).focus();
+  }
+  function openPlugins() {
+    if (!pluginArea.hidden) return;
+    mainArea.hidden = true;
+    pluginArea.hidden = false;
+    shell.classList.add("is-managing-plugins");
+    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
+    else renderLeftSidebar();
+    disposePlugins = mountPluginWorkspace(pluginArea, controller, () => showConversation(true));
+  }
+  function searchConversations() {
+    showConversation();
+    openHistorySearch(shell, controller);
+  }
   const renderDrawerScrim = () => {
     const dockState = dock.store.getSnapshot();
-    drawerScrim.hidden = !(dockState.isCompactViewport && (dockState.leftOpen || dockState.rightOpen));
+    drawerScrim.hidden = !(dockState.isCompactViewport && (dockState.leftOpen || (pluginArea.hidden && dockState.rightOpen)));
   };
 
   const navigationToggle = (expanded: boolean) => {
@@ -429,10 +460,20 @@ export function mountWorkbenchApp(
     newBtn.setAttribute("aria-label", t("nav.newSession"));
     newBtn.append(icon(doc, "plus"));
     newBtn.addEventListener("click", () => {
+      showConversation();
       if (controller.store.getSnapshot().activeWorkspaceId) void controller.createSession();
       else openWorkspacePicker(shell, controller, true);
     });
 
+    const pluginsBtn = doc.createElement("button");
+    pluginsBtn.type = "button";
+    pluginsBtn.className = "rsi-btn-ghost rsi-full";
+    pluginsBtn.dataset.action = "open-plugins";
+    pluginsBtn.title = t("nav.plugins");
+    pluginsBtn.setAttribute("aria-label", pluginsBtn.title);
+    if (!pluginArea.hidden) pluginsBtn.setAttribute("aria-current", "page");
+    pluginsBtn.append(icon(doc, "plugins"));
+    pluginsBtn.addEventListener("click", openPlugins);
     const settingsBtn = doc.createElement("button");
     const searchBtn = doc.createElement("button");
     searchBtn.type = "button";
@@ -441,7 +482,7 @@ export function mountWorkbenchApp(
     searchBtn.title = t("history.title");
     searchBtn.setAttribute("aria-label", searchBtn.title);
     searchBtn.append(icon(doc, "search"));
-    searchBtn.addEventListener("click", () => openHistorySearch(shell, controller));
+    searchBtn.addEventListener("click", searchConversations);
     settingsBtn.type = "button";
     settingsBtn.className = "rsi-btn-ghost rsi-full";
     settingsBtn.dataset.action = "open-settings";
@@ -453,10 +494,11 @@ export function mountWorkbenchApp(
       settingsDialog.open("models", true);
     });
     if (rail) {
-      leftAside.append(navigationToggle(false), newBtn, searchBtn, settingsBtn);
+      leftAside.append(navigationToggle(false), newBtn, pluginsBtn, searchBtn, settingsBtn);
       return;
     }
     newBtn.append(t("nav.newSession"));
+    pluginsBtn.append(t("nav.plugins"));
     settingsBtn.append(t("nav.settings"));
 
     const brandBar = doc.createElement("div");
@@ -522,10 +564,9 @@ export function mountWorkbenchApp(
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.dataset.sessionId = item.sessionId;
-        btn.className =
-          item.sessionId === state.activeSessionId
-            ? "rsi-session-item is-active"
-            : "rsi-session-item";
+        const current = pluginArea.hidden && item.sessionId === state.activeSessionId;
+        btn.className = current ? "rsi-session-item is-active" : "rsi-session-item";
+        if (current) btn.setAttribute("aria-current", "page");
         const titleSpan = doc.createElement("span");
         titleSpan.className = "rsi-session-title";
         titleSpan.textContent = item.title;
@@ -537,6 +578,7 @@ export function mountWorkbenchApp(
           btn.appendChild(badge);
         }
         btn.addEventListener("click", () => {
+          showConversation();
           void controller.selectSession(item.sessionId, item.headerKey ?? null);
           if (dock.store.getSnapshot().isCompactViewport) {
             dock.closeCompactDrawers();
@@ -579,7 +621,7 @@ export function mountWorkbenchApp(
     });
 
     footer.append(settingsBtn, logoutBtn);
-    leftAside.append(brandBar, workspaceActions, newBtn, listHeading, sessionContainer, footer);
+    leftAside.append(brandBar, newBtn, pluginsBtn, workspaceActions, listHeading, sessionContainer, footer);
   };
 
   const renderTopbar = () => {
@@ -1582,16 +1624,6 @@ export function mountWorkbenchApp(
         if (button) labelTerminalButton(button, next.terminalOpen);
       }
     }
-    if (
-      settingsDialog.isOpen &&
-      (next.writableProfiles !== prevModel.writableProfiles ||
-        next.selectedProfile !== prevModel.selectedProfile ||
-        next.profileLeaves !== prevModel.profileLeaves ||
-        next.workspacePlugins !== prevModel.workspacePlugins ||
-        next.workspacePluginsSupported !== prevModel.workspacePluginsSupported)
-    ) {
-      settingsDialog.rerender();
-    }
     prevModel = next;
   });
 
@@ -1676,7 +1708,7 @@ export function mountWorkbenchApp(
       id: "search-history",
       combo: "Mod+k",
       allowInInput: true,
-      handler: () => openHistorySearch(shell, controller),
+      handler: searchConversations,
     });
     shortcuts.register({
       id: "toggle-left",
@@ -1686,14 +1718,16 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "toggle-right",
       combo: "Mod+j",
-      handler: () => dock.toggleRight(),
+      handler: () => { if (pluginArea.hidden) dock.toggleRight(); },
     });
     shortcuts.register({
       id: "close-modal",
       combo: "Escape",
       allowInInput: true,
       handler: () => {
-        dock.closeCompactDrawers();
+        const state = dock.store.getSnapshot();
+        if (!pluginArea.hidden && !(state.isCompactViewport && state.leftOpen)) showConversation(true);
+        else dock.closeCompactDrawers();
       },
     });
     const onResize = () => {
@@ -1746,6 +1780,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      disposePlugins?.();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       filesPane?.dispose();
       sessionSurfacesView.dispose();

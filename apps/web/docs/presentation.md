@@ -132,12 +132,15 @@ queried) and ignored build/dependency directories (`node_modules`, `.git`,
 `target`).
 
 The composer reads selectable models, defaults and configuration access at startup.
-Opening Models & Access reads provider deployments and credential status. Opening
-Plugins & Host Profile reads the profile catalog, workspace plugins and paginated
-Host inventory. Appearance uses local preferences.
+Opening Models & Access reads provider deployments and credential status.
+Plugins opens a main-panel workspace from the sidebar or rail. Its Installed
+view pages through Host inventory. Workspace shows the selected workspace's
+plugin declarations and approval controls. Host profile loads the editable
+profile and its leaves when selected. Returning to the conversation preserves
+its draft and open inspector. Appearance uses local preferences.
 The settings header and tab controls stay visible while the selected panel scrolls.
 
-The Settings dialog (`Models & Access`, `Appearance`, and `Plugins & Host Profile`)
+The Settings dialog (`Models & Access` and `Appearance`)
 drives revision-fenced [Configuration](../../../crates/rsi/configuration-api/README.md),
 [Settings](../../../crates/rsi-settings/api/README.md), and paginated `models/list/1`
 operations: credential writes wipe password inputs immediately before awaiting

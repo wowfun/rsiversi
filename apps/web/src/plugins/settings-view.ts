@@ -2,7 +2,6 @@ import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { setThemePreference, themeStore, type ThemePreference } from "../kernel/theme.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
-  HOST_PLUGIN_PAGE_SIZE,
   PROVIDER_OWNER_BY_KIND,
   buildNewProviderDefinition,
   credentialMapKey,
@@ -17,7 +16,7 @@ import {
   type ProviderKind,
 } from "../models/setup-store.ts";
 
-export type SettingsTabId = "models" | "appearance" | "plugins";
+export type SettingsTabId = "models" | "appearance";
 
 interface ModelRowDraft {
   id: string;
@@ -127,11 +126,6 @@ export function createSettingsDialogController(
   let activeTab: SettingsTabId = "models";
   function refreshTab(tab: SettingsTabId) {
     if (tab === "models") void controller.setup.refreshProviderSettings();
-    if (tab === "plugins") {
-      void controller.setup.readHostPlugins();
-      void controller.loadProfileCatalog();
-      void controller.refreshWorkspacePlugins();
-    }
   }
   let editorOpen = false;
   let editorAutoOpenedOnce = false;
@@ -1021,227 +1015,6 @@ export function createSettingsDialogController(
     );
   };
 
-  const renderPluginsTab = (panel: HTMLElement) => {
-    const wbSnap = controller.store.getSnapshot();
-    const setupSnap = controller.setup.store.getSnapshot();
-
-    const wsCard = doc.createElement("div");
-    wsCard.className = "rsi-card";
-    wsCard.dataset.section = "workspace-plugins";
-    const wsHeader = doc.createElement("div");
-    wsHeader.className = "rsi-card-header";
-    const wsHeading = doc.createElement("strong");
-    wsHeading.textContent = t("settings.plugins.workspaceHeading");
-    const rescanBtn = doc.createElement("button");
-    rescanBtn.type = "button";
-    rescanBtn.className = "rsi-btn";
-    rescanBtn.dataset.action = "rescan-workspace-plugins";
-    rescanBtn.textContent = t("settings.plugins.rescan");
-    rescanBtn.addEventListener("click", () => {
-      void controller.refreshWorkspacePlugins();
-    });
-    wsHeader.append(wsHeading, rescanBtn);
-    wsCard.appendChild(wsHeader);
-
-    if (!wbSnap.workspacePluginsSupported) {
-      const note = doc.createElement("p");
-      note.className = "rsi-muted-note";
-      note.textContent = t("settings.plugins.unsupportedLocation");
-      wsCard.appendChild(note);
-    } else if (wbSnap.workspacePlugins.length === 0) {
-      const empty = doc.createElement("p");
-      empty.className = "rsi-muted-note";
-      empty.textContent = t("settings.plugins.empty");
-      wsCard.appendChild(empty);
-    } else {
-      for (const wp of wbSnap.workspacePlugins) {
-        const row = doc.createElement("div");
-        row.className = "rsi-card-header";
-        row.dataset.workspacePluginId = wp.plugin_id;
-
-        const meta = doc.createElement("div");
-        meta.className = "rsi-composer-group";
-        const nameEl = doc.createElement("strong");
-        nameEl.textContent = `${wp.title} (${wp.plugin_id})`;
-        const kindBadge = doc.createElement("span");
-        kindBadge.className = "rsi-surface-badge";
-        kindBadge.textContent = wp.kind;
-        const statusPill = doc.createElement("span");
-        statusPill.className = wp.approval_state === "approved" ? "rsi-pill is-ok" : "rsi-pill";
-        statusPill.textContent = wp.approval_state;
-        meta.append(nameEl, kindBadge, statusPill);
-        if (wp.content_sha256) {
-          const shaBadge = doc.createElement("span");
-          shaBadge.className = "rsi-surface-badge";
-          shaBadge.textContent = `sha256:${wp.content_sha256.slice(0, 12)}`;
-          shaBadge.title = wp.content_sha256;
-          meta.appendChild(shaBadge);
-        }
-        if (wp.declared_capabilities && wp.declared_capabilities.length > 0) {
-          const capBadge = doc.createElement("span");
-          capBadge.className = "rsi-surface-badge";
-          capBadge.textContent = wp.declared_capabilities.join(", ");
-          meta.appendChild(capBadge);
-        }
-
-        const actions = doc.createElement("div");
-        actions.className = "rsi-composer-group";
-        if (setupSnap.allowed && wp.content_sha256 && wp.approval_state !== "invalid") {
-          const sha = wp.content_sha256;
-          if (wp.approval_state === "approval_required") {
-            const approveBtn = doc.createElement("button");
-            approveBtn.type = "button";
-            approveBtn.className = "rsi-btn rsi-btn-primary";
-            approveBtn.dataset.action = `approve-workspace-plugin-${wp.plugin_id}`;
-            approveBtn.textContent = t("settings.plugins.approve");
-            approveBtn.addEventListener("click", () => {
-              void controller.setWorkspacePluginApproval(wp.plugin_id, sha, true);
-            });
-            actions.appendChild(approveBtn);
-          } else if (wp.approval_state === "approved") {
-            const disableBtn = doc.createElement("button");
-            disableBtn.type = "button";
-            disableBtn.className = "rsi-btn";
-            disableBtn.dataset.action = `disable-workspace-plugin-${wp.plugin_id}`;
-            disableBtn.textContent = t("settings.plugins.disable");
-            disableBtn.addEventListener("click", () => {
-              void controller.setWorkspacePluginApproval(wp.plugin_id, sha, false);
-            });
-            actions.appendChild(disableBtn);
-          } else if (wp.approval_state === "disabled") {
-            const enableBtn = doc.createElement("button");
-            enableBtn.type = "button";
-            enableBtn.className = "rsi-btn rsi-btn-primary";
-            enableBtn.dataset.action = `enable-workspace-plugin-${wp.plugin_id}`;
-            enableBtn.textContent = t("settings.plugins.enable");
-            enableBtn.addEventListener("click", () => {
-              void controller.setWorkspacePluginApproval(wp.plugin_id, sha, true);
-            });
-            actions.appendChild(enableBtn);
-          }
-        }
-        if (
-          setupSnap.allowed &&
-          (wp.approval_state === "disabled" || wp.approval_state === "invalid")
-        ) {
-          const forgetBtn = doc.createElement("button");
-          forgetBtn.type = "button";
-          forgetBtn.className = "rsi-btn-ghost";
-          forgetBtn.dataset.action = `forget-workspace-plugin-${wp.plugin_id}`;
-          forgetBtn.textContent = t("settings.plugins.forget");
-          forgetBtn.addEventListener("click", () => {
-            void controller.forgetWorkspacePlugin(wp.plugin_id);
-          });
-          actions.appendChild(forgetBtn);
-        }
-
-        row.append(meta, actions);
-        wsCard.appendChild(row);
-        if (wp.diagnostic) {
-          const diag = doc.createElement("div");
-          diag.className = "rsi-muted-note";
-          diag.textContent = wp.diagnostic;
-          wsCard.appendChild(diag);
-        }
-      }
-    }
-    panel.appendChild(wsCard);
-
-    const leafCheckboxes = new Map<string, HTMLInputElement>();
-    if (wbSnap.writableProfiles.length === 0 || !wbSnap.selectedProfile) {
-      const note = doc.createElement("p");
-      note.className = "rsi-muted-note";
-      note.textContent = t("settings.noProfile");
-      panel.appendChild(note);
-    } else {
-      const profileSelect = doc.createElement("select");
-      profileSelect.className = "rsi-select";
-      for (const prof of wbSnap.writableProfiles) {
-        const opt = doc.createElement("option");
-        opt.value = prof;
-        opt.textContent = prof;
-        opt.selected = prof === wbSnap.selectedProfile;
-        profileSelect.appendChild(opt);
-      }
-      profileSelect.addEventListener("change", () => {
-        void controller.loadProfileCatalog(profileSelect.value);
-      });
-      panel.appendChild(makeField(doc, "rsi-setting-profile", t("settings.profile"), profileSelect));
-
-      for (const leaf of wbSnap.profileLeaves) {
-        const row = doc.createElement("label");
-        row.className = "rsi-leaf-toggle";
-        const cb = doc.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = leaf.enabled;
-        cb.disabled = leaf.enabled ? !leaf.canDisable : !leaf.canEnable;
-        leafCheckboxes.set(leaf.leaf, cb);
-        const span = doc.createElement("span");
-        span.textContent = `${t("settings.leafEnable", { leaf: leaf.leaf })} (${leaf.plugin})`;
-        row.append(cb, span);
-        panel.appendChild(row);
-      }
-
-      if (leafCheckboxes.size > 0) {
-        const applyRow = doc.createElement("div");
-        applyRow.className = "rsi-modal-actions";
-        const saveLeavesBtn = doc.createElement("button");
-        saveLeavesBtn.type = "button";
-        saveLeavesBtn.className = "rsi-btn rsi-btn-primary";
-        saveLeavesBtn.dataset.action = "apply-profile-leaves";
-        saveLeavesBtn.textContent = t("settings.save");
-        saveLeavesBtn.addEventListener("click", () => {
-          const desired: Record<string, boolean> = {};
-          for (const [leaf, cb] of leafCheckboxes) {
-            desired[leaf] = cb.checked;
-          }
-          void controller.applyProfileLeafToggles(desired);
-        });
-        applyRow.appendChild(saveLeavesBtn);
-        panel.appendChild(applyRow);
-      }
-    }
-
-    const page = setupSnap.hostPluginPage;
-    if (page && page.total > 0) {
-      const card = doc.createElement("div");
-      card.className = "rsi-card";
-      card.dataset.section = "host-plugins";
-      card.dataset.offset = String(page.offset);
-      const heading = doc.createElement("strong");
-      heading.textContent = `${t("settings.plugins.hostInventory")} (${page.total})`;
-      card.appendChild(heading);
-
-      for (const row of page.plugins) {
-        const line = doc.createElement("div");
-        line.className = "rsi-card-header";
-        const label = doc.createElement("span");
-        const plugin = row.desired_plugin ?? row.observed?.plugin;
-        label.textContent = plugin && plugin !== row.instance ? `${row.instance} (${plugin})` : row.instance;
-        const statePill = doc.createElement("span");
-        const state = row.observed?.state ?? (row.enabled ? "unobserved" : "disabled");
-        statePill.className = state === "active" ? "rsi-pill is-ok" : "rsi-pill";
-        statePill.textContent = t(`plugin.state.${state}`);
-        line.append(label, statePill);
-        card.appendChild(line);
-      }
-      const pagination = doc.createElement("div");
-      pagination.className = "rsi-modal-actions";
-      const turnPage = (label: string, offset: number) => {
-        const button = doc.createElement("button");
-        button.type = "button";
-        button.className = "rsi-btn-ghost";
-        button.textContent = t(label);
-        button.addEventListener("click", () => void controller.setup.readHostPlugins(offset));
-        pagination.append(button);
-      };
-      if (page.offset) turnPage("page.previous", Math.max(0, page.offset - HOST_PLUGIN_PAGE_SIZE));
-      if (page.next_offset !== null) turnPage("page.next", page.next_offset);
-      if (pagination.childElementCount) card.append(pagination);
-      wsCard.after(card);
-    }
-  };
-
   const rerender = (autoFocus = false) => {
     if (!openState) return;
     backdropEl.hidden = false;
@@ -1306,7 +1079,6 @@ export function createSettingsDialogController(
     for (const [id, key] of [
       ["models", "settings.tab.models"],
       ["appearance", "settings.tab.appearance"],
-      ["plugins", "settings.tab.plugins"],
     ] as const) {
       const tabBtn = doc.createElement("button");
       tabBtn.type = "button";
@@ -1328,10 +1100,8 @@ export function createSettingsDialogController(
     panelEl.replaceChildren();
     if (activeTab === "models") {
       renderModelsTab(panelEl);
-    } else if (activeTab === "appearance") {
-      renderAppearanceTab(panelEl);
     } else {
-      renderPluginsTab(panelEl);
+      renderAppearanceTab(panelEl);
     }
 
     if (autoFocus) {
