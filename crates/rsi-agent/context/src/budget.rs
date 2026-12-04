@@ -47,17 +47,23 @@ impl ContextBudget {
     }
     /// Reserves before allocation; never queues behind a parked claim.
     pub fn reserve(&self, bytes: usize) -> Result<ContextCredit> {
+        if bytes != 0 {
+            self.acquire(bytes)?;
+        }
+        Ok(ContextCredit {
+            budget: self.clone(),
+            bytes,
+        })
+    }
+    fn acquire(&self, bytes: usize) -> Result<()> {
         self.0
             .used
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes)
                     .filter(|next| *next <= self.0.maximum)
             })
-            .map_err(|_| ContextError::Capacity)?;
-        Ok(ContextCredit {
-            budget: self.clone(),
-            bytes,
-        })
+            .map(|_| ())
+            .map_err(|_| ContextError::Capacity)
     }
     /// Transfers exact-length checkpoint admission into the actual Store job.
     pub fn checkpoint_read(&self) -> ByteAdmission {
@@ -82,10 +88,8 @@ impl ContextCredit {
     /// Admits growth before allocation, or releases excess credit after replacement.
     pub fn resize(&mut self, bytes: usize) -> Result<()> {
         if bytes > self.bytes {
-            let mut additional = self.budget.reserve(bytes - self.bytes)?;
-            // Transfer the charged delta to this credit without releasing it on drop.
-            additional.bytes = 0;
-        } else {
+            self.budget.acquire(bytes - self.bytes)?;
+        } else if bytes < self.bytes {
             self.budget
                 .0
                 .used
@@ -97,7 +101,9 @@ impl ContextCredit {
 }
 impl Drop for ContextCredit {
     fn drop(&mut self) {
-        self.budget.0.used.fetch_sub(self.bytes, Ordering::AcqRel);
+        if self.bytes != 0 {
+            self.budget.0.used.fetch_sub(self.bytes, Ordering::AcqRel);
+        }
     }
 }
 /// Shared Local resource authority inherited by Agent scopes.
@@ -196,6 +202,22 @@ mod tests {
         drop(parked);
         assert_eq!(budget.used(), 0);
         assert!(ContextBudget::new(0).is_err());
+    }
+
+    #[test]
+    fn empty_and_unchanged_credits_succeed_in_a_full_pool() {
+        let budget = ContextBudget::new(1).unwrap();
+        let mut held = budget.reserve(1).unwrap();
+        let mut empty = budget.reserve(0).unwrap();
+        empty.resize(0).unwrap();
+        held.resize(1).unwrap();
+        assert!(matches!(empty.resize(1), Err(ContextError::Capacity)));
+        held.resize(0).unwrap();
+        empty.resize(1).unwrap();
+        drop(held);
+        assert_eq!(budget.used(), 1);
+        drop(empty);
+        assert_eq!(budget.used(), 0);
     }
 
     #[test]

@@ -436,6 +436,8 @@ credit. A caller making an explicit deep copy admits that copy independently.
 This accounts defined resources rather than RSS or allocator overhead; provider
 private media/wire allocations and SQLite pages have their own limits.
 
+The shared pool charges the byte difference when a credit grows or shrinks.
+An empty credit and a resize to the current weight leave the pool untouched.
 The limit accounts retained state and temporary work together. Fact admission
 covers the old state, staged replacement and escaping overhead; projections cover
 copied messages and normalization, and restore covers encoded input plus decoded
