@@ -107,7 +107,7 @@ fn restored_provider_position_must_match_the_envelope_before_replacing_state() {
         wrong_restore_position: true,
     });
     let mut state = ModelContextState::open(
-        provider,
+        provider.clone(),
         header("system"),
         ContextLimits::default(),
         rsi_agent_context::ContextBudget::default(),
@@ -118,7 +118,11 @@ fn restored_provider_position_must_match_the_envelope_before_replacing_state() {
         .unwrap();
     let position = state.position();
     let checkpoint = state.checkpoint().unwrap();
+    assert!(state.restore_if(&checkpoint, |p| p != position).is_err());
+    assert_eq!(provider.opened.load(Ordering::SeqCst), 1);
+    assert_eq!(state.position(), position);
     assert!(state.restore(&checkpoint).is_err());
+    assert_eq!(provider.opened.load(Ordering::SeqCst), 2);
     assert_eq!(state.position(), position);
 }
 
@@ -296,7 +300,9 @@ fn selected_builder_matches_fold_and_restores_only_its_bound_cache() {
         rsi_agent_context::ContextBudget::default(),
     )
     .unwrap();
+    let header_id = restored.header().session_id().as_str().as_ptr();
     restored.restore(&checkpoint).unwrap();
+    assert_eq!(restored.header().session_id().as_str().as_ptr(), header_id);
     assert_eq!(restored.position(), state.position());
     assert_eq!(
         restored
@@ -500,6 +506,14 @@ fn shared_context_pressure_precedes_copy_and_keeps_parked_state_and_restore_sour
 #[test]
 fn checkpoint_restore_needs_headroom_beyond_read_and_decode_and_preserves_old_state() {
     let budget = rsi_agent_context::ContextBudget::new(1024 * 1024).unwrap();
+    let history = complete_facts();
+    let mut provider = ContextFold::new(
+        header("system"),
+        rsi_agent_context::ContextBudget::default(),
+    )
+    .unwrap();
+    provider.apply(&history).unwrap();
+    let decode_bytes = 3 * provider.checkpoint_bytes().unwrap().len();
     let mut state = ModelContextState::open(
         Arc::new(DefaultContextBuilder::default()),
         header("system"),
@@ -507,9 +521,7 @@ fn checkpoint_restore_needs_headroom_beyond_read_and_decode_and_preserves_old_st
         budget.clone(),
     )
     .unwrap();
-    state
-        .ingest(ContextPage::Canonical(&complete_facts()))
-        .unwrap();
+    state.ingest(ContextPage::Canonical(&history)).unwrap();
     let checkpoint = state.checkpoint().unwrap();
     let read = budget
         .checkpoint_read()
@@ -520,14 +532,16 @@ fn checkpoint_restore_needs_headroom_beyond_read_and_decode_and_preserves_old_st
     drop(checkpoint);
     let retained = budget.used();
     let position = state.position();
-    let held = budget
-        .reserve(budget.maximum() - retained - 3 * read.len())
+    let mut held = budget
+        .reserve(budget.maximum() - retained - decode_bytes)
         .unwrap();
     assert!(matches!(state.restore(&read), Err(ContextError::Capacity)));
     assert_eq!(state.position(), position);
     assert_eq!(budget.used(), retained + held.bytes());
-    drop(held);
+    held.resize(budget.maximum() - retained - 3 * read.len())
+        .unwrap();
     state.restore(&read).unwrap();
+    drop(held);
     assert_eq!(state.position(), position);
     assert_eq!(
         budget.used(),

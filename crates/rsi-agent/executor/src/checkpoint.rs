@@ -295,11 +295,10 @@ async fn rebuild_context_checkpoint(
         .await
         .map_err(|error| turn_outcome(&error))?;
     let cached_through = if let Some(checkpoint) = checkpoint
-        && let Some(restored) = checkpoint
-            .restore_for(&fold)
+        && checkpoint
+            .restore_into(&mut fold)
             .map_err(|error| context_outcome(&error))?
     {
-        fold = restored;
         checkpoint.through_seq
     } else {
         0

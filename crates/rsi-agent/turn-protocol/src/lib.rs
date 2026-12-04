@@ -1716,22 +1716,20 @@ pub struct ContextCheckpoint {
 impl ContextCheckpoint {
     /// Restore a matching durable prefix. Invalid caches fall back to replay,
     /// while memory pressure is propagated to avoid a second materialization.
-    pub fn restore_for(
+    pub fn restore_into(
         &self,
-        state: &rsi_agent_context::ModelContextState,
-    ) -> rsi_agent_context::Result<Option<rsi_agent_context::ModelContextState>> {
+        state: &mut rsi_agent_context::ModelContextState,
+    ) -> rsi_agent_context::Result<bool> {
         if state.header_fingerprint() != self.header_fingerprint {
-            return Ok(None);
+            return Ok(false);
         }
-        match state.restored(&self.bytes) {
-            Ok(restored) => {
-                let position = restored.position();
-                Ok((position.through_seq == self.through_seq
-                    && position.fact_prefix_sha256() == self.fact_prefix_sha256)
-                    .then_some(restored))
-            }
+        match state.restore_if(&self.bytes, |position| {
+            position.through_seq == self.through_seq
+                && position.fact_prefix_sha256() == self.fact_prefix_sha256
+        }) {
+            Ok(()) => Ok(true),
             Err(error @ rsi_agent_context::ContextError::Capacity) => Err(error),
-            Err(_) => Ok(None),
+            Err(_) => Ok(false),
         }
     }
 }

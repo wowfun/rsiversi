@@ -176,17 +176,17 @@ impl IdleCompaction for Idle {
         };
         if let Some(checkpoint) = checkpoint
             && checkpoint.through_seq <= self.through
-            && let Some(mut restored) = checkpoint.restore_for(&fold).map_err(context_error)?
+            && checkpoint.restore_into(&mut fold).map_err(context_error)?
         {
             self.replay(
-                &mut restored,
+                &mut fold,
                 session,
                 checkpoint.through_seq,
                 self.through,
                 false,
             )
             .await?;
-            return Ok(restored);
+            return Ok(fold);
         }
         if self.header.history_origin().is_some() {
             let intervals = fork_history::capture(&self.kernel.inner, &self.header).await?;

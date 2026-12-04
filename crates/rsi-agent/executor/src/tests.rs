@@ -1112,14 +1112,25 @@ async fn checkpoint_writer_drains_a_coalesced_request_after_close() {
     );
     let repaired = writes.last().unwrap();
     assert_eq!(repaired.through_seq, 3);
-    let empty = ModelContextState::open(
+    let budget = rsi_agent_context::ContextBudget::new(1024 * 1024).unwrap();
+    let mut restored = ModelContextState::open(
         context_pin().context_builder(),
         claim.header().clone(),
         ContextLimits::default(),
-        rsi_agent_context::ContextBudget::default(),
+        budget.clone(),
     )
     .unwrap();
-    let mut restored = repaired.restore_for(&empty).unwrap().unwrap();
+    let pressure = budget.reserve(budget.maximum() - budget.used()).unwrap();
+    let mut mismatched = repaired.clone();
+    mismatched.fact_prefix_sha256 = "0".repeat(64);
+    assert!(!mismatched.restore_into(&mut restored).unwrap());
+    assert!(matches!(
+        repaired.restore_into(&mut restored),
+        Err(rsi_agent_context::ContextError::Capacity)
+    ));
+    assert_eq!(restored.position().through_seq, 0);
+    drop(pressure);
+    assert!(repaired.restore_into(&mut restored).unwrap());
     assert_eq!(restored.position().through_seq, 3);
     let has_queued_input = |state: &mut ModelContextState| {
         serde_json::to_string(

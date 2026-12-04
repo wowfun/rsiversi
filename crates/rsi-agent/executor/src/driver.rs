@@ -2589,11 +2589,10 @@ impl Driver {
         if let Some(checkpoint) = checkpoint
             && checkpoint.through_seq < claim.accepted_seq()
             && checkpoint.through_seq <= claim.live_seq()
-            && let Some(restored) = checkpoint
-                .restore_for(fold)
+            && checkpoint
+                .restore_into(fold)
                 .map_err(|error| context_failure("context.restore", &error))?
         {
-            *fold = restored;
             cursor = checkpoint.through_seq;
             restored_checkpoint = true;
         }

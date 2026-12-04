@@ -495,12 +495,45 @@ impl ModelContextState {
 
     /// Restores a matching cache; any rejection preserves the current cursor.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<()> {
-        *self = self.restored(bytes)?;
+        self.restore_if(bytes, |_| true)
+    }
+
+    /// Checks the envelope position before opening a replacement provider cursor.
+    pub fn restore_if(
+        &mut self,
+        bytes: &[u8],
+        accepts: impl FnOnce(ContextPosition) -> bool,
+    ) -> Result<()> {
+        let (cursor, pending) = self.checkpoint_cursor(bytes, accepts)?;
+        self.cursor = cursor;
+        self.pending = pending;
+        self.inherited_source = None;
         Ok(())
     }
 
-    /// Opens a matching cached state for independent Store-metadata adjudication.
+    /// Opens an independent state at the checkpoint while retaining this cursor.
     pub fn restored(&self, bytes: &[u8]) -> Result<Self> {
+        let (cursor, pending) = self.checkpoint_cursor(bytes, |_| true)?;
+        let header_credit = self.budget.reserve(crate::budget::weight(&self.header)?)?;
+        Ok(Self {
+            builder: self.builder.clone(),
+            identity: self.identity.clone(),
+            header: self.header.clone(),
+            header_fingerprint: self.header_fingerprint.clone(),
+            limits: self.limits,
+            budget: self.budget.clone(),
+            _header_credit: header_credit,
+            cursor,
+            pending,
+            inherited_source: None,
+        })
+    }
+
+    fn checkpoint_cursor(
+        &self,
+        bytes: &[u8],
+        accepts: impl FnOnce(ContextPosition) -> bool,
+    ) -> Result<(Box<dyn ModelContextCursor>, crate::tool_context::Pending)> {
         if bytes.len() > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
             return Err(invalid("context checkpoint exceeds its byte bound"));
         }
@@ -531,6 +564,7 @@ impl ModelContextState {
             || metadata.header_fingerprint != self.header_fingerprint
             || metadata.limits != self.limits
             || metadata.position.through_seq == 0
+            || !accepts(metadata.position)
         {
             return Err(invalid(
                 "context checkpoint builder, header, limits, or position mismatch",
@@ -544,7 +578,6 @@ impl ModelContextState {
             )
             .ok_or_else(|| invalid("invalid pending tool context frame"))?;
         let pending = crate::tool_context::Pending::restore(pending, &self.budget)?;
-        let header_credit = self.budget.reserve(crate::budget::weight(&self.header)?)?;
         let cursor = self.builder.open(ContextInit {
             identity: &self.identity,
             header: self.header.clone(),
@@ -555,18 +588,7 @@ impl ModelContextState {
         if cursor.position() != metadata.position {
             return Err(invalid("restored cursor differs from checkpoint position"));
         }
-        Ok(Self {
-            builder: self.builder.clone(),
-            identity: self.identity.clone(),
-            header: self.header.clone(),
-            header_fingerprint: self.header_fingerprint.clone(),
-            limits: self.limits,
-            budget: self.budget.clone(),
-            _header_credit: header_credit,
-            cursor,
-            pending,
-            inherited_source: None,
-        })
+        Ok((cursor, pending))
     }
 }
 

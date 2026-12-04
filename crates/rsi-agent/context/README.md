@@ -346,7 +346,10 @@ Header decoding and checkpoint/builder admission retain their own validation.
 `ModelContextState` stores one optional checkpoint per Session. Its envelope
 frames the builder identity, Header fingerprint, limits, cursor position, pending
 tool context and provider payload. Restore checks the metadata against the
-current Session and requires the restored cursor to agree with that position.
+current Session and the caller's expected position before decoding pending tool
+context or opening the provider. The provider cursor must report the same
+position before it replaces the current cursor. Replacement retains the
+existing builder and immutable Header.
 Providers own their payload schema. Private encoding revisions preserve the
 semantic identity recorded in compaction Facts. A rejected cache leaves the
 current cursor intact and permits rebuilding from canonical Facts.
@@ -464,8 +467,8 @@ temporarily raises the fold's credit to `3S + 8F`; a projection/request adds
 `4S + O` while retaining the fold,
 so it needs at least `5S + O` in an otherwise empty shared pool. Restore reserves
 `3C` for decoding in addition to the still-owned read buffer, existing cursor
-and newly opened fold. Replacement retains both wrapper Header copies until
-the new cursor is accepted. At the 64 MiB checkpoint bound, the read buffer and
+and newly opened fold. Independent states each own their wrapper Header.
+At the 64 MiB checkpoint bound, the read buffer and
 decode workspace alone need 256 MiB; simultaneous old/new cursor and Header
 credits reduce concurrency further. Capacity refusal leaves the prior cursor
 intact. A planned summary request holds credit for both its request and plan.
