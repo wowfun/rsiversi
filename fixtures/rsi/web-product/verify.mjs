@@ -62,8 +62,17 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     page.on('pageerror', error => errors.push(error.message));
 
     const receipt = service.register(`${name} product browser`);
+    const localBootstrapRequests = [];
+    const recordBootstrap = request => {
+      if (new URL(request.url()).pathname === '/api/v2/browser-bootstrap') localBootstrapRequests.push(request.method());
+    };
+    page.on('request', recordBootstrap);
     await connectWithDeviceReceipt(page, service.origin, receipt);
     assert.equal((await context.cookies())[0]?.httpOnly, true);
+    await page.goto(service.origin);
+    await waitForWorkbench(page);
+    page.off('request', recordBootstrap);
+    assert.deepEqual(localBootstrapRequests, [], 'HTTPS browsers must skip the local ticket endpoint');
 
     // Register workspace on the Host, then reload so the mounted workbench loads it through `workspace/list`.
     const ws = await registerWorkspace(page, service.workspace);

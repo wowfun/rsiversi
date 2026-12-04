@@ -61,6 +61,14 @@ async function probeDocumentCookie() {
   return res.ok;
 }
 
+async function openConfiguredSession() {
+  if (await probeDocumentCookie()) {
+    enterWorkbench();
+  } else {
+    revealLogin("Connect this browser to RSIversi.");
+  }
+}
+
 function parseReceipt(raw) {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -160,7 +168,13 @@ loginForm?.addEventListener("submit", async ev => {
 });
 
 try {
-  if (ticket) {
+  if (location.protocol === "https:") {
+    if (ticket) {
+      revealLogin("Sign in to continue.", "Use a device receipt to connect to this HTTPS listener.");
+    } else {
+      await openConfiguredSession();
+    }
+  } else if (ticket) {
     const res = await fetch("/api/v2/browser-bootstrap", {
       method: "POST",
       credentials: "same-origin",
@@ -199,11 +213,7 @@ try {
     if (bootstrap.ok) {
       enterWorkbench();
     } else if (bootstrap.status === 404) {
-      if (await probeDocumentCookie()) {
-        enterWorkbench();
-      } else {
-        revealLogin("Connect this browser to RSIversi.");
-      }
+      await openConfiguredSession();
     } else if (bootstrap.status === 401) {
       revealLogin(
         "No active local launch session.",

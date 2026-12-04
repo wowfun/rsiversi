@@ -25,10 +25,11 @@ At launch, `app.js` strips any one-use `#rsi-launch=` fragment from the URL via
 `x-rsi-csrf: 1` to establish the same-origin HttpOnly device session cookie,
 navigating via `location.replace` to `/document/`. If a local launch ticket is
 expired or already redeemed, the launcher presents actionable guidance to obtain
-a fresh link with `rsi web` or continue with an existing session. On configured
-`rsi serve --assets` listeners without loopback ticket bootstrap, the launcher
-verifies an existing device cookie or accepts a device registration receipt via
-`POST /api/v2/login` before entering `/document/`.
+a fresh link with `rsi web` or continue with an existing session. On HTTPS
+the launcher checks the device cookie directly with `HEAD /document/` or
+accepts a device registration receipt via `POST /api/v2/login`. Local launch
+tickets are exchanged only on the HTTP loopback listener. A configured
+development HTTP listener without ticket bootstrap also accepts device receipts.
 
 Inside `/document/`, the workbench connects directly to
 [Serve](../../serve/README.md) over native `/api/v2/*` HTTP operations and
