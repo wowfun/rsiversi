@@ -42,6 +42,23 @@ try {
           }
           const language = await page.locator('html').getAttribute('lang');
           assert.equal(language.split('-')[0], locale.split('-')[0]);
+          if (locale === 'zh-CN' && !views.some(view => view.locale === locale)) {
+            const distinctGlyphs = await composer.evaluate(async element => {
+              await document.fonts.ready;
+              const canvas = document.createElement('canvas');
+              canvas.width = canvas.height = 48;
+              const context = canvas.getContext('2d', { willReadFrequently: true });
+              context.font = '32px ' + getComputedStyle(element).fontFamily;
+              function draw(glyph) {
+                context.clearRect(0, 0, 48, 48);
+                context.fillText(glyph, 2, 36);
+                return context.getImageData(0, 0, 48, 48).data;
+              }
+              const first = draw('工');
+              return draw('作').some((channel, i) => channel !== first[i]);
+            });
+            assert.ok(distinctGlyphs, 'Chinese glyphs look identical in the composer font. Install a Simplified Chinese font.');
+          }
           for (const theme of ['light', 'dark']) {
             await page.emulateMedia({ colorScheme: theme });
             await page.waitForFunction(({ native, theme }) => {

@@ -43,6 +43,8 @@ Use `--shell-visual --binary PATH --assets DIRECTORY` with Python Pillow to
 compare the idle workbench in both products. The runner captures English and
 Chinese at 1440×900 and 390×844, each at 1× and 2× density in light and dark
 themes. Each pair uses the same Chromium executable and reduced motion. The
+browser must render distinct Chinese glyphs in the composer's font. Install a
+Simplified Chinese system font when running on a minimal Linux image. The
 report counts pixels with any RGB difference outside the visible logo and
 wordmark bounds. Every pair must be at or below 5%. Use `--screenshots DIR`
 to retain the original captures.
