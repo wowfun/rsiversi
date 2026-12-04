@@ -43,7 +43,9 @@ Use `--session-storage --binary PATH --assets DIRECTORY` to measure 45
 submitted prompts in each product. Both browsers use the same prompt and
 reply text and local streaming providers. The report records requests,
 allocated file bytes before and after typing an unsent draft, live and
-stopped storage, and the native SQLite columns after clean shutdown.
+stopped storage, and the native SQLite columns after clean shutdown. The native
+turn loop also reports submit calls and subsequent attachment reads through
+the last settled answer.
 The native fixture also opens an explicit shared blank. The reference
 starts in its default workspace. Native state and reference session storage
 are reported separately from each product's managed home total. The

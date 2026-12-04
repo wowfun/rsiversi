@@ -10,6 +10,7 @@ import { fixtureReply, startService } from '../web-product/service.mjs';
 import { connectWithDeviceReceipt, launchBrowserOptions, protocols, readSessionHistory,
   registerWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { launchShell } from './shell-process.mjs';
+import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
@@ -71,6 +72,19 @@ async function nativeCorpus(page) {
   const service = await startService({ binary, assets, report, foregroundHost: true });
   const root = dirname(service.workspace);
   let finished = false;
+  let measuring = true;
+  const turnCalls = { submits: 0, attachment_reads: 0 };
+  function observe(path) {
+    if (!measuring) return;
+    if (path.endsWith('/session/submit/7/mutation')) turnCalls.submits++;
+    if (turnCalls.submits && path.endsWith('/session/attach/9/read')) turnCalls.attachment_reads++;
+  }
+  page.on('request', request => observe(new URL(request.url()).pathname));
+  page.on('websocket', socket => socket.on('framesent', ({payload}) => {
+    if (measuring && Buffer.isBuffer(payload) && payload[0] === MuxFrameKind.OpenCall) {
+      observe(JSON.parse(Buffer.from(decodeMuxFrame(payload).jsonBytes).toString()).path);
+    }
+  }));
   try {
     await connectWithDeviceReceipt(page, service.origin, service.register('Session storage measurement'));
     const workspace = await registerWorkspace(page, service.workspace);
@@ -94,13 +108,15 @@ async function nativeCorpus(page) {
       await page.locator('.rsi-entry-assistant').filter({ hasText: 'Reviewed: ' + prompt }).last().waitFor();
       await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
     }
+    measuring = false;
+    assert.equal(turnCalls.submits, prompts.length);
     const history = await readSessionHistory(page, fresh);
     assert.equal(service.provider.requests.length, prompts.length);
     sample(root, 'running');
     if (captureScreenshots) await page.screenshot({ path: join(report, 'conversation.png') });
     await page.close();
     finished = true;
-    return { durable_seq: history.durable_seq, requests: service.provider.requests.length };
+    return { durable_seq: history.durable_seq, requests: service.provider.requests.length, turn_calls: turnCalls };
   } finally {
     await service.close(() => { if (finished) sample(root, 'stopped'); });
   }

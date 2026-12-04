@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
 import test from "node:test";
 import { compileOwnedWorkbenchAssets } from "../scripts/build-workbench.mjs";
@@ -559,6 +560,26 @@ test("compiled workbench modules link and the classic spreadsheet worker runs in
     await rm(temp, { recursive: true, force: true });
   }
 });
+test("confirmed submissions keep the observed durable header and reattach after draft promotion", async () => {
+  const calls = [];
+  const header = new TextEncoder().encode(JSON.stringify({session_id:"session"}));
+  const key = createHash("sha256").update(header).digest("hex");
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    call: async (path, req) => { calls.push({path, req}); return {}; },
+    callRaw: async (path, req) => { calls.push({path, req}); return {jsonBytes:header}; },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"session", activeHeaderKey:key,
+    sessionCommandRevision:{kind:"durable", control_seq:17}}));
+  const attachmentCount = () => calls.filter(c => c.path.includes("/session/attach/")).length;
+  await controller.submitPrompt("Second turn");
+  assert.equal(attachmentCount(), 0);
+  assert.deepEqual(calls[0].req.target, {session_id:"session",header_key:key});
+  controller.store.setState(s => ({...s, sessionCommandRevision:{kind:"draft", revision:1}}));
+  await controller.submitPrompt("Promote this draft");
+  assert.equal(attachmentCount(), 1);
+});
+
 test("a recent-page refresh follows the saved directory without resetting a running turn", async () => {
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},

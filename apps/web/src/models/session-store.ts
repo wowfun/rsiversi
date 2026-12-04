@@ -1922,7 +1922,9 @@ export class WorkbenchController {
       if (override && this.store.getSnapshot().turnModelOverride === override) {
         this.store.setState(s => ({ ...s, turnModelOverride: null }));
       }
-      const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
+      const updatedHeaderKey = snap.sessionCommandRevision?.kind === "durable"
+        ? activeHeaderKey
+        : await this.resolveHeaderKey(activeSessionId);
       if (!selected()) return {};
       if (updatedHeaderKey && updatedHeaderKey !== activeHeaderKey) {
         await this.selectSession(activeSessionId, updatedHeaderKey);

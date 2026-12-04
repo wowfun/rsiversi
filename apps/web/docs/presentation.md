@@ -72,7 +72,9 @@ and attachments in memory for the lifetime of the document. Switching away
 preserves the draft. A pending upload or submission still belongs to the
 conversation where it started. Its completion cannot select another session
 or insert files into the visible conversation. Sending a first message carries
-the workspace draft into its new session.
+the workspace draft into its new session. A published session keeps its
+immutable Header binding across successful submissions. Draft promotion and
+uncertain submission outcomes reconcile with the Host.
 
 File suggestions and upload receipts update their own composer controls.
 They preserve keyboard focus and the options in an open model or permission
