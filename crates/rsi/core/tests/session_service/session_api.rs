@@ -1,4 +1,4 @@
-use super::{KEY, composition, fixture, provider};
+use super::{composition, fixture, provider};
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use rsi_agent_session_protocol::SessionId;
@@ -6,14 +6,16 @@ use rsi_api_http::{HttpConfig, HttpServer, HttpServices};
 use rsi_api_http_client::{HttpClient, HttpClientConfig};
 use rsi_api_protocol::{
     ApiClient, ApiClientContract, ApiDispatchContract, ApiError, ApiRegistrarContract,
-    AuthenticatedDevice, DeviceAuthentication, DeviceId, EndpointId, HostEpoch,
+    DeviceAdministrationContract, DeviceAuthenticationContract, EndpointId, HostEpoch,
 };
-use rsi_credentials_protocol::{CredentialRef, SecretValue};
+use rsi_credentials_protocol::CredentialRef;
 use rsi_meta::{
     ActivationPlan, PluginFactory, PreparedActivation, ResolvedFactory, Runtime, UpdateMode,
 };
 use rsi_session_api::Operation;
-use rsi_session_protocol::{CreateSession, SessionContract, SessionIngressContract};
+use rsi_session_protocol::{
+    CreateSession, SessionContract, SessionIngressContract, SessionService,
+};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -73,23 +75,6 @@ impl PluginFactory for ClientCapability {
         )
     }
 }
-#[derive(Debug)]
-struct Auth;
-const SECOND_KEY: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-impl DeviceAuthentication for Auth {
-    fn authenticate(&self, secret: &SecretValue) -> rsi_api_protocol::Result<AuthenticatedDevice> {
-        let id = match secret.expose_secret() {
-            KEY => 1,
-            SECOND_KEY => 2,
-            _ => return Err(ApiError::Unauthorized),
-        };
-        Ok(AuthenticatedDevice {
-            id: DeviceId::from_bytes([id; 16]),
-            revoked: CancellationToken::new(),
-        })
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)] // Keep server/client ownership and their ordered retirement in one scenario.
 async fn http_session_plugins_pass_the_same_real_kernel_store_scenario() {
@@ -102,6 +87,12 @@ async fn http_session_plugins_pass_the_same_real_kernel_store_scenario() {
         .await
         .unwrap();
     crate::product::ready(&host).await;
+    let devices = host.lookup_local::<DeviceAdministrationContract>().unwrap();
+    let owner = devices
+        .rotate_managed("local-web", "Host owner")
+        .await
+        .unwrap();
+    let paired = devices.register("Paired device").await.unwrap();
     let workspace = host
         .lookup_local::<rsi_workspace_protocol::WorkspaceRegistryContract>()
         .unwrap()
@@ -168,7 +159,7 @@ async fn http_session_plugins_pass_the_same_real_kernel_store_scenario() {
                 .root()
                 .lookup_local::<ApiDispatchContract>()
                 .unwrap(),
-            authentication: Arc::new(Auth),
+            authentication: host.lookup_local::<DeviceAuthenticationContract>().unwrap(),
             endpoint: endpoint_id.clone(),
             epoch: HostEpoch::from_bytes([3; 16]),
         },
@@ -188,7 +179,7 @@ async fn http_session_plugins_pass_the_same_real_kernel_store_scenario() {
                 tls_ca: None,
                 allow_loopback_http: true,
             },
-            SecretValue::new(KEY).unwrap(),
+            owner.token,
         )
         .await
         .unwrap(),
@@ -249,6 +240,7 @@ async fn http_session_plugins_pass_the_same_real_kernel_store_scenario() {
     )
     .await;
     let handle = session.attach(&create.session_id).await.unwrap();
+    assert!(handle.is_host_owner().await.unwrap());
     let inspection = handle.inspect().await.unwrap();
     assert_eq!(inspection.header.session_id(), &create.session_id);
     target_grants(api.clone(), &create.session_id).await;
@@ -272,12 +264,14 @@ async fn http_session_plugins_pass_the_same_real_kernel_store_scenario() {
                 tls_ca: None,
                 allow_loopback_http: true,
             },
-            SecretValue::new(SECOND_KEY).unwrap(),
+            paired.token,
         )
         .await
         .unwrap(),
     );
     let other = rsi_session_api::SessionClient::new(second.clone());
+    let paired_handle = other.attach(&create.session_id).await.unwrap();
+    assert!(!paired_handle.is_host_owner().await.unwrap());
     device_drafts(session.as_ref(), &other, &create).await;
     second.close().await;
     lost_submission(api.clone(), &create.session_id).await;
@@ -439,7 +433,6 @@ impl ApiClient for LoseSubmitReply {
     }
 }
 async fn lost_submission(api: Arc<HttpClient>, session: &SessionId) {
-    use rsi_session_protocol::SessionService as _;
     let connection = Arc::new(LoseSubmitReply {
         api,
         submissions: std::sync::atomic::AtomicUsize::new(0),
