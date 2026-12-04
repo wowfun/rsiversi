@@ -151,79 +151,13 @@ async fn service_preset_settings_select_future_headers_through_the_actual_api_sc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn known_provider_storage_rejection_preserves_revision_and_allows_a_later_edit() {
-    let fixture = fixture("http://127.0.0.1:1");
-    let running =
-        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
-            .await
-            .unwrap();
-    let database = rusqlite::Connection::open(fixture.paths.state().join("base.sqlite3")).unwrap();
-    database
-        .execute_batch(
-            "CREATE TRIGGER fixture_reject_provider BEFORE INSERT ON rsi_storage_records
-         WHEN NEW.domain = 'rsi.managed-providers'
-         BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
-        )
-        .unwrap();
-    assert!(matches!(
-        replace(&running, "0", vec![deployment("blocked")]).await,
-        Err(ApiError::Unavailable)
-    ));
-    let status = call(
-        &running,
-        CallOrigin::Local,
-        ProvidersOperation::Read,
-        json!({}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status.desired_revision, "0");
-    assert!(status.diagnostic.is_none());
-    database
-        .execute_batch("DROP TRIGGER fixture_reject_provider;")
-        .unwrap();
-    assert_eq!(
-        replace(&running, "0", vec![deployment("accepted")])
-            .await
-            .unwrap()
-            .applied_revision,
-        "1"
-    );
-    drop(database);
-    assert!(running.shutdown().await.is_clean());
-    let running =
-        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
-            .await
-            .unwrap();
-    let status = call(
-        &running,
-        CallOrigin::Local,
-        ProvidersOperation::Read,
-        json!({}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status.desired_revision, "1");
-    assert_eq!(status.deployments[0].config["deployment"], "accepted");
-    assert!(running.shutdown().await.is_clean());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rejected_provider_commit_preserves_reads_and_allows_edit_without_host_restart() {
     let fixture = fixture("http://127.0.0.1:1");
     let running =
         RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
             .await
             .unwrap();
-    let database = rusqlite::Connection::open(fixture.paths.state().join("base.sqlite3")).unwrap();
-    // The body succeeds; the actual backend connection fails only at COMMIT.
-    database.execute_batch(
-        "CREATE TABLE fixture_parent(id INTEGER PRIMARY KEY);
-         CREATE TABLE fixture_child(id INTEGER REFERENCES fixture_parent(id) DEFERRABLE INITIALLY DEFERRED);
-         CREATE TRIGGER fixture_commit_failure AFTER INSERT ON rsi_storage_records
-         WHEN NEW.domain = 'rsi.managed-providers'
-         BEGIN INSERT INTO fixture_child VALUES (1); END;"
-    ).unwrap();
+    let unblock = fixture.block_base_write("rsi.managed-providers");
     assert!(matches!(
         replace(&running, "0", vec![deployment("rejected")]).await,
         Err(ApiError::Unavailable)
@@ -245,9 +179,7 @@ async fn rejected_provider_commit_preserves_reads_and_allows_edit_without_host_r
         .register("after rejected provider commit")
         .await
         .unwrap();
-    database.execute_batch(
-        "DROP TRIGGER fixture_commit_failure; DROP TABLE fixture_child; DROP TABLE fixture_parent;"
-    ).unwrap();
+    unblock();
     assert_eq!(
         replace(&running, "0", vec![deployment("accepted")])
             .await
@@ -255,7 +187,6 @@ async fn rejected_provider_commit_preserves_reads_and_allows_edit_without_host_r
             .applied_revision,
         "1"
     );
-    drop(database);
     assert!(running.shutdown().await.is_clean());
     let running =
         RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
@@ -934,19 +865,16 @@ async fn malformed_durable_providers_fail_boot_and_release_the_host_owner() {
         .await
         .unwrap();
     assert!(running.shutdown().await.is_clean());
-    let database = rusqlite::Connection::open(fixture.paths.state().join("base.sqlite3")).unwrap();
-    let original: Vec<u8> = database.query_row("SELECT value FROM rsi_storage_records WHERE domain = 'rsi.managed-providers' AND table_name = '' AND key = ''", [], |row| row.get(0)).unwrap();
-    let original_length = original.len();
-    let mut previous_length = original_length;
+    let path = fixture.base_document("rsi.managed-providers");
+    let original = std::fs::read(&path).unwrap();
+    let mut envelope: serde_json::Value = serde_json::from_slice(&original).unwrap();
     for document in [
         json!({"revision":1,"deployments":[],"unexpected":true}),
         json!({"revision":1,"deployments":[{"provider":"deepseek","config":{"deployment":"invalid"}}]}),
         json!({"revision":1,"deployments":vec![deployment("duplicate");65]}),
     ] {
-        let bytes = document.to_string().into_bytes();
-        database.execute("UPDATE rsi_storage_records SET value = ?1 WHERE domain = 'rsi.managed-providers' AND table_name = '' AND key = ''", [&bytes]).unwrap();
-        database.execute("UPDATE rsi_storage_domains SET record_bytes=record_bytes+?1 WHERE domain='rsi.managed-providers'", [i64::try_from(bytes.len()).unwrap()-i64::try_from(previous_length).unwrap()]).unwrap();
-        previous_length = bytes.len();
+        envelope["records"][0]["value"] = document;
+        std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             RunningRsi::boot_host_profile(
@@ -963,8 +891,7 @@ async fn malformed_durable_providers_fail_boot_and_release_the_host_owner() {
         let paths = ServiceHostPaths::from_host_paths(&fixture.paths).unwrap();
         drop(HostOwnerLease::try_acquire(paths).expect("failed boot leaked the owner lease"));
     }
-    database.execute("UPDATE rsi_storage_records SET value = ?1 WHERE domain = 'rsi.managed-providers' AND table_name = '' AND key = ''", [original]).unwrap();
-    database.execute("UPDATE rsi_storage_domains SET record_bytes=record_bytes+?1 WHERE domain='rsi.managed-providers'", [i64::try_from(original_length).unwrap()-i64::try_from(previous_length).unwrap()]).unwrap();
+    std::fs::write(path, original).unwrap();
     let repaired =
         RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
             .await

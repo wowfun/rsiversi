@@ -31,6 +31,8 @@ mod single;
 mod tests;
 
 const DEFAULT_MAXIMUM_DOCUMENT_BYTES: usize = 64 * 1024 * 1024;
+/// Physical allowance for a full logical domain including JSON envelopes and escaped keys.
+pub const MAXIMUM_DOCUMENT_BYTES: usize = 384 * 1024 * 1024;
 /// Durable physical layout, independent of business versions.
 pub const JSON_STORAGE_FORMAT: u32 = 2;
 const MAXIMUM_TEMPORARY_NAME_ATTEMPTS: usize = 64;
@@ -62,11 +64,10 @@ impl JsonStorageConfig {
                 "JSON storage root must be an absolute named directory".into(),
             ));
         }
-        if self.maximum_document_bytes == 0
-            || self.maximum_document_bytes > DEFAULT_MAXIMUM_DOCUMENT_BYTES
+        if self.maximum_document_bytes == 0 || self.maximum_document_bytes > MAXIMUM_DOCUMENT_BYTES
         {
             return Err(StorageError::InvalidInput(format!(
-                "maximum_document_bytes must be within 1..={DEFAULT_MAXIMUM_DOCUMENT_BYTES}"
+                "maximum_document_bytes must be within 1..={MAXIMUM_DOCUMENT_BYTES}"
             )));
         }
         require_native_platform()
@@ -77,6 +78,8 @@ struct JsonBackend {
     config: Arc<JsonStorageConfig>,
     operation: Arc<BackendOperations>,
     units: Arc<UnitNames>,
+    #[cfg(windows)]
+    namespace: Arc<std::sync::OnceLock<rsi_files_native_fs::NamespaceLease>>,
 }
 impl JsonBackend {
     fn open(config: JsonStorageConfig) -> Result<Self, StorageError> {
@@ -86,7 +89,28 @@ impl JsonBackend {
             config: Arc::new(config),
             operation: Arc::default(),
             units: Arc::default(),
+            #[cfg(windows)]
+            namespace: Arc::default(),
         })
+    }
+
+    #[cfg(windows)]
+    fn pin_root(&self, create: bool) -> Result<(), StorageError> {
+        if self.namespace.get().is_none() {
+            let root = if create {
+                io::publication_directory(&self.config.path)?
+            } else {
+                match rsi_files_native_fs::open_absolute_directory_no_follow(&self.config.path) {
+                    Ok(root) => root,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                    Err(error) => return Err(io_error(error)),
+                }
+            };
+            let pin = root.pin_namespace().map_err(io_error)?;
+            // The backend operation slot serializes every opener and publisher.
+            let _ = self.namespace.set(pin);
+        }
+        Ok(())
     }
 }
 #[async_trait]
@@ -111,6 +135,8 @@ impl KvBackend for JsonBackend {
         let retained = owner.clone();
         let (snapshot, state) = slot
             .run(move || {
+                #[cfg(windows)]
+                retained.backend.pin_root(false)?;
                 let id = hash(retained.descriptor.name().as_bytes());
                 let single = retained.backend.config.path.join(format!("{id}.json"));
                 let records = retained.backend.config.path.join(id);

@@ -25,6 +25,7 @@ pub const STATE: &[&str] = &[
     "agent",
     "acp",
     "automation",
+    "base",
     "base.sqlite3",
     "base.sqlite3-wal",
     "base.sqlite3-shm",

@@ -37,7 +37,10 @@ fn configuration_is_validated_before_native_admission() {
     }
     let root = tempfile::tempdir().unwrap();
     let mut options = config(root.path().join("missing"));
-    options.maximum_document_bytes = DEFAULT_MAXIMUM_DOCUMENT_BYTES + 1;
+    options.maximum_document_bytes = MAXIMUM_DOCUMENT_BYTES;
+    #[cfg(any(unix, windows))]
+    options.validate().unwrap();
+    options.maximum_document_bytes += 1;
     assert!(matches!(
         options.validate(),
         Err(StorageError::InvalidInput(_))
@@ -68,6 +71,97 @@ fn byte_limit_and_underlying_invalid_input_are_distinct() {
 #[cfg(any(unix, windows))]
 mod native {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_rejects_documents_writable_by_other_users_without_changing_them() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("storage");
+        let backend = JsonBackend::open(config(root.clone())).unwrap();
+        let unit = backend.open(spec(Layout::Single, 1)).await.unwrap();
+        unit.unit
+            .write(vec![change("owned", Some(json!(true)))])
+            .await
+            .unwrap();
+        drop(unit);
+        let path = root.join(format!("{}.json", hash(b"unit")));
+        let bytes = fs::read(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+        assert!(matches!(
+            backend.open(spec(Layout::Single, 1)).await,
+            Err(StorageError::Io(_))
+        ));
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_pins_active_storage_and_refuses_a_nonprivate_document() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("storage");
+        let backend = JsonBackend::open(config(root.clone())).unwrap();
+        let unit = backend.open(spec(Layout::Single, 1)).await.unwrap();
+        assert!(!root.exists());
+        unit.unit
+            .write(vec![change("owned", Some(json!(true)))])
+            .await
+            .unwrap();
+        let moved = temporary.path().join("moved");
+        assert!(fs::rename(&root, &moved).is_err());
+        drop(unit);
+        drop(backend);
+        fs::rename(&root, &moved).unwrap();
+        let path = moved.join(format!("{}.json", hash(b"unit")));
+        let bytes = fs::read(&path).unwrap();
+        let acl = std::process::Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/grant", "*S-1-5-11:(R)"])
+            .output()
+            .unwrap();
+        assert!(
+            acl.status.success(),
+            "could not set fixture read permission"
+        );
+        let backend = JsonBackend::open(config(moved)).unwrap();
+        assert!(backend.open(spec(Layout::Single, 1)).await.is_err());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[tokio::test]
+    async fn full_domain_allowance_covers_escaped_keys_and_record_envelopes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("storage");
+        let backend = JsonBackend::open(config(root.clone())).unwrap();
+        let unit_name = "u".repeat(rsi_storage::MAXIMUM_STORAGE_IDENTIFIER_BYTES);
+        let descriptor = UnitDescriptor::new(
+            unit_name.clone(),
+            u32::MAX,
+            std::collections::BTreeSet::new(),
+            spec(Layout::Single, 1).tables().clone(),
+            false,
+            Layout::Single,
+        )
+        .unwrap();
+        let opened = backend.open(descriptor).await.unwrap();
+        let key = "\0".repeat(rsi_storage::MAXIMUM_STORAGE_IDENTIFIER_BYTES);
+        let entry = change(&key, Some(json!(0)));
+        let logical = entry
+            .address
+            .raw_entry_bytes(entry.value.as_ref().unwrap().encoded_len())
+            .unwrap();
+        let path = root.join(format!("{}.json", hash(unit_name.as_bytes())));
+        opened.unit.write(vec![entry]).await.unwrap();
+        let one = fs::read(&path).unwrap().len();
+        opened.unit.write(vec![change(&key, None)]).await.unwrap();
+        let empty = fs::read(path).unwrap().len();
+        let overhead = one - empty - logical + 1; // Comma between adjacent records.
+        assert!(
+            empty + MAXIMUM_STORAGE_DOMAIN_BYTES + MAXIMUM_STORAGE_RECORDS * overhead
+                <= MAXIMUM_DOCUMENT_BYTES
+        );
+    }
+
     fn assert_single_accounting(unit: &JsonUnit) {
         let state = unit.state.lock().unwrap();
         let UnitState::Single { records, size, .. } = &*state else {

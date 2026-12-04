@@ -64,7 +64,11 @@ pub(crate) async fn start(
         None => ProfileOwner::Root(host.start_program(program).await.map_err(boot)?),
     };
     let Some(profile) = owner.lookup_local::<ServiceProfileContract>() else {
+        let diagnostic = owner.paths().map(crate::composition::admit_base_storage);
         let _ = owner.shutdown().await;
+        if let Some(Err(error)) = diagnostic {
+            return Err(boot(error));
+        }
         return Err(boot("Service bootstrap did not publish its child Profile"));
     };
     Ok(ProfileOwner::Product {

@@ -19,7 +19,8 @@ Domain, SQLite and JSON use the [`DomainRecordAccounting` contract](core/README.
 (`empty == 0`, charging `table.len() + key.len() + value.encoded_len()`)
 for aggregate limits. SQLite raw writes reject projected growth beyond 256 MiB
 before commit, and complete loads reject that ceiling before decoding the body
-that would cross it. JSON also bounds each complete serialized physical document to at most 64 MiB.
+that would cross it. JSON bounds each physical document as described by the
+[JSON backend](json/README.md).
 SQLite activates only its exact
 STRICT schema, constraints, indexes, foreign key, and schema version; an
 existing lookalike layout is corruption, not an implicit migration source.

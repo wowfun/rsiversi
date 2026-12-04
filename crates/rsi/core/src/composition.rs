@@ -69,6 +69,7 @@ pub(crate) const DEEPSEEK_FACTORY: &str = "rsi.ai.provider.deepseek";
 
 const STORAGE_FACTORY: &str = "rsi.storage";
 const STORAGE_SQLITE_FACTORY: &str = "rsi.storage.sqlite";
+const STORAGE_JSON_FACTORY: &str = "rsi.storage.json";
 const STORAGE_DOMAIN_FACTORY: &str = "rsi.storage.domain";
 const SETTINGS_LOCAL_FACTORY: &str = "rsi.settings.local";
 const SETTINGS_CORE_FACTORY: &str = "rsi.settings";
@@ -1340,6 +1341,9 @@ impl StandardComposition {
     )> {
         let coding_tools_enabled = self.coding_tools.is_some();
         let paths = self.paths.clone();
+        if materialize_assets {
+            admit_base_storage(&paths)?;
+        }
         let agent_addons = self.agent_addons()?;
         let (preset_settings, selection) = crate::agent_preset::ServicePresetSettingsFactory::new(
             paths.config().join("settings.json"),
@@ -1710,6 +1714,12 @@ fn register_factories(
         STORAGE_SQLITE_FACTORY,
         UpdateMode::RestartRequired,
         rsi_storage_sqlite::SqliteStorageFactory,
+    )?;
+    register(
+        builder,
+        STORAGE_JSON_FACTORY,
+        UpdateMode::RestartRequired,
+        rsi_storage_json::JsonStorageFactory,
     )?;
     register(
         builder,
@@ -2092,6 +2102,7 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<SettingsContract>()?;
     builder.register_local_contract::<rsi_settings_protocol::SettingsAccessContract>()?;
     builder.register_local_contract::<AgentSettingsContract>()?;
+    builder.register_local_contract::<crate::AgentPresetDefaultsContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionIngressContract>()?;
     builder.register_local_contract::<rsi_session_protocol::SessionReadContract>()?;
@@ -2128,6 +2139,9 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<JobsContract>()?;
     builder.register_local_contract::<WorkspaceRegistryContract>()?;
     builder.register_local_contract::<rsi_workspace_protocol::WorkspaceIngressContract>()?;
+    builder
+        .register_local_contract::<rsi_workspace_protocol::WorkspaceRegistrationCleanupContract>(
+        )?;
     builder.register_local_contract::<ToolCatalogProviderContract>()?;
     builder.register_local_contract::<ToolRegistrarContract>()?;
     builder.register_local_contract::<AgentCompositionContract>()?;
@@ -2152,6 +2166,8 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<rsi_workspace_review::WorkspaceReviewContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::ExecutionObserverContract>()?;
     builder.register_local_contract::<TurnServiceContract>()?;
+    builder.register_local_contract::<rsi_agent_turn_protocol::SessionArchiveContract>()?;
+    builder.register_local_contract::<rsi_agent_turn_protocol::ManualCompactorContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::TurnJobsContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionContinuationsContract>()?;
     builder.register_local_contract::<rsi_goal::GoalControllerContract>()?;
@@ -2169,6 +2185,18 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     Ok(())
 }
 
+pub(crate) fn admit_base_storage(paths: &HostPaths) -> rsi_host::Result<()> {
+    match std::fs::symlink_metadata(paths.state().join("base.sqlite3")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(rsi_host::HostError::Bootstrap(format!(
+            "cannot inspect the standard Base storage root: {error}"
+        ))),
+        Ok(_) => Err(rsi_host::HostError::Bootstrap(
+            "existing base.sqlite3 belongs to an earlier Host. Use the matching build or a fresh home, or use --reset-state to archive the old state before starting.".into(),
+        )),
+    }
+}
+
 #[allow(clippy::too_many_lines)] // One ordered declaration keeps Base plugin dependencies reviewable.
 fn base_fragment(
     paths: &HostPaths,
@@ -2180,9 +2208,12 @@ fn base_fragment(
         ProfileEntry::new("rsi-files", FILES_FACTORY, Value::Null),
         ProfileEntry::new("rsi-storage", STORAGE_FACTORY, Value::Null),
         ProfileEntry::new(
-            "rsi-storage-sqlite",
-            STORAGE_SQLITE_FACTORY,
-            json!({ "name": "base", "path": paths.state().join("base.sqlite3") }),
+            "rsi-storage-json",
+            STORAGE_JSON_FACTORY,
+            json!({
+                "name": "base", "path": paths.state().join("base"),
+                "maximum_document_bytes": rsi_storage_json::MAXIMUM_DOCUMENT_BYTES,
+            }),
         ),
         ProfileEntry::new("rsi-storage-domain", STORAGE_DOMAIN_FACTORY, Value::Null),
         ProfileEntry::new(

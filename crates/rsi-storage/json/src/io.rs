@@ -6,14 +6,14 @@ use super::{
 use std::fs::{self, OpenOptions};
 
 pub(super) fn read_file_bounded(path: &Path, maximum_bytes: usize) -> std::io::Result<Vec<u8>> {
-    let file = open_document(path)?;
+    let (file, length) = open_document(path)?;
     let too_large = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("JSON storage document exceeds {maximum_bytes} bytes"),
         )
     };
-    let size = usize::try_from(file.metadata()?.len())
+    let size = usize::try_from(length)
         .ok()
         .filter(|&size| size <= maximum_bytes)
         .ok_or_else(too_large)?;
@@ -27,15 +27,18 @@ pub(super) fn read_file_bounded(path: &Path, maximum_bytes: usize) -> std::io::R
 }
 
 #[cfg(windows)]
-fn open_document(path: &Path) -> std::io::Result<File> {
+fn open_document(path: &Path) -> std::io::Result<(File, u64)> {
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
     let directory = rsi_files_native_fs::open_absolute_directory_no_follow(parent)?;
-    rsi_files_native_fs::open_relative_file_no_follow(&directory, Path::new(name))
+    let file = rsi_files_native_fs::open_relative_file_no_follow(&directory, Path::new(name))?;
+    rsi_files_native_fs::verify_private_file(&file)?;
+    let length = file.metadata()?.len();
+    Ok((file, length))
 }
 
 #[cfg(not(windows))]
-fn open_document(path: &Path) -> std::io::Result<File> {
+fn open_document(path: &Path) -> std::io::Result<(File, u64)> {
     let label = "JSON storage document";
     let initial = fs::symlink_metadata(path)?;
     if !initial.file_type().is_file() {
@@ -57,6 +60,12 @@ fn open_document(path: &Path) -> std::io::Result<File> {
         {
             return Err(changed_file(label));
         }
+        if opened.uid() != rustix::process::geteuid().as_raw() || opened.mode() & 0o022 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "JSON storage document requires user ownership and exclusive write permission",
+            ));
+        }
     }
     #[cfg(not(any(unix, windows)))]
     if initial.len() != opened.len()
@@ -66,7 +75,7 @@ fn open_document(path: &Path) -> std::io::Result<File> {
     {
         return Err(changed_file(label));
     }
-    Ok(file)
+    Ok((file, opened.len()))
 }
 
 #[cfg(not(windows))]

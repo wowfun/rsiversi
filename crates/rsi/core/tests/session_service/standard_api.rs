@@ -13,6 +13,22 @@ use std::sync::Arc;
 fn assert_service_contracts_are_isolated(runtime: &rsi_meta::Runtime) {
     let root = runtime.root();
     assert!(
+        root.lookup_local::<rsi::AgentPresetDefaultsContract>()
+            .is_none()
+    );
+    assert!(
+        root.lookup_local::<rsi_agent_turn_protocol::ManualCompactorContract>()
+            .is_none()
+    );
+    assert!(
+        root.lookup_local::<rsi_agent_turn_protocol::SessionArchiveContract>()
+            .is_none()
+    );
+    assert!(
+        root.lookup_local::<rsi_workspace_protocol::WorkspaceRegistrationCleanupContract>()
+            .is_none()
+    );
+    assert!(
         root.lookup_local::<rsi_session_protocol::SessionContract>()
             .is_none()
     );
@@ -128,6 +144,7 @@ async fn real_service_profiles_share_an_application_runtime_with_isolated_lifeti
     )
     .await
     .unwrap();
+    assert_service_contracts_are_isolated(&runtime);
     let two = rsi::RunningRsi::boot_host_profile_in(
         composition(second.paths.clone()),
         &host_profile(&second),
@@ -218,8 +235,26 @@ async fn rejected_child_profile_leaves_the_parent_graph_and_backend_untouched() 
     assert_eq!(runtime.snapshot().fibers.len(), before);
     let paths = rsi_service_host::ServiceHostPaths::from_host_paths(&fixture.paths).unwrap();
     assert!(!paths.owner_lock().exists());
-    assert!(!fixture.paths.state().join("base.sqlite3").exists());
+    assert!(!fixture.paths.state().join("base").exists());
     assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn legacy_base_requires_explicit_recovery_and_preserves_device_state() {
+    let fixture = fixture("http://127.0.0.1:1");
+    std::fs::create_dir_all(fixture.paths.state()).unwrap();
+    let legacy = fixture.paths.state().join("base.sqlite3");
+    let sentinel = b"retained legacy domain bytes";
+    std::fs::write(&legacy, sentinel).unwrap();
+    let candidate = composition(fixture.paths.clone());
+    let profile = host_profile(&fixture);
+    candidate.preview_host(&profile).unwrap();
+    let error = rsi::RunningRsi::boot_host_profile(candidate, &profile)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("--reset-state"), "{error}");
+    assert_eq!(std::fs::read(legacy).unwrap(), sentinel);
+    assert!(!fixture.paths.state().join("base").exists());
 }
 
 #[tokio::test]
@@ -235,7 +270,7 @@ async fn owner_precedes_storage_and_runtime_identity_does_not_change_launch_prev
     // Profile. A raw Host starts independent healthy leaves when degraded.
     let blocked = rsi::RunningRsi::boot_host_profile(candidate.clone(), &profile).await;
     assert!(blocked.is_err());
-    assert!(!fixture.paths.state().join("base.sqlite3").exists());
+    assert!(!fixture.paths.state().join("base").exists());
     assert!(!fixture.paths.state().join("agent").exists());
     let candidate = candidate
         .with_service_owner(
@@ -328,11 +363,13 @@ async fn standard_api_plugins_share_durable_identity_and_serve_independent_domai
             "provider-credentials",
             "providers",
             "session",
+            "session-surfaces",
             "settings",
             #[cfg(target_os = "linux")]
             "ssh-targets",
             "ui",
             "workspace",
+            "workspace-plugins",
             "workspace_review"
         ]
         .map(str::to_owned)

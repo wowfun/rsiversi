@@ -96,8 +96,8 @@ before reset; invalid launch configuration cannot prevent maintenance.
 Maintenance takes the startup coordinator and all three home leases before reading
 or writing any reset journal. Configuration reset includes `rsi.toml`,
 `settings.json`, `application-profiles` and `host-profiles`. State reset includes
-the standard Agent, Media, ACP and Automation roots and the base SQLite database
-with its WAL/SHM sidecars. Arbitrary files, explicit external Profile sources,
+the standard Agent, Media, ACP, Automation and Base domain roots, plus any former
+Base SQLite database and its WAL/SHM sidecars. Arbitrary files, explicit external Profile sources,
 credentials and installed package/trust stores are outside this allowlist.
 
 Each selected existing entry is renamed to a unique `.reset-<id>-<name>` sibling
@@ -216,6 +216,10 @@ Missing source entries leave their destination counterparts unchanged. A missing
 source launch document produces the default document only if the destination
 also has none. Settings and launch syntax use their owning validators;
 imported Agent Stores must pass the SQLite owner's offline verification.
+Importing a former Base SQLite database preserves its format. Use a fresh
+destination when copying between Base layouts so retained destination files
+do not mix the two. The [standard Host](../README.md) checks its Base layout
+before startup.
 
 Before copying, import records a bounded staging intent in all three home authorities.
 An interrupted preparation is fenced from ordinary launches; `rsi import recover`

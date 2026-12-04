@@ -125,6 +125,32 @@ struct Fixture {
     workspace: std::path::PathBuf,
 }
 
+impl Fixture {
+    fn base_document(&self, unit: &str) -> std::path::PathBuf {
+        use sha2::{Digest as _, Sha256};
+        self.paths
+            .state()
+            .join("base")
+            .join(format!("{:x}.json", Sha256::digest(unit)))
+    }
+
+    fn block_base_write(&self, unit: &str) -> impl FnOnce() + use<> {
+        let path = self.base_document(unit);
+        let backup = path.with_extension("saved");
+        let had_document = path.exists();
+        if had_document {
+            std::fs::rename(&path, &backup).unwrap();
+        }
+        std::fs::create_dir(&path).unwrap();
+        move || {
+            std::fs::remove_dir(&path).unwrap();
+            if had_document {
+                std::fs::rename(backup, path).unwrap();
+            }
+        }
+    }
+}
+
 fn fixture(endpoint: &str) -> Fixture {
     let temporary = tempfile::tempdir().unwrap();
     let config = temporary.path().join("config");

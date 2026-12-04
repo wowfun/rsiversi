@@ -430,7 +430,14 @@ The catalog owner retains one bounded startup diagnostic for its management call
 including a missing catalog capability after degraded Profile startup;
 generic Profile lifecycle diagnostics continue to redact plugin error text.
 
-Service startup preserves the SQLite factory's safe startup diagnostic separately
+The standard Base backend writes non-session domains under `state/base/` using
+the [JSON storage backend](../../rsi-storage/json/README.md). A domain gets its
+first file on mutation. A standard Host encountering a former `base.sqlite3`
+database requires a fresh home or explicit state reset before starting.
+The old device identity, grants and workspace registrations remain available
+to the matching build in the original or archived database.
+
+Service startup preserves the Agent SQLite factory's safe startup diagnostic separately
 from Profile errors. A schema mismatch reports the configured Store root, expected
 and actual versions, the absence of automatic migration, and the explicit
 `--reset-state` recovery option. Ordinary startup preserves the existing Store.
@@ -630,6 +637,10 @@ markers are explicitly isolated before capabilities are forwarded.
 On non-Unix platforms, `start_application` starts the linked Application Profile
 directly. Application-only extras and Service identity isolation still apply;
 there is no native-addon staging owner or inherited `ProfileCatalogContract`.
+
+Sibling Services in the same Runtime own independent preset defaults, manual
+compaction, session archive controls and workspace removal callbacks. Their
+parent cannot resolve those Service-local authorities.
 
 Application, Service and Client input followers (both HTTP and daemon UDS clients)
 coalesce successful staging publications and submit complete inputs through their

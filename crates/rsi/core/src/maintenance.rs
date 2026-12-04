@@ -452,7 +452,12 @@ mod tests {
             ),
             (
                 paths.state(),
-                vec!["agent/corrupt.sqlite", "base.sqlite3", "trust/highwater"],
+                vec![
+                    "agent/corrupt.sqlite",
+                    "base/unit.json",
+                    "base.sqlite3",
+                    "trust/highwater",
+                ],
             ),
         ] {
             rsi_files_native_fs::create_absolute_directory_no_follow(home).unwrap();
@@ -492,7 +497,13 @@ mod tests {
                     .exists()
             );
         }
-        assert_eq!(receipts[0].backups.len(), 5);
+        assert_eq!(receipts[0].backups.len(), 6);
+        assert!(
+            receipts[0]
+                .backups
+                .iter()
+                .any(|p| p.join("unit.json").is_file())
+        );
         assert!(!paths.data().join("media").exists());
         assert!(
             receipts[0]
@@ -513,6 +524,7 @@ mod tests {
         assert!(paths.state().join("trust/highwater").exists());
         assert!(!paths.state().join("agent").exists());
         assert!(!paths.state().join("base.sqlite3").exists());
+        assert!(!paths.state().join("base").exists());
         LaunchConfiguration::load(paths.config(), true).unwrap();
         assert!(maintain_product_homes(&paths, None).unwrap().is_empty());
     }

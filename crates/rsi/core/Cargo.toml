@@ -156,6 +156,7 @@ rsi-shell-native = { path = "../../rsi-shell/native" }
 rsi-storage = { path = "../../rsi-storage/core" }
 rsi-storage-domain = { path = "../../rsi-storage/domain" }
 rsi-storage-sqlite = { path = "../../rsi-storage/sqlite" }
+rsi-storage-json = { path = "../../rsi-storage/json" }
 rsi-tools = { path = "../../rsi-tools/core" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
 rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }

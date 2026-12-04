@@ -553,17 +553,18 @@ async fn serve_admits_independent_assets_and_connection_loss_retires_only_its_li
 async fn failed_first_browser_ticket_releases_listener_and_allows_retry() {
     let fixture = CliFixture::new("http://127.0.0.1:9");
     install_web(&fixture);
-    fixture.assert_success(&["host", "start"]);
+    let mut host = fixture.serve_host().await;
     let owner_path = fixture
         .temporary
         .path()
         .join("state/rsiversi/session-host/owner.json");
     let owner: rsi_service_host::HostOwnerMetadata =
         serde_json::from_slice(&std::fs::read(owner_path).unwrap()).unwrap();
-    let database =
-        rusqlite::Connection::open(fixture.temporary.path().join("state/rsiversi/base.sqlite3"))
-            .unwrap();
-    database.execute_batch("CREATE TRIGGER fixture_reject_ticket BEFORE INSERT ON rsi_storage_records BEGIN SELECT RAISE(FAIL, 'fixture ticket failure'); END;").unwrap();
+    let base = fixture.temporary.path().join("state/rsiversi/base");
+    let devices = base.join(format!("{:x}.json", Sha256::digest(b"rsi.api.devices")));
+    let saved = devices.with_extension("saved");
+    std::fs::rename(&devices, &saved).unwrap();
+    std::fs::create_dir(&devices).unwrap();
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
@@ -588,9 +589,8 @@ async fn failed_first_browser_ticket_releases_listener_and_allows_retry() {
     let released =
         std::net::TcpListener::bind(address).expect("failed ticket must retire the bound socket");
     drop(released);
-    database
-        .execute_batch("DROP TRIGGER fixture_reject_ticket;")
-        .unwrap();
+    std::fs::remove_dir(&devices).unwrap();
+    std::fs::rename(saved, devices).unwrap();
     let reply = rsi_serve::request_listener(&owner, command)
         .await
         .unwrap()
@@ -600,6 +600,7 @@ async fn failed_first_browser_ticket_releases_listener_and_allows_retry() {
         "{reply:?}"
     );
     fixture.assert_success(&["host", "stop"]);
+    assert!(host.wait().await.unwrap().success());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

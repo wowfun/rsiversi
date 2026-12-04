@@ -83,6 +83,7 @@ impl Fixture {
                 ),
                 (paths.config().join("skills/tool"), value.to_owned()),
                 (paths.state().join("automation/fixture"), value.to_owned()),
+                (paths.state().join("base/unit.json"), value.to_owned()),
                 (paths.data().join("media/fixture"), value.to_owned()),
                 (paths.state().join("unrelated"), value.to_owned()),
             ] {
@@ -124,6 +125,10 @@ impl Fixture {
             b"new"
         );
         assert_eq!(
+            std::fs::read(self.destination.state().join("base/unit.json")).unwrap(),
+            b"new"
+        );
+        assert_eq!(
             std::fs::read(self.destination.data().join("media/fixture")).unwrap(),
             b"new"
         );
@@ -138,21 +143,21 @@ fn explicit_import_dry_run_then_publishes_and_keeps_backups() {
     let fixture = Fixture::new();
     let dry_run = import_product_homes(&fixture.destination, &fixture.source, true).unwrap();
     assert!(dry_run.transaction.is_none());
-    assert_eq!(dry_run.entries.len(), 4);
+    assert_eq!(dry_run.entries.len(), 5);
     assert_eq!(
         std::fs::read(fixture.destination.config().join("skills/tool")).unwrap(),
         b"old"
     );
     assert!(!fixture.destination.config().join("rsi.toml").exists());
     let receipt = import_product_homes(&fixture.destination, &fixture.source, false).unwrap();
-    assert_eq!(receipt.backups.len(), 4);
+    assert_eq!(receipt.backups.len(), 5);
     assert!(receipt.backups.iter().all(|path| path.exists()));
     fixture.published();
 }
 
 #[test]
 fn recovery_settles_each_cross_home_rename_without_source_availability() {
-    for stop in 1..=8 {
+    for stop in 1..=10 {
         let fixture = Fixture::new();
         let result = import_with_checkpoint(&fixture.destination, &fixture.source, false, |step| {
             if step == stop {
@@ -166,7 +171,7 @@ fn recovery_settles_each_cross_home_rename_without_source_availability() {
         let source_parent = fixture.source.config().parent().unwrap();
         std::fs::rename(source_parent, source_parent.with_file_name("unavailable")).unwrap();
         let receipt = recover_product_import(&fixture.destination).unwrap();
-        assert_eq!(receipt.backups.len(), 4);
+        assert_eq!(receipt.backups.len(), 5);
         assert_eq!(
             std::fs::read(fixture.destination.config().join("skills/tool")).unwrap(),
             b"new"
@@ -324,6 +329,7 @@ fn dry_run_creates_no_authorities_or_missing_destination_homes() {
             destination.config().join("skills"),
             destination.data().join("media"),
             destination.state().join("automation"),
+            destination.state().join("base"),
         ])
     );
     assert!(!fixture.root.path().join("absent").exists());

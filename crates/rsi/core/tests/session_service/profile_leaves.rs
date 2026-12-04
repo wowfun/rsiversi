@@ -117,23 +117,15 @@ async fn earlier_grant_storage_is_rejected_without_rewriting_it() {
         )
         .await;
         assert!(running.shutdown().await.is_clean());
-        let database =
-            rusqlite::Connection::open(fixture.paths.state().join("base.sqlite3")).unwrap();
-        database
-            .execute(
-                "UPDATE rsi_storage_domains SET version=?1 WHERE domain='rsi.profile-leaves'",
-                [version],
-            )
-            .unwrap();
+        let path = fixture.base_document("rsi.profile-leaves");
+        let mut envelope: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        envelope["version"] = serde_json::json!(version);
         if version == 4 {
-            // Invalid stored accounting is a load failure, not a schema mismatch.
-            database.execute("UPDATE rsi_storage_domains SET record_bytes=record_bytes+1 WHERE domain='rsi.profile-leaves'", []).unwrap();
+            envelope["records"] = serde_json::json!("invalid");
         }
-        let original: (u32, i64) = database.query_row(
-        "SELECT version,record_bytes FROM rsi_storage_domains WHERE domain='rsi.profile-leaves'", [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
-        drop(database);
+        let original = serde_json::to_vec(&envelope).unwrap();
+        std::fs::write(&path, &original).unwrap();
         let result = RunningRsi::boot_host_profile(
             composition(fixture.paths.clone()),
             &host_profile(&fixture),
@@ -156,15 +148,7 @@ async fn earlier_grant_storage_is_rejected_without_rewriting_it() {
             );
         }
         assert!(!error.to_string().contains("timed out"), "{error}");
-        let database =
-            rusqlite::Connection::open(fixture.paths.state().join("base.sqlite3")).unwrap();
-        let after: (u32, i64) = database
-        .query_row(
-            "SELECT version,record_bytes FROM rsi_storage_domains WHERE domain='rsi.profile-leaves'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+        let after = std::fs::read(path).unwrap();
         assert_eq!(after, original);
     }
 }
@@ -193,24 +177,15 @@ async fn exhausted_grant_revision_rejects_revocation_without_closing_its_scope()
     };
     grant(&running, scope.clone(), true).await;
     assert!(running.shutdown().await.is_clean());
-    let mut database =
-        rusqlite::Connection::open(fixture.paths.state().join("base.sqlite3")).unwrap();
-    let bytes: Vec<u8> = database.query_row(
-        "SELECT value FROM rsi_storage_records WHERE domain='rsi.profile-leaves' AND table_name='' AND key=''",
-        [], |row| row.get(0)).unwrap();
-    let mut grants: Grants = serde_json::from_slice(&bytes).unwrap();
-    let previous_bytes = i64::try_from(bytes.len()).unwrap();
+    let path = fixture.base_document("rsi.profile-leaves");
+    let mut envelope: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut grants: Grants =
+        serde_json::from_value(envelope["records"][0]["value"].take()).unwrap();
     grants.revision = u64::MAX.to_string();
     grants.validate().unwrap();
-    let bytes = serde_json::to_vec(&grants).unwrap();
-    let transaction = database.transaction().unwrap();
-    transaction.execute("UPDATE rsi_storage_records SET value=?1 WHERE domain='rsi.profile-leaves' AND table_name='' AND key=''", [&bytes]).unwrap();
-    transaction.execute(
-        "UPDATE rsi_storage_domains SET record_bytes=record_bytes+?1 WHERE domain='rsi.profile-leaves'",
-        [i64::try_from(bytes.len()).unwrap() - previous_bytes],
-    ).unwrap();
-    transaction.commit().unwrap();
-    drop(database);
+    envelope["records"][0]["value"] = serde_json::to_value(&grants).unwrap();
+    std::fs::write(path, serde_json::to_vec(&envelope).unwrap()).unwrap();
     let running =
         RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
             .await
@@ -702,14 +677,7 @@ async fn profile_revocation_publishes_before_drain_without_blocking_unrelated_gr
     .unwrap();
     preview.abort();
     assert!(preview.await.unwrap_err().is_cancelled());
-    let database = rusqlite::Connection::open(fixture.paths.state().join("base.sqlite3")).unwrap();
-    database
-        .execute_batch(
-            "CREATE TRIGGER fixture_reject_grants BEFORE INSERT ON rsi_storage_records
-         WHEN NEW.domain = 'rsi.profile-leaves'
-         BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
-        )
-        .unwrap();
+    let unblock = fixture.block_base_write("rsi.profile-leaves");
     let failed: Reply<Grants> = call(
         &running,
         CallOrigin::Local,
@@ -722,10 +690,7 @@ async fn profile_revocation_publishes_before_drain_without_blocking_unrelated_gr
     )
     .await;
     assert!(matches!(failed, Err(ApiError::Unavailable)));
-    database
-        .execute_batch("DROP TRIGGER fixture_reject_grants")
-        .unwrap();
-    drop(database);
+    unblock();
     grant(&running, scope.clone(), true).await;
     // A fresh preview crosses the renewed gate and reaches preparation.
     assert_eq!(

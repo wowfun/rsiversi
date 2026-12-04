@@ -140,6 +140,8 @@ where
         }
     }
     check_size(next)?;
+    #[cfg(windows)]
+    owner.backend.pin_root(true)?;
     // Reuse the bounded mutation vector as an undo log; untouched entries stay put.
     for change in &mut changes {
         change.value = match change.value.take() {

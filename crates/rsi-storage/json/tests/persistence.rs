@@ -63,6 +63,10 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     }
     let mut result = BTreeMap::new();
     collect(root, root, &mut result);
+    #[cfg(windows)]
+    if let Some(guard) = result.remove(".rsi-namespace-pin") {
+        assert!(guard.is_empty(), "native namespace guard contains payload");
+    }
     result
 }
 #[tokio::test]
@@ -159,6 +163,18 @@ async fn capture_current_writer() {
     )
     .unwrap();
 }
+fn restore_document(path: &Path, bytes: &[u8]) {
+    let parent =
+        rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(path.parent().unwrap())
+            .unwrap();
+    let mut file = rsi_files_native_fs::create_relative_private_file_no_follow(
+        &parent,
+        Path::new(path.file_name().unwrap()),
+    )
+    .unwrap();
+    std::io::Write::write_all(&mut file, bytes).unwrap();
+}
+
 #[tokio::test]
 async fn retained_writer_corpus() {
     let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/persistence");
@@ -185,9 +201,7 @@ async fn retained_writer_corpus() {
             assert_eq!(documents.len(), baseline.files.len());
             for (name, bytes) in documents {
                 assert_eq!(Sha256::digest(&bytes).as_slice(), baseline.files[&name]);
-                let destination = path.join(&name);
-                std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-                std::fs::write(destination, &bytes).unwrap();
+                restore_document(&path.join(&name), &bytes);
                 retained.insert(name, bytes);
             }
         }

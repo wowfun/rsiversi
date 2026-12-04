@@ -19,6 +19,9 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "proce
 [target.'cfg(any(unix, windows))'.dependencies]
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 rsi-storage-domain = { path = "../domain" }
 tempfile.workspace = true

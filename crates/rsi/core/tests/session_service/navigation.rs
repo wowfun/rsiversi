@@ -505,11 +505,9 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
         .delete_registration(&workspace.id)
         .await
         .unwrap();
-    assert!(
-        query(&running, CallOrigin::Local, true).await.entries[0]
-            .workspace
-            .is_none()
-    );
+    let detached = query(&running, CallOrigin::Local, true).await;
+    assert!(detached.entries[0].workspace.is_none());
+    assert_eq!(detached.metadata_revision, "3");
     drop(handle);
     drop(service);
     assert!(running.shutdown().await.is_clean());
@@ -518,7 +516,7 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
             .await
             .unwrap();
     let restored = query(&running, CallOrigin::Local, true).await;
-    assert_eq!(restored.metadata_revision, "2");
+    assert_eq!(restored.metadata_revision, detached.metadata_revision);
     assert_eq!(restored.entries[0].metadata, metadata);
     assert!(restored.entries[0].workspace.is_none());
     let handle = running
@@ -532,7 +530,7 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
         &running,
         CallOrigin::Local,
         NavigationOperation::Replace,
-        json!({"session":session,"expected_revision":"2","metadata":SessionMetadata::default()}),
+        json!({"session":session,"expected_revision":restored.metadata_revision,"metadata":SessionMetadata::default()}),
     )
     .await
     .unwrap();
@@ -543,9 +541,8 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
             .len(),
         1
     );
-    let database = rusqlite::Connection::open(fixture.paths.state().join("base.sqlite3")).unwrap();
-    database.execute_batch("CREATE TRIGGER fixture_reject_navigation BEFORE INSERT ON rsi_storage_records WHEN NEW.domain = 'rsi.navigation' BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;").unwrap();
-    let request = json!({"session":session,"expected_revision":"3","metadata":metadata});
+    let unblock = fixture.block_base_write("rsi.navigation");
+    let request = json!({"session":session,"expected_revision":"4","metadata":metadata});
     assert!(matches!(
         wire(
             &running,
@@ -560,11 +557,9 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
         query(&running, CallOrigin::Local, false)
             .await
             .metadata_revision,
-        "3"
+        "4"
     );
-    database
-        .execute_batch("DROP TRIGGER fixture_reject_navigation;")
-        .unwrap();
+    unblock();
     let receipt = wire(
         &running,
         CallOrigin::Local,
@@ -573,7 +568,7 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
     )
     .await
     .unwrap();
-    assert_eq!(receipt["revision"], "4");
+    assert_eq!(receipt["revision"], "5");
     assert_eq!(
         query(&running, CallOrigin::Local, true).await.entries[0].metadata,
         metadata
@@ -588,7 +583,7 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
         CallOrigin::Local,
         NavigationOperation::Replace,
         json!({
-            "session":session,"expected_revision":"4","metadata":renamed
+            "session":session,"expected_revision":receipt["revision"],"metadata":renamed
         }),
     )
     .await
@@ -604,9 +599,8 @@ async fn navigation_metadata_is_durable_without_rewriting_history_or_requiring_c
         .unwrap();
         assert_eq!(restored["metadata"]["title"], "Renamed elsewhere");
         assert_eq!(restored["metadata"]["archived"], false);
-        assert_eq!(restored["revision"], "6");
+        assert_eq!(restored["revision"], "7");
     }
-    drop(database);
     drop(handle);
     assert!(running.shutdown().await.is_clean());
     provider.abort();
@@ -637,8 +631,7 @@ async fn reopening_retries_workspace_enrollment_after_first_input_was_accepted()
         })
         .await
         .unwrap();
-    let database = rusqlite::Connection::open(fixture.paths.state().join("base.sqlite3")).unwrap();
-    database.execute_batch("CREATE TRIGGER reject_enrollment BEFORE INSERT ON rsi_storage_records WHEN NEW.domain = 'rsi.navigation' BEGIN SELECT RAISE(ABORT,'fixture enrollment failure'); END;").unwrap();
+    let unblock = fixture.block_base_write("rsi.navigation");
     let message_id = MessageId::new("original-input").unwrap();
     let outcome = handle
         .submit(SubmitInput {
@@ -667,9 +660,7 @@ async fn reopening_retries_workspace_enrollment_after_first_input_was_accepted()
             .workspace
             .is_none()
     );
-    database
-        .execute_batch("DROP TRIGGER reject_enrollment;")
-        .unwrap();
+    unblock();
     let reopened = service.attach(&session).await.unwrap();
     assert_eq!(
         reopened
@@ -686,7 +677,7 @@ async fn reopening_retries_workspace_enrollment_after_first_input_was_accepted()
         Some(&registration.id)
     );
     assert_eq!(requests.lock().unwrap().len(), 1);
-    drop((reopened, handle, service, database));
+    drop((reopened, handle, service));
     assert!(running.shutdown().await.is_clean());
     provider.abort();
 }

@@ -17,8 +17,15 @@ Document publication creates a private temporary file in the retained parent,
 flushes its contents, replaces the named child and flushes that same directory.
 Bulk deletion stages and restores children through their retained parents on
 both platforms.
-Windows reads one regular child through its no-reparse directory handle. The
-open file supplies both the size check and the bytes.
+On Windows the backend pins the configured directory before reading existing
+units or publishing its first document. The native namespace lease uses an
+empty private guard for the lifetime of the backend. Existing unit documents
+must have the private current-user descriptor. A retained no-reparse handle
+supplies both the size check and the bytes. An absent root stays absent on a
+read or a deletion of a missing record.
+Unix admits existing regular documents owned by the effective user and
+rejects group- or world-writable documents. The same open-file metadata
+supplies the identity, permissions and length checks.
 
 Single layout retains only that open unit's shared encoded records and exact size
 accounting. A mutation measures only changed entries, applies the batch with an
@@ -48,7 +55,9 @@ business codecs run once in Domain. Both layouts enforce the family record and
 [`DomainRecordAccounting`](../core/README.md) aggregate byte bounds
 (`JSON_STORAGE_FORMAT = 2`, recomputing `DomainRecordAccounting` at open without
 persisting a separate byte counter). Configuration `maximum_document_bytes` bounds each complete physical
-document, including envelopes, at no more than 64 MiB. Reads accept explicitly
+document, including envelopes. The default is 64 MiB. A backend serving the
+full 256 MiB logical-domain allowance can select a physical limit up to
+384 MiB to accommodate escaped keys and record envelopes. Reads accept explicitly
 compatible versions without rewriting; writes stamp only their publication unit.
 Single layout stamps the document; per-record stamps each touched envelope.
 

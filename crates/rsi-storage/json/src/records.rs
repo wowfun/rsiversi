@@ -227,6 +227,8 @@ pub(super) fn write(
         };
     }
     check_size(next)?;
+    #[cfg(windows)]
+    owner.backend.pin_root(true)?;
     materialize(owner, root)?;
     if changes.len() == 1 && changes[0].value.is_some() {
         let change = &changes[0];
