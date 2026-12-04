@@ -53,6 +53,10 @@ Trajectory can filter the loaded records by message text, reasoning, tool name
 or textual tool output. Filtering is local to the open view. A new live record
 or an older page follows the active filter. Clearing it restores the rows and
 their disclosure state. Leaving Trajectory clears the query.
+Trajectory presents message records in compact rows labelled by role. Activating
+a row reveals its full message and actions. Tool rows open their existing
+result disclosure. A user-message summary ends at its first masked value.
+Returning to Chat restores the full messages and preserves their controls.
 Their tab list exposes the current view and labels the transcript panel.
 Left and Right switch views with wraparound. Home and End select the first
 and last views. Switching views keeps focus on the selected tab.

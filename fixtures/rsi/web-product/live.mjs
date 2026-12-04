@@ -178,6 +178,20 @@ try {
   assert(await trajectory.evaluate(el => el === document.activeElement));
   assert(await userBody.evaluate(el => el.isConnected), 'Trajectory must retain the shared user message');
   await page.getByRole('tabpanel', {name:'Trajectory'}).waitFor();
+  for (const role of ['user', 'assistant']) {
+    const article = page.locator('.rsi-entry-' + role).last();
+    const toggle = article.locator('.rsi-record-toggle');
+    const body = article.locator('.rsi-entry-body');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert(await body.isHidden());
+    await toggle.press('Enter');
+    assert(await body.isVisible());
+    await toggle.press('Space');
+    assert(await body.isHidden());
+  }
+  await page.screenshot({path:join(report,'live-trajectory-records.png')});
+  await page.setViewportSize({width:390,height:844});
+  await page.screenshot({path:join(report,'live-trajectory-records-mobile.png')});
   const results = page.locator('.rsi-tool-result');
   const tools = await results.locator('summary').allTextContents();
   assert(tools.length > 0, 'Trajectory must contain a completed tool invocation');
@@ -187,7 +201,6 @@ try {
   await trajectoryFilter.fill(tools[0]);
   assert(await results.locator('summary').first().isVisible());
   assert.equal(await page.locator('.rsi-tool-result[open]').count(), 0);
-  await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:join(report,'live-trajectory-filter-mobile.png')});
   await page.setViewportSize({width:1440,height:980});
   await trajectoryFilter.fill('');

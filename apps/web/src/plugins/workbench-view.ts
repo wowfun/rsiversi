@@ -1065,6 +1065,36 @@ export function mountWorkbenchApp(
     return button;
   };
 
+  const addRecordToggle = (article: HTMLElement, entry: ConversationEntry, toggle?: HTMLButtonElement) => {
+    if (entry.role === "tool") return;
+    if (!toggle) {
+      toggle = doc.createElement("button");
+      toggle.className = "rsi-record-toggle";
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.addEventListener("click", function () {
+        this.setAttribute("aria-expanded", String(this.getAttribute("aria-expanded") !== "true"));
+      });
+      toggle.append(doc.createElement("span"), doc.createElement("span"));
+    }
+    const limit = 160;
+    let prefix: string;
+    let continued: boolean;
+    if (entry.role === "user") {
+      // The mask renderer keeps the literal prefix before the first credential in a text node.
+      const first = article.querySelector(".rsi-entry-body")?.firstChild;
+      prefix = first instanceof Text ? first.substringData(0, limit) : "";
+      continued = !!first?.nextSibling || (first instanceof Text && first.length > limit);
+    } else {
+      const source = entry.text || entry.reasoning || "";
+      prefix = source.slice(0, limit);
+      continued = source.length > limit;
+    }
+    toggle.firstElementChild!.textContent = t(`trajectory.${entry.role}`);
+    toggle.lastElementChild!.textContent = prefix.replace(/[\uD800-\uDBFF]$/u, "").trim() + (continued ? "…" : "");
+    article.prepend(toggle);
+  };
+
   const buildOrUpdateArticle = (
     existing: HTMLElement | null,
     entry: ConversationEntry,
@@ -1084,6 +1114,9 @@ export function mountWorkbenchApp(
     const toolWasOpen = article.querySelector<HTMLDetailsElement>(".rsi-tool-result")?.open ?? false;
     const focusedAction = existing?.contains(doc.activeElement)
       ? (doc.activeElement as HTMLElement).dataset.messageAction : undefined;
+    const record = article.firstElementChild;
+    const toggle = record instanceof HTMLButtonElement && record.className === "rsi-record-toggle" ? record : undefined;
+    const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
     article.replaceChildren();
 
     if (entry.reasoning && viewMode === "trajectory") {
@@ -1158,6 +1191,8 @@ export function mountWorkbenchApp(
 
       article.appendChild(actions);
     }
+    if (viewMode === "trajectory") addRecordToggle(article, entry, toggle);
+    if (toggleFocused && toggle?.isConnected) toggle.focus({ preventScroll: true });
     if (focusedAction) {
       article.querySelector<HTMLElement>(`[data-message-action="${CSS.escape(focusedAction)}"]`)?.focus({ preventScroll: true });
     }
@@ -1210,6 +1245,8 @@ export function mountWorkbenchApp(
           if (changed || localeChanged || (modeChanged && entry.reasoning)) {
             buildOrUpdateArticle(el, entry, mode);
             existing.entry = entry;
+          } else if (modeChanged && mode === "trajectory" && !el.firstElementChild?.classList.contains("rsi-record-toggle")) {
+            addRecordToggle(el, entry);
           }
         } else {
           el = buildOrUpdateArticle(null, entry, mode);

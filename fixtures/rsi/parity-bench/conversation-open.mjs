@@ -108,7 +108,7 @@ export async function measureTrajectorySwitch(page, prompt, product) {
               const height = Math.min(innerHeight, rect.bottom) - top;
               for (let i = 1; i < 20; i++) {
                 const hit = document.elementFromPoint(x, top + height * i / 20)?.closest(row);
-                if (hit && pane.contains(hit) && hit.textContent.includes('Storage corpus turn ')) {
+                if (hit && pane.contains(hit) && hit.innerText.includes('Storage corpus turn ')) {
                   resolve(performance.now() - start);
                   return;
                 }
