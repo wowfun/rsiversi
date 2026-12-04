@@ -57,7 +57,7 @@ test("a description from an old catalog cannot publish or retire the new request
   const newer = setup.describeModel(route);
   pending[0].resolve({model:route,profile:{context_window_tokens:8192}});
   assert.equal(await older,null);
-  assert.deepEqual(setup.store.getSnapshot().descriptionsByRoute,{});
+  assert.equal(setup.cachedDescription("lab / chat"),undefined);
   const joined = setup.describeModel(route);
   assert.equal(pending.length,2);
   const current = {model:route,profile:{context_window_tokens:65536}};
@@ -66,6 +66,60 @@ test("a description from an old catalog cannot publish or retire the new request
   assert.equal(await joined,current);
   assert.equal(await setup.describeModel(route),current);
   assert.equal(pending.length,2);
+});
+
+test("a confirmed model edit publishes the Host snapshot and falls back to the receipt on read failure", async () => {
+  const selected = {model:{deployment:"lab",model:"selected"},reasoning_effort:null};
+  const newer = {model:{deployment:"lab",model:"peer"},reasoning_effort:null};
+  const revision = {kind:"durable",control_seq:5};
+  for (const available of [true, false]) {
+    const controller = new WorkbenchController({onStatusChange() {}, async call(path) {
+      if (path.includes("select-model")) return {};
+      if (!available) throw Error("unavailable");
+      return {body:{revision,current_model:{selection:newer,availability:{status:"unavailable",reason:"offline"}}}};
+    }});
+    controller.store.setState(s => ({...s,activeSessionId:"s",activeHeaderKey:"h",sessionCommandRevision:revision}));
+    const visible = [];
+    controller.store.subscribe(() => visible.push(controller.store.getSnapshot().sessionModelSelection));
+    assert.equal(await controller.selectSessionModel(selected), true);
+    assert.deepEqual(visible, [available ? newer : selected]);
+  }
+});
+
+test("Session and catalog model descriptions share one finite cache", async () => {
+  const description = index => ({model:{deployment:"lab",model:String(index)},profile:{context_window_tokens:8192}});
+  const profiles = Array.from({length:129}, (_, index) => description(index));
+  let next;
+  let reads = 0;
+  const controller = new WorkbenchController({onStatusChange() {}, async call(path, input) {
+    if (path.includes("models/describe")) { reads++; return profiles[Number(input.model)]; }
+    if (path.includes("models/list")) return {models:[],has_more:false};
+    return {body:{revision:{kind:"draft",revision:0},current_model:{
+      selection:{model:next.model,reasoning_effort:null},availability:{status:"available",description:next},
+    }}};
+  }});
+  await controller.setup.describeModel(profiles[0].model);
+  for (next of profiles.slice(1)) await controller.refreshSessionModelAndRevision("session","header");
+  assert.equal(await controller.setup.describeModel(profiles[128].model), profiles[128]);
+  assert.equal(reads, 1);
+  assert.equal(await controller.setup.describeModel(profiles[0].model), profiles[0]);
+  assert.equal(reads, 2);
+  await controller.setup.refreshConfiguredModels();
+  assert.equal(await controller.setup.describeModel(profiles[128].model), profiles[128]);
+  assert.equal(reads, 3);
+});
+
+test("a description response for another deployment cannot populate either route", async () => {
+  const route = {deployment:"lab",model:"chat"};
+  const foreign = {deployment:"other",model:"chat"};
+  let calls = 0;
+  const setup = new SetupController({async call() {
+    return {model: ++calls === 1 ? foreign : route, profile:{context_window_tokens:8192}};
+  }});
+  assert.equal(await setup.describeModel(route), null);
+  assert.equal(setup.cachedDescription("other / chat"), undefined);
+  assert.deepEqual((await setup.describeModel(route)).model, route);
+  assert.equal(calls, 2);
 });
 
 test("the picker reads one model snapshot and preserves its selection across catalog replacement", async () => {
@@ -87,7 +141,7 @@ test("the picker reads one model snapshot and preserves its selection across cat
     model:route,profile:{context_window_tokens:8192},
   }}}}});
   await request;
-  assert.deepEqual(controller.setup.store.getSnapshot().descriptionsByRoute,{});
+  assert.equal(controller.setup.cachedDescription("lab / chat"),undefined);
   assert.deepEqual(controller.store.getSnapshot().sessionModelSelection,selection);
   assert.deepEqual(controller.store.getSnapshot().sessionCommandRevision,revision);
   assert.deepEqual(sessionReads,["model-selection/1/read"]);

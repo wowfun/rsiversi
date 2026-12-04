@@ -987,10 +987,10 @@ export function mountWorkbenchApp(
         extraModelOption.selected = true;
       }
 
-      if (effectiveSelection?.model && !setupSnap.descriptionsByRoute[activeRouteKey]) {
+      const desc = controller.setup.cachedDescription(activeRouteKey);
+      if (effectiveSelection?.model && !desc) {
         void controller.setup.describeModel(effectiveSelection.model);
       }
-      const desc = activeRouteKey ? setupSnap.descriptionsByRoute[activeRouteKey] : undefined;
       const supportedEfforts = desc?.profile?.reasoning_efforts?.supported ?? [];
 
       effortSelect.replaceChildren();
@@ -1733,7 +1733,7 @@ export function mountWorkbenchApp(
     if (
       nextSetup.allowed !== prevSetup.allowed ||
       nextSetup.configuredModels !== prevSetup.configuredModels ||
-      nextSetup.descriptionsByRoute !== prevSetup.descriptionsByRoute ||
+      nextSetup.latestDescription !== prevSetup.latestDescription ||
       nextSetup.defaultModel !== prevSetup.defaultModel ||
       nextSetup.defaultReasoningEffort !== prevSetup.defaultReasoningEffort
     ) {

@@ -332,3 +332,10 @@ predecessor for an explicit retry. The workbench checks the receipt once
 after a lost reply. Opening a conversation reads its model and predecessor
 together from `session/model-selection/1`. Usage reduction and command
 discovery run when their respective consumers request them.
+The composer and Settings share route descriptions for the current catalog.
+A returned Session description also serves subsequent picker reads. The
+workbench retains up to 128 recently inserted descriptions in memory and
+discards them when the catalog is replaced.
+After a confirmed change, the composer displays the selection and profile
+returned by the picker read. If that read is interrupted, the confirmed
+choice remains visible.

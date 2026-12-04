@@ -162,7 +162,7 @@ export interface SetupModelState {
   providersSnapshot: ProvidersSnapshotWire | null;
   credentialByKey: Record<string, CredentialStatusWire>;
   configuredModels: ModelRefWire[];
-  descriptionsByRoute: Record<string, LanguageModelDescriptionWire>;
+  latestDescription: LanguageModelDescriptionWire | null;
   agentSettingsVersion: SettingsVersionWire | null;
   defaultModel: ModelRefWire | null;
   defaultReasoningEffort: string | null;
@@ -281,7 +281,7 @@ export class SetupController {
     providersSnapshot: null,
     credentialByKey: {},
     configuredModels: [],
-    descriptionsByRoute: {},
+    latestDescription: null,
     agentSettingsVersion: null,
     defaultModel: null,
     defaultReasoningEffort: null,
@@ -292,6 +292,7 @@ export class SetupController {
   });
 
   #catalogGeneration = 0;
+  readonly #descriptions = new Map<string, LanguageModelDescriptionWire>();
   #describeInFlight = new Map<string, Promise<LanguageModelDescriptionWire | null>>();
 
   constructor(mux: MuxClient) {
@@ -343,16 +344,27 @@ export class SetupController {
       return;
     }
     this.#describeInFlight = new Map();
+    this.#descriptions.clear();
     this.store.setState(s => ({
       ...s,
       configuredModels: routes,
-      descriptionsByRoute: {},
+      latestDescription: null,
     }));
+  }
+
+  cachedDescription(routeKey: string): LanguageModelDescriptionWire | undefined {
+    return this.#descriptions.get(routeKey);
+  }
+
+  rememberDescription(description: LanguageModelDescriptionWire): void {
+    this.#descriptions.set(modelRouteKey(description.model), description);
+    if (this.#descriptions.size > 128) this.#descriptions.delete(this.#descriptions.keys().next().value!);
+    this.store.setState(s => ({ ...s, latestDescription: description }));
   }
 
   async describeModel(model: ModelRefWire): Promise<LanguageModelDescriptionWire | null> {
     const key = modelRouteKey(model);
-    const cached = this.store.getSnapshot().descriptionsByRoute[key];
+    const cached = this.#descriptions.get(key);
     if (cached) return cached;
     const pending = this.#describeInFlight;
     const inflight = pending.get(key);
@@ -364,16 +376,9 @@ export class SetupController {
           `/api/v2/${MODELS_API}/models/describe/1/read`,
           { deployment: model.deployment, model: model.model },
         );
-        if (pending !== this.#describeInFlight || !desc?.model || !desc?.profile) return null;
-        this.store.setState(s => {
-          const entries = Object.entries(s.descriptionsByRoute);
-          const trimmed =
-            entries.length >= 128 ? Object.fromEntries(entries.slice(-96)) : s.descriptionsByRoute;
-          return {
-            ...s,
-            descriptionsByRoute: { ...trimmed, [key]: desc },
-          };
-        });
+        if (pending !== this.#describeInFlight || !desc?.profile ||
+            desc.model?.deployment !== model.deployment || desc.model.model !== model.model) return null;
+        this.rememberDescription(desc);
         return desc;
       } catch {
         return null;

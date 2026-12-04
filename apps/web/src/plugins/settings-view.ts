@@ -380,9 +380,7 @@ export function createSettingsDialogController(
         routeSelect.appendChild(opt);
       }
 
-      const activeDesc = currentDefaultKey
-        ? setupSnap.descriptionsByRoute[currentDefaultKey]
-        : undefined;
+      const activeDesc = controller.setup.cachedDescription(currentDefaultKey);
       if (!activeDesc && setupSnap.defaultModel) void controller.setup.describeModel(setupSnap.defaultModel);
       const supportedEfforts = activeDesc?.profile?.reasoning_efforts?.supported ?? [];
 

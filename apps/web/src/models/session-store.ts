@@ -20,7 +20,6 @@ import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
 import {
   SetupController,
   type AgentPresetRow,
-  modelRouteKey,
   type LanguageModelDescriptionWire,
   type ModelSelectionWire,
 } from "./setup-store.ts";
@@ -2322,8 +2321,8 @@ export class WorkbenchController {
     sessionId: string,
     headerKey: string | null,
     expectedSeq = this.#selectionSeq,
-  ): Promise<void> {
-    if (!headerKey) return;
+  ): Promise<boolean> {
+    if (!headerKey) return false;
     const catalog = this.setup.store.getSnapshot().configuredModels;
     const edit = this.#modelEdit;
     const target = { session_id: sessionId, header_key: headerKey };
@@ -2337,17 +2336,10 @@ export class WorkbenchController {
             | { status: "unavailable"; reason: string };
         };
       } }>(`/api/v2/${SESSION_API}/session/model-selection/1/read`, { target, input: null });
-      if (expectedSeq !== this.#selectionSeq || edit !== this.#modelEdit) return;
+      if (expectedSeq !== this.#selectionSeq || edit !== this.#modelEdit) return false;
       const { selection, availability } = body.current_model;
       if (this.setup.store.getSnapshot().configuredModels === catalog && availability.status === "available") {
-        const desc = availability.description;
-        this.setup.store.setState(s => ({
-          ...s,
-          descriptionsByRoute: {
-            ...s.descriptionsByRoute,
-            [modelRouteKey(desc.model)]: desc,
-          },
-        }));
+        this.setup.rememberDescription(availability.description);
       }
 
       this.store.setState(s => ({
@@ -2356,8 +2348,9 @@ export class WorkbenchController {
         sessionModelUnavailableReason: availability.status === "unavailable" ? availability.reason : null,
         sessionCommandRevision: body.revision,
       }));
+      return true;
     } catch {
-      // Keep the last confirmed selection if its refresh is interrupted.
+      return false;
     }
   }
 
@@ -2445,13 +2438,13 @@ export class WorkbenchController {
     }
     if (this.#modelRequests.get(activeSessionId) === request) this.#modelRequests.delete(activeSessionId);
     if (current()) {
-      this.store.setState(s => ({
-        ...s,
-        sessionModelSelection: selection,
-        sessionModelUnavailableReason: null,
-        turnModelOverride: s.turnModelOverride === snap.turnModelOverride ? null : s.turnModelOverride,
-      }));
-      await this.refreshSessionModelAndRevision(activeSessionId, headerKey, scope);
+      if (snap.turnModelOverride && this.store.getSnapshot().turnModelOverride === snap.turnModelOverride) {
+        this.setTurnModelOverride(null);
+      }
+      const refreshed = await this.refreshSessionModelAndRevision(activeSessionId, headerKey, scope);
+      if (!refreshed && current()) {
+        this.store.setState(s => ({ ...s, sessionModelSelection: selection, sessionModelUnavailableReason: null }));
+      }
     }
     return true;
   }
