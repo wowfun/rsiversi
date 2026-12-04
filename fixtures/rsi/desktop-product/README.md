@@ -137,9 +137,9 @@ requires the assistant's completion marker, exact file bytes, and zero calls
 to the deterministic provider. The maximum reserve must accommodate the default reserve.
 The bounded credential file rejects empty or whitespace-only keys after unquoting.
 `--window-close` exercises the platform window close request and retained drain.
-`--restart` additionally reopens the same private state and checks the persisted
-conversation and unsent draft, with the same exact document Origin, before closing
-it again.
+`--restart` additionally reopens the same private state, checks the persisted
+conversation and uses a custom shortcut recorded before closing the first
+window. Both launches must have the same exact document Origin.
 Every scenario starts an isolated resident Host and verifies that closing and
 reopening Desktop preserves its PID and Host epoch. Compatibility follows required wire
 interfaces; a different compiler/build family alone is not a rejection reason.

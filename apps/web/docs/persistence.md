@@ -1,18 +1,27 @@
 # Document persistence
 
 The browser document stores only lightweight client view preferences (`localStorage`
-for theme, locale and explicitly changed keyboard shortcuts), creates zero IndexedDB draft
+for theme and locale, one origin-private file for custom shortcuts), creates zero IndexedDB draft
 journals (`0 B` IndexedDB storage), and never retains API credentials or full
 exported Session transcripts in client state.
 
 Changing the theme preference writes it once. Applying the current theme,
 including a system appearance change, only updates the document.
 
-Each edited workbench shortcut occupies one origin-local storage key. Clearing
-a binding stores an empty string and leaves the command accessible from its
-ordinary control. Restoring its default removes the key. Tabs on the same
-origin observe changes through storage events. Explicit edits serialize their conflict check and write using a
-Web Lock. Ordinary keyboard dispatch reads the in-memory bindings.
+The origin-private file `rsi-shortcuts.json` maps changed command IDs to key
+combinations. An empty string leaves a command unassigned and accessible from
+its ordinary control. Restoring the last default leaves an empty JSON object,
+so an older tab's cached preferences cannot be imported again. A fresh
+workbench creates no shortcut file. Existing per-command preferences migrate
+on first load, with their old keys removed after the file commits. If legacy
+commands already claim the same key, the existing default keeps it first,
+then the first registered custom command. Other claimants become unassigned.
+
+An editor acquires the origin's shortcut Web Lock, reads the current file,
+checks the expected and conflicting bindings, and closes its write before
+releasing the lock. Other workbenches on the origin receive a broadcast and
+reload the file. Keyboard dispatch uses the in-memory bindings. An unreadable,
+malformed, or oversized file (over 64 KiB) is preserved when an edit fails.
 
 Composer input lives in memory on the active document and submits directly to
 the native Host mailbox (`session/submit/7/mutation`) without per-turn IndexedDB

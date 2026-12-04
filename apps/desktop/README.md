@@ -27,7 +27,9 @@ The window loads the static Web workbench bundle using a one-use launch
 ticket and connects directly to the Host's native Serve gateway. Its private WebView data lives beneath the selected state home.
 The Host's [Desktop listener contract](../serve/README.md#resident-product-listeners)
 preserves its Origin across restarts so that saved drafts remain accessible.
-Windows requires the Microsoft Edge WebView2 Runtime; Linux requires WebKitGTK.
+Windows requires the Microsoft Edge WebView2 Runtime. Linux uses WebKitGTK 4.1
+(2.42 or later) and enables origin-private file storage and writable streams on
+the workbench WebView. WebKit owns the files inside the WebView profile.
 The headless core does not depend on either runtime.
 
 The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) is independent of

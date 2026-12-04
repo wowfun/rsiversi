@@ -152,7 +152,7 @@ class Provider(BaseHTTPRequestHandler):
 
 provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
 threading.Thread(target=provider.serve_forever, daemon=True).start()
-env = {key: value for key, value in os.environ.items() if key in ('PATH', 'DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'LANG', 'XAUTHORITY')}
+env = {key: value for key, value in os.environ.items() if key in ('PATH', 'DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'LANG', 'XAUTHORITY', 'FONTCONFIG_FILE')}
 env.update(TAURI_WEBVIEW_AUTOMATION='true', RSI_OPENAI_COMPATIBLE_API_KEY='isolated-desktop-fixture')
 if secret:
     env['DEEPSEEK_API_KEY'] = secret
@@ -331,6 +331,14 @@ try:
     def async_script(source, arguments=None):
         return call('POST', root + '/execute/async', {'script': source, 'args': arguments or []})
 
+    def request_document_close():
+        # The window may exit before a promise continuation can reply to WebDriver.
+        script("""
+            const protocol = arguments[0];
+            setTimeout(() => window.__RSI_DESKTOP_INVOKE__(
+                JSON.stringify({protocol, operation: {kind: 'request_close'}})), 0);
+        """, [BRIDGE_PROTOCOL])
+
     def wait_workbench():
         until(
             lambda: script("return location.pathname.startsWith('/document/') && location.hash === '' && Boolean(document.querySelector('#root')?.children.length)"),
@@ -352,6 +360,11 @@ try:
 
     def enter(selector, text):
         call('POST', element(selector) + '/value', {'text': text})
+
+    def chord(*keys):
+        actions = [dict(type='keyDown', value=key) for key in keys]
+        actions.extend(dict(type='keyUp', value=key) for key in reversed(keys))
+        call('POST', root + '/actions', dict(actions=[dict(type='key', id='keyboard', actions=actions)]))
 
     if args.close_timeout:
         from native_window import request_close as native_window_close
@@ -503,7 +516,14 @@ try:
         screenshot('reloaded.png')
         (args.report / 'reload.json').write_text(json.dumps({'reload': True, 'session': session_id}))
 
+    phase = 'desktop-close'
     initial_origin = geometry['origin']
+    if args.restart:
+        chord('\ue009', '/')
+        click('[data-shortcut="search-history"]')
+        chord('\ue009', '\ue00a', 'y')
+        until(lambda: script("return !!document.querySelector('[data-reset-shortcut=search-history]')"))
+        chord('\ue00c')
     if args.window_close:
         denied = async_script(
             """
@@ -517,19 +537,13 @@ try:
         from native_window import request_close as native_window_close
         native_window_close()
     else:
-        async_script(
-            """
-            const [protocol, done] = arguments;
-            window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol, operation: {kind: 'request_close'}}))
-              .then(() => done(true), () => done(false));
-            """,
-            [BRIDGE_PROTOCOL],
-        )
+        request_document_close()
 
     initial_status = 1 if args.host_loss else 0
     until(lambda: f'desktop: cleanup completed with status {initial_status}' in (args.report / 'webdriver.log').read_text(), 45)
 
     if args.restart:
+        phase = 'desktop-restart'
         call('DELETE', root)
         result = call(
             'POST',
@@ -546,15 +560,20 @@ try:
         if submitted_text:
             until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
         screenshot('restarted.png')
-        async_script(
-            """
-            const [protocol, done] = arguments;
-            window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol, operation: {kind: 'request_close'}}))
-              .then(() => done(true), () => done(false));
-            """,
-            [BRIDGE_PROTOCOL],
-        )
-        (args.report / 'restart.json').write_text(json.dumps({'origin': initial_origin, 'retained_session': session_id, 'saved_text_checked': submitted_text is not None}))
+        chord('\ue009', '\ue00a', 'y')
+        until(lambda: script("return !!document.querySelector('dialog.rsi-history-search[open]')"))
+        assert async_script("""
+            const done = arguments[0];
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                const dialog = document.querySelector('dialog.rsi-history-search[open]');
+                const box = dialog.getBoundingClientRect();
+                done(dialog.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)));
+            }));
+        """)
+        screenshot('restored-shortcut.png')
+        chord('\ue00c')
+        request_document_close()
+        (args.report / 'restart.json').write_text(json.dumps({'origin': initial_origin, 'retained_session': session_id, 'saved_text_checked': submitted_text is not None, 'search_shortcut': 'Mod+Alt+KeyY'}))
         until(lambda: (args.report / 'webdriver.log').read_text().count('desktop: cleanup completed with status 0') == 2, 45)
 
     if daemon:

@@ -1886,7 +1886,7 @@ export function mountWorkbenchApp(
     window.addEventListener("keyup", release, { ...options, capture: true });
     window.addEventListener("blur", reset, options);
     window.addEventListener("keydown", onKey, options);
-    window.addEventListener("storage", shortcuts.storageChanged, options);
+    shortcuts.connect(listeners.signal);
     inspectorSize.sync(window.innerWidth);
     window.addEventListener("resize", onResize, options);
     return () => listeners.abort();

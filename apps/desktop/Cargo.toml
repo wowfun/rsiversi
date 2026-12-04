@@ -31,6 +31,9 @@ tempfile.workspace = true
 [target.'cfg(windows)'.dependencies]
 rsi-files-native-fs = { path = "../../crates/rsi-files/native-fs" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "=2.0.2"
+
 [build-dependencies]
 tauri-build = "=2.6.3"
 

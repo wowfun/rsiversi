@@ -6,6 +6,14 @@ import {paired,closePaired} from './paired-env.mjs';
 import {startService} from './service.mjs';
 import {connectWithDeviceReceipt,launchBrowserOptions} from './workbench-browser.mjs';
 
+async function readFile(page) {
+  return page.evaluate(async () => {
+    const dir = await navigator.storage.getDirectory();
+    try { return JSON.parse(await (await (await dir.getFileHandle('rsi-shortcuts.json')).getFile()).text()); }
+    catch (error) { if (error.name === 'NotFoundError') return null; throw error; }
+  });
+}
+
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report,{recursive:true});
 let service,browser;
@@ -54,7 +62,8 @@ try {
       assert(await opener.evaluate(el=>el===document.activeElement));
       await opener.click();
       const search = dialog.locator('[data-shortcut="search-history"]');
-      const stored = () => page.evaluate(()=>localStorage.getItem('rsi.shortcut.search-history'));
+      const stored = async () => (await readFile(page))?.['search-history'] ?? null;
+      assert.equal(await readFile(page),null);
       assert.equal(await stored(),null);
       await search.click();
       await search.evaluate(button => {
@@ -139,14 +148,64 @@ try {
         await status.waitFor();
         return status.textContent();
       }));
-      const winners = await page.evaluate(() => ['toggle-left','toggle-right']
-        .filter(id => localStorage.getItem('rsi.shortcut.'+id)==='Mod+Alt+KeyM'));
+      const overrides = await readFile(page);
+      const winners = Object.keys(overrides).filter(id => overrides[id] === 'Mod+Alt+KeyM');
       assert.equal(new Set(statuses).size,2,JSON.stringify({statuses,winners}));
       assert.equal(winners.length,1,JSON.stringify({statuses,winners}));
       await peer.close();
+      // A previous tab may still expose obsolete preference keys after a reset.
+      await page.evaluate(() => localStorage.setItem('rsi.shortcut.search-history','Mod+Alt+KeyZ'));
+      await page.reload();
+      await page.locator('textarea[name="prompt"]').focus();
+      await page.keyboard.press('Control+/');
+      await dialog.locator('[data-shortcut="search-history"] kbd').filter({hasText:'K'}).waitFor();
+      assert.equal(await page.evaluate(() => localStorage.getItem('rsi.shortcut.search-history')),null);
+      assert.deepEqual(await readFile(page),overrides);
       results.push({locale,width,commands,custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners});
     } finally {await context.close();}
   }
+  const migration = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});
+  try {
+    const page = await migration.newPage();
+    await page.goto(service.origin);
+    await page.evaluate(() => {
+      localStorage.setItem('rsi.shortcut.search-history','Mod+Alt+KeyY');
+      localStorage.setItem('rsi.shortcut.toggle-left','');
+      localStorage.setItem('rsi.shortcut.toggle-right','Mod+Alt+KeyY');
+    });
+    await connectWithDeviceReceipt(page,service.origin,service.register('migrate shortcut preferences'));
+    await page.locator('textarea[name="prompt"]').focus();
+    await page.keyboard.press('Control+Alt+y');
+    await page.locator('dialog.rsi-history-search[open]').waitFor();
+    assert.deepEqual(await readFile(page),{'search-history':'Mod+Alt+KeyY','toggle-left':'','toggle-right':''});
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k=>k.startsWith('rsi.shortcut.'))),[]);
+    await page.evaluate(() => localStorage.setItem('rsi.shortcut.search-history','Mod+Alt+KeyZ'));
+    await page.addInitScript(() => {
+      const get = Storage.prototype.getItem;
+      Storage.prototype.getItem = function(key) {
+        if (key.startsWith('rsi.shortcut.')) throw new DOMException('Legacy store unavailable','SecurityError');
+        return get.call(this,key);
+      };
+    });
+    await page.reload();
+    await page.locator('textarea[name="prompt"]').focus();
+    await page.keyboard.press('Control+/');
+    await page.locator('[data-shortcut="toggle-left"]').filter({hasText:'Unassigned'}).waitFor();
+    await page.evaluate(async () => {
+      const dir = await navigator.storage.getDirectory();
+      const file = await dir.getFileHandle('rsi-shortcuts.json');
+      const stream = await file.createWritable();
+      await stream.write('{');
+      await stream.close();
+    });
+    await page.locator('[data-shortcut="search-history"]').click();
+    await page.keyboard.press('Control+Alt+z');
+    await page.getByRole('status').filter({hasText:'could not save'}).waitFor();
+    assert.equal(await page.evaluate(async () => {
+      const dir = await navigator.storage.getDirectory();
+      return (await (await dir.getFileHandle('rsi-shortcuts.json')).getFile()).text();
+    }),'{');
+  } finally {await migration.close();}
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,results},null,2));
 } finally {
   try {await browser?.close();} finally {try {await service?.close();} finally {await closePaired();}}

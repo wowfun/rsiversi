@@ -7,7 +7,9 @@ export interface ShortcutSpec {
   handler: (event: KeyboardEvent) => void;
 }
 
-const PREFIX = "rsi.shortcut.";
+const FILE = "rsi-shortcuts.json";
+const LEGACY_PREFIX = "rsi.shortcut.";
+const MAX_FILE_BYTES = 65536;
 const KEY_NAMES: Record<string,string> = {
   Slash:"/", Backslash:"\\", Backquote:"`", Minus:"-", Equal:"=", BracketLeft:"[", BracketRight:"]",
   Comma:",", Period:".", Semicolon:";", Quote:"'",
@@ -21,10 +23,56 @@ function recordable(binding: string): boolean {
 }
 type Item = ShortcutSpec & {binding: string; code: string | null; mod: boolean; alt: boolean; shift: boolean};
 
-function bind(item: Item, value: string | null) {
-  const candidate = item.combo === "Escape" ? item.combo : value ?? item.combo;
-  if (candidate === item.binding) return;
-  item.binding = candidate === "" || candidate === item.combo || recordable(candidate) ? candidate : item.combo;
+type Overrides = Record<string, string>;
+
+async function readOverrides(dir: FileSystemDirectoryHandle): Promise<Overrides | undefined> {
+  let handle;
+  try {
+    handle = await dir.getFileHandle(FILE);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotFoundError") return;
+    throw error;
+  }
+  const file = await handle.getFile();
+  if (!file.size) return; // The first writer created the entry but never committed.
+  if (file.size > MAX_FILE_BYTES) throw Error("Shortcut file too large");
+  const values: unknown = JSON.parse(await file.text());
+  if (!values || typeof values !== "object" || Array.isArray(values)) throw Error("Invalid shortcut map");
+  for (const value of Object.values(values)) {
+    if (typeof value !== "string" || (value && !recordable(value))) throw Error("Invalid shortcut binding");
+  }
+  return Object.setPrototypeOf(values, null) as Overrides;
+}
+
+async function writeOverrides(dir: FileSystemDirectoryHandle, values: Overrides) {
+  const body = new Blob([JSON.stringify(values)]);
+  if (body.size > MAX_FILE_BYTES) throw Error("Shortcut file too large");
+  const file = await dir.getFileHandle(FILE, {create:true});
+  const writer = await file.createWritable();
+  await writer.write(body);
+  await writer.close();
+}
+
+function readLegacy(items: Iterable<Item>): [Item, string][] {
+  const entries: [Item, string][] = [];
+  try {
+    if (!localStorage.length) return entries;
+    for (const item of items) {
+      if (item.combo === "Escape") continue;
+      const value = localStorage.getItem(LEGACY_PREFIX + item.id);
+      if (value !== null) entries.push([item, value]);
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "SecurityError") return [];
+    throw error;
+  }
+  return entries;
+}
+
+function bind(item: Item, value: string | undefined) {
+  const binding = item.combo === "Escape" ? item.combo : value ?? item.combo;
+  if (binding === item.binding) return;
+  item.binding = binding;
   const parts = item.binding.split("+");
   item.code = parts.pop() || null;
   item.mod = parts.includes("Mod");
@@ -35,15 +83,15 @@ function bind(item: Item, value: string | null) {
 export class ShortcutRegistry {
   readonly #items = new Map<string, Item>();
   readonly #apple = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+  #dir?: FileSystemDirectoryHandle;
+  #channel?: BroadcastChannel;
+  #overrides: Overrides = Object.create(null);
+  #ready = false;
   onBindingsChanged?: () => void;
 
   register(spec: ShortcutSpec): () => void {
     const item: Item = { ...spec, binding: "", code: null, mod:false, alt:false, shift:false };
-    let override = null;
-    try {
-      if (spec.combo !== "Escape") override = localStorage.getItem(PREFIX + spec.id);
-    } catch { /* A restricted document uses the registered defaults. */ }
-    bind(item, override);
+    bind(item, this.#overrides[spec.id]);
     this.#items.set(spec.id, item);
     return () => {
       if (this.#items.get(spec.id) === item) {
@@ -68,37 +116,88 @@ export class ShortcutRegistry {
     return recordable(binding) ? binding : null;
   }
 
-  storageChanged = (event: StorageEvent) => {
-    if (event.storageArea !== localStorage) return;
-    if (event.key === null) {
-      for (const item of this.#items.values()) bind(item, localStorage.getItem(PREFIX + item.id));
-    } else if (event.key.startsWith(PREFIX)) {
-      const item = this.#items.get(event.key.slice(PREFIX.length));
-      if (!item) return;
-      bind(item, localStorage.getItem(event.key));
-    } else return;
-    this.onBindingsChanged?.();
-  };
+  #apply(values: Overrides) {
+    this.#overrides = values;
+    for (const item of this.#items.values()) bind(item, values[item.id]);
+  }
+
+  // Called under the origin lock. The committed file wins even when it is {}.
+  async #snapshot() {
+    const dir = this.#dir ?? await navigator.storage.getDirectory();
+    let values = await readOverrides(dir);
+    if (!this.#dir) {
+      const old = readLegacy(this.#items.values());
+      if (!values && old.length) {
+        const legacy: Overrides = Object.create(null);
+        for (const [item, value] of old) {
+          if (value !== item.combo && (!value || recordable(value))) legacy[item.id] = value;
+        }
+        const claimed = new Set<string>();
+        for (const item of this.#items.values()) {
+          if (!(item.id in legacy)) claimed.add(item.combo);
+        }
+        for (const id of Object.keys(legacy)) {
+          const binding = legacy[id]!;
+          if (claimed.has(binding)) legacy[id] = "";
+          else if (binding) claimed.add(binding);
+        }
+        try {
+          await writeOverrides(dir, legacy);
+        } catch (error) {
+          this.#apply(legacy);
+          throw error;
+        }
+        values = legacy;
+      }
+      this.#dir = dir;
+      for (const [item] of old) localStorage.removeItem(LEGACY_PREFIX + item.id);
+    }
+    return values ?? Object.create(null) as Overrides;
+  }
+
+  connect(signal: AbortSignal) {
+    const refresh = async () => {
+      try {
+        await navigator.locks.request(FILE, async () => this.#apply(await this.#snapshot()));
+        this.onBindingsChanged?.();
+      } catch { /* Keep the last usable bindings if storage is unavailable. */ }
+      finally { this.#ready = true; }
+    };
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(FILE);
+      this.#channel = channel;
+      channel.onmessage = refresh;
+      signal.addEventListener("abort", () => { this.#channel = undefined; channel.close(); }, {once:true});
+    }
+    window.addEventListener("pageshow", event => { if (event.persisted) void refresh(); }, {signal});
+    void refresh();
+  }
 
   async change(id: string, expected: string, binding: string) {
     const item = this.#items.get(id);
     if (!item || item.combo === "Escape" || (binding !== "" && !recordable(binding))) return "invalid";
     try {
-      return await navigator.locks.request(PREFIX, () => {
-        for (const row of this.#items.values()) {
-          if (row.combo !== "Escape") bind(row, localStorage.getItem(PREFIX + row.id));
-        }
-        if (item.binding !== expected) return "changed";
-        if (binding === item.binding) return "saved";
-        if (binding) {
+      return await navigator.locks.request(FILE, async () => {
+        const values = await this.#snapshot();
+        const current = values[id] ?? item.combo;
+        let result: "saved" | "conflict" | "changed" = "saved";
+        if (current !== expected) result = "changed";
+        else if (binding !== current) {
           for (const row of this.#items.values()) {
-            if (row !== item && row.binding === binding) return "conflict";
+            if (binding && row !== item && (values[row.id] ?? row.combo) === binding) {
+              result = "conflict";
+              break;
+            }
+          }
+          if (result === "saved") {
+            if (binding === item.combo) delete values[id];
+            else values[id] = binding;
+            await writeOverrides(this.#dir!, values);
+            this.#channel?.postMessage(null);
           }
         }
-        if (binding === item.combo) localStorage.removeItem(PREFIX + id);
-        else localStorage.setItem(PREFIX + id, binding);
-        bind(item, binding);
-        return "saved";
+        this.#apply(values);
+        return result;
       });
     } catch {
       return "unavailable";
@@ -106,6 +205,7 @@ export class ShortcutRegistry {
   }
 
   handleKeyDown = (event: KeyboardEvent): boolean => {
+    if (!this.#ready) return false;
     const target = event.target as HTMLElement | null;
     const inEditable = Boolean(
       target &&
