@@ -68,6 +68,8 @@ export interface SessionSummaryItem {
   pinned?: boolean;
 }
 
+export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "blank">;
+
 export function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinates | undefined): boolean {
   return !!coordinates && ws.path === coordinates.path && ws.locationKind === coordinates.location.kind &&
     (coordinates.location.kind === "local" || ws.sshTarget === coordinates.location.target);
@@ -256,6 +258,7 @@ export interface WorkbenchModelState {
   recentNext: object | null;
   recentError: string | null;
   activeSessionId: string | null;
+  activeSummary?: ConversationLabel;
   activeHeaderKey: string | null;
   activeSessionRunning: boolean;
   viewMode: "chat" | "trajectory";
@@ -1119,6 +1122,7 @@ export class WorkbenchController {
         ...s,
         ...workspace,
         activeSessionId: null,
+        activeSummary: undefined,
         terminalOpen: false,
         terminalOutput: "",
         draft,
@@ -1180,7 +1184,8 @@ export class WorkbenchController {
           pinned: entry.metadata.pinned,
         });
       }
-      this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null}));
+      this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null,
+        activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ?? s.activeSummary : undefined}));
     } catch (error) {
       if (!read.signal.aborted) {
         this.#directoryRevision = undefined;
@@ -1307,7 +1312,8 @@ export class WorkbenchController {
     if (changed) this.#watchWorkspacePlugins(targetWsId);
   }
 
-  async selectSession(sessionId: string, headerKey: string | null = null, inherit?: ComposerDraft): Promise<void> {
+  async selectSession(selection: string | ConversationLabel, headerKey: string | null = null, inherit?: ComposerDraft): Promise<void> {
+    const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
     this.#durableTurnRunning = false;
     this.#disposeSessionStreams();
@@ -1331,6 +1337,9 @@ export class WorkbenchController {
     this.store.setState(s => ({
       ...s,
       activeSessionId: sessionId,
+      activeSummary: typeof selection === "string"
+        ? s.sessions.find(row => row.sessionId === sessionId) ?? (s.activeSessionId === sessionId ? s.activeSummary : undefined)
+        : selection,
       draft,
       lastError: draft.error,
       activeSessionRunning: false,

@@ -712,6 +712,22 @@ window.__E2E__ = {
     assert(await page.locator('.rsi-topbar .rsi-seg-btn').last().evaluate(el => el === document.activeElement),
       'switching conversation views must retain focus on the tab');
     const viewTabs = page.getByRole('tablist', {name:locale === 'en' ? 'Conversation views' : '会话视图'});
+    const heading = page.locator('main:not([hidden]) header h1');
+    assert.equal(await heading.count(), 1, 'an attached conversation must identify itself with its sidebar closed');
+    const rename = await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      const before = controller.store.getSnapshot();
+      const active = before.sessions.find(row => row.sessionId === before.activeSessionId);
+      const focused = document.activeElement;
+      controller.store.setState(s => ({...s, sessions:s.sessions.map(row => row === active
+        ? {...row, title:'<Draft> 讨论计划'} : row)}));
+      const candidate = document.querySelector('main:not([hidden]) header h1');
+      const result = {text:candidate.textContent, markup:candidate.childElementCount,
+        keptFocus:focused === document.activeElement, namedMain:candidate.closest('main').getAttribute('aria-labelledby') === candidate.id};
+      controller.store.setState(s => ({...s, sessions:before.sessions}));
+      return result;
+    });
+    assert.deepEqual(rename,{text:'<Draft> 讨论计划',markup:0,keptFocus:true,namedMain:true});
     const chat = viewTabs.getByRole('tab', {name:locale === 'en' ? 'Chat' : '对话视图'});
     const trajectory = viewTabs.getByRole('tab', {name:locale === 'en' ? 'Trajectory' : '执行轨迹'});
     for (const [from, key, to] of [[trajectory, 'ArrowRight', chat], [chat, 'ArrowLeft', trajectory],
@@ -1331,6 +1347,16 @@ window.__E2E__ = {
     await query.press('Escape');
     await search.waitFor({state:'detached'});
     assert.equal(await sessionOpener.evaluate(button => button === document.activeElement), true);
+
+    await page.keyboard.press('Control+k');
+    await query.fill('older');
+    await search.locator('[data-action="more-conversations"]').click();
+    const olderRow = page.locator('.rsi-session-item[data-session-id="old-id"]');
+    assert.equal(await olderRow.count(), 0);
+    await search.getByRole('button', {name:'Older saved conversation'}).click();
+    await page.getByRole('heading', {level:1, name:'Older saved conversation'}).waitFor();
+    assert.equal(await olderRow.textContent(), 'Older saved conversation');
+    assert.equal(await olderRow.getAttribute('aria-current'), 'page');
 
     const { wsA, wsB, beforeCreates } = await page.evaluate(() => {
       const { controller, wsA, wsB, rpcLog } = window.__E2E__;

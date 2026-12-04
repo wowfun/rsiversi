@@ -1,5 +1,5 @@
 import { t } from "../kernel/i18n.ts";
-import type { SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
+import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import { findSidebarControl } from "./workspace-browser.ts";
@@ -77,11 +77,12 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   const mask = createUserMessageRenderer();
   const range = { kind: "accessible_host" };
   const api = "/api/v2/rsi-history-api/5/history/";
-  const titles = new Map<string, string>();
+  const titles = new Map<string, ConversationLabel>();
   function indexSessions(sessions: SessionSummaryItem[]) {
-    return sessions.map(({sessionId, title, blank, cwd}) => {
+    return sessions.map(session => {
+      const {sessionId, title, blank, cwd} = session;
       const label = conversationTitle(title, blank);
-      titles.set(sessionId, label);
+      titles.set(sessionId, session);
       return {item:{sessionId, title:label, cwd}, title:label.toLowerCase(), path:cwd.toLowerCase(), id:sessionId.toLowerCase()};
     });
   }
@@ -95,7 +96,7 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
 
   function select(id: string) {
     dialog.close();
-    void controller.selectSession(id);
+    void controller.selectSession(titles.get(id) ?? id);
   }
 
   function cancelTitles() {
@@ -150,7 +151,7 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
         const previousCount = found.length;
         for (const hit of matches.entries) {
           const title = conversationTitle(hit.metadata.title, hit.blank);
-          titles.set(hit.session, title);
+          titles.set(hit.session, {sessionId:hit.session, title:hit.metadata.title, blank:hit.blank});
           const position = positions.get(hit.session) ?? found.length;
           positions.set(hit.session, position);
           found[position] = {sessionId: hit.session, title, cwd: hit.working_directory ?? hit.path};
@@ -238,7 +239,8 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       for (const match of page.matches) {
         const row = doc.createElement("div");
         const identity = match.scope.conversation;
-        const title = titles.get(identity.id) ?? identity.id;
+        const label = titles.get(identity.id);
+        const title = label ? conversationTitle(label.title, label.blank) : identity.id;
         const open = button(title, () => identity.kind === "native" ? select(identity.id) : void readOriginal(match));
         open.title = match.label;
         const excerpt = doc.createElement("p");

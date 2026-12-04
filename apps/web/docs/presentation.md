@@ -31,7 +31,13 @@ expand the editor up to fourteen lines, then scroll inside it. A short
 viewport leaves room for the controls below the editor.
 Its header offers navigation and one workspace tools button. The button opens
 the available inspector choices. Conversation views and export actions appear
-after attaching a Session. At 390 pixels the idle composer keeps attachment,
+after attaching a Session. The attached conversation has a heading with
+its saved title, using the same localized blank or untitled label as its
+navigation row when unnamed. The heading stays visible with the sidebar
+closed and follows renames without moving keyboard focus. Selecting a saved
+search result outside the loaded directory page supplies the title for both
+the heading and the current sidebar row.
+At 390 pixels the idle composer keeps attachment,
 the selected permission mode, model selection and Send on one row.
 The composer places attachment and permission controls at the start of the
 toolbar, with model selection and Send at the end. Its compact icon buttons

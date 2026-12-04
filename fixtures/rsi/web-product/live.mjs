@@ -241,6 +241,8 @@ try {
   await savedConversation.waitFor({timeout:10000});
   assert.equal(await savedConversation.getAttribute('data-session-id'), target.session_id);
   await page.locator('.rsi-session-item').getByText(pinnedTitle, {exact:true}).waitFor();
+  const conversationHeading = page.getByRole('heading', {level:1, name:pinnedTitle});
+  assert.equal(await page.locator('#rsi-conversation-heading').textContent(), pinnedTitle);
   await page.screenshot({path:join(report,'live-saved-conversation.png')});
   await query.fill(pinnedTitle);
   assert.deepEqual(await search.locator('[data-history="recent"] button[data-session-id]').allTextContents(), [pinnedTitle]);
@@ -259,6 +261,17 @@ try {
   await page.screenshot({path:join(report,'live-history.png'),fullPage:true});
   await query.press('Escape');
   await search.waitFor({state:'detached'});
+  const originalViewport = page.viewportSize();
+  await page.setViewportSize({width:390,height:844});
+  await conversationHeading.waitFor();
+  const headingBox = await conversationHeading.boundingBox();
+  assert(headingBox && headingBox.x >= 0 && headingBox.x + headingBox.width <= 390);
+  assert(await conversationHeading.evaluate(heading => {
+    const box = heading.getBoundingClientRect();
+    return heading.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }));
+  await page.screenshot({path:join(report,'live-conversation-heading-mobile.png')});
+  await page.setViewportSize(originalViewport);
   await page.locator('[data-action="open-plugins"]').click();
   const inventory = page.locator('[data-section="host-plugins"]');
   await inventory.waitFor({timeout:10000});

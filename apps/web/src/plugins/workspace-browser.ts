@@ -39,7 +39,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function render(conversationVisible: boolean) {
-    const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeHeaderKey,
+    const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeHeaderKey, activeSummary,
       recentNext, recentError} = controller.store.getSnapshot();
     root.setAttribute("aria-label", t("nav.workspaceList"));
     const groups = new Map<string, Group>();
@@ -81,7 +81,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (activeSessionId && !currentListed) append({
       sessionId:activeSessionId, headerKey:activeHeaderKey ?? undefined,
       workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace,
-      title:null, attention:false,
+      title:activeSummary?.title ?? null, blank:activeSummary?.blank, attention:false,
     });
     lastSelected = activeSessionId;
     root.replaceChildren();
@@ -166,7 +166,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
             badge.textContent = t("nav.attention");
             row.append(badge);
           }
-          row.onclick = () => { navigate(); void controller.selectSession(item.sessionId, item.headerKey ?? null); };
+          row.onclick = () => { navigate(); void controller.selectSession(item, item.headerKey ?? null); };
           addRow(row);
         }
         if (count < group.rows.length) {

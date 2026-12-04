@@ -400,6 +400,32 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   flex-wrap: wrap;
 }
 
+.rsi-topbar:has(.rsi-conversation-identity) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 2px;
+  padding-block: 6px 4px;
+}
+.rsi-conversation-identity {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rsi-conversation-identity h1 {
+  margin: 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: inherit;
+  font-weight: 600;
+  line-height: 2;
+}
+.rsi-conversation-identity ~ .rsi-dock-triggers {
+  justify-self: end;
+}
+
 .rsi-dock-triggers {
   display: flex;
   align-items: center;

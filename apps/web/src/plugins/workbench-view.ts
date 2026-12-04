@@ -6,6 +6,7 @@ import { mountTasks } from "./tasks.ts";
 import { mountWorkspaceFiles } from "./workspace-files.ts";
 import { mountPluginWorkspace } from "./plugin-workspace.ts";
 import { openHistorySearch } from "./history-search.ts";
+import { conversationTitle } from "../models/navigation.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { createInspectorDivider } from "../primitives/inspector-divider.ts";
@@ -122,6 +123,20 @@ export function mountWorkbenchApp(
 
   const topbar = doc.createElement("header");
   topbar.className = "rsi-topbar";
+  const conversationHeading = doc.createElement("h1");
+  conversationHeading.id = "rsi-conversation-heading";
+  conversationHeading.dir = "auto";
+
+  function renderConversationTitle() {
+    const state = controller.store.getSnapshot();
+    const summary = state.sessions.find(item => item.sessionId === state.activeSessionId) ??
+      (state.activeSummary?.sessionId === state.activeSessionId ? state.activeSummary : undefined);
+    const title = conversationTitle(summary?.title ?? null, summary?.blank);
+    if (conversationHeading.textContent !== title) {
+      conversationHeading.textContent = title;
+      conversationHeading.title = title;
+    }
+  }
 
   const errorBanner = doc.createElement("div");
   errorBanner.className = "rsi-error-banner";
@@ -661,8 +676,15 @@ export function mountWorkbenchApp(
     const dockState = dock.store.getSnapshot();
 
     topbar.replaceChildren();
-    if (dockState.isCompactViewport && !dockState.leftOpen) topbar.append(navigationToggle(false));
+    const showNavigation = dockState.isCompactViewport && !dockState.leftOpen;
     if (state.activeSessionId) {
+      const identity = doc.createElement("div");
+      identity.className = "rsi-conversation-identity";
+      if (showNavigation) identity.append(navigationToggle(false));
+      renderConversationTitle();
+      identity.append(conversationHeading);
+      topbar.append(identity);
+      mainArea.setAttribute("aria-labelledby", conversationHeading.id);
       const modeGroup = doc.createElement("div");
       modeGroup.className = "rsi-segmented";
       modeGroup.setAttribute("role", "tablist");
@@ -700,6 +722,8 @@ export function mountWorkbenchApp(
       transcript.tabIndex = 0;
       selectViewTab();
     } else {
+      if (showNavigation) topbar.append(navigationToggle(false));
+      mainArea.removeAttribute("aria-labelledby");
       transcript.removeAttribute("role");
       transcript.removeAttribute("aria-labelledby");
       transcript.tabIndex = -1;
@@ -1495,7 +1519,10 @@ export function mountWorkbenchApp(
       renderLeftSidebar(true);
     }
     if (sessionChanged) renderTopbar();
-    else if (next.viewMode !== prevModel.viewMode) selectViewTab();
+    else {
+      if (next.activeSessionId && (next.sessions !== prevModel.sessions || next.activeSummary !== prevModel.activeSummary)) renderConversationTitle();
+      if (next.viewMode !== prevModel.viewMode) selectViewTab();
+    }
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) stopBtn.hidden = !next.activeSessionRunning;
     if (next.sandboxMode !== prevModel.sandboxMode) sandboxSelect.value = next.sandboxMode;
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
