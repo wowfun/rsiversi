@@ -516,6 +516,16 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   border-radius: 12px;
 }
 .rsi-transcript-rows { display: contents; }
+.rsi-trajectory-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 16px;
+  color: var(--rsi-text-muted);
+  font-size: 13px;
+}
+.rsi-trajectory-filter input { max-width: 100%; }
 
 .rsi-empty-state h2 {
   margin: 0 0 8px;

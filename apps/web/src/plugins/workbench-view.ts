@@ -49,6 +49,14 @@ export interface MountedWorkbench {
   dispose(): void;
 }
 
+function matchesTrajectory(entry: ConversationEntry, query: RegExp): boolean {
+  if (query.test(entry.text) || (entry.reasoning && query.test(entry.reasoning))
+    || (entry.toolName && query.test(entry.toolName))) return true;
+  const content = entry.toolResult?.content;
+  return Array.isArray(content) && content.some(block => block?.type === "text"
+    && typeof block.text === "string" && query.test(block.text));
+}
+
 function fillWorkspaceOptions(select: HTMLSelectElement, workspaces: WorkspaceItem[], selected: string | null) {
   select.replaceChildren();
   for (const workspace of workspaces) {
@@ -154,6 +162,17 @@ export function mountWorkbenchApp(
   earlierHistory.dataset.action = "earlier-history";
   earlierHistory.addEventListener("click", () => { void controller.loadEarlierHistory(); });
   transcript.append(earlierHistory);
+
+  const trajectoryTools = doc.createElement("div");
+  trajectoryTools.className = "rsi-trajectory-filter";
+  const trajectoryFilter = doc.createElement("input");
+  trajectoryFilter.type = "search";
+  trajectoryFilter.className = "rsi-input";
+  trajectoryFilter.setAttribute("aria-controls", transcript.id);
+  const filterStatus = doc.createElement("span");
+  filterStatus.setAttribute("role", "status");
+  trajectoryTools.append(trajectoryFilter, filterStatus);
+  let trajectoryQuery: RegExp | undefined;
 
   const surfaceStrip = doc.createElement("section");
   surfaceStrip.className = "rsi-surface-strip";
@@ -356,7 +375,7 @@ export function mountWorkbenchApp(
   const conversationBody = doc.createElement("div");
   conversationBody.className = "rsi-conversation-body";
   conversationBody.append(transcript, surfaceStrip, interactionZone, composerForm);
-  mainArea.append(topbar, errorBanner, conversationBody);
+  mainArea.append(topbar, errorBanner, trajectoryTools, conversationBody);
 
   const sessionSurfacesView = createSessionSurfacesCoordinator({
     doc,
@@ -1152,8 +1171,22 @@ export function mountWorkbenchApp(
     transcript.append(root);
     const reconciledEntries = new Map<string, { el: HTMLElement; entry: ConversationEntry }>();
     let previous: ConversationEntry[] | undefined;
-    return (entries: ConversationEntry[], mode: "chat" | "trajectory", modeChanged: boolean, localeChanged: boolean) => {
-      if (previous === entries && !modeChanged && !localeChanged) return reconciledEntries.size;
+    let previousQuery: RegExp | undefined;
+    let visible = 0;
+    const filterRow = (el: HTMLElement, entry: ConversationEntry, query?: RegExp) => {
+      el.hidden = query !== undefined && !matchesTrajectory(entry, query);
+      return el.hidden ? 0 : 1;
+    };
+    return (entries: ConversationEntry[], mode: "chat" | "trajectory", modeChanged: boolean, localeChanged: boolean, query?: RegExp) => {
+      const filterChanged = previousQuery !== query;
+      previousQuery = query;
+      if (previous === entries && !modeChanged && !localeChanged) {
+        if (filterChanged) {
+          visible = 0;
+          for (const { el, entry } of reconciledEntries.values()) visible += filterRow(el, entry, query);
+        }
+        return visible;
+      }
       previous = entries;
       const visibleEntries = mode === "chat"
         ? entries.filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
@@ -1167,12 +1200,14 @@ export function mountWorkbenchApp(
       }
 
       let cursor: ChildNode | null = root.firstChild;
+      visible = 0;
       for (const entry of visibleEntries) {
         const existing = reconciledEntries.get(entry.id);
+        const changed = existing?.entry !== entry;
         let el: HTMLElement;
         if (existing) {
           el = existing.el;
-          if (existing.entry !== entry || localeChanged || (modeChanged && entry.reasoning)) {
+          if (changed || localeChanged || (modeChanged && entry.reasoning)) {
             buildOrUpdateArticle(el, entry, mode);
             existing.entry = entry;
           }
@@ -1180,6 +1215,8 @@ export function mountWorkbenchApp(
           el = buildOrUpdateArticle(null, entry, mode);
           reconciledEntries.set(entry.id, { el, entry });
         }
+        if (filterChanged || (query && changed)) visible += filterRow(el, entry, query);
+        else if (query && !el.hidden) visible++;
         if (el !== cursor) {
           root.insertBefore(el, cursor);
         } else {
@@ -1187,7 +1224,8 @@ export function mountWorkbenchApp(
         }
       }
 
-      return reconciledEntries.size;
+      if (!query) visible = reconciledEntries.size;
+      return visible;
     };
   };
   const renderDurableRows = makeTranscriptRows();
@@ -1206,11 +1244,23 @@ export function mountWorkbenchApp(
     earlierHistory.textContent = t("history.earlier");
     const modeChanged = previousTranscriptMode !== state.viewMode;
     const localeChanged = previousTranscriptLocale !== locale;
+    trajectoryTools.hidden = !state.activeSessionId || state.viewMode !== "trajectory";
+    if (trajectoryTools.hidden && trajectoryFilter.value) {
+      trajectoryFilter.value = "";
+      trajectoryQuery = undefined;
+    }
+    if (localeChanged) {
+      trajectoryFilter.placeholder = t("trajectory.filter");
+      trajectoryFilter.setAttribute("aria-label", trajectoryFilter.placeholder);
+    }
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
-    const durable = renderDurableRows(state.entries, state.viewMode, modeChanged, localeChanged);
-    const live = renderLiveRows(state.liveEntries, state.viewMode, modeChanged, localeChanged);
-    const empty = durable + live === 0;
+    const durable = renderDurableRows(state.entries, state.viewMode, modeChanged, localeChanged, trajectoryQuery);
+    const live = renderLiveRows(state.liveEntries, state.viewMode, modeChanged, localeChanged, trajectoryQuery);
+    const matches = durable + live;
+    const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
+    if (filterStatus.textContent !== status) filterStatus.textContent = status;
+    const empty = !trajectoryQuery && !matches;
     mainArea.classList.toggle("rsi-new-conversation", !state.activeSessionId && empty);
     if (empty) {
       headingText.textContent = t("empty.heading");
@@ -1232,10 +1282,16 @@ export function mountWorkbenchApp(
       if (prepended) {
         transcript.scrollTop += anchor?.isConnected && anchorTop !== undefined
           ? anchor.getBoundingClientRect().top - anchorTop : transcript.scrollHeight - previousHeight;
-      } else if (nearBottom) transcript.scrollTop = transcript.scrollHeight;
+      } else if (!trajectoryQuery && nearBottom) transcript.scrollTop = transcript.scrollHeight;
     }
     if (transferFocus) transcript.focus({ preventScroll: true });
   };
+  trajectoryFilter.addEventListener("input", () => {
+    const text = trajectoryFilter.value.trim();
+    trajectoryQuery = text ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : undefined;
+    renderTranscript();
+    transcript.scrollTop = 0;
+  });
 
   const renderInteractions = createInteractionCards(interactionZone, controller);
 
@@ -1504,6 +1560,8 @@ export function mountWorkbenchApp(
     if (next.activeHeaderKey !== prevModel.activeHeaderKey) suggestions.close();
     if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
+      trajectoryFilter.value = "";
+      trajectoryQuery = undefined;
       if (modelScope === "turn") {
         modelScope = "session";
       }

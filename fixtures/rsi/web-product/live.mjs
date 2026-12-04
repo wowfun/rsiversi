@@ -181,6 +181,16 @@ try {
   const results = page.locator('.rsi-tool-result');
   const tools = await results.locator('summary').allTextContents();
   assert(tools.length > 0, 'Trajectory must contain a completed tool invocation');
+  const trajectoryFilter = page.getByRole('searchbox', {name:'Filter trajectory records'});
+  await trajectoryFilter.fill('missing-trajectory-proof-9cd2');
+  assert(await page.getByRole('status').filter({hasText:'No matching records'}).isVisible());
+  await trajectoryFilter.fill(tools[0]);
+  assert(await results.locator('summary').first().isVisible());
+  assert.equal(await page.locator('.rsi-tool-result[open]').count(), 0);
+  await page.setViewportSize({width:390,height:844});
+  await page.screenshot({path:join(report,'live-trajectory-filter-mobile.png')});
+  await page.setViewportSize({width:1440,height:980});
+  await trajectoryFilter.fill('');
   for (const result of await results.all()) await result.locator('summary').click();
   await page.waitForFunction(() => [...document.querySelectorAll(".rsi-tool-result[open] pre")]
     .some(result => result.textContent.includes("rsi-live-ok")), null, {timeout:5000});

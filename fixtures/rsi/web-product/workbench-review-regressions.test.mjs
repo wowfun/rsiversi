@@ -1487,6 +1487,39 @@ https://operator:${password}@example.invalid  `;
   await choices.getByRole('tab').last().click();
   assert(await firstToggle.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'),
     'switching to Trajectory must retain a shared user message and its disclosure');
+  const filter = page.getByRole('searchbox', {name:locale === 'en' ? 'Filter trajectory records' : '筛选轨迹记录'});
+  assert.equal(await filter.count(), 1);
+  await filter.fill('NEEDLE');
+  assert(await article.isHidden());
+  assert(await page.getByText(locale === 'en' ? 'No matching records' : '没有匹配的记录', {exact:true}).isVisible());
+  await page.evaluate(() => {
+    window.__E2E__.controller.store.setState(state => ({ ...state, liveEntries: [
+      {id:'live-filter', role:'assistant', text:'still running', reasoning:'the needle', streaming:true},
+      {id:'tool-filter', role:'tool', text:'', toolName:'read', toolResult:{content:[{type:'text',text:'another needle'}]}},
+    ] }));
+  });
+  assert(await page.locator('[data-entry-id="live-filter"]').isVisible());
+  const toolOutput = page.locator('[data-entry-id="tool-filter"] pre');
+  assert.equal(await toolOutput.textContent(), '', 'filtering must leave the tool output disclosure lazy');
+  assert(await page.locator('[data-entry-id="tool-filter"]').isVisible());
+  assert(await filter.evaluate(el => el === document.activeElement));
+  await filter.fill('.*[');
+  assert(await page.locator('[data-entry-id="tool-filter"]').isHidden());
+  await page.evaluate(() => {
+    window.__E2E__.controller.store.setState(state => ({ ...state, entries: [
+      {id:'older-filter', role:'user', text:'look for .*['}, ...state.entries,
+    ] }));
+  });
+  assert(await page.locator('[data-entry-id="older-filter"]').isVisible());
+  assert(await article.isHidden());
+  await filter.fill('');
+  assert(await firstToggle.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'));
+  await filter.fill('another needle');
+  await choices.getByRole('tab').first().click();
+  assert(await filter.isHidden());
+  assert(await article.isVisible());
+  await choices.getByRole('tab').last().click();
+  assert.equal(await filter.inputValue(), '');
   await choices.getByRole('tab').first().click();
   assert(await firstToggle.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'));
   await page.evaluate(() => {
