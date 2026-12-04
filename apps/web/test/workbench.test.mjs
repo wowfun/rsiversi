@@ -656,15 +656,15 @@ test("late submissions and completions belong to the conversation that requested
   const other = controller.store.getSnapshot().draft;
   other.text = "Only for B";
   controller.store.setState(s => ({...s, activeSessionRunning: true}));
-  completion.resolve({matches: [{display:"private-a.txt"}]});
+  completion.resolve({body: {items: [{display_path:"private-a.txt"}]}});
   submission.reject(new Error("test submission refused"));
-  await Promise.all([pending, suggestions]);
+  const [, latePaths] = await Promise.all([pending, suggestions]);
   const visible = controller.store.getSnapshot();
   assert.equal(visible.activeSessionId, "b");
   assert.equal(visible.activeSessionRunning, true);
   assert.equal(visible.draft.text, "Only for B");
   assert.deepEqual(visible.draft.media.getSnapshot().files, []);
-  assert.deepEqual(visible.autocompleteSuggestions, []);
+  assert.deepEqual(latePaths, []);
   assert.equal(visible.lastError, null);
   await controller.selectSession("a", "header-a");
   const restored = controller.store.getSnapshot();

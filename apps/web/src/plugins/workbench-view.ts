@@ -1,3 +1,4 @@
+import { fileCompletion } from "./file-completion.ts";
 import { createWorkspaceBrowser } from "./workspace-browser.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
@@ -356,22 +357,22 @@ export function mountWorkbenchApp(
   const updateSendButton = () => {
     sendBtn.disabled = !/\S/.test(promptInput.value) && controller.store.getSnapshot().draft.media.getSnapshot().files.length === 0;
   };
-  const setDraft = (value: string) => {
-    controller.store.getSnapshot().draft.text = value;
-    promptInput.value = value;
-    updateSendButton();
-  };
-  promptInput.addEventListener("input", () => {
+  const edited = () => {
     controller.store.getSnapshot().draft.text = promptInput.value;
     updateSendButton();
-    const atMatch = /(?:^|\s)@([^\s]*)$/.exec(promptInput.value);
-    if (atMatch && atMatch[1] !== undefined) {
-      void controller.completeFileReference(atMatch[1]);
-    } else if (controller.store.getSnapshot().autocompleteSuggestions.length > 0) {
-      controller.store.setState(s => ({ ...s, autocompleteSuggestions: [] }));
-    }
+  };
+  const suggestions = fileCompletion(promptInput, autocompleteBox,
+    (query, signal) => controller.completeFileReference(query, signal), edited);
+  const setDraft = (value: string) => {
+    suggestions.close();
+    promptInput.value = value;
+    edited();
+  };
+  promptInput.addEventListener("input", event => {
+    edited();
+    if ((event as InputEvent).isComposing) suggestions.close();
+    else void suggestions.refresh();
   });
-
   composerForm.addEventListener("submit", ev => {
     ev.preventDefault();
     const toSend = promptInput.value;
@@ -795,6 +796,7 @@ export function mountWorkbenchApp(
 
   const renderComposerLabels = () => {
     const state = controller.store.getSnapshot();
+    autocompleteBox.setAttribute("aria-label", t("composer.fileSuggestions"));
     promptInput.placeholder = t("composer.placeholder");
     promptInput.setAttribute("aria-label", t("composer.input"));
     sandboxSelect.setAttribute("aria-label", t("composer.permissions"));
@@ -948,28 +950,6 @@ export function mountWorkbenchApp(
       rmBtn.addEventListener("click", () => controller.removePendingAttachment(att.id));
       chip.append(labelSpan, rmBtn);
       attachmentStrip.appendChild(chip);
-    }
-  };
-
-  const renderSuggestions = () => {
-    const state = controller.store.getSnapshot();
-    autocompleteBox.replaceChildren();
-    if (state.autocompleteSuggestions.length > 0) {
-      autocompleteBox.hidden = false;
-      for (const path of state.autocompleteSuggestions) {
-        const itemBtn = doc.createElement("button");
-        itemBtn.type = "button";
-        itemBtn.className = "rsi-autocomplete-item";
-        itemBtn.textContent = `@${path}`;
-        itemBtn.addEventListener("click", () => {
-          setDraft(promptInput.value.replace(/@([^\s]*)$/, `@${path} `));
-          controller.store.setState(s => ({ ...s, autocompleteSuggestions: [] }));
-          promptInput.focus();
-        });
-        autocompleteBox.appendChild(itemBtn);
-      }
-    } else {
-      autocompleteBox.hidden = true;
     }
   };
 
@@ -1567,6 +1547,7 @@ export function mountWorkbenchApp(
       renderAttachments();
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
+    if (next.activeHeaderKey !== prevModel.activeHeaderKey) suggestions.close();
     if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
       if (modelScope === "turn") {
@@ -1588,7 +1569,6 @@ export function mountWorkbenchApp(
     if (sessionChanged || next.viewMode !== prevModel.viewMode) renderTopbar();
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) stopBtn.hidden = !next.activeSessionRunning;
     if (next.sandboxMode !== prevModel.sandboxMode) sandboxSelect.value = next.sandboxMode;
-    if (next.autocompleteSuggestions !== prevModel.autocompleteSuggestions) renderSuggestions();
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.turnModelOverride !== prevModel.turnModelOverride) {
       if (!next.turnModelOverride && prevModel.turnModelOverride && modelScope === "turn") modelScope = "session";
@@ -1767,6 +1747,7 @@ export function mountWorkbenchApp(
       release();
       if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
       if (modelMenu.matches(":popover-open") || (ev.target instanceof Element && ev.target.closest("dialog[open], :popover-open"))) return;
+      if (suggestions.keyDown(ev)) return;
       if (settingsDialog.isOpen) settingsDialog.handleKeyDown(ev);
       else shortcuts.handleKeyDown(ev);
     };
@@ -1789,7 +1770,6 @@ export function mountWorkbenchApp(
   renderComposerLabels();
   renderModelOptions();
   renderAttachments();
-  renderSuggestions();
   renderComposerPluginSlots();
   renderErrorBanner();
   renderTranscript();
@@ -1803,6 +1783,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      suggestions.close();
       disposePlugins?.();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       readPane?.dispose();

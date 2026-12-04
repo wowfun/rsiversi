@@ -919,6 +919,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   cursor: pointer;
 }
 
+.rsi-autocomplete-item[aria-selected="true"],
 .rsi-autocomplete-item:hover {
   background: var(--rsi-surface-muted);
 }

@@ -265,7 +265,6 @@ export interface WorkbenchModelState {
   draft: ComposerDraft;
   approvals: PendingApprovalItem[];
   questions: PendingQuestionItem[];
-  autocompleteSuggestions: string[];
   reviewStatus: "idle" | "ready" | "expired";
   reviewFiles: ReviewChangedFile[];
   reviewFile: string | null;
@@ -286,17 +285,6 @@ const REVIEW_API = "rsi-workspace-review-api/6";
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
-
-function decodeHexPath(hexStr: string): string {
-  if (!hexStr || hexStr.length % 2 !== 0 || /[^0-9a-f]/i.test(hexStr)) {
-    return hexStr;
-  }
-  const bytes = new Uint8Array(hexStr.length / 2);
-  for (let i = 0; i < bytes.length; i += 1) {
-    bytes[i] = Number.parseInt(hexStr.slice(i * 2, i * 2 + 2), 16);
-  }
-  return utf8Decoder.decode(bytes);
-}
 
 export async function computeWorkspaceKey(ws: Pick<WorkspaceItem, "path" | "locationKind" | "sshTarget">): Promise<string> {
   const coordinates = ws.locationKind === "ssh" && ws.sshTarget
@@ -682,7 +670,6 @@ export class WorkbenchController {
     draft: new ComposerDraft(),
     approvals: [],
     questions: [],
-    autocompleteSuggestions: [],
     reviewStatus: "idle",
     reviewFiles: [],
     reviewFile: null,
@@ -1132,7 +1119,6 @@ export class WorkbenchController {
         terminalOutput: "",
         draft,
         lastError: draft.error,
-        autocompleteSuggestions: [],
         activeHeaderKey: null,
         activeSessionRunning: false,
         sessionModelSelection: null,
@@ -1350,7 +1336,6 @@ export class WorkbenchController {
       activeSessionId: sessionId,
       draft,
       lastError: draft.error,
-      autocompleteSuggestions: [],
       activeSessionRunning: false,
       activeHeaderKey: headerKey,
       sessionModelSelection: null,
@@ -2002,25 +1987,14 @@ export class WorkbenchController {
     };
   }
 
-  async completeFileReference(prefix: string): Promise<string[]> {
+  async completeFileReference(query: string, signal?: AbortSignal): Promise<string[]> {
     const { activeSessionId, activeHeaderKey, draft } = this.store.getSnapshot();
-    const input = draft.text;
     if (!activeSessionId || !activeHeaderKey) return [];
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
     try {
-      const res = await this.mux.call<{
-        body?: { items?: Array<{ path?: string; display?: string }> };
-        matches?: Array<{ path?: string; display?: string }>;
-      }>(`/api/v2/${FILES_API}/files/complete-reference/1/read`, {
-        target,
-        input: { query: prefix },
-      });
-      if (this.store.getSnapshot().draft !== draft || draft.text !== input) return [];
-      const rawItems: Array<{ path?: string; display?: string }> =
-        res?.body?.items ?? res?.matches ?? [];
-      const matches = rawItems.map(m => m.display ?? decodeHexPath(m.path ?? ""));
-      this.store.setState(s => ({ ...s, autocompleteSuggestions: matches }));
-      return matches;
+      const { body } = await this.mux.call<{ body: { items: { display_path: string }[] } }>(
+        `/api/v2/${FILES_API}/files/complete-reference/1/read`, { target, input: { query } }, signal);
+      return this.store.getSnapshot().draft === draft ? body.items.map(item => item.display_path) : [];
     } catch {
       return [];
     }

@@ -156,6 +156,13 @@ const mockMux = {
     };
   },
   async call(path, req) {
+    if (path.includes("/files/complete-reference/")) {
+      if (req.input.query === "pending") await new Promise(resolve => { window.__E2E__.finishFileLookup = resolve; });
+      return {body: {items: ["cost-$&.txt", "cost-$$.txt"].map(display_path => ({
+        display_path, kind: "file",
+        path: Array.from(new TextEncoder().encode(display_path), b => b.toString(16).padStart(2, "0")).join(""),
+      })), incomplete: false}};
+    }
     rpcLog.push({ path, req });
     if (path.endsWith("/profile-leaves/catalog/3/read")) {
       const page = {root:wsA, host_epoch:"catalog-epoch", profiles:[], leaves:[], next:null};
@@ -627,23 +634,50 @@ window.__E2E__ = {
     assert.deepEqual(writes, { writes: 1, theme: 'dark' });
 
     const prompt = page.locator('.rsi-composer-input');
+    await prompt.fill('Review @cost');
+    await page.getByText('@cost-$&.txt', {exact:true}).click();
+    assert.equal(await prompt.inputValue(), 'Review @cost-$&.txt ');
+    await prompt.fill('Review @co later');
+    await prompt.evaluate(el => el.setSelectionRange(10, 10));
+    await prompt.press('s');
+    const paths = page.getByRole('listbox', {name:locale === 'en' ? 'Workspace paths' : '工作区路径'});
+    await paths.getByRole('option', {name:'@cost-$&.txt', selected:true}).waitFor();
+    await prompt.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+      key:'ArrowDown', bubbles:true, cancelable:true, isComposing:true,
+    })));
+    assert.equal(await paths.getByRole('option', {selected:true}).textContent(), '@cost-$&.txt');
+    await prompt.press('ArrowDown');
+    assert.equal(await paths.getByRole('option', {selected:true}).textContent(), '@cost-$$.txt');
+    await prompt.press('Tab');
+    assert.equal(await prompt.inputValue(), 'Review @cost-$$.txt later');
+    assert(await prompt.evaluate(el => el === document.activeElement && el.selectionStart === 'Review @cost-$$.txt'.length));
+    await prompt.fill('@pending');
+    await page.waitForFunction(() => typeof window.__E2E__.finishFileLookup === 'function');
+    await prompt.press('Escape');
+    await page.evaluate(() => window.__E2E__.finishFileLookup());
+    assert(await paths.isHidden());
+    await prompt.fill('');
     const send = page.getByRole('button', {name:locale === 'en' ? 'Send' : '发送', exact:true});
     const attach = page.getByRole('button', {name:locale === 'en' ? 'Attach File' : '上传附件', exact:true});
     assert.equal(await attach.isEnabled(), true);
-    const focusDuringUpdate = await page.evaluate(() => {
+    await page.evaluate(() => { delete window.__E2E__.finishFileLookup; });
+    await prompt.fill('@pending');
+    await page.waitForFunction(() => typeof window.__E2E__.finishFileLookup === 'function');
+    const focusDuringUpdate = await page.evaluate(async () => {
       const controller = window.__E2E__.controller;
       const tab = document.querySelector('.rsi-topbar .rsi-seg-btn');
       const permission = document.querySelector('.rsi-composer-bar select').options[0];
       tab.focus();
-      controller.store.setState(s => ({...s, autocompleteSuggestions:['src/file.ts']}));
+      window.__E2E__.finishFileLookup();
+      await new Promise(resolve => requestAnimationFrame(resolve));
       const afterSuggestions = document.activeElement === tab && permission.isConnected;
       controller.store.getSnapshot().draft.media.setState({files:[], uploading:1});
       const duringUpload = document.activeElement === tab && permission.isConnected;
       controller.store.getSnapshot().draft.media.setState({files:[], uploading:0});
-      controller.store.setState(s => ({...s, autocompleteSuggestions:[]}));
       return {afterSuggestions, duringUpload};
     });
     assert.deepEqual(focusDuringUpdate, {afterSuggestions:true, duringUpload:true});
+    await prompt.fill('');
     assert.equal(await send.isDisabled(), true);
     await prompt.fill('   ');
     assert.equal(await send.isDisabled(), true);

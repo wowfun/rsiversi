@@ -122,6 +122,12 @@ the workspace draft into its new session. A published session keeps its
 immutable Header binding across successful submissions. Draft promotion and
 uncertain submission outcomes reconcile with the Host.
 
+An attached composer completes a workspace file or directory after `@` at
+the caret. Arrow keys select a suggestion while the editor keeps focus.
+Tab or a click inserts the displayed path literally and preserves the rest
+of the draft. Escape dismisses the suggestions. IME composition keeps its
+own editing keys.
+
 File suggestions and upload receipts update their own composer controls.
 They preserve keyboard focus and the options in an open model or permission
 selector. Changing the right dock also preserves these composer controls.

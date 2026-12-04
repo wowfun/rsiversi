@@ -121,6 +121,15 @@ try {
   const bytes=await readFile(file);assert.equal(bytes.toString(),'rsi-live-ok\n');
   assert.equal(service.provider.requests.length,0,'live scenario must not use the fixture provider');
   assert(modelStream.binary_bytes > 0, 'Expected compact model bytes in at least one mux item');
+  const referencePath = 'cost-$&-账单.txt';
+  await writeFile(join(service.workspace, referencePath), 'reference fixture');
+  await input.fill('Review @cost');
+  await page.getByRole('option', {name:'@' + referencePath, exact:true, selected:true}).waitFor();
+  await page.screenshot({path:join(report,'live-file-reference.png')});
+  await input.press('Tab');
+  const completedReference = await input.inputValue();
+  assert.equal(completedReference, 'Review @' + referencePath + ' ');
+  await input.fill('');
   await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);
   await page.locator('.rsi-session-item').getByText('Untitled', {exact:true}).waitFor();
   const answer = page.locator('.rsi-entry-assistant').filter({hasText:'LIVE_GUI_VERIFIED'}).last();
@@ -278,7 +287,7 @@ try {
   assert.equal(await sidebarPin.getAttribute('data-session-id'),target.session_id);
   await page.screenshot({path:join(report,'live-sidebar-pin.png')});
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
-  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,saved_conversation_search:true,sidebar_pin:pinnedTitle,history_matches:historyMatches,file_bytes:bytes.length,file_text:bytes.toString(),file_preview:filePreview,spreadsheet_cell:spreadsheetCell,mock_requests:0,clean_sign_out:true},null,2));
+  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,saved_conversation_search:true,sidebar_pin:pinnedTitle,history_matches:historyMatches,file_reference:completedReference,file_bytes:bytes.length,file_text:bytes.toString(),file_preview:filePreview,spreadsheet_cell:spreadsheetCell,mock_requests:0,clean_sign_out:true},null,2));
 } catch(error) {
   if(page) {await page.screenshot({path:join(report,'failure.png'),fullPage:true}).catch(()=>{});await writeFile(join(report,'failure.txt'),String(error).replaceAll(key,'[REDACTED]'));await writeFile(join(report,'failure-network.json'),JSON.stringify({errors,networkFailures,omittedNetworkFailures},null,2).replaceAll(key,'[REDACTED]'));}
   throw new Error(String(error).replaceAll(key,'[REDACTED]'));
