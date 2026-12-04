@@ -13,14 +13,14 @@ let service, browser;
 try {
   service = await startService({binary:paired.binary, assets:paired.assets, report});
   browser = await chromium.launch(launchBrowserOptions());
-  async function device(label) {
-    const context = await browser.newContext({locale:'en',ignoreHTTPSErrors:true,viewport:{width:1120,height:850}});
+  async function device(label, locale) {
+    const context = await browser.newContext({locale,ignoreHTTPSErrors:true,viewport:{width:1120,height:850}});
     const page = await context.newPage();
     await connectWithDeviceReceipt(page, service.origin, service.register(label));
     return page;
   }
-  const first = await device('first provider editor');
-  const second = await device('second provider editor');
+  const first = await device('first provider editor','en');
+  const second = await device('second provider editor','zh-CN');
   const read = () => rsiApi(first, protocols.configuration, 'providers', 'read', 1, 'read', {});
   const initial = await read();
   assert.equal(initial.status, 200);
@@ -56,6 +56,21 @@ try {
     const selected = snapshot.body.value.default_model;
     return selected?.deployment === 'collaboration' && selected.model === modelId;
   }, 'selected catalog model on the Host');
+  const widths = [];
+  for (const width of [1120,390]) {
+    await second.setViewportSize({width,height:850});
+    const panel = second.locator('.rsi-settings-panel');
+    const dimensions = await panel.evaluate(el => ({visible:el.clientWidth, content:el.scrollWidth}));
+    widths.push({width,...dimensions});
+    await second.screenshot({path:join(report,`provider-list-${width}.png`)});
+  }
+  await writeFile(join(report,'provider-widths.json'),JSON.stringify(widths,null,2));
+  for (const {width,visible,content} of widths) {
+    assert(content <= visible,`provider settings at ${width}px needs ${content}px inside a ${visible}px panel`);
+  }
+  await second.locator('[data-action="edit-provider-collaboration"]').click();
+  assert.equal(await second.locator('#rsi-model-id-1').inputValue(),modelId);
+  assert(await second.locator('.rsi-settings-panel').evaluate(el => el.scrollWidth <= el.clientWidth));
   await first.locator('[data-action="remove-provider-collaboration"]').click();
   const confirmation = first.locator('[data-action="confirm-remove-collaboration"]');
   assert(await confirmation.isVisible());

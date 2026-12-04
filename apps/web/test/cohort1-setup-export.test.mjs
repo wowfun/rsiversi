@@ -466,7 +466,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   const credOk = await controller.setup.saveCredential("deepseek", "default", "sk-secret-1");
   assert.equal(credOk, false);
   assert.equal(calls.filter(c => c.path.includes("provider-credentials/set/2")).length, 1);
-  assert.equal(controller.setup.store.getSnapshot().receipts.at(-1)?.outcome, "unknown");
+  assert.equal(controller.setup.store.getSnapshot().receipts[0]?.outcome, "unknown");
 
   // A provider write returns its committed revision while convergence is pending.
   providersApplying = true;
@@ -499,8 +499,10 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   providersApplying = false;
   catalogUnavailable = true;
   assert.equal((await controller.setup.saveProviderDeployment(committedDefinition, "4", "deepseek")).applying, false);
-  assert.deepEqual(controller.setup.store.getSnapshot().receipts.slice(-2).map(r => [r.operation,r.outcome]), [
-    ["providers-replace", "confirmed"], ["models-list", "failed"],
+  const receipts = controller.setup.store.getSnapshot().receipts;
+  assert.equal(receipts.length, 3);
+  assert.deepEqual(receipts.slice(0, 2).map(r => [r.operation,r.outcome]), [
+    ["models-list", "failed"], ["providers-replace", "confirmed"],
   ]);
   catalogUnavailable = false;
 

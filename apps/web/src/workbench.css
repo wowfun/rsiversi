@@ -1198,6 +1198,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-settings-panel {
   min-height: 0;
   overflow-y: auto;
+  overflow-wrap: anywhere;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
@@ -1311,6 +1312,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 
 .rsi-field {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 4px;
 }

@@ -111,7 +111,6 @@ export interface SettingsVersionWire {
 }
 
 export interface SetupReceipt {
-  id: number;
   operation: string;
   outcome: "confirmed" | "failed" | "unknown";
   message: string;
@@ -285,7 +284,6 @@ export class SetupController {
     lastDiagnostic: null,
   });
 
-  #receiptSeq = 1;
   #describeInFlight = new Map<string, Promise<LanguageModelDescriptionWire | null>>();
 
   constructor(mux: MuxClient) {
@@ -297,10 +295,9 @@ export class SetupController {
     outcome: "confirmed" | "failed" | "unknown",
     message: string,
   ): void {
-    const id = this.#receiptSeq++;
     this.store.setState(s => ({
       ...s,
-      receipts: [...s.receipts.slice(-5), { id, operation, outcome, message }],
+      receipts: [{ operation, outcome, message }, ...s.receipts.slice(0, 2)],
       lastDiagnostic: outcome === "confirmed" ? null : message,
     }));
   }

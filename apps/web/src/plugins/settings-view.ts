@@ -467,8 +467,6 @@ export function createSettingsDialogController(
       const credObj = (entry.config?.credential ?? {}) as Record<string, unknown>;
       const slot = typeof credObj.slot === "string" && credObj.slot ? credObj.slot : "default";
       const credStatus = setupSnap.credentialByKey[credentialMapKey(entry.provider, slot)];
-      const modelsMap = (entry.config?.language_models ?? {}) as Record<string, unknown>;
-      const modelNames = Object.keys(modelsMap);
 
       const card = doc.createElement("div");
       card.className = "rsi-card";
@@ -540,7 +538,7 @@ export function createSettingsDialogController(
 
       const subText = doc.createElement("div");
       subText.className = "rsi-muted-note";
-      subText.textContent = `${String(entry.config?.endpoint ?? "")} · ${modelNames.join(", ") || "0 models"}`;
+      subText.textContent = String(entry.config?.endpoint ?? "");
       card.append(rowTop, subText);
       panel.appendChild(card);
     }
@@ -964,7 +962,7 @@ export function createSettingsDialogController(
     if (setupSnap.receipts.length > 0) {
       const recBox = doc.createElement("div");
       recBox.className = "rsi-receipt-list";
-      for (const rec of [...setupSnap.receipts].reverse().slice(0, 3)) {
+      for (const rec of setupSnap.receipts) {
         const item = doc.createElement("div");
         item.className = `rsi-receipt is-${rec.outcome}`;
         item.textContent = `[${rec.operation}] ${rec.message}`;

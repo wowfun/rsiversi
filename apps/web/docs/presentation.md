@@ -268,6 +268,9 @@ The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash
 separates them in the displayed route. Model IDs in the editor accept the AI
 protocol's 1–255 non-whitespace printable ASCII characters.
+The provider overview shows each deployment's endpoint and credential status.
+Model identifiers appear in the route selector and the deployment editor.
+Long identifiers fit within the settings panel at desktop and phone widths.
 A provider form saves against the revision the operator opened. Refreshing
 the list keeps the draft at that revision. A conflicting save preserves the
 draft and the other editor's configuration. A refused form save focuses
@@ -300,7 +303,8 @@ The Settings dialog (`Models & Access` and `Appearance`)
 drives revision-fenced [Configuration](../../../crates/rsi/configuration-api/README.md),
 [Settings](../../../crates/rsi-settings/api/README.md), and paginated `models/list/1`
 operations: credential writes wipe password inputs immediately before awaiting
-the Host and keep receipts distinct from provider convergence diagnostics and
+the Host. The panel keeps the latest three operation receipts in memory,
+newest first, separately from provider convergence diagnostics and the
 default model selection. The composer distinguishes persistent Session model
 selection (`session/select-model/1`) from single-Turn overrides (`session/submit/7`),
 populating reasoning-effort choices from `models/describe/1`.
