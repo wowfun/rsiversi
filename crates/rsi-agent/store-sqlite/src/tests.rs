@@ -1402,6 +1402,49 @@ async fn cas_publication_does_not_occupy_the_payload_read_lane() {
 }
 
 #[test]
+fn schema_admission_reads_the_catalog_once_and_rejects_undeclared_objects() {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+    let mut db = Connection::open_in_memory().unwrap();
+    initialize_or_validate_schema(&mut db, true).unwrap();
+    db.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(|event: TraceEvent<'_>| {
+            if matches!(event, TraceEvent::Stmt(..)) {
+                STATEMENTS.fetch_add(1, Ordering::Relaxed);
+            }
+        }),
+    )
+    .unwrap();
+    validate_schema_shape(&db).unwrap();
+    assert_eq!(STATEMENTS.load(Ordering::Relaxed), 1);
+
+    db.execute_batch("CREATE TABLE sqliteExtensions (extension TEXT)")
+        .unwrap();
+    assert!(matches!(
+        validate_schema_shape(&db),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn schema_initialization_preserves_foreign_unversioned_catalogs() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE VIEW report AS SELECT 1 AS value")
+        .unwrap();
+    assert!(initialize_or_validate_schema(&mut db, true).is_err());
+    assert_eq!(pragma_user_version(&db).unwrap(), 0);
+    assert_eq!(
+        db.query_row("SELECT value FROM report", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(!db.table_exists(None, "sessions").unwrap());
+}
+
+#[test]
 #[cfg(unix)]
 fn null_schema_definition_is_corruption() {
     let root = private_tempdir();

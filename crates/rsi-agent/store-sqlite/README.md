@@ -566,8 +566,10 @@ rejected instead of being republished as an empty Store.
 New Session catalog databases use 512 B pages to limit space reserved by sparse
 tables and indexes. Opening a compatible database preserves its page size.
 
-Schema validation compares SQLite's stored DDL exactly with the declarations
-used at creation. It never normalizes literals, whitespace, or punctuation.
+On reopen, one catalog scan compares every application object's type, name and
+stored DDL with the declarations used at creation, including the exact spelling
+of literals, whitespace and punctuation. Initialization requires an empty
+application catalog and publishes its schema and version in one transaction.
 
 On Unix, owned Store and CAS directories are created and tightened to mode
 `0700` before database, writer-lock, or CAS files are opened. Every SQLite

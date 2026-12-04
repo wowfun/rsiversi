@@ -22,97 +22,83 @@ pub(super) fn initialize_or_validate_schema(
     connection: &mut Connection,
     may_initialize: bool,
 ) -> Result<u32> {
-    let mut version = pragma_user_version(connection)?;
-    if may_initialize && version == 0 && user_tables(connection)?.is_empty() {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql_error)?;
-        let mut schema = EXPECTED_TABLES
-            .iter()
-            .map(|(_, sql)| *sql)
-            .collect::<Vec<_>>()
-            .join(";\n");
-        for (_, sql) in EXPECTED_INDEXES {
-            schema.push_str(";\n");
-            schema.push_str(sql);
-        }
-        write!(
-            &mut schema,
-            ";\nPRAGMA user_version = {AGENT_STORE_SCHEMA_VERSION};"
-        )
-        .expect("writing to a String cannot fail");
-        transaction.execute_batch(&schema).map_err(sql_error)?;
-        transaction.commit().map_err(sql_error)?;
-        version = AGENT_STORE_SCHEMA_VERSION;
-    } else if version != AGENT_STORE_SCHEMA_VERSION {
-        return Err(StoreError::SchemaMismatch {
-            expected: AGENT_STORE_SCHEMA_VERSION,
-            actual: version,
-        });
+    let version = pragma_user_version(connection)?;
+    if version == AGENT_STORE_SCHEMA_VERSION {
+        validate_schema_shape(connection)?;
+        return Ok(version);
     }
-    validate_schema_shape(connection)?;
-    Ok(version)
+    let mismatch = StoreError::SchemaMismatch {
+        expected: AGENT_STORE_SCHEMA_VERSION,
+        actual: version,
+    };
+    if !may_initialize || version != 0 {
+        return Err(mismatch);
+    }
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql_error)?;
+    let occupied: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if occupied {
+        return Err(mismatch);
+    }
+    for (_, sql) in EXPECTED_TABLES.iter().chain(&EXPECTED_INDEXES) {
+        transaction.execute(sql, []).map_err(sql_error)?;
+    }
+    transaction
+        .pragma_update(None, "user_version", AGENT_STORE_SCHEMA_VERSION)
+        .map_err(sql_error)?;
+    transaction.commit().map_err(sql_error)?;
+    Ok(AGENT_STORE_SCHEMA_VERSION)
 }
 
 pub(super) fn validate_schema_shape(connection: &Connection) -> Result<()> {
-    let expected = EXPECTED_TABLES
+    use rusqlite::types::ValueRef;
+
+    let mut expected: BTreeMap<_, _> = EXPECTED_TABLES
         .iter()
-        .map(|(name, _)| (*name).to_owned())
-        .collect::<BTreeSet<_>>();
-    let actual = user_tables(connection)?;
-    if actual != expected {
-        return Err(StoreError::Corrupt(
-            "Store table set differs from its declared schema".into(),
-        ));
-    }
-    for (table, expected_sql) in EXPECTED_TABLES {
-        let observed_sql = connection
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [table],
-                |row| bounded_text(row, 0, expected_sql.len()),
-            )
-            .map_err(sql_error)?;
-        if observed_sql != expected_sql {
-            return Err(StoreError::Corrupt(format!(
-                "SQLite table `{table}` does not match the exact schema"
-            )));
-        }
-    }
-    let expected_indexes = EXPECTED_INDEXES
-        .iter()
-        .map(|(name, _)| (*name).to_owned())
-        .collect::<BTreeSet<_>>();
-    if user_indexes(connection)? != expected_indexes {
-        return Err(StoreError::Corrupt(
-            "SQLite schema contains missing or unexpected indexes".into(),
-        ));
-    }
-    for (index, expected_sql) in EXPECTED_INDEXES {
-        let observed_sql = connection
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
-                [index],
-                |row| bounded_text(row, 0, expected_sql.len()),
-            )
-            .map_err(sql_error)?;
-        if observed_sql != *expected_sql {
-            return Err(StoreError::Corrupt(format!(
-                "SQLite index `{index}` does not match the exact schema"
-            )));
-        }
-    }
-    let unexpected_triggers_or_views = connection
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger', 'view')",
-            [],
-            |row| row.get::<_, i64>(0),
+        .map(|&(name, sql)| (name, ("table", sql)))
+        .chain(
+            EXPECTED_INDEXES
+                .iter()
+                .map(|&(name, sql)| (name, ("index", sql))),
+        )
+        .collect();
+    let mut statement = connection
+        .prepare(
+            "SELECT type, name, sql FROM main.sqlite_schema
+         WHERE type NOT IN ('table', 'index') OR name NOT GLOB 'sqlite_*'",
         )
         .map_err(sql_error)?;
-    if unexpected_triggers_or_views != 0 {
-        return Err(StoreError::Corrupt(
-            "SQLite schema contains unexpected triggers or views".into(),
-        ));
+    let mut rows = statement.query([]).map_err(sql_error)?;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let name = row
+            .get_ref(1)
+            .map_err(sql_error)?
+            .as_str()
+            .map_err(|_| StoreError::Corrupt("invalid SQLite object name".into()))?;
+        let Some((name, (kind, sql))) = expected.remove_entry(name) else {
+            return Err(StoreError::Corrupt(
+                "unexpected SQLite schema object".into(),
+            ));
+        };
+        if row.get_ref(0).map_err(sql_error)? != ValueRef::Text(kind.as_bytes())
+            || row.get_ref(2).map_err(sql_error)? != ValueRef::Text(sql.as_bytes())
+        {
+            return Err(StoreError::Corrupt(format!(
+                "SQLite {kind} `{name}` does not match the exact schema"
+            )));
+        }
+    }
+    if let Some((name, _)) = expected.first_key_value() {
+        return Err(StoreError::Corrupt(format!(
+            "missing SQLite schema object `{name}`"
+        )));
     }
     Ok(())
 }
@@ -122,34 +108,6 @@ pub(super) fn pragma_user_version(connection: &Connection) -> Result<u32> {
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(sql_error)?;
     u32::try_from(version).map_err(|_| StoreError::Corrupt("negative user_version".into()))
-}
-
-pub(super) fn user_tables(connection: &Connection) -> Result<BTreeSet<String>> {
-    let mut statement = connection
-        .prepare(
-            "SELECT name FROM sqlite_master
-             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-        )
-        .map_err(sql_error)?;
-    statement
-        .query_map([], |row| bounded_text(row, 0, 256))
-        .map_err(sql_error)?
-        .collect::<std::result::Result<BTreeSet<_>, _>>()
-        .map_err(sql_error)
-}
-
-pub(super) fn user_indexes(connection: &Connection) -> Result<BTreeSet<String>> {
-    let mut statement = connection
-        .prepare(
-            "SELECT name FROM sqlite_master
-             WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-        )
-        .map_err(sql_error)?;
-    statement
-        .query_map([], |row| bounded_text(row, 0, 256))
-        .map_err(sql_error)?
-        .collect::<std::result::Result<BTreeSet<_>, _>>()
-        .map_err(sql_error)
 }
 
 pub(super) fn validate_session(
