@@ -10,8 +10,10 @@ over `/api/v2/mux` thereafter.
 Only `HostProfileDocument`-enabled `web_module` exports enter the leased module
 graph under immutable `/document/modules/<module_digest>/<package>/<file>` URLs
 (`abi: "rsi-esm-v1"` or synchronous `abi: "rsi-cjs-v1"` with 3-argument CommonJS
-`factory(require, module, module.exports)` support). `GovernedModuleLoader`
-serializes `applyBootManifest` transitions in a FIFO queue, preserves already
+`factory(require, module, module.exports)` support). Module IDs must be unique
+within a boot or replacement manifest. The loader checks every ID and module
+digest before loading a stylesheet or activating a candidate module.
+`GovernedModuleLoader` serializes `applyBootManifest` transitions in a FIFO queue, preserves already
 mounted modules whose `abi` and content `module_digest` are unchanged across
 generation revisions, and tags each candidate module activation with a fresh
 `pluginGenerationId` so any `register-then-throw` failure rolls back partial

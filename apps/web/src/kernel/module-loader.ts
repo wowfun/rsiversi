@@ -190,14 +190,17 @@ export class GovernedModuleLoader {
     manifest: WebBootManifest,
     onReloadRequired: () => void,
   ): Promise<void> {
-    const seenIds = new Set<string>();
+    const nextById = new Map<string, WebBootModuleEntry>();
+    let hasCjsModules = false;
     for (const mod of manifest.modules) {
-      if (!seenIds.add(mod.id)) {
+      if (nextById.has(mod.id)) {
         throw new Error(`Duplicate module id '${mod.id}' in boot manifest`);
       }
       if (typeof mod.module_digest !== "string" || !HEX_64_RE.test(mod.module_digest)) {
         throw new Error(`Invalid or missing v5 module_digest for '${mod.id}'`);
       }
+      nextById.set(mod.id, mod);
+      if (mod.abi === "rsi-cjs-v1") hasCjsModules = true;
     }
 
     const prevRevision = this.state.getSnapshot().revision;
@@ -220,12 +223,10 @@ export class GovernedModuleLoader {
       return;
     }
 
-    const hasCjsModules = manifest.modules.some(m => m.abi === "rsi-cjs-v1");
     if (hasCjsModules && typeof window !== "undefined" && !window.__ModuleLoader__) {
       this.installCjsShim(window);
     }
 
-    const nextById = new Map(manifest.modules.map(m => [m.id, m]));
     const candidates: CandidateActivation[] = [];
 
     try {
@@ -304,7 +305,7 @@ export class GovernedModuleLoader {
     }
 
     // All candidate modules mounted cleanly: dispose removed or replaced predecessors!
-    for (const [id, prevMod] of [...this.#loadedModules.entries()]) {
+    for (const [id, prevMod] of this.#loadedModules) {
       const nextMod = nextById.get(id);
       if (!nextMod || !isUnchangedModule(prevMod, nextMod)) {
         this.#loadedModules.delete(id);

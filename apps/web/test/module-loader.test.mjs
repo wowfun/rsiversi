@@ -26,6 +26,28 @@ function makeManifest(revision, modules, overrides = {}) {
   };
 }
 
+test("a repeated manifest module ID leaves the displayed revision and its registrations intact", async () => {
+  const slots = new SlotRegistry();
+  const imported = [];
+  const loader = new GovernedModuleLoader({slots}, {
+    importer: async url => {
+      imported.push(url);
+      return { activate: ctx => ctx.slots.register({
+        id: "note", slot: "conversation.composer.toolbar", order: 1, render() {},
+      }) };
+    },
+  });
+  const first = { id: "notes", abi: "rsi-esm-v1", entry_url: "/notes/first.js",
+    module_digest: DIGEST_A, style_urls: [] };
+  await loader.applyBootManifest(makeManifest(DIGEST_A, [first]));
+  const current = slots.contributionsFor("conversation.composer.toolbar")[0];
+  const candidate = { ...first, entry_url: "/notes/next.js", module_digest: DIGEST_B };
+  await assert.rejects(loader.applyBootManifest(makeManifest(DIGEST_B, [candidate, first])), /duplicate module id/i);
+  assert.deepEqual(imported, [first.entry_url]);
+  assert.equal(loader.state.getSnapshot().revision, DIGEST_A);
+  assert.deepEqual(slots.contributionsFor("conversation.composer.toolbar"), [current]);
+});
+
 test("GovernedModuleLoader FIFO-serializes concurrent manifests and preserves unchanged module_digest entries", async () => {
   const slots = new SlotRegistry();
   const orderLog = [];
