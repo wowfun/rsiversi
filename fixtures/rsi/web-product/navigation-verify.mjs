@@ -60,14 +60,26 @@ try {
   assert.equal(await oldest.evaluate(el => el === document.activeElement), true);
   assert.equal(await rows.count(), count);
   assert.equal(await more.count(), 0);
+  const focusRing = await oldest.evaluate(el => {
+    const row = el.getBoundingClientRect();
+    const viewport = el.closest('.rsi-session-scroll').getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const width = parseFloat(style.outlineWidth);
+    const outset = width + parseFloat(style.outlineOffset);
+    return {visible:el.matches(':focus-visible') && style.outlineStyle !== 'none' && width > 0,
+      clearance:[row.left - viewport.left, viewport.right - row.right,
+        row.top - viewport.top, viewport.bottom - row.bottom].map(distance => distance - outset)};
+  });
   await page.screenshot({path:join(report,'older-page.png')});
+  assert.equal(focusRing.visible, true);
+  assert.ok(Math.min(...focusRing.clearance) >= 0, JSON.stringify(focusRing));
   await oldest.press('Enter');
   await page.locator('[data-session-id="conversation-00"][aria-current="page"]').waitFor();
   await page.locator('[data-dock-tab="tasks"]').waitFor();
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report,'result.json'), JSON.stringify({browser:browser.version(),platform:process.platform,
     first_page:64,total:count,focused:'conversation-00',attached:'conversation-00',provider_requests:0,
-    recent, navigation, pin_bytes:pinBytes},null,2));
+    recent, navigation, pin_bytes:pinBytes, focus_ring:focusRing},null,2));
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(report,'failure.png'),timeout:5000}).catch(() => {});

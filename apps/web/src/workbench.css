@@ -739,6 +739,10 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   outline-offset: 2px;
 }
 
+.rsi-session-item:focus-visible {
+  outline-offset: -3px;
+}
+
 .rsi-composer-bar {
   display: flex;
   align-items: center;

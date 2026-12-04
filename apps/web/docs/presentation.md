@@ -59,7 +59,8 @@ The sidebar reads authorized pins and activity-ordered conversations from
 Navigation. Older conversations load on request. A scan with no visible
 matches can still offer a continuation. Selecting an entry attaches that
 Session. Rows use the saved title or complete Session identity, with visual
-ellipsis when a label exceeds the available width. Private drafts remain
+ellipsis when a label exceeds the available width. Keyboard focus remains
+visible along all four edges of the row inside the scrollable list. Private drafts remain
 visible until their durable rows arrive.
 
 Search conversations opens from the sidebar or the platform's primary shortcut
