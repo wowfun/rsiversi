@@ -104,6 +104,11 @@ not validate a rehydrated substitute or reread a just-inserted Fact. Explicit
 Facts also support same-append acceptance. Claims without a mailbox acceptance
 remain inline.
 
+Atomic append stages encoded Facts and their index metadata. An inline input
+claim borrows the caller's Fact until the controls determine its acceptance
+reference. The Store checks durable tail metadata when loading the catalog row.
+Sealing transfers the frame's metadata into the index.
+
 The control payload column holds canonical JSON text or a checksummed zstd
 frame. Large human and application message acceptances use the frame when it
 reduces the stored row. Read limits use the original UTF-8 size. Mailbox

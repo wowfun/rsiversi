@@ -713,7 +713,7 @@ pub(super) fn validate_segment_meta(seg: &LogSegmentMeta) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_tail_meta(tail: &TailMeta, tail_frame: Option<&[u8]>) -> Result<()> {
+fn validate_tail_meta(tail: &TailMeta, tail_frame: Option<&[u8]>) -> Result<()> {
     if tail.is_empty() {
         if tail.first_fact_seq != 0 || tail.first_control_seq != 0 || tail_frame.is_some() {
             return Err(StoreError::Corrupt(
@@ -1413,10 +1413,10 @@ fn load_session_log_state_inner(
     })
 }
 
-struct ChunkItem {
-    bytes: Vec<u8>,
-    fact: Option<(u64, FactEntryMeta)>,
-    control: Option<(u64, ControlEntryMeta)>,
+#[derive(Clone, Copy)]
+enum ChunkEntry {
+    Fact(u64, FactEntryMeta),
+    Control(u64, ControlEntryMeta),
 }
 
 struct BuiltChunk {
@@ -1428,50 +1428,54 @@ struct BuiltChunk {
     isolated: bool,
 }
 
-impl BuiltChunk {
-    fn new(first_fact_seq: u64, first_control_seq: u64) -> Self {
-        Self {
-            raw: Vec::new(),
-            first_fact_seq,
-            facts: Vec::new(),
-            first_control_seq,
-            controls: Vec::new(),
-            isolated: false,
-        }
-    }
+struct ChunkBuilder {
+    chunks: Vec<BuiltChunk>,
+    next_fact: u64,
+    next_control: u64,
+}
 
-    fn is_empty(&self) -> bool {
-        self.raw.is_empty()
-    }
-
+impl ChunkBuilder {
     fn push(
         &mut self,
-        item: ChunkItem,
-        isolated: bool,
-        running_fact: &mut u64,
-        running_control: &mut u64,
+        entry: ChunkEntry,
+        len: usize,
+        write: impl FnOnce(&mut Vec<u8>) -> Result<()>,
     ) -> Result<()> {
-        self.raw.extend_from_slice(&item.bytes);
-        if let Some((seq, meta)) = item.fact {
-            if seq != *running_fact {
-                return Err(StoreError::Corrupt(
-                    "noncontiguous Fact sequence while sealing session chunk".into(),
-                ));
-            }
-            self.facts.push(meta);
-            *running_fact += 1;
+        let isolated = len >= SESSION_LOG_ISOLATE_RECORD_BYTES;
+        if self.chunks.last().is_none_or(|chunk| {
+            isolated || chunk.isolated || chunk.raw.len() + len >= SESSION_LOG_SEAL_BYTES
+        }) {
+            self.chunks.push(BuiltChunk {
+                raw: Vec::with_capacity(len),
+                first_fact_seq: self.next_fact,
+                facts: Vec::new(),
+                first_control_seq: self.next_control,
+                controls: Vec::new(),
+                isolated,
+            });
         }
-        if let Some((seq, meta)) = item.control {
-            if seq != *running_control {
-                return Err(StoreError::Corrupt(
-                    "noncontiguous control sequence while sealing session chunk".into(),
-                ));
+        let chunk = self.chunks.last_mut().expect("a record starts a chunk");
+        match entry {
+            ChunkEntry::Fact(seq, meta) => {
+                if seq != self.next_fact {
+                    return Err(StoreError::Corrupt(
+                        "noncontiguous Fact sequence while sealing session chunk".into(),
+                    ));
+                }
+                chunk.facts.push(meta);
+                self.next_fact += 1;
             }
-            self.controls.push(meta);
-            *running_control += 1;
+            ChunkEntry::Control(seq, meta) => {
+                if seq != self.next_control {
+                    return Err(StoreError::Corrupt(
+                        "noncontiguous control sequence while sealing session chunk".into(),
+                    ));
+                }
+                chunk.controls.push(meta);
+                self.next_control += 1;
+            }
         }
-        self.isolated = isolated;
-        Ok(())
+        write(&mut chunk.raw)
     }
 }
 
@@ -1569,7 +1573,7 @@ fn prepare_sealed_chunks_in_memory(
     header_json: &str,
     log_bytes: &mut u64,
     segments: &mut Vec<LogSegmentMeta>,
-    chunks: &[BuiltChunk],
+    chunks: Vec<BuiltChunk>,
 ) -> Result<Option<PendingLogWrite>> {
     if chunks.is_empty() {
         return Ok(None);
@@ -1596,9 +1600,9 @@ fn prepare_sealed_chunks_in_memory(
             byte_len,
             raw_len,
             first_fact_seq: chunk.first_fact_seq,
-            facts: chunk.facts.clone(),
+            facts: chunk.facts,
             first_control_seq: chunk.first_control_seq,
-            controls: chunk.controls.clone(),
+            controls: chunk.controls,
         });
         frames.push(compressed);
     }
@@ -1620,7 +1624,6 @@ pub(super) fn append_records_to_state(
     records: Vec<RawLogRecord>,
     force_seal: bool,
 ) -> Result<Option<PendingLogWrite>> {
-    validate_tail_meta(&index.tail, tail_frame.as_deref())?;
     let next_fact_seq = index.fact_count()? + 1;
     let next_control_seq = index.control_count()? + 1;
 
@@ -1676,7 +1679,7 @@ pub(super) fn append_records_to_state(
         return Ok(None);
     }
 
-    let (mut running_fact, mut running_control) = match index.segments.last() {
+    let (next_fact, next_control) = match index.segments.last() {
         Some(seg) => (
             seg.first_fact_seq.saturating_add(seg.facts.len() as u64),
             seg.first_control_seq
@@ -1685,38 +1688,37 @@ pub(super) fn append_records_to_state(
         None => (index.base_fact_seq + 1, index.base_control_seq + 1),
     };
 
-    let mut items = Vec::new();
+    let mut builder = ChunkBuilder {
+        chunks: Vec::new(),
+        next_fact,
+        next_control,
+    };
     if let Some(frame) = tail_frame.take() {
         let raw = decompress_frame(&frame, existing_len)?;
         let mut fact_idx = 0_usize;
         let mut control_idx = 0_usize;
         iter_frame_records(&raw, |start, end, record| {
-            match record {
+            let entry = match record {
                 BorrowedFrameRecord::Fact { seq, .. } => {
                     let meta =
                         *index.tail.facts.get(fact_idx).ok_or_else(|| {
                             StoreError::Corrupt("tail Fact metadata mismatch".into())
                         })?;
                     fact_idx += 1;
-                    items.push(ChunkItem {
-                        bytes: raw[start..end].to_vec(),
-                        fact: Some((seq, meta)),
-                        control: None,
-                    });
+                    ChunkEntry::Fact(seq, meta)
                 }
                 BorrowedFrameRecord::Control { seq, .. } => {
                     let meta = *index.tail.controls.get(control_idx).ok_or_else(|| {
                         StoreError::Corrupt("tail control metadata mismatch".into())
                     })?;
                     control_idx += 1;
-                    items.push(ChunkItem {
-                        bytes: raw[start..end].to_vec(),
-                        fact: None,
-                        control: Some((seq, meta)),
-                    });
+                    ChunkEntry::Control(seq, meta)
                 }
-            }
-            Ok(())
+            };
+            builder.push(entry, end - start, |chunk| {
+                chunk.extend_from_slice(&raw[start..end]);
+                Ok(())
+            })
         })?;
         if fact_idx != index.tail.facts.len() || control_idx != index.tail.controls.len() {
             return Err(StoreError::Corrupt(
@@ -1727,53 +1729,16 @@ pub(super) fn append_records_to_state(
     }
 
     for record in records {
-        let mut bytes = Vec::with_capacity(record.framed_len());
-        record.write_into(&mut bytes)?;
-        match record {
-            RawLogRecord::Fact { seq, meta, .. } => items.push(ChunkItem {
-                bytes,
-                fact: Some((seq, meta)),
-                control: None,
-            }),
-            RawLogRecord::Control { seq, meta, .. } => items.push(ChunkItem {
-                bytes,
-                fact: None,
-                control: Some((seq, meta)),
-            }),
-        }
+        let entry = match &record {
+            RawLogRecord::Fact { seq, meta, .. } => ChunkEntry::Fact(*seq, *meta),
+            RawLogRecord::Control { seq, meta, .. } => ChunkEntry::Control(*seq, *meta),
+        };
+        builder.push(entry, record.framed_len(), |chunk| record.write_into(chunk))?;
     }
 
-    if items.is_empty() {
+    let mut chunks = builder.chunks;
+    if chunks.is_empty() {
         return Ok(None);
-    }
-
-    let mut chunks: Vec<BuiltChunk> = Vec::new();
-    let mut current = BuiltChunk::new(running_fact, running_control);
-    for item in items {
-        let len = item.bytes.len();
-        if len >= SESSION_LOG_ISOLATE_RECORD_BYTES {
-            if !current.is_empty() {
-                chunks.push(std::mem::replace(
-                    &mut current,
-                    BuiltChunk::new(running_fact, running_control),
-                ));
-            }
-            let mut isolated = BuiltChunk::new(running_fact, running_control);
-            isolated.push(item, true, &mut running_fact, &mut running_control)?;
-            chunks.push(isolated);
-            current = BuiltChunk::new(running_fact, running_control);
-        } else {
-            if !current.is_empty() && current.raw.len() + len >= SESSION_LOG_SEAL_BYTES {
-                chunks.push(std::mem::replace(
-                    &mut current,
-                    BuiltChunk::new(running_fact, running_control),
-                ));
-            }
-            current.push(item, false, &mut running_fact, &mut running_control)?;
-        }
-    }
-    if !current.is_empty() {
-        chunks.push(current);
     }
 
     let keep_last_in_tail = !force_seal
@@ -1792,7 +1757,7 @@ pub(super) fn append_records_to_state(
         header_json,
         log_bytes,
         &mut index.segments,
-        &chunks,
+        chunks,
     )?;
 
     if let Some(tail) = trailing {
@@ -1944,7 +1909,6 @@ fn read_decompressed_segment(
 ) -> Result<Vec<u8>> {
     match source {
         SegmentSource::Tail => {
-            validate_tail_meta(&state.index.tail, state.tail_frame.as_deref())?;
             let frame = state
                 .tail_frame
                 .as_deref()
@@ -1964,9 +1928,8 @@ fn read_decompressed_segment(
                 .get_or_load_page_by_seq(connection, session_id, state.index.page_count, page_seq)?
                 .segments
                 .get(seg_idx)
-                .cloned()
                 .ok_or_else(|| StoreError::Corrupt("missing paged segment metadata".into()))?;
-            read_sealed_segment_bytes(root, session_id, state.log_bytes, &seg, log_file)
+            read_sealed_segment_bytes(root, session_id, state.log_bytes, seg, log_file)
         }
     }
 }
@@ -2438,34 +2401,19 @@ pub(super) fn stream_controls(
     let mut cache = PagedIndexCache::default();
 
     for page_seq in 0..state.index.page_count {
-        let seg_count = cache
-            .get_or_load_page_by_seq(connection, session_id, state.index.page_count, page_seq)?
-            .segments
-            .len();
-        for seg_idx in 0..seg_count {
-            let (first_seq, metas) = {
-                let page = cache.get_or_load_page_by_seq(
-                    connection,
-                    session_id,
-                    state.index.page_count,
-                    page_seq,
-                )?;
-                let seg = &page.segments[seg_idx];
-                (seg.first_control_seq, seg.controls.clone())
-            };
-            if metas.is_empty() {
+        let page = cache.get_or_load_page_by_seq(
+            connection,
+            session_id,
+            state.index.page_count,
+            page_seq,
+        )?;
+        for seg in &page.segments {
+            if seg.controls.is_empty() {
                 continue;
             }
-            let raw = read_decompressed_segment(
-                root,
-                connection,
-                session_id,
-                state,
-                &mut cache,
-                SegmentSource::Paged { page_seq, seg_idx },
-                &mut log_file,
-            )?;
-            decode_streamed_control_frame(&raw, first_seq, &metas, &mut visit)?;
+            let raw =
+                read_sealed_segment_bytes(root, session_id, state.log_bytes, seg, &mut log_file)?;
+            decode_streamed_control_frame(&raw, seg.first_control_seq, &seg.controls, &mut visit)?;
         }
     }
 

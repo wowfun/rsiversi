@@ -23,7 +23,12 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 const OVERSIZED: usize = 4 * 1024 * 1024;
+const PROMPT_BYTES: usize = 262_147;
+static PROMPT_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 fn observe(size: usize) {
+    if size == PROMPT_BYTES {
+        PROMPT_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    }
     ALLOCATED.fetch_add(size, Ordering::Relaxed);
     let live = LIVE.fetch_add(size, Ordering::Relaxed) + size;
     PEAK.fetch_max(live, Ordering::Relaxed);
@@ -121,6 +126,56 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
         "offline audit allocated corrupt indexed text"
     );
     excessive_ready_rows_do_not_grow_aggregate_peak().await;
+    atomic_append_borrows_the_callers_prompt().await;
+}
+
+async fn atomic_append_borrows_the_callers_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("atomic-prompt");
+    let id = header.session_id().clone();
+    let fact = SessionFact::new(
+        1,
+        1,
+        SessionFactBody::TurnAccepted {
+            turn_id: TurnId::new("turn").unwrap(),
+            text: "x".repeat(PROMPT_BYTES),
+            model: None,
+            reasoning_effort: None,
+            sandbox: SandboxMode::WorkspaceWrite,
+            require_approval: false,
+        },
+    )
+    .unwrap();
+    let commit = AtomicAgentCommit {
+        sessions: vec![AtomicSessionAppend {
+            session_id: id.clone(),
+            expected_fact_seq: 0,
+            expected_control_seq: 0,
+            header: Some(header),
+            facts: vec![fact.into()],
+            controls: vec![],
+        }],
+        required_active_activations: vec![],
+        quiescent_descendants_of: None,
+    };
+    let before = PROMPT_ALLOCATIONS.load(Ordering::Relaxed);
+    store.commit_agent(commit).await.unwrap();
+    let copies = PROMPT_ALLOCATIONS.load(Ordering::Relaxed) - before;
+    println!("atomic_append prompt_bytes={PROMPT_BYTES} exact_size_allocations={copies}");
+    assert_eq!(copies, 0, "staging cloned the original prompt");
+    let page = store
+        .read_facts(
+            &id,
+            0,
+            1,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(page.facts[0].body(), SessionFactBody::TurnAccepted {text, ..} if text.len() == PROMPT_BYTES)
+    );
 }
 
 fn test_header(session_id: &str) -> SessionHeader {

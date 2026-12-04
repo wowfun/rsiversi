@@ -11,8 +11,8 @@ use super::{
     MessageTarget, OptionalExtension, Path, Result, SessionFact, SessionFactBody, SessionHeader,
     SessionId, StepId, StoreAgentMessage, StoreAgentMessageState, StoreAgentSubtreeSnapshot,
     StoreError, StoreFactTurnRole, StoreReadyMessage, StoreSessionWatermarks, Transaction, TurnId,
-    advance_fact_prefix_digest, decode_json, decode_sha256, decode_u64, encode_json, optional_text,
-    params, read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
+    advance_fact_prefix_digest, decode_sha256, decode_u64, encode_json, optional_text, params,
+    read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -247,6 +247,11 @@ fn admit_atomic_session_state(
     }
 }
 
+enum StagedFactBody<'a> {
+    Encoded(String),
+    InlineClaim(&'a SessionFact),
+}
+
 #[allow(clippy::too_many_lines)]
 pub(super) fn apply_atomic_sqlite_append(
     root: &Path,
@@ -270,14 +275,13 @@ pub(super) fn apply_atomic_sqlite_append(
     };
 
     let mut seen_unopened_effects = BTreeSet::new();
-    let mut pending_facts: Vec<(SessionFact, u32, Option<u64>, Option<String>)> =
-        Vec::with_capacity(suffix.len());
+    let mut pending_facts = Vec::with_capacity(suffix.len());
 
     for item in suffix {
         let materialized;
         let (fact, acceptance) = match item {
             rsi_agent_store_protocol::StoreFactAppend::Inline(fact) => (fact.as_ref(), None),
-            rsi_agent_store_protocol::StoreFactAppend::Claimed(claim) => {
+            rsi_agent_store_protocol::StoreFactAppend::Claimed(ref claim) => {
                 let entry = read_pending_message_in_state(
                     root,
                     transaction,
@@ -325,21 +329,24 @@ pub(super) fn apply_atomic_sqlite_append(
         )?;
         references.fact(fact)?;
 
-        let (encoded_json, next_digest) =
+        let (body, next_digest) =
             if matches!(fact.body(), SessionFactBody::InputMessageClaimed { .. }) {
                 let next = advance_fact_prefix_digest(fact_digest, fact)
                     .map_err(|error| StoreError::Invalid(error.to_string()))?;
-                let pre_encoded = if acceptance.is_some() {
-                    Some(session_log::claim_json(fact, acceptance)?)
-                } else {
-                    None
+                let body = match item {
+                    rsi_agent_store_protocol::StoreFactAppend::Inline(caller) => {
+                        StagedFactBody::InlineClaim(caller)
+                    }
+                    rsi_agent_store_protocol::StoreFactAppend::Claimed(_) => {
+                        StagedFactBody::Encoded(session_log::claim_json(fact, acceptance)?)
+                    }
                 };
-                (pre_encoded, next)
+                (body, next)
             } else {
                 let (json, next) =
                     rsi_agent_session_protocol::encode_fact_with_prefix_digest(fact_digest, fact)
                         .map_err(|error| StoreError::Invalid(error.to_string()))?;
-                (Some(json), next)
+                (StagedFactBody::Encoded(json), next)
             };
         fact_digest = next_digest;
 
@@ -354,7 +361,13 @@ pub(super) fn apply_atomic_sqlite_append(
         if let Some(domain_facts) = &mut domain_facts {
             domain_facts.push(fact)?;
         }
-        pending_facts.push((fact.clone(), turn_ord, acceptance, encoded_json));
+        let logical_bytes =
+            u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
+        pending_facts.push((
+            fact.seq(),
+            FactEntryMeta(logical_bytes, turn_ord, acceptance.unwrap_or(0)),
+            body,
+        ));
     }
     if let Some(domain_facts) = domain_facts {
         domain_facts.finish()?;
@@ -366,15 +379,22 @@ pub(super) fn apply_atomic_sqlite_append(
         .ok_or_else(|| StoreError::Invalid("Fact sequence is exhausted".into()))?;
 
     let mut claimed_acceptances = Vec::new();
-    let mut directory_change: Option<(i64, String)> = None;
+    let mut directory_change = None;
+    let mut settled_seq = None;
     let mut control_staged: Vec<RawLogRecord> = Vec::with_capacity(append.controls.len());
 
     for (index, record) in append.controls.iter().enumerate() {
-        if let AgentControlRecordBody::WorkingDirectoryChanged { cwd } = record.body() {
-            directory_change = Some((
-                sqlite_u64("working-directory control", record.seq())?,
-                cwd.clone(),
-            ));
+        match record.body() {
+            AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
+                directory_change = Some((
+                    sqlite_u64("working-directory control", record.seq())?,
+                    cwd.as_str(),
+                ));
+            }
+            AgentControlRecordBody::ActivationSettled { .. } => {
+                settled_seq = Some(sqlite_u64("settlement control sequence", record.seq())?);
+            }
+            _ => {}
         }
         if let AgentControlRecordBody::MessageDiscarded { message_id, .. } = record.body()
             && let Some(AgentControlRecordBody::QueueMutationRecorded { receipt }) =
@@ -460,22 +480,21 @@ pub(super) fn apply_atomic_sqlite_append(
 
     claimed_acceptances.sort_unstable_by_key(|&(seq, _)| seq);
     let mut all_records = Vec::with_capacity(pending_facts.len() + control_staged.len());
-    for (fact, turn_ord, explicit_acc, pre_encoded) in pending_facts {
-        let acceptance = explicit_acc.or_else(|| {
-            claimed_acceptances
-                .binary_search_by_key(&fact.seq(), |&(seq, _)| seq)
-                .ok()
-                .map(|idx| claimed_acceptances[idx].1)
-        });
-        let physical_json = match pre_encoded {
-            Some(json) => json,
-            None => session_log::claim_json(&fact, acceptance)?,
+    for (seq, mut meta, body) in pending_facts {
+        let physical_json = match body {
+            StagedFactBody::Encoded(json) => json,
+            StagedFactBody::InlineClaim(fact) => {
+                let acceptance = claimed_acceptances
+                    .binary_search_by_key(&seq, |&(seq, _)| seq)
+                    .ok()
+                    .map(|idx| claimed_acceptances[idx].1);
+                meta.2 = acceptance.unwrap_or(0);
+                session_log::claim_json(fact, acceptance)?
+            }
         };
-        let logical_bytes =
-            u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
         all_records.push(RawLogRecord::Fact {
-            seq: fact.seq(),
-            meta: FactEntryMeta(logical_bytes, turn_ord, acceptance.unwrap_or(0)),
+            seq,
+            meta,
             physical_json,
         });
     }
@@ -500,18 +519,6 @@ pub(super) fn apply_atomic_sqlite_append(
         &append.session_id,
         &mut state.index,
     )?;
-    let settled_seq = append
-        .controls
-        .iter()
-        .rev()
-        .find(|record| {
-            matches!(
-                record.body(),
-                AgentControlRecordBody::ActivationSettled { .. }
-            )
-        })
-        .map(|record| sqlite_u64("settlement control sequence", record.seq()))
-        .transpose()?;
 
     let changed = transaction
         .execute(
@@ -534,8 +541,8 @@ pub(super) fn apply_atomic_sqlite_append(
                 sqlite_u64("expected sequence", append.expected_fact_seq)?,
                 sqlite_u64("expected control sequence", append.expected_control_seq)?,
                 settled_seq,
-                directory_change.as_ref().map(|(seq, _)| *seq),
-                directory_change.as_ref().map(|(_, cwd)| cwd.as_str()),
+                directory_change.map(|(seq, _)| seq),
+                directory_change.map(|(_, cwd)| cwd),
                 sqlite_u64("session log bytes", state.log_bytes)?,
                 encoded_index,
                 state.tail_frame,
@@ -1949,6 +1956,5 @@ pub(super) fn append_facts(
     if let Some(write) = pending_write {
         write.flush_to_disk(root, journal)?;
     }
-    let _ = decode_json::<serde_json::Value>;
     Ok(durable_seq)
 }
