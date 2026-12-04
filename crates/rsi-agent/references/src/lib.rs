@@ -256,7 +256,6 @@ impl References {
         cancellation: CancellationToken,
     ) -> Result<PreparedCasObject> {
         reference.validate().map_err(invalid)?;
-        target.validate().map_err(invalid)?;
         self.run(cancellation, move |store, stop, cache| async move {
             load(&*store, &target, &reference, &stop, &cache)
                 .await
@@ -276,7 +275,6 @@ impl References {
         rsi_agent_session_protocol::validate_reference_page_bounds(offset, maximum)
             .map_err(invalid)?;
         reference.validate().map_err(invalid)?;
-        target.validate().map_err(invalid)?;
         self.run(cancellation, move |store, stop, cache| async move {
             let (envelope, _publication) =
                 load(&*store, &target, &reference, &stop, &cache).await?;
@@ -291,7 +289,6 @@ impl References {
         request: ReferenceReadRequest,
         cancellation: CancellationToken,
     ) -> Result<ReferenceTextPage> {
-        target.validate().map_err(invalid)?;
         request.validate().map_err(invalid)?;
         let binding = request.recorded_binding(&target).map_err(invalid)?;
         let parent =

@@ -90,9 +90,6 @@ impl ResumeAdmissionIssuer {
         composition: AgentCompositionPin,
         domain_control_seq: Option<u64>,
     ) -> Result<PreparedResumeSession> {
-        header
-            .validate()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
         if composition
             .selection()
             .preset()

@@ -168,9 +168,6 @@ impl LocalSessionService {
         {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
         }
-        header
-            .validate()
-            .map_err(|e| SessionError::Invalid(e.to_string()))?;
         let workspace_id = self
             .workspace
             .find(&rsi_workspace_protocol::WorkspaceKey::from_coordinates(

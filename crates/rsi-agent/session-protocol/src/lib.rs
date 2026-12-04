@@ -1915,11 +1915,7 @@ impl SessionHeader {
         Ok(header)
     }
 
-    /// Revalidates the exact current format and all durable fields.
-    pub fn validate(&self) -> Result<()> {
-        if self.format_version != SESSION_FORMAT_VERSION {
-            return Err(SessionError::UnsupportedFormat(self.format_version));
-        }
+    fn validate(&self) -> Result<()> {
         if self.created_at_ms == 0 {
             return Err(SessionError::Invalid(
                 "session creation timestamp must be nonzero".into(),

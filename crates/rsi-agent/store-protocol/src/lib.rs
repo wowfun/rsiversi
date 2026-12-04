@@ -363,9 +363,6 @@ impl AppendBatch {
                     "Program child creation requires a paired atomic Agent commit".into(),
                 ));
             }
-            header
-                .validate()
-                .map_err(|error| StoreError::Invalid(error.to_string()))?;
             if header.session_id() != &self.session_id || self.expected_seq != 0 {
                 return Err(StoreError::Invalid(
                     "a creation header must match the session and expected sequence zero".into(),
@@ -426,18 +423,14 @@ impl AtomicSessionAppend {
                 "atomic Agent suffixes may contain at most {MAXIMUM_STORE_BATCH_FACTS} records"
             )));
         }
-        if let Some(header) = &self.header {
-            header
-                .validate()
-                .map_err(|error| StoreError::Invalid(error.to_string()))?;
-            if header.session_id() != &self.session_id
+        if let Some(header) = &self.header
+            && (header.session_id() != &self.session_id
                 || self.expected_fact_seq != 0
-                || self.expected_control_seq != 0
-            {
-                return Err(StoreError::Invalid(
-                    "new Agent session Header must match zero Fact/control cursors".into(),
-                ));
-            }
+                || self.expected_control_seq != 0)
+        {
+            return Err(StoreError::Invalid(
+                "new Agent session Header must match zero Fact/control cursors".into(),
+            ));
         }
         self.fact_suffix()?;
         validate_control_sequence(self.expected_control_seq, &self.controls)
@@ -1092,9 +1085,6 @@ pub struct StoreSessionInspection {
 impl StoreSessionInspection {
     /// Revalidates cardinality, identity, and cursor consistency.
     pub fn validate(&self) -> Result<()> {
-        self.header
-            .validate()
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         self.tree.validate()?;
         if self.tree.session.session_id != *self.header.session_id()
             || self.tree.session.durable_control_seq != self.durable_control_seq

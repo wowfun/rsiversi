@@ -692,6 +692,15 @@ fn header_round_trips_and_rejects_old_format_or_noncanonical_path() {
         .remove("agent_preset_id");
     assert!(serde_json::from_value::<SessionHeader>(missing_preset).is_err());
 
+    let mut zero_timestamp = serde_json::to_value(&header).unwrap();
+    zero_timestamp["created_at_ms"] = json!(0);
+    assert!(
+        serde_json::from_value::<SessionHeader>(zero_timestamp)
+            .unwrap_err()
+            .to_string()
+            .contains("session creation timestamp must be nonzero")
+    );
+
     let mut obsolete_budget = serde_json::to_value(&header).unwrap();
     obsolete_budget["settings"]["turn_budget"] = json!({});
     assert!(serde_json::from_value::<SessionHeader>(obsolete_budget).is_err());

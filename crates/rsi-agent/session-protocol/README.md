@@ -318,7 +318,10 @@ follow-up activations do not inherit their schema. Headers carry the selected
 canonical workspace without a workspace-trust field. Header fingerprints and
 fork bindings include the complete Header. All other format versions are
 rejected before validating current Header fields, without migration or file
-rewriting. Current Headers reject unknown fields.
+rewriting. Current Headers reject unknown fields. Construction, rebinding and
+deserialization enforce the Header's field relationships and encoded size limit.
+Consumers of a typed Header check its relationship to their own request, pin or
+cursor without re-encoding it to measure its size again.
 
 A local plugin child's creation directory follows its parent's creation directory,
 including for nested children. When the plugin selects a different initial working
