@@ -624,22 +624,36 @@ export function mountWorkbenchApp(
     leftAside.append(brandBar, newBtn, pluginsBtn, workspaceActions, listHeading, sessionContainer, footer);
   };
 
+  const toggleInspector = (tab?: RightDockTab) => {
+    dock.toggleRight(tab);
+    if (!controller.store.getSnapshot().activeSessionId) {
+      const next = dock.store.getSnapshot().rightOpen
+        ? rightAside.querySelector<HTMLButtonElement>(".rsi-dock-header button")
+        : topbar.querySelector<HTMLButtonElement>('[data-action="workspace-tools"]');
+      next?.focus();
+    }
+  };
+
   const renderTopbar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
 
     topbar.replaceChildren();
-    const modeGroup = doc.createElement("div");
-    modeGroup.className = "rsi-segmented";
-    for (const mode of ["chat", "trajectory"] as const) {
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = state.viewMode === mode ? "rsi-seg-btn is-active" : "rsi-seg-btn";
-      btn.textContent = t(`view.${mode}`);
-      btn.addEventListener("click", () => {
-        controller.store.setState(s => ({ ...s, viewMode: mode }));
-      });
-      modeGroup.appendChild(btn);
+    if (dockState.isCompactViewport && !dockState.leftOpen) topbar.append(navigationToggle(false));
+    if (state.activeSessionId) {
+      const modeGroup = doc.createElement("div");
+      modeGroup.className = "rsi-segmented";
+      for (const mode of ["chat", "trajectory"] as const) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = state.viewMode === mode ? "rsi-seg-btn is-active" : "rsi-seg-btn";
+        btn.textContent = t(`view.${mode}`);
+        btn.addEventListener("click", () => {
+          controller.store.setState(s => ({ ...s, viewMode: mode }));
+        });
+        modeGroup.appendChild(btn);
+      }
+      topbar.append(modeGroup);
     }
 
     const dockToggles = doc.createElement("div");
@@ -727,7 +741,7 @@ export function mountWorkbenchApp(
           : "rsi-btn-ghost";
       btn.textContent = t(`dock.${builtin}`);
       btn.addEventListener("click", () => {
-        dock.toggleRight(tab);
+        toggleInspector(tab);
         const nowOpen = dock.store.getSnapshot().rightOpen;
         if (!nowOpen) return;
         if (builtin === "review") void controller.loadDiffReview();
@@ -752,13 +766,26 @@ export function mountWorkbenchApp(
           : "rsi-btn-ghost";
       btn.textContent = truncateDockTabTitle(rawTitle, 24);
       btn.addEventListener("click", () => {
-        dock.toggleRight(tab);
+        toggleInspector(tab);
       });
       dockToggles.appendChild(btn);
     }
 
-    if (dockState.isCompactViewport && !dockState.leftOpen) topbar.append(navigationToggle(false));
-    topbar.append(modeGroup, dockToggles);
+    if (!state.activeSessionId) {
+      const tools = doc.createElement("button");
+      tools.type = "button";
+      tools.className = "rsi-btn-ghost";
+      tools.dataset.action = "workspace-tools";
+      tools.title = t("dock.tools");
+      tools.setAttribute("aria-label", tools.title);
+      tools.append(icon(doc, "sidebar"));
+      dockToggles.classList.add("rsi-inspector-choices");
+      dockToggles.popover = "auto";
+      dockToggles.firstElementChild?.setAttribute("autofocus", "");
+      tools.popoverTargetElement = dockToggles;
+      topbar.append(tools);
+    }
+    topbar.append(dockToggles);
   };
 
   const renderComposerLabels = () => {
@@ -1339,7 +1366,7 @@ export function mountWorkbenchApp(
       closeBtn.className = "rsi-btn-ghost";
       closeBtn.textContent = "✕";
       closeBtn.setAttribute("aria-label", t("settings.close"));
-      closeBtn.addEventListener("click", () => dock.toggleRight());
+      closeBtn.addEventListener("click", () => toggleInspector());
       header.append(title, closeBtn);
 
       const content = doc.createElement("div");
@@ -1388,7 +1415,7 @@ export function mountWorkbenchApp(
     closeBtn.className = "rsi-btn-ghost";
     closeBtn.textContent = "✕";
     closeBtn.setAttribute("aria-label", t("settings.close"));
-    closeBtn.addEventListener("click", () => dock.toggleRight());
+    closeBtn.addEventListener("click", () => toggleInspector());
     header.append(title, closeBtn);
 
     const content = doc.createElement("div");
@@ -1744,7 +1771,7 @@ export function mountWorkbenchApp(
       const guarded = composing || compositionEnded || ev.isComposing || ev.keyCode === 229;
       release();
       if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
-      if (modelMenu.matches(":popover-open") || (ev.target instanceof Element && ev.target.closest("dialog[open]"))) return;
+      if (modelMenu.matches(":popover-open") || (ev.target instanceof Element && ev.target.closest("dialog[open], :popover-open"))) return;
       if (settingsDialog.isOpen) settingsDialog.handleKeyDown(ev);
       else shortcuts.handleKeyDown(ev);
     };

@@ -54,6 +54,12 @@ try {
     networkFailures.push({method:request.method().slice(0,32),path:new URL(request.url()).pathname.slice(0,2048),error:request.failure()?.errorText?.slice(0,1024),elapsed_ms:Date.now()-started});
   });
   await connectWithDeviceReceipt(page, service.origin, service.register('isolated live GUI'));
+  const workspaceTools = page.getByRole('button', {name:'Workspace tools', exact:true});
+  await workspaceTools.click();
+  await page.getByRole('button', {name:'Files', exact:true}).waitFor();
+  await page.screenshot({path:join(report,'live-workspace-tools.png')});
+  await page.keyboard.press('Escape');
+  assert.equal(await workspaceTools.evaluate(button => button === document.activeElement), true);
   await page.locator('[data-action="add-workspace"]').click();
   const picker = page.locator('dialog.rsi-workspace-picker');
   await picker.locator('input[name="directory"]').fill(service.workspace);

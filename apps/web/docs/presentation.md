@@ -23,6 +23,10 @@ model button displays the current selection and opens the model, reasoning
 effort and scope controls together.
 
 A new conversation centers the workspace and composer in the same column.
+Its header offers navigation and one workspace tools button. The button opens
+the available inspector choices. Conversation views and export actions appear
+after attaching a Session. At 390 pixels the idle composer keeps attachment,
+the selected permission mode, model selection and Send on one row.
 The composer places attachment and permission controls at the start of the
 toolbar, with model selection and Send at the end. Its compact icon buttons
 have localized accessible names. Send becomes available when the draft has

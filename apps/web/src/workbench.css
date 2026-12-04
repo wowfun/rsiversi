@@ -398,6 +398,40 @@ body,
   white-space: nowrap;
 }
 
+.rsi-topbar:has([data-action="workspace-tools"]) {
+  height: 52px;
+  flex-shrink: 0;
+  background: var(--rsi-bg);
+  border: 0;
+}
+[data-action="workspace-tools"] { margin-inline-start: auto; anchor-name: --workspace-tools; }
+[data-action="workspace-tools"] .rsi-icon { transform: scaleX(-1); }
+.rsi-inspector-choices:not(:popover-open) { display: none; }
+.rsi-inspector-choices:popover-open {
+  inset: 48px 12px auto auto;
+  margin: 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  max-height: calc(100dvh - 60px);
+  overflow: auto;
+  padding: 6px;
+  color: var(--rsi-text);
+  background: var(--rsi-surface);
+  border: 1px solid var(--rsi-border);
+  border-radius: 12px;
+  box-shadow: 0 4px 16px #0002;
+}
+.rsi-inspector-choices button { text-align: start; }
+@supports (position-area: bottom) {
+  .rsi-inspector-choices:popover-open {
+    inset: auto;
+    position-anchor: --workspace-tools;
+    position-area: bottom span-left;
+    justify-self: end;
+  }
+}
+
 .rsi-error-banner {
   display: flex;
   align-items: center;
@@ -558,13 +592,14 @@ body,
 }
 
 .rsi-composer {
+  container-type: inline-size;
   align-self: center;
   width: min(calc(100% - 32px), 912px);
   margin: 0 0 max(16px, env(safe-area-inset-bottom));
   padding: 8px;
   border: 0;
   border-radius: 20px;
-  background: var(--rsi-surface);
+  background: light-dark(#fff, #2c2c2e);
   box-shadow: 0 0 0 var(--rsi-hairline-width) var(--rsi-border), 0 4px 16px #0001;
   display: flex;
   flex-direction: column;
@@ -599,7 +634,7 @@ body,
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--rsi-surface-muted);
+  background: light-dark(#f5f6f7, #363638);
   color: var(--rsi-text);
   cursor: pointer;
 }
@@ -610,6 +645,7 @@ body,
   padding: 4px;
   color: var(--rsi-text-muted);
   background: transparent;
+  field-sizing: content;
 }
 .rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; }
 
@@ -669,6 +705,13 @@ body,
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+@container (max-width: 30rem) {
+  .rsi-composer-bar .rsi-model-trigger {
+    max-width: 32cqw;
+    padding-inline: 4px;
+  }
 }
 
 .rsi-attachments {
