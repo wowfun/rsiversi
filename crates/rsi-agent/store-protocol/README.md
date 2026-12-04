@@ -471,6 +471,8 @@ open-session index, so closed historical sessions do not impose Store calls or
 decoding work. No Store method materializes an unbounded durable catalog.
 Each recent-session row carries its validated bounded Header, last qualifying
 activity time and both durable watermarks from the same Store read snapshot.
+The optional `prompt_title` carries the first entered human text's short
+label. Rows omit this field until they have a title.
 Providers validate these rows at the Store boundary. Consumers can render a
 catalog or compare log revisions without later Header or activity-summary reads.
 The row contains no duplicate identity or execution coordinates beside its Header.

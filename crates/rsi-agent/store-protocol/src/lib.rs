@@ -1881,6 +1881,7 @@ pub struct StoreRecentSessionCursor {
 #[serde(deny_unknown_fields)]
 pub struct StoreRecentSession {
     /// Short label from the first entered human text, before user overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_title: Option<String>,
     /// Latest working-directory control observed in the same snapshot as the Header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
