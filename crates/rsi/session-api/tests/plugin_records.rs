@@ -770,24 +770,42 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
 
     // 5. Purge child fork then parent Session via `purge` v2, then verify CAS GC reclaims all segment blobs!
     drop(forked);
-    drop(reopened);
 
     let fork_header = stack.store.header(&fork_id).await.unwrap();
     let fork_cut = stack.store.read_watermarks(&fork_id).await.unwrap();
-    let purge_fork = stack
-        .client
-        .purge(PurgeRequest {
-            operation_id: MaintenanceOperationId::new("purge-fork").unwrap(),
-            targets: vec![PurgeTarget {
-                session_id: fork_id.clone(),
-                header_sha256: fork_header.fingerprint().unwrap(),
-                fact_seq: fork_cut.durable_fact_seq,
-                control_seq: fork_cut.durable_control_seq,
-            }],
-        })
-        .await
-        .unwrap()
-        .expect("purge fork succeeded");
+    let (entered, hold) = stack.store.pause_next_purge_admission();
+    let purge = stack.client.purge(PurgeRequest {
+        operation_id: MaintenanceOperationId::new("purge-fork").unwrap(),
+        targets: vec![PurgeTarget {
+            session_id: fork_id.clone(),
+            header_sha256: fork_header.fingerprint().unwrap(),
+            fact_seq: fork_cut.durable_fact_seq,
+            control_seq: fork_cut.durable_control_seq,
+        }],
+    });
+    let read_parent = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered)
+            .await
+            .expect("purge did not reach Store admission")
+            .unwrap();
+        let page = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            reopened.history_before(None, 1),
+        )
+        .await;
+        drop(hold);
+        page
+    };
+    let (purged, page) = tokio::join!(purge, read_parent);
+    assert_eq!(
+        page.expect("parent history blocked by child purge")
+            .unwrap()
+            .facts
+            .len(),
+        1
+    );
+    drop(reopened);
+    let purge_fork = purged.unwrap().expect("purge fork succeeded");
     assert!(purge_fork.store.complete);
 
     // Parent still holds reference_edges to both CAS segments, so 0 unreferenced CAS objects yet!

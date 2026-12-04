@@ -208,10 +208,7 @@ caller's expected revision. Compact receipts do not contain domain state values.
 An execution receipt advances the supplied revision in its current class, or
 publishes a draft's first command task at durable control 1. Model selection
 and Goal control advance only their current revision class.
-Each command operation reserves the full Data scratch ceiling before attachment:
-resolving a compact receipt or command catalog can still load Headers, canonical
-controls and complete domain snapshots. Its wire response remains independently
-bounded (512 KiB for discovery, 8 KiB for receipts).
+Command discovery returns at most 512 KiB and command receipts at most 8 KiB.
 
 The `execute-command` and `compact` mutations preserve the original credential
 for Host owner admission. Catalog and receipt reads accept the usual Session
@@ -258,13 +255,11 @@ No operation is replayed automatically. Short cancellation, message status and
 interaction answers use the Control lane. Reads use Data, and observations use
 Subscription. Each returned observation owns its decoded retention independently
 of the temporary wire buffer; an idle stream does not reserve a maximum payload.
-Finite handlers acquire their conservative materialization ceiling from separate
-2 MiB Control and 64 MiB Data scratch pools before reading domain state. Scratch
-waits occur only inside already admitted API calls and retain no domain result;
-cancelling a read drops its wait. The permit lasts through serialization, then
-only exact encoded delivery bytes remain charged. Maximum-size reads therefore
-serialize their scratch work without rejecting each other or waiting for a
-previous response's transport consumer. Mutations retain independent job ownership.
+After API admission, independent finite calls can enter their Session owners
+concurrently. Each operation bounds its domain input or page, and the API
+registry limits concurrent calls and retained encoded output by lane.
+Overlapping reads can hold multiple bounded domain pages during encoding.
+Mutations retain independent job ownership.
 
 History pages fit within 64 MiB including their envelope. An oversized full page
 drops its oldest prefix and reports more history, preserving contiguous backward

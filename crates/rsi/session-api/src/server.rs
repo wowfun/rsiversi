@@ -1,65 +1,12 @@
-use crate::wire::{self, Failure, HandleReply, HandleRequest, Operation, Target, domain};
-use rsi_agent_session_protocol::{
-    DomainRequestId, MessageId, SessionCommandInvocation, SessionHeader,
-};
-use rsi_api_protocol::{ApiHandler, ApiRegistrar, ApiRegistration, OperationClass, json_handler};
+use crate::wire::{self, HandleReply, HandleRequest, Operation, Target, domain};
+use rsi_agent_session_protocol::{DomainRequestId, MessageId, SessionCommandInvocation};
+use rsi_api_protocol::{ApiHandler, ApiRegistrar, ApiRegistration, json_handler};
 use rsi_session_protocol::{
     CreateSession, SessionHandle, SessionIngress, SessionService, SubmitDirectImage, SubmitInput,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{future::Future, sync::Arc};
 
-#[derive(Clone, Debug)]
-struct Scratch {
-    control: Arc<tokio::sync::Semaphore>,
-    data: Arc<tokio::sync::Semaphore>,
-}
-impl Scratch {
-    async fn reserve(
-        &self,
-        operation: Operation,
-    ) -> rsi_api_protocol::Result<tokio::sync::OwnedSemaphorePermit> {
-        let spec = operation.spec();
-        let maximum = match operation {
-            Operation::Jobs => 8 * 1024 * 1024,
-            Operation::Commands
-            | Operation::SelectModel
-            | Operation::ExecuteCommand
-            | Operation::CommandStatus
-            | Operation::GoalControl
-            | Operation::SelectPreset => wire::LARGE_REPLY,
-            _ => spec.maximum_response_bytes,
-        };
-        let budget = if spec.class == OperationClass::Control {
-            &self.control
-        } else {
-            &self.data
-        };
-        budget
-            .clone()
-            .acquire_many_owned(u32::try_from(maximum).expect("bounded API maximum"))
-            .await
-            .map_err(|_| rsi_api_protocol::ApiError::ShuttingDown)
-    }
-}
-#[derive(Serialize)]
-#[serde(transparent)]
-struct Admitted<T> {
-    value: T,
-    #[serde(skip)]
-    _reservation: tokio::sync::OwnedSemaphorePermit,
-}
-fn admitted<T>(
-    value: rsi_session_protocol::Result<T>,
-    reservation: tokio::sync::OwnedSemaphorePermit,
-) -> rsi_api_protocol::Result<Result<Admitted<T>, Failure>> {
-    domain(value).map(|value| {
-        value.map(|value| Admitted {
-            value,
-            _reservation: reservation,
-        })
-    })
-}
 pub(super) async fn handle(
     service: &dyn SessionService,
     target: &Target,
@@ -79,12 +26,7 @@ pub(super) async fn handle(
     }
     Ok(handle)
 }
-fn finite<I, O, F, Fut>(
-    service: Arc<dyn SessionIngress>,
-    scratch: Scratch,
-    operation: Operation,
-    call: F,
-) -> Arc<dyn ApiHandler>
+fn finite<I, O, F, Fut>(service: Arc<dyn SessionIngress>, call: F) -> Arc<dyn ApiHandler>
 where
     I: DeserializeOwned + Send + 'static,
     O: Serialize + Send + 'static,
@@ -93,10 +35,8 @@ where
 {
     json_handler(move |context, request: HandleRequest<I>| {
         let service = service.scoped(context.origin);
-        let scratch = scratch.clone();
         let call = call.clone();
         async move {
-            let reservation = scratch.reserve(operation).await?;
             let value = async {
                 let owner = handle(service.as_ref(), &request.target).await?;
                 let body = call(owner, request.input).await?;
@@ -106,7 +46,7 @@ where
                 })
             }
             .await;
-            admitted(value, reservation)
+            domain(value)
         }
     })
 }
@@ -121,14 +61,8 @@ impl SessionApi {
         registrar: &dyn ApiRegistrar,
         service: Arc<dyn SessionIngress>,
     ) -> rsi_api_protocol::Result<Self> {
-        let scratch = Scratch {
-            control: Arc::new(tokio::sync::Semaphore::new(2 * 1024 * 1024)),
-            data: Arc::new(tokio::sync::Semaphore::new(
-                rsi_api_protocol::MAXIMUM_API_BYTES,
-            )),
-        };
         let mut registrations = Vec::new();
-        for (operation, handler) in handle_operations(&service, &scratch) {
+        for (operation, handler) in handle_operations(&service) {
             registrations.push(registrar.register(operation.spec(), handler)?);
         }
         for operation in [
@@ -152,7 +86,7 @@ impl SessionApi {
                 }),
             )?);
         }
-        registrations.extend(root_operations(registrar, service, scratch)?);
+        register_root_operations(registrar, service, &mut registrations)?;
         Ok(Self { registrations })
     }
     /// Retires admission and drains server-owned mutations before dependencies retire.
@@ -161,81 +95,86 @@ impl SessionApi {
             .await;
     }
 }
-fn maintenance_operations(
-    registrar: &dyn ApiRegistrar,
-    service: &Arc<dyn SessionIngress>,
-    scratch: &Scratch,
-) -> rsi_api_protocol::Result<Vec<ApiRegistration>> {
-    let mut maintenance = Vec::new();
-    macro_rules! root {
-        ($op:ident, $input:ty, $method:ident) => {{
-            let owner = service.clone();
-            let budget = scratch.clone();
-            maintenance.push(registrar.register(
-                Operation::$op.spec(),
-                json_handler(move |context, request: $input| {
-                    let owner = owner.scoped(context.origin);
-                    let budget = budget.clone();
-                    async move {
-                        let reservation = budget.reserve(Operation::$op).await?;
-                        admitted(owner.$method(request).await, reservation)
-                    }
-                }),
-            )?);
-        }};
-    }
-    root!(CasGcPreview, usize, preview_cas_gc);
-    root!(CasGc, rsi_agent_store_protocol::CasGcRequest, collect_cas);
-    root!(
-        PurgePreview,
-        rsi_agent_store_protocol::PurgeRequest,
-        preview_purge
-    );
-    root!(Purge, rsi_agent_store_protocol::PurgeRequest, purge);
-    let owner = service.clone();
-    let budget = scratch.clone();
-    maintenance.push(registrar.register(
-        Operation::PurgeStatus.spec(),
-        json_handler(move |context, operation: String| {
-            let owner = owner.scoped(context.origin);
-            let budget = budget.clone();
-            async move {
-                let reservation = budget.reserve(Operation::PurgeStatus).await?;
-                admitted(owner.purge_status(&operation).await, reservation)
-            }
-        }),
-    )?);
-    let owner = service.clone();
-    let budget = scratch.clone();
-    maintenance.push(registrar.register(
-        Operation::CasGcStatus.spec(),
-        json_handler(move |context, operation: String| {
-            let owner = owner.scoped(context.origin);
-            let budget = budget.clone();
-            async move {
-                let reservation = budget.reserve(Operation::CasGcStatus).await?;
-                admitted(owner.cas_gc_status(&operation).await, reservation)
-            }
-        }),
-    )?);
-    Ok(maintenance)
-}
-#[allow(clippy::too_many_lines)]
-fn root_operations(
+fn register_root_operations(
     registrar: &dyn ApiRegistrar,
     service: Arc<dyn SessionIngress>,
-    scratch: Scratch,
-) -> rsi_api_protocol::Result<Vec<ApiRegistration>> {
-    let mut maintenance = maintenance_operations(registrar, &service, &scratch)?;
-    let create_scratch = scratch.clone();
-    let ingress = service.clone();
-    let create = registrar.register(
+    registrations: &mut Vec<ApiRegistration>,
+) -> rsi_api_protocol::Result<()> {
+    use rsi_agent_store_protocol::{CasGcRequest, PurgeRequest};
+    use rsi_session_protocol::{OpenWorkspaceConversation, RecentSessionCursor, ScheduledTaskId};
+    macro_rules! root {
+        ($op:ident, |$owner:ident, $input:ident: $ty:ty| $body:expr) => {{
+            let owner = service.clone();
+            registrar.register(
+                Operation::$op.spec(),
+                json_handler(move |context, $input: $ty| {
+                    let $owner = owner.scoped(context.origin);
+                    async move { domain(async move { $body }.await) }
+                }),
+            )?
+        }};
+    }
+    registrations.extend([
+        root!(CasGcPreview, |owner, limit: usize| owner
+            .preview_cas_gc(limit)
+            .await),
+        root!(CasGc, |owner, request: CasGcRequest| owner
+            .collect_cas(request)
+            .await),
+        root!(PurgePreview, |owner, request: PurgeRequest| owner
+            .preview_purge(request)
+            .await),
+        root!(Purge, |owner, request: PurgeRequest| owner
+            .purge(request)
+            .await),
+        root!(PurgeStatus, |owner, id: String| owner
+            .purge_status(&id)
+            .await),
+        root!(CasGcStatus, |owner, id: String| owner
+            .cas_gc_status(&id)
+            .await),
+        root!(
+            WorkspaceConversation,
+            |owner, request: OpenWorkspaceConversation| {
+                owner.open_workspace(request).await?.header().await
+            }
+        ),
+        root!(Attach, |owner, request: wire::Attach| {
+            owner.attach(&request.session_id).await?.header().await
+        }),
+        root!(ReadSummary, |owner, request: wire::Attach| owner
+            .read_summary(&request.session_id)
+            .await),
+        root!(
+            ScheduledTasks,
+            |owner, after: Option<RecentSessionCursor>| owner.scheduled_tasks(after.as_ref()).await
+        ),
+        root!(RunScheduledTask, |owner, task: ScheduledTaskId| owner
+            .run_scheduled_task(task)
+            .await),
+        root!(DeleteScheduledTask, |owner, task: ScheduledTaskId| owner
+            .delete_scheduled_task(task)
+            .await),
+        root!(Recent, |owner, request: wire::Recent| {
+            if rsi_agent_store_protocol::validate_session_read_limit(request.limit).is_err() {
+                Err(rsi_session_protocol::SessionError::Invalid(
+                    "recent Session limit must be within 1..=256".into(),
+                ))
+            } else {
+                owner
+                    .list_recent(
+                        request.after.as_ref(),
+                        request.limit.min(wire::RECENT_READ_LIMIT),
+                    )
+                    .await
+            }
+        }),
+    ]);
+    registrations.push(registrar.register(
         Operation::Create.spec(),
         json_handler(move |context, request: CreateSession| {
-            let ingress = ingress.clone();
-            let scratch = create_scratch.clone();
+            let ingress = service.clone();
             async move {
-                let reservation = scratch.reserve(Operation::Create).await?;
                 let result = async {
                     let draft = ingress
                         .create_from(request.clone(), context.origin)
@@ -248,142 +187,18 @@ fn root_operations(
                     })
                 }
                 .await;
-                admitted(result, reservation)
+                domain(result)
             }
         }),
-    )?;
-    let attach_scratch = scratch.clone();
-    let workspace_service = service.clone();
-    let workspace_scratch = scratch.clone();
-    let workspace_conversation = registrar.register(
-        Operation::WorkspaceConversation.spec(),
-        json_handler(
-            move |context, request: rsi_session_protocol::OpenWorkspaceConversation| {
-                let service = workspace_service.scoped(context.origin);
-                let scratch = workspace_scratch.clone();
-                async move {
-                    let reservation = scratch.reserve(Operation::WorkspaceConversation).await?;
-                    let result =
-                        async { service.open_workspace(request).await?.header().await }.await;
-                    admitted(result, reservation)
-                }
-            },
-        ),
-    )?;
-    let attach_service = service.clone();
-    let attach = registrar.register(
-        Operation::Attach.spec(),
-        json_handler(move |context, request: wire::Attach| {
-            let service = attach_service.scoped(context.origin);
-            let scratch = attach_scratch.clone();
-            async move {
-                let reservation = scratch.reserve(Operation::Attach).await?;
-                let result: rsi_session_protocol::Result<Arc<SessionHeader>> =
-                    async { service.attach(&request.session_id).await?.header().await }.await;
-                admitted(result, reservation)
-            }
-        }),
-    )?;
-    let summary_service = service.clone();
-    let summary_scratch = scratch.clone();
-    let read_summary = registrar.register(
-        Operation::ReadSummary.spec(),
-        json_handler(move |context, request: wire::Attach| {
-            let service = summary_service.scoped(context.origin);
-            let scratch = summary_scratch.clone();
-            async move {
-                let reservation = scratch.reserve(Operation::ReadSummary).await?;
-                admitted(service.read_summary(&request.session_id).await, reservation)
-            }
-        }),
-    )?;
-    let catalog_owner = service.clone();
-    let catalog_scratch = scratch.clone();
-    let catalog = registrar.register(
-        Operation::ScheduledTasks.spec(),
-        json_handler(
-            move |context, after: Option<rsi_session_protocol::RecentSessionCursor>| {
-                let service = catalog_owner.scoped(context.origin);
-                let scratch = catalog_scratch.clone();
-                async move {
-                    let reservation = scratch.reserve(Operation::ScheduledTasks).await?;
-                    admitted(service.scheduled_tasks(after.as_ref()).await, reservation)
-                }
-            },
-        ),
-    )?;
-    for operation in [Operation::RunScheduledTask, Operation::DeleteScheduledTask] {
-        let task_owner = service.clone();
-        let task_scratch = scratch.clone();
-        maintenance.push(registrar.register(
-            operation.spec(),
-            json_handler(
-                move |context, task: rsi_session_protocol::ScheduledTaskId| {
-                    let service = task_owner.scoped(context.origin);
-                    let scratch = task_scratch.clone();
-                    async move {
-                        let reservation = scratch.reserve(operation).await?;
-                        let result = if operation == Operation::RunScheduledTask {
-                            service.run_scheduled_task(task).await
-                        } else {
-                            service.delete_scheduled_task(task).await
-                        };
-                        admitted(result, reservation)
-                    }
-                },
-            ),
-        )?);
-    }
-    let recent = registrar.register(
-        Operation::Recent.spec(),
-        json_handler(move |context, request: wire::Recent| {
-            let service = service.scoped(context.origin);
-            let scratch = scratch.clone();
-            async move {
-                let reservation = scratch.reserve(Operation::Recent).await?;
-                if rsi_agent_store_protocol::validate_session_read_limit(request.limit).is_err() {
-                    return Ok(Err(Failure::Invalid {
-                        message: "recent Session limit must be within 1..=256".into(),
-                    }));
-                }
-                admitted(
-                    service
-                        .list_recent(
-                            request.after.as_ref(),
-                            request.limit.min(wire::RECENT_READ_LIMIT),
-                        )
-                        .await,
-                    reservation,
-                )
-            }
-        }),
-    )?;
-    maintenance.extend([
-        create,
-        workspace_conversation,
-        attach,
-        read_summary,
-        recent,
-        catalog,
-    ]);
-    Ok(maintenance)
+    )?);
+
+    Ok(())
 }
 #[allow(clippy::too_many_lines)] // Keep the closed operation-to-handler mapping reviewable in one place.
-fn handle_operations(
-    service: &Arc<dyn SessionIngress>,
-    scratch: &Scratch,
-) -> Vec<(Operation, Arc<dyn ApiHandler>)> {
+fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<dyn ApiHandler>)> {
     macro_rules! add {
         ($operation:ident, $call:expr) => {
-            (
-                Operation::$operation,
-                finite(
-                    service.clone(),
-                    scratch.clone(),
-                    Operation::$operation,
-                    $call,
-                ),
-            )
+            (Operation::$operation, finite(service.clone(), $call))
         };
     }
     vec![
@@ -810,49 +625,5 @@ mod tests {
         assert!(encoded.len() > rsi_agent_session_protocol::MAXIMUM_SESSION_FACT_BYTES);
         drop(encoded);
         assert_eq!(budget.used(), 0);
-    }
-    #[tokio::test]
-    async fn scratch_waiters_are_bounded_by_admitted_calls_and_release_on_drop() {
-        use futures_util::FutureExt;
-        let scratch = Scratch {
-            control: Arc::new(tokio::sync::Semaphore::new(2 * 1024 * 1024)),
-            data: Arc::new(tokio::sync::Semaphore::new(
-                rsi_api_protocol::MAXIMUM_API_BYTES,
-            )),
-        };
-        let small = scratch.reserve(Operation::Submit).await.unwrap();
-        let mut read = Box::pin(scratch.reserve(Operation::Recent));
-        assert!(read.as_mut().now_or_never().is_none());
-        drop(small);
-        let large = read.await.unwrap();
-        let mut other = Box::pin(scratch.reserve(Operation::History));
-        assert!(other.as_mut().now_or_never().is_none());
-        drop(other);
-        drop(large);
-        let next = scratch.reserve(Operation::History).await.unwrap();
-        drop(next);
-        assert_eq!(
-            scratch.data.available_permits(),
-            rsi_api_protocol::MAXIMUM_API_BYTES
-        );
-        for operation in [
-            Operation::Commands,
-            Operation::SelectModel,
-            Operation::ExecuteCommand,
-            Operation::CommandStatus,
-        ] {
-            let command = scratch.reserve(operation).await.unwrap();
-            assert_eq!(scratch.data.available_permits(), 0);
-            let control = scratch.reserve(Operation::MessageStatus).await.unwrap();
-            drop(control);
-            let mut waiting = Box::pin(scratch.reserve(operation));
-            assert!(waiting.as_mut().now_or_never().is_none());
-            drop(command);
-            drop(waiting.await.unwrap());
-            assert_eq!(
-                scratch.data.available_permits(),
-                rsi_api_protocol::MAXIMUM_API_BYTES
-            );
-        }
     }
 }
