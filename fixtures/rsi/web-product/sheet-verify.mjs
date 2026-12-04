@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { chromium, firefox } from 'playwright';
+import { closePaired, paired } from './paired-env.mjs';
+import { startService, waitUntil } from './service.mjs';
+import { connectWithDeviceReceipt, isSessionSettled, launchBrowserOptions, protocols,
+  registerWorkspace, rsiApi, waitForWorkbench } from './workbench-browser.mjs';
+import { browserNames, recordTaskFailure } from './task-checks.mjs';
+
+const { write, utils } = createRequire(new URL('../../../apps/web/package.json', import.meta.url))('xlsx');
+const report = process.env.RSI_WEB_REPORT;
+assert(report, 'Set RSI_WEB_REPORT to a fresh evidence directory');
+
+async function writeSamples(workspace) {
+  const book = utils.book_new();
+  const inventory = utils.aoa_to_sheet([['SKU', 'Stock', 'Value'], ['0007', 3.5, 7]]);
+  inventory.B2.z = '0.00';
+  inventory.C2.f = 'B2*2';
+  utils.book_append_sheet(book, inventory, 'Inventory');
+  utils.book_append_sheet(book, utils.aoa_to_sheet([['批次', '月份'], ['A-001', '十二月']]), 'Summary');
+  utils.book_append_sheet(book, utils.aoa_to_sheet([['Hidden']]), 'Internal');
+  utils.book_set_sheet_visibility(book, 'Internal', 1);
+  for (const format of ['xls', 'xlsx']) {
+    await writeFile(join(workspace, 'stock.' + format), write(book, { type:'buffer', bookType:format }));
+  }
+  const rows = Array.from({length:2000}, (_, i) => 'A-' + i + ',Ontario,2,North,Oak,5,4,1,2,5,3,' + i);
+  await writeFile(join(workspace, 'orders.csv'), ['Order,Province,Stock,Site,Item,Mon,Tue,Wed,Thu,Fri,Sat,Sun',
+    '"first ""order""","line one\nline two",0007,<b>North</b>'].concat(rows).join('\n'));
+  await writeFile(join(workspace, 'sample.tsv'), Buffer.from('\ufeff编号\t金额\n0007\t=3+4', 'utf16le'));
+  await writeFile(join(workspace, 'broken.xlsx'), 'plain text');
+}
+
+async function copySelection(grid) {
+  await grid.evaluate(el => {
+    el.ownerDocument.addEventListener('copy', event => {
+      window.sheetCopy = {trusted:event.isTrusted, handled:event.defaultPrevented,
+        text:event.clipboardData.getData('text/plain')};
+    }, {once:true});
+  });
+  await grid.press('Control+c');
+  const result = await grid.evaluate(() => window.sheetCopy);
+  assert(result?.trusted && result.handled, 'the focused grid handles the native copy event');
+  return result.text;
+}
+
+async function exercise(engine, name, locale) {
+  const directory = join(report, name, locale);
+  await mkdir(directory, {recursive:true});
+  const browser = await engine.launch(launchBrowserOptions());
+  let service, page;
+  const errors = [], policies = [];
+  let parserRequests = 0;
+  try {
+    service = await startService({binary:paired.binary, assets:paired.assets, report:directory});
+    await writeSamples(service.workspace);
+    const context = await browser.newContext({ ignoreHTTPSErrors:true, locale,
+      colorScheme:locale === 'en' ? 'light' : 'dark', deviceScaleFactor:locale === 'en' ? 1 : 2,
+      viewport:{width:1440, height:900} });
+    page = await context.newPage();
+    page.setDefaultTimeout(12_000);
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => { if (request.url().endsWith('/assets/preview-sheet.js')) parserRequests++; });
+    page.on('response', response => {
+      if (response.url().endsWith('/preview-local.html')) policies.push(response.headers()['content-security-policy']);
+    });
+    await connectWithDeviceReceipt(page, service.origin, service.register('spreadsheet preview'));
+    const ws = await registerWorkspace(page, service.workspace);
+    const sessionId = 'sess_sheets_fixture';
+    const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1,
+      'mutation', {workspace_id:ws.id, fresh:sessionId, agent_preset_id:null});
+    assert.equal(opened.status, 200);
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.locator('[data-session-id="' + sessionId + '"]').click();
+    const prompt = 'Open the stock workbook';
+    await page.locator('textarea[name="prompt"]').fill(prompt);
+    await page.locator('[data-action="send-prompt"]').click();
+    await page.locator('.rsi-entry-assistant').filter({hasText:prompt}).waitFor();
+    await waitUntil(() => isSessionSettled(page, sessionId), 'published Files session');
+    await page.locator('[data-dock-tab="files"]').click();
+    await page.getByRole('separator').last().press('End');
+    assert.equal(parserRequests, 0);
+    const panel = page.locator('.rsi-file-preview'), frame = panel.frameLocator('iframe');
+    const close = panel.getByRole('button', {name:locale === 'en' ? 'Close file preview' : '关闭文件预览'});
+    const grid = frame.getByRole('grid');
+    async function open(file) {
+      await panel.getByRole('button', {name:file, exact:true}).click();
+      await frame.locator('body').waitFor();
+      assert.equal(await panel.locator('iframe').evaluate(el => el.contentDocument), null);
+    }
+    for (const format of ['xlsx', 'xls']) {
+      await open('stock.' + format);
+      assert.equal(await grid.getAttribute('aria-label'), 'Inventory');
+      const selector = frame.getByRole('combobox');
+      assert.deepEqual(await selector.locator('option').allTextContents(), ['Inventory', 'Summary']);
+      assert.deepEqual(await frame.locator('[data-row="1"]').allTextContents(), ['0007', '3.50', '7']);
+      await selector.selectOption({ label:'Summary' });
+      await frame.getByRole('gridcell', {name:'十二月'}).waitFor();
+      await close.click();
+    }
+    await open('orders.csv');
+    assert.equal(await grid.getAttribute('aria-rowcount'), '2003');
+    assert.equal(await grid.getAttribute('aria-colcount'), '13');
+    await grid.press('ArrowDown');
+    await grid.press('Shift+ArrowRight');
+    assert.equal(await copySelection(grid), '"first ""order"""\t"line one\nline two"');
+    await grid.press('ArrowRight');
+    assert.equal(await frame.locator('output').innerText(), '0007');
+    await grid.press('Control+End');
+    await frame.locator('#selected-cell').filter({hasText:'1999'}).waitFor();
+    const visibleCells = await grid.getByRole('gridcell').count();
+    assert(visibleCells < 500);
+    assert.equal(await frame.locator('.frozen').evaluate(el =>
+      Math.round(el.getBoundingClientRect().top - el.closest('.grid').getBoundingClientRect().top)), 28);
+    await grid.press('Control+Home');
+    await grid.press('ArrowDown');
+    assert.equal(parserRequests, 1);
+    await page.screenshot({path:join(directory,'desktop.png')});
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('#rsi-inspector').waitFor({state:'hidden'});
+    await page.locator('[data-dock-tab="files"]').click();
+    await open('orders.csv');
+    await grid.press('End');
+    await frame.locator('#selected-cell[data-col="11"]').waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await page.screenshot({path:join(directory,'mobile.png')});
+    await close.click();
+    await open('sample.tsv');
+    await grid.getByRole('gridcell', {name:'=3+4'}).click();
+    assert.equal(await copySelection(grid), '=3+4');
+    await close.click();
+    await open('broken.xlsx');
+    await frame.getByRole('status').filter({hasText:locale === 'en' ? 'could not be read' : '无法将此文件'}).waitFor();
+    assert.equal(await grid.count(), 0);
+    assert.equal(service.provider.requests.length, 1);
+    assert.deepEqual(errors, []);
+    assert.equal(parserRequests, 2);
+    assert.equal(policies.length, 6);
+    for (const policy of policies) {
+      assert.match(policy, /worker-src blob:/);
+      assert.match(policy, /connect-src 'none'/);
+      assert.match(policy, /sandbox allow-scripts(?:;|$)/);
+    }
+    await writeFile(join(directory,'result.json'), JSON.stringify({browser:browser.version(), locale,
+      sha256:paired.sha256, parserRequests, startupParserRequests:0, visibleCells, totalCells:2002 * 12,
+      formats:['csv','tsv','xls','xlsx'], policy:policies[0], modelRequestsDuringPreview:0}, null, 2));
+  } catch (error) {
+    await recordTaskFailure(page, directory, {error:String(error), errors, policies, parserRequests,
+      preview:await page?.frameLocator('.rsi-file-preview iframe').locator('body').innerText({timeout:1000}).catch(() => null)});
+    throw error;
+  } finally {
+    try { await browser.close(); } finally { await service?.close(); }
+  }
+}
+try {
+  for (const name of browserNames(process.env.RSI_WEB_BROWSER)) {
+    for (const locale of ['en','zh-CN']) await exercise({chromium,firefox}[name], name, locale);
+  }
+} finally { await closePaired(); }

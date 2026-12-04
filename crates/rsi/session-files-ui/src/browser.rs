@@ -44,7 +44,7 @@ impl Browser {
     pub async fn display(
         &self,
         target: SessionTarget,
-        path: rsi_session_files::TranscriptFile,
+        path: rsi_session_files::DisplayFile,
     ) -> Result<rsi_session_files::DisplayBody> {
         tokio::select! {biased;
             ()=self.stop.cancelled()=>Err(UiError::Retired),

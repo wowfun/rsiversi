@@ -84,6 +84,16 @@ the preview until a file is selected or the tree is dismissed. Escape returns
 from the tree to the preview. Closing the preview returns focus to the selected
 file. Closing the pane or switching sessions releases its reads and preview.
 
+Spreadsheet previews open CSV, TSV, XLSX and XLS files as read-only grids.
+The first row stays visible during scrolling. Selecting a cell shows its full
+value and allows copying it. Delimited fields retain their literal text.
+Workbook previews display saved values and can switch worksheets. The Files
+inspector fetches the parser on its first spreadsheet and reuses those bytes
+until the inspector closes. Each preview releases its worker after decoding.
+XLSX worksheets, number formats and shared strings are located through their
+package relationships. The grid shows cell data and keeps external references
+offline. A workbook may span up to 250,000 cells.
+
 On desktop, drag the divider at the left edge of the inspector to adjust its
 width. With the divider focused, the Left and Right arrows adjust its width,
 and Home and End select its minimum and maximum. The workbench keeps the width
@@ -104,7 +114,7 @@ confirms a candidate. A dialog handles its own navigation keys. Sending a
 draft from the keyboard requires focus in the composer.
 
 Inline `@` workspace file completion in the composer queries
-`files/complete-reference/1/read` (`rsi-session-files` v7) against the attached
+`files/complete-reference/1/read` (`rsi-session-files` v8) against the attached
 Session's authorized workspace, ranking exact filename and prefix matches ahead
 of path substrings while excluding hidden dot-segments (unless explicitly
 queried) and ignored build/dependency directories (`node_modules`, `.git`,

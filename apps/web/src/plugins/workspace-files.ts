@@ -1,4 +1,4 @@
-import { t } from "../kernel/i18n.ts";
+import { localeStore, t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 
 import { FILES_API } from "../models/session-store.ts";
@@ -28,6 +28,7 @@ export function mountWorkspaceFiles(
   content.append(preview);
   let read: AbortController | undefined;
   let selected: HTMLButtonElement | undefined;
+  let sheetParser: Blob | undefined;
 
   function button(label: string) {
     const node = doc.createElement("button");
@@ -102,11 +103,23 @@ export function mountWorkspaceFiles(
     status.textContent = t("files.loading");
     viewer.replaceChildren(status);
     try {
-      const endpoint = /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(entry.name) ? "image" : "document";
-      const { jsonBytes, binaryBytes } = await mux.callRaw(
-        `/api/v2/${FILES_API}/files/${endpoint}/2/read`, { target, input: entry.path }, request.signal,
-      );
+      const sheet = /\.(csv|tsv|xls|xlsx)$/i.exec(entry.name)?.[1]?.toLowerCase();
+      let endpoint = "document/2";
+      if (sheet) endpoint = "workspace-body/1";
+      else if (/\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(entry.name)) endpoint = "image/2";
+      const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: entry.path }, request.signal);
+      let reply;
+      if (sheet && !sheetParser) {
+        const parser = fetch("/document/assets/preview-sheet.js", { signal: request.signal }).then(response => {
+          if (!response.ok) throw new Error(t("files.parserUnavailable"));
+          return response.blob();
+        });
+        [reply, sheetParser] = await Promise.all([file, parser]);
+      } else {
+        reply = await file;
+      }
       if (request.signal.aborted) return;
+      const { jsonBytes, binaryBytes } = reply;
       const mime: string = JSON.parse(new TextDecoder().decode(jsonBytes));
       const frame = doc.createElement("iframe");
       frame.title = entry.name;
@@ -114,12 +127,16 @@ export function mountWorkspaceFiles(
       frame.addEventListener("load", () => {
         frame.contentWindow?.postMessage({
           name: entry.name, mime, bytes: binaryBytes, theme: doc.documentElement.dataset.theme,
+            locale: localeStore.getSnapshot(), sheet, parser: sheet ? sheetParser : undefined,
         }, "*", [binaryBytes.buffer as ArrayBuffer]);
       }, { once: true });
       frame.src = "/preview-local.html";
       status.replaceWith(frame);
     } catch (error) {
-      if (!request.signal.aborted) status.textContent = `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`;
+      if (!request.signal.aborted) {
+        request.abort();
+        status.textContent = `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`;
+      }
     }
   }
 

@@ -284,7 +284,7 @@ export interface WorkbenchModelState {
 const SESSION_API = "rsi-session-api/45";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
-export const FILES_API = "rsi-session-files/7";
+export const FILES_API = "rsi-session-files/8";
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
 const REVIEW_API = "rsi-workspace-review-api/6";

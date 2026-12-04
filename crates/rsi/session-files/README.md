@@ -22,6 +22,11 @@ including when a device supplies the request directly. It returns at most
 1 MiB of UTF-8 text without NUL, including empty documents. Display reads
 retain no file token or durable copy.
 
+The Files pane can read a complete workspace file through `files/workspace-body/1`.
+It uses the same confined reader and Session grant as the document operation.
+The reply is one binary part with `application/octet-stream` metadata, limited
+to 16 MiB. The selected viewer owns format decoding.
+
 The endpoint plugin also publishes the same typed client for trusted embedded
 applications. Its private adapter admits these Files read operations
 with Local origin through the same registry, byte pools, decoders and Session

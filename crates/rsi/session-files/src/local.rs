@@ -27,6 +27,7 @@ pub(crate) fn client(
         FilesOperation::Release,
         FilesOperation::Image,
         FilesOperation::Document,
+        FilesOperation::WorkspaceBody,
         FilesOperation::Tree,
         FilesOperation::Search,
         FilesOperation::CompleteReference,

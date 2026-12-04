@@ -270,6 +270,8 @@ documents have independent response CSP and opaque script-enabled sandboxing,
 admitting bounded inline `data:` and `blob:` image sources (`img-src data: blob:`)
 while keeping `connect-src 'none'`, `worker-src 'none'`, `frame-src 'none'`,
 `base-uri 'none'`, `object-src 'none'`, and `form-action 'none'` on `SandboxLocal`.
+The local document preview can start disposable blob workers for file decoding.
+Its workers inherit the opaque origin and the prohibition on network requests.
 HTTPS opt-in grants remote scripts, styles,
 images, fonts and connections. Supplied or remote scripts can send previewed
 contents to HTTPS servers; this is broader than remote image access.

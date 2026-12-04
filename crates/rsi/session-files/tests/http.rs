@@ -80,7 +80,7 @@ use rsi_credentials_protocol::{CredentialRef, SecretValue};
 use rsi_files::LocalFiles;
 use rsi_files_protocol::*;
 use rsi_session_files::{
-    SessionFiles as _, SessionFilesApi, SessionFilesClient, SessionFilesError, TranscriptFile,
+    DisplayFile, SessionFiles as _, SessionFilesApi, SessionFilesClient, SessionFilesError,
 };
 use rsi_session_protocol::{SessionError, SessionReadLease, SessionReads, SessionTarget};
 use std::sync::{
@@ -375,6 +375,7 @@ impl Harness {
                     "release" => rsi_session_files::FilesOperation::Release,
                     "image" => rsi_session_files::FilesOperation::Image,
                     "document" => rsi_session_files::FilesOperation::Document,
+                    "workspace-body" => rsi_session_files::FilesOperation::WorkspaceBody,
                     _ => panic!("unknown fixture operation"),
                 }
                 .spec()
@@ -421,9 +422,42 @@ async fn transcript_documents_require_session_access_and_a_confined_text_file() 
         vec![b'a'; rsi_session_files::MAXIMUM_DOCUMENT_BYTES + 1],
     )
     .unwrap();
-    let document = |path: &[u8]| TranscriptFile::Document(RelativePath::new(path).unwrap());
+    let document = |path: &[u8]| DisplayFile::Document(RelativePath::new(path).unwrap());
+    let body = |path: &[u8]| DisplayFile::WorkspaceBody(RelativePath::new(path).unwrap());
+    let (mime, bytes) = harness
+        .client
+        .display(harness.target(), body(b"file"))
+        .await
+        .unwrap();
+    assert_eq!(mime, "application/octet-stream");
+    assert_eq!(bytes.as_bytes(), b"hello\0\xffworld");
+    assert!(
+        harness
+            .client
+            .display(harness.target(), body(b"link.txt"))
+            .await
+            .is_err()
+    );
     let request =
         |bytes: &[u8]| serde_json::json!({"target":harness.target(),"input":hex::encode(bytes)});
+    assert_eq!(
+        harness
+            .raw("workspace-body", request(b"file"), false)
+            .await
+            .status(),
+        401
+    );
+    std::fs::File::create(root.join("oversized.xlsx"))
+        .unwrap()
+        .set_len(rsi_session_files::MAXIMUM_PREVIEW_BYTES as u64 + 1)
+        .unwrap();
+    assert!(
+        harness
+            .client
+            .display(harness.target(), body(b"oversized.xlsx"))
+            .await
+            .is_err()
+    );
     assert_eq!(
         harness
             .raw("document", request(b"report.md"), false)
@@ -484,7 +518,7 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
     for p in [absolute.clone(), ReadPath::new(b"image.svg").unwrap()] {
         let (mime, body) = harness
             .client
-            .display(harness.target(), TranscriptFile::Image(p))
+            .display(harness.target(), DisplayFile::Image(p))
             .await
             .unwrap();
         assert_eq!(mime, "image/svg+xml");
@@ -502,7 +536,7 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
         .client
         .display(
             harness.target(),
-            TranscriptFile::Image(ReadPath::new(path.as_os_str().as_encoded_bytes()).unwrap()),
+            DisplayFile::Image(ReadPath::new(path.as_os_str().as_encoded_bytes()).unwrap()),
         )
         .await
         .unwrap();
@@ -513,7 +547,7 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
             .client
             .display(
                 harness.target(),
-                TranscriptFile::Image(ReadPath::new(b"file").unwrap())
+                DisplayFile::Image(ReadPath::new(b"file").unwrap())
             )
             .await
             .is_err()
@@ -523,7 +557,7 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
     assert!(
         harness
             .client
-            .display(wrong, TranscriptFile::Image(absolute))
+            .display(wrong, DisplayFile::Image(absolute))
             .await
             .is_err()
     );
@@ -531,8 +565,7 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
     let client = harness.client.clone();
     let target = harness.target();
     let large = ReadPath::new(path.as_os_str().as_encoded_bytes()).unwrap();
-    let read =
-        tokio::spawn(async move { client.display(target, TranscriptFile::Image(large)).await });
+    let read = tokio::spawn(async move { client.display(target, DisplayFile::Image(large)).await });
     harness.reader.entered.acquire().await.unwrap().forget();
     harness.reads.retiring.cancel();
     assert!(matches!(

@@ -25,3 +25,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 The Montserrat Medium brand font is distributed with its SIL Open Font License in Montserrat-OFL.txt.
+
+The on-demand spreadsheet parser includes Papa Parse, fflate and xmlchars
+under MIT, SheetJS Community Edition under Apache License 2.0, and saxes
+under ISC with its inherited notices. The package includes their license
+texts in `preview-sheet-LICENSE.txt`. [saxes 6.0.0 license](https://github.com/lddubeau/saxes/blob/211fa0ebec9b628affc09219199639887174bfc3/LICENSE)

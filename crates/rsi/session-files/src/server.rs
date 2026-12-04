@@ -369,6 +369,11 @@ impl SessionFilesApi {
                 Arc::new(DisplayHandler(services.clone(), DisplayKind::Document))
                     as Arc<dyn ApiHandler>,
             ),
+            (
+                FilesOperation::WorkspaceBody,
+                Arc::new(DisplayHandler(services.clone(), DisplayKind::WorkspaceBody))
+                    as Arc<dyn ApiHandler>,
+            ),
             (FilesOperation::Release, release(services.owners)),
         ];
         let mut registrations = Vec::new();

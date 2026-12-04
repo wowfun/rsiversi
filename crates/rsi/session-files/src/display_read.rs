@@ -14,6 +14,7 @@ pub(super) struct DisplayHandler(pub(super) Services, pub(super) DisplayKind);
 pub(super) enum DisplayKind {
     Image,
     Document,
+    WorkspaceBody,
 }
 
 // The binary endpoint admits image content before returning any local bytes.
@@ -85,13 +86,17 @@ impl ApiHandler for DisplayHandler {
                     MAXIMUM_FILE_BODY_BYTES,
                 )
             }
-            DisplayKind::Document => {
+            DisplayKind::Document | DisplayKind::WorkspaceBody => {
                 let request: Request<RelativePath> =
                     serde_json::from_slice(input.as_bytes()).map_err(invalid)?;
                 (
                     request.target,
                     BodyPath::Workspace(request.input),
-                    crate::MAXIMUM_DOCUMENT_BYTES,
+                    if matches!(kind, DisplayKind::WorkspaceBody) {
+                        crate::MAXIMUM_PREVIEW_BYTES
+                    } else {
+                        crate::MAXIMUM_DOCUMENT_BYTES
+                    },
                 )
             }
         };
@@ -118,6 +123,7 @@ impl ApiHandler for DisplayHandler {
                 let _access = lease;
                 let body = files.read_body(binding, path, maximum, stop).await?;
                 let mime = match kind {
+                    DisplayKind::WorkspaceBody => "application/octet-stream",
                     DisplayKind::Image => media_type(&body)?,
                     DisplayKind::Document
                         if !body.contains(&0) && std::str::from_utf8(&body).is_ok() =>

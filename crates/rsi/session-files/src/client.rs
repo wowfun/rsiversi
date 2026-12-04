@@ -50,18 +50,19 @@ impl SessionFiles for SessionFilesClient {
     async fn display(
         &self,
         target: SessionTarget,
-        file: crate::TranscriptFile,
+        file: crate::DisplayFile,
     ) -> Result<crate::DisplayBody> {
         use rsi_api_protocol::ApiOutput;
         let operation = match &file {
-            crate::TranscriptFile::Image(_) => FilesOperation::Image,
-            crate::TranscriptFile::Document(_) => FilesOperation::Document,
+            crate::DisplayFile::Image(_) => FilesOperation::Image,
+            crate::DisplayFile::Document(_) => FilesOperation::Document,
+            crate::DisplayFile::WorkspaceBody(_) => FilesOperation::WorkspaceBody,
         };
         let spec = operation.spec();
         let input = self.api.input_budget(spec.class).encode(
             &Request {
                 target,
-                input: file,
+                input: &file,
             },
             spec.maximum_request_bytes,
         )?;
@@ -70,21 +71,28 @@ impl SessionFiles for SessionFilesClient {
                 let mime = serde_json::from_slice::<String>(message.json.as_bytes())
                     .map_err(|_| malformed())?;
                 let bytes = message.binary.ok_or_else(malformed)?;
-                let valid = if operation == FilesOperation::Document {
-                    mime == "text/plain" && bytes.len() <= crate::MAXIMUM_DOCUMENT_BYTES
-                } else {
-                    !bytes.is_empty()
-                        && bytes.len() <= rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
-                        && matches!(
-                            mime.as_str(),
-                            "image/png"
-                                | "image/jpeg"
-                                | "image/gif"
-                                | "image/webp"
-                                | "image/bmp"
-                                | "image/x-icon"
-                                | "image/svg+xml"
-                        )
+                let valid = match file {
+                    crate::DisplayFile::Document(_) => {
+                        mime == "text/plain" && bytes.len() <= crate::MAXIMUM_DOCUMENT_BYTES
+                    }
+                    crate::DisplayFile::WorkspaceBody(_) => {
+                        mime == "application/octet-stream"
+                            && bytes.len() <= crate::MAXIMUM_PREVIEW_BYTES
+                    }
+                    crate::DisplayFile::Image(_) => {
+                        !bytes.is_empty()
+                            && bytes.len() <= rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
+                            && matches!(
+                                mime.as_str(),
+                                "image/png"
+                                    | "image/jpeg"
+                                    | "image/gif"
+                                    | "image/webp"
+                                    | "image/bmp"
+                                    | "image/x-icon"
+                                    | "image/svg+xml"
+                            )
+                    }
                 };
                 if !valid {
                     return Err(malformed());

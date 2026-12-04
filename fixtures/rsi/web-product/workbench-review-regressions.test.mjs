@@ -7,7 +7,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
+import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
 import { launchBrowserOptions } from './workbench-browser.mjs';
 
 const fixtureDir = dirname(fileURLToPath(import.meta.url));
@@ -38,7 +38,7 @@ async function checkWorkbench(locale) {
   const buildDir = await mkdtemp(join(tmpdir(), 'rsi-wb-review-e2e-'));
   let serverOrigin = '';
   const sandboxHtmlBytes = await readFile(join(webRoot, 'plugin-sandbox.html'));
-  const previewHtmlBytes = await readFile(join(webRoot, 'preview-local.html'));
+  const previewHtmlBytes = await localPreviewDocument();
   const logoSvgBytes = await readFile(join(webRoot, 'public/logo.svg'));
   await writeOwnedWorkbenchToDirectory(buildDir);
 

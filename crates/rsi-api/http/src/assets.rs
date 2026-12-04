@@ -80,6 +80,8 @@ pub enum DocumentPolicy {
     },
     /// Opaque script-enabled document with local data resources only.
     SandboxLocal,
+    /// Opaque local file preview with disposable blob workers and no network access.
+    SandboxLocalPreview,
     /// Opaque script-enabled document with explicit HTTPS resource access.
     SandboxHttps,
 }
@@ -96,7 +98,7 @@ impl DocumentPolicy {
     pub fn referrer_policy(&self) -> &'static str {
         match self {
             Self::Application { .. } | Self::TrustedExtensionApplication { .. } => "same-origin",
-            Self::SandboxLocal | Self::SandboxHttps => "no-referrer",
+            Self::SandboxLocal | Self::SandboxLocalPreview | Self::SandboxHttps => "no-referrer",
         }
     }
     /// Builds a bounded response policy from an already selected immutable asset.
@@ -165,7 +167,12 @@ impl DocumentPolicy {
                     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; {styles}; connect-src 'self'{socket}; worker-src 'self'; img-src 'self' blob:{images}; font-src 'self'; frame-src {frames}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'"
                 ))
             }
-            Self::SandboxLocal | Self::SandboxHttps => {
+            Self::SandboxLocal | Self::SandboxLocalPreview | Self::SandboxHttps => {
+                let workers = if matches!(self, Self::SandboxLocalPreview) {
+                    "blob:"
+                } else {
+                    "'none'"
+                };
                 let https = if matches!(self, Self::SandboxHttps) {
                     " https:"
                 } else {
@@ -177,7 +184,7 @@ impl DocumentPolicy {
                     "'none'"
                 };
                 Ok(format!(
-                    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:{https}; style-src 'unsafe-inline' blob:{https}; img-src data: blob:{https}; font-src blob: data:{https}; connect-src {connect}; worker-src 'none'; frame-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors {origin}; form-action 'none'"
+                    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:{https}; style-src 'unsafe-inline' blob:{https}; img-src data: blob:{https}; font-src blob: data:{https}; connect-src {connect}; worker-src {workers}; frame-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors {origin}; form-action 'none'"
                 ))
             }
         }
@@ -300,6 +307,13 @@ mod tests {
             assert!(local.contains("img-src data: blob:;"));
             assert!(local.contains("connect-src 'none';"));
             assert!(local.contains("worker-src 'none';"));
+            let preview = DocumentPolicy::SandboxLocalPreview
+                .content_security_policy(origin)
+                .unwrap();
+            assert_eq!(
+                preview,
+                local.replace("worker-src 'none';", "worker-src blob:;")
+            );
             assert!(local.contains("frame-src 'none';"));
             assert!(local.contains("base-uri 'none';"));
             assert!(local.contains("object-src 'none';"));

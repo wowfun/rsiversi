@@ -260,9 +260,8 @@ fn load(
             .map_err(|_| AssetError::Capacity)?;
         let asset = HttpAsset {
             policy: match name.as_str() {
-                "preview-local.html" | "plugin-sandbox.html" => {
-                    rsi_api_http::DocumentPolicy::SandboxLocal
-                }
+                "preview-local.html" => rsi_api_http::DocumentPolicy::SandboxLocalPreview,
+                "plugin-sandbox.html" => rsi_api_http::DocumentPolicy::SandboxLocal,
                 "preview-online.html" => rsi_api_http::DocumentPolicy::SandboxHttps,
                 "index.html" => application_policy(config.trusted_inline_styles),
                 _ => rsi_api_http::DocumentPolicy::default(),

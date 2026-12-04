@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(scriptsDir, "..");
 
+export async function localPreviewDocument() {
+  const [html, script] = await Promise.all(["preview-local.html", "viewers/local-preview.js"].map(
+    path => readFile(join(webDir, path), "utf8")));
+  return html.replace("<!-- preview script -->", () => "<script>" + script + "</script>");
+}
+
 async function collectTsModules(srcRoot) {
   const map = new Map();
   async function walk(dir) {
@@ -64,8 +70,20 @@ export async function compileOwnedWorkbenchAssets({ minify = false } = {}) {
   }
 
   let entryRelPath;
+  const { build } = await import("esbuild");
+  const sheet = await build({
+    absWorkingDir: webDir, entryPoints: ["viewers/preview-sheet.js"], outfile: "assets/preview-sheet.js",
+    bundle: true, minify: true, sourcemap: "linked", format: "iife", write: false,
+  });
+  for (const file of sheet.outputFiles) {
+    files.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
+  }
+  const licenses = await Promise.all(["papaparse", "fflate", "xlsx", "xmlchars"].map(async name =>
+    name + "\n\n" + await readFile(join(webDir, "node_modules", name, "LICENSE"), "utf8")));
+  // saxes 6.0.0 omits its upstream LICENSE from the npm tarball.
+  licenses.push("saxes\n\n" + await readFile(join(webDir, "viewers/saxes-LICENSE.txt"), "utf8"));
+  files.set("assets/preview-sheet-LICENSE.txt", Buffer.from(licenses.join("\n\n")));
   if (minify) {
-    const { build } = await import("esbuild");
     const output = await build({
       absWorkingDir: webDir,
       entryPoints: [

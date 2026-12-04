@@ -49,15 +49,19 @@ pub type DisplayBody = (String, rsi_api_protocol::RetainedBytes);
 
 /// Maximum UTF-8 source in a document preview.
 pub const MAXIMUM_DOCUMENT_BYTES: usize = 1024 * 1024;
+/// Maximum complete workspace file sent to a binary preview.
+pub const MAXIMUM_PREVIEW_BYTES: usize = 16 * 1024 * 1024;
 
-/// Files the transcript can display under the Session's grant.
+/// File reads for display under the Session's grant.
 #[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
-pub enum TranscriptFile {
+pub enum DisplayFile {
     /// A content-checked image on the execution host.
     Image(rsi_files_protocol::ReadPath),
     /// A document confined to the Session workspace.
     Document(RelativePath),
+    /// Original bytes confined to the Session workspace.
+    WorkspaceBody(RelativePath),
 }
 
 /// A local Host image reference cannot select a network share or device namespace.
@@ -70,7 +74,7 @@ pub fn is_local_image_path(path: &[u8]) -> bool {
 #[async_trait]
 pub trait SessionFiles: fmt::Debug + Send + Sync + 'static {
     /// Read one file for display through the Session and execution grants.
-    async fn display(&self, target: SessionTarget, file: TranscriptFile) -> Result<DisplayBody>;
+    async fn display(&self, target: SessionTarget, file: DisplayFile) -> Result<DisplayBody>;
     /// Open a new read snapshot for the currently bound Session workspace.
     async fn open(
         &self,

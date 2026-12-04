@@ -5,25 +5,22 @@
   body { margin: 0; overflow-wrap: anywhere }
   pre { margin: .75rem; white-space: pre-wrap; font: inherit }
   img { display: block; max-width: 100%; height: auto; margin: auto }
-</style></head><body><script>
-if (parent !== window) {
-  function receive(event) {
-    if (event.source !== parent) return;
-    const { mime, bytes, theme, name } = event.data;
-    if (!(bytes instanceof Uint8Array)) return;
-    window.removeEventListener("message", receive);
-    document.documentElement.style.colorScheme = theme === "dark" ? "dark" : "light";
-    if (mime === "text/plain") {
-      const pre = document.createElement("pre");
-      pre.textContent = new TextDecoder().decode(bytes);
-      document.body.append(pre);
-    } else if (typeof mime === "string" && mime.startsWith("image/")) {
-      const img = document.createElement("img");
-      img.alt = name;
-      img.src = URL.createObjectURL(new Blob([bytes], { type: mime }));
-      document.body.append(img);
-    }
-  }
-  window.addEventListener("message", receive);
-}
-</script></body></html>
+  .sheet { height: 100dvh; display: flex; flex-direction: column; font: 13px/1.4 system-ui, sans-serif;
+    --line: light-dark(#d9dfe7, #414751); --bar: light-dark(#f4f6f8, #242831); --active: light-dark(#184cb8, #98b9ff) }
+  .sheet-toolbar { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line) }
+  .sheet-toolbar select { max-width: 40%; font: inherit }
+  .sheet-toolbar b { color: var(--active); font-variant-numeric: tabular-nums }
+  .sheet-toolbar output { white-space: pre-wrap; overflow: auto; max-height: 5em }
+  .grid { position: relative; flex: 1; min-height: 0; overflow: auto; outline-offset: -2px; user-select: none }
+  .canvas { position: relative }
+  .row { position: absolute; inset-inline: 0; height: 28px; line-height: 27px; background: Canvas }
+  .frozen { position: sticky; top: 28px; z-index: 1; box-shadow: 0 1px var(--line) }
+  .letters { position: sticky; top: 0; z-index: 2 }
+  .cell { position: absolute; top: 0; width: 112px; height: 28px; padding: 0 7px; box-sizing: border-box;
+    border: solid var(--line); border-width: 0 1px 1px 0; white-space: pre; overflow: hidden; text-overflow: ellipsis }
+  .index { position: sticky; left: 0; display: block; z-index: 1; width: 52px; font-variant-numeric: tabular-nums }
+  .letters .cell, .index { background: var(--bar); text-align: center }
+  .cell[aria-selected="true"] { background: light-dark(#e4edff, #273c60) }
+  .cell.current { outline: 2px solid var(--active); outline-offset: -2px }
+  .notice { margin: 12px; font: 14px/1.5 system-ui, sans-serif }
+</style></head><body><!-- preview script --></body></html>

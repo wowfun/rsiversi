@@ -38,6 +38,7 @@ the default bundle through this provider in an isolated Host, reports retained
 bytes, then shuts it down. Build callers use it instead of copying admission policy.
 
 The application document admits HTTP(S) image sources for transcript Markdown.
+Only the shipped local file preview receives the blob-worker document policy.
 The application frame policy permits `/preview-local.html`, `/preview-online.html`,
 the opaque-origin `/plugin-sandbox.html` execution frame (`DocumentPolicy::SandboxLocal`),
 and the `/downloads/`
