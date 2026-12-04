@@ -364,6 +364,18 @@ body,
   overflow-wrap: anywhere;
 }
 .rsi-task-row small { display: block; color: var(--rsi-text-muted); }
+.rsi-task-row:has(> .rsi-job-heading) { padding: 0; }
+.rsi-task-row .rsi-job-heading {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
+  padding: 6px 8px; border: 0; border-radius: inherit; background: transparent;
+  color: inherit; font: inherit;
+}
+.rsi-job-heading span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rsi-job-heading[aria-expanded="true"] span { white-space: pre-wrap; }
+button.rsi-job-heading::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg); }
+.rsi-job-output { padding: 0 8px 6px; }
+.rsi-job-output pre { margin: 0; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .rsi-tasks-section h3 { font-size: 1rem; margin: 0 0 8px; }
 .rsi-tasks-section:not([hidden]) ~ .rsi-tasks-section { margin-top: 20px; }
 .rsi-tasks-section summary { cursor: pointer; padding: 6px 0; }

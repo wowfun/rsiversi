@@ -812,22 +812,44 @@ window.__E2E__ = {
     }, rows);
     await emitJobs([]);
     assert.equal(await jobs.isHidden(), true);
-    const runningJob = {name:'Preparing the report',status:'running',started_ms:100,finished_ms:null};
-    const savedJob = {name:'Saved notes',status:'completed',started_ms:20,finished_ms:70};
+    const runningJob = {id:'job-progress',origin:'effect-1',name:'Preparing the report',status:'running',started_ms:100,finished_ms:null,output_retained:false};
+    const savedJob = {id:'job-saved',origin:'effect-2',name:'Saved notes',status:'completed',started_ms:20,finished_ms:70,output_retained:false};
     await emitJobs([savedJob, runningJob]);
     await jobs.getByText('Preparing the report').waitFor();
+    const peek = jobs.getByRole('button', {name:/Preparing the report/});
+    const countOutputs = () => page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('background-job-output')).length);
+    assert.equal(await countOutputs(), 0);
+    await peek.focus();
+    await peek.press('Enter');
+    assert.equal(await countOutputs(), 1);
+    await page.evaluate(() => {
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.includes('background-job-output'));
+      if (stream.req.input.id !== 'job-progress' || stream.req.input.origin !== 'effect-1') throw new Error('job identity differs');
+      stream.handlers.onItem({target:stream.req.target, body:{status:'running',
+        stdout:{base64:btoa('ready'),truncated:true},stderr:{base64:btoa('warning'),truncated:false}}});
+    });
+    assert.equal(await jobs.locator('pre').textContent(), 'ready\nwarning');
+    await jobs.getByText(locale === 'en' ? 'Earlier output omitted' : '已省略较早的输出').waitFor();
     assert.equal(await jobs.getByText('Saved notes').isHidden(), true);
     await jobs.locator('summary').click();
     await jobs.getByText('Saved notes').waitFor();
+    assert.equal(await jobs.getByRole('button', {name:/Saved notes/}).count(), 0);
     await emitJobs([{...runningJob,status:'stopping'},savedJob]);
     await jobs.getByText(locale === 'en' ? 'Stopping' : '正在停止', {exact:true}).waitFor();
     assert.equal(await jobs.getByText('Saved notes').isVisible(), true);
-    await emitJobs(Array.from({length:7}, (_, i) => ({...runningJob, name:'Job '+i, started_ms:i+1})));
+    assert.equal(await peek.getAttribute('aria-expanded'), 'true');
+    assert.equal(await jobs.locator('pre').textContent(), 'ready\nwarning');
+    await peek.click();
+    assert.equal(await countOutputs(), 0);
+    await emitJobs(Array.from({length:7}, (_, i) => ({...runningJob, id:'job-'+i, name:'Job '+i, started_ms:i+1})));
     assert.equal(await jobs.getByRole('listitem').count(), 5);
     await jobs.getByRole('button', {name:locale === 'en' ? 'Show 2 more' : '再显示 2 项'}).click();
     assert.equal(await jobs.getByRole('listitem').count(), 7);
+    await jobs.getByRole('button', {name:/Job 0/}).click();
+    assert.equal(await countOutputs(), 1);
     await jobs.getByRole('button', {name:locale === 'en' ? 'Show less' : '收起'}).click();
     assert.equal(await jobs.getByRole('listitem').count(), 5);
+    assert.equal(await countOutputs(), 0);
     await page.evaluate(() => [...window.__E2E__.streams.values()].find(s =>
       s.path.endsWith('/session/surface-observe/3/stream')).handlers.onError(new Error('Job service interrupted')));
     await jobs.getByText('Job service interrupted').waitFor();

@@ -118,7 +118,10 @@ roster. Live jobs appear first. Finished jobs share a disclosure that starts
 folded while work is running. An empty roster occupies no space. Closing the
 inspector releases the subscription. Each group initially shows five jobs
 when at least two additional rows would be hidden. A failed subscription
-offers Retry.
+offers Retry. A live job with an originating Tool or a finished job with
+retained output opens a bounded preview. One row can be open at a time.
+The preview shows the latest standard output and error, marks omitted
+prefixes and releases its stream when the row or its group closes.
 
 Spreadsheet previews open CSV, TSV, XLSX and XLS files as read-only grids.
 The first row stays visible during scrolling. Selecting a cell shows its full

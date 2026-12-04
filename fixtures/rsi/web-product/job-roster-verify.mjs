@@ -23,16 +23,21 @@ try {
   await page.locator('[data-dock-tab="tasks"]').click();
   const jobs = page.getByRole('region', {name:'Background jobs'});
   await jobs.getByText('Running', {exact:true}).waitFor();
+  await jobs.getByRole('button', {name:/job-ready/}).click();
+  await jobs.locator('pre').filter({hasText:'job-ready'}).waitFor();
   await page.screenshot({path:join(report,'running.png')});
   await writeFile(join(service.workspace,'job-release'), 'release\n');
   const summary = jobs.locator('summary');
   await summary.filter({hasText:'Finished (1)'}).waitFor();
   if (!await jobs.locator('details').evaluate(el => el.open)) await summary.click();
   await jobs.getByText('Completed', {exact:true}).waitFor();
+  const finishedJob = jobs.getByRole('button', {name:/job-ready/});
+  if (await finishedJob.getAttribute('aria-expanded') !== 'true') await finishedJob.click();
+  await jobs.locator('pre').filter({hasText:'job-done'}).waitFor();
   await page.screenshot({path:join(report,'completed.png')});
   await writeFile(join(report,'result.json'), JSON.stringify({
     browser:browser.version(), platform:process.platform, provider_requests:service.provider.requests.length,
-    running:true, completed:true,
+    running:true, completed:true, running_output:'job-ready', retained_output:'job-done',
   },null,2));
 } catch (error) {
   if (page) {
