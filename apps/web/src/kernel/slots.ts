@@ -40,10 +40,6 @@ export interface SlotRegistrar {
   ): () => void;
 }
 
-function contributionKey(c: RegisteredSlotContribution): string {
-  return `${c.pluginGenerationId ?? c.pluginId}\0${c.id}`;
-}
-
 function compareContributions(
   a: RegisteredSlotContribution,
   b: RegisteredSlotContribution,
@@ -81,13 +77,16 @@ export class SlotRegistry {
       ...contribution,
       pluginGenerationId: contribution.pluginGenerationId ?? contribution.pluginId,
     };
-    const key = contributionKey(normalized);
     this.#store.setState(prev => {
-      const filtered = prev.filter(c => contributionKey(c) !== key);
-      return [...filtered, normalized].sort(compareContributions);
+      const next = prev.filter(c => c.pluginGenerationId !== normalized.pluginGenerationId || c.id !== normalized.id);
+      next.push(normalized);
+      return next.sort(compareContributions);
     });
     return () => {
-      this.#store.setState(prev => prev.filter(c => contributionKey(c) !== key));
+      this.#store.setState(prev => {
+        const index = prev.indexOf(normalized);
+        return index < 0 ? prev : prev.toSpliced(index, 1);
+      });
     };
   }
 
@@ -131,10 +130,7 @@ export class SlotRegistry {
     const context: SlotRenderContext = {
       sessionId: capturedSession,
       instanceId,
-      isActionValid: () =>
-        !disposed &&
-        this.#sessionEpoch === capturedEpoch &&
-        this.#activeSessionId === capturedSession,
+      isActionValid: () => !disposed && this.#sessionEpoch === capturedEpoch,
       props,
     };
 
@@ -152,6 +148,7 @@ export class SlotRegistry {
     }
 
     return () => {
+      if (disposed) return;
       disposed = true;
       if (typeof cleanup === "function") {
         try {

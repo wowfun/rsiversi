@@ -91,3 +91,29 @@ test("SlotRegistry orders peer contributions deterministically, isolates generat
   disposeAlpha();
   disposeBeta();
 });
+
+test("a stale slot disposer preserves the replacement registration and its mounted content", () => {
+  const slots = new SlotRegistry();
+  const registrar = slots.forGeneration("notes@1", "notes");
+  const host = { textContent: "", replaceChildren() { this.textContent = ""; } };
+  let cleanups = 0;
+  const contribution = {
+    id: "notes", slot: "sidebar.right.tab", order: 1,
+    render(el) { el.textContent = "First"; return () => { cleanups++; }; },
+  };
+  const removeFirst = registrar.register(contribution);
+  const unmountFirst = slots.mountContribution(slots.contributionsFor(contribution.slot)[0], host, "notes");
+  const removeNext = registrar.register({ ...contribution, render(el) { el.textContent = "Second"; } });
+  unmountFirst();
+  const next = slots.contributionsFor(contribution.slot)[0];
+  const unmountNext = slots.mountContribution(next, host, "notes");
+  removeFirst();
+  assert.deepEqual(slots.contributionsFor(contribution.slot), [next]);
+  unmountFirst();
+  assert.equal(cleanups, 1);
+  assert.equal(host.textContent, "Second");
+  removeNext();
+  unmountNext();
+  assert.equal(host.textContent, "");
+  assert.deepEqual(slots.contributionsFor(contribution.slot), []);
+});

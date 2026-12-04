@@ -428,7 +428,7 @@ const mockMux = {
 const slots = new SlotRegistry();
 let dockDisposeCount = 0;
 let dockMountCount = 0;
-slots.forGeneration("ext.notes@1", "ext.notes").register({
+const removeInitialScratchpad = slots.forGeneration("ext.notes@1", "ext.notes").register({
   id: "scratchpad",
   slot: "sidebar.right.tab",
   order: 5,
@@ -467,6 +467,7 @@ window.__E2E__ = {
   streams,
   setExportMode(m) { exportMode = m; },
   getDockStats() { return { dockMountCount, dockDisposeCount }; },
+  removeInitialScratchpad,
 };
 `,
     'utf8',
@@ -907,6 +908,25 @@ window.__E2E__ = {
     assert.equal(dockPreserved.selStart, 4);
     assert.equal(dockPreserved.stats.dockMountCount, 1);
     assert.equal(dockPreserved.stats.dockDisposeCount, 0);
+
+    const replacementTitle = locale === 'en' ? 'Review notes' : '审阅笔记';
+    await page.evaluate(title => {
+      window.__E2E__.app.slots.forGeneration('ext.notes@1', 'ext.notes').register({
+        id: 'scratchpad', slot: 'sidebar.right.tab', order: 5, title,
+        render(container) {
+          const input = document.createElement('textarea');
+          input.setAttribute('aria-label', title);
+          container.append(input);
+        },
+      });
+    }, replacementTitle);
+    const replacement = page.getByRole('textbox', {name:replacementTitle});
+    await replacement.fill(locale === 'en' ? 'Keep the new draft' : '保留新草稿');
+    await page.evaluate(() => window.__E2E__.removeInitialScratchpad());
+    assert(await replacement.evaluate(el => el === document.activeElement && el.value.length > 0));
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `replacement-scratchpad-${locale}.png`)});
+    }
 
     await page.locator('[data-dock-tab="tasks"]').click();
     const schedules = page.getByRole('region', {name:locale === 'en' ? 'Scheduled reminders' : '计划提醒'});
