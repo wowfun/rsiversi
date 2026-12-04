@@ -1,5 +1,5 @@
 //! Confined `.gitignore`, `.ignore` and `.git/info/exclude` evaluation with
-//! zero-allocation stack-bitset glob matching and flat `Arc<[IgnoreLayer]>` chains.
+//! zero-allocation stack-bitset glob matching and shared immutable rule layers.
 
 use rsi_files_protocol::{BodyPath, Files, FilesBinding, RelativePath};
 use std::sync::Arc;
@@ -13,12 +13,6 @@ const BITSET_WORDS: usize = (MAX_PATTERN_BYTES + 2).div_ceil(64);
 pub(crate) const VCS_METADATA_DIRS: &[&str] = &[".git", ".svn", ".hg", ".bzr", ".jj", ".sl"];
 
 pub(crate) const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
-    ".git",
-    ".svn",
-    ".hg",
-    ".bzr",
-    ".jj",
-    ".sl",
     "node_modules",
     "dist",
     "build",
@@ -35,7 +29,7 @@ pub(crate) const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
     ".gradle",
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum GlobToken {
     Literal {
         bytes: [u8; 4],
@@ -51,7 +45,7 @@ enum GlobToken {
     GlobStarSlash,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct IgnoreRule {
     negated: bool,
     dir_only: bool,
@@ -59,16 +53,17 @@ struct IgnoreRule {
     tokens: Vec<GlobToken>,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct IgnoreLayer {
+#[derive(Debug)]
+struct IgnoreLayer {
     base_rel: String,
     rules: Vec<IgnoreRule>,
 }
 
-/// Immutable flat slice of active ignore layers from workspace root to a directory.
+/// Sibling directories share the layer list until one adds local rules.
+/// Inherited compiled rules remain shared across the resulting lists.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct IgnoreStack {
-    layers: Arc<[IgnoreLayer]>,
+    layers: Arc<Vec<Arc<IgnoreLayer>>>,
 }
 
 impl IgnoreStack {
@@ -81,91 +76,59 @@ impl IgnoreStack {
         if !respect_gitignore {
             return Self::default();
         }
-        let mut layers = Vec::new();
-        if let Ok(exclude_path) = RelativePath::new(b".git/info/exclude")
-            && let Some(text) =
-                read_confined_ignore_file(files, binding, exclude_path, cancellation).await
-        {
-            push_layer(&mut layers, String::new(), &text);
+        let mut stack = Self::default();
+        for name in [".git/info/exclude", ".gitignore", ".ignore"] {
+            if let Ok(path) = RelativePath::new(name.as_bytes())
+                && let Some(text) =
+                    read_confined_ignore_file(files, binding, path, cancellation).await
+            {
+                stack.push_layer("", &text);
+            }
         }
-        if let Ok(gitignore_path) = RelativePath::new(b".gitignore")
-            && let Some(text) =
-                read_confined_ignore_file(files, binding, gitignore_path, cancellation).await
-        {
-            push_layer(&mut layers, String::new(), &text);
-        }
-        if let Ok(ignore_path) = RelativePath::new(b".ignore")
-            && let Some(text) =
-                read_confined_ignore_file(files, binding, ignore_path, cancellation).await
-        {
-            push_layer(&mut layers, String::new(), &text);
-        }
-        Self {
-            layers: layers.into(),
-        }
+        stack
     }
 
     pub async fn extend_subdir(
-        &self,
+        mut self,
         files: &dyn Files,
         binding: &FilesBinding,
         rel_dir: &RelativePath,
         rel_dir_str: &str,
-        has_gitignore: bool,
-        has_ignore: bool,
-        respect_gitignore: bool,
+        names: impl IntoIterator<Item = &'static str>,
         cancellation: &CancellationToken,
     ) -> Self {
-        if !respect_gitignore || rel_dir_str.is_empty() || (!has_gitignore && !has_ignore) {
-            return self.clone();
-        }
-        let mut next: Option<Vec<IgnoreLayer>> = None;
-        if has_gitignore
-            && let Ok(path) = rel_dir.join(b".gitignore")
-            && let Some(text) = read_confined_ignore_file(files, binding, path, cancellation).await
-        {
-            let rules = parse_ignore_rules(&text);
-            if !rules.is_empty() {
-                let vec = next.get_or_insert_with(|| self.layers.to_vec());
-                vec.push(IgnoreLayer {
-                    base_rel: rel_dir_str.to_owned(),
-                    rules,
-                });
+        for name in names {
+            if let Ok(path) = rel_dir.join(name.as_bytes())
+                && let Some(text) =
+                    read_confined_ignore_file(files, binding, path, cancellation).await
+            {
+                self.push_layer(rel_dir_str, &text);
             }
         }
-        if has_ignore
-            && let Ok(path) = rel_dir.join(b".ignore")
-            && let Some(text) = read_confined_ignore_file(files, binding, path, cancellation).await
-        {
-            let rules = parse_ignore_rules(&text);
-            if !rules.is_empty() {
-                let vec = next.get_or_insert_with(|| self.layers.to_vec());
-                vec.push(IgnoreLayer {
-                    base_rel: rel_dir_str.to_owned(),
-                    rules,
-                });
-            }
-        }
-        match next {
-            Some(vec) => Self { layers: vec.into() },
-            None => self.clone(),
+        self
+    }
+
+    fn push_layer(&mut self, base_rel: &str, text: &str) {
+        let rules = parse_ignore_rules(text);
+        if !rules.is_empty() {
+            Arc::make_mut(&mut self.layers).push(Arc::new(IgnoreLayer {
+                base_rel: base_rel.to_owned(),
+                rules,
+            }));
         }
     }
 
     #[cfg(test)]
     fn from_texts(entries: &[(&str, &str)]) -> Self {
-        let mut layers = Vec::new();
+        let mut stack = Self::default();
         for (base_rel, text) in entries {
-            push_layer(&mut layers, (*base_rel).to_owned(), text);
+            stack.push_layer(base_rel, text);
         }
-        Self {
-            layers: layers.into(),
-        }
+        stack
     }
 
     pub fn is_ignored(&self, rel_path: &str, is_dir: bool) -> bool {
-        let mut ignored = false;
-        for layer in self.layers.iter() {
+        for layer in self.layers.iter().rev() {
             let scoped = if layer.base_rel.is_empty() {
                 rel_path
             } else if let Some(rest) = rel_path
@@ -176,13 +139,13 @@ impl IgnoreStack {
             } else {
                 continue;
             };
-            for rule in &layer.rules {
+            for rule in layer.rules.iter().rev() {
                 if rule.matches(scoped, is_dir) {
-                    ignored = !rule.negated;
+                    return !rule.negated;
                 }
             }
         }
-        ignored
+        false
     }
 }
 
@@ -202,13 +165,6 @@ async fn read_confined_ignore_file(
         .await
         .ok()?;
     String::from_utf8(bytes).ok()
-}
-
-fn push_layer(layers: &mut Vec<IgnoreLayer>, base_rel: String, text: &str) {
-    let rules = parse_ignore_rules(text);
-    if !rules.is_empty() {
-        layers.push(IgnoreLayer { base_rel, rules });
-    }
 }
 
 fn parse_ignore_rules(text: &str) -> Vec<IgnoreRule> {

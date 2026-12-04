@@ -121,10 +121,15 @@ try {
   const bytes=await readFile(file);assert.equal(bytes.toString(),'rsi-live-ok\n');
   assert.equal(service.provider.requests.length,0,'live scenario must not use the fixture provider');
   assert(modelStream.binary_bytes > 0, 'Expected compact model bytes in at least one mux item');
-  const referencePath = 'cost-$&-账单.txt';
+  const referencePath = 'references/cost-$&-账单.txt';
+  const referenceDir = join(service.workspace, 'references');
+  await mkdir(referenceDir);
+  await writeFile(join(referenceDir, '.gitignore'), 'cost-*.txt\n!cost-$&-账单.txt\n');
+  await writeFile(join(referenceDir, 'cost-hidden.txt'), 'ignored fixture');
   await writeFile(join(service.workspace, referencePath), 'reference fixture');
   await input.fill('Review @cost');
   await page.getByRole('option', {name:'@' + referencePath, exact:true, selected:true}).waitFor();
+  assert.equal(await page.getByRole('option', {name:'@references/cost-hidden.txt', exact:true}).count(), 0);
   await page.screenshot({path:join(report,'live-file-reference.png')});
   await input.press('Tab');
   const completedReference = await input.inputValue();

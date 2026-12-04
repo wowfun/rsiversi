@@ -7802,6 +7802,7 @@ dependencies = [
  "rsi-process",
  "rsi-sandbox",
  "rsi-session-protocol",
+ "rsi-workspace-path",
  "serde",
  "serde_json",
  "tempfile",

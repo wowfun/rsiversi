@@ -109,3 +109,7 @@ same Session read lease and fresh `ExecutionLease` check:
   retains at most `16` roots for `2s`, keyed strictly by
   `(ExecutionLocation, provider_generation, canonical_cwd)`, and checks live
   Session and SSH `Use` permissions before consulting any cached entry.
+
+Search and reference indexing walk pending directories breadth first. A search
+started inside the workspace inherits the rules from its ancestors. Each visited
+directory applies its own ignore files once, with the last applicable rule winning.

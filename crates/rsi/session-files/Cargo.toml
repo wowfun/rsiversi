@@ -27,6 +27,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-workspace-path = { path = "../../rsi-workspace/path" }
 rsi-api = { path = "../../rsi-api/core" }
 rsi-api-http = { path = "../../rsi-api/http" }
 rsi-api-http-client = { path = "../../rsi-api/http-client" }
