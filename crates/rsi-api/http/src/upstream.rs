@@ -751,47 +751,41 @@ impl ApplicationUpstream {
             .borrow()
             .as_ref()
             .map(|(target, _)| target.clone());
-        if !upgrade
-            && let Some(EndpointTarget::InProcess(ref handler)) = published
-            && handler.is_public_webhook(incoming.uri().path())
-        {
-            if self.retired.is_cancelled() {
-                return Err(ApiError::ShuttingDown);
+        let published = match published {
+            Some(EndpointTarget::InProcess(handler))
+                if !upgrade && handler.is_public_webhook(incoming.uri().path()) =>
+            {
+                if self.retired.is_cancelled() {
+                    return Err(ApiError::ShuttingDown);
+                }
+                let permit = self
+                    .slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| ApiError::Capacity)?;
+                self.active_http
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                let slot = Arc::new(ApplicationCallback {
+                    id: String::new(),
+                    requests: self.requests.clone(),
+                    active_http: Some(self.active_http.clone()),
+                    _permit: permit,
+                });
+                delivery.admit(rsi_api_protocol::ApiAdmission::new(slot.clone()));
+                let principal = state.browser_principal().await?;
+                let device = AuthenticatedDevice {
+                    id: principal.clone(),
+                    revoked: CancellationToken::new(),
+                };
+                return self
+                    .forward_in_process(
+                        state, incoming, peer, false, safe_read, device, principal, false, slot,
+                        handler,
+                    )
+                    .await;
             }
-            let permit = self
-                .slots
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| ApiError::Capacity)?;
-            self.active_http
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            let slot = Arc::new(ApplicationCallback {
-                id: String::new(),
-                requests: self.requests.clone(),
-                active_http: Some(self.active_http.clone()),
-                _permit: permit,
-            });
-            delivery.admit(rsi_api_protocol::ApiAdmission::new(slot.clone()));
-            let principal = state.browser_principal().await?;
-            let device = AuthenticatedDevice {
-                id: principal.clone(),
-                revoked: CancellationToken::new(),
-            };
-            return self
-                .forward_in_process(
-                    state,
-                    incoming,
-                    peer,
-                    false,
-                    safe_read,
-                    device,
-                    principal,
-                    false,
-                    slot,
-                    Arc::clone(handler),
-                )
-                .await;
-        }
+            target => target,
+        };
         let device = state
             .access
             .application_device(incoming.headers(), safe_read, upgrade)?;
@@ -806,18 +800,17 @@ impl ApplicationUpstream {
         if device.revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        let target = match published {
-            Some(target) => target,
-            None => {
-                let mut endpoint = self.endpoint.subscribe();
-                tokio::select! {
-                    biased;
-                    () = self.retired.cancelled() => return Err(ApiError::ShuttingDown),
-                    () = device.revoked.cancelled() => return Err(ApiError::Unauthorized),
-                    ready = endpoint.wait_for(Option::is_some) => {
-                        ready.map_err(|_| ApiError::Unavailable)?
-                            .as_ref().ok_or(ApiError::Unavailable)?.0.clone()
-                    }
+        let target = if let Some(target) = published {
+            target
+        } else {
+            let mut endpoint = self.endpoint.subscribe();
+            tokio::select! {
+                biased;
+                () = self.retired.cancelled() => return Err(ApiError::ShuttingDown),
+                () = device.revoked.cancelled() => return Err(ApiError::Unauthorized),
+                ready = endpoint.wait_for(Option::is_some) => {
+                    ready.map_err(|_| ApiError::Unavailable)?
+                        .as_ref().ok_or(ApiError::Unavailable)?.0.clone()
                 }
             }
         };
