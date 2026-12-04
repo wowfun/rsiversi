@@ -361,7 +361,13 @@ body,
   border-radius: 6px;
   background: var(--rsi-surface-muted);
   font-size: 0.88rem;
+  overflow-wrap: anywhere;
 }
+.rsi-task-row small { display: block; color: var(--rsi-text-muted); }
+.rsi-tasks-section h3 { font-size: 1rem; margin: 0 0 8px; }
+.rsi-tasks-section + .rsi-tasks-section { margin-top: 20px; }
+.rsi-tasks-section p:empty { display: none; }
+.rsi-tasks-section .rsi-btn { margin: 6px 6px 0 0; }
 
 .rsi-topbar {
   display: flex;

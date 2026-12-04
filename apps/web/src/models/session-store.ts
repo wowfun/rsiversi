@@ -213,13 +213,6 @@ export interface ReviewChangedFile {
   removed: number;
 }
 
-export interface TaskSummaryItem {
-  id: string;
-  kind: "reminder" | "workflow";
-  label: string;
-  status: string;
-}
-
 export const MAXIMUM_BROWSER_EXPORT_BYTES = 32 * 1024 * 1024;
 
 export interface ExportResultSnapshot {
@@ -275,12 +268,11 @@ export interface WorkbenchModelState {
   reviewHunks: ParsedDiffHunk[];
   terminalOpen: boolean;
   terminalOutput: string;
-  tasks: TaskSummaryItem[];
   lastExport: ExportResultSnapshot | null;
   lastError: string | null;
 }
 
-const SESSION_API = "rsi-session-api/45";
+export const SESSION_API = "rsi-session-api/45";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/8";
@@ -691,7 +683,6 @@ export class WorkbenchController {
     reviewHunks: [],
     terminalOpen: false,
     terminalOutput: "",
-    tasks: [],
     lastExport: null,
     lastError: null,
   });
@@ -2415,55 +2406,6 @@ export class WorkbenchController {
     } catch {
       // Best-effort close on session/dock teardown.
     }
-  }
-
-  async refreshTasks(): Promise<void> {
-    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
-    const tasks: TaskSummaryItem[] = [];
-    try {
-      const sched = await this.mux
-        .call<{
-          sessions?: Array<{
-            position?: { session_id?: string };
-            reminders?: Array<{
-              executing?: boolean;
-              rule?: { id?: string; prompt?: string; enabled?: boolean };
-            }>;
-          }>;
-        }>(`/api/v2/${SESSION_API}/session/scheduled-tasks/3/read`, { after: null })
-        .catch(() => null);
-      for (const group of sched?.sessions ?? []) {
-        for (const rem of group.reminders ?? []) {
-          tasks.push({
-            id: String(rem.rule?.id ?? randomHex(6)),
-            kind: "reminder",
-            label: String(rem.rule?.prompt ?? "Scheduled task"),
-            status: rem.executing ? "running" : rem.rule?.enabled === false ? "paused" : "scheduled",
-          });
-        }
-      }
-      if (activeSessionId && activeHeaderKey) {
-        const wf = await this.mux
-          .call<{
-            body?: { items?: Array<{ run_id?: string; status?: string; description?: string }> };
-          }>(`/api/v2/${SESSION_API}/session/list-workflows/2/read`, {
-            target: { session_id: activeSessionId, header_key: activeHeaderKey },
-            input: { before: null, limit: 20 },
-          })
-          .catch(() => null);
-        for (const item of wf?.body?.items ?? []) {
-          tasks.push({
-            id: String(item.run_id ?? randomHex(6)),
-            kind: "workflow",
-            label: String(item.description ?? item.run_id ?? "Workflow"),
-            status: String(item.status ?? "active"),
-          });
-        }
-      }
-    } catch {
-      // Optional tasks surface.
-    }
-    this.store.setState(s => ({ ...s, tasks }));
   }
 
   async refreshSessionModelAndRevision(

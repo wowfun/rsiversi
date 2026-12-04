@@ -107,6 +107,13 @@ the preview until a file is selected or the tree is dismissed. Escape returns
 from the tree to the preview. Closing the preview returns focus to the selected
 file. Closing the pane or switching sessions releases its reads and preview.
 
+The Tasks inspector reads scheduled reminders across accessible Sessions and
+workflow runs for the selected Session. Each list has its own continuation
+and retry action. An empty scan with a continuation offers the next page.
+Reminders show their delivery state and workflows show their recorded outcome
+or current phase. Closing the inspector or switching Sessions cancels the
+reads and releases their rows.
+
 Spreadsheet previews open CSV, TSV, XLSX and XLS files as read-only grids.
 The first row stays visible during scrolling. Selecting a cell shows its full
 value and allows copying it. Delimited fields retain their literal text.

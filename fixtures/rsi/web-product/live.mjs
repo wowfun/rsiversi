@@ -192,6 +192,11 @@ try {
   await page.screenshot({path:join(report,'live-sheet.png'),fullPage:true});
   await preview.getByRole('button', {name:'Close file preview'}).click();
   await page.locator('[data-dock-tab="files"]').click();
+  await page.locator('[data-dock-tab="tasks"]').click();
+  await page.getByRole('region', {name:'Scheduled reminders'}).getByText('No scheduled reminders').waitFor();
+  await page.getByRole('region', {name:'Conversation workflows'}).getByText('No workflow runs in this conversation').waitFor();
+  await page.screenshot({path:join(report,'live-task-catalog.png')});
+  await page.locator('[data-dock-tab="tasks"]').click();
   await page.locator('[data-action="search-history"]').click();
   const search = page.locator('dialog.rsi-history-search');
   const query = search.getByRole('searchbox');

@@ -168,6 +168,21 @@ const mockMux = {
       {status: "available", entry: {session: "pin-id", path: "/older", metadata: {title: "Older pinned conversation"}}},
       {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
     ] : []};
+    if (path.endsWith("/session/scheduled-tasks/3/read")) {
+      if (req === null) return {sessions:[], next:{token:"schedules-cut"}};
+      if (req?.token !== "schedules-cut") throw new Error("Invalid scheduled task cursor");
+      return {next:null, sessions:[{archived:false, exhausted:false, reminders:[
+        {rule:{prompt:"Send the review notes",active:false,consumed:false},executing:false},
+        {rule:{prompt:"Remind me once",active:false,consumed:true},executing:false},
+      ]}]};
+    }
+    if (path.endsWith("/session/list-workflows/2/read")) {
+      if (req.input?.limit !== 16 || req.input?.cursor !== null) throw new Error("Invalid workflow history request");
+      if (!window.__E2E__.retryWorkflowList) throw new Error("Workflow history is unavailable");
+      return {target:req.target,body:{next:null,runs:[
+        {run_id:"run-1",phase:"Review notes",started:true,outcome:{status:"completed"}},
+      ]}};
+    }
     if (path.endsWith("/history/discover/2/mutation")) return {
       kind: "progress", progress: { discovery_complete: true, pending_sources: 0, continuation: null },
     };
@@ -755,7 +770,7 @@ window.__E2E__ = {
       window.__savedDockInput = inp;
       window.__E2E__.controller.store.setState(s => ({
         ...s,
-        tasks: [{ id: 't1', kind: 'workflow', label: 'Background run', status: 'active' }],
+        reviewFiles: [...s.reviewFiles],
         terminalOutput: '$ echo tick\n',
       }));
     });
@@ -776,6 +791,20 @@ window.__E2E__ = {
     assert.equal(dockPreserved.stats.dockMountCount, 1);
     assert.equal(dockPreserved.stats.dockDisposeCount, 0);
 
+    await page.locator('[data-dock-tab="tasks"]').click();
+    const schedules = page.getByRole('region', {name:locale === 'en' ? 'Scheduled reminders' : '计划提醒'});
+    const workflows = page.getByRole('region', {name:locale === 'en' ? 'Conversation workflows' : '会话工作流'});
+    await workflows.getByText('Workflow history is unavailable').waitFor();
+    await schedules.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).click();
+    await schedules.getByText('Send the review notes').waitFor();
+    await schedules.getByText(locale === 'en' ? 'Paused' : '已暂停', {exact:true}).waitFor();
+    await schedules.getByText(locale === 'en' ? 'Delivered' : '已送达', {exact:true}).waitFor();
+    assert.equal(await schedules.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'}).evaluate(el => el === document.activeElement), true);
+    await page.evaluate(() => { window.__E2E__.retryWorkflowList = true; });
+    await workflows.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'}).click();
+    await workflows.getByText('Review notes').waitFor();
+    await workflows.getByText(locale === 'en' ? 'Completed' : '已完成', {exact:true}).waitFor();
+
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await page.locator('button[data-dock-tab="terminal"]').click();
     const command = page.locator('input[name="terminal-command"]');
@@ -784,7 +813,7 @@ window.__E2E__ = {
       input.setSelectionRange(3, 8);
       const {store} = window.__E2E__.controller;
       store.setState(s => ({...s, terminalOutput:'actual terminal output\n'}));
-      store.setState(s => ({...s, tasks:[...s.tasks]}));
+      store.setState(s => ({...s, reviewHunks:[...s.reviewHunks]}));
       return {
         focused:document.activeElement === input, value:input.form?.elements['terminal-command'].value,
         selection:[input.selectionStart, input.selectionEnd],

@@ -1,4 +1,5 @@
 import { openWorkspacePicker } from "./workspace-picker.ts";
+import { mountTasks } from "./tasks.ts";
 import { mountWorkspaceFiles } from "./workspace-files.ts";
 import { mountPluginWorkspace } from "./plugin-workspace.ts";
 import { openHistorySearch } from "./history-search.ts";
@@ -776,7 +777,6 @@ export function mountWorkbenchApp(
         if (!nowOpen) return;
         if (builtin === "review") void controller.loadDiffReview();
         else if (builtin === "terminal") void controller.openTerminal();
-        else if (builtin === "tasks") void controller.refreshTasks();
       });
       dockToggles.appendChild(btn);
     }
@@ -1328,7 +1328,7 @@ export function mountWorkbenchApp(
     }
   };
 
-  let filesPane: { sessionId: string; headerKey: string; locale: LocaleCode; dispose: () => void } | undefined;
+  let readPane: { tab: "files" | "tasks"; sessionId: string | null; headerKey: string | null; locale: LocaleCode; dispose: () => void } | undefined;
   const labelTerminalButton = (button: HTMLButtonElement, open: boolean) => {
     button.className = open ? "rsi-btn rsi-btn-danger" : "rsi-btn rsi-btn-primary";
     button.dataset.action = open ? "close-terminal" : "open-terminal";
@@ -1341,12 +1341,12 @@ export function mountWorkbenchApp(
     inspectorSize.divider.hidden = rightAside.hidden;
     inspectorSize.divider.setAttribute("aria-label", t("dock.resize"));
     renderDrawerScrim();
-    const showFiles = dockState.rightOpen && dockState.rightTab.kind === "builtin" && dockState.rightTab.tab === "files";
-    if (filesPane) {
-      if (showFiles && filesPane.sessionId === state.activeSessionId &&
-          filesPane.headerKey === state.activeHeaderKey && filesPane.locale === localeStore.getSnapshot()) return;
-      filesPane.dispose();
-      filesPane = undefined;
+    if (readPane) {
+      if (dockState.rightOpen && dockState.rightTab.kind === "builtin" && dockState.rightTab.tab === readPane.tab &&
+          readPane.sessionId === state.activeSessionId && readPane.headerKey === state.activeHeaderKey &&
+          readPane.locale === localeStore.getSnapshot()) return;
+      readPane.dispose();
+      readPane = undefined;
     }
     if (!dockState.rightOpen) {
       unmountRightPlugin();
@@ -1460,8 +1460,8 @@ export function mountWorkbenchApp(
     if (activeBuiltinTab === "files") {
       const { activeSessionId: sessionId, activeHeaderKey: headerKey } = state;
       if (sessionId && headerKey) {
-        filesPane = {
-          sessionId, headerKey, locale: localeStore.getSnapshot(),
+        readPane = {
+          tab: "files", sessionId, headerKey, locale: localeStore.getSnapshot(),
           dispose: mountWorkspaceFiles(content, controller.mux, { session_id: sessionId, header_key: headerKey }),
         };
       } else {
@@ -1566,31 +1566,11 @@ export function mountWorkbenchApp(
 
       content.append(termToolbar, pre, cmdForm);
     } else {
-      const refreshBtn = doc.createElement("button");
-      refreshBtn.type = "button";
-      refreshBtn.className = "rsi-btn";
-      refreshBtn.textContent = t("tasks.refresh");
-      refreshBtn.addEventListener("click", () => {
-        void controller.refreshTasks();
-      });
-      content.appendChild(refreshBtn);
-
-      if (state.tasks.length === 0) {
-        const empty = doc.createElement("p");
-        empty.className = "rsi-muted-note";
-        empty.textContent = t("tasks.empty");
-        content.appendChild(empty);
-      } else {
-        const ul = doc.createElement("ul");
-        ul.className = "rsi-file-list";
-        for (const task of state.tasks) {
-          const li = doc.createElement("li");
-          li.className = "rsi-task-row";
-          li.textContent = `[${task.kind}:${task.status}] ${task.label}`;
-          ul.appendChild(li);
-        }
-        content.appendChild(ul);
-      }
+      const { activeSessionId: sessionId, activeHeaderKey: headerKey } = state;
+      readPane = {
+        tab: "tasks", sessionId, headerKey, locale: localeStore.getSnapshot(),
+        dispose: mountTasks(content, controller.mux, sessionId && headerKey ? {session_id: sessionId, header_key: headerKey} : null),
+      };
     }
 
     rightAside.append(header, content);
@@ -1675,7 +1655,7 @@ export function mountWorkbenchApp(
     const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile || next.reviewHunks !== prevModel.reviewHunks;
     if (sessionChanged || next.activeHeaderKey !== prevModel.activeHeaderKey ||
-        (tab === "review" && reviewChanged) || (tab === "tasks" && next.tasks !== prevModel.tasks)) {
+        (tab === "review" && reviewChanged)) {
       renderRightDock();
     } else if (tab === "terminal") {
       if (next.terminalOutput !== prevModel.terminalOutput) {
@@ -1847,7 +1827,7 @@ export function mountWorkbenchApp(
     dispose() {
       disposePlugins?.();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
-      filesPane?.dispose();
+      readPane?.dispose();
       sessionSurfacesView.dispose();
       for (const d of composerSlotDisposers) d();
       unmountRightPlugin();
