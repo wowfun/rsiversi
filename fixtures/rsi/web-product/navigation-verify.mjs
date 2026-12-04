@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
+import {decodeMuxFrame, MuxFrameKind} from '../../../apps/web/src/kernel/mux-client.ts';
 import {closePaired, paired} from './paired-env.mjs';
-import {startService} from './service.mjs';
+import {startService, waitUntil} from './service.mjs';
 import {connectWithDeviceReceipt, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -16,10 +17,12 @@ try {
   page = await browser.newPage({ignoreHTTPSErrors:true,locale:'en',viewport:{width:1440,height:900}});
   await connectWithDeviceReceipt(page, service.origin, service.register('sidebar navigation'));
   const count = 65;
+  let oldestWorkspace;
   for (let index = 0; index < count; index++) {
     const directory = join(service.workspace, 'workspace-' + index);
     await mkdir(directory);
     const workspace = await registerWorkspace(page, directory);
+    if (!index) oldestWorkspace = workspace.id;
     const id = 'conversation-' + String(index).padStart(2, '0');
     const reply = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',
       {workspace_id:workspace.id, fresh:id, agent_preset_id:null});
@@ -45,6 +48,28 @@ try {
   assert.equal(pins.status, 200, pins.rawText);
   const pinBytes = Buffer.byteLength(pins.rawText);
   assert.equal(navigation.rows, count);
+  const discovery = {subscriptions:0, reads:0, snapshots:0};
+  page.on('request', request => {
+    if (request.url().endsWith('/workspace-plugins/list/1/read') && request.postDataJSON()?.workspace_id === oldestWorkspace) discovery.reads++;
+  });
+  page.on('websocket', socket => {
+    const observed = new Set();
+    socket.on('framesent', ({payload}) => {
+      if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.OpenCall) return;
+      const frame = decodeMuxFrame(payload);
+      const {path} = JSON.parse(Buffer.from(frame.jsonBytes).toString());
+      if (!path.includes('/workspace-plugins/') || JSON.parse(Buffer.from(frame.binaryBytes).toString()).workspace_id !== oldestWorkspace) return;
+      if (path.endsWith('/list/1/read')) discovery.reads++;
+      if (path.endsWith('/observe/1/stream')) {
+        observed.add(frame.muxId);
+        discovery.subscriptions++;
+      }
+    });
+    socket.on('framereceived', ({payload}) => {
+      if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.StreamItem) return;
+      if (observed.has(decodeMuxFrame(payload).muxId)) discovery.snapshots++;
+    });
+  });
   await page.reload();
   await waitForWorkbench(page);
   const rows = page.locator('.rsi-session-item');
@@ -84,10 +109,12 @@ try {
   await oldest.press('Enter');
   await page.locator('[data-session-id="conversation-00"][aria-current="page"]').waitFor();
   await page.locator('[data-dock-tab="tasks"]').waitFor();
+  await waitUntil(() => discovery.snapshots > 0, 'initial workspace plugin inventory', 5000);
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report,'result.json'), JSON.stringify({browser:browser.version(),platform:process.platform,
     first_page:64,total:count,focused:'conversation-00',attached:'conversation-00',provider_requests:0,
-    recent, navigation, pin_bytes:pinBytes, focus_ring:focusRing, initially_mounted:initiallyMounted},null,2));
+    recent, navigation, pin_bytes:pinBytes, focus_ring:focusRing, initially_mounted:initiallyMounted, discovery},null,2));
+  assert.deepEqual(discovery, {subscriptions:1, reads:0, snapshots:1});
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(report,'failure.png'),timeout:5000}).catch(() => {});

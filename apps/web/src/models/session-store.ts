@@ -693,9 +693,8 @@ export class WorkbenchController {
   });
 
   #selectionSeq = 0;
-  #workspacePluginSeqByWs = new Map<string, number>();
-  #unsubWorkspacePlugins: (() => void) | null = null;
-  #observedWorkspaceId: string | null = null;
+  #workspacePluginRead?: AbortController;
+  #workspacePluginWatch?: { stop?: () => void };
   #prefillSeq = 0;
   #recentRead?: AbortController;
   #localDrafts = new Map<string, SessionSummaryItem>();
@@ -728,17 +727,17 @@ export class WorkbenchController {
       }));
       if (!connected) {
         this.#wasDisconnected = true;
-        this.#disposeWorkspacePluginsStream();
-      } else if (this.#wasDisconnected && !prevConnected) {
-        this.#wasDisconnected = false;
+        this.#stopWorkspacePlugins();
+      } else if (!prevConnected) {
         const { activeSessionId, activeHeaderKey, activeWorkspaceId } = this.store.getSnapshot();
         if (activeWorkspaceId) {
-          void this.refreshWorkspacePlugins(activeWorkspaceId);
+          this.#watchWorkspacePlugins(activeWorkspaceId);
         }
-        if (activeSessionId) {
+        if (this.#wasDisconnected && activeSessionId) {
           void this.selectSession(activeSessionId, activeHeaderKey);
           if (this.#terminal?.sessionId === activeSessionId) this.#observeTerminal(this.#terminal);
         }
+        this.#wasDisconnected = false;
       }
     });
   }
@@ -841,13 +840,12 @@ export class WorkbenchController {
     };
   }
 
-  #disposeWorkspacePluginsStream(): void {
-    this.#observedWorkspaceId = null;
-    if (this.#unsubWorkspacePlugins) {
-      const unsub = this.#unsubWorkspacePlugins;
-      this.#unsubWorkspacePlugins = null;
-      unsub();
-    }
+  #stopWorkspacePlugins(): void {
+    const watch = this.#workspacePluginWatch;
+    this.#workspacePluginWatch = undefined;
+    watch?.stop?.();
+    this.#workspacePluginRead?.abort();
+    this.#workspacePluginRead = undefined;
   }
 
   #applyWorkspacePluginsSnapshot(wsId: string, raw: unknown): void {
@@ -861,7 +859,7 @@ export class WorkbenchController {
       return;
     }
     const supported = Boolean(unwrapped.supported_location ?? true);
-    const discovered = Array.isArray(unwrapped.plugins) ? [...unwrapped.plugins] : [];
+    const discovered = Array.isArray(unwrapped.plugins) ? unwrapped.plugins : [];
     const loaded: LoadedWorkspacePluginWire[] = [];
     for (const item of discovered) {
       if (
@@ -872,85 +870,53 @@ export class WorkbenchController {
         loaded.push(item.loaded);
       }
     }
-    this.store.setState(s =>
-      s.activeWorkspaceId !== wsId
-        ? s
-        : {
-            ...s,
-            workspacePluginsSupported: supported,
-            workspacePlugins: discovered,
-            mountedWorkspacePlugins: loaded,
-          },
-    );
+    this.store.setState(s => ({
+      ...s, workspacePluginsSupported: supported, workspacePlugins: discovered, mountedWorkspacePlugins: loaded,
+    }));
   }
 
-  #ensureWorkspacePluginsSubscription(wsId: string): void {
-    if (!wsId || !/^[0-9a-f]{64}$/.test(wsId) || !this.mux.connected) {
+  #watchWorkspacePlugins(wsId: string | null): void {
+    this.#stopWorkspacePlugins();
+    if (!wsId) return;
+    if (!this.mux.connected) {
+      void this.refreshWorkspacePlugins(wsId);
       return;
     }
-    if (this.#observedWorkspaceId === wsId && this.#unsubWorkspacePlugins) {
-      return;
-    }
-    this.#disposeWorkspacePluginsStream();
-    this.#observedWorkspaceId = wsId;
-    this.#unsubWorkspacePlugins = this.mux.subscribe<unknown>(
+    const watch: { stop?: () => void } = {};
+    this.#workspacePluginWatch = watch;
+    const ended = () => {
+      if (this.#workspacePluginWatch !== watch) return;
+      this.#workspacePluginWatch = undefined;
+      if (this.mux.connected) void this.refreshWorkspacePlugins(wsId);
+    };
+    watch.stop = this.mux.subscribe<unknown>(
       `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/observe/1/stream`,
       { workspace_id: wsId },
       {
         onItem: item => {
-          if (this.#observedWorkspaceId !== wsId) return;
+          if (this.#workspacePluginWatch !== watch) return;
+          this.#workspacePluginRead?.abort();
           this.#applyWorkspacePluginsSnapshot(wsId, item);
         },
-        onError: () => {
-          if (this.#observedWorkspaceId === wsId) {
-            this.#observedWorkspaceId = null;
-            this.#unsubWorkspacePlugins = null;
-          }
-        },
-        onEnd: () => {
-          if (this.#observedWorkspaceId === wsId) {
-            this.#observedWorkspaceId = null;
-            this.#unsubWorkspacePlugins = null;
-          }
-        },
+        onError: ended, onEnd: ended,
       },
     );
   }
 
-  async refreshWorkspacePlugins(workspaceIdOverride?: string): Promise<void> {
-    const wsId = workspaceIdOverride ?? this.store.getSnapshot().activeWorkspaceId;
-    if (!wsId || !/^[0-9a-f]{64}$/.test(wsId)) {
-      this.#disposeWorkspacePluginsStream();
-      this.store.setState(s => ({
-        ...s,
-        workspacePluginsSupported: true,
-        workspacePlugins: [],
-        mountedWorkspacePlugins: [],
-      }));
-      return;
-    }
-    const seq = (this.#workspacePluginSeqByWs.get(wsId) ?? 0) + 1;
-    this.#workspacePluginSeqByWs.set(wsId, seq);
-    if (this.store.getSnapshot().activeWorkspaceId === wsId) {
-      this.#ensureWorkspacePluginsSubscription(wsId);
-    }
+  async refreshWorkspacePlugins(wsId = this.store.getSnapshot().activeWorkspaceId): Promise<void> {
+    if (!wsId || this.store.getSnapshot().activeWorkspaceId !== wsId) return;
+    this.#workspacePluginRead?.abort();
+    const read = new AbortController();
+    this.#workspacePluginRead = read;
     try {
-      const rawRes = await this.mux.call<{
-        workspace_id?: string;
-        supported_location?: boolean;
-        plugins?: DiscoveredWorkspacePluginWire[];
-      }>(`/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/list/1/read`, {
-        workspace_id: wsId,
-      });
-      if (
-        this.#workspacePluginSeqByWs.get(wsId) !== seq ||
-        this.store.getSnapshot().activeWorkspaceId !== wsId
-      ) {
-        return;
-      }
-      this.#applyWorkspacePluginsSnapshot(wsId, rawRes);
+      const snapshot = await this.mux.call(
+        `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/list/1/read`, {workspace_id:wsId}, read.signal,
+      );
+      if (!read.signal.aborted) this.#applyWorkspacePluginsSnapshot(wsId, snapshot);
     } catch {
-      // Non-fatal on isolated mock transports without workspace-plugins registered.
+      // Discovery is optional for workspaces without the plugin service.
+    } finally {
+      if (this.#workspacePluginRead === read) this.#workspacePluginRead = undefined;
     }
   }
 
@@ -1128,9 +1094,9 @@ export class WorkbenchController {
         activeWorkspaceId: selected.id,
         activeWorkspace: selected.path,
         draft: this.#selectComposer(`workspace:${selected.id}`),
-        ...(changed ? {workspacePlugins: [], mountedWorkspacePlugins: []} : {}),
+        ...(changed ? {workspacePluginsSupported: true, workspacePlugins: [], mountedWorkspacePlugins: []} : {}),
       }));
-      if (changed) void this.refreshWorkspacePlugins(selected.id);
+      if (changed) this.#watchWorkspacePlugins(selected.id);
     } catch (error) {
       this.store.setState(s => ({ ...s, lastError: error instanceof Error ? error.message : String(error) }));
     }
@@ -1165,7 +1131,7 @@ export class WorkbenchController {
     const workspace = {
       activeWorkspaceId: ws.id,
       activeWorkspace: ws.path,
-      ...(wsChanged ? { workspacePlugins: [], mountedWorkspacePlugins: [] } : {}),
+      ...(wsChanged ? { workspacePluginsSupported: true, workspacePlugins: [], mountedWorkspacePlugins: [] } : {}),
     };
     const matching = conversation === "recent" && snap.sessions.find(s =>
       s.workspaceId ? s.workspaceId === ws.id : sameWorkspace(ws, s.workspaceCoordinates),
@@ -1204,7 +1170,7 @@ export class WorkbenchController {
         questions: [],
       }));
     }
-    if (wsChanged) void this.refreshWorkspacePlugins(ws.id);
+    if (wsChanged) this.#watchWorkspacePlugins(ws.id);
   }
 
   async refreshRecentSessions(page: "first" | "next" = "first"): Promise<void> {
@@ -1368,15 +1334,14 @@ export class WorkbenchController {
     if (!changed && targetWsPath === snap.activeWorkspace && workspaces === snap.workspaces) {
       return;
     }
-    if (changed) this.#disposeWorkspacePluginsStream();
     this.store.setState(s => ({
       ...s,
       workspaces,
       activeWorkspaceId: targetWsId,
       activeWorkspace: targetWsPath,
-      ...(changed ? {workspacePlugins: [], mountedWorkspacePlugins: []} : {}),
+      ...(changed ? {workspacePluginsSupported: true, workspacePlugins: [], mountedWorkspacePlugins: []} : {}),
     }));
-    if (changed && targetWsId) void this.refreshWorkspacePlugins(targetWsId);
+    if (changed) this.#watchWorkspacePlugins(targetWsId);
   }
 
   async selectSession(sessionId: string, headerKey: string | null = null, inherit?: ComposerDraft): Promise<void> {
@@ -2856,7 +2821,7 @@ export class WorkbenchController {
     }
     this.#unsubBridgeClose?.();
     this.#unsubBridgeClose = null;
-    this.#disposeWorkspacePluginsStream();
+    this.#stopWorkspacePlugins();
     this.#disposeSessionStreams();
     this.mux.close();
   }

@@ -88,6 +88,44 @@ const existingDeployment = {
   },
 };
 
+function workspaceInventory(id) {
+  if (id === wsA) {
+    return {
+      workspace_id: wsA,
+      supported_location: true,
+      plugins: [
+        {
+          plugin_id: "ws_card_a",
+          title: "Workspace A Card",
+          slot: "transcript_card",
+          kind: "declarative",
+          content_sha256: shaV1,
+          approval_state: "approved",
+          loaded: {
+            workspace_id: wsA,
+            plugin_id: "ws_card_a",
+            content_sha256: shaV1,
+            slot: "transcript_card",
+            payload: {
+              kind: "declarative",
+              view: { title: "Workspace A Card", elements: [{ kind: "text", text: "Mounted in A" }] },
+              actions: {},
+            },
+          },
+        },
+        {
+          plugin_id: "ws_stale_disabled",
+          title: "Disabled Legacy Plugin",
+          slot: "transcript_card",
+          kind: "declarative",
+          approval_state: "disabled",
+        },
+      ],
+    };
+  }
+  return { workspace_id: wsB, supported_location: true, plugins: [] };
+}
+
 const mockMux = {
   connected: true,
   hostEpoch: "ep_chromium",
@@ -212,43 +250,7 @@ const mockMux = {
         ],
       };
     }
-    if (path.includes("workspace-plugins/list/1/read")) {
-      if (req.workspace_id === wsA) {
-        return {
-          workspace_id: wsA,
-          supported_location: true,
-          plugins: [
-            {
-              plugin_id: "ws_card_a",
-              title: "Workspace A Card",
-              slot: "transcript_card",
-              kind: "declarative",
-              content_sha256: shaV1,
-              approval_state: "approved",
-              loaded: {
-                workspace_id: wsA,
-                plugin_id: "ws_card_a",
-                content_sha256: shaV1,
-                slot: "transcript_card",
-                payload: {
-                  kind: "declarative",
-                  view: { title: "Workspace A Card", elements: [{ kind: "text", text: "Mounted in A" }] },
-                  actions: {},
-                },
-              },
-            },
-            {
-              plugin_id: "ws_stale_disabled",
-              title: "Disabled Legacy Plugin",
-              slot: "transcript_card",
-              kind: "declarative",
-              approval_state: "disabled",
-            },
-          ],
-        };
-      }
-      return { workspace_id: wsB, supported_location: true, plugins: [] };
-    }
+    if (path.includes("workspace-plugins/list/1/read")) return workspaceInventory(req.workspace_id);
     if (path.includes("workspace-plugins/graduate/1/mutation")) {
       if (graduateCollision && !req.overwrite) {
         throw new MuxCallError("domain", "already_exists", {
@@ -403,6 +405,7 @@ const mockMux = {
         ? \`surf:\${req.session_id}\`
         : \`\${path}:\${JSON.stringify(req)}\`;
     streams.set(key, { path, req, handlers });
+    if (path.includes("workspace-plugins/observe")) queueMicrotask(() => handlers.onItem(workspaceInventory(req.workspace_id)));
     return () => streams.delete(key);
   },
 };

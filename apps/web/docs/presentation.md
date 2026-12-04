@@ -63,6 +63,11 @@ directory change affects the displayed path. Equal path strings on different
 machines identify different workspaces.
 When the workspace list arrives after attachment, only the attached Session's
 registered identity or original coordinates can select its workspace plugins.
+The active workspace's subscription delivers its initial plugin inventory and
+later changes. If observation is unavailable, the workbench reads the inventory
+once. Opening the plugin inventory or choosing Rescan checks the files on disk.
+A newer observed inventory supersedes an outstanding read for that workspace.
+
 The sidebar reads authorized pins and activity-ordered conversations from
 Navigation. Older conversations load on request. A scan with no visible
 matches can still offer a continuation. Selecting an entry attaches that

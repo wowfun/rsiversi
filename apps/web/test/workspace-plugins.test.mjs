@@ -80,6 +80,38 @@ test("a workspace listing preserves a registration and its draft made while the 
   } finally { controller.dispose(); }
 });
 
+test("an unavailable plugin observer falls back once and reconnects to the selected workspace", async () => {
+  const id = "a".repeat(64);
+  let status, observer, reads = 0, subscriptions = 0;
+  const mux = {
+    connected:false, close() {}, onStatusChange(handler) { status = handler; },
+    subscribe(_path, _request, handlers) { subscriptions++; observer = handlers; return () => {}; },
+    async call(path) {
+      if (path.includes("/workspace/list/")) return {records:[{id, coordinates:{location:{kind:"local"}, path:"/repo"}}]};
+      assert.ok(path.includes("/workspace-plugins/list/"));
+      reads++;
+      return {workspace_id:id, supported_location:true, plugins:[]};
+    },
+  };
+  const controller = new WorkbenchController(mux);
+  try {
+    await controller.refreshWorkspaces();
+    assert.equal(reads, 1);
+    mux.connected = true;
+    status(true);
+    assert.equal(subscriptions, 1);
+    observer.onError();
+    observer.onEnd();
+    assert.equal(reads, 2);
+    mux.connected = false;
+    status(false);
+    mux.connected = true;
+    status(true);
+    assert.equal(subscriptions, 2);
+    assert.equal(reads, 2);
+  } finally { controller.dispose(); }
+});
+
 test("WorkbenchController projects inline loaded workspace plugins with zero load/1 RPCs, observes live revocations, fences out-of-order scans, and enforces workspace authority", async () => {
   setLocale("en");
   const wsA = "1".repeat(64);
@@ -218,6 +250,10 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
     subscribe(path, req, handlers) {
       const key = `${path}:${req?.workspace_id ?? req?.session_id ?? ""}`;
       subscriptions.set(key, { path, req, handlers });
+      if (path.includes("workspace-plugins/observe/")) queueMicrotask(() => handlers.onItem({
+        workspace_id:req.workspace_id, supported_location:true,
+        plugins:req.workspace_id === wsA ? Array.from({length:32}, (_, i) => makeApprovedPlugin(i)) : [],
+      }));
       return () => subscriptions.delete(key);
     },
   };
@@ -227,8 +263,7 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
   await controller.refreshRecentSessions();
   await new Promise(r => setTimeout(r, 15));
 
-  // 1. S2: 32 approved plugins mount from a single `list/1` call with 0 `load/1` RPCs!
-  assert.equal(listCountA, 1);
+  assert.equal(listCountA, 0, "the observer's first snapshot already scanned the workspace");
   assert.equal(controller.store.getSnapshot().workspacePlugins.length, 32);
   assert.equal(controller.store.getSnapshot().mountedWorkspacePlugins.length, 32);
   assert.equal(calls.filter(c => c.path.includes("workspace-plugins/load/")).length, 0);
@@ -238,6 +273,9 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
     `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/observe/1/stream:${wsA}`,
   );
   assert.ok(wsObserve, "must subscribe to workspace-plugins/observe/1/stream for active workspace");
+  const beforeChange = Promise.withResolvers();
+  slowFirstScanAResolver = beforeChange.promise;
+  const pending = controller.refreshWorkspacePlugins(wsA);
   wsObserve.handlers.onItem({
     workspace_id: wsA,
     supported_location: true,
@@ -253,6 +291,9 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
       },
     ],
   });
+  beforeChange.resolve({workspace_id:wsA, supported_location:true, plugins:[makeApprovedPlugin(0)]});
+  await pending;
+  slowFirstScanAResolver = null;
   assert.equal(controller.store.getSnapshot().mountedWorkspacePlugins.length, 0);
   assert.equal(controller.store.getSnapshot().workspacePlugins[0]?.title, "Edited On Disk");
   assert.equal(controller.store.getSnapshot().workspacePlugins[0]?.slot, "right_dock_tab");
@@ -316,6 +357,7 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
   assert.equal(readWire.req.expected_workspace_id, wsB);
 
   // 6. R42: Out-of-order slow Workspace A scan cannot clobber Workspace B or newer Workspace A scan!
+  controller.selectWorkspace(wsA, "blank");
   let resolveStaleA;
   slowFirstScanAResolver = new Promise(r => {
     resolveStaleA = r;
