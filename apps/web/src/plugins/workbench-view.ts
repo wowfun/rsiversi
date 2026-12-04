@@ -564,6 +564,18 @@ export function mountWorkbenchApp(
     else renderLeftSidebar();
     disposePlugins = mountPluginWorkspace(pluginArea, controller, () => showConversation(true));
   }
+  function startSession() {
+    showConversation();
+    if (controller.store.getSnapshot().activeWorkspaceId) void controller.createSession();
+    else openWorkspacePicker(shell, controller, "create");
+  }
+  function openSettings() {
+    settingsOpener = "open-settings";
+    settingsDialog.open("models", true);
+  }
+  function addWorkspaceDirectory() {
+    openWorkspacePicker(shell, controller);
+  }
   function searchConversations() {
     showConversation();
     openHistorySearch(shell, controller);
@@ -615,11 +627,7 @@ export function mountWorkbenchApp(
     newBtn.title = t("nav.newSession");
     newBtn.setAttribute("aria-label", t("nav.newSession"));
     newBtn.append(icon(doc, "plus"));
-    newBtn.addEventListener("click", () => {
-      showConversation();
-      if (controller.store.getSnapshot().activeWorkspaceId) void controller.createSession();
-      else openWorkspacePicker(shell, controller, "create");
-    });
+    newBtn.addEventListener("click", startSession);
 
     const pluginsBtn = doc.createElement("button");
     pluginsBtn.type = "button";
@@ -645,10 +653,7 @@ export function mountWorkbenchApp(
     settingsBtn.title = t("nav.settings");
     settingsBtn.setAttribute("aria-label", t("nav.settings"));
     settingsBtn.append(icon(doc, "settings"));
-    settingsBtn.addEventListener("click", () => {
-      settingsOpener = "open-settings";
-      settingsDialog.open("models", true);
-    });
+    settingsBtn.addEventListener("click", openSettings);
     if (rail) {
       const expand = navigationToggle(false);
       expand.prepend(sidebarMark.element);
@@ -677,7 +682,7 @@ export function mountWorkbenchApp(
     addWorkspace.title = t("workspace.add");
     addWorkspace.setAttribute("aria-label", t("workspace.add"));
     addWorkspace.append(icon(doc, "plus"));
-    addWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller));
+    addWorkspace.addEventListener("click", addWorkspaceDirectory);
     const workspaceActions = doc.createElement("div");
     workspaceActions.className = "rsi-workspace-actions";
     const heading = doc.createElement("h2");
@@ -1819,11 +1824,24 @@ export function mountWorkbenchApp(
   const unsubKey = (() => {
     if (typeof window === "undefined") return () => {};
     shortcuts.register({
-      id: "send-prompt",
-      label: () => t("shortcuts.send"),
-      combo: "Mod+Enter",
-      target: promptInput,
-      handler: () => composerForm.requestSubmit(),
+      id: "keyboard-shortcuts",
+      label: () => t("shortcuts.open"),
+      combo: "Mod+Slash",
+      allowInInput: true,
+      handler: showShortcuts,
+    });
+    shortcuts.register({
+      id: "new-session",
+      label: () => t("nav.newSession"),
+      combo: "",
+      allowInInput: true,
+      handler: startSession,
+    });
+    shortcuts.register({
+      id: "toggle-left",
+      label: () => t("shortcuts.left"),
+      combo: "Mod+KeyB",
+      handler: () => dock.toggleLeft(),
     });
     shortcuts.register({
       id: "search-history",
@@ -1833,16 +1851,31 @@ export function mountWorkbenchApp(
       handler: searchConversations,
     });
     shortcuts.register({
-      id: "toggle-left",
-      label: () => t("shortcuts.left"),
-      combo: "Mod+KeyB",
-      handler: () => dock.toggleLeft(),
+      id: "add-workspace",
+      label: () => t("workspace.add"),
+      combo: "",
+      allowInInput: true,
+      handler: addWorkspaceDirectory,
+    });
+    shortcuts.register({
+      id: "open-settings",
+      label: () => t("shortcuts.settings"),
+      combo: "",
+      allowInInput: true,
+      handler: openSettings,
     });
     shortcuts.register({
       id: "toggle-right",
       label: () => t("shortcuts.right"),
       combo: "Mod+KeyJ",
       handler: () => { if (pluginArea.hidden) dock.toggleRight(); },
+    });
+    shortcuts.register({
+      id: "send-prompt",
+      label: () => t("shortcuts.send"),
+      combo: "Mod+Enter",
+      target: promptInput,
+      handler: () => composerForm.requestSubmit(),
     });
     shortcuts.register({
       id: "close-modal",
@@ -1854,13 +1887,6 @@ export function mountWorkbenchApp(
         if (!pluginArea.hidden && !(state.isCompactViewport && state.leftOpen)) showConversation(true);
         else dock.closeCompactDrawers();
       },
-    });
-    shortcuts.register({
-      id: "keyboard-shortcuts",
-      label: () => t("shortcuts.title"),
-      combo: "Mod+Slash",
-      allowInInput: true,
-      handler: showShortcuts,
     });
     const onResize = () => {
       inspectorSize.sync(window.innerWidth);

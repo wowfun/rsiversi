@@ -977,3 +977,17 @@ test("earlier history joins split turns and tools without losing a concurrent li
   assert.equal(state.earlierHistoryBefore, null);
   assert.equal(state.loadingEarlierHistory, false);
 });
+
+test("New Session explains a missing default model", async () => {
+  const mux = new MuxClient();
+  mux.call = async () => {
+    throw new MuxCallError("domain", "Domain operation failed: setup_required", {code: "setup_required"});
+  };
+  const controller = new WorkbenchController(mux);
+  try {
+    assert.equal(await controller.createSession("workspace-1"), null);
+    assert.equal(controller.store.getSnapshot().lastError, t("session.setupRequired"));
+  } finally {
+    controller.dispose();
+  }
+});

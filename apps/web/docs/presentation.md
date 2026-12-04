@@ -257,7 +257,10 @@ The primary modifier with slash opens the keyboard shortcut reference.
 Appearance settings opens the same dialog. Its labels and key combinations
 come from the commands registered in the current workbench. The search field
 receives focus on open and filters those commands by label or displayed keys.
-The filter lasts until the dialog closes.
+The filter lasts until the dialog closes. New Session, Add workspace and
+Open settings start unassigned. Users can record their own keys for these
+actions, including when the sidebar is collapsed. If New Session requires a
+default model, the workbench directs the user to model settings.
 Choose a binding to record a replacement or remove it. Reset restores its default.
 The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab

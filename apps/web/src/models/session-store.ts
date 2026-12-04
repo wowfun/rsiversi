@@ -612,9 +612,10 @@ interface ActiveTerminalBinding {
   ansiPending: string;
 }
 
-function terminalErrorMessage(error: unknown): string {
+function sessionErrorMessage(error: unknown): string {
   if (error instanceof MuxCallError && error.kind === "domain") {
     const detail = error.detail as { code?: string; error?: { type?: string; message?: string } } | null;
+    if (detail?.code === "setup_required") return t("session.setupRequired");
     if (detail?.code === "terminal") {
       if (typeof detail.error?.message === "string") return detail.error.message;
       if (typeof detail.error?.type === "string") return detail.error.type;
@@ -1267,7 +1268,7 @@ export class WorkbenchController {
     } catch (err) {
       this.store.setState(s => ({
         ...s,
-        lastError: String(err instanceof Error ? err.message : err),
+        lastError: sessionErrorMessage(err),
       }));
       return null;
     }
@@ -2212,7 +2213,7 @@ export class WorkbenchController {
     } catch (err) {
       this.store.setState(s => ({
         ...s,
-        lastError: terminalErrorMessage(err),
+        lastError: sessionErrorMessage(err),
       }));
       return false;
     }
@@ -2258,7 +2259,7 @@ export class WorkbenchController {
         },
         onError: error => {
           if (this.#terminal === binding) {
-            this.store.setState(s => ({ ...s, lastError: terminalErrorMessage(error) }));
+            this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(error) }));
           }
         },
       },
@@ -2294,7 +2295,7 @@ export class WorkbenchController {
     } catch (err) {
       this.store.setState(s => ({
         ...s,
-        lastError: terminalErrorMessage(err),
+        lastError: sessionErrorMessage(err),
       }));
     }
   }

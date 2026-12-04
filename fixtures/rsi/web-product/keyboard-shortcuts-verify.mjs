@@ -161,7 +161,31 @@ try {
       await dialog.locator('[data-shortcut="search-history"] kbd').filter({hasText:'K'}).waitFor();
       assert.equal(await page.evaluate(() => localStorage.getItem('rsi.shortcut.search-history')),null);
       assert.deepEqual(await readFile(page),overrides);
-      results.push({locale,width,commands,custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners});
+      const navigation = [['open-settings','s'],['add-workspace','a'],['new-session','n']];
+      for (const [id, key] of navigation) {
+        const row = dialog.locator('[data-shortcut="'+id+'"]');
+        assert.equal(await row.textContent({timeout:3000}),unassigned);
+        await row.click();
+        await page.keyboard.press('Control+Alt+'+key);
+        await dialog.locator('[data-reset-shortcut="'+id+'"]').waitFor();
+      }
+      await page.keyboard.press('Escape');
+      await prompt.focus();
+      await page.keyboard.press('Control+Alt+s');
+      await page.locator('[data-settings-tab="models"]:visible').waitFor();
+      await page.keyboard.press('Escape');
+      await prompt.focus();
+      await page.keyboard.press('Control+Alt+a');
+      const picker = page.locator('dialog.rsi-workspace-picker[open]');
+      await picker.locator('input[name="directory"]').fill(service.workspace);
+      await picker.locator('button[type="submit"]').click();
+      await picker.waitFor({state:'detached'});
+      await prompt.focus();
+      await page.keyboard.press('Control+Alt+n');
+      if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
+      const session = await page.locator('.rsi-session-item[aria-current="page"]').getAttribute('data-session-id',{timeout:5000});
+      assert(session);
+      results.push({locale,width,commands,custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session});
     } finally {await context.close();}
   }
   const migration = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});
