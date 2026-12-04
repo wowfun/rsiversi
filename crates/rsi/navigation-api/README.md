@@ -31,7 +31,10 @@ truncate rows. A mark returns one position and reserves 512 bytes of response
 capacity. Polling never opens a Session or starts a peer.
 
 Authenticated callers can read visible Sessions and edit their titles and pins. Only the local operator and the current managed Host browser can change archive membership. Query pages advertise this capability. An archive request with active work returns the running turn, jobs and subagents for confirmation. Explicit stop-and-archive publishes the archive before stopping work. Restoration preserves the title. Titles
-are at most 256 UTF-8 bytes. Search accepts up to 500 UTF-16 code units
+are at most 256 UTF-8 bytes. A listed Session without a user title can show its
+first-prompt label. A complete metadata replacement sets the supplied title
+explicitly. Clearing a title restores the first-prompt label in subsequent
+directory reads. Search accepts up to 500 UTF-16 code units
 without control characters. A query scans at most
 256 indexed activity rows and returns at most 64 matches. Its continuation carries an opaque process-local scan token, the exact query,
 archive/workspace filter, Host generation and metadata revision. The owner keeps

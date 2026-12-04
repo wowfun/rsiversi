@@ -23,7 +23,7 @@ pub use order::{
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionMetadata {
-    /// User-supplied display title, if one has been saved.
+    /// Saved title on writes. Directory reads can supply the first-prompt display title.
     pub title: Option<String>,
     /// Whether normal navigation hides this Session.
     pub archived: bool,
@@ -460,18 +460,10 @@ impl NavigationClient {
     }
 }
 /// Shared title/path/identity search semantics at both sides of the wire.
-pub fn matches_query(
-    query: &str,
-    id: &SessionId,
-    metadata: &SessionMetadata,
-    path: Option<&str>,
-) -> bool {
+pub fn matches_query(query: &str, id: &SessionId, title: Option<&str>, path: Option<&str>) -> bool {
     query.is_empty()
         || id.as_str().to_lowercase().contains(query)
-        || metadata
-            .title
-            .as_ref()
-            .is_some_and(|title| title.to_lowercase().contains(query))
+        || title.is_some_and(|title| title.to_lowercase().contains(query))
         || path.is_some_and(|path| path.to_lowercase().contains(query))
 }
 

@@ -74,6 +74,43 @@ fn terminal_fact(seq: u64, turn: u64) -> SessionFact {
 }
 
 #[tokio::test]
+async fn first_human_label_survives_reopen_and_verification_rejects_an_invented_label() {
+    let root = tempfile::tempdir().unwrap();
+    let session_id = SessionId::new("title").unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    rsi_agent_testkit::append_history_fixture(
+        &store,
+        AppendBatch {
+            session_id: session_id.clone(),
+            expected_seq: 0,
+            header: Some(header("title")),
+            facts: vec![fact(1).into(), terminal_fact(2, 1).into(), fact(3).into()],
+        },
+    )
+    .await
+    .unwrap();
+    drop(store);
+    let store = SqliteStore::open(root.path()).unwrap();
+    assert_eq!(
+        store
+            .session_summary(&session_id)
+            .await
+            .unwrap()
+            .prompt_title
+            .as_deref(),
+        Some("text-1")
+    );
+    drop(store);
+    Connection::open(root.path().join("sessions.sqlite3"))
+        .unwrap()
+        .execute("UPDATE sessions SET prompt_title = 'invented'", [])
+        .unwrap();
+    assert!(
+        matches!(SqliteStore::verify(root.path()), Err(StoreError::Corrupt(message)) if message.contains("prompt title"))
+    );
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // Cold reads and offline audit exercise the same corruption matrix.
 async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata() {
     for (name, closed, mutated) in [

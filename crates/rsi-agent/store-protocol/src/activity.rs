@@ -54,6 +54,8 @@ pub struct StoreActivityCursor {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreActivityRow {
+    /// Short label from the first entered human text, before user overrides.
+    pub prompt_title: Option<String>,
     /// Exact durable identity.
     pub session_id: SessionId,
     /// Immutable execution machine and workspace.

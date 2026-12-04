@@ -136,7 +136,9 @@ try {
   assert.equal(completedReference, 'Review @' + referencePath + ' ');
   await input.fill('');
   await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);
-  await page.locator('.rsi-session-item').getByText('Untitled', {exact:true}).waitFor();
+  const promptTitle = 'This is an isolated GUI';
+  await page.locator('.rsi-session-item').getByText(promptTitle, {exact:true}).waitFor({timeout:10000});
+  await page.getByRole('heading', {level:1,name:promptTitle,exact:true}).waitFor();
   const answer = page.locator('.rsi-entry-assistant').filter({hasText:'LIVE_GUI_VERIFIED'}).last();
   const sessionId = await page.locator('.rsi-session-item').getAttribute('data-session-id');
   const history = await rsiApi(page, protocols.session, 'session', 'history', 8, 'read',
@@ -226,9 +228,10 @@ try {
   const search = page.locator('dialog.rsi-history-search');
   const query = search.getByRole('searchbox');
   const navigation = await rsiApi(page, protocols.navigation, 'navigation', 'query', 5, 'read', {
-    filter:{archived:false, workspace:{kind:'all'}, query:''}, after:null,
+    filter:{archived:false, workspace:{kind:'all'}, query:promptTitle}, after:null,
   });
   assert.equal(navigation.status,200,navigation.rawText);
+  assert(navigation.body.entries.some(entry => entry.session === target.session_id && entry.metadata.title === promptTitle));
   const pinnedTitle = 'Release verification notes';
   const pin = await rsiApi(page, protocols.navigation, 'navigation', 'replace', 4, 'mutation', {
     session:target.session_id, expected_revision:navigation.body.metadata_revision,

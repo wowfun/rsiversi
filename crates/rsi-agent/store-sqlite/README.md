@@ -47,7 +47,7 @@ Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory
 without a Store is rejected.
 
-Schema 65 uses a hybrid durable layout combining concatenated checksummed
+Schema 66 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints
 (`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`) and a slim `512 B`-page
@@ -234,6 +234,9 @@ They share the ordinary Header decoder and integrity checks, without one extra
 query per result or decoding an unbounded JSON value. The decoder retains the
 already selected activity time and Fact/control watermarks in each returned row;
 the Header and these scalars describe that same SQLite snapshot.
+The first human text label is projected in the Fact append transaction. Once
+present, later appends skip label extraction. Recent listings and activity
+queries read the bounded label alongside their other metadata.
 
 Both append paths enforce unique Session/Turn/effect/role coordinates for
 ModelIntent, ModelStarted and ModelAttemptSettled across the open Turn's facts

@@ -82,6 +82,7 @@ async fn filtered_recent(
         .unwrap();
     assert_eq!(recent.sessions[0].header.session_id(), b);
     assert_eq!(recent.sessions[0].last_activity_ms, 21);
+    assert_eq!(recent.sessions[0].prompt_title.as_deref(), Some("input"));
     assert_eq!(recent.sessions[0].durable_fact_seq, 1);
     assert_eq!(recent.sessions[0].durable_control_seq, 0);
     assert!(recent.has_more);

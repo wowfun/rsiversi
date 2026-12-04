@@ -98,7 +98,7 @@ impl SqliteStore {
             let result = {
                 let values = (0..sessions.len()).map(|index| format!("({index},?{})", index + 1)).collect::<Vec<_>>().join(",");
                 let sql = format!("WITH requested(ordinal, id) AS (VALUES {values})
-                    SELECT sessions.session_id, sessions.coordinates_key, sessions.created_at_ms, sessions.last_activity_ms, sessions.durable_seq, sessions.control_seq, sessions.directory_control_seq, sessions.working_directory
+                    SELECT sessions.session_id, sessions.coordinates_key, sessions.created_at_ms, sessions.last_activity_ms, sessions.durable_seq, sessions.control_seq, sessions.directory_control_seq, sessions.working_directory, sessions.prompt_title
                     FROM requested LEFT JOIN sessions ON sessions.session_id = requested.id AND NOT EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=requested.id) ORDER BY requested.ordinal");
                 let mut statement = transaction.prepare(&sql).map_err(sql_error)?;
                 let mut rows = statement.query(rusqlite::params_from_iter(sessions.iter().map(SessionId::as_str))).map_err(sql_error)?;
@@ -273,6 +273,12 @@ fn activity_row(row: &rusqlite::Row<'_>) -> Result<StoreActivityRow> {
         .map_err(sql_error)?,
     )?;
     Ok(StoreActivityRow {
+        prompt_title: super::optional_text(
+            row,
+            8,
+            rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES,
+        )
+        .map_err(sql_error)?,
         session_id: SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
         coordinates,
@@ -314,7 +320,7 @@ pub(super) fn ordered_query(
         ordering,
         Ordering::Activity | Ordering::ActivityWithoutFacts
     ) {
-        ", durable_seq, control_seq, directory_control_seq, working_directory"
+        ", durable_seq, control_seq, directory_control_seq, working_directory, prompt_title"
     } else {
         ""
     };
@@ -415,13 +421,14 @@ mod tests {
     #[test]
     fn activity_directory_uses_the_same_control_cut_as_the_original_workspace() {
         let connection = Connection::open_in_memory().unwrap();
-        let mut statement = connection.prepare("SELECT 'one', '{\"location\":{\"kind\":\"local\"},\"path\":\"/original\"}', 1, 2, 1, 5, ?1, ?2").unwrap();
+        let mut statement = connection.prepare("SELECT 'one', '{\"location\":{\"kind\":\"local\"},\"path\":\"/original\"}', 1, 2, 1, 5, ?1, ?2, 'Discuss costs'").unwrap();
         let mut read = |seq: i64, path: Option<&str>| {
             let mut rows = statement.query(params![seq, path]).unwrap();
             activity_row(rows.next().unwrap().unwrap())
         };
         let row = read(3, Some("/moved/文档")).unwrap();
         assert_eq!(row.coordinates.path(), "/original");
+        assert_eq!(row.prompt_title.as_deref(), Some("Discuss costs"));
         let change = row.working_directory.unwrap();
         assert_eq!(change.coordinates.path(), "/moved/文档");
         assert_eq!(change.seq.get(), 3);
@@ -438,7 +445,7 @@ mod tests {
     #[test]
     fn maximum_location_union_preserves_all_rows_across_continuation_pages() {
         let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE session_tombstones(session_id TEXT PRIMARY KEY); CREATE TABLE sessions(session_id TEXT PRIMARY KEY, coordinates_key TEXT, created_at_ms INTEGER, last_activity_ms INTEGER, durable_seq INTEGER, control_seq INTEGER, directory_control_seq INTEGER, working_directory TEXT);").unwrap();
+        connection.execute_batch("CREATE TABLE session_tombstones(session_id TEXT PRIMARY KEY); CREATE TABLE sessions(session_id TEXT PRIMARY KEY, coordinates_key TEXT, created_at_ms INTEGER, last_activity_ms INTEGER, durable_seq INTEGER, control_seq INTEGER, directory_control_seq INTEGER, working_directory TEXT, prompt_title TEXT);").unwrap();
         let mut locations = std::collections::BTreeSet::from([
             rsi_agent_session_protocol::ExecutionLocation::Local,
         ]);
@@ -457,7 +464,7 @@ mod tests {
             .unwrap();
             connection
                 .execute(
-                    "INSERT INTO sessions VALUES(?1,?2,?3,?3,0,0,0,NULL)",
+                    "INSERT INTO sessions VALUES(?1,?2,?3,?3,0,0,0,NULL,NULL)",
                     params![
                         format!("session-{index:03}"),
                         key,
@@ -511,7 +518,7 @@ mod tests {
     #[test]
     fn selected_location_pages_bound_physical_sort_work_before_merging() {
         let mut connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE session_tombstones(session_id TEXT PRIMARY KEY); CREATE TABLE sessions(session_id TEXT PRIMARY KEY, coordinates_key TEXT, created_at_ms INTEGER, last_activity_ms INTEGER, durable_seq INTEGER, control_seq INTEGER, directory_control_seq INTEGER, working_directory TEXT);").unwrap();
+        connection.execute_batch("CREATE TABLE session_tombstones(session_id TEXT PRIMARY KEY); CREATE TABLE sessions(session_id TEXT PRIMARY KEY, coordinates_key TEXT, created_at_ms INTEGER, last_activity_ms INTEGER, durable_seq INTEGER, control_seq INTEGER, directory_control_seq INTEGER, working_directory TEXT, prompt_title TEXT);").unwrap();
         for (name, sql) in crate::EXPECTED_INDEXES {
             if matches!(
                 name,
@@ -532,7 +539,7 @@ mod tests {
         let transaction = connection.transaction().unwrap();
         {
             let mut insert = transaction
-                .prepare("INSERT INTO sessions VALUES(?1,?2,?3,?3,0,0,0,NULL)")
+                .prepare("INSERT INTO sessions VALUES(?1,?2,?3,?3,0,0,0,NULL,NULL)")
                 .unwrap();
             for (index, location) in locations.iter().enumerate() {
                 let key = coordinates_key(

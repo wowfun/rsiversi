@@ -38,7 +38,9 @@ pub use references::{
     control_references, fact_references, header_references, native_control_references,
 };
 mod domain;
+mod prompt_title;
 pub use activity::*;
+pub use prompt_title::{MAXIMUM_PROMPT_TITLE_BYTES, prompt_title};
 mod queue;
 pub use queue::{validate_queue_successor, validate_queue_suffix, validate_queue_withdrawal};
 mod program;
@@ -89,7 +91,7 @@ pub fn validate_feedback_append(
 }
 
 /// Exact `SQLite` and in-memory Store schema version.
-pub const AGENT_STORE_SCHEMA_VERSION: u32 = 65;
+pub const AGENT_STORE_SCHEMA_VERSION: u32 = 66;
 /// Maximum Facts in one atomic append.
 pub const MAXIMUM_STORE_BATCH_FACTS: usize = 512;
 /// Maximum encoded bytes in one atomic append.
@@ -1878,6 +1880,8 @@ pub struct StoreRecentSessionCursor {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreRecentSession {
+    /// Short label from the first entered human text, before user overrides.
+    pub prompt_title: Option<String>,
     /// Latest working-directory control observed in the same snapshot as the Header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<WorkingDirectoryChange>,

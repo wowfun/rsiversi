@@ -50,6 +50,14 @@ Fact/control watermarks from one metadata snapshot. It returns the same
 `StoreRecentSession` value used by recent listings, without loading transcript
 or creating runtime activity. A missing or retired Session is not found.
 
+Recent and activity rows include a short label from the first local human text
+to enter the conversation. A direct user Turn or a claimed Human text block
+qualifies. Attachments, pending or withdrawn messages, and other sources do
+not supply text. The label joins text blocks with spaces, strips terminal
+escapes and invisible directional controls, normalizes whitespace and keeps
+up to five words and 40 UTF-8 bytes at a character boundary. Empty results
+leave the next eligible input available. Later turns cannot overwrite it.
+
 `session_access` projects the location, protection scope and before-first-Turn
 state for 1–256 distinct identities at one metadata snapshot. Retired and
 missing identities retain individual not-found slots in caller order.

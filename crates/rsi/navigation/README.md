@@ -102,6 +102,10 @@ Activity changes do not invalidate continuation. The page carries the newest
 activity key from the same Store snapshot so clients can offer an explicit refresh.
 It is absent when the newest indexed identity cannot be authorized, even on a
 nonempty page; omission never exposes that hidden identity.
+Authorized directory entries, pins and workspace catalogs use the saved user
+title when present, otherwise the Store's first human text label. Clearing a
+user title restores the automatic label. Publishing the label uses the same
+Session visibility and protection grants as publishing its directory entry.
 Workspace grouping resolves exact registered identities without filesystem access
 or registration side effects. Each page, pin list or exact-summary request shares
 one lookup per distinct coordinate, with at most four lookups in flight. Results

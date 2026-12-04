@@ -28,7 +28,12 @@ pub(super) fn entry(
         || activity < created
         || !filter.matches_archive(value.metadata.archived)
         || !filter.workspace.matches(value.workspace.as_ref())
-        || !matches_query(query, &value.session, &value.metadata, Some(&value.path))
+        || !matches_query(
+            query,
+            &value.session,
+            value.metadata.title.as_deref(),
+            Some(&value.path),
+        )
     {
         return Err(ApiError::Invalid("invalid navigation match".into()));
     }
@@ -117,7 +122,7 @@ pub(super) fn pins(page: &PinnedPage, filter: &NavigationFilter) -> Result<()> {
                 if !filter.matches_archive(metadata.archived)
                     || filter.workspace != WorkspaceFilter::All
                     || missing.is_some_and(|previous| session >= previous)
-                    || !matches_query(&query, session, metadata, None)
+                    || !matches_query(&query, session, metadata.title.as_deref(), None)
                 {
                     return Err(ApiError::Invalid("invalid missing pinned match".into()));
                 }

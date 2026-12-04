@@ -465,7 +465,7 @@ impl Navigation {
                 && matches_query(
                     &query,
                     &row.session_id,
-                    metadata,
+                    metadata.title.as_deref().or(row.prompt_title.as_deref()),
                     Some(row.coordinates.path()),
                 ))
             .then_some(((index, row, metadata), Some(&row.coordinates)))
@@ -642,7 +642,15 @@ impl Navigation {
                             None if include_missing => None,
                             _ => return false,
                         };
-                        matches_query(&query, id, metadata, path)
+                        matches_query(
+                            &query,
+                            id,
+                            metadata
+                                .title
+                                .as_deref()
+                                .or_else(|| row.as_ref()?.prompt_title.as_deref()),
+                            path,
+                        )
                     })
                     .collect::<Vec<_>>();
                 ids.clear();
@@ -1326,7 +1334,14 @@ fn navigation_entry(
             .as_ref()
             .map(|change| change.coordinates.path().into()),
         workspace,
-        metadata: metadata.clone(),
+        metadata: SessionMetadata {
+            title: metadata
+                .title
+                .as_ref()
+                .or(row.prompt_title.as_ref())
+                .cloned(),
+            ..*metadata
+        },
     }
 }
 

@@ -226,6 +226,7 @@ fn admit_atomic_session_state(
             let header_json = insert_session(transaction, header, references)?;
             Ok(SessionLogState {
                 header_json,
+                needs_prompt_title: true,
                 durable_seq: 0,
                 control_seq: 0,
                 fact_prefix_sha256: hex::encode(EMPTY_FACT_PREFIX_DIGEST),
@@ -277,6 +278,7 @@ pub(super) fn apply_atomic_sqlite_append(
     let mut seen_unopened_effects = BTreeSet::new();
     let mut pending_facts = Vec::with_capacity(suffix.len());
 
+    let mut prompt_title = None;
     for item in suffix {
         let materialized;
         let (fact, acceptance) = match item {
@@ -327,6 +329,9 @@ pub(super) fn apply_atomic_sqlite_append(
             &mut state.index,
             fact,
         )?;
+        if state.needs_prompt_title && prompt_title.is_none() {
+            prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
+        }
         references.fact(fact)?;
 
         let (body, next_digest) =
@@ -531,7 +536,8 @@ pub(super) fn apply_atomic_sqlite_append(
                  working_directory = COALESCE(?9, working_directory),
                  log_bytes = ?10,
                  session_index = ?11,
-                 tail_frame = ?12
+                 tail_frame = ?12,
+                 prompt_title = COALESCE(?13, prompt_title)
              WHERE session_id = ?4 AND durable_seq = ?5 AND control_seq = ?6",
             params![
                 sqlite_u64("durable sequence", durable_fact_seq)?,
@@ -546,6 +552,7 @@ pub(super) fn apply_atomic_sqlite_append(
                 sqlite_u64("session log bytes", state.log_bytes)?,
                 encoded_index,
                 state.tail_frame,
+                prompt_title,
             ],
         )
         .map_err(sql_error)?;
@@ -1862,6 +1869,7 @@ pub(super) fn append_facts(
     let mut seen_unopened_effects = BTreeSet::new();
     let mut records = Vec::with_capacity(batch.facts.len());
 
+    let mut prompt_title = None;
     for fact in &batch.facts {
         validate_and_record_model_effect_and_intent(
             transaction,
@@ -1876,6 +1884,9 @@ pub(super) fn append_facts(
             &mut state.index,
             fact,
         )?;
+        if state.needs_prompt_title && prompt_title.is_none() {
+            prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
+        }
         references.fact(fact)?;
         let (json, next) =
             rsi_agent_session_protocol::encode_fact_with_prefix_digest(fact_prefix_digest, fact)
@@ -1913,7 +1924,8 @@ pub(super) fn append_facts(
                  fact_prefix_sha256 = ?2,
                  log_bytes = ?5,
                  session_index = ?6,
-                 tail_frame = ?7
+                 tail_frame = ?7,
+                 prompt_title = COALESCE(?8, prompt_title)
              WHERE session_id = ?3 AND durable_seq = ?4",
             params![
                 sqlite_u64("durable sequence", durable_seq)?,
@@ -1923,6 +1935,7 @@ pub(super) fn append_facts(
                 sqlite_u64("session log bytes", state.log_bytes)?,
                 encoded_index,
                 state.tail_frame,
+                prompt_title,
             ],
         )
         .map_err(sql_error)?;

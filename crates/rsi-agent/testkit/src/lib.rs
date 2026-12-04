@@ -77,6 +77,7 @@ struct MemoryState {
 
 #[derive(Clone, Debug)]
 struct MemorySession {
+    prompt_title: Option<String>,
     working_directory: Option<rsi_agent_store_protocol::WorkingDirectoryChange>,
     inbox_paused: bool,
     model_coordinates: BTreeSet<(TurnId, rsi_agent_session_protocol::EffectId, String)>,

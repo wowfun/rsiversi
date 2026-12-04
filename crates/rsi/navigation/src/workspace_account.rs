@@ -204,7 +204,10 @@ impl Navigation {
                     archived: metadata.is_some_and(|row| row.archived),
                     pinned: metadata.is_some_and(|row| row.pinned),
                     partition_revision: metadata.and_then(|row| row.partition_revision),
-                    title: metadata.and_then(|row| row.metadata.title.clone()),
+                    title: metadata
+                        .and_then(|row| row.metadata.title.as_ref())
+                        .or(session.prompt_title.as_ref())
+                        .cloned(),
                 }
             })
             .collect();

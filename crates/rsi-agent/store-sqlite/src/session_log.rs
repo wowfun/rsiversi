@@ -1,6 +1,6 @@
 //! Per-session concatenated checksummed Zstandard `.log.zst` streams, `.ckpt.zst`
 //! checkpoints, rollback/crash intent reconciliation, and compressed `SessionIndex`
-//! projections for Schema 65.
+//! projections.
 
 use super::session_index_pages::PagedIndexCache;
 use super::{
@@ -1304,6 +1304,7 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
 #[derive(Clone, Debug)]
 pub(super) struct SessionLogState {
     pub header_json: String,
+    pub needs_prompt_title: bool,
     pub durable_seq: u64,
     pub control_seq: u64,
     pub fact_prefix_sha256: String,
@@ -1338,7 +1339,7 @@ fn load_session_log_state_inner(
                 log_bytes,
                 CASE WHEN octet_length(session_index) <= ?3 THEN session_index END,
                 tail_frame IS NOT NULL,
-                CASE WHEN tail_frame IS NOT NULL AND octet_length(tail_frame) <= ?4 THEN tail_frame END
+                CASE WHEN tail_frame IS NOT NULL AND octet_length(tail_frame) <= ?4 THEN tail_frame END, prompt_title IS NULL
          FROM sessions
          WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)"
     } else {
@@ -1348,7 +1349,7 @@ fn load_session_log_state_inner(
                 log_bytes,
                 CASE WHEN octet_length(session_index) <= ?3 THEN session_index END,
                 tail_frame IS NOT NULL,
-                CASE WHEN tail_frame IS NOT NULL AND octet_length(tail_frame) <= ?4 THEN tail_frame END
+                CASE WHEN tail_frame IS NOT NULL AND octet_length(tail_frame) <= ?4 THEN tail_frame END, prompt_title IS NULL
          FROM sessions
          WHERE session_id = ?1"
     };
@@ -1377,6 +1378,7 @@ fn load_session_log_state_inner(
                     index,
                     row.get::<_, bool>(6)?,
                     row.get::<_, Option<Vec<u8>>>(7)?,
+                    row.get::<_, bool>(8)?,
                 ))
             },
         )
@@ -1403,6 +1405,7 @@ fn load_session_log_state_inner(
     validate_tail_meta(&index.tail, tail_frame.as_deref())?;
     Ok(SessionLogState {
         header_json,
+        needs_prompt_title: row.8,
         durable_seq,
         control_seq,
         fact_prefix_sha256,

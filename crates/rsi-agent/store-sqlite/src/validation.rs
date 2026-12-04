@@ -259,11 +259,12 @@ pub(super) fn header_projection() -> String {
          CASE WHEN length(CAST(header_json AS BLOB)) <= {MAXIMUM_SESSION_HEADER_BYTES}
               THEN header_json END,
          control_seq, coordinates_key, last_activity_ms, directory_control_seq,
-         working_directory"
+         working_directory, prompt_title"
     )
 }
 
 pub(super) struct HeaderRow {
+    prompt_title: Option<String>,
     directory_control_seq: i64,
     working_directory: Option<String>,
     created_at_ms: i64,
@@ -280,6 +281,11 @@ pub(super) fn read_header_projection(
     offset: usize,
 ) -> rusqlite::Result<HeaderRow> {
     Ok(HeaderRow {
+        prompt_title: optional_text(
+            row,
+            offset + 9,
+            rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES,
+        )?,
         directory_control_seq: row.get(offset + 7)?,
         working_directory: optional_text(
             row,
@@ -346,6 +352,7 @@ pub(super) fn decode_header_projection(
     row: HeaderRow,
 ) -> Result<StoreRecentSession> {
     let HeaderRow {
+        prompt_title,
         directory_control_seq,
         working_directory,
         created_at_ms,
@@ -382,6 +389,7 @@ pub(super) fn decode_header_projection(
         ));
     }
     Ok(StoreRecentSession {
+        prompt_title,
         working_directory: indexed_working_directory(
             header.coordinates(),
             control_seq,
@@ -1393,11 +1401,17 @@ pub(super) fn validate_canonical_fact_prefix(
         &state.index.segments,
     )?;
 
-    let (ckpt_gen, ckpt_encoded_bytes) = connection
+    let (ckpt_gen, ckpt_encoded_bytes, indexed_title) = connection
         .query_row(
-            "SELECT ckpt_gen, ckpt_encoded_bytes FROM sessions WHERE session_id = ?1",
+            "SELECT ckpt_gen, ckpt_encoded_bytes, prompt_title FROM sessions WHERE session_id = ?1",
             [session_id.as_str()],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    optional_text(row, 2, rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES)?,
+                ))
+            },
         )
         .map_err(sql_error)?;
     let ckpt_gen = decode_u64("checkpoint generation", ckpt_gen)?;
@@ -1423,6 +1437,7 @@ pub(super) fn validate_canonical_fact_prefix(
     }
 
     let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
+    let mut prompt_title = None;
     let mut digest = EMPTY_FACT_PREFIX_DIGEST;
     let mut next_sequence = 1_u64;
     let mut previous_command = None;
@@ -1520,6 +1535,9 @@ pub(super) fn validate_canonical_fact_prefix(
             _ => None,
         };
         observer.fact(session_id, &fact)?;
+        if prompt_title.is_none() {
+            prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
+        }
         activity.observe_fact(&fact);
         digest = advance_fact_prefix_digest(digest, &fact).map_err(|error| {
             StoreError::Corrupt(format!("stored session Fact is invalid: {error}"))
@@ -1568,6 +1586,11 @@ pub(super) fn validate_canonical_fact_prefix(
     if hex::encode(digest) != state.fact_prefix_sha256 {
         return Err(StoreError::Corrupt(
             "Fact-prefix digest differs from the canonical Fact stream".into(),
+        ));
+    }
+    if indexed_title != prompt_title {
+        return Err(StoreError::Corrupt(
+            "prompt title differs from the canonical Fact stream".into(),
         ));
     }
     Ok(activity.latest())

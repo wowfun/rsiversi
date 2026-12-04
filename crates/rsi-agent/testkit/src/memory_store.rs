@@ -20,9 +20,16 @@ use rsi_agent_session_protocol::SessionFactBody;
 use rsi_agent_store_protocol::MailboxRead;
 use rsi_agent_store_protocol::admit_page_record;
 
+fn first_prompt_title(facts: &[Arc<SessionFact>]) -> Option<String> {
+    facts
+        .iter()
+        .find_map(|fact| rsi_agent_store_protocol::prompt_title(fact.body()))
+}
+
 impl MemorySession {
     fn blank(header: SessionHeader) -> Self {
         Self {
+            prompt_title: None,
             last_activity_ms: header.created_at_ms(),
             header,
             inbox_paused: false,
@@ -195,6 +202,7 @@ impl SessionStore for MemoryStore {
                     .sessions
                     .get(id)
                     .map(|session| rsi_agent_store_protocol::StoreActivityRow {
+                        prompt_title: session.prompt_title.clone(),
                         working_directory: session.working_directory.clone(),
                         session_id: id.clone(),
                         coordinates: session.header.coordinates().clone(),
@@ -255,6 +263,7 @@ impl SessionStore for MemoryStore {
             .map(|(time, id)| {
                 let session = &state.sessions[id];
                 StoreActivityRow {
+                    prompt_title: session.prompt_title.clone(),
                     working_directory: session.working_directory.clone(),
                     session_id: id.clone(),
                     coordinates: session.header.coordinates().clone(),
@@ -673,6 +682,9 @@ impl SessionStore for MemoryStore {
             let previous = session.last_activity_ms;
             session.last_activity_ms = previous.max(activity);
             session.model_coordinates.extend(model_coordinates);
+            if session.prompt_title.is_none() {
+                session.prompt_title = first_prompt_title(&batch.facts);
+            }
             session.facts.extend(batch.facts);
             session.turns.extend(turn_updates);
             session.fact_prefix_digest = fact_prefix_digest;
@@ -707,6 +719,7 @@ impl SessionStore for MemoryStore {
             state.sessions.insert(
                 batch.session_id.clone(),
                 MemorySession {
+                    prompt_title: first_prompt_title(&batch.facts),
                     last_activity_ms: activity,
                     model_coordinates,
                     facts: batch.facts,
@@ -841,6 +854,7 @@ impl SessionStore for MemoryStore {
             .sessions
             .get(session_id)
             .map(|session| StoreRecentSession {
+                prompt_title: session.prompt_title.clone(),
                 working_directory: session.working_directory.clone(),
                 header: session.header.clone(),
                 last_activity_ms: session.last_activity_ms,
@@ -1586,6 +1600,7 @@ impl SessionStore for MemoryStore {
                     .get(session_id)
                     .expect("recent index references its Session");
                 StoreRecentSession {
+                    prompt_title: session.prompt_title.clone(),
                     working_directory: session.working_directory.clone(),
                     header: session.header.clone(),
                     last_activity_ms: session.last_activity_ms,
@@ -2476,6 +2491,9 @@ fn apply_atomic_memory_append(
         let model_coordinates = index_model_coordinates(&session.model_coordinates, &append.facts)?;
         session.last_activity_ms = session.last_activity_ms.max(activity);
         session.model_coordinates.extend(model_coordinates);
+        if session.prompt_title.is_none() {
+            session.prompt_title = first_prompt_title(&append.facts);
+        }
         session.facts.extend(append.facts);
         session.turns.extend(turn_updates);
         session.fact_prefix_digest = fact_digest;
@@ -2504,6 +2522,7 @@ fn apply_atomic_memory_append(
         state.sessions.insert(
             session_id.clone(),
             MemorySession {
+                prompt_title: first_prompt_title(&append.facts),
                 last_activity_ms: activity,
                 model_coordinates,
                 control_fact_cursors: vec![

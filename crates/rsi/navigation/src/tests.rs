@@ -708,6 +708,55 @@ async fn workspace_lookup_prefetch_is_bounded_ordered_shared_and_lazy() {
     assert!(workspaces.calls.load(SeqCst) <= 4);
 }
 #[tokio::test]
+async fn directory_search_uses_first_prompt_until_a_manual_title_is_set() {
+    let owner = owner().await;
+    let search = |query: &str| {
+        owner
+            .query(
+                &CallOrigin::Local,
+                NavigationFilter {
+                    query: query.into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+    };
+    let first = search("input").await.unwrap();
+    let row = &first.entries[0];
+    assert_eq!(row.metadata.title.as_deref(), Some("input"));
+    let id = row.session.clone();
+    owner
+        .set_title(CallOrigin::Local, id.clone(), Some("Manual label".into()))
+        .unwrap()
+        .await
+        .unwrap();
+    let manual = search("Manual label").await.unwrap();
+    assert_eq!(manual.entries[0].session, id);
+    assert!(
+        !search("input")
+            .await
+            .unwrap()
+            .entries
+            .iter()
+            .any(|row| row.session == id)
+    );
+    owner
+        .set_title(CallOrigin::Local, id.clone(), None)
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(
+        search("input")
+            .await
+            .unwrap()
+            .entries
+            .iter()
+            .any(|row| row.session == id && row.metadata.title.as_deref() == Some("input"))
+    );
+}
+
+#[tokio::test]
 async fn empty_search_page_advances_last_scanned_position_and_fences_query_and_epochs() {
     let owner = owner().await;
     let filter = NavigationFilter {
