@@ -365,8 +365,11 @@ const mockMux = {
     if (path.includes("settings/set_fields/1")) {
       return { scope_id: "f".repeat(32), revision: 4, value: req.fields };
     }
-    if (path.includes("session/commands/2")) {
-      return { body: { revision: { kind: "durable", control_seq: 5 }, commands: [] } };
+    if (path.includes("session/model-selection/1")) {
+      return { body: {
+        revision: { kind: "durable", control_seq: 5 },
+        current_model: {selection:{model:{deployment:"deepseek-prod",model:"deepseek-reasoner"},reasoning_effort:"high"},availability:{status:"unavailable",reason:"offline"}},
+      } };
     }
     if (path.includes("session/select-model/1")) {
       return { ok: true };

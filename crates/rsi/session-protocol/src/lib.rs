@@ -35,7 +35,9 @@ pub use lifecycle::{SessionClosing, SessionEpoch, SessionLifecycle, SessionLifec
 pub mod terminal;
 pub use evidence::{EvidencePage, EvidencePageContent, EvidenceRead, ToolComparison};
 mod model_selection;
-pub use model_selection::{ModelAvailability, ModelSelectionRead, SelectSessionModel};
+pub use model_selection::{
+    ModelAvailability, ModelSelectionRead, SelectSessionModel, SessionModelView,
+};
 pub use reads::{
     SessionReadContract, SessionReadFence, SessionReadLease, SessionReadTarget, SessionReads,
     SessionTarget,
@@ -1005,6 +1007,8 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
     ) -> Result<rsi_agent_session_protocol::SessionCommandReceipt> {
         self.execute_command(request.invocation()?).await
     }
+    /// Reads the model picker's current choice and corresponding edit predecessor.
+    async fn model_selection(&self) -> Result<SessionModelView>;
     /// Queries the original compact receipt in the current draft lease or durable Session.
     async fn command_status(
         &self,

@@ -219,6 +219,9 @@ The `execute-command` and `compact` mutations preserve the original credential
 for Host owner admission. Catalog and receipt reads accept the usual Session
 caller. The authenticated `select-model` mutation accepts an exact model
 selection, predecessor and request ID and returns its canonical command receipt.
+The authenticated `model-selection/1` read returns the selection, route
+availability and command predecessor for the addressed Session. The selector
+can show and edit that model with one read.
 
 `goal-control` v2 preserves the original credential for the Session to authorize
 its action. It is an owned Data mutation carrying the immutable Goal request and

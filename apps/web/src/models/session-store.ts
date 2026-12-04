@@ -290,7 +290,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/46";
+export const SESSION_API = "rsi-session-api/47";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/8";
@@ -2328,36 +2328,19 @@ export class WorkbenchController {
     const edit = this.#modelEdit;
     const target = { session_id: sessionId, header_key: headerKey };
     try {
-      const [metricsRes, commandsRes] = await Promise.all([
-        this.mux
-          .call<{ body?: Record<string, unknown> }>(
-            `/api/v2/${SESSION_API}/session/metrics/1/read`,
-            { target, input: null },
-          )
-          .catch(() => null),
-        this.mux
-          .call<{ body?: { revision?: CommandRevisionWire } }>(
-            `/api/v2/${SESSION_API}/session/commands/2/read`,
-            { target, input: null },
-          )
-          .catch(() => null),
-      ]);
+      const { body } = await this.mux.call<{ body: {
+        revision: CommandRevisionWire;
+        current_model: {
+          selection: ModelSelectionWire;
+          availability:
+            | { status: "available"; description: LanguageModelDescriptionWire }
+            | { status: "unavailable"; reason: string };
+        };
+      } }>(`/api/v2/${SESSION_API}/session/model-selection/1/read`, { target, input: null });
       if (expectedSeq !== this.#selectionSeq || edit !== this.#modelEdit) return;
-
-      const metricsBody = (metricsRes?.body ?? metricsRes ?? {}) as Record<string, unknown>;
-      const currentModel = (metricsBody.current_model ?? null) as {
-        selection?: ModelSelectionWire;
-        availability?:
-          | { status: "available"; description?: LanguageModelDescriptionWire }
-          | { status: "unavailable"; reason?: string };
-      } | null;
-
-      if (
-        this.setup.store.getSnapshot().configuredModels === catalog &&
-        currentModel?.availability?.status === "available" &&
-        currentModel.availability.description?.model
-      ) {
-        const desc = currentModel.availability.description;
+      const { selection, availability } = body.current_model;
+      if (this.setup.store.getSnapshot().configuredModels === catalog && availability.status === "available") {
+        const desc = availability.description;
         this.setup.store.setState(s => ({
           ...s,
           descriptionsByRoute: {
@@ -2367,20 +2350,14 @@ export class WorkbenchController {
         }));
       }
 
-      const cmdBody = (commandsRes?.body ?? commandsRes ?? {}) as {
-        revision?: CommandRevisionWire;
-      };
       this.store.setState(s => ({
         ...s,
-        sessionModelSelection: currentModel?.selection ?? s.sessionModelSelection,
-        sessionModelUnavailableReason:
-          currentModel?.availability?.status === "unavailable"
-            ? String(currentModel.availability.reason ?? "Selected route is unavailable")
-            : null,
-        sessionCommandRevision: cmdBody.revision ?? s.sessionCommandRevision,
+        sessionModelSelection: selection,
+        sessionModelUnavailableReason: availability.status === "unavailable" ? availability.reason : null,
+        sessionCommandRevision: body.revision,
       }));
     } catch {
-      // Optional read surface when running against minimal mock harnesses.
+      // Keep the last confirmed selection if its refresh is interrupted.
     }
   }
 

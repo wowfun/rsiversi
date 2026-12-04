@@ -233,7 +233,10 @@ durable handles obtain Kernel-issued command authority only for that operation.
 The Host owner executes catalogued slash commands and manual compaction in
 drafts and published Sessions. Paired devices can discover the command catalog
 and read existing receipts. Model selection has a separate typed request that
-uses the model contribution's canonical command receipt. Goal controls and
+uses the model contribution's canonical command receipt. A picker read pairs
+the selection with its predecessor from the same draft or durable snapshot.
+It describes the route's current availability independently of usage history.
+Goal controls and
 other dedicated operations retain their own authority.
 
 A trusted application acting for the Host owner can request a summary of a

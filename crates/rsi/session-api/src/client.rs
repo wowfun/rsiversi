@@ -932,6 +932,16 @@ impl SessionHandle for Handle {
         self.execute_checked_command(&invocation, Operation::ExecuteCommand, &invocation)
             .await
     }
+    async fn model_selection(
+        &self,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::SessionModelView> {
+        let view: rsi_session_protocol::SessionModelView =
+            self.call(Operation::ModelSelection, &()).await?;
+        view.current_model
+            .validate()
+            .map_err(|_| malformed(Operation::ModelSelection))?;
+        Ok(view)
+    }
     async fn select_model(
         &self,
         request: rsi_session_protocol::SelectSessionModel,

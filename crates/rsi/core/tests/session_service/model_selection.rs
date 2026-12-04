@@ -370,6 +370,16 @@ async fn default_effort_is_described_and_changed_capacity_invalidates_context_af
         .await
         .unwrap();
     let draft = handle.metrics().await.unwrap();
+    let picker = handle.model_selection().await.unwrap();
+    assert_eq!(picker.revision, handle.commands().await.unwrap().revision());
+    assert!(matches!(
+        picker.revision,
+        rsi_agent_session_protocol::CommandRevision::Draft { .. }
+    ));
+    assert_eq!(
+        picker.current_model.selection,
+        draft.current_model.selection
+    );
     draft.validate().unwrap();
     assert_eq!(
         draft.current_model.effective_effort().unwrap().as_str(),
@@ -379,6 +389,16 @@ async fn default_effort_is_described_and_changed_capacity_invalidates_context_af
     assert!(draft.current_model.selection.reasoning_effort.is_none());
     run_message_to_terminal(&handle, "first-capacity").await;
     let first = handle.metrics().await.unwrap();
+    let picker = handle.model_selection().await.unwrap();
+    assert_eq!(picker.revision, handle.commands().await.unwrap().revision());
+    assert!(matches!(
+        picker.revision,
+        rsi_agent_session_protocol::CommandRevision::Durable { .. }
+    ));
+    assert_eq!(
+        picker.current_model.selection,
+        first.current_model.selection
+    );
     let old_description = first
         .summary
         .last_context

@@ -179,6 +179,25 @@ async fn execution_rejects_wrong_identity_digest_and_successor_without_replaying
 }
 
 #[tokio::test]
+async fn model_picker_returns_the_selected_route_at_its_revision_and_rejects_invalid_availability()
+{
+    let (remote, _, handle) = fixture().await;
+    let selection = rsi_agent_session_protocol::ModelSelection::baseline(header().settings());
+    let revision = CommandRevision::Draft { revision: 7 };
+    let mut reply = json!({
+        "revision": revision,
+        "current_model": { "selection": selection, "availability": { "status": "unavailable", "reason": "offline" } },
+    });
+    remote.reply(&envelope(reply.clone()));
+    let view = handle.model_selection().await.unwrap();
+    assert_eq!(view.revision, revision);
+    assert_eq!(view.current_model.selection, selection);
+    reply["current_model"]["availability"]["reason"] = json!("");
+    remote.reply(&envelope(reply));
+    assert!(handle.model_selection().await.is_err());
+}
+
+#[tokio::test]
 async fn draft_model_selection_cannot_publish_the_first_turn() {
     let (remote, _, handle) = fixture().await;
     let request = rsi_session_protocol::SelectSessionModel {

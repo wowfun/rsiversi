@@ -68,6 +68,7 @@ pub enum Operation {
     ExecuteCommand,
     /// Change a Session model through its independent picker.
     SelectModel,
+    ModelSelection,
     MessageFeedback,
     ChangeMessageFeedback,
     PluginRecords,
@@ -119,7 +120,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 76] = [
+    pub const ALL: [Self; 77] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -148,6 +149,7 @@ impl Operation {
         Self::PrepareApplicationCommands,
         Self::ExecuteCommand,
         Self::SelectModel,
+        Self::ModelSelection,
         Self::MessageFeedback,
         Self::ChangeMessageFeedback,
         Self::PluginRecords,
@@ -261,6 +263,7 @@ impl Operation {
             Self::Compact => ("compact", Data, Mutation, 8192, 8192),
             Self::ExecuteCommand => ("execute-command", Data, Mutation, 128 * 1024, 8192),
             Self::SelectModel => ("select-model", Data, Mutation, 8192, 8192),
+            Self::ModelSelection => ("model-selection", Data, Read, 8192, 64 * 1024),
             Self::DiscardDraftInputs => (
                 "discard-draft-inputs",
                 Data,

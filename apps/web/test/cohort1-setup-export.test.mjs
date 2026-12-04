@@ -68,23 +68,29 @@ test("a description from an old catalog cannot publish or retire the new request
   assert.equal(pending.length,2);
 });
 
-test("a delayed session metrics read preserves its selection without restoring an obsolete catalog profile", async () => {
+test("the picker reads one model snapshot and preserves its selection across catalog replacement", async () => {
   const route = {deployment:"lab",model:"chat"};
-  const metrics = Promise.withResolvers();
+  const view = Promise.withResolvers();
+  const sessionReads = [];
   const controller = new WorkbenchController({onStatusChange() {}, async call(path) {
-    if (path.includes("session/metrics")) return metrics.promise;
-    if (path.includes("session/commands")) return {body:{}};
+    if (path.includes("/session/")) {
+      sessionReads.push(path.split("/session/")[1]);
+      return view.promise;
+    }
     return {models:[route],has_more:false};
   }});
   const request = controller.refreshSessionModelAndRevision("session","header");
   await controller.setup.refreshConfiguredModels();
   const selection = {model:route,reasoning_effort:null};
-  metrics.resolve({body:{current_model:{selection,availability:{status:"available",description:{
+  const revision = {kind:"durable",control_seq:3};
+  view.resolve({body:{revision,current_model:{selection,availability:{status:"available",description:{
     model:route,profile:{context_window_tokens:8192},
   }}}}});
   await request;
   assert.deepEqual(controller.setup.store.getSnapshot().descriptionsByRoute,{});
   assert.deepEqual(controller.store.getSnapshot().sessionModelSelection,selection);
+  assert.deepEqual(controller.store.getSnapshot().sessionCommandRevision,revision);
+  assert.deepEqual(sessionReads,["model-selection/1/read"]);
 });
 
 test("late model-selection replies belong to their original conversation", async () => {
@@ -104,8 +110,10 @@ test("late model-selection replies belong to their original conversation", async
       }
       if (path.includes("command-status")) return {body:{request_id:requestId,command:"rsi.model-selection.command"}};
       if (path.includes("session/history")) return {target:payload.target, body:{facts:[],durable_seq:0,has_more:false}};
-      if (path.includes("session/commands")) return {body:{revision:{kind:"durable",control_seq:9}}};
-      if (path.includes("session/metrics")) return {body:{current_model:{selection:payload.target.session_id==="old"?oldModel:nextModel}}};
+      if (path.includes("session/model-selection")) return {body:{
+        revision:{kind:"durable",control_seq:9},
+        current_model:{selection:payload.target.session_id==="old"?oldModel:nextModel,availability:{status:"unavailable",reason:"offline"}},
+      }};
       return {};
     }});
     await controller.selectSession("old","old-header");
@@ -114,7 +122,7 @@ test("late model-selection replies belong to their original conversation", async
     await controller.selectSession("next","next-header");
     await new Promise(resolve => setImmediate(resolve));
     controller.setTurnModelOverride(nextModel);
-    const before = calls.filter(path => path.includes("session/metrics")).length;
+    const before = calls.filter(path => path.includes("session/model-selection")).length;
     if (outcome === "confirmed") reply.resolve({});
     else reply.reject(new MuxCallError(outcome==="refused" ? "domain" : "outcome_unknown","old reply"));
     assert.equal(await saving,outcome !== "refused");
@@ -122,7 +130,7 @@ test("late model-selection replies belong to their original conversation", async
     assert.deepEqual(state.sessionModelSelection,nextModel);
     assert.equal(state.turnModelOverride,nextModel);
     assert.equal(state.lastError,null);
-    assert.equal(calls.filter(path => path.includes("session/metrics")).length,before);
+    assert.equal(calls.filter(path => path.includes("session/model-selection")).length,before);
   }
 });
 
@@ -387,7 +395,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     const resolvers = [];
     let streamEnded = false;
 
-    client.subscribe("/api/v2/rsi-session-api/46/session/export/1/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/47/session/export/1/stream", {}, {
       onItem: item => {
         trace.push(`start:${item.seq}`);
         return new Promise(resolve => {
@@ -574,12 +582,10 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
           value: payload.fields,
         };
       }
-      if (path.includes("session/commands/2")) {
-        return { body: { revision: { kind: "durable", control_seq: 11 }, commands: [] } };
-      }
-      if (path.includes("session/metrics/1")) {
+      if (path.includes("session/model-selection/1")) {
         return {
           body: {
+            revision: { kind: "durable", control_seq: 11 },
             current_model: {
               selection: {
                 model: { deployment: "deepseek", model: "m-256" },
@@ -1054,8 +1060,11 @@ test("outcome_unknown status reconciliation treats { target, body: null } envelo
       binaryBytes: new Uint8Array(0),
     }),
     call: async path => {
-      if (path.includes("session/commands/2")) {
-        return { body: { revision: { kind: "durable", control_seq: 3 }, commands: [] } };
+      if (path.includes("session/model-selection/1")) {
+        return { body: {
+          revision: { kind: "durable", control_seq: 3 },
+          current_model: {selection:{model:{deployment:"lab",model:"original"},reasoning_effort:null},availability:{status:"unavailable",reason:"offline"}},
+        } };
       }
       if (path.includes("session/select-model/1") || path.includes("session/submit/7")) {
         throw new MuxCallError("outcome_unknown", "transport dropped after dispatch");
@@ -1075,7 +1084,7 @@ test("outcome_unknown status reconciliation treats { target, body: null } envelo
     reasoning_effort: null,
   });
   assert.equal(modelOk, false, "{ target, body: null } must not report selectSessionModel success");
-  assert.equal(controller.store.getSnapshot().sessionModelSelection, null);
+  assert.equal(controller.store.getSnapshot().sessionModelSelection.model.model, "original");
 
   const subOutcome = await controller.submitPrompt("Unaccepted turn");
   assert.equal(

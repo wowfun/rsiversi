@@ -708,6 +708,11 @@ impl SessionHandle for UnknownThenAcceptedHandle {
             "fixture request evidence".into(),
         ))
     }
+    async fn model_selection(
+        &self,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::SessionModelView> {
+        Err(SessionError::NotFound("fixture model selection".into()))
+    }
     async fn metrics(&self) -> rsi_session_protocol::Result<rsi_session_protocol::MetricsRead> {
         Err(rsi_session_protocol::SessionError::NotFound(
             "fixture metrics".into(),

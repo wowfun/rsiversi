@@ -329,4 +329,6 @@ keeps that override for the next submission. A confirmed write to an inactive co
 that conversation is reopened.
 An uncertain model change keeps its original request ID, selection and
 predecessor for an explicit retry. The workbench checks the receipt once
-after a lost reply.
+after a lost reply. Opening a conversation reads its model and predecessor
+together from `session/model-selection/1`. Usage reduction and command
+discovery run when their respective consumers request them.

@@ -2156,8 +2156,7 @@ impl SessionHandle for LocalSessionHandle {
             ManualCompactionAdmission::Recorded(outcome) => Ok(outcome),
             ManualCompactionAdmission::Idle(lease) => {
                 let compactor = self.compactor()?;
-                let header = self.header_snapshot().await?;
-                let model = self.current_model_selection(&header).await?;
+                let (model, _) = self.current_model_selection().await?;
                 compactor
                     .compact(lease, model)
                     .await
@@ -2184,8 +2183,7 @@ impl SessionHandle for LocalSessionHandle {
         let _operation = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
         let compactor = self.compactor()?;
-        let header = self.header_snapshot().await?;
-        let model = self.current_model_selection(&header).await?;
+        let (model, _) = self.current_model_selection().await?;
         compactor
             .compact_region(self.session_id(), region, model)
             .await
@@ -2314,7 +2312,7 @@ impl SessionHandle for LocalSessionHandle {
                     reasoning_effort: request.reasoning_effort.clone(),
                 }
             } else {
-                self.current_model_selection(&header).await?
+                self.current_model_selection().await?.0
             };
             self.validate_model_selection(&selected)?;
         }
@@ -2765,12 +2763,19 @@ impl SessionHandle for LocalSessionHandle {
         })
     }
 
+    async fn model_selection(&self) -> Result<rsi_session_protocol::SessionModelView> {
+        self.read_until_retired(async {
+            let _admission = self.admit()?;
+            self.reconcile_fresh_read().await?;
+            self.current_model_read().await
+        })
+        .await
+    }
     async fn metrics(&self) -> Result<rsi_session_protocol::MetricsRead> {
         self.read_until_retired(async {
         let _admission = self.admit()?;
         let durable = self.reconcile_fresh_read().await?;
-        let header = self.header_snapshot().await?;
-        let current_model = self.current_model_read(&header).await?;
+        let current_model = self.current_model_read().await?.current_model;
         if !durable {
             return Ok(rsi_session_protocol::MetricsRead {
                 current_model,

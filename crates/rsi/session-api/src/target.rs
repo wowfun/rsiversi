@@ -81,6 +81,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::PeekJob
             | Operation::Inspect
             | Operation::Metrics
+            | Operation::ModelSelection
             | Operation::TreeMetrics
             | Operation::Evidence
             | Operation::Questions

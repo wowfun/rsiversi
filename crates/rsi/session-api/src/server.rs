@@ -395,6 +395,9 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
         add!(Compact, |owner, command: DomainRequestId| async move {
             owner.compact(command).await
         }),
+        add!(ModelSelection, |owner, (): ()| async move {
+            owner.model_selection().await
+        }),
         add!(
             SelectModel,
             |owner, request: rsi_session_protocol::SelectSessionModel| async move {
