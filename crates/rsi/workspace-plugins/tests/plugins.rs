@@ -379,7 +379,8 @@ async fn invoke_op<Req: serde::Serialize>(
 async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_and_restart_roundtrip()
  {
     let ws_temp = tempfile::tempdir().unwrap();
-    let ws_canonical = ws_temp.path().canonicalize().unwrap();
+    let ws_canonical =
+        rsi_workspace_protocol::canonical_native_path(ws_temp.path().canonicalize().unwrap());
     let ws_str = ws_canonical.to_str().unwrap().to_owned();
     let ws_id = WorkspaceId::from_bytes([0x11; 32]);
     let ws_rec = WorkspaceRecord::new(
@@ -572,6 +573,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
             }
             Err(ApiError::Domain(dom)) => {
                 let e: WorkspacePluginDomainError = serde_json::from_slice(dom.as_bytes()).unwrap();
+                assert_eq!(e.code, "already_exists", "{}", e.message);
                 err_codes.push(e.code);
             }
             other => panic!("unexpected double-click graduation result: {other:?}"),

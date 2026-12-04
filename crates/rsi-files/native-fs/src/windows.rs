@@ -35,27 +35,11 @@ impl NamespaceLease {
         kind: EntryKind,
         replace: bool,
     ) -> io::Result<()> {
-        let source = names::relative(source)?;
-        let destination = names::relative(destination)?;
-        if source.len() != 1 || destination.len() != 1 {
-            return Err(names::invalid(
-                "publication requires two single component names",
-            ));
-        }
-        let directory = match kind {
-            EntryKind::File => false,
-            EntryKind::Directory => true,
-            _ => {
-                return Err(names::invalid(
-                    "publication requires a regular file or directory",
-                ));
-            }
-        };
         native::rename_child(
             &self.0.directory,
-            &source[0],
-            &destination[0],
-            directory,
+            &single_name(source)?,
+            &single_name(destination)?,
+            kind,
             replace,
         )
     }
@@ -115,7 +99,7 @@ impl Directory {
     pub fn remove_link(&self, name: &Path) -> io::Result<()> {
         native::remove_link(&self.0, &single_name(name)?)
     }
-    /// Rename a regular child through retained authority; callers serialize writers.
+    /// Rename a private regular file or directory through its retained parent.
     pub fn publish_child(
         &self,
         source: &Path,
@@ -123,13 +107,11 @@ impl Directory {
         kind: EntryKind,
         replace: bool,
     ) -> io::Result<()> {
-        if kind != EntryKind::File {
-            return Err(names::invalid("publication requires a regular file"));
-        }
-        native::rename_file_in_directory(
+        native::rename_in_directory(
             &self.0,
             &single_name(source)?,
             &single_name(destination)?,
+            kind,
             replace,
         )
     }

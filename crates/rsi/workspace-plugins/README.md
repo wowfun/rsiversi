@@ -35,6 +35,7 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
      reclaims stale `.tmp-stage-*` trees, writes, `sync_all`s, and reader-validates
      private files inside `.rsi/plugins/.tmp-stage-<nonce>`, moves any existing
      `<plugin_id>` to `.backup-<plugin_id>` (never swept before `<plugin_id>` is in
-     place), atomically renames `.tmp-stage-<nonce>` into `<plugin_id>`, `sync_all`s
+     place), publishes the staging directory through the retained plugins
+     directory without replacing another writer's entry, `sync_all`s
      `.rsi/plugins`, removes `.backup-<plugin_id>`, and commits the approval record
      via Settings CAS.

@@ -22,9 +22,10 @@ traversal; accumulated sibling archives cannot block a lookup by capacity.
 Private staging creation, single-component hard-link publication and removal use
 retained directory handles. Publication never replaces an existing destination;
 callers own content verification, synchronization order and recovery. Windows
-also exposes explicit regular-file rename through a retained directory, with
-replacement selected by the caller. It never follows either child path; callers
-own exclusive maintenance admission and do not need to alter a shared parent ACL.
+also exposes explicit rename of a private regular file or private directory
+through its retained parent. The caller selects replacement. The source handle
+must match the requested type and private policy. The parent may have an
+inherited ACL. The caller owns exclusive maintenance admission.
 Windows
 namespace pins support the same operations without reopening absolute names.
 Windows can also privatize one owned child directory relative to a retained

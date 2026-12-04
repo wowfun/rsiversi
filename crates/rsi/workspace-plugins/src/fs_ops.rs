@@ -540,23 +540,12 @@ fn ensure_child_directory_no_follow(
     }
 }
 
-#[cfg(unix)]
 fn rename_directory_in_parent(
     parent: &Directory,
     source: &str,
     destination: &str,
 ) -> std::io::Result<()> {
-    rustix::fs::renameat(parent, source, parent, destination).map_err(std::io::Error::from)
-}
-
-#[cfg(windows)]
-fn rename_directory_in_parent(
-    parent: &Directory,
-    source: &str,
-    destination: &str,
-) -> std::io::Result<()> {
-    let lease = parent.pin_namespace()?;
-    lease.publish_child(
+    parent.publish_child(
         Path::new(source),
         Path::new(destination),
         EntryKind::Directory,

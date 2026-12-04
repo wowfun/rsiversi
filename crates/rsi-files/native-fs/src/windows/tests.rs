@@ -756,4 +756,17 @@ fn retained_directory_publication_accepts_inherited_acl_without_overwriting() {
         .unwrap();
     assert!(directory.verify_private().is_err());
     assert_eq!(fs::read(path.join("published")).unwrap(), b"owned");
+    drop(create_directory_no_follow(&directory, "stage".as_ref()).unwrap());
+    fs::write(path.join("stage/contents"), b"staged").unwrap();
+    directory
+        .publish_child(
+            Path::new("stage"),
+            Path::new("plugin"),
+            EntryKind::Directory,
+            false,
+        )
+        .unwrap();
+    assert_eq!(fs::read(path.join("plugin/contents")).unwrap(), b"staged");
+    assert!(!path.join(".rsi-namespace-pin").exists());
+    assert!(directory.verify_private().is_err());
 }

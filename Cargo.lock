@@ -8744,7 +8744,6 @@ dependencies = [
  "rsi-ui-protocol",
  "rsi-workspace-plugins-api",
  "rsi-workspace-protocol",
- "rustix 1.1.4",
  "serde",
  "serde_json",
  "tempfile",

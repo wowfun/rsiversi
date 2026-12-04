@@ -312,33 +312,43 @@ pub(super) fn rename_child(
     parent: &File,
     source: &[u16],
     destination: &[u16],
-    directory: bool,
+    kind: EntryKind,
     replace: bool,
 ) -> io::Result<()> {
     security::PrivateDescriptor::new(true)?.verify(parent)?;
-    rename_admitted_child(parent, source, destination, directory, replace)
+    rename_admitted_child(parent, source, destination, kind, replace)
 }
 
-pub(super) fn rename_file_in_directory(
+pub(super) fn rename_in_directory(
     parent: &File,
     source: &[u16],
     destination: &[u16],
+    kind: EntryKind,
     replace: bool,
 ) -> io::Result<()> {
     let writable = writable_relative(parent, &[], true)?;
     if identity(parent)? != identity(&writable)? {
         return Err(io::Error::other("publication parent identity changed"));
     }
-    rename_admitted_child(&writable, source, destination, false, replace)
+    rename_admitted_child(&writable, source, destination, kind, replace)
 }
 
 fn rename_admitted_child(
     parent: &File,
     source: &[u16],
     destination: &[u16],
-    directory: bool,
+    kind: EntryKind,
     replace: bool,
 ) -> io::Result<()> {
+    let directory = match kind {
+        EntryKind::File => false,
+        EntryKind::Directory => true,
+        _ => {
+            return Err(names::invalid(
+                "publication requires a regular file or directory",
+            ));
+        }
+    };
     match relative(parent, destination, directory) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
