@@ -358,7 +358,6 @@ pub(super) fn decode_header_projection(
     } = row;
     let durable_seq = decode_u64("durable sequence", durable_seq)?;
     let control_seq = decode_u64("durable control sequence", control_seq)?;
-    let directory_control_seq = decode_u64("directory change", directory_control_seq)?;
     let last_activity_ms = decode_u64("activity timestamp", last_activity_ms)?;
     let header: SessionHeader = super::cas::decode_projected_json(
         "session header",
@@ -375,13 +374,6 @@ pub(super) fn decode_header_projection(
             "session creation timestamp differs from its durable header".into(),
         ));
     }
-    if directory_control_seq > control_seq
-        || (directory_control_seq == 0) != working_directory.is_none()
-    {
-        return Err(StoreError::Corrupt(
-            "invalid working-directory control position".into(),
-        ));
-    }
     if super::activity::coordinates_key(header.coordinates())? != coordinates_key
         || last_activity_ms < header.created_at_ms()
     {
@@ -390,21 +382,35 @@ pub(super) fn decode_header_projection(
         ));
     }
     Ok(StoreRecentSession {
-        working_directory: working_directory
-            .map(|cwd| {
-                rsi_agent_store_protocol::WorkingDirectoryChange::new(
-                    &header,
-                    directory_control_seq,
-                    cwd,
-                )
-            })
-            .transpose()
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        working_directory: indexed_working_directory(
+            header.coordinates(),
+            control_seq,
+            directory_control_seq,
+            working_directory,
+        )?,
         header,
         last_activity_ms,
         durable_fact_seq: durable_seq,
         durable_control_seq: control_seq,
     })
+}
+pub(super) fn indexed_working_directory(
+    coordinates: &rsi_agent_session_protocol::ExecutionCoordinates,
+    control_seq: u64,
+    directory_control_seq: i64,
+    path: Option<String>,
+) -> Result<Option<rsi_agent_store_protocol::WorkingDirectoryChange>> {
+    let seq = decode_u64("directory change", directory_control_seq)?;
+    if seq > control_seq || (seq == 0) != path.is_none() {
+        return Err(StoreError::Corrupt(
+            "invalid working-directory control position".into(),
+        ));
+    }
+    path.map(|cwd| {
+        rsi_agent_store_protocol::WorkingDirectoryChange::new(coordinates.location(), seq, cwd)
+    })
+    .transpose()
+    .map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
 pub(super) fn validate_turn_index(
@@ -1938,8 +1944,12 @@ fn validate_agent_indexes_observed(
     }
     let expected_working_directory = match (directory_control_seq, working_directory) {
         (Some(seq), Some(cwd)) => Some(
-            rsi_agent_store_protocol::WorkingDirectoryChange::new(header, seq.get(), cwd)
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+            rsi_agent_store_protocol::WorkingDirectoryChange::new(
+                header.coordinates().location(),
+                seq.get(),
+                cwd,
+            )
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
         ),
         (None, None) => None,
         _ => {

@@ -14,6 +14,7 @@ export const protocols = Object.freeze({
   acp: wireDescriptor(new URL('../../../crates/rsi-acp/api/wire-contract.json', import.meta.url)),
   ui: wireDescriptor(new URL('../../../crates/rsi/ui-api/wire-contract.json', import.meta.url)),
   history: wireDescriptor(new URL('../../../crates/rsi/history-api/wire-contract.json', import.meta.url)),
+  navigation: wireDescriptor(new URL('../../../crates/rsi/navigation-api/wire-contract.json', import.meta.url)),
   review: wireDescriptor(new URL('../../../crates/rsi/workspace-review-api/wire-contract.json', import.meta.url)),
   settings: wireDescriptor(new URL('../../../crates/rsi-settings/api/wire-contract.json', import.meta.url)),
 });

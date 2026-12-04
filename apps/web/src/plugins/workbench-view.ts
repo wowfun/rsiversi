@@ -485,6 +485,8 @@ export function mountWorkbenchApp(
     const rail = !dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.hidden = dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.classList.toggle("is-rail", rail);
+    const scrollTop = leftAside.querySelector(".rsi-session-scroll")?.scrollTop ?? 0;
+    const focused = doc.activeElement instanceof HTMLElement && leftAside.contains(doc.activeElement) ? doc.activeElement.dataset : null;
     leftAside.replaceChildren();
     renderDrawerScrim();
     if (leftAside.hidden) return;
@@ -582,7 +584,7 @@ export function mountWorkbenchApp(
 
     const sessionContainer = doc.createElement("div");
     sessionContainer.className = "rsi-session-scroll";
-    if (state.sessions.length === 0) {
+    if (state.sessions.length === 0 && !state.recentNext && !state.recentError) {
       const emptyHint = doc.createElement("p");
       emptyHint.className = "rsi-muted-note";
       emptyHint.textContent = t("nav.emptySessions");
@@ -595,6 +597,7 @@ export function mountWorkbenchApp(
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.dataset.sessionId = item.sessionId;
+        btn.title = item.title;
         const current = pluginArea.hidden && item.sessionId === state.activeSessionId;
         btn.className = current ? "rsi-session-item is-active" : "rsi-session-item";
         if (current) btn.setAttribute("aria-current", "page");
@@ -619,6 +622,33 @@ export function mountWorkbenchApp(
         sessionList.appendChild(li);
       }
       sessionContainer.appendChild(sessionList);
+    }
+    if (state.recentError) {
+      const error = doc.createElement("p");
+      error.setAttribute("role", "status");
+      error.textContent = state.recentError;
+      sessionContainer.append(error);
+    }
+    if (state.recentNext || state.recentError) {
+      const more = doc.createElement("button");
+      more.type = "button";
+      more.className = "rsi-btn-ghost rsi-full";
+      more.dataset.action = "page-sessions";
+      more.textContent = t(state.recentError ? "tasks.refresh" : "history.moreTitles");
+      more.onclick = async () => {
+        more.setAttribute("aria-busy", "true");
+        await controller.refreshRecentSessions(state.recentError ? "first" : "next");
+        more.removeAttribute("aria-busy");
+        const view = controller.store.getSnapshot();
+        if (view.recentError || !leftAside.isConnected) return;
+        const next = state.recentError ? view.sessions[0] : view.sessions[state.sessions.length];
+        const opener = leftAside.querySelector<HTMLElement>('[data-action="page-sessions"]');
+        if (doc.activeElement === opener || doc.activeElement === doc.body) {
+          const first = next && leftAside.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(next.sessionId)}"]`);
+          (first || opener || leftAside.querySelector<HTMLElement>('[data-action="search-history"]'))?.focus();
+        }
+      };
+      sessionContainer.append(more);
     }
 
     const footer = doc.createElement("div");
@@ -653,6 +683,10 @@ export function mountWorkbenchApp(
 
     footer.append(settingsBtn, logoutBtn);
     leftAside.append(brandBar, newBtn, pluginsBtn, workspaceActions, listHeading, sessionContainer, footer);
+    sessionContainer.scrollTop = scrollTop;
+    const selector = focused?.sessionId ? `[data-session-id="${CSS.escape(focused.sessionId)}"]` :
+      focused?.action ? `[data-action="${CSS.escape(focused.action)}"]` : null;
+    if (selector) leftAside.querySelector<HTMLElement>(selector)?.focus({preventScroll:true});
   };
 
   const toggleInspector = (tab?: RightDockTab) => {
@@ -1602,6 +1636,7 @@ export function mountWorkbenchApp(
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.sessions !== prevModel.sessions ||
+      next.recentNext !== prevModel.recentNext || next.recentError !== prevModel.recentError ||
       sessionChanged ||
       next.connected !== prevModel.connected
     ) {

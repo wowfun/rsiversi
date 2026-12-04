@@ -58,6 +58,8 @@ pub struct StoreActivityRow {
     pub session_id: SessionId,
     /// Immutable execution machine and workspace.
     pub coordinates: ExecutionCoordinates,
+    /// Latest local directory change in the same snapshot, if one exists.
+    pub working_directory: Option<crate::WorkingDirectoryChange>,
     /// Header creation timestamp.
     pub created_at_ms: u64,
     /// Latest qualifying activity timestamp; never less than creation.

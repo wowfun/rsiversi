@@ -15,6 +15,15 @@ pub(super) fn entry(
     let activity = revision(&value.last_activity_ms)?;
     ExecutionCoordinates::new(value.location.clone(), &value.path)
         .map_err(|_| ApiError::Invalid("invalid navigation coordinates".into()))?;
+    if let Some(cwd) = &value.working_directory {
+        if value.location != rsi_agent_session_protocol::ExecutionLocation::Local {
+            return Err(ApiError::Invalid(
+                "working directory requires a local Session".into(),
+            ));
+        }
+        ExecutionCoordinates::new(value.location.clone(), cwd)
+            .map_err(|_| ApiError::Invalid("invalid navigation working directory".into()))?;
+    }
     if created == 0
         || activity < created
         || !filter.matches_archive(value.metadata.archived)

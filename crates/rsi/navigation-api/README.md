@@ -69,7 +69,9 @@ Missing activity remains disabled only when the retained Header authorizes the
 read. Missing-Header metadata stays durable but is omitted from listings; it may
 be explicitly cleared under revision CAS.
 other read failures remain errors. Queries never clean up metadata. Ordinary
-pages exclude pins. External rows must contain valid machine/path coordinates,
+pages exclude pins. Query, pin and summary rows include `working_directory`
+when a local Session has a recorded directory change. Workspace membership
+and the `path` field use the original coordinates. External rows must contain valid machine/path coordinates,
 canonical nonzero decimal timestamps and strict descending activity keys.
 
 Workspace filters explicitly select all, one registered identity, or unregistered

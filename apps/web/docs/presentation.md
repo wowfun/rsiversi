@@ -55,6 +55,12 @@ Matching a conversation to the workspace selector uses its registered
 identity or its original directory on the same execution target. A working
 directory change affects the displayed path. Equal path strings on different
 machines identify different workspaces.
+The sidebar reads authorized pins and activity-ordered conversations from
+Navigation. Older conversations load on request. A scan with no visible
+matches can still offer a continuation. Selecting an entry attaches that
+Session. Rows use the saved title or complete Session identity, with visual
+ellipsis when a label exceeds the available width. Private drafts remain
+visible until their durable rows arrive.
 
 Search conversations opens from the sidebar or the platform's primary shortcut
 with K. Typing filters recent conversation titles and paths locally. After a

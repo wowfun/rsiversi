@@ -195,6 +195,7 @@ impl SessionStore for MemoryStore {
                     .sessions
                     .get(id)
                     .map(|session| rsi_agent_store_protocol::StoreActivityRow {
+                        working_directory: session.working_directory.clone(),
                         session_id: id.clone(),
                         coordinates: session.header.coordinates().clone(),
                         created_at_ms: session.header.created_at_ms(),
@@ -254,6 +255,7 @@ impl SessionStore for MemoryStore {
             .map(|(time, id)| {
                 let session = &state.sessions[id];
                 StoreActivityRow {
+                    working_directory: session.working_directory.clone(),
                     session_id: id.clone(),
                     coordinates: session.header.coordinates().clone(),
                     created_at_ms: session.header.created_at_ms(),
@@ -2570,7 +2572,7 @@ fn apply_atomic_memory_append(
             AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
                 session.working_directory =
                     Some(rsi_agent_store_protocol::WorkingDirectoryChange::new(
-                        &session.header,
+                        session.header.coordinates().location(),
                         record.seq(),
                         cwd.clone(),
                     )?);

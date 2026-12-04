@@ -131,21 +131,12 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
       if (path === `/api/v2/${SESSION_SURFACES_API}/session-surfaces/read-workspace-text/1/read`) {
         return { path: req.path, text: "hello\n", truncated: false };
       }
-      if (path.endsWith("/session/recent/11/read")) {
-        return {
-          sessions: [
-            {
-              session_id: "sess_a1",
-              header_key: "a".repeat(64),
-              header: { workspace_id: wsA, working_directory: "/repo/a", title: "A1" },
-            },
-            {
-              session_id: "sess_b1",
-              header_key: "b".repeat(64),
-              header: { workspace_id: wsB, working_directory: "/repo/b", title: "B1" },
-            },
-          ],
-        };
+      if (path.endsWith("/navigation/pinned/5/read")) return {entries:[]};
+      if (path.endsWith("/navigation/query/5/read")) {
+        return {entries: [
+          {session:"sess_a1", metadata:{title:"A1"}, workspace:wsA, path:"/repo/a", location:{kind:"local"}, last_activity_ms:"45"},
+          {session:"sess_b1", metadata:{title:"B1"}, workspace:wsB, path:"/repo/b", location:{kind:"local"}, last_activity_ms:"42"},
+        ], next:null};
       }
       if (path.endsWith("/session/history/7/read")) {
         return { durable_seq: 0, facts: [] };

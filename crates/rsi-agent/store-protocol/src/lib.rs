@@ -1903,9 +1903,13 @@ pub struct WorkingDirectoryChange {
 
 impl WorkingDirectoryChange {
     /// Decodes an indexed change in its owning Session's execution location.
-    pub fn new(header: &SessionHeader, seq: u64, cwd: String) -> Result<Self> {
+    pub fn new(
+        location: &rsi_agent_session_protocol::ExecutionLocation,
+        seq: u64,
+        cwd: String,
+    ) -> Result<Self> {
         use rsi_agent_session_protocol::{ExecutionCoordinates, ExecutionLocation};
-        if header.coordinates().location() != &ExecutionLocation::Local {
+        if location != &ExecutionLocation::Local {
             return Err(StoreError::Invalid(
                 "working-directory changes require a local Session".into(),
             ));

@@ -163,7 +163,8 @@ neither transcript nor complete Headers and does not mount a Session. Within a
 workspace, callers may restrict the page and its newest cursor to Sessions with
 zero durable Facts. Accepted control records count independently. Each page
 and its newest cursor share one read snapshot. Each activity row includes its
-Session's durable Fact watermark from that snapshot. Activity commits atomically with
+Session's durable Fact watermark and its latest indexed working-directory
+change from that snapshot. Activity commits atomically with
 the owning append and never regresses under wall-clock rollback. Header creation,
 new human MessageAccepted controls (excluding same-commit queue successors),
 TurnAccepted, ImageRequested, CancelRequested, ImageOutput, ToolResult,

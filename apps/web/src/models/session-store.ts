@@ -6,6 +6,7 @@ import {
   randomHex,
   sha256Hex,
 } from "../kernel/mux-client.ts";
+import { readConversations } from "./navigation.ts";
 import { createStore } from "../kernel/store.ts";
 import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
 import {
@@ -62,7 +63,6 @@ export interface SessionSummaryItem {
   workspaceCoordinates?: WorkspaceCoordinates;
   workspaceId?: string;
   attention: boolean;
-  updatedAtMs: number;
 }
 
 function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinates | undefined): boolean {
@@ -240,6 +240,8 @@ export interface WorkbenchModelState {
   activeWorkspaceId: string | null;
   activeWorkspace: string;
   sessions: SessionSummaryItem[];
+  recentNext: object | null;
+  recentError: string | null;
   activeSessionId: string | null;
   activeHeaderKey: string | null;
   activeSessionRunning: boolean;
@@ -655,6 +657,8 @@ export class WorkbenchController {
     activeWorkspaceId: null,
     activeWorkspace: "/",
     sessions: [],
+    recentNext: null,
+    recentError: null,
     activeSessionId: null,
     activeHeaderKey: null,
     activeSessionRunning: false,
@@ -692,6 +696,7 @@ export class WorkbenchController {
   #unsubWorkspacePlugins: (() => void) | null = null;
   #observedWorkspaceId: string | null = null;
   #prefillSeq = 0;
+  #recentRead?: AbortController;
   #localDrafts = new Map<string, SessionSummaryItem>();
   #reconciler = new LiveTurnReconciler();
   #seenUserTurns = new Set<string>();
@@ -1193,58 +1198,39 @@ export class WorkbenchController {
     if (wsChanged) void this.refreshWorkspacePlugins(ws.id);
   }
 
-  async refreshRecentSessions(): Promise<void> {
+  async refreshRecentSessions(page: "first" | "next" = "first"): Promise<void> {
+    const after = page === "next" ? this.store.getSnapshot().recentNext : null;
+    if (page === "next" && (!after || this.#recentRead)) return;
+    this.#recentRead?.abort();
+    const read = new AbortController();
+    this.#recentRead = read;
     try {
-      const res = await this.mux.call<{
-        sessions?: Array<Record<string, unknown>>;
-        items?: Array<Record<string, unknown>>;
-      }>(`/api/v2/${SESSION_API}/session/recent/11/read`, { after: null, limit: 50 });
-      const rawList = res?.sessions ?? res?.items ?? [];
-      const items = rawList.map((raw): SessionSummaryItem => {
-        const header = (raw.header ?? raw) as Record<string, unknown>;
-        const coords = header.coordinates as WorkspaceCoordinates | undefined;
-        const change = raw.working_directory as { coordinates?: { path: string } } | undefined;
-        const sid = String(raw.session_id ?? header.session_id ?? header.id ?? "");
-        const cwd = String(
-          change?.coordinates?.path ??
-            header.working_directory ??
-            header.canonical_cwd ??
-            coords?.path ??
-            "/",
-        );
-        return {
-          sessionId: sid,
-          headerKey: typeof raw.header_key === "string" ? raw.header_key : undefined,
-          title: String(raw.title ?? header.title ?? (sid.slice(0, 14) || "Session")),
-          cwd,
-          workspaceCoordinates: coords,
-          workspaceId:
-            typeof raw.workspace_id === "string"
-              ? raw.workspace_id
-              : typeof header.workspace_id === "string"
-                ? header.workspace_id
-                : undefined,
-          attention: Boolean(raw.attention ?? false),
-          updatedAtMs: Number(raw.last_activity_ms ?? header.created_at_ms ?? Date.now()),
-        };
-      });
-      const seenIds = new Set(items.map(i => i.sessionId));
-      for (const id of seenIds) {
-        this.#localDrafts.delete(id);
+      const {entries, next} = await readConversations(this.mux, "", after, read.signal);
+      if (read.signal.aborted) return;
+      const rows = new Map<string, SessionSummaryItem>();
+      if (after) {
+        for (const item of this.store.getSnapshot().sessions) rows.set(item.sessionId, item);
+      } else {
+        for (const item of [...this.#localDrafts.values()].reverse()) rows.set(item.sessionId, item);
       }
-      const pendingDrafts = [...this.#localDrafts.values()].sort(
-        (a, b) => b.updatedAtMs - a.updatedAtMs,
-      );
-      const merged = [...pendingDrafts, ...items];
-      this.store.setState(s => ({
-        ...s,
-        sessions: merged,
-      }));
-    } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
+      for (const entry of entries) {
+        if (this.#localDrafts.delete(entry.session)) rows.delete(entry.session);
+        rows.set(entry.session, {
+          sessionId: entry.session,
+          title: entry.metadata.title ?? entry.session,
+          cwd: entry.working_directory ?? entry.path,
+          workspaceCoordinates: {location:entry.location, path:entry.path},
+          workspaceId: entry.workspace ?? undefined,
+          attention: false,
+        });
+      }
+      this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null}));
+    } catch (error) {
+      if (!read.signal.aborted) {
+        this.store.setState(s => ({...s, recentError:error instanceof Error ? error.message : String(error)}));
+      }
+    } finally {
+      if (this.#recentRead === read) this.#recentRead = undefined;
     }
   }
 
@@ -1292,11 +1278,10 @@ export class WorkbenchController {
         const draftItem: SessionSummaryItem = {
           sessionId,
           headerKey: headerKey ?? undefined,
-          title: sessionId.slice(0, 14) || "Session",
+          title: sessionId,
           cwd: snap.activeWorkspace || "/",
           workspaceId: wsId,
           attention: false,
-          updatedAtMs: Date.now(),
         };
         this.#localDrafts.set(sessionId, draftItem);
         this.store.setState(s => ({

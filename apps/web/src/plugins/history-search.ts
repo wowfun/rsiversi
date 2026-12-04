@@ -1,6 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
+import { readConversations } from "../models/navigation.ts";
 
 interface Coverage {
   discovery_complete: boolean;
@@ -19,12 +20,6 @@ interface Matches {
   matches: Match[];
   next: object | null;
 }
-interface NavigationHit {
-  session: string;
-  path: string;
-  metadata: { title: string | null };
-}
-type NavigationPin = { status: "available"; entry: NavigationHit } | { status: "missing" };
 
 function matchesTitle(title: string, query: string): boolean {
   let pos = 0;
@@ -132,29 +127,20 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
         recent.append(more);
       }
     }
-    const filter = {query, archived: false, workspace: {kind: "all"}};
     async function searchTitles(after: object | null) {
       const request = new AbortController();
       pendingTitles = request;
-      const navigation = "/api/v2/rsi-navigation-api/16/navigation/";
       try {
-        const [matches, pins] = await Promise.all([
-          controller.mux.call<{entries: NavigationHit[]; next: object | null}>(
-            navigation + "query/4/read", {filter, after}, request.signal),
-          after ? undefined : controller.mux.call<{entries: NavigationPin[]}>(
-            navigation + "pinned/4/read", filter, request.signal),
-        ]);
+        const matches = await readConversations(controller.mux, query, after, request.signal);
         if (request.signal.aborted || !dialog.open) return;
         const previousCount = found.length;
-        function include(hit: NavigationHit) {
+        for (const hit of matches.entries) {
           const title = hit.metadata.title ?? hit.session;
           titles.set(hit.session, title);
           const position = positions.get(hit.session) ?? found.length;
           positions.set(hit.session, position);
-          found[position] = {sessionId: hit.session, title, cwd: hit.path};
+          found[position] = {sessionId: hit.session, title, cwd: hit.working_directory ?? hit.path};
         }
-        for (const pin of pins?.entries ?? []) if (pin.status === "available") include(pin.entry);
-        for (const hit of matches.entries) include(hit);
         next = matches.next;
         if (after && previousCount === start + 32 && found.length > previousCount) start += 32;
         const focus = after && (doc.activeElement === doc.body || recent.contains(doc.activeElement));

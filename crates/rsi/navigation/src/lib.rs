@@ -1321,6 +1321,10 @@ fn navigation_entry(
         last_activity_ms: row.last_activity_ms.to_string(),
         location: row.coordinates.location().clone(),
         path: row.coordinates.path().into(),
+        working_directory: row
+            .working_directory
+            .as_ref()
+            .map(|change| change.coordinates.path().into()),
         workspace,
         metadata: metadata.clone(),
     }

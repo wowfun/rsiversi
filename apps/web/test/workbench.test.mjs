@@ -583,17 +583,55 @@ test("confirmed submissions keep the observed durable header and reattach after 
 test("a recent-page refresh follows the saved directory without resetting a running turn", async () => {
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
-    call: async () => ({sessions: [{
-      header: {session_id: "sess_a", coordinates: {path: "/original", location: {kind: "local"}}},
-      working_directory: {seq: 3, coordinates: {path: "/moved/文档", location: {kind: "local"}}},
-      last_activity_ms: 42,
-    }]}),
+    call: async path => ({entries: path.includes("/pinned/") ? [] : [{
+      session: "sess_a", path: "/original", location: {kind: "local"}, metadata:{title:null},
+      working_directory: "/moved/文档", last_activity_ms: "42", workspace:null,
+    }], next:null}),
   });
   controller.store.setState(s => ({...s, activeSessionId: "sess_a", activeSessionRunning: true}));
   await controller.refreshRecentSessions();
   const state = controller.store.getSnapshot();
   assert.equal(state.activeSessionRunning, true);
   assert.equal(state.sessions[0].cwd, "/moved/文档");
+});
+
+test("navigation paging releases superseded reads and recovers from expired cursors", async () => {
+  const tail = Promise.withResolvers();
+  const row = session => ({session, last_activity_ms:"42", path:"/project", location:{kind:"local"}, workspace:null, metadata:{title:session}});
+  const cursor = {token:"first-cut"};
+  let pinReads = 0;
+  let pageReads = 0;
+  let tailSignal;
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    call: async (path, {after}, signal) => {
+      if (path.includes("/pinned/")) {
+        pinReads++;
+        return {entries:[{status:"available",entry:row("pinned")}, {status:"missing"}]};
+      }
+      pageReads++;
+      if (after) {
+        if (tailSignal) throw new Error("Cursor expired");
+        tailSignal = signal;
+        return tail.promise;
+      }
+      return {entries:pageReads === 1 ? [] : [row("current")], next:cursor};
+    },
+  });
+  await controller.refreshRecentSessions();
+  assert.deepEqual(controller.store.getSnapshot().sessions.map(s => s.sessionId), ["pinned"]);
+  const pending = controller.refreshRecentSessions("next");
+  await controller.refreshRecentSessions("next");
+  assert.deepEqual([pageReads, pinReads], [2, 1]);
+  await controller.refreshRecentSessions();
+  assert.equal(tailSignal.aborted, true);
+  tail.resolve({entries:[row("stale")],next:null});
+  await pending;
+  assert.deepEqual(controller.store.getSnapshot().sessions.map(s => s.sessionId), ["pinned","current"]);
+  await controller.refreshRecentSessions("next");
+  assert.equal(controller.store.getSnapshot().recentError, "Cursor expired");
+  await controller.refreshRecentSessions();
+  assert.equal(controller.store.getSnapshot().recentError, null);
 });
 
 test("late submissions and completions belong to the conversation that requested them", async () => {
@@ -643,10 +681,10 @@ test("workspace selection distinguishes Host and SSH sessions with the same path
   }));
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
-    call: async () => ({sessions: locations.map((location, index) => ({
-      header: {session_id: "session" + index, coordinates: {path: "/same", location}},
-      working_directory: {seq: 3, coordinates: {path: "/moved", location}},
-    }))}),
+    call: async path => ({entries: path.includes("/pinned/") ? [] : locations.map((location, index) => ({
+      session:"session" + index, path:"/same", location, metadata:{title:null},
+      working_directory:index === 0 ? "/moved" : undefined, last_activity_ms:"42", workspace:null,
+    })), next:null}),
   });
   controller.store.setState(s => ({...s, workspaces, activeWorkspaceId: "ws0"}));
   await controller.refreshRecentSessions();

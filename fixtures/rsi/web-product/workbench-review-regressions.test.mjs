@@ -153,7 +153,12 @@ const mockMux = {
         [{ name: "notes.txt", path: "646f63732f6e6f7465732e747874", kind: "file" }];
       return { body: { entries, total: req.input.path === "" ? 1 : 2, truncated: false } };
     }
-    if (path.endsWith("/navigation/query/4/read")) {
+    if (path.endsWith("/navigation/query/5/read")) {
+      if (req.filter.query === "") {
+        const entry = (session, title, workspace, path) => ({session, metadata:{title}, workspace, path, location:{kind:"local"}, last_activity_ms:"100"});
+        if (req.after) return {entries: [entry("sess_older", "A conversation from last week", wsA, "/repo/a")], next:null};
+        return {entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b")], next:{token:"sidebar-cut"}};
+      }
       if (req.filter.query === "delayed") return new Promise(resolve => {
         window.__E2E__.releaseTitleSearch = () => resolve({entries: [
           {session: "stale-id", path: "/delayed", metadata: {title:"Stale conversation"}},
@@ -164,7 +169,7 @@ const mockMux = {
         ? {entries: [{session: "old-id", path: "/older", metadata: {title: "Older saved conversation"}}], next: null}
         : {entries: [], next: {token: "next-cut"}};
     }
-    if (path.endsWith("/navigation/pinned/4/read")) return {entries: req.query === "older" ? [
+    if (path.endsWith("/navigation/pinned/5/read")) return {entries: req.query === "older" ? [
       {status: "available", entry: {session: "pin-id", path: "/older", metadata: {title: "Older pinned conversation"}}},
       {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
     ] : []};
@@ -203,24 +208,6 @@ const mockMux = {
         records: [
           { id: wsA, name: "Repo A", coordinates: { location: { kind: "local" }, path: "/repo/a" } },
           { id: wsB, name: "Repo B", coordinates: { location: { kind: "local" }, path: "/repo/b" } },
-        ],
-      };
-    }
-    if (path.endsWith("/session/recent/11/read")) {
-      return {
-        sessions: [
-          {
-            session_id: "sess_a",
-            header_key: "a".repeat(64),
-            title: "Session A",
-            header: { workspace_id: wsA, working_directory: "/repo/a", title: "Session A" },
-          },
-          {
-            session_id: "sess_b",
-            header_key: "b".repeat(64),
-            title: "Session B",
-            header: { workspace_id: wsB, working_directory: "/repo/b", title: "Session B" },
-          },
         ],
       };
     }
@@ -1142,6 +1129,13 @@ window.__E2E__ = {
     });
     assert.equal(await page.locator('[data-surface-id="ws_card_a"]').count(), 1);
 
+    const olderSessions = page.locator('[data-action="page-sessions"]');
+    await olderSessions.focus();
+    await olderSessions.press('Enter');
+    const olderSession = page.getByRole('button', {name:'A conversation from last week'});
+    await olderSession.waitFor();
+    assert.equal(await olderSession.evaluate(el => el === document.activeElement), true);
+    assert.equal(await olderSessions.count(), 0);
     await page.locator('button[data-session-id="sess_b"]').click();
     await page.waitForFunction(
       () => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId === window.__E2E__.wsB,
@@ -1194,7 +1188,7 @@ window.__E2E__ = {
     await page.evaluate(() => window.__E2E__.releaseTitleSearch());
     assert.equal(await search.getByRole('button', {name:'Stale conversation'}).count(), 0);
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
-      c.path.endsWith('/navigation/query/4/read') && c.req.filter.query === 'older').map(c => c.req.after)), [null, {token:'next-cut'}]);
+      c.path.endsWith('/navigation/query/5/read') && c.req.filter.query === 'older').map(c => c.req.after)), [null, {token:'next-cut'}]);
     await query.fill('ssnb');
     assert.equal(await search.locator('[data-history="recent"] button').count(), 1);
     assert.equal(await search.locator('[data-history="recent"] button').textContent(), 'Session B');

@@ -142,6 +142,9 @@ pub struct NavigationEntry {
     pub location: rsi_agent_session_protocol::ExecutionLocation,
     /// Immutable canonical target path.
     pub path: String,
+    /// Latest recorded local working directory, independent of workspace membership.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
     /// Exact registered workspace, or absent for unregistered historical roots.
     pub workspace: Option<WorkspaceId>,
     /// Host-owned navigation metadata.
@@ -290,7 +293,11 @@ impl NavigationOperation {
                     Self::Replace => "replace",
                     Self::Archive => "archive",
                 },
-                if matches!(self, Self::Archive) { 1 } else { 4 },
+                match self {
+                    Self::Query | Self::Pinned | Self::Summaries => 5,
+                    Self::Archive => 1,
+                    Self::OrderSeed | Self::Replace => 4,
+                },
             )
             .expect("static navigation operation"),
             access: if matches!(self, Self::Archive) {
@@ -311,7 +318,11 @@ impl NavigationOperation {
                 Self::Summaries => 32 * 1024,
                 Self::OrderSeed => 128 * 1024,
             },
-            maximum_response_bytes: 2 * 1024 * 1024,
+            maximum_response_bytes: match self {
+                // 64 rows with two 16 KiB paths, including JSON control escapes.
+                Self::Query | Self::Pinned | Self::Summaries => 13 * 1024 * 1024,
+                _ => 2 * 1024 * 1024,
+            },
         }
     }
 }

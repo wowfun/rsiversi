@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import {mkdir, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {chromium} from 'playwright';
+import {closePaired, paired} from './paired-env.mjs';
+import {startService} from './service.mjs';
+import {connectWithDeviceReceipt, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
+
+const report = process.env.RSI_WEB_REPORT;
+assert(report, 'Set RSI_WEB_REPORT to a new report directory');
+await mkdir(report, {recursive:true});
+let service, browser, page;
+try {
+  service = await startService({binary:paired.binary, assets:paired.assets, report});
+  browser = await chromium.launch(launchBrowserOptions());
+  page = await browser.newPage({ignoreHTTPSErrors:true,locale:'en',viewport:{width:1440,height:900}});
+  await connectWithDeviceReceipt(page, service.origin, service.register('sidebar navigation'));
+  const count = 65;
+  for (let index = 0; index < count; index++) {
+    const directory = join(service.workspace, 'workspace-' + index);
+    await mkdir(directory);
+    const workspace = await registerWorkspace(page, directory);
+    const id = 'conversation-' + String(index).padStart(2, '0');
+    const reply = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',
+      {workspace_id:workspace.id, fresh:id, agent_preset_id:null});
+    assert.equal(reply.status, 200, reply.rawText);
+    assert.equal(reply.body.session_id, id);
+  }
+  async function measure(read, size) {
+    let after = null, rows = 0, pages = 0, bytes = 0;
+    do {
+      const result = await read(after);
+      assert.equal(result.status, 200, result.rawText);
+      rows += size(result.body);
+      bytes += Buffer.byteLength(result.rawText);
+      pages++;
+      after = result.body.next;
+    } while (after);
+    return {rows,pages,bytes};
+  }
+  const filter = {query:'',archived:false,workspace:{kind:'all'}};
+  const recent = await measure(after => rsiApi(page, protocols.session, 'session','recent',11,'read',{after,limit:50}), p => p.sessions.length);
+  const navigation = await measure(after => rsiApi(page, protocols.navigation, 'navigation','query',5,'read',{filter,after}), p => p.entries.length);
+  const pins = await rsiApi(page, protocols.navigation, 'navigation','pinned',5,'read',filter);
+  assert.equal(pins.status, 200, pins.rawText);
+  const pinBytes = Buffer.byteLength(pins.rawText);
+  assert.equal(navigation.rows, count);
+  await page.reload();
+  await waitForWorkbench(page);
+  const rows = page.locator('.rsi-session-item');
+  const more = page.getByRole('button', {name:'More conversations'});
+  await more.waitFor();
+  assert.equal(await rows.count(), 64);
+  await more.focus();
+  await more.press('Enter');
+  const oldest = page.locator('button[data-session-id="conversation-00"]');
+  await oldest.waitFor();
+  assert.equal(await oldest.textContent(), 'conversation-00');
+  assert.equal(new Set(await rows.allTextContents()).size, count);
+  assert.equal(await oldest.evaluate(el => el === document.activeElement), true);
+  assert.equal(await rows.count(), count);
+  assert.equal(await more.count(), 0);
+  await page.screenshot({path:join(report,'older-page.png')});
+  await oldest.press('Enter');
+  await page.locator('[data-session-id="conversation-00"][aria-current="page"]').waitFor();
+  await page.locator('[data-dock-tab="tasks"]').waitFor();
+  assert.equal(service.provider.requests.length, 0);
+  await writeFile(join(report,'result.json'), JSON.stringify({browser:browser.version(),platform:process.platform,
+    first_page:64,total:count,focused:'conversation-00',attached:'conversation-00',provider_requests:0,
+    recent, navigation, pin_bytes:pinBytes},null,2));
+} catch (error) {
+  if (page) {
+    await page.screenshot({path:join(report,'failure.png'),timeout:5000}).catch(() => {});
+    await writeFile(join(report,'failure.txt'), await page.locator('body').innerText().catch(() => String(error)));
+  }
+  throw error;
+} finally {
+  try { await browser?.close(); } finally {
+    try { await service?.close(); } finally { await closePaired(); }
+  }
+}

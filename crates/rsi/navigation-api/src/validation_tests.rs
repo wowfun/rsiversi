@@ -108,6 +108,7 @@ fn fixture() -> (NavigationPage, NavigationFilter, HostEpoch) {
                 last_activity_ms: "2".into(),
                 location: rsi_agent_session_protocol::ExecutionLocation::Local,
                 path: "/project".into(),
+                working_directory: None,
                 workspace: None,
                 metadata: SessionMetadata::default(),
             }],
@@ -119,6 +120,27 @@ fn fixture() -> (NavigationPage, NavigationFilter, HostEpoch) {
     )
 }
 #[test]
+fn full_navigation_page_fits_with_escaped_original_and_changed_paths() {
+    let (mut page, filter, epoch) = fixture();
+    let mut entry = page.entries.pop().unwrap();
+    entry.path = format!(
+        "/{}",
+        "\u{1}".repeat(rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES - 1)
+    );
+    entry.working_directory = Some(entry.path.clone());
+    for index in (0..64).rev() {
+        entry.session = SessionId::new(format!("session-{index:02}")).unwrap();
+        page.entries.push(entry.clone());
+    }
+    page.scanned = 64;
+    page.newest.as_mut().unwrap().session_id = page.entries[0].session.clone();
+    validation::page(&page, &filter, None, &epoch).unwrap();
+    let len = serde_json::to_vec(&page).unwrap().len();
+    assert!(len > 12 * 1024 * 1024);
+    assert!(len <= NavigationOperation::Query.spec().maximum_response_bytes);
+}
+
+#[test]
 fn remote_page_rejects_wrong_scope_order_and_impossible_activity() {
     let (valid, filter, epoch) = fixture();
     validation::page(&valid, &filter, None, &epoch).unwrap();
@@ -126,7 +148,9 @@ fn remote_page_rejects_wrong_scope_order_and_impossible_activity() {
     let mut registered = valid.clone();
     registered.entries[0].workspace = Some(WorkspaceId::parse("a".repeat(64)).unwrap());
     validation::page(&registered, &filter, None, &epoch).unwrap();
-    for bad in 0..7 {
+    registered.entries[0].working_directory = Some("/changed".into());
+    validation::page(&registered, &filter, None, &epoch).unwrap();
+    for bad in 0..8 {
         let mut page = valid.clone();
         match bad {
             0 => page.scanned = 257,
@@ -142,6 +166,7 @@ fn remote_page_rejects_wrong_scope_order_and_impossible_activity() {
                 page.scanned = 2;
             }
             6 => page.newest.as_mut().unwrap().last_activity_ms = 1,
+            7 => page.entries[0].working_directory = Some("relative".into()),
             _ => unreachable!(),
         }
         assert!(
