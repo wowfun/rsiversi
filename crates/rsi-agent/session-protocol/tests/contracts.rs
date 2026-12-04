@@ -1232,7 +1232,10 @@ fn fork_lineage_rejects_nonempty_intervals_with_zero_effective_turns() {
 #[test]
 fn durable_agent_tree_values_revalidate_nested_bounds() {
     assert!(serde_json::from_value::<AgentPath>(json!([0])).is_err());
-    assert!(serde_json::from_value::<AgentPath>(json!([1, 2, 3, 4])).is_err());
+    assert!(serde_json::from_value::<AgentPath>(json!(vec![1; MAXIMUM_AGENT_TREE_DEPTH])).is_ok());
+    assert!(
+        serde_json::from_value::<AgentPath>(json!(vec![1; MAXIMUM_AGENT_TREE_DEPTH + 1])).is_err()
+    );
     assert!(serde_json::from_value::<ForkTurnSelection>(json!({"last": 0})).is_err());
 
     assert!(
