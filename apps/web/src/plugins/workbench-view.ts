@@ -1,3 +1,4 @@
+import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { brandSlot } from "./brand-slot.ts";
 import { fileCompletion } from "./file-completion.ts";
@@ -511,7 +512,7 @@ export function mountWorkbenchApp(
     blankWorkspace.setAttribute("aria-label", t("workspace.choose"));
   };
 
-  const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, () => {
+  const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, slots, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
     else if (pluginArea.hidden) promptInput.focus();
@@ -750,9 +751,8 @@ export function mountWorkbenchApp(
       identity.append(conversationHeading);
       topbar.append(identity);
       mainArea.setAttribute("aria-labelledby", conversationHeading.id);
-      const modeGroup = doc.createElement("div");
+      const modeGroup = tabList(doc);
       modeGroup.className = "rsi-segmented";
-      modeGroup.setAttribute("role", "tablist");
       modeGroup.setAttribute("aria-label", t("view.tabs"));
       for (const mode of ["chat", "trajectory"] as const) {
         const btn = doc.createElement("button");
@@ -768,20 +768,6 @@ export function mountWorkbenchApp(
         });
         modeGroup.appendChild(btn);
       }
-      modeGroup.onkeydown = event => {
-        let next: Element | null;
-        switch (event.key) {
-          case "ArrowRight": next = doc.activeElement?.nextElementSibling ?? modeGroup.firstElementChild; break;
-          case "ArrowLeft": next = doc.activeElement?.previousElementSibling ?? modeGroup.lastElementChild; break;
-          case "Home": next = modeGroup.firstElementChild; break;
-          case "End": next = modeGroup.lastElementChild; break;
-          default: return;
-        }
-        event.preventDefault();
-        const tab = next as HTMLButtonElement;
-        tab.focus();
-        tab.click();
-      };
       topbar.append(modeGroup);
       transcript.setAttribute("role", "tabpanel");
       transcript.tabIndex = 0;
@@ -1741,9 +1727,7 @@ export function mountWorkbenchApp(
     ) {
       renderModelOptions();
     }
-    if (settingsDialog.isOpen) {
-      settingsDialog.rerender();
-    }
+    settingsDialog.rerender("models");
     prevSetup = nextSetup;
   });
 
@@ -1784,7 +1768,7 @@ export function mountWorkbenchApp(
 
   const unsubTheme = themeStore.subscribe(() => {
     sessionSurfacesView.sync();
-    if (settingsDialog.isOpen) settingsDialog.rerender();
+    settingsDialog.rerender("appearance");
   });
 
   const unsubComposerSlots = slots.subscribe("conversation.composer.toolbar", renderComposerPluginSlots);
@@ -1885,6 +1869,7 @@ export function mountWorkbenchApp(
     bridge,
     dispose() {
       suggestions.close();
+      settingsDialog.close();
       disposePlugins?.();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       readPane?.dispose();

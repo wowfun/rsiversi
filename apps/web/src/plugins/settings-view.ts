@@ -1,4 +1,6 @@
+import { tabList } from "../primitives/tab-list.ts";
 import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
+import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
 import { setThemePreference, themeStore, type ThemePreference } from "../kernel/theme.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
@@ -44,7 +46,7 @@ export interface SettingsDialogController {
   open(tab?: SettingsTabId, autoFocus?: boolean): void;
   close(): void;
   handleKeyDown(event: KeyboardEvent): void;
-  rerender(): void;
+  rerender(tab?: SettingsTabId): void;
   readonly isOpen: boolean;
 }
 
@@ -120,11 +122,13 @@ export function createSettingsDialogController(
   doc: Document,
   backdropEl: HTMLElement,
   controller: WorkbenchController,
+  slots: SlotRegistry,
   onAfterClose?: () => void,
 ): SettingsDialogController {
   let openState = false;
-  let activeTab: SettingsTabId = "models";
-  function refreshTab(tab: SettingsTabId) {
+  type Tab = SettingsTabId | RegisteredSlotContribution;
+  let activeTab: Tab = "models";
+  function refreshTab(tab: Tab) {
     if (tab === "models") void controller.setup.refreshProviderSettings();
   }
   let editorOpen = false;
@@ -138,10 +142,24 @@ export function createSettingsDialogController(
   let topCloseBtnEl: HTMLButtonElement | null = null;
   let tabsBarEl: HTMLElement | null = null;
   let panelEl: HTMLElement | null = null;
+  let mountedSection: RegisteredSlotContribution | undefined;
+  let unmountSection: (() => void) | undefined;
+  let unsubscribeSections: (() => void) | undefined;
+  let navSections: readonly RegisteredSlotContribution[] | undefined;
+  let navLocale: LocaleCode | undefined;
+  let navSelected: Tab | undefined;
 
   const close = () => {
     if (!openState) return;
     openState = false;
+    unsubscribeSections?.();
+    unsubscribeSections = undefined;
+    mountedSection = undefined;
+    unmountSection?.();
+    unmountSection = undefined;
+    navSections = undefined;
+    navSelected = undefined;
+    activeTab = "models";
     transientSecretDraft = "";
     pendingDeleteDeployment = null;
     localValidationError = null;
@@ -1015,7 +1033,7 @@ export function createSettingsDialogController(
     );
   };
 
-  const rerender = (autoFocus = false) => {
+  const rerender = (autoFocus = false, navigationOnly = false) => {
     if (!openState) return;
     backdropEl.hidden = false;
 
@@ -1040,6 +1058,11 @@ export function createSettingsDialogController(
       if (typeof active.selectionEnd === "number") priorSelEnd = active.selectionEnd;
     }
 
+    const sections = slots.contributionsFor("settings.section");
+    const previousTab = activeTab;
+    if (typeof previousTab !== "string" && sections !== navSections && !sections.includes(previousTab)) {
+      activeTab = sections.find(s => s.pluginId === previousTab.pluginId && s.id === previousTab.id) ?? "models";
+    }
     if (!dialogEl || !headingEl || !topCloseBtnEl || !tabsBarEl || !panelEl) {
       backdropEl.replaceChildren();
       dialogEl = doc.createElement("div");
@@ -1060,13 +1083,14 @@ export function createSettingsDialogController(
       topCloseBtnEl.addEventListener("click", close);
       modalHeader.append(headingEl, topCloseBtnEl);
 
-      tabsBarEl = doc.createElement("div");
+      tabsBarEl = tabList(doc);
       tabsBarEl.className = "rsi-settings-tabs";
-      tabsBarEl.setAttribute("role", "tablist");
+      tabsBarEl.setAttribute("aria-labelledby", headingEl.id);
 
       panelEl = doc.createElement("div");
       panelEl.className = "rsi-settings-panel";
       panelEl.setAttribute("role", "tabpanel");
+      panelEl.id = "rsi-settings-panel";
 
       dialogEl.append(modalHeader, tabsBarEl, panelEl);
       backdropEl.appendChild(dialogEl);
@@ -1075,56 +1099,77 @@ export function createSettingsDialogController(
     headingEl.textContent = t("settings.title");
     topCloseBtnEl.textContent = t("settings.close");
 
-    tabsBarEl.replaceChildren();
-    for (const [id, key] of [
-      ["models", "settings.tab.models"],
-      ["appearance", "settings.tab.appearance"],
-    ] as const) {
-      const tabBtn = doc.createElement("button");
-      tabBtn.type = "button";
-      tabBtn.setAttribute("role", "tab");
-      tabBtn.setAttribute("aria-selected", String(activeTab === id));
-      tabBtn.dataset.settingsTab = id;
-      tabBtn.className = activeTab === id ? "rsi-seg-btn is-active" : "rsi-seg-btn";
-      tabBtn.textContent = t(key);
-      tabBtn.addEventListener("click", () => {
-        if (id === activeTab) return;
-        activeTab = id;
-        localValidationError = null;
-        refreshTab(id);
-        rerender();
-      });
-      tabsBarEl.appendChild(tabBtn);
+    const locale = localeStore.getSnapshot();
+    if (sections !== navSections || navLocale !== locale || navSelected !== activeTab) {
+      tabsBarEl.replaceChildren();
+      const appendTab = (id: Tab, title: string) => {
+        const tabBtn = doc.createElement("button");
+        tabBtn.type = "button";
+        tabBtn.setAttribute("role", "tab");
+        tabBtn.setAttribute("aria-selected", String(activeTab === id));
+        tabBtn.setAttribute("aria-controls", panelEl!.id);
+        tabBtn.tabIndex = activeTab === id ? 0 : -1;
+        tabBtn.id = "rsi-settings-tab-" + tabsBarEl!.childElementCount;
+        if (activeTab === id) panelEl!.setAttribute("aria-labelledby", tabBtn.id);
+        tabBtn.dataset.settingsTab = typeof id === "string" ? id : id.id;
+        tabBtn.className = activeTab === id ? "rsi-seg-btn is-active" : "rsi-seg-btn";
+        tabBtn.textContent = title;
+        tabBtn.addEventListener("click", () => {
+          if (id === activeTab) return;
+          activeTab = id;
+          localValidationError = null;
+          rerender();
+          refreshTab(id);
+        });
+        tabsBarEl!.appendChild(tabBtn);
+      };
+      appendTab("models", t("settings.tab.models"));
+      appendTab("appearance", t("settings.tab.appearance"));
+      for (const section of sections) appendTab(section, section.title ?? section.id);
+      navSections = sections;
+      navLocale = locale;
+      navSelected = activeTab;
     }
 
-    panelEl.replaceChildren();
-    if (activeTab === "models") {
-      renderModelsTab(panelEl);
-    } else {
-      renderAppearanceTab(panelEl);
+    if (mountedSection !== activeTab && (!navigationOnly || previousTab !== activeTab)) {
+      const selected = activeTab;
+      const dispose = unmountSection;
+      unmountSection = undefined;
+      mountedSection = typeof selected === "string" ? undefined : selected;
+      dispose?.();
+      if (!panelEl || activeTab !== selected) return;
+      panelEl.replaceChildren();
+      if (selected === "models") renderModelsTab(panelEl);
+      else if (selected === "appearance") renderAppearanceTab(panelEl);
+      else {
+        const host = doc.createElement("div");
+        panelEl.append(host);
+        const release = slots.mountContribution(selected, host, `settings:${selected.pluginId}:${selected.id}`, {
+          close: () => { if (mountedSection === selected && host.parentElement === panelEl && openState) close(); },
+        }, "root");
+        if (openState && host.parentElement === panelEl) unmountSection = release;
+        else { release(); return; }
+      }
     }
 
+    if (previousTab !== activeTab) refreshTab(activeTab);
+    if (!dialogEl || !topCloseBtnEl) return;
     if (autoFocus) {
       const firstFocusable = dialogEl.querySelector<HTMLElement>(
         "select:not([disabled]), input:not([disabled]), button:not([disabled])",
       );
       firstFocusable?.focus();
     } else if (priorHadFocusInDialog && typeof dialogEl.querySelector === "function") {
-      if (doc.activeElement === topCloseBtnEl) {
-        return;
-      }
+      if (dialogEl.contains(doc.activeElement)) return;
       let target: HTMLElement | null = null;
-      if (priorFocusId) {
-        target = dialogEl.querySelector<HTMLElement>(`#${priorFocusId}:not([disabled])`);
+      if (priorFocusTab || typeof previousTab !== "string") {
+        target = tabsBarEl?.querySelector<HTMLElement>('[aria-selected="true"]') ?? null;
+      } else if (priorFocusId) {
+        target = dialogEl.querySelector<HTMLElement>(`#${CSS.escape(priorFocusId)}:not([disabled])`);
       }
       if (!target && priorFocusAction) {
         target = dialogEl.querySelector<HTMLElement>(
           `[data-action="${priorFocusAction}"]:not([disabled])`,
-        );
-      }
-      if (!target && priorFocusTab) {
-        target = dialogEl.querySelector<HTMLElement>(
-          `[data-settings-tab="${priorFocusTab}"]:not([disabled])`,
         );
       }
       if (!target) {
@@ -1153,6 +1198,7 @@ export function createSettingsDialogController(
       return openState;
     },
     open(tab = "models", autoFocus = true) {
+      unsubscribeSections ??= slots.subscribe("settings.section", () => rerender(false, true));
       openState = true;
       activeTab = tab;
       localValidationError = null;
@@ -1167,10 +1213,8 @@ export function createSettingsDialogController(
         return;
       }
       if (ev.key !== "Tab" || !dialogEl) return;
-      const focusables = Array.from(
-        dialogEl.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
+      const focusables = dialogEl.querySelectorAll<HTMLElement>(
+        ':is(button, select, input, textarea, a[href], [tabindex]):not(:disabled, [tabindex="-1"], [hidden], [type="hidden"])',
       );
       if (focusables.length === 0) return;
       const first = focusables[0]!;
@@ -1183,7 +1227,7 @@ export function createSettingsDialogController(
         first.focus();
       }
     },
-    rerender: () => rerender(false),
+    rerender(tab) { if (!tab || tab === activeTab) rerender(); },
   };
 }
 

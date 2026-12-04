@@ -1,3 +1,4 @@
+import { tabList } from "../primitives/tab-list.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { icon } from "../primitives/icon.ts";
@@ -147,9 +148,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   title.tabIndex = -1;
   title.id = "rsi-plugins-title";
   header.append(back, title);
-  const bar = doc.createElement("div");
+  const bar = tabList(doc);
   bar.className = "rsi-plugins-tabs";
-  bar.setAttribute("role", "tablist");
   bar.setAttribute("aria-labelledby", title.id);
   const notice = doc.createElement("p");
   notice.className = "rsi-plugin-notice";
@@ -266,21 +266,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     panels.set(tab, panel);
     content.append(panel);
   }
-  bar.addEventListener("keydown", event => {
-    if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
-    const index = tabs.indexOf(selected);
-    let next: number;
-    switch (event.key) {
-      case "ArrowRight": next = (index + 1) % tabs.length; break;
-      case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
-      case "Home": next = 0; break;
-      case "End": next = tabs.length - 1; break;
-      default: return;
-    }
-    event.preventDefault();
-    select(tabs[next]!);
-    bar.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
-  });
 
   function updateWorkspace() {
     const panel = panels.get("workspace");

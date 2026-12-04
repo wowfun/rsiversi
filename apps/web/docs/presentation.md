@@ -258,6 +258,12 @@ queried) and ignored build/dependency directories (`node_modules`, `.git`,
 
 The composer reads selectable models, defaults and configuration access at startup.
 Opening Models & Access reads provider deployments and credential status.
+Settings lists root `settings.section` contributions after the built-in tabs.
+A section owns its visible panel and receives a close action for that mount.
+Background updates and changes to other sections preserve its form and focus.
+Replacing the selected registration opens its replacement. Removing it returns
+to Models & Access. Closing Settings releases the panel and returns focus to
+the opener. Arrow keys, Home and End navigate the tab list.
 Plugins opens a main-panel workspace from the sidebar or rail. Its Installed
 view pages through Host inventory. Workspace shows the selected workspace's
 plugin declarations and approval controls. Host profile loads the editable

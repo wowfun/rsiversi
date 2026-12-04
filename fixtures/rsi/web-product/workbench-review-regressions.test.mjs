@@ -1524,6 +1524,7 @@ async function checkBrandSlots(context, origin, locale) {
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => Boolean(window.__E2E__));
     const name = locale === 'en' ? 'Notebook' : '笔记本';
+    await checkSettingsSections(page, name);
     const sidebar = page.locator('.rsi-pane-left');
     assert.equal(await sidebar.locator('[data-slot="sidebar.brand.name"]').innerText(), 'RSIversi');
     await page.evaluate(name => {
@@ -1575,6 +1576,74 @@ async function checkBrandSlots(context, origin, locale) {
     assert.equal(await hero.locator('img').getAttribute('src'), '/logo.svg');
     assert.equal(await page.evaluate(() => window.__brandMounts.get('conversation.hero.brand.mark').isActionValid()), false);
   } finally { await page.close(); }
+}
+
+async function checkSettingsSections(page, name) {
+  const opener = page.locator('button[data-action="open-settings"]');
+  await opener.click();
+  const dialog = page.getByRole('dialog');
+  const models = dialog.getByRole('tab').first();
+  await page.evaluate(name => {
+    const registrar = window.__E2E__.app.slots.forGeneration('notebook@1', 'notebook');
+    const state = window.__settingsProbe = {mounts:0, cleanups:0};
+    function register(title) {
+      return registrar.register({slot:'settings.section', id:'models', title, order:1, render(el, ctx) {
+        if (ctx.sessionId !== null) throw Error('Expected a root settings section');
+        state.mounts++;
+        const input = document.createElement('input');
+        input.setAttribute('aria-label', title);
+        el.append(input);
+        state.context = ctx;
+        return () => { state.cleanups++; };
+      }});
+    }
+    state.register = register;
+    state.remove = register(name);
+    state.addPeer = () => registrar.register({slot:'settings.section', id:'peer', order:0, title:'Peer', render() {}});
+  }, name);
+  const tab = dialog.getByRole('tab', {name, exact:true});
+  assert.equal(await tab.count(), 1, 'registered root settings section must appear in navigation');
+  await models.focus();
+  assert(await models.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+    key:'End', isComposing:true, cancelable:true, bubbles:true,
+  }))));
+  assert.equal(await models.getAttribute('aria-selected'), 'true');
+  await models.press('End');
+  assert.equal(await tab.getAttribute('aria-selected'), 'true');
+  assert(await tab.evaluate(el => document.activeElement === el));
+  const input = dialog.getByRole('textbox', {name, exact:true});
+  await input.fill('Local draft');
+  await page.evaluate(() => {
+    const peer = window.__settingsProbe.addPeer();
+    window.__E2E__.controller.setup.store.setState(s => ({...s, lastDiagnostic:null}));
+    peer();
+  });
+  assert.equal(await input.inputValue(), 'Local draft');
+  assert(await input.evaluate(el => document.activeElement === el));
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `settings-section-${name}.png`)});
+  await page.evaluate(name => {
+    const s = window.__settingsProbe;
+    s.oldContext = s.context;
+    const remove = s.register(name);
+    s.remove();
+    s.remove = remove;
+    s.oldContext.props.close();
+  }, name);
+  assert.equal(await input.inputValue(), '');
+  assert.deepEqual(await page.evaluate(() => {
+    const s = window.__settingsProbe;
+    return [s.mounts, s.cleanups, s.oldContext.isActionValid(), s.context.isActionValid()];
+  }), [2, 1, false, true]);
+  await page.evaluate(() => window.__settingsProbe.remove());
+  assert.equal(await models.getAttribute('aria-selected'), 'true');
+  assert(await models.evaluate(el => document.activeElement === el));
+  await page.evaluate(name => window.__settingsProbe.register(name), name);
+  await tab.click();
+  await page.evaluate(() => window.__settingsProbe.context.props.close());
+  assert(await dialog.isHidden());
+  assert(await opener.evaluate(el => document.activeElement === el));
+  assert.equal(await page.evaluate(() => window.__settingsProbe.cleanups), 3);
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('notebook@1'));
 }
 
 async function checkUserMessage(page, locale) {
