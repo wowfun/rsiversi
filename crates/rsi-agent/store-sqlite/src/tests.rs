@@ -7,6 +7,41 @@ impl SqliteStore {
 }
 
 #[cfg(any(unix, windows))]
+#[test]
+fn offline_operations_preserve_an_unmaterialized_store() {
+    let root = private_tempdir();
+    let destination = private_tempdir();
+    drop(SqliteStore::open(root.path()).unwrap());
+    let inspection = SqliteStore::inspect_cas(
+        root.path(),
+        CasInspectionMode::Full,
+        &tokio_util::sync::CancellationToken::new(),
+        |_| panic!("an empty Store has no CAS entries"),
+    )
+    .unwrap();
+    assert_eq!(inspection, CasInspectionSummary::default());
+    assert_eq!(
+        SqliteStore::rebuild_reference_index(root.path()).unwrap(),
+        0
+    );
+    assert_eq!(
+        SqliteStore::compact(root.path()).unwrap(),
+        CompactReceipt {
+            before_bytes: 0,
+            after_bytes: 0
+        }
+    );
+    assert_eq!(
+        backup_closed_store(root.path(), destination.path()).unwrap(),
+        StoreFootprint::default()
+    );
+    SqliteStore::verify(destination.path()).unwrap();
+    assert!(!root.path().join("sessions.sqlite3").exists());
+    assert!(!destination.path().join("sessions.sqlite3").exists());
+    assert!(backup_closed_store(root.path(), destination.path()).is_err());
+}
+
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn fresh_catalog_stays_absent_through_recovery_and_opens_once_for_concurrent_writes() {
     use rsi_agent_store_protocol::{ActivityScope, ExecutionLocations};

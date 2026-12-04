@@ -59,11 +59,6 @@ impl Drop for SynchronousFullGuard<'_> {
     }
 }
 
-pub(super) fn open_offline_store(path: &Path) -> Result<OfflineStore> {
-    open_offline_catalog(path)?
-        .ok_or_else(|| StoreError::NotFound(path.join("sessions.sqlite3").display().to_string()))
-}
-
 pub(super) fn open_offline_catalog(path: &Path) -> Result<Option<OfflineStore>> {
     let root = existing_root(path)?;
     let writer_lock = match acquire_existing_writer_lock(&root) {

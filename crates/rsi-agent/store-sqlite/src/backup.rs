@@ -116,24 +116,37 @@ pub fn backup_closed_store(
     src_root: impl AsRef<Path>,
     dst_root: impl AsRef<Path>,
 ) -> Result<StoreFootprint> {
-    let offline = filesystem::open_offline_store(src_root.as_ref())?;
-    offline_maintenance::require_settled(&offline.connection)?;
+    let offline = filesystem::open_offline_catalog(src_root.as_ref())?;
+    if let Some(offline) = &offline {
+        offline_maintenance::require_settled(&offline.connection)?;
+    }
     let dst = filesystem::prepare_root(dst_root.as_ref())?;
-    if dst == offline.root {
+    if offline.as_ref().is_some_and(|source| source.root == dst) {
         return Err(StoreError::Invalid(
             "backup destination must differ from source Store root".into(),
         ));
     }
-    let src_dir =
-        rsi_files_native_fs::open_absolute_directory_no_follow(&offline.root).map_err(io_error)?;
     let dst_dir = rsi_files_native_fs::open_absolute_directory_no_follow(&dst).map_err(io_error)?;
-    for existing in dst_dir.entries().map_err(io_error)? {
-        let _ = existing.map_err(io_error)?;
+    if dst_dir
+        .entries()
+        .map_err(io_error)?
+        .next()
+        .transpose()
+        .map_err(io_error)?
+        .is_some()
+    {
         return Err(StoreError::Invalid(
             "backup destination directory must be empty".into(),
         ));
     }
 
+    let Some(offline) = offline else {
+        let _lease = filesystem::acquire_writer_lock(&dst)?;
+        dst_dir.sync_all().map_err(io_error)?;
+        return Ok(StoreFootprint::default());
+    };
+    let src_dir =
+        rsi_files_native_fs::open_absolute_directory_no_follow(&offline.root).map_err(io_error)?;
     let db_bytes = copy_private_file(&src_dir, &dst_dir, Path::new("sessions.sqlite3"))?;
     let mut log_bytes = 0_u64;
     let mut ckpt_bytes = 0_u64;

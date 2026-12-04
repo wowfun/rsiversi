@@ -188,13 +188,16 @@ impl SqliteStore {
             summary.completion = CasInspectionCompletion::Cancelled;
             return Ok(summary);
         }
-        let offline = filesystem::open_offline_store(root.as_ref()).map_err(|source| {
+        let Some(offline) = filesystem::open_offline_catalog(root.as_ref()).map_err(|source| {
             summary.completion = CasInspectionCompletion::Failed;
             CasInspectionError {
                 source,
                 partial: Box::new(summary.clone()),
             }
-        })?;
+        })?
+        else {
+            return Ok(summary);
+        };
         super::offline_maintenance::require_settled(&offline.connection).map_err(|source| {
             summary.completion = CasInspectionCompletion::Failed;
             CasInspectionError {

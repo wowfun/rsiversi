@@ -42,6 +42,10 @@ A new Store acquires its exclusive writer lease at activation. Listing empty
 session and recovery queues does not create a catalog, WAL or shared-memory
 file. The first catalog operation requiring SQLite opens the database under
 that lease. Existing catalogs undergo schema admission and recovery at startup.
+Offline inspection, index rebuild and compaction report zero work for a closed
+Store that has only its writer lock. Its backup has a fresh, empty writer
+lock so offline tools can recognize the destination. An unrelated directory
+without a Store is rejected.
 
 Schema 64 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),

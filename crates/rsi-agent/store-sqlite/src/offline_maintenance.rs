@@ -51,7 +51,9 @@ fn writable(offline: &mut filesystem::OfflineStore) -> Result<Connection> {
 impl SqliteStore {
     /// Rebuilds derived reference coverage from valid canonical history offline.
     pub fn rebuild_reference_index(root: impl AsRef<Path>) -> Result<u64> {
-        let mut offline = filesystem::open_offline_store(root.as_ref())?;
+        let Some(mut offline) = filesystem::open_offline_catalog(root.as_ref())? else {
+            return Ok(0);
+        };
         let mut connection = writable(&mut offline)?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -66,7 +68,12 @@ impl SqliteStore {
 
     /// Compacts an existing Store under its exclusive offline writer lease.
     pub fn compact(root: impl AsRef<Path>) -> Result<CompactReceipt> {
-        let mut offline = filesystem::open_offline_store(root.as_ref())?;
+        let Some(mut offline) = filesystem::open_offline_catalog(root.as_ref())? else {
+            return Ok(CompactReceipt {
+                before_bytes: 0,
+                after_bytes: 0,
+            });
+        };
         if offline.writer_lock.is_none() {
             offline.writer_lock = Some(filesystem::acquire_writer_lock(&offline.root)?);
         }
