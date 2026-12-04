@@ -103,6 +103,10 @@ try {
   await page.locator('.rsi-session-item.is-active').waitFor();
   await input.fill('This is an isolated GUI integration test. Use the available shell tool to write exactly 12 UTF-8 bytes: "rsi-live-ok" followed by one LF newline to milestone.txt in the current workspace, then read that file back and print its contents as plain text in the shell output. Do not modify any other file. Reply LIVE_GUI_VERIFIED only after the tool has read the file successfully.');
   await page.locator('[data-action="send-prompt"]').click();
+  const followUp = "Keep the filename and the final confirmation exactly as requested.";
+  await page.locator('.rsi-entry-user[data-turn-id]').first().waitFor();
+  await input.fill(followUp);
+  await page.locator('[data-action="send-prompt"]').click();
   const deadline=Date.now()+420000;let approvals=0;
   while(Date.now()<deadline) {
     assert(await page.locator('.rsi-workbench').isVisible(), 'Live browser connection was lost');
@@ -146,6 +150,19 @@ try {
   assert.equal(history.status, 200);
   const target = history.body.target;
   assert.equal(target.session_id, sessionId);
+  const humanClaims = history.body.body.facts.map(f => ({seq:f.seq, body:f.body ?? f}))
+    .filter(({body}) => body.type === 'input_message_claimed' && body.source?.type === 'human');
+  assert.equal(humanClaims.length, 2);
+  assert.equal(humanClaims[1].body.turn_id, humanClaims[0].body.turn_id);
+  assert.notEqual(humanClaims[1].body.source.message_id, humanClaims[0].body.source.message_id);
+  for (const {seq, body} of humanClaims) {
+    const row = page.locator(`[data-entry-id="user-${seq}"] .rsi-entry-body`);
+    assert.equal(await row.textContent(), body.content.map(block => block.text).join('\n'));
+  }
+  assert.equal(await page.locator('.rsi-entry-user').count(), 2);
+  assert.equal(humanClaims[1].body.content[0].text, followUp);
+  await writeFile(join(report,'human-claims.json'),JSON.stringify(humanClaims.map(({seq,body}) =>
+    ({seq,turn:body.turn_id,message:body.source.message_id})),null,2));
   const answerId = await answer.getAttribute('data-entry-id');
   const fact = history.body.body.facts.find(f => {
     const body = f.body ?? f;
@@ -297,10 +314,10 @@ try {
   await conversationHeading.waitFor();
   const headingBox = await conversationHeading.boundingBox();
   assert(headingBox && headingBox.x >= 0 && headingBox.x + headingBox.width <= 390);
-  assert(await conversationHeading.evaluate(heading => {
+  await page.waitForFunction(heading => {
     const box = heading.getBoundingClientRect();
     return heading.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-  }));
+  }, await conversationHeading.elementHandle(), {timeout:5000});
   await page.screenshot({path:join(report,'live-conversation-heading-mobile.png')});
   const conversationActions = page.getByRole('button', {name:'More conversation actions', exact:true});
   await conversationActions.click();

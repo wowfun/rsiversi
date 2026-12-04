@@ -214,6 +214,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
                 body: {
                   type: "input_message_claimed",
                   turn_id: "t-1",
+                  source: {type:"human", message_id:"sample"},
                   content: [{ type: "text", text: "Claimed user text" }],
                 },
               },
@@ -868,6 +869,36 @@ test("opening history rejects an unrelated reply before mounting data or subscri
   }
 });
 
+test("human claims in one turn resolve only their own optimistic message", async () => {
+  let publish;
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {},
+    async call(path, req) {
+      if (path.includes("/session/history/")) return {target:req.target,body:{facts:[],durable_seq:0}};
+      return {body:[]};
+    },
+    subscribe(path, req, handlers) {
+      if (path.includes("/session/observe/")) publish = handlers.onItem;
+      return () => {};
+    },
+  });
+  await controller.selectSession("root", "header");
+  controller.store.setState(s => ({...s,entries:["alpha","beta"].map(id => ({
+    id:"optimistic-" + id, role:"user", text:"the same text",
+  }))}));
+  const claim = (seq, source, text) => publish({body:{kind:"fact", durable_fact_seq:seq, fact:{seq,
+    type:"input_message_claimed", turn_id:"one-turn", source, content:[{type:"text",text}],
+  }}});
+  const ids = () => controller.store.getSnapshot().entries.map(e => e.id);
+  claim(1, {type:"plugin_context",contribution_id:"fixture"}, "injected context");
+  assert.deepEqual(ids(), ["optimistic-alpha","optimistic-beta"]);
+  claim(2, {type:"human",message_id:"alpha"}, "the same text");
+  assert.deepEqual(ids(), ["user-2","optimistic-beta"]);
+  claim(2, {type:"human",message_id:"alpha"}, "the same text");
+  claim(3, {type:"human",message_id:"beta"}, "the same text");
+  assert.deepEqual(ids(), ["user-2","user-3"]);
+});
+
 test("earlier history joins split turns and tools without losing a concurrent live update", async () => {
   let finishEarlier;
   let reads = 0;
@@ -880,7 +911,7 @@ test("earlier history joins split turns and tools without losing a concurrent li
       if (input.before === null) {
         assert.equal(target, "session");
         return {target:bound, body: {durable_seq: 5, has_more: true, facts: [
-          fact(3, "input_message_claimed", {content:[{type:"text",text:"newer claim"}]}),
+          fact(3, "input_message_claimed", {source:{type:"human",message_id:"follow-up"}, content:[{type:"text",text:"newer claim"}]}),
           fact(4, "tool_result", {effect_id:"effect-a", result:{}}),
           fact(5, "turn_terminal", {}),
         ]}};
@@ -904,8 +935,9 @@ test("earlier history joins split turns and tools without losing a concurrent li
   ]}});
   await pending;
   const state = controller.store.getSnapshot();
-  assert.deepEqual(state.entries.map(e => e.id), ["user-1","tool-4","new-turn"]);
-  assert.equal(state.entries[1].toolName, "read_file");
+  assert.deepEqual(state.entries.map(e => e.id), ["user-1","user-3","tool-4","new-turn"]);
+  assert.equal(state.entries[1].text, "newer claim");
+  assert.equal(state.entries[2].toolName, "read_file");
   assert.equal(state.activeSessionRunning, true);
   assert.equal(state.earlierHistoryBefore, null);
   assert.equal(state.loadingEarlierHistory, false);

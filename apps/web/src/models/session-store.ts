@@ -360,37 +360,38 @@ function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummar
   return undefined;
 }
 
-function parseFactIntoEntries(
+function projectConversationFact(
   factWrapper: Record<string, unknown>,
-  entries: ConversationEntry[],
-  seenTurnsWithUserText: Set<string>,
   reconciler: LiveTurnReconciler | null,
   durableHorizon: number,
   toolIntentsByEffect?: Map<string, { name: string; arguments: unknown }>,
-): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string } {
+): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; messageId?: string; entry?: ConversationEntry } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
   const kind = String(factBody.type ?? "");
   const turnId = typeof factBody.turn_id === "string" ? factBody.turn_id : undefined;
 
-  let sawTurnAccepted = false;
+  let entry: ConversationEntry | undefined;
+  let messageId: string | undefined;
+  let sawTurnAccepted = kind === "message_turn_accepted";
   let sawTurnTerminal = false;
 
   if (kind === "turn_accepted") {
     sawTurnAccepted = true;
     if (typeof factBody.text === "string" && factBody.text.length > 0) {
-      if (turnId) seenTurnsWithUserText.add(turnId);
-      entries.push({
+      entry = {
         id: `user-${seq}`,
         role: "user",
         turnId,
         factSeq: seq,
         text: factBody.text,
-      });
+      };
     }
   } else if (kind === "input_message_claimed" && Array.isArray(factBody.content)) {
     sawTurnAccepted = true;
-    if (!turnId || !seenTurnsWithUserText.has(turnId)) {
+    const source = factBody.source as {type?: string; message_id?: string} | undefined;
+    if (source?.type === "human") {
+      messageId = source.message_id;
       const textParts: string[] = [];
       for (const block of factBody.content as Array<Record<string, unknown>>) {
         const blockType = block?.type ?? block?.kind;
@@ -402,16 +403,15 @@ function parseFactIntoEntries(
           textParts.push(`[${fileName}]`);
         }
       }
-      const joined = textParts.join("\n").trim();
+      const joined = textParts.join("\n");
       if (joined) {
-        if (turnId) seenTurnsWithUserText.add(turnId);
-        entries.push({
+        entry = {
           id: `user-${seq}`,
           role: "user",
           turnId,
           factSeq: seq,
           text: joined,
-        });
+        };
       }
     }
   } else if (kind === "model_attempt_settled") {
@@ -423,7 +423,7 @@ function parseFactIntoEntries(
         : decodeSettledAttempt(factBody.attempt);
     reconciler?.markDurableSettled(effectId, Math.max(durableHorizon, seq));
     if (decoded.text || decoded.reasoning) {
-      entries.push({
+      entry = {
         id: `assistant-${effectId}`,
         role: "assistant",
         turnId: tId,
@@ -431,7 +431,7 @@ function parseFactIntoEntries(
         factSeq: seq,
         text: decoded.text,
         reasoning: decoded.reasoning || undefined,
-      });
+      };
     }
   } else if (kind === "tool_intent" && toolIntentsByEffect && typeof factBody.effect_id === "string") {
     toolIntentsByEffect.set(factBody.effect_id, {
@@ -448,7 +448,7 @@ function parseFactIntoEntries(
       !isError && toolName === "ui_mount"
         ? extractHistoricalSurfaceSummary(intent?.arguments ?? factBody.arguments)
         : undefined;
-    entries.push({
+    entry = {
       id: `tool-${seq}`,
       role: "tool",
       turnId,
@@ -459,12 +459,12 @@ function parseFactIntoEntries(
       isError,
       text: "",
       toolResult: rawResult,
-    });
+    };
   } else if (kind === "turn_terminal") {
     sawTurnTerminal = true;
   }
 
-  return { sawTurnAccepted, sawTurnTerminal, kind };
+  return { sawTurnAccepted, sawTurnTerminal, kind, messageId, entry };
 }
 
 export function stripTerminalAnsiChunk(
@@ -696,7 +696,6 @@ export class WorkbenchController {
   #workspaceRead?: Promise<void>;
   #attachedWorkspace?: WorkspaceCoordinates;
   #reconciler = new LiveTurnReconciler();
-  #seenUserTurns = new Set<string>();
   #toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
   #sessionUnsubs: Array<() => void> = [];
   #surfacesStreamOpen = false;
@@ -1319,10 +1318,8 @@ export class WorkbenchController {
     this.#disposeSessionStreams();
     const liveDecoder = new ModelLiveDecoder();
     const reconciler = new LiveTurnReconciler();
-    const seenUserTurns = new Set<string>();
     const toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
     this.#reconciler = reconciler;
-    this.#seenUserTurns = seenUserTurns;
     this.#toolIntentsByEffect = toolIntentsByEffect;
 
     if (this.#terminal && this.#terminal.sessionId !== sessionId) {
@@ -1366,7 +1363,8 @@ export class WorkbenchController {
       page = await this.#readHistoryPage(sessionId, headerKey, null);
       if (seq !== this.#selectionSeq) return;
       for (const fact of page.facts) {
-        const sig = parseFactIntoEntries(fact, entries, seenUserTurns, reconciler, page.durableSeq, toolIntentsByEffect);
+        const sig = projectConversationFact(fact, reconciler, page.durableSeq, toolIntentsByEffect);
+        if (sig.entry) entries.push(sig.entry);
         if (sig.sawTurnAccepted) running = true;
         if (sig.sawTurnTerminal) running = false;
       }
@@ -1433,6 +1431,7 @@ export class WorkbenchController {
           },
         },
       );
+      let observedFactSeq = durableSeq;
       const unsubObserve = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
         `/api/v2/${SESSION_API}/session/observe/10/stream`,
         { target, input: { control_seq: 0, fact_seq: durableSeq } },
@@ -1449,12 +1448,12 @@ export class WorkbenchController {
                 },
               }));
             } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
+              const fact = obs.fact as Record<string, unknown>;
+              if (typeof fact.seq !== "number" || fact.seq <= observedFactSeq) return;
+              observedFactSeq = fact.seq;
               const horizon = Number(obs.durable_fact_seq ?? 0);
-              const added: ConversationEntry[] = [];
-              const signals = parseFactIntoEntries(
-                obs.fact as Record<string, unknown>,
-                added,
-                seenUserTurns,
+              const signals = projectConversationFact(
+                fact,
                 reconciler,
                 horizon,
                 toolIntentsByEffect,
@@ -1463,7 +1462,8 @@ export class WorkbenchController {
                   signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
                 void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
               }
-              if (added.length > 0 || signals.sawTurnTerminal || signals.sawTurnAccepted) {
+              const { entry } = signals;
+              if (entry || signals.sawTurnTerminal || signals.sawTurnAccepted) {
                 if (signals.sawTurnTerminal) {
                   this.#durableTurnRunning = false;
                 } else if (signals.sawTurnAccepted) {
@@ -1471,19 +1471,22 @@ export class WorkbenchController {
                 }
                 const liveEntries = this.#liveEntries(reconciler);
                 this.store.setState(s => {
-                  const hasUser = added.some(entry => entry.role === "user");
-                  const durable = hasUser ? s.entries.filter(e => !e.id.startsWith("optimistic-")) : s.entries;
-                  const existingIds = added.length > 1 ? new Set(durable.map(entry => entry.id)) : null;
-                  const fresh = added.filter(entry => existingIds
-                    ? !existingIds.has(entry.id)
-                    : !durable.some(existing => existing.id === entry.id));
+                  let entries = s.entries;
+                  if (entry) {
+                    const pending = signals.messageId && `optimistic-${signals.messageId}`;
+                    const optimisticIndex = pending ? entries.findIndex(current => current.id === pending) : -1;
+                    if (optimisticIndex < 0) entries = [...entries, entry];
+                    else {
+                      entries = entries.slice();
+                      entries[optimisticIndex] = entry;
+                    }
+                  }
                   return {
-                    ...s, liveEntries,
+                    ...s, liveEntries, entries,
                     activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
-                    entries: fresh.length ? [...durable, ...fresh] : durable,
                   };
                 });
-                if (added.some(e => e.historicalSurface) || signals.sawTurnTerminal) {
+                if (entry?.historicalSurface || signals.sawTurnTerminal) {
                   this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
                   if (!this.#surfacesStreamOpen) {
                     void this.refreshSessionSurfaces(sessionId, resolvedHeaderKey, seq);
@@ -1584,14 +1587,14 @@ export class WorkbenchController {
       const page = await this.#readHistoryPage(activeSessionId, activeHeaderKey, earlierHistoryBefore);
       if (selection !== this.#selectionSeq) return;
       const older: ConversationEntry[] = [];
-      const userTurns = new Set<string>();
       const intents = new Map<string, { name: string; arguments: unknown }>();
-      for (const fact of page.facts) parseFactIntoEntries(fact, older, userTurns, null, page.durableSeq, intents);
-      for (const turn of userTurns) this.#seenUserTurns.add(turn);
+      for (const fact of page.facts) {
+        const { entry } = projectConversationFact(fact, null, page.durableSeq, intents);
+        if (entry) older.push(entry);
+      }
       for (const [id, intent] of intents) this.#toolIntentsByEffect.set(id, intent);
       this.store.setState(s => {
         for (const entry of s.entries) {
-          if (entry.role === "user" && entry.turnId && userTurns.has(entry.turnId)) continue;
           const intent = entry.role === "tool" && entry.effectId ? intents.get(entry.effectId) : undefined;
           if (intent) {
             const toolName = entry.toolName && entry.toolName !== "tool" ? entry.toolName : intent.name;

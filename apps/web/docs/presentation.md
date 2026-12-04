@@ -49,6 +49,10 @@ have localized accessible names. Send becomes available when the draft has
 text or an attached file. Once
 a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
+Each accepted direct prompt and each claimed human mailbox message has its own
+row, including steering messages delivered during the same turn. A claim
+replaces the optimistic row for its message ID. Runtime and plugin context
+are separate from human conversation input.
 Trajectory can filter the loaded records by message text, reasoning, tool name
 or textual tool output. Filtering is local to the open view. A new live record
 or an older page follows the active filter. Clearing it restores the rows and
