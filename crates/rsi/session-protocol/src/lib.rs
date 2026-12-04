@@ -37,7 +37,8 @@ pub use evidence::{EvidencePage, EvidencePageContent, EvidenceRead, ToolComparis
 mod model_selection;
 pub use model_selection::{ModelAvailability, ModelSelectionRead, SelectSessionModel};
 pub use reads::{
-    SessionReadContract, SessionReadFence, SessionReadLease, SessionReads, SessionTarget,
+    SessionReadContract, SessionReadFence, SessionReadLease, SessionReadTarget, SessionReads,
+    SessionTarget,
 };
 
 mod source;

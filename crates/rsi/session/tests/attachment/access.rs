@@ -2,7 +2,7 @@ use super::*;
 use futures_util::StreamExt as _;
 use rsi_api_protocol::{ApiError, AuthenticatedDevice, CallOrigin, DeviceId};
 use rsi_execution::{ExecutionLease, ExecutionLocation, ExecutionOperation, ExecutionResolver};
-use rsi_session_protocol::SessionIngress as _;
+use rsi_session_protocol::{SessionIngress as _, SessionReadTarget, SessionReads};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Default)]
@@ -148,10 +148,16 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
         session_id: remote.clone(),
         header_key: headers[1].fingerprint().unwrap(),
     };
-    assert!(matches!(
-        rsi_session_protocol::SessionReads::acquire(&service, origin.clone(), &target).await,
-        Err(SessionError::Api(ApiError::Unauthorized))
-    ));
+    let selectors = [
+        SessionReadTarget::Observed(&target),
+        SessionReadTarget::Bound(remote),
+    ];
+    for selector in selectors {
+        assert!(matches!(
+            SessionReads::acquire(&service, origin.clone(), selector).await,
+            Err(SessionError::Api(ApiError::Unauthorized))
+        ));
+    }
     assert!(matches!(
         scoped.read_summary(remote).await,
         Err(SessionError::Api(ApiError::Unauthorized))
@@ -185,11 +191,12 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
     assert_eq!(visible.sessions[0].durable_control_seq, 0);
     assert!(!visible.has_more);
     access.granted.store(true, Ordering::SeqCst);
-    let read = rsi_session_protocol::SessionReads::acquire(&service, origin.clone(), &target)
-        .await
-        .unwrap();
-    assert_eq!(read.header(), &headers[1]);
-    drop(read);
+    for selector in selectors {
+        let read = SessionReads::acquire(&service, origin.clone(), selector)
+            .await
+            .unwrap();
+        assert_eq!(read.header(), &headers[1]);
+    }
     let handle = scoped.attach(remote).await.unwrap();
     assert_eq!(*handle.header().await.unwrap(), headers[1]);
     let attempted_override = SubmitInput {
@@ -291,10 +298,12 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
         ),
         "a cached section cannot bypass current Use admission"
     );
-    assert!(matches!(
-        rsi_session_protocol::SessionReads::acquire(&service, origin, &target).await,
-        Err(SessionError::Api(ApiError::Unauthorized))
-    ));
+    for selector in selectors {
+        assert!(matches!(
+            SessionReads::acquire(&service, origin.clone(), selector).await,
+            Err(SessionError::Api(ApiError::Unauthorized))
+        ));
+    }
     assert!(matches!(
         stream.next().await.unwrap(),
         Err(SessionError::Api(ApiError::Unauthorized))

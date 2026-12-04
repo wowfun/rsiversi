@@ -207,7 +207,7 @@ impl Source {
             .lookup_local::<rsi_session_protocol::SessionReadContract>()
             .ok_or(ApiError::Unavailable)?;
         let lease = reads
-            .acquire(origin, target)
+            .acquire(origin, target.into())
             .await
             .map_err(|error| match error {
                 rsi_session_protocol::SessionError::Api(error) => error,

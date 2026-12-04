@@ -113,9 +113,24 @@ pub trait SessionReads: fmt::Debug + Send + Sync + 'static {
     async fn acquire(
         &self,
         origin: rsi_api_protocol::CallOrigin,
-        target: &SessionTarget,
+        target: SessionReadTarget<'_>,
     ) -> Result<SessionReadLease>;
 }
+
+/// Which Header the trusted read adapter needs at admission.
+#[derive(Clone, Copy, Debug)]
+pub enum SessionReadTarget<'a> {
+    /// Current Header for the Session to which the server-side UI source is bound.
+    Bound(&'a SessionId),
+    /// Exact Session and Header previously observed by an external caller.
+    Observed(&'a SessionTarget),
+}
+impl<'a> From<&'a SessionTarget> for SessionReadTarget<'a> {
+    fn from(target: &'a SessionTarget) -> Self {
+        Self::Observed(target)
+    }
+}
+
 /// Nominal Local contract available to server-side read adapters.
 #[derive(Debug)]
 pub struct SessionReadContract;

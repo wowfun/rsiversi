@@ -45,7 +45,7 @@ impl Services {
         target.validate().map_err(session_error)?;
         let lease = self
             .reads
-            .acquire(origin.clone(), target)
+            .acquire(origin.clone(), target.into())
             .await
             .map_err(session_error)?;
         let execution = self

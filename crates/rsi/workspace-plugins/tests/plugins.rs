@@ -12,9 +12,7 @@ use rsi_meta::{
     Runtime, UpdateMode,
 };
 use rsi_sandbox::SandboxMode;
-use rsi_session_protocol::{
-    SessionError, SessionLifecycle, SessionReadLease, SessionReads, SessionTarget,
-};
+use rsi_session_protocol::{SessionError, SessionLifecycle, SessionReadLease, SessionReads};
 use rsi_session_surfaces::{
     MountSurfaceRequest, SessionSurfaces, SurfaceActionSpec, SurfacePayload, SurfaceSlot,
 };
@@ -267,8 +265,11 @@ impl SessionReads for StubSessionReads {
     async fn acquire(
         &self,
         _origin: CallOrigin,
-        target: &SessionTarget,
+        target: rsi_session_protocol::SessionReadTarget<'_>,
     ) -> rsi_session_protocol::Result<SessionReadLease> {
+        let rsi_session_protocol::SessionReadTarget::Observed(target) = target else {
+            panic!("wire access must use the caller's observed Header");
+        };
         let map = self.headers.lock().unwrap();
         let Some((expected_key, header, gate)) = map.get(&target.session_id) else {
             return Err(SessionError::NotFound("session".into()));

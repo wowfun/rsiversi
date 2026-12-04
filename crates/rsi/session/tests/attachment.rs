@@ -1956,17 +1956,16 @@ async fn attach_and_history_need_only_the_durable_store() {
         Arc::new(NoApprovalControl),
     );
 
+    let initial_reads = store.activity_read_counts().2;
     let read = rsi_session_protocol::SessionReads::acquire(
         &application,
         rsi_api_protocol::CallOrigin::Local,
-        &rsi_session_protocol::SessionTarget {
-            session_id: session_id.clone(),
-            header_key: header.fingerprint().unwrap(),
-        },
+        rsi_session_protocol::SessionReadTarget::Bound(&session_id),
     )
     .await
     .unwrap();
     assert_eq!(read.header(), &header);
+    assert_eq!(store.activity_read_counts().2 - initial_reads, 1);
     drop(read);
     let handle = application.attach(&session_id).await.unwrap();
     let snapshot = handle.header().await.unwrap();

@@ -276,8 +276,9 @@ consumers.
 
 The same service generation also publishes `SessionReadContract`. It binds the
 actual ingress origin before attachment and rechecks location admission. A finite read
-acquires the existing draft activity owner, reconciles against the Store and
-compares the current Header under that activity. Durable reads need no Agent pin;
+acquires the existing draft activity owner and reconciles against the Store.
+A caller-supplied observation must match the Header under that activity.
+Bound UI sources obtain their Header and read lifetime together. Durable reads need no Agent pin;
 expired drafts are rejected and service retirement cancels leases. The owning
 API establishes authentication separately, then retains this lease through the
 read. File tokens hold only correlation data and filesystem resources.

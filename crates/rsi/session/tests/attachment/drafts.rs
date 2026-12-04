@@ -840,7 +840,7 @@ async fn workspace_read_lease_holds_actual_draft_only_until_finite_read_ends() {
         header_key: header.fingerprint().unwrap(),
     };
     let read = service
-        .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+        .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
         .await
         .unwrap();
     assert_eq!(read.header(), header.as_ref());
@@ -848,7 +848,7 @@ async fn workspace_read_lease_holds_actual_draft_only_until_finite_read_ends() {
     tokio::task::yield_now().await;
     assert!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
             .await
             .is_ok()
     );
@@ -858,7 +858,7 @@ async fn workspace_read_lease_holds_actual_draft_only_until_finite_read_ends() {
     tokio::task::yield_now().await;
     assert!(matches!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
             .await,
         Err(SessionError::NotFound(_))
     ));
@@ -883,7 +883,7 @@ async fn idle_read_fence_allows_immediate_draft_release_without_waiting_for_expi
         header_key: header.fingerprint().unwrap(),
     };
     let read = service
-        .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+        .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
         .await
         .unwrap();
     let fence = read.fence();
@@ -899,7 +899,7 @@ async fn idle_read_fence_allows_immediate_draft_release_without_waiting_for_expi
     );
     assert!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
             .await
             .is_err()
     );
@@ -924,20 +924,20 @@ async fn workspace_read_binding_rejects_wrong_header_and_service_retirement_canc
     };
     assert!(matches!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
             .await,
         Err(SessionError::Invalid(_))
     ));
     target.header_key = "0".repeat(64);
     assert!(matches!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
             .await,
         Err(SessionError::NotFound(_))
     ));
     target.header_key = header.fingerprint().unwrap();
     let read = service
-        .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+        .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
         .await
         .unwrap();
     assert!(!read.retiring().is_cancelled());
@@ -945,7 +945,7 @@ async fn workspace_read_binding_rejects_wrong_header_and_service_retirement_canc
     assert!(read.retiring().is_cancelled());
     assert!(matches!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
             .await,
         Err(SessionError::ShuttingDown)
     ));

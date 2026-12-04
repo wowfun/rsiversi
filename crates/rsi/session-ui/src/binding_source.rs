@@ -6,8 +6,8 @@ use rsi_execution::{ExecutionLease, ExecutionResolver, ExecutionResolverContract
 use rsi_meta::{ActivationPlan, ConfigValue, PluginFactory, PreparedActivation};
 use rsi_session_protocol::SessionContract;
 use rsi_session_protocol::{
-    SessionIngressContract, SessionReadContract, SessionReads, SessionService, SessionSource,
-    SessionSourceContract, SessionSourceLease, SessionTarget,
+    SessionIngressContract, SessionReadContract, SessionReadTarget, SessionReads, SessionSource,
+    SessionSourceContract, SessionSourceLease,
 };
 use std::sync::{Arc, Mutex};
 
@@ -31,7 +31,6 @@ impl PluginFactory for SourceFactory {
         let source = Arc::new(Source {
             origin: self.origin.clone(),
             session: self.session.clone(),
-            sessions: sessions.clone(),
             reads: plan.local::<SessionReadContract>()?,
             execution: plan.local::<ExecutionResolverContract>()?,
             lease: Mutex::default(),
@@ -56,7 +55,6 @@ impl PluginFactory for SourceFactory {
 struct Source {
     origin: CallOrigin,
     session: SessionId,
-    sessions: Arc<dyn SessionService>,
     reads: Arc<dyn SessionReads>,
     execution: Arc<dyn ExecutionResolver>,
     lease: Mutex<Option<ExecutionLease>>,
@@ -64,15 +62,10 @@ struct Source {
 #[async_trait]
 impl SessionSource for Source {
     async fn acquire(&self) -> rsi_session_protocol::Result<SessionSourceLease> {
-        let handle = self.sessions.attach(&self.session).await?;
-        let header = handle.header().await?;
-        let target = SessionTarget {
-            session_id: self.session.clone(),
-            header_key: header
-                .fingerprint()
-                .map_err(|error| rsi_session_protocol::SessionError::Backend(error.to_string()))?,
-        };
-        let read = self.reads.acquire(self.origin.clone(), &target).await?;
+        let read = self
+            .reads
+            .acquire(self.origin.clone(), SessionReadTarget::Bound(&self.session))
+            .await?;
         let candidate = self
             .execution
             .lease(self.origin.clone(), read.header().coordinates().location())

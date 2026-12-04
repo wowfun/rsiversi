@@ -170,7 +170,7 @@ impl ApiHandler for GetHandler {
         let lease = self
             .state
             .reads
-            .acquire(context.origin, &target)
+            .acquire(context.origin, (&target).into())
             .await
             .map_err(map_session_error)?;
         // R23: Tentative `Closing` cancels `lease.is_retiring()` before purge is confirmed (and may reopen!).
@@ -217,7 +217,7 @@ impl ApiHandler for ObserveHandler {
         let lease = self
             .state
             .reads
-            .acquire(context.origin.clone(), &target)
+            .acquire(context.origin.clone(), (&target).into())
             .await
             .map_err(map_session_error)?;
         // R23: Tentative `Closing` cancels `lease.is_retiring()` before purge is confirmed (and may reopen!).
@@ -400,7 +400,7 @@ impl ApiHandler for ReadWorkspaceTextHandler {
         let lease = self
             .state
             .reads
-            .acquire(context.origin.clone(), &target)
+            .acquire(context.origin.clone(), (&target).into())
             .await
             .map_err(map_session_error)?;
         if lease.is_retiring() {

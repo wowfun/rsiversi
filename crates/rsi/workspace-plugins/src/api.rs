@@ -520,7 +520,7 @@ impl ApiHandler for GraduateHandler {
         let lease = self
             .state
             .reads
-            .acquire(context.origin.clone(), &target)
+            .acquire(context.origin.clone(), (&target).into())
             .await
             .map_err(map_session_error)?;
         if lease.is_retiring() {

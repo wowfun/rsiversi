@@ -416,10 +416,11 @@ async fn purge_scenario(scenario: u8) {
     let read = service
         .acquire(
             rsi_api_protocol::CallOrigin::Local,
-            &SessionTarget {
+            (&SessionTarget {
                 session_id: header.session_id().clone(),
                 header_key: header.fingerprint().unwrap(),
-            },
+            })
+                .into(),
         )
         .await
         .unwrap();

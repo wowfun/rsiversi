@@ -10,9 +10,7 @@ use rsi_api_protocol::{
 };
 use rsi_meta::Execution;
 use rsi_sandbox::SandboxMode;
-use rsi_session_protocol::{
-    SessionError, SessionLifecycle, SessionReadLease, SessionReads, SessionTarget,
-};
+use rsi_session_protocol::{SessionError, SessionLifecycle, SessionReadLease, SessionReads};
 use rsi_session_surfaces::{
     HOST_SURFACE_BUDGET_BYTES, MAXIMUM_HOST_SURFACES, MAXIMUM_SURFACES_PER_SESSION,
     MountSurfaceRequest, SessionSurfaces, SessionSurfacesApi, SurfaceActionSpec, SurfaceError,
@@ -113,8 +111,11 @@ impl SessionReads for StubSessionReads {
     async fn acquire(
         &self,
         origin: CallOrigin,
-        target: &SessionTarget,
+        target: rsi_session_protocol::SessionReadTarget<'_>,
     ) -> rsi_session_protocol::Result<SessionReadLease> {
+        let rsi_session_protocol::SessionReadTarget::Observed(target) = target else {
+            panic!("wire access must use the caller's observed Header");
+        };
         if let CallOrigin::Device(dev) = &origin
             && !self.allowed_devices.lock().unwrap().contains(&dev.id)
         {

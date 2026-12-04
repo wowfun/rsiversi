@@ -127,8 +127,11 @@ impl SessionReads for Reads {
     async fn acquire(
         &self,
         origin: CallOrigin,
-        target: &SessionTarget,
+        target: rsi_session_protocol::SessionReadTarget<'_>,
     ) -> rsi_session_protocol::Result<SessionReadLease> {
+        let rsi_session_protocol::SessionReadTarget::Observed(target) = target else {
+            panic!("wire access must use the caller's observed Header");
+        };
         assert!(
             matches!(origin, CallOrigin::Device(_)),
             "HTTP origin was replaced with Local"

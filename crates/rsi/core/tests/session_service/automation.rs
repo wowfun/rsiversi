@@ -547,7 +547,7 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
     let read_lease = host
         .lookup_local::<rsi_session_protocol::SessionReadContract>()
         .unwrap()
-        .acquire(origin("viewer"), &target)
+        .acquire(origin("viewer"), (&target).into())
         .await
         .unwrap();
     let mut exported = viewer
