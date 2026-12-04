@@ -214,14 +214,16 @@ impl ApiDispatch for ApiRegistry {
                 credential_id = Some(std::mem::replace(&mut device.id, owner));
             }
             if let CallOrigin::Device(device) = &origin {
-                if state
-                    .devices
-                    .get(&device.id)
-                    .is_some_and(|calls| calls[lane] >= DEVICE_CALLS[lane])
-                {
-                    return Err(ApiError::Capacity);
+                if let Some(calls) = state.devices.get_mut(&device.id) {
+                    if calls[lane] >= DEVICE_CALLS[lane] {
+                        return Err(ApiError::Capacity);
+                    }
+                    calls[lane] += 1;
+                } else {
+                    let mut calls = [0; 3];
+                    calls[lane] = 1;
+                    state.devices.insert(device.id.clone(), calls);
                 }
-                state.devices.entry(device.id.clone()).or_default()[lane] += 1;
             }
             state.calls[lane] += 1;
             entry.active.fetch_add(1, Ordering::SeqCst);
@@ -229,28 +231,29 @@ impl ApiDispatch for ApiRegistry {
         };
         // Failure below drops the call owner, including its per-device admission.
         let owner = CallOwner {
-            entry: entry.clone(),
             credential_id,
             quota: Arc::new(QuotaOwner {
                 shared: self.state.clone(),
                 origin,
                 class: entry.spec.class,
             }),
+            entry,
         };
-        let output = if entry.spec.class == OperationClass::Subscription {
+        let spec = &owner.entry.spec;
+        let output = if spec.class == OperationClass::Subscription {
             ApiResponseCapacity::Subscription {
                 budget: self.output[lane].clone(),
-                maximum: entry.spec.maximum_response_bytes,
+                maximum: spec.maximum_response_bytes,
             }
-        } else if entry.spec.effect == rsi_api_protocol::OperationEffect::Read {
+        } else if spec.effect == rsi_api_protocol::OperationEffect::Read {
             ApiResponseCapacity::Finite(rsi_api_protocol::FiniteResponseCapacity::Measured {
                 budget: self.output[lane].clone(),
-                maximum: entry.spec.maximum_response_bytes,
+                maximum: spec.maximum_response_bytes,
             })
         } else {
             ApiResponseCapacity::Finite(
                 self.output[lane]
-                    .reserve(entry.spec.maximum_response_bytes)?
+                    .reserve(spec.maximum_response_bytes)?
                     .into(),
             )
         };

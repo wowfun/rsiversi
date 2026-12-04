@@ -119,6 +119,9 @@ invocation origin. It is per-call identity, separate from the generation-wide
 connection description; no request field can select authority.
 
 The shared stream handoff has one item slot and a separate terminal signal.
+The forwarding driver observes retirement and consumer closure for its lifetime.
+Device-backed calls also observe their credential's revocation. Local calls
+and connection-side handoffs have no separate credential revocation signal.
 Its owner drives the producer independently of consumer polling, reserving the
 slot before polling another source item. Retirement releases even an unpolled
 producer; a lost driver or source failure cannot appear as clean EOF.

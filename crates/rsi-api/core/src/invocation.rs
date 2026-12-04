@@ -1,5 +1,8 @@
 use crate::registry::CallOwner;
-use futures_util::{FutureExt, future::BoxFuture};
+use futures_util::{
+    FutureExt,
+    future::{BoxFuture, OptionFuture},
+};
 use rsi_api_protocol::{
     ApiAdmission, ApiContext, ApiError, ApiInvocation, ApiOutput, ApiResponseCapacity, ByteBudget,
     CallOrigin, OperationClass, OperationEffect, OperationSpec, Result, RetainedBytes,
@@ -69,10 +72,10 @@ impl ApiInvocation for Invocation {
 impl Invocation {
     async fn run(self, input: RetainedBytes, mut sender: oneshot::Sender<Result<ApiOutput>>) {
         let Self { owner, output, .. } = self;
-        let entry = owner.entry.clone();
+        let entry = &owner.entry;
         let revoked = match owner.origin() {
-            CallOrigin::Local => CancellationToken::new(),
-            CallOrigin::Device(device) => device.revoked.clone(),
+            CallOrigin::Local => None,
+            CallOrigin::Device(device) => Some(&device.revoked),
         };
         let context = ApiContext {
             origin: owner.origin().clone(),
@@ -86,15 +89,22 @@ impl Invocation {
             tokio::select! {
                 biased;
                 () = entry.retiring.cancelled() => Err(ApiError::ShuttingDown),
-                () = revoked.cancelled() => Err(ApiError::Unauthorized),
+                Some(()) = OptionFuture::from(revoked.map(CancellationToken::cancelled)) => Err(ApiError::Unauthorized),
                 () = sender.closed() => return,
                 result = invoke => result,
             }
         };
         match result {
             Ok(ApiOutput::Stream(stream)) if entry.spec.class == OperationClass::Subscription => {
-                crate::stream::forward(stream, sender, &entry.spec, &entry.retiring, &revoked)
-                    .await;
+                let (stream, driver) = rsi_api_protocol::supervised_stream(
+                    stream,
+                    entry.spec.maximum_response_bytes,
+                    entry.retiring.clone(),
+                    revoked.cloned(),
+                );
+                if sender.send(Ok(ApiOutput::Stream(stream))).is_ok() {
+                    driver.await;
+                }
             }
             Ok(ApiOutput::Stream(_)) => {
                 let _ = sender.send(Err(response_failure(
@@ -136,97 +146,4 @@ impl Invocation {
 
 fn response_failure(effect: OperationEffect, message: &str) -> ApiError {
     ApiError::Backend(message.into()).after_dispatch(effect == OperationEffect::Mutation)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ApiRegistry;
-    use rsi_api_protocol::{ApiDispatch, ApiHandler, OperationId, RequestEncoding};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    #[derive(Debug)]
-    struct StaleHandler {
-        calls: Arc<AtomicUsize>,
-    }
-
-    #[async_trait::async_trait]
-    impl ApiHandler for StaleHandler {
-        async fn call(
-            &self,
-            _context: ApiContext,
-            _input: RetainedBytes,
-            _output: ApiResponseCapacity,
-        ) -> Result<ApiOutput> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            Err(ApiError::EpochStale)
-        }
-    }
-
-    #[tokio::test]
-    async fn post_dispatch_epoch_stale_is_outcome_unknown_only_for_mutations() {
-        let execution = Execution::native(tokio::runtime::Handle::current());
-        let registry = ApiRegistry::new(execution);
-        let mutation_calls = Arc::new(AtomicUsize::new(0));
-        let query_calls = Arc::new(AtomicUsize::new(0));
-
-        let mut_spec = OperationSpec::finite(
-            OperationId::new("probe", "mutate", 1).unwrap(),
-            OperationEffect::Mutation,
-            RequestEncoding::Json,
-            1024,
-            1024,
-        )
-        .unwrap();
-        let qry_spec = OperationSpec::finite(
-            OperationId::new("probe", "query", 1).unwrap(),
-            OperationEffect::Read,
-            RequestEncoding::Json,
-            1024,
-            1024,
-        )
-        .unwrap();
-
-        let _mut_reg = registry
-            .register(
-                mut_spec.clone(),
-                Arc::new(StaleHandler {
-                    calls: mutation_calls.clone(),
-                }),
-            )
-            .unwrap();
-        let _qry_reg = registry
-            .register(
-                qry_spec.clone(),
-                Arc::new(StaleHandler {
-                    calls: query_calls.clone(),
-                }),
-            )
-            .unwrap();
-
-        let mut_inv = registry.admit(&mut_spec.call(), CallOrigin::Local).unwrap();
-        let mut_input = mut_inv
-            .input_budget()
-            .encode(&serde_json::json!({}), 1024)
-            .unwrap();
-        assert_eq!(
-            mut_inv.invoke(mut_input).await.unwrap_err(),
-            ApiError::OutcomeUnknown
-        );
-        assert_eq!(mutation_calls.load(Ordering::SeqCst), 1);
-
-        let qry_inv = registry.admit(&qry_spec.call(), CallOrigin::Local).unwrap();
-        let qry_input = qry_inv
-            .input_budget()
-            .encode(&serde_json::json!({}), 1024)
-            .unwrap();
-        assert_eq!(
-            qry_inv.invoke(qry_input).await.unwrap_err(),
-            ApiError::EpochStale
-        );
-        assert_eq!(query_calls.load(Ordering::SeqCst), 1);
-    }
 }

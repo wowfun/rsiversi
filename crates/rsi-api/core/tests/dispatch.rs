@@ -169,6 +169,7 @@ struct Gate {
     release: Semaphore,
     completed: AtomicUsize,
 }
+
 impl Gate {
     fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -207,6 +208,44 @@ fn start(
     let invocation = registry.admit(&operation.call(), origin).unwrap();
     let input = invocation.input_budget().copy(b"null").unwrap();
     invocation.invoke(input)
+}
+
+#[tokio::test]
+async fn a_stale_epoch_after_dispatch_is_unknown_only_for_mutations() {
+    #[derive(Debug, Default)]
+    struct Stale(AtomicUsize);
+    #[async_trait]
+    impl ApiHandler for Stale {
+        async fn invoke(
+            &self,
+            _: ApiContext,
+            _: RetainedBytes,
+            _: ApiResponseCapacity,
+        ) -> Result<ApiOutput> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(ApiError::EpochStale)
+        }
+    }
+
+    let registry = registry();
+    for (effect, expected) in [
+        (OperationEffect::Read, ApiError::EpochStale),
+        (OperationEffect::Mutation, ApiError::OutcomeUnknown),
+    ] {
+        let operation = spec("stale", OperationClass::Data, effect);
+        let handler = Arc::new(Stale::default());
+        let registration = registry
+            .register(operation.clone(), handler.clone())
+            .unwrap();
+        assert_eq!(
+            start(&registry, &operation, CallOrigin::Local)
+                .await
+                .unwrap_err(),
+            expected
+        );
+        assert_eq!(handler.0.load(Ordering::Relaxed), 1);
+        registration.close().await;
+    }
 }
 
 #[tokio::test]

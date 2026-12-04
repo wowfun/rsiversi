@@ -1,5 +1,8 @@
 use crate::{ApiError, ApiMessage, ApiStream, Result};
-use futures_util::{Stream, StreamExt, future::BoxFuture};
+use futures_util::{
+    Stream, StreamExt,
+    future::{BoxFuture, OptionFuture},
+};
 use std::{
     pin::Pin,
     task::{Context, Poll},
@@ -16,7 +19,7 @@ pub fn supervised_stream(
     mut source: ApiStream,
     maximum_response_bytes: usize,
     retiring: CancellationToken,
-    revoked: CancellationToken,
+    revoked: Option<CancellationToken>,
 ) -> (ApiStream, BoxFuture<'static, ()>) {
     let (sender, receiver) = mpsc::channel(1);
     let (terminal, end) = oneshot::channel();
@@ -25,20 +28,26 @@ pub fn supervised_stream(
         terminal: Some(end),
     };
     let driver = Box::pin(async move {
+        let stopped = async {
+            tokio::select! {
+                biased;
+                () = retiring.cancelled() => Err(ApiError::ShuttingDown),
+                Some(()) = OptionFuture::from(revoked.as_ref().map(CancellationToken::cancelled)) => Err(ApiError::Unauthorized),
+                () = sender.closed() => Ok(()),
+            }
+        };
+        tokio::pin!(stopped);
         let end = loop {
             // Reserve the single channel slot before asking the domain to materialize
             // another item. No unbounded producer queue exists behind a slow consumer.
             let permit = tokio::select! {
                 biased;
-                () = retiring.cancelled() => break Err(ApiError::ShuttingDown),
-                () = revoked.cancelled() => break Err(ApiError::Unauthorized),
+                end = &mut stopped => break end,
                 permit = sender.reserve() => match permit { Ok(permit) => permit, Err(_) => return },
             };
             let item = tokio::select! {
                 biased;
-                () = retiring.cancelled() => break Err(ApiError::ShuttingDown),
-                () = revoked.cancelled() => break Err(ApiError::Unauthorized),
-                () = sender.closed() => return,
+                end = &mut stopped => break end,
                 item = source.next() => item,
             };
             match item {
@@ -55,7 +64,6 @@ pub fn supervised_stream(
             }
         };
         drop(source);
-        drop(sender);
         let _ = terminal.send(end);
     });
     (Box::pin(output), driver)

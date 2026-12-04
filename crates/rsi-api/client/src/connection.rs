@@ -365,7 +365,7 @@ impl Connection {
                     source,
                     operation.maximum_response_bytes,
                     self.retiring.clone(),
-                    CancellationToken::new(),
+                    None,
                 );
                 drop(self.execution.spawn(async move {
                     let _permit = permit;
