@@ -489,7 +489,7 @@ body,
   text-align: start;
 }
 
-.rsi-mask-toggle, .rsi-copy-message {
+.rsi-mask-toggle {
   color: var(--rsi-text-muted);
   padding: 4px;
   cursor: pointer;
@@ -504,7 +504,34 @@ body,
 .rsi-entry-actions {
   margin-top: 8px;
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
+}
+.rsi-message-action {
+  display: inline-grid;
+  place-items: center;
+  vertical-align: middle;
+  width: 28px;
+  height: 28px;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rsi-text-muted);
+  cursor: pointer;
+}
+.rsi-message-action .rsi-icon { width: 16px; height: 16px; }
+.rsi-message-action[aria-pressed="true"] { background: var(--rsi-surface-muted); color: var(--rsi-text); }
+.rsi-message-action:focus-visible { outline: 2px solid var(--rsi-accent); }
+@media (hover: hover) {
+  .rsi-message-action:hover { background: var(--rsi-surface-muted); }
+  .rsi-entry-user:nth-last-child(n + 2 of .rsi-entry-user):not(:hover, :focus-within) > .rsi-copy-message,
+  .rsi-entry-assistant:nth-last-child(n + 2 of .rsi-entry-assistant):not(:hover, :focus-within) > .rsi-entry-actions {
+    opacity: 0;
+  }
+}
+@media (pointer: coarse) {
+  .rsi-message-action { min-width: 44px; min-height: 44px; }
 }
 
 .rsi-interactions {

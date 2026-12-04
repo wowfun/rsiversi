@@ -483,6 +483,14 @@ window.__E2E__ = {
     await page.waitForFunction(() => Boolean(window.__E2E__));
 
     await checkUserMessage(page, locale);
+    await checkAnswerActions(page, locale);
+    const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
+    try {
+      const touchPage = await touch.newPage();
+      await touchPage.goto(`${serverOrigin}/workbench`);
+      await touchPage.waitForFunction(() => Boolean(window.__E2E__));
+      await checkAnswerActions(touchPage, locale);
+    } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
       for (const scale of [1, 2]) {
@@ -1151,5 +1159,48 @@ https://operator:${password}@example.invalid  `;
   await controls.first().click();
   await article.locator('.rsi-copy-message').click();
   assert.equal(await page.evaluate(() => window.__E2E__.copied), text);
+  await page.locator('textarea[name="prompt"]').focus();
+}
+
+async function checkAnswerActions(page, locale) {
+  const source = '**Answer** with [a link](https://example.invalid/)';
+  await page.evaluate(source => window.__E2E__.controller.store.setState(state => ({
+    ...state, entries: [
+      { id: 'answer-one', role: 'assistant', text: 'Earlier reply' },
+      { id: 'question-two', role: 'user', text: 'Follow-up' },
+      { id: 'answer-two', role: 'assistant', text: source, turnId: 'turn-two' },
+    ],
+  })), source);
+  const old = page.locator('[data-entry-id="answer-one"]');
+  const last = page.locator('[data-entry-id="answer-two"]');
+  const opacity = row => row.locator('.rsi-entry-actions').evaluate(node => getComputedStyle(node).opacity);
+  await page.mouse.move(0, 0);
+  const hover = await page.evaluate(() => matchMedia('(hover: hover)').matches);
+  assert.equal(await opacity(old), hover ? '0' : '1');
+  assert.equal(await opacity(last), '1');
+  const earlierCopy = old.getByRole('button', { name: locale === 'en' ? 'Copy message' : '复制消息' });
+  await earlierCopy.focus();
+  assert.equal(await opacity(old), '1');
+  const rating = last.getByRole('button', { name: locale === 'en' ? 'Helpful' : '有帮助', exact: true });
+  assert.equal(await rating.getAttribute('aria-pressed'), 'false');
+  await rating.focus();
+  await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({
+    ...state, entries: state.entries.map(entry => entry.id === 'answer-two' ? { ...entry, rating: 'positive' } : entry),
+  })));
+  assert.equal(await rating.getAttribute('aria-pressed'), 'true');
+  assert(await rating.evaluate(button => button === document.activeElement));
+  const copy = last.getByRole('button', { name: locale === 'en' ? 'Copy message' : '复制消息' });
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.__E2E__.copied), source);
+  assert.equal(await old.locator('[data-action="fork-turn"]').count(), 0);
+  assert.equal(await last.locator('[data-action="fork-turn"]').count(), 1);
+  if (!hover) {
+    const bounds = await copy.boundingBox();
+    assert(bounds && bounds.width >= 44 && bounds.height >= 44);
+  }
+  if (process.env.RSI_WEB_REPORT) {
+    await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
+    await page.screenshot({ path: join(process.env.RSI_WEB_REPORT, `answer-actions-${locale}-${hover ? 'pointer' : 'touch'}.png`) });
+  }
   await page.locator('textarea[name="prompt"]').focus();
 }

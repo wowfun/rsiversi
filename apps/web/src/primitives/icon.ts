@@ -1,4 +1,4 @@
-export type WorkbenchIcon = "sidebar" | "plus" | "add" | "arrow-up" | "settings" | "copy" | "eye" | "eye-off" | "search";
+export type WorkbenchIcon = "sidebar" | "plus" | "add" | "arrow-up" | "settings" | "copy" | "eye" | "eye-off" | "search" | "thumb-up" | "thumb-down" | "fork";
 
 export function icon(doc: Document, name: WorkbenchIcon): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";

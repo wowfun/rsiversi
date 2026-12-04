@@ -2,7 +2,7 @@ import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountWorkspaceFiles } from "./workspace-files.ts";
 import { openHistorySearch } from "./history-search.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
-import { icon } from "../primitives/icon.ts";
+import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { createInspectorDivider } from "../primitives/inspector-divider.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
@@ -916,6 +916,18 @@ export function mountWorkbenchApp(
     errorBanner.append(msg, dismissBtn);
   };
 
+  const messageAction = (glyph: WorkbenchIcon, label: string, invoke: () => void) => {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "rsi-message-action";
+    button.dataset.messageAction = glyph;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.append(icon(doc, glyph));
+    button.addEventListener("click", invoke);
+    return button;
+  };
+
   const buildOrUpdateArticle = (
     existing: HTMLElement | null,
     entry: ConversationEntry,
@@ -933,6 +945,8 @@ export function mountWorkbenchApp(
     const prevDetails = article.querySelector("details.rsi-reasoning") as HTMLDetailsElement | null;
     const wasOpen = prevDetails?.open ?? false;
     const toolWasOpen = article.querySelector<HTMLDetailsElement>(".rsi-tool-result")?.open ?? false;
+    const focusedAction = existing?.contains(doc.activeElement)
+      ? (doc.activeElement as HTMLElement).dataset.messageAction : undefined;
     article.replaceChildren();
 
     if (entry.reasoning && viewMode === "trajectory") {
@@ -952,13 +966,8 @@ export function mountWorkbenchApp(
     article.appendChild(body);
     if (entry.role === "user") {
       renderUserMessage(body, entry.text);
-      const copy = doc.createElement("button");
-      copy.type = "button";
-      copy.className = "rsi-copy-message rsi-btn-ghost";
-      copy.setAttribute("aria-label", t("message.copy"));
-      copy.title = t("message.copy");
-      copy.append(icon(doc, "copy"));
-      copy.addEventListener("click", () => void bridge.copyText(entry.text));
+      const copy = messageAction("copy", t("message.copy"), () => void bridge.copyText(entry.text));
+      copy.classList.add("rsi-copy-message");
       article.append(copy);
     } else if (entry.role === "tool") {
       const result = doc.createElement("details");
@@ -990,40 +999,29 @@ export function mountWorkbenchApp(
     if (entry.role === "assistant" && !entry.streaming) {
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
-      const upBtn = doc.createElement("button");
-      upBtn.type = "button";
-      upBtn.className = entry.rating === "positive" ? "rsi-btn-ghost is-active" : "rsi-btn-ghost";
-      upBtn.textContent = `+ ${t("feedback.helpful")}`;
-      upBtn.addEventListener("click", () => {
-        const next = entry.rating === "positive" ? null : "positive";
-        void controller.setMessageFeedback(entry.effectId ?? entry.id, next);
-      });
+      actions.append(messageAction("copy", t("message.copy"), () => void bridge.copyText(entry.text)));
+      for (const [rating, glyph, label] of [
+        ["positive", "thumb-up", "feedback.helpful"],
+        ["negative", "thumb-down", "feedback.unhelpful"],
+      ] as const) {
+        const selected = entry.rating === rating;
+        const button = messageAction(glyph, t(label), () =>
+          void controller.setMessageFeedback(entry.effectId ?? entry.id, selected ? null : rating));
+        button.setAttribute("aria-pressed", String(selected));
+        actions.append(button);
+      }
 
-      const downBtn = doc.createElement("button");
-      downBtn.type = "button";
-      downBtn.className = entry.rating === "negative" ? "rsi-btn-ghost is-active" : "rsi-btn-ghost";
-      downBtn.textContent = `− ${t("feedback.unhelpful")}`;
-      downBtn.addEventListener("click", () => {
-        const next = entry.rating === "negative" ? null : "negative";
-        void controller.setMessageFeedback(entry.effectId ?? entry.id, next);
-      });
-      actions.append(upBtn, downBtn);
-
-      if (entry.turnId) {
-        const forkBtn = doc.createElement("button");
-        forkBtn.type = "button";
-        forkBtn.className = "rsi-btn-ghost";
+      const turnId = entry.turnId;
+      if (turnId) {
+        const forkBtn = messageAction("fork", t("view.fork"), () => void controller.forkThroughTurn(turnId));
         forkBtn.dataset.action = "fork-turn";
-        forkBtn.textContent = t("view.fork");
-        forkBtn.addEventListener("click", () => {
-          if (entry.turnId) {
-            void controller.forkThroughTurn(entry.turnId);
-          }
-        });
         actions.appendChild(forkBtn);
       }
 
       article.appendChild(actions);
+    }
+    if (focusedAction) {
+      article.querySelector<HTMLElement>(`[data-message-action="${CSS.escape(focusedAction)}"]`)?.focus({ preventScroll: true });
     }
 
     return article;

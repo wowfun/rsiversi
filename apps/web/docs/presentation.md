@@ -31,6 +31,11 @@ a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
 Receiving a model delta updates the live tail. Settling the attempt replaces
 it with the durable entry in the same store notification.
+Each settled answer offers copy, positive and negative feedback, and a fork
+when it belongs to a Turn. Copy preserves the answer's Markdown source.
+Earlier message actions appear on hover or keyboard focus. Touch screens and
+the newest message of each role keep their actions visible. Feedback controls
+expose their selected state to assistive technology.
 The selected Session's observation controls the Stop button. Refreshing
 recent conversations updates their directories and activity order.
 The conversation opens at its latest fact page. Load earlier messages reads
