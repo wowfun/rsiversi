@@ -1,5 +1,6 @@
 export interface ShortcutSpec {
   id: string;
+  label: () => string;
   /** e.g. "Mod+k", "Mod+Enter", "Escape", "Mod+b", "Mod+j" */
   combo: string;
   allowInInput?: boolean;
@@ -30,6 +31,15 @@ export class ShortcutRegistry {
         this.#items.delete(spec.id);
       }
     };
+  }
+
+  *bindings() {
+    for (const item of this.#items.values()) {
+      const keys = item.combo.split("+").map(key =>
+        key === "Mod" ? (this.#apple ? "⌘" : "Ctrl") : key.length === 1 ? key.toUpperCase() : key,
+      );
+      yield {id: item.id, label: item.label(), keys};
+    }
   }
 
   handleKeyDown = (event: KeyboardEvent): boolean => {

@@ -1499,6 +1499,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-composer, .rsi-entry-user { outline: 1px solid CanvasText; }
 }
 
+.rsi-shortcuts,
 .rsi-feedback,
 .rsi-history-search,
 .rsi-workspace-picker {
@@ -1509,7 +1510,13 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   width: min(420px, calc(100vw - 32px));
   padding: 20px;
 }
-.rsi-history-search::backdrop, .rsi-workspace-picker::backdrop, .rsi-feedback::backdrop { background: #0006; }
+.rsi-shortcuts::backdrop, .rsi-history-search::backdrop, .rsi-workspace-picker::backdrop, .rsi-feedback::backdrop { background: #0006; }
+.rsi-shortcuts header, .rsi-shortcuts dd { display: flex; align-items: center; gap: 4px; }
+.rsi-shortcuts header { justify-content: space-between; gap: 12px; }
+.rsi-shortcuts h2 { margin: 0; font-size: 1.2rem; }
+.rsi-shortcuts dl { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; margin-bottom: 0; }
+.rsi-shortcuts dd { margin: 0; justify-content: end; }
+.rsi-shortcuts kbd { padding: 2px 6px; border: 1px solid var(--rsi-border); border-radius: 5px; }
 .rsi-feedback { width: min(26rem, calc(100vw - 32px)); max-height: 85dvh; overflow-y: auto; }
 .rsi-feedback form, .rsi-feedback fieldset, .rsi-feedback label { display: grid; gap: 8px; }
 .rsi-feedback fieldset { margin: 0; padding: 0; border: 0; min-width: 0; gap: 16px; }

@@ -37,6 +37,7 @@ import {
 } from "../models/session-store.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
+import { openKeyboardShortcuts } from "./keyboard-shortcuts.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown } from "./markdown.ts";
 import { openMessageFeedback } from "./message-feedback.ts";
 import {
@@ -514,7 +515,8 @@ export function mountWorkbenchApp(
     blankWorkspace.setAttribute("aria-label", t("workspace.choose"));
   };
 
-  const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, slots, () => {
+  const showShortcuts = () => openKeyboardShortcuts(shell, shortcuts);
+  const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, slots, showShortcuts, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
     else if (pluginArea.hidden) promptInput.focus();
@@ -1794,28 +1796,33 @@ export function mountWorkbenchApp(
     if (typeof window === "undefined") return () => {};
     shortcuts.register({
       id: "send-prompt",
+      label: () => t("shortcuts.send"),
       combo: "Mod+Enter",
       target: promptInput,
       handler: () => composerForm.requestSubmit(),
     });
     shortcuts.register({
       id: "search-history",
+      label: () => t("history.title"),
       combo: "Mod+k",
       allowInInput: true,
       handler: searchConversations,
     });
     shortcuts.register({
       id: "toggle-left",
+      label: () => t("shortcuts.left"),
       combo: "Mod+b",
       handler: () => dock.toggleLeft(),
     });
     shortcuts.register({
       id: "toggle-right",
+      label: () => t("shortcuts.right"),
       combo: "Mod+j",
       handler: () => { if (pluginArea.hidden) dock.toggleRight(); },
     });
     shortcuts.register({
       id: "close-modal",
+      label: () => t("shortcuts.dismiss"),
       combo: "Escape",
       allowInInput: true,
       handler: () => {
@@ -1823,6 +1830,13 @@ export function mountWorkbenchApp(
         if (!pluginArea.hidden && !(state.isCompactViewport && state.leftOpen)) showConversation(true);
         else dock.closeCompactDrawers();
       },
+    });
+    shortcuts.register({
+      id: "keyboard-shortcuts",
+      label: () => t("shortcuts.title"),
+      combo: "Mod+/",
+      allowInInput: true,
+      handler: showShortcuts,
     });
     const onResize = () => {
       inspectorSize.sync(window.innerWidth);
@@ -1880,6 +1894,7 @@ export function mountWorkbenchApp(
       settingsDialog.close();
       disposePlugins?.();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
+      root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();
       readPane?.dispose();
       unsubComposerSlots();
       unsubInspectorSlots();
