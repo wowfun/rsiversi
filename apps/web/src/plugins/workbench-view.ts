@@ -653,10 +653,11 @@ export function mountWorkbenchApp(
 
   const toggleInspector = (tab?: RightDockTab) => {
     dock.toggleRight(tab);
-    if (!controller.store.getSnapshot().activeSessionId) {
+    const launcher = topbar.querySelector<HTMLButtonElement>(".rsi-tools-trigger");
+    if (launcher) {
       const next = dock.store.getSnapshot().rightOpen
         ? rightAside.querySelector<HTMLButtonElement>(".rsi-dock-header button")
-        : topbar.querySelector<HTMLButtonElement>('[data-action="workspace-tools"]');
+        : launcher;
       next?.focus();
     }
   };
@@ -740,6 +741,7 @@ export function mountWorkbenchApp(
         expBtn.dataset.action = `export-${fmt}`;
         expBtn.textContent = `${t("view.export")} (${fmt === "markdown" ? "MD" : "JSON"})`;
         expBtn.addEventListener("click", () => {
+          if (dockToggles.popover) dockToggles.hidePopover();
           void (async () => {
             if (!bridge.isDesktop) {
               const win = doc.defaultView as
@@ -843,14 +845,14 @@ export function mountWorkbenchApp(
       dockToggles.appendChild(btn);
     }
 
-    if (!state.activeSessionId) {
+    if (!state.activeSessionId || dockState.isCompactViewport) {
       const tools = doc.createElement("button");
       tools.type = "button";
-      tools.className = "rsi-btn-ghost";
-      tools.dataset.action = "workspace-tools";
-      tools.title = t("dock.tools");
+      tools.className = "rsi-btn-ghost rsi-tools-trigger";
+      tools.dataset.action = state.activeSessionId ? "conversation-actions" : "workspace-tools";
+      tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
       tools.setAttribute("aria-label", tools.title);
-      tools.append(icon(doc, "sidebar"));
+      tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
       dockToggles.classList.add("rsi-inspector-choices");
       dockToggles.popover = "auto";
       dockToggles.firstElementChild?.setAttribute("autofocus", "");

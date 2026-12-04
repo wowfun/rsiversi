@@ -707,6 +707,22 @@ window.__E2E__ = {
       return {afterSuggestions, duringUpload};
     });
     assert.deepEqual(focusDuringUpdate, {afterSuggestions:true, duringUpload:true});
+    const moreActions = page.getByRole('button', {name:locale === 'en' ? 'More conversation actions' : '更多会话操作', exact:true});
+    assert.equal(await moreActions.count(), 1, 'compact conversation actions must be reachable without scrolling the toolbar');
+    const compactExport = page.locator('[data-action="export-markdown"]');
+    assert(await compactExport.isHidden());
+    await moreActions.press('Enter');
+    assert(await compactExport.evaluate(el => el === document.activeElement));
+    const compactTerminal = page.locator('.rsi-topbar [data-dock-tab="terminal"]');
+    assert(await compactTerminal.isVisible());
+    await page.keyboard.press('Escape');
+    assert(await moreActions.evaluate(el => el === document.activeElement));
+    await moreActions.click();
+    await page.locator('.rsi-topbar [data-dock-tab="files"]').click();
+    const closeFiles = page.locator('#rsi-inspector').getByRole('button', {name:locale === 'en' ? 'Close' : '关闭', exact:true});
+    assert(await closeFiles.evaluate(el => el === document.activeElement));
+    await closeFiles.press('Enter');
+    assert(await moreActions.evaluate(el => el === document.activeElement));
     const exportButton = await page.locator('[data-action="export-markdown"]').elementHandle();
     await page.locator('.rsi-topbar .rsi-seg-btn').last().click();
     assert(await page.locator('.rsi-topbar .rsi-seg-btn').last().evaluate(el => el === document.activeElement),

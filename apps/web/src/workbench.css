@@ -449,14 +449,15 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   background: var(--rsi-bg);
   border: 0;
 }
-.rsi-topbar:has([data-action="workspace-tools"]) > button {
+.rsi-topbar:has([data-action="workspace-tools"]) > button,
+.rsi-topbar .rsi-tools-trigger {
   display: inline-grid;
   place-items: center;
   min-width: 44px;
   height: 32px;
   padding: 0;
 }
-[data-action="workspace-tools"] { margin-inline-start: auto; anchor-name: --workspace-tools; }
+.rsi-tools-trigger { margin-inline-start: auto; anchor-name: --workspace-tools; }
 [data-action="workspace-tools"] .rsi-icon { transform: scaleX(-1); }
 .rsi-inspector-choices:not(:popover-open) { display: none; }
 .rsi-inspector-choices:popover-open {
@@ -475,8 +476,9 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   box-shadow: 0 4px 16px #0002;
 }
 .rsi-inspector-choices button { text-align: start; }
+.rsi-conversation-identity ~ .rsi-inspector-choices:popover-open { top: 84px; }
 @supports (position-area: bottom) {
-  .rsi-inspector-choices:popover-open {
+  .rsi-topbar .rsi-inspector-choices:popover-open {
     inset: auto;
     position-anchor: --workspace-tools;
     position-area: bottom span-left;

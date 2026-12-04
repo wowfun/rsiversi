@@ -37,6 +37,10 @@ navigation row when unnamed. The heading stays visible with the sidebar
 closed and follows renames without moving keyboard focus. Selecting a saved
 search result outside the loaded directory page supplies the title for both
 the heading and the current sidebar row.
+On narrow screens, Chat and Trajectory remain directly accessible. A More
+conversation actions button opens the export formats and available inspector
+tabs, including plugin tabs. Escape returns focus to the button. Opening
+an inspector moves focus inside it and closing it returns focus to the button.
 At 390 pixels the idle composer keeps attachment,
 the selected permission mode, model selection and Send on one row.
 The composer places attachment and permission controls at the start of the

@@ -271,6 +271,21 @@ try {
     return heading.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
   }));
   await page.screenshot({path:join(report,'live-conversation-heading-mobile.png')});
+  const conversationActions = page.getByRole('button', {name:'More conversation actions', exact:true});
+  await conversationActions.click();
+  const actionList = page.locator('.rsi-topbar :popover-open');
+  const compactFiles = actionList.getByRole('button', {name:'Files', exact:true});
+  assert(await actionList.locator('[data-action="export-json"]').isVisible());
+  assert(await compactFiles.evaluate(button => {
+    const box = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }));
+  await page.screenshot({path:join(report,'live-conversation-actions-mobile.png')});
+  await compactFiles.click();
+  const compactClose = page.locator('#rsi-inspector').getByRole('button', {name:'Close', exact:true});
+  assert(await compactClose.evaluate(button => button === document.activeElement));
+  await compactClose.press('Enter');
+  assert(await conversationActions.evaluate(button => button === document.activeElement));
   await page.setViewportSize(originalViewport);
   await page.locator('[data-action="open-plugins"]').click();
   const inventory = page.locator('[data-section="host-plugins"]');
