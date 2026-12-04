@@ -190,21 +190,20 @@ export interface ConversationEntry {
 
 export interface PendingApprovalItem {
   id: string;
-  ownerSessionId?: string;
-  toolName: string;
-  summary: string;
-  requestSha256?: string;
+  subject: {session_id: string};
+  action: string;
+  reason: string;
 }
 
 export interface PendingQuestionPrompt {
   id: string;
-  header?: string;
   prompt: string;
   options: string[];
 }
 
 export interface PendingQuestionItem {
   id: string;
+  turn_id: string;
   questions: PendingQuestionPrompt[];
 }
 
@@ -353,7 +352,7 @@ function parseFactIntoEntries(
   reconciler: LiveTurnReconciler | null,
   durableHorizon: number,
   toolIntentsByEffect?: Map<string, { name: string; arguments: unknown }>,
-): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; sawInteractionHint: boolean } {
+): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
   const kind = String(factBody.type ?? "");
@@ -361,7 +360,6 @@ function parseFactIntoEntries(
 
   let sawTurnAccepted = false;
   let sawTurnTerminal = false;
-  let sawInteractionHint = false;
 
   if (kind === "turn_accepted") {
     sawTurnAccepted = true;
@@ -420,45 +418,38 @@ function parseFactIntoEntries(
         reasoning: decoded.reasoning || undefined,
       });
     }
-  } else if (kind === "tool_intent" || kind === "tool_started") {
-    sawInteractionHint = true;
-    if (kind === "tool_intent" && toolIntentsByEffect && typeof factBody.effect_id === "string") {
-      toolIntentsByEffect.set(factBody.effect_id, {
-        name: String(factBody.name ?? "tool"),
-        arguments: factBody.arguments,
-      });
-    }
-  } else if (kind === "tool_result" || kind === "tool_rejected") {
-    sawInteractionHint = true;
-    if (kind === "tool_result") {
-      const effectId = typeof factBody.effect_id === "string" ? factBody.effect_id : undefined;
-      const intent = effectId ? toolIntentsByEffect?.get(effectId) : undefined;
-      const toolName = String(factBody.name ?? intent?.name ?? "tool");
-      const rawResult = (factBody.result ?? {}) as Record<string, unknown>;
-      const isError = Boolean(rawResult.is_error ?? false);
-      const historicalSurface =
-        !isError && toolName === "ui_mount"
-          ? extractHistoricalSurfaceSummary(intent?.arguments ?? factBody.arguments)
-          : undefined;
-      entries.push({
-        id: `tool-${seq}`,
-        role: "tool",
-        turnId,
-        effectId,
-        factSeq: seq,
-        toolName,
-        historicalSurface,
-        isError,
-        text: "",
-        toolResult: rawResult,
-      });
-    }
+  } else if (kind === "tool_intent" && toolIntentsByEffect && typeof factBody.effect_id === "string") {
+    toolIntentsByEffect.set(factBody.effect_id, {
+      name: String(factBody.name ?? "tool"),
+      arguments: factBody.arguments,
+    });
+  } else if (kind === "tool_result") {
+    const effectId = typeof factBody.effect_id === "string" ? factBody.effect_id : undefined;
+    const intent = effectId ? toolIntentsByEffect?.get(effectId) : undefined;
+    const toolName = String(factBody.name ?? intent?.name ?? "tool");
+    const rawResult = (factBody.result ?? {}) as Record<string, unknown>;
+    const isError = Boolean(rawResult.is_error ?? false);
+    const historicalSurface =
+      !isError && toolName === "ui_mount"
+        ? extractHistoricalSurfaceSummary(intent?.arguments ?? factBody.arguments)
+        : undefined;
+    entries.push({
+      id: `tool-${seq}`,
+      role: "tool",
+      turnId,
+      effectId,
+      factSeq: seq,
+      toolName,
+      historicalSurface,
+      isError,
+      text: "",
+      toolResult: rawResult,
+    });
   } else if (kind === "turn_terminal") {
     sawTurnTerminal = true;
-    sawInteractionHint = true;
   }
 
-  return { sawTurnAccepted, sawTurnTerminal, sawInteractionHint };
+  return { sawTurnAccepted, sawTurnTerminal, kind };
 }
 
 export function stripTerminalAnsiChunk(
@@ -680,6 +671,7 @@ export class WorkbenchController {
   });
 
   #selectionSeq = 0;
+  #interactionRead = 0;
   #workspacePluginRead?: AbortController;
   #workspacePluginWatch?: { stop?: () => void };
   #prefillSeq = 0;
@@ -1373,11 +1365,31 @@ export class WorkbenchController {
       ...s, activeHeaderKey: resolvedHeaderKey, entries, earlierHistoryBefore: page.before, activeSessionRunning: running,
     }));
 
-    void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
     void this.refreshSessionModelAndRevision(sessionId, resolvedHeaderKey, seq);
 
     if (this.mux.connected) {
       const target = { session_id: sessionId, header_key: resolvedHeaderKey };
+      let readInteractionLists = false;
+      const resumeWithLists = () => {
+        if (seq !== this.#selectionSeq || !this.mux.connected) return;
+        readInteractionLists = true;
+        void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
+      };
+      const unsubInteractions = this.mux.subscribe<{
+        body: {approvals: PendingApprovalItem[]; questions: PendingQuestionItem[]};
+      }>(
+        `/api/v2/${SESSION_API}/session/interactions/2/stream`, { target, input: null },
+        {
+          onItem: ({body}) => {
+            if (seq !== this.#selectionSeq) return;
+            const {approvals, questions} = body;
+            this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
+              ? s : {...s, approvals, questions});
+          },
+          onError: err => { if (err.kind !== "disconnected") resumeWithLists(); },
+          onEnd: resumeWithLists,
+        },
+      );
       const unsubModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
         `/api/v2/${SESSION_API}/session/model-observe/3/stream`,
         { target, input: null },
@@ -1426,7 +1438,8 @@ export class WorkbenchController {
                 horizon,
                 toolIntentsByEffect,
               );
-              if (signals.sawInteractionHint) {
+              if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
+                  signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
                 void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
               }
               if (added.length > 0 || signals.sawTurnTerminal || signals.sawTurnAccepted) {
@@ -1467,9 +1480,10 @@ export class WorkbenchController {
           },
         },
       );
-      this.#sessionUnsubs.push(unsubModel, unsubObserve);
+      this.#sessionUnsubs.push(unsubInteractions, unsubModel, unsubObserve);
       this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
     } else {
+      void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
       void this.refreshSessionSurfaces(sessionId, resolvedHeaderKey, seq);
     }
   }
@@ -1584,72 +1598,45 @@ export class WorkbenchController {
   ): Promise<void> {
     if (!headerKey) return;
     const target = { session_id: sessionId, header_key: headerKey };
-    try {
-      const [appRes, qRes] = await Promise.all([
-        this.mux
-          .call<{ body?: Array<Record<string, unknown>> }>(
-            `/api/v2/${SESSION_API}/session/approvals/1/read`,
-            { target, input: null },
-          )
-          .catch(() => null),
-        this.mux
-          .call<{ body?: Array<Record<string, unknown>> }>(
-            `/api/v2/${SESSION_API}/session/questions/2/read`,
-            { target, input: null },
-          )
-          .catch(() => null),
-      ]);
-      if (expectedSeq !== this.#selectionSeq) return;
-      const approvals: PendingApprovalItem[] = (appRes?.body ?? []).map(a => {
-        const review = (a.review ?? {}) as Record<string, unknown>;
-        return {
-          id: String(a.id ?? ""),
-          ownerSessionId: typeof a.session_id === "string" ? a.session_id : sessionId,
-          toolName: String(a.tool_name ?? review.tool ?? a.tool ?? "tool"),
-          summary: String(a.reason ?? a.summary ?? JSON.stringify(a)),
-        };
-      });
-      const questions: PendingQuestionItem[] = (qRes?.body ?? []).map(q => {
-        const rawQuestions = Array.isArray(q.questions)
-          ? (q.questions as Array<Record<string, unknown>>)
-          : [{ id: "q1", prompt: String(q.question ?? q.prompt ?? ""), options: [] }];
-        return {
-          id: String(q.id ?? ""),
-          questions: rawQuestions.map((item, idx) => ({
-            id: String(item.id ?? `q${idx + 1}`),
-            header: typeof item.header === "string" ? item.header : undefined,
-            prompt: String(item.prompt ?? item.question ?? ""),
-            options: Array.isArray(item.options) ? item.options.map(String) : [],
-          })),
-        };
-      });
-      this.store.setState(s => ({ ...s, approvals, questions }));
-    } catch {
-      // Optional interaction poll.
-    }
+    const read = ++this.#interactionRead;
+    const load = async <T>(route: string): Promise<T[] | undefined> => {
+      try {
+        const reply = await this.mux.call<{body: T[]}>(`/api/v2/${SESSION_API}/session/${route}/read`, {target, input:null});
+        return reply.body;
+      } catch (err) {
+        const code = err instanceof MuxCallError ? (err.detail as {code?: string} | null)?.code : undefined;
+        if (code === "unauthorized" || code === "not_found") return [];
+        return undefined;
+      }
+    };
+    const [approvals, questions] = await Promise.all([
+      load<PendingApprovalItem>("approvals/1"), load<PendingQuestionItem>("questions/2"),
+    ]);
+    if (expectedSeq !== this.#selectionSeq || read !== this.#interactionRead || (!approvals && !questions)) return;
+    this.store.setState(s => ({...s, approvals: approvals ?? s.approvals, questions: questions ?? s.questions}));
   }
 
-  async answerApproval(approvalId: string, approved: boolean): Promise<boolean> {
-    const { activeSessionId, activeHeaderKey, approvals } = this.store.getSnapshot();
+  async answerApproval(item: PendingApprovalItem, approved: boolean): Promise<boolean> {
+    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
     if (!activeSessionId || !activeHeaderKey) return false;
-    const item = approvals.find(a => a.id === approvalId);
+    const selection = this.#selectionSeq;
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/answer-approval/1/mutation`, {
         target,
         input: {
-          owner: item?.ownerSessionId ?? activeSessionId,
-          id: approvalId,
+          owner: item.subject.session_id,
+          id: item.id,
           decision: approved ? "allow_once" : "deny",
         },
       });
-      this.store.setState(s => ({
+      if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,
-        approvals: s.approvals.filter(a => a.id !== approvalId),
+        approvals: s.approvals.filter(a => a.id !== item.id || a.subject.session_id !== item.subject.session_id),
       }));
       return true;
     } catch (err) {
-      this.store.setState(s => ({
+      if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,
         lastError: String(err instanceof Error ? err.message : err),
       }));
@@ -1660,6 +1647,7 @@ export class WorkbenchController {
   async answerQuestion(questionId: string, answers: string[]): Promise<boolean> {
     const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
     if (!activeSessionId || !activeHeaderKey) return false;
+    const selection = this.#selectionSeq;
     const cleaned = answers.map(a => a.trim());
     if (cleaned.length === 0 || cleaned.some(a => a.length === 0)) {
       this.store.setState(s => ({ ...s, lastError: "Please answer every question before submitting." }));
@@ -1674,13 +1662,13 @@ export class WorkbenchController {
           answer: { answers: cleaned },
         },
       });
-      this.store.setState(s => ({
+      if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,
         questions: s.questions.filter(q => q.id !== questionId),
       }));
       return true;
     } catch (err) {
-      this.store.setState(s => ({
+      if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,
         lastError: String(err instanceof Error ? err.message : err),
       }));

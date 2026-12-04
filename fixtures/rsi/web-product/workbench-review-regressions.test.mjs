@@ -539,6 +539,26 @@ window.__E2E__ = {
     await page.goto(`${serverOrigin}/workbench`);
     await page.waitForFunction(() => Boolean(window.__E2E__));
 
+    await page.evaluate(() => {
+      const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
+      const question = {id:"input", session_id:"sess_a", turn_id:"turn", questions:[{id:"first", prompt:"Which file?", options:[]}]};
+      const publish = approvals => source.handlers.onItem({target:source.req.target, body:{approvals, questions:[question]}});
+      publish([]);
+      const field = document.querySelector('input[aria-label="Which file?"]');
+      field.focus();
+      field.value = "README.md";
+      field.dispatchEvent(new Event("input", {bubbles:true}));
+      field.setSelectionRange(1, 4);
+      publish([{id:"approval", subject:{session_id:"child", turn_id:"turn", effect_id:"effect"},
+        action:"Read file", reason:"Inspect README.md", review:null}]);
+      if (document.activeElement !== field || field.selectionStart !== 1 || field.selectionEnd !== 4) {
+        throw new Error("Publishing an approval interrupted the pending answer");
+      }
+      if (document.querySelector('[data-approval-id="approval"] p')?.textContent !== "Inspect README.md") {
+        throw new Error("The approval reason was lost");
+      }
+      source.handlers.onItem({target:source.req.target, body:{approvals:[], questions:[]}});
+    });
     await checkUserMessage(page, locale);
     await checkAnswerActions(page, locale);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });

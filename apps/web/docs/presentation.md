@@ -59,6 +59,11 @@ the operator's draft available for review. Switching sessions closes the
 dialog and keeps late replies scoped to their original answer.
 The selected Session's observation controls the Stop button. Refreshing
 recent conversations updates their directories and activity order.
+The selected Session observes pending interactions. Its initial snapshot and
+subsequent changes supply the approval and question cards. An approval shows
+the requested action and reason, and its buttons address the exact owning
+Session and request. HTTP-only access reads the two lists independently.
+Switching conversations scopes outstanding answers to their original Session.
 The conversation opens at its latest fact page. Load earlier messages reads
 the preceding page and preserves the reader's position, selected session
 and live turn. An older tool intent can name a result on the following page.

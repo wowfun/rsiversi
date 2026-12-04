@@ -675,6 +675,84 @@ test("navigation paging releases superseded reads and recovers from expired curs
   assert.equal(controller.store.getSnapshot().recentError, null);
 });
 
+test("one interaction subscription updates pending cards independently of tool facts", async () => {
+  const calls = [];
+  const streams = [];
+  const receipt = Promise.withResolvers();
+  const approval = owner => ({id:"same-request", subject:{session_id:owner, turn_id:"turn", effect_id:"effect"},
+    action:"Read file", reason:"Inspect README.md", review:null});
+  const question = {id:"q1", session_id:"root", turn_id:"turn", questions:[{id:"color",prompt:"Color?",options:["Teal"]}]};
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange: () => () => {},
+    subscribe(path, req, handlers) {
+      const stream = {path, req, handlers, stopped:false};
+      streams.push(stream);
+      return () => { stream.stopped = true; };
+    },
+    async call(path, req) {
+      calls.push({path, req});
+      if (path.includes("/session/history/")) return {target:req.target, body:{facts:[], durable_seq:0}};
+      if (path.includes("/answer-approval/")) return receipt.promise;
+      return {body:[]};
+    },
+  });
+  await controller.selectSession("root", "header");
+  const facts = streams.find(s => s.path.includes("/session/observe/"));
+  for (const [i, type] of ["tool_intent","tool_started","tool_result","turn_terminal"].entries()) {
+    facts.handlers.onItem({body:{kind:"fact", durable_fact_seq:i+1, fact:{seq:i+1, body:{type}}}});
+  }
+  assert.equal(calls.filter(c => /\/session\/(approvals|questions)\//.test(c.path)).length, 0);
+  const interactionStreams = streams.filter(s => s.path.includes("/interactions/2/stream"));
+  assert.equal(interactionStreams.length, 1);
+  const source = interactionStreams[0];
+  const publish = (stream, approvals, questions) =>
+    stream.handlers.onItem({target:stream.req.target, body:{approvals, questions}});
+  publish(source, [approval("a"), approval("b")], [question]);
+  const state = controller.store.getSnapshot();
+  assert.equal(state.questions[0].questions[0].prompt, "Color?");
+  const answering = controller.answerApproval(state.approvals[1], false);
+  assert.deepEqual(calls.at(-1).req.input, {owner:"b", id:"same-request", decision:"deny"});
+  publish(source, [approval("a")], []);
+  assert.deepEqual(controller.store.getSnapshot().questions, []);
+  await controller.selectSession("other", "other-header");
+  assert.equal(source.stopped, true);
+  const current = streams.find(s => s.path.includes("/interactions/") && s.req.target.session_id === "other");
+  publish(current, [approval("other")], []);
+  publish(source, [], []);
+  receipt.resolve({body:null});
+  assert.equal(await answering, true);
+  assert.equal(controller.store.getSnapshot().approvals.length, 1);
+});
+
+test("pending list reads preserve cards on a transient failure and clear revoked access", async () => {
+  const pending = {id:"read", subject:{session_id:"root"}, action:"Read", reason:"Check the title"};
+  const question = {id:"q", turn_id:"turn", questions:[{id:"name", prompt:"Name?", options:[]}]};
+  let mode = "initial";
+  const controller = new WorkbenchController({
+    connected:false, onStatusChange: () => () => {},
+    async call(path, req) {
+      if (path.includes("/history/")) return {target:req.target, body:{facts:[], durable_seq:0}};
+      if (path.includes("/approvals/")) {
+        if (mode === "revoked") throw new MuxCallError("api", "Permission withdrawn", {code:"unauthorized"});
+        if (mode === "offline") throw new MuxCallError("disconnected", "Offline");
+        return {body:[pending]};
+      }
+      if (path.includes("/questions/")) return {body:mode === "initial" ? [question] : []};
+      return {body:[]};
+    },
+  });
+  await controller.selectSession("root", "header");
+  await controller.refreshInteractions("root", "header");
+  assert.equal(controller.store.getSnapshot().questions.length, 1);
+  mode = "offline";
+  await controller.refreshInteractions("root", "header");
+  assert.deepEqual(controller.store.getSnapshot().approvals, [pending]);
+  assert.deepEqual(controller.store.getSnapshot().questions, []);
+  mode = "revoked";
+  await controller.refreshInteractions("root", "header");
+  assert.deepEqual(controller.store.getSnapshot().approvals, []);
+});
+
 test("late submissions and completions belong to the conversation that requested them", async () => {
   const submission = Promise.withResolvers();
   const completion = Promise.withResolvers();

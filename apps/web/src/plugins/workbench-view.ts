@@ -1,3 +1,4 @@
+import { createInteractionCards } from "./interaction-cards.ts";
 import { fileCompletion } from "./file-completion.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
@@ -81,7 +82,6 @@ export function mountWorkbenchApp(
 
   let settingsOpener: "configure-models" | "open-settings" = "open-settings";
   let modelScope: "session" | "turn" | "default" = "session";
-  const questionDraftAnswers = new Map<string, string[]>();
 
   const shell = doc.createElement("div");
   shell.className = "rsi-workbench";
@@ -1216,117 +1216,7 @@ export function mountWorkbenchApp(
     if (transferFocus) transcript.focus({ preventScroll: true });
   };
 
-  const renderInteractions = () => {
-    const { approvals, questions } = controller.store.getSnapshot();
-    interactionZone.replaceChildren();
-    if (approvals.length === 0 && questions.length === 0) {
-      interactionZone.hidden = true;
-      return;
-    }
-    interactionZone.hidden = false;
-
-    for (const app of approvals) {
-      const card = doc.createElement("div");
-      card.className = "rsi-interaction-card";
-      card.dataset.approvalId = app.id;
-      const title = doc.createElement("strong");
-      title.textContent = `${t("approval.title")}: ${app.toolName}`;
-      const summary = doc.createElement("p");
-      summary.textContent = app.summary;
-      const bar = doc.createElement("div");
-      bar.className = "rsi-composer-group";
-      const allowBtn = doc.createElement("button");
-      allowBtn.type = "button";
-      allowBtn.className = "rsi-btn rsi-btn-primary";
-      allowBtn.dataset.action = "approve-tool";
-      allowBtn.textContent = t("approval.approve");
-      allowBtn.addEventListener("click", () => void controller.answerApproval(app.id, true));
-      const denyBtn = doc.createElement("button");
-      denyBtn.type = "button";
-      denyBtn.className = "rsi-btn rsi-btn-danger";
-      denyBtn.dataset.action = "deny-tool";
-      denyBtn.textContent = t("approval.deny");
-      denyBtn.addEventListener("click", () => void controller.answerApproval(app.id, false));
-      bar.append(allowBtn, denyBtn);
-      card.append(title, summary, bar);
-      interactionZone.appendChild(card);
-    }
-
-    const activeQuestionIds = new Set(questions.map(q => q.id));
-    for (const key of questionDraftAnswers.keys()) {
-      if (!activeQuestionIds.has(key)) {
-        questionDraftAnswers.delete(key);
-      }
-    }
-
-    for (const q of questions) {
-      const card = doc.createElement("form");
-      card.className = "rsi-interaction-card";
-      card.dataset.questionId = q.id;
-      const title = doc.createElement("strong");
-      title.textContent = t("question.title");
-      card.appendChild(title);
-
-      const drafts = questionDraftAnswers.get(q.id) ?? q.questions.map(() => "");
-      questionDraftAnswers.set(q.id, drafts);
-      const inputs: HTMLInputElement[] = [];
-
-      q.questions.forEach((item, idx) => {
-        const block = doc.createElement("div");
-        block.className = "rsi-field";
-        const prompt = doc.createElement("p");
-        prompt.textContent = item.header ? `${item.header}: ${item.prompt}` : item.prompt;
-        block.appendChild(prompt);
-
-        const input = doc.createElement("input");
-        input.type = "text";
-        input.className = "rsi-input";
-        input.placeholder = t("question.placeholder");
-        input.value = drafts[idx] ?? "";
-        input.setAttribute("aria-label", item.prompt);
-        input.addEventListener("input", () => {
-          drafts[idx] = input.value;
-        });
-
-        if (item.options.length > 0) {
-          const optBar = doc.createElement("div");
-          optBar.className = "rsi-composer-group";
-          for (const optText of item.options) {
-            const optBtn = doc.createElement("button");
-            optBtn.type = "button";
-            optBtn.className = "rsi-btn";
-            optBtn.textContent = optText;
-            optBtn.addEventListener("click", () => {
-              input.value = optText;
-              drafts[idx] = optText;
-            });
-            optBar.appendChild(optBtn);
-          }
-          block.appendChild(optBar);
-        }
-
-        block.appendChild(input);
-        inputs.push(input);
-        card.appendChild(block);
-      });
-
-      const submitBtn = doc.createElement("button");
-      submitBtn.type = "submit";
-      submitBtn.className = "rsi-btn rsi-btn-primary";
-      submitBtn.textContent = t("question.submit");
-      card.addEventListener("submit", ev => {
-        ev.preventDefault();
-        const values = inputs.map(inp => inp.value);
-        void controller.answerQuestion(q.id, values).then(ok => {
-          if (ok) {
-            questionDraftAnswers.delete(q.id);
-          }
-        });
-      });
-      card.appendChild(submitBtn);
-      interactionZone.appendChild(card);
-    }
-  };
+  const renderInteractions = createInteractionCards(interactionZone, controller);
 
   let readPane: { tab: "files" | "tasks"; sessionId: string | null; headerKey: string | null; locale: LocaleCode; dispose: () => void } | undefined;
   const labelTerminalButton = (button: HTMLButtonElement, open: boolean) => {
@@ -1720,7 +1610,7 @@ export function mountWorkbenchApp(
     renderErrorBanner();
     renderTranscript();
     sessionSurfacesView.sync();
-    renderInteractions();
+    renderInteractions(true);
     renderRightDock();
     if (settingsDialog.isOpen) settingsDialog.rerender();
   });
