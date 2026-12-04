@@ -30,8 +30,12 @@ fn persisted_fact_json_matches_the_streamed_prefix_at_every_position() {
             "turn_id":"turn", "reason":{"kind":"hook","reason":text}
         }))
         .unwrap();
-        let (json, next) = encode_fact_with_prefix_digest(prefix, &fact).unwrap();
-        assert_eq!(json, serde_json::to_string(&fact).unwrap());
+        let mut line = b"existing prefix".to_vec();
+        let next = write_fact_body_with_prefix_digest(prefix, &fact, &mut line).unwrap();
+        assert_eq!(
+            &line[b"existing prefix".len()..],
+            serde_json::to_vec(fact.body()).unwrap()
+        );
         assert_eq!(next, advance_fact_prefix_digest(prefix, &fact).unwrap());
         prefix = next;
     }

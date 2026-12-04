@@ -3362,22 +3362,30 @@ pub fn fact_prefix_sha256<'a>(facts: impl IntoIterator<Item = &'a SessionFact>) 
     Ok(hex::encode(digest))
 }
 
-/// Returns canonical logical Fact JSON and the prefix that includes it.
-pub fn encode_fact_with_prefix_digest(
+/// Appends the Fact body as a compact JSON object and advances the canonical
+/// logical prefix using those same bytes.
+pub fn write_fact_body_with_prefix_digest(
     previous: [u8; 32],
     fact: &SessionFact,
-) -> Result<(String, [u8; 32])> {
-    encode_record_with_prefix(prefix_hasher(FACT_PREFIX_DOMAIN, previous), fact)
-}
-
-fn encode_record_with_prefix(
-    digest: Sha256,
-    record: &impl Serialize,
-) -> Result<(String, [u8; 32])> {
-    let json =
-        serde_json::to_string(record).map_err(|error| SessionError::Encoding(error.to_string()))?;
-    let digest = digest.chain_update(json.as_bytes()).finalize();
-    Ok((json, digest.into()))
+    output: &mut Vec<u8>,
+) -> Result<[u8; 32]> {
+    use std::io::Write as _;
+    let start = output.len();
+    if let Err(error) = serde_json::to_writer(&mut *output, fact.body()) {
+        output.truncate(start);
+        return Err(SessionError::Encoding(error.to_string()));
+    }
+    // SessionFact flattens its tagged body immediately after these two fields.
+    let mut hash = prefix_hasher(FACT_PREFIX_DOMAIN, previous);
+    write!(
+        hash,
+        "{{\"seq\":{},\"timestamp_ms\":{},",
+        fact.seq(),
+        fact.timestamp_ms()
+    )
+    .expect("digest accepts all bytes");
+    hash.update(&output[start + 1..]);
+    Ok(hash.finalize().into())
 }
 
 /// Counts compact UTF-8 JSON bytes of `value` without allocating a buffer.

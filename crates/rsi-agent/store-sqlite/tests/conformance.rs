@@ -1518,10 +1518,13 @@ fn indexed_turn_boundary_rejects_fact_json_with_a_different_sequence() {
     drop(connection);
 
     let reopened = SqliteStore::open(root.path()).unwrap();
-    assert!(matches!(
-        runtime.block_on(reopened.read_turn_boundary(&session, &turn)),
-        Err(StoreError::Corrupt(message)) if message.contains("indexed Fact")
-    ));
+    let error = runtime
+        .block_on(reopened.read_turn_boundary(&session, &turn))
+        .unwrap_err();
+    assert!(
+        matches!(&error, StoreError::Corrupt(message) if message.contains("indexed Fact")),
+        "{error}"
+    );
 }
 
 #[test]

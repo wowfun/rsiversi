@@ -22,6 +22,15 @@ pub(super) fn available(connection: &Connection, id: &SessionId) -> Result<()> {
     }
 }
 
+fn outgoing<'a>(
+    owner: &'a SessionId,
+    references: &'a ReferenceCollector,
+) -> impl Iterator<Item = &'a DurableReference> {
+    references.iter().filter(
+        move |reference| !matches!(reference, DurableReference::Session(target) if target == owner),
+    )
+}
+
 fn write(
     connection: &Connection,
     id: &SessionId,
@@ -30,7 +39,7 @@ fn write(
     refs: Result<ReferenceCollector>,
 ) -> Result<()> {
     let refs = refs?;
-    for edge in refs.iter() {
+    for edge in outgoing(id, &refs) {
         let (kind, target, bytes) = match edge {
             DurableReference::Session(target) => {
                 available(connection, target)?;
@@ -120,7 +129,7 @@ fn verify(
     seq: u64,
     refs: &ReferenceCollector,
 ) -> Result<u64> {
-    let mut expected = refs.iter().peekable();
+    let mut expected = outgoing(id, refs).peekable();
     if expected.peek().is_none() {
         return Ok(0);
     }

@@ -1,4 +1,4 @@
-//! Shared Schema 63 `SessionIndex` and `.log.zst` tampering helpers for integration tests.
+//! Shared `SessionIndex` and `.log.zst` tampering helpers for integration tests.
 
 #![allow(dead_code)]
 
@@ -6,22 +6,10 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug)]
-pub struct RawFactRow {
-    pub seq: u64,
-    pub turn_ord: u32,
-    pub acceptance: u64,
-    pub logical_bytes: u32,
-    pub json: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct RawControlRow {
-    pub seq: u64,
-    pub fact_seq: u64,
-    pub encoded_bytes: u32,
-    pub json: String,
-}
+#[path = "compact_record.rs"]
+mod compact_record;
+pub use compact_record::{RawControlRow, RawFactRow};
+use compact_record::{raw_line, read_rows};
 
 pub fn session_shard_dir(root: &Path, session_id: &str) -> (PathBuf, String) {
     let digest = hex::encode(Sha256::digest(session_id.as_bytes()));
@@ -99,53 +87,23 @@ pub fn mutate_index_json(
 
 fn parse_raw_chunk(
     raw: &[u8],
-    fact_turn_ords: &[u32],
+    index: &serde_json::Value,
     facts: &mut Vec<RawFactRow>,
     controls: &mut Vec<RawControlRow>,
 ) {
-    let mut pos = 0_usize;
-    let mut f_idx = 0_usize;
-    while pos < raw.len() {
-        let tag = raw[pos];
-        pos += 1;
-        match tag {
-            b'F' => {
-                let seq = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
-                let acceptance = u64::from_le_bytes(raw[pos + 8..pos + 16].try_into().unwrap());
-                let logical_bytes = u32::from_le_bytes(raw[pos + 16..pos + 20].try_into().unwrap());
-                let body_len =
-                    u32::from_le_bytes(raw[pos + 20..pos + 24].try_into().unwrap()) as usize;
-                pos += 24;
-                let json = String::from_utf8(raw[pos..pos + body_len].to_vec()).unwrap();
-                pos += body_len;
-                let turn_ord = fact_turn_ords.get(f_idx).copied().unwrap_or(u32::MAX);
-                f_idx += 1;
-                facts.push(RawFactRow {
-                    seq,
-                    turn_ord,
-                    acceptance,
-                    logical_bytes,
-                    json,
-                });
-            }
-            b'C' => {
-                let seq = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
-                let fact_seq = u64::from_le_bytes(raw[pos + 8..pos + 16].try_into().unwrap());
-                let encoded_bytes = u32::from_le_bytes(raw[pos + 16..pos + 20].try_into().unwrap());
-                pos += 20;
-                let len = encoded_bytes as usize;
-                let json = String::from_utf8(raw[pos..pos + len].to_vec()).unwrap();
-                pos += len;
-                controls.push(RawControlRow {
-                    seq,
-                    fact_seq,
-                    encoded_bytes,
-                    json,
-                });
-            }
-            other => panic!("unexpected frame record tag: {other}"),
-        }
-    }
+    let metadata = index
+        .get("facts")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|meta| {
+            (
+                meta[0].as_u64().unwrap() as u32,
+                meta[1].as_u64().unwrap() as u32,
+                meta[2].as_u64().unwrap(),
+            )
+        });
+    read_rows(raw, metadata, facts, controls);
 }
 
 pub fn load_raw_records(
@@ -174,24 +132,14 @@ pub fn load_raw_records(
             let len = seg["byte_len"].as_u64().unwrap() as usize;
             let raw_len = seg["raw_len"].as_u64().unwrap() as usize;
             let raw = decompress_frame(&log_data[offset..offset + len], raw_len);
-            let turn_ords: Vec<u32> = seg
-                .get("facts")
-                .and_then(serde_json::Value::as_array)
-                .map(|arr| arr.iter().map(|f| f[1].as_u64().unwrap() as u32).collect())
-                .unwrap_or_default();
-            parse_raw_chunk(&raw, &turn_ords, &mut facts, &mut controls);
+            parse_raw_chunk(&raw, seg, &mut facts, &mut controls);
         }
     }
     if let Some(tail_bytes) = tail_frame {
         let tail = &idx["tail"];
         let raw_len = tail["raw_len"].as_u64().unwrap() as usize;
         let raw = decompress_frame(&tail_bytes, raw_len);
-        let turn_ords: Vec<u32> = tail
-            .get("facts")
-            .and_then(serde_json::Value::as_array)
-            .map(|arr| arr.iter().map(|f| f[1].as_u64().unwrap() as u32).collect())
-            .unwrap_or_default();
-        parse_raw_chunk(&raw, &turn_ords, &mut facts, &mut controls);
+        parse_raw_chunk(&raw, tail, &mut facts, &mut controls);
     }
     (facts, controls)
 }
@@ -237,8 +185,7 @@ pub fn rewrite_raw_records(
         }
     }
     let log_path = shard_dir.join(format!("{digest}.log.zst"));
-    let mut header_raw = Vec::with_capacity(3 + header_json.len());
-    header_raw.extend_from_slice(b"H\t");
+    let mut header_raw = Vec::with_capacity(1 + header_json.len());
     header_raw.extend_from_slice(header_json.as_bytes());
     header_raw.push(b'\n');
     let mut out_bytes = compress_frame(&header_raw);
@@ -247,14 +194,7 @@ pub fn rewrite_raw_records(
     let after_last_fact_seq = facts.last().map_or(1, |f| f.seq.saturating_add(1));
     let mut segments = Vec::new();
     for fact in &facts {
-        let mut raw = Vec::new();
-        let body_len = fact.json.len() as u32;
-        raw.push(b'F');
-        raw.extend_from_slice(&fact.seq.to_le_bytes());
-        raw.extend_from_slice(&fact.acceptance.to_le_bytes());
-        raw.extend_from_slice(&fact.logical_bytes.to_le_bytes());
-        raw.extend_from_slice(&body_len.to_le_bytes());
-        raw.extend_from_slice(fact.json.as_bytes());
+        let raw = raw_line(fact.seq, None, &fact.json);
         let compressed = compress_frame(&raw);
         let byte_offset = out_bytes.len() as u64;
         let byte_len = compressed.len() as u32;
@@ -269,12 +209,7 @@ pub fn rewrite_raw_records(
         }));
     }
     for ctrl in &controls {
-        let mut raw = Vec::new();
-        raw.push(b'C');
-        raw.extend_from_slice(&ctrl.seq.to_le_bytes());
-        raw.extend_from_slice(&ctrl.fact_seq.to_le_bytes());
-        raw.extend_from_slice(&ctrl.encoded_bytes.to_le_bytes());
-        raw.extend_from_slice(ctrl.json.as_bytes());
+        let raw = raw_line(ctrl.seq, Some(ctrl.fact_seq), &ctrl.json);
         let compressed = compress_frame(&raw);
         let byte_offset = out_bytes.len() as u64;
         let byte_len = compressed.len() as u32;

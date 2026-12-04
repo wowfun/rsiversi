@@ -2,6 +2,8 @@
 //! checkpoints, rollback/crash intent reconciliation, and compressed `SessionIndex`
 //! projections.
 
+mod records;
+
 use super::session_index_pages::PagedIndexCache;
 use super::{
     AgentControlRecord, AgentMessage, Connection, MAXIMUM_CONTEXT_CHECKPOINT_BYTES,
@@ -9,6 +11,8 @@ use super::{
     Result, SessionFact, SessionFactBody, SessionId, StepId, StoreError, TurnId, cas, decode_u64,
     filesystem, fs, io_error, params, sql_error, sqlite_u64,
 };
+use records::{FrameRecord, iter_frame_records};
+pub(super) use records::{RawLogRecord, claim_line, fact_line_with_prefix};
 use rsi_agent_session_protocol::MessageDiscardReason;
 use rsi_agent_store_protocol::StoreProgramHead;
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind};
@@ -43,9 +47,6 @@ const STREAM_FACTS_CONTROL_LRU_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MODEL_EFFECT_INTENT: u8 = 1;
 pub(super) const MODEL_EFFECT_STARTED: u8 = 2;
 pub(super) const MODEL_EFFECT_SETTLED: u8 = 4;
-
-const RECORD_TAG_FACT: u8 = b'F';
-const RECORD_TAG_CONTROL: u8 = b'C';
 
 const fn is_zero_u64(val: &u64) -> bool {
     *val == 0
@@ -451,12 +452,10 @@ impl SessionIndex {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum ReferencedFact {
+enum ReferencedFact<T = TurnId, S = StepId> {
     InputMessageClaimed {
-        seq: u64,
-        timestamp_ms: u64,
-        turn_id: TurnId,
-        step_id: StepId,
+        turn_id: T,
+        step_id: S,
         accepted_control_seq: u64,
     },
 }
@@ -464,32 +463,7 @@ enum ReferencedFact {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClaimAcceptance {
-    MessageAccepted { seq: u64, message: AgentMessage },
-}
-
-pub(super) fn claim_json(fact: &SessionFact, acceptance: Option<u64>) -> Result<String> {
-    if let Some(accepted_control_seq) = acceptance {
-        let SessionFactBody::InputMessageClaimed {
-            turn_id, step_id, ..
-        } = fact.body()
-        else {
-            return Err(StoreError::Invalid(
-                "only mailbox claims can reference acceptance".into(),
-            ));
-        };
-        super::encode_json(
-            "fact",
-            &ReferencedFact::InputMessageClaimed {
-                seq: fact.seq(),
-                timestamp_ms: fact.timestamp_ms(),
-                turn_id: turn_id.clone(),
-                step_id: step_id.clone(),
-                accepted_control_seq,
-            },
-        )
-    } else {
-        super::encode_json("fact", fact)
-    }
+    MessageAccepted { message: AgentMessage },
 }
 
 pub(super) fn intent_purpose(body: &SessionFactBody) -> Option<&'static str> {
@@ -505,155 +479,15 @@ pub(super) fn intent_purpose(body: &SessionFactBody) -> Option<&'static str> {
     }
 }
 
-/// Raw record staged for framing into `tail_frame` or `.log.zst`.
-#[derive(Clone, Debug)]
-pub(super) enum RawLogRecord {
-    Fact {
-        seq: u64,
-        meta: FactEntryMeta,
-        physical_json: String,
-    },
-    Control {
-        seq: u64,
-        meta: ControlEntryMeta,
-        json: String,
-    },
-}
-
-impl RawLogRecord {
-    pub fn framed_len(&self) -> usize {
-        match self {
-            Self::Fact { physical_json, .. } => 1 + 8 + 8 + 4 + 4 + physical_json.len(),
-            Self::Control { json, .. } => 1 + 8 + 8 + 4 + json.len(),
-        }
-    }
-
-    pub fn write_into(&self, out: &mut Vec<u8>) -> Result<()> {
-        match self {
-            Self::Fact {
-                seq,
-                meta,
-                physical_json,
-            } => {
-                let physical_len = u32::try_from(physical_json.len())
-                    .map_err(|_| StoreError::Invalid("Fact JSON exceeds u32".into()))?;
-                out.push(RECORD_TAG_FACT);
-                out.extend_from_slice(&seq.to_le_bytes());
-                out.extend_from_slice(&meta.2.to_le_bytes());
-                out.extend_from_slice(&meta.0.to_le_bytes());
-                out.extend_from_slice(&physical_len.to_le_bytes());
-                out.extend_from_slice(physical_json.as_bytes());
-            }
-            Self::Control { seq, meta, json } => {
-                out.push(RECORD_TAG_CONTROL);
-                out.extend_from_slice(&seq.to_le_bytes());
-                out.extend_from_slice(&meta.0.to_le_bytes());
-                out.extend_from_slice(&meta.1.to_le_bytes());
-                out.extend_from_slice(json.as_bytes());
-            }
-        }
-        Ok(())
-    }
-}
-
-pub(super) enum BorrowedFrameRecord<'a> {
-    Fact {
-        seq: u64,
-        acceptance: u64,
-        logical_bytes: u32,
-        json: &'a [u8],
-    },
-    Control {
-        seq: u64,
-        fact_seq: u64,
-        encoded_bytes: u32,
-        json: &'a [u8],
-    },
-}
-
-pub(super) fn iter_frame_records<'a>(
-    raw: &'a [u8],
-    mut visit: impl FnMut(usize, usize, BorrowedFrameRecord<'a>) -> Result<()>,
-) -> Result<()> {
-    let mut pos = 0_usize;
-    while pos < raw.len() {
-        super::cold_validation::check()?;
-        let start = pos;
-        let tag = raw[pos];
-        pos += 1;
-        match tag {
-            RECORD_TAG_FACT => {
-                if pos + 24 > raw.len() {
-                    return Err(StoreError::Corrupt(
-                        "truncated Fact header in session frame".into(),
-                    ));
-                }
-                let seq = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
-                let acceptance = u64::from_le_bytes(raw[pos + 8..pos + 16].try_into().unwrap());
-                let logical_bytes = u32::from_le_bytes(raw[pos + 16..pos + 20].try_into().unwrap());
-                let physical_len =
-                    u32::from_le_bytes(raw[pos + 20..pos + 24].try_into().unwrap()) as usize;
-                pos += 24;
-                let end = pos
-                    .checked_add(physical_len)
-                    .filter(|&end| end <= raw.len())
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("truncated Fact body in session frame".into())
-                    })?;
-                visit(
-                    start,
-                    end,
-                    BorrowedFrameRecord::Fact {
-                        seq,
-                        acceptance,
-                        logical_bytes,
-                        json: &raw[pos..end],
-                    },
-                )?;
-                pos = end;
-            }
-            RECORD_TAG_CONTROL => {
-                if pos + 20 > raw.len() {
-                    return Err(StoreError::Corrupt(
-                        "truncated control header in session frame".into(),
-                    ));
-                }
-                let seq = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
-                let fact_seq = u64::from_le_bytes(raw[pos + 8..pos + 16].try_into().unwrap());
-                let encoded_bytes = u32::from_le_bytes(raw[pos + 16..pos + 20].try_into().unwrap());
-                pos += 20;
-                let len = encoded_bytes as usize;
-                let end = pos
-                    .checked_add(len)
-                    .filter(|&end| end <= raw.len())
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("truncated control body in session frame".into())
-                    })?;
-                visit(
-                    start,
-                    end,
-                    BorrowedFrameRecord::Control {
-                        seq,
-                        fact_seq,
-                        encoded_bytes,
-                        json: &raw[pos..end],
-                    },
-                )?;
-                pos = end;
-            }
-            _ => {
-                return Err(StoreError::Corrupt(
-                    "unknown record tag in session frame".into(),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Conservative upper bound on a valid single-frame checksummed Zstandard payload for `raw_len`.
 pub(super) const fn max_zstd_frame_bytes(raw_len: usize) -> usize {
     raw_len.saturating_add(raw_len >> 7).saturating_add(512)
+}
+
+// The compact control envelope adds nine punctuation/key bytes and the watermark's digits
+// to the length of the canonical, flattened AgentControlRecord.
+fn control_line_overhead(fact_seq: u64) -> usize {
+    10 + fact_seq.checked_ilog10().unwrap_or(0) as usize
 }
 
 pub(super) fn validate_segment_meta(seg: &LogSegmentMeta) -> Result<()> {
@@ -664,46 +498,7 @@ pub(super) fn validate_segment_meta(seg: &LogSegmentMeta) -> Result<()> {
             "session log segment length out of bounds".into(),
         ));
     }
-    if seg.facts.is_empty() && seg.controls.is_empty() {
-        return Err(StoreError::Corrupt(
-            "session log segment contains no Fact or control entries".into(),
-        ));
-    }
-    let mut min_raw = 0_usize;
-    let mut max_raw = 0_usize;
-    for fact in &seg.facts {
-        let len = fact.logical_bytes();
-        if len == 0 || len > MAXIMUM_SESSION_FACT_BYTES {
-            return Err(StoreError::Corrupt(
-                "segment metadata exceeds the session Fact byte bound".into(),
-            ));
-        }
-        min_raw = min_raw
-            .checked_add(26)
-            .ok_or_else(|| StoreError::Corrupt("segment minimum byte bound overflow".into()))?;
-        max_raw = max_raw
-            .checked_add(25_usize.saturating_add(len.max(2048)))
-            .ok_or_else(|| StoreError::Corrupt("segment maximum byte bound overflow".into()))?;
-    }
-    for ctrl in &seg.controls {
-        let len = ctrl.encoded_bytes();
-        if len == 0 || len > MAXIMUM_STORE_CONTROL_PAGE_BYTES {
-            return Err(StoreError::Corrupt(
-                "segment control metadata exceeds byte bound".into(),
-            ));
-        }
-        min_raw = min_raw
-            .checked_add(21_usize.saturating_add(len))
-            .ok_or_else(|| StoreError::Corrupt("segment minimum byte bound overflow".into()))?;
-        max_raw = max_raw
-            .checked_add(21_usize.saturating_add(len.max(2048)))
-            .ok_or_else(|| StoreError::Corrupt("segment maximum byte bound overflow".into()))?;
-    }
-    if raw_len < min_raw || raw_len > max_raw.min(MAXIMUM_SEGMENT_RAW_BYTES) {
-        return Err(StoreError::Corrupt(
-            "segment raw_len disagrees with indexed entry byte bounds".into(),
-        ));
-    }
+    validate_record_extents(&seg.facts, &seg.controls, raw_len)?;
     if byte_len > max_zstd_frame_bytes(raw_len) {
         return Err(StoreError::Corrupt(
             "segment compressed byte_len exceeds Zstandard frame bound".into(),
@@ -737,36 +532,46 @@ fn validate_tail_meta(tail: &TailMeta, tail_frame: Option<&[u8]>) -> Result<()> 
             "session tail_frame compressed size out of bounds".into(),
         ));
     }
-    if tail.facts.is_empty() && tail.controls.is_empty() {
-        return Err(StoreError::Corrupt(
-            "session tail has positive raw_len with no entries".into(),
-        ));
-    }
-    let mut min_raw = 0_usize;
-    let mut max_raw = 0_usize;
-    for fact in &tail.facts {
+    validate_record_extents(&tail.facts, &tail.controls, raw_len)
+}
+
+fn validate_record_extents(
+    facts: &[FactEntryMeta],
+    controls: &[ControlEntryMeta],
+    raw_len: usize,
+) -> Result<()> {
+    let mut minimum = 0_usize;
+    let mut maximum = 0_usize;
+    for fact in facts {
         let len = fact.logical_bytes();
         if len == 0 || len > MAXIMUM_SESSION_FACT_BYTES {
             return Err(StoreError::Corrupt(
-                "tail metadata exceeds the session Fact byte bound".into(),
+                "indexed length exceeds the session Fact byte bound".into(),
             ));
         }
-        min_raw = min_raw.saturating_add(26);
-        max_raw = max_raw.saturating_add(25_usize.saturating_add(len.max(2048)));
+        if fact.acceptance_control_seq().is_some() {
+            // References replace the claimed content and include two bounded IDs.
+            minimum = minimum.saturating_add(br#"{"k":"f","s":1,"ms":1,"d":{}}"#.len() + 1);
+            maximum = maximum.saturating_add(len.max(2048) + 3);
+        } else {
+            minimum = minimum.saturating_add(len + 3);
+            maximum = maximum.saturating_add(len + 3);
+        }
     }
-    for ctrl in &tail.controls {
-        let len = ctrl.encoded_bytes();
+    for control in controls {
+        let len = control.encoded_bytes();
         if len == 0 || len > MAXIMUM_STORE_CONTROL_PAGE_BYTES {
             return Err(StoreError::Corrupt(
-                "tail control metadata exceeds byte bound".into(),
+                "indexed control exceeds byte bound".into(),
             ));
         }
-        min_raw = min_raw.saturating_add(21_usize.saturating_add(len));
-        max_raw = max_raw.saturating_add(21_usize.saturating_add(len.max(2048)));
+        let physical = len + control_line_overhead(control.fact_seq());
+        minimum = minimum.saturating_add(physical);
+        maximum = maximum.saturating_add(physical);
     }
-    if raw_len < min_raw || raw_len > max_raw {
+    if !(minimum..=maximum).contains(&raw_len) {
         return Err(StoreError::Corrupt(
-            "tail raw_len disagrees with indexed entry byte bounds".into(),
+            "frame raw_len disagrees with indexed entry byte bounds".into(),
         ));
     }
     Ok(())
@@ -1437,18 +1242,17 @@ struct ChunkBuilder {
 }
 
 impl ChunkBuilder {
-    fn push(
-        &mut self,
-        entry: ChunkEntry,
-        len: usize,
-        write: impl FnOnce(&mut Vec<u8>) -> Result<()>,
-    ) -> Result<()> {
-        let isolated = len >= SESSION_LOG_ISOLATE_RECORD_BYTES;
-        if self.chunks.last().is_none_or(|chunk| {
-            isolated || chunk.isolated || chunk.raw.len() + len >= SESSION_LOG_SEAL_BYTES
-        }) {
+    fn push(&mut self, entry: ChunkEntry, bytes: std::borrow::Cow<'_, [u8]>) -> Result<()> {
+        let isolated = bytes.len() >= SESSION_LOG_ISOLATE_RECORD_BYTES;
+        if let Some(chunk) = self.chunks.last_mut()
+            && !isolated
+            && !chunk.isolated
+            && chunk.raw.len() + bytes.len() < SESSION_LOG_SEAL_BYTES
+        {
+            chunk.raw.extend_from_slice(&bytes);
+        } else {
             self.chunks.push(BuiltChunk {
-                raw: Vec::with_capacity(len),
+                raw: bytes.into_owned(),
                 first_fact_seq: self.next_fact,
                 facts: Vec::new(),
                 first_control_seq: self.next_control,
@@ -1477,13 +1281,12 @@ impl ChunkBuilder {
                 self.next_control += 1;
             }
         }
-        write(&mut chunk.raw)
+        Ok(())
     }
 }
 
 pub(super) fn header_frame_raw(header_json: &str) -> Vec<u8> {
-    let mut raw = Vec::with_capacity(3 + header_json.len());
-    raw.extend_from_slice(b"H\t");
+    let mut raw = Vec::with_capacity(1 + header_json.len());
     raw.extend_from_slice(header_json.as_bytes());
     raw.push(b'\n');
     raw
@@ -1629,10 +1432,10 @@ pub(super) fn append_records_to_state(
     let next_fact_seq = index.fact_count()? + 1;
     let next_control_seq = index.control_count()? + 1;
 
-    let added_raw: usize = records.iter().map(RawLogRecord::framed_len).sum();
+    let added_raw: usize = records.iter().map(|record| record.line.len()).sum();
     let has_large = records
         .iter()
-        .any(|record| record.framed_len() >= SESSION_LOG_ISOLATE_RECORD_BYTES);
+        .any(|record| record.line.len() >= SESSION_LOG_ISOLATE_RECORD_BYTES);
     let existing_len = index.tail.raw_len as usize;
 
     if !force_seal
@@ -1653,9 +1456,9 @@ pub(super) fn append_records_to_state(
         let mut expected_f = next_fact_seq;
         let mut expected_c = next_control_seq;
         for record in records {
-            record.write_into(&mut raw)?;
-            match record {
-                RawLogRecord::Fact { seq, meta, .. } => {
+            raw.extend_from_slice(&record.line);
+            match record.entry {
+                ChunkEntry::Fact(seq, meta) => {
                     if seq != expected_f {
                         return Err(StoreError::Corrupt(
                             "noncontiguous Fact sequence in session tail".into(),
@@ -1664,7 +1467,7 @@ pub(super) fn append_records_to_state(
                     index.tail.facts.push(meta);
                     expected_f += 1;
                 }
-                RawLogRecord::Control { seq, meta, .. } => {
+                ChunkEntry::Control(seq, meta) => {
                     if seq != expected_c {
                         return Err(StoreError::Corrupt(
                             "noncontiguous control sequence in session tail".into(),
@@ -1697,32 +1500,23 @@ pub(super) fn append_records_to_state(
     };
     if let Some(frame) = tail_frame.take() {
         let raw = decompress_frame(&frame, existing_len)?;
-        let mut fact_idx = 0_usize;
-        let mut control_idx = 0_usize;
+        let mut facts = index.tail.facts.iter();
+        let mut controls = index.tail.controls.iter();
         iter_frame_records(&raw, |start, end, record| {
-            let entry = match record {
-                BorrowedFrameRecord::Fact { seq, .. } => {
-                    let meta =
-                        *index.tail.facts.get(fact_idx).ok_or_else(|| {
-                            StoreError::Corrupt("tail Fact metadata mismatch".into())
-                        })?;
-                    fact_idx += 1;
-                    ChunkEntry::Fact(seq, meta)
-                }
-                BorrowedFrameRecord::Control { seq, .. } => {
-                    let meta = *index.tail.controls.get(control_idx).ok_or_else(|| {
-                        StoreError::Corrupt("tail control metadata mismatch".into())
-                    })?;
-                    control_idx += 1;
-                    ChunkEntry::Control(seq, meta)
-                }
+            let entry = if record.fact_watermark.is_some() {
+                let meta = controls
+                    .next()
+                    .ok_or_else(|| StoreError::Corrupt("tail control metadata mismatch".into()))?;
+                ChunkEntry::Control(record.seq, *meta)
+            } else {
+                let meta = facts
+                    .next()
+                    .ok_or_else(|| StoreError::Corrupt("tail Fact metadata mismatch".into()))?;
+                ChunkEntry::Fact(record.seq, *meta)
             };
-            builder.push(entry, end - start, |chunk| {
-                chunk.extend_from_slice(&raw[start..end]);
-                Ok(())
-            })
+            builder.push(entry, (&raw[start..end]).into())
         })?;
-        if fact_idx != index.tail.facts.len() || control_idx != index.tail.controls.len() {
+        if facts.len() != 0 || controls.len() != 0 {
             return Err(StoreError::Corrupt(
                 "tail_frame record count disagrees with tail metadata".into(),
             ));
@@ -1731,11 +1525,7 @@ pub(super) fn append_records_to_state(
     }
 
     for record in records {
-        let entry = match &record {
-            RawLogRecord::Fact { seq, meta, .. } => ChunkEntry::Fact(*seq, *meta),
-            RawLogRecord::Control { seq, meta, .. } => ChunkEntry::Control(*seq, *meta),
-        };
-        builder.push(entry, record.framed_len(), |chunk| record.write_into(chunk))?;
+        builder.push(record.entry, record.line.into())?;
     }
 
     let mut chunks = builder.chunks;
@@ -2001,7 +1791,8 @@ impl FrameControls {
     fn scan(raw: &[u8]) -> Result<Self> {
         let mut controls = Self::default();
         iter_frame_records(raw, |_, end, record| {
-            if let BorrowedFrameRecord::Control { seq, json, .. } = record {
+            if record.fact_watermark.is_some() {
+                let seq = record.seq;
                 if controls.bodies.is_empty() {
                     controls.first_seq = seq;
                 }
@@ -2010,7 +1801,8 @@ impl FrameControls {
                         "non-contiguous controls in session frame".into(),
                     ));
                 }
-                controls.bodies.push(end - json.len()..end);
+                let body_end = end - 2; // closing envelope brace and LF
+                controls.bodies.push(body_end - record.body.len()..body_end);
             }
             Ok(())
         })?;
@@ -2064,97 +1856,73 @@ impl Drop for AdmittedControlObserver {
     }
 }
 
+fn decode_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body)
+        .map_err(|error| StoreError::Corrupt(format!("invalid session record body: {error}")))
+}
+
+fn decode_control(record: FrameRecord<'_>, meta: ControlEntryMeta) -> Result<AgentControlRecord> {
+    if record.fact_watermark != Some(meta.fact_seq())
+        || record.line_bytes != meta.encoded_bytes() + control_line_overhead(meta.fact_seq())
+    {
+        return Err(StoreError::Corrupt(
+            "control frame disagrees with index metadata".into(),
+        ));
+    }
+    AgentControlRecord::new(record.seq, record.ms, decode_body(record.body)?)
+        .map_err(|error| StoreError::Corrupt(error.to_string()))
+}
+
 fn decode_logical_fact_with_turn(
     expected_turn: Option<&str>,
-    expected_seq: u64,
-    expected_meta: FactEntryMeta,
-    frame_acceptance: u64,
-    frame_logical_bytes: u32,
-    physical_bytes: &[u8],
+    meta: FactEntryMeta,
+    record: FrameRecord<'_>,
     acceptance_json: Option<&str>,
 ) -> Result<SessionFact> {
     #[cfg(test)]
     FACT_BODY_DECODES.set(FACT_BODY_DECODES.get() + 1);
 
-    let length = expected_meta.logical_bytes();
+    let length = meta.logical_bytes();
     if length == 0
         || length > MAXIMUM_SESSION_FACT_BYTES
-        || frame_logical_bytes != expected_meta.0
-        || frame_acceptance != expected_meta.2
-        || physical_bytes.len() > MAXIMUM_SESSION_FACT_BYTES
+        || record.body.len() > MAXIMUM_SESSION_FACT_BYTES
     {
         return Err(StoreError::Corrupt(
-            "session Fact metadata disagrees with frame header".into(),
+            "session Fact exceeds byte bound".into(),
         ));
     }
-    let physical_str = std::str::from_utf8(physical_bytes)
-        .map_err(|error| StoreError::Corrupt(format!("invalid Fact UTF-8: {error}")))?;
-    let fact = if let Some(expected_acceptance) = expected_meta.acceptance_control_seq() {
-        let record: ReferencedFact = cas::decode_projected_json(
-            "referenced Fact",
-            (
-                i64::try_from(physical_str.len()).expect("bounded physical Fact"),
-                Some(physical_str),
-            ),
-            MAXIMUM_SESSION_FACT_BYTES,
-        )?;
+    let body = if let Some(expected_acceptance) = meta.acceptance_control_seq() {
         let ReferencedFact::InputMessageClaimed {
-            seq,
-            timestamp_ms,
             turn_id,
             step_id,
             accepted_control_seq,
-        } = record;
+        }: ReferencedFact = decode_body(record.body)?;
         if accepted_control_seq != expected_acceptance {
             return Err(StoreError::Corrupt(
                 "claim acceptance coordinate differs".into(),
             ));
         }
-        let acceptance_str = acceptance_json
+        let acceptance = acceptance_json
             .ok_or_else(|| StoreError::Corrupt("claim acceptance control is absent".into()))?;
-        let ClaimAcceptance::MessageAccepted {
-            seq: control_seq,
-            message,
-        } = cas::decode_projected_json(
-            "claim acceptance",
-            (
-                i64::try_from(acceptance_str.len()).expect("bounded acceptance"),
-                Some(acceptance_str),
-            ),
-            MAXIMUM_SESSION_FACT_BYTES,
-        )?;
-        if control_seq != accepted_control_seq {
+        let ClaimAcceptance::MessageAccepted { message } = decode_body(acceptance.as_bytes())?;
+        let (source, content) = message.into_claimed_parts();
+        SessionFactBody::InputMessageClaimed {
+            turn_id,
+            step_id,
+            source,
+            content,
+        }
+    } else {
+        if record.line_bytes != length + 3 {
             return Err(StoreError::Corrupt(
-                "claim acceptance sequence differs".into(),
+                "indexed Fact length differs from its frame".into(),
             ));
         }
-        let (source, content) = message.into_claimed_parts();
-        SessionFact::new(
-            seq,
-            timestamp_ms,
-            SessionFactBody::InputMessageClaimed {
-                turn_id,
-                step_id,
-                source,
-                content,
-            },
-        )
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?
-    } else {
-        cas::decode_projected_json(
-            "session Fact",
-            (
-                i64::try_from(physical_str.len()).expect("bounded Fact"),
-                Some(physical_str),
-            ),
-            MAXIMUM_SESSION_FACT_BYTES,
-        )?
+        decode_body(record.body)?
     };
-
-    if fact.seq() != expected_seq
-        || fact.encoded_len() != length
-        || fact.body().turn_id().map(TurnId::as_str) != expected_turn
-    {
+    let fact = SessionFact::new(record.seq, record.ms, body)
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    if fact.encoded_len() != length || fact.body().turn_id().map(TurnId::as_str) != expected_turn {
         return Err(StoreError::Corrupt(
             "indexed Fact differs from its stored projection".into(),
         ));
@@ -2256,12 +2024,8 @@ pub(super) fn read_facts_admitted(
             )
         };
         iter_frame_records(&raw, |_, _, record| {
-            if let BorrowedFrameRecord::Fact {
-                seq,
-                acceptance,
-                logical_bytes,
-                json,
-            } = record
+            let seq = record.seq;
+            if record.fact_watermark.is_none()
                 && let Some((meta, expected_turn)) = wanted.get(&seq)
             {
                 let acc_json = match meta.acceptance_control_seq() {
@@ -2276,11 +2040,8 @@ pub(super) fn read_facts_admitted(
                 };
                 let fact = decode_logical_fact_with_turn(
                     expected_turn.as_deref(),
-                    seq,
                     *meta,
-                    acceptance,
-                    logical_bytes,
-                    json,
+                    record,
                     acc_json,
                 )?;
                 decoded_facts.insert(seq, fact);
@@ -2289,7 +2050,7 @@ pub(super) fn read_facts_admitted(
         })?;
         if wanted.keys().any(|seq| !decoded_facts.contains_key(seq)) {
             return Err(StoreError::Corrupt(
-                "missing admitted Fact inside segment frame".into(),
+                "indexed Fact missing from segment frame".into(),
             ));
         }
     }
@@ -2378,38 +2139,11 @@ pub(super) fn read_controls_admitted(
             &mut log_file,
         )?;
         iter_frame_records(&raw, |_, _, record| {
-            if let BorrowedFrameRecord::Control {
-                seq,
-                fact_seq,
-                encoded_bytes,
-                json,
-            } = record
+            let seq = record.seq;
+            if let Some(fact_seq) = record.fact_watermark
                 && let Some(&meta) = wanted.get(&seq)
             {
-                if fact_seq != meta.fact_seq()
-                    || encoded_bytes != meta.1
-                    || json.len() != meta.encoded_bytes()
-                {
-                    return Err(StoreError::Corrupt(
-                        "control frame header disagrees with index metadata".into(),
-                    ));
-                }
-                let text = std::str::from_utf8(json).map_err(|error| {
-                    StoreError::Corrupt(format!("invalid control UTF-8: {error}"))
-                })?;
-                let parsed: AgentControlRecord = cas::decode_projected_json(
-                    "Agent control record",
-                    (
-                        i64::try_from(meta.encoded_bytes()).expect("bounded control"),
-                        Some(text),
-                    ),
-                    maximum_each_bytes,
-                )?;
-                if parsed.seq() != seq {
-                    return Err(StoreError::Corrupt(
-                        "control row and record sequence disagree".into(),
-                    ));
-                }
+                let parsed = decode_control(record, meta)?;
                 #[cfg(test)]
                 {
                     ADMITTED_CONTROL_DECODES.set(ADMITTED_CONTROL_DECODES.get() + 1);
@@ -2509,43 +2243,17 @@ fn decode_streamed_control_frame(
 ) -> Result<()> {
     let mut cursor = 0_usize;
     iter_frame_records(raw, |_, _, record| {
-        if let BorrowedFrameRecord::Control {
-            seq,
-            fact_seq,
-            encoded_bytes,
-            json,
-        } = record
-        {
+        if let Some(fact_seq) = record.fact_watermark {
             let meta = *metas.get(cursor).ok_or_else(|| {
                 StoreError::Corrupt("extra control record in segment frame".into())
             })?;
-            let expected_seq = first_seq + cursor as u64;
-            cursor += 1;
-            if seq != expected_seq
-                || fact_seq != meta.fact_seq()
-                || encoded_bytes != meta.1
-                || meta.encoded_bytes() > MAXIMUM_STORE_CONTROL_PAGE_BYTES
-                || json.len() != meta.encoded_bytes()
-            {
+            if record.seq != first_seq + cursor as u64 {
                 return Err(StoreError::Corrupt(
                     "control stream coordinates disagree with segment metadata".into(),
                 ));
             }
-            let text = std::str::from_utf8(json)
-                .map_err(|error| StoreError::Corrupt(format!("invalid control UTF-8: {error}")))?;
-            let parsed: AgentControlRecord = cas::decode_projected_json(
-                "Agent control record",
-                (
-                    i64::try_from(meta.encoded_bytes()).expect("bounded control"),
-                    Some(text),
-                ),
-                MAXIMUM_STORE_CONTROL_PAGE_BYTES,
-            )?;
-            if parsed.seq() != expected_seq {
-                return Err(StoreError::Corrupt(
-                    "control sequence differs from its canonical row".into(),
-                ));
-            }
+            cursor += 1;
+            let parsed = decode_control(record, meta)?;
             visit(parsed, fact_seq, meta.encoded_bytes())?;
         }
         Ok(())
@@ -2723,13 +2431,8 @@ fn decode_streamed_fact_frame(
     let mut controls = FrameControls::default();
     let mut cursor = 0_usize;
     iter_frame_records(raw, |_, _, record| {
-        if let BorrowedFrameRecord::Fact {
-            seq,
-            acceptance,
-            logical_bytes,
-            json,
-        } = record
-        {
+        if record.fact_watermark.is_none() {
+            let seq = record.seq;
             let meta = *metas
                 .get(cursor)
                 .ok_or_else(|| StoreError::Corrupt("extra Fact record in segment frame".into()))?;
@@ -2737,7 +2440,7 @@ fn decode_streamed_fact_frame(
             cursor += 1;
             if seq != expected_seq {
                 return Err(StoreError::Corrupt(
-                    "Fact sequence differs from its contiguous durable row".into(),
+                    "indexed Fact sequence differs from its durable row".into(),
                 ));
             }
             let expected_turn = match meta.turn_ord() {
@@ -2773,11 +2476,8 @@ fn decode_streamed_fact_frame(
             };
             let fact = decode_logical_fact_with_turn(
                 expected_turn.as_deref(),
-                expected_seq,
                 meta,
-                acceptance,
-                logical_bytes,
-                json,
+                record,
                 acceptance_json,
             )?;
             visit(fact)?;
@@ -3102,27 +2802,21 @@ mod frame_control_tests {
     fn controls(records: &[(u64, &str)]) -> Vec<u8> {
         let mut raw = Vec::new();
         for &(seq, json) in records {
-            RawLogRecord::Control {
-                seq,
-                meta: ControlEntryMeta(1, u32::try_from(json.len()).unwrap()),
-                json: json.to_owned(),
-            }
-            .write_into(&mut raw)
-            .unwrap();
+            writeln!(raw, r#"{{"k":"c","s":{seq},"fs":1,"ms":1,"d":{json}}}"#).unwrap();
         }
         raw
     }
 
     #[test]
     fn resolves_out_of_order_claims_against_the_same_frame() {
-        let raw = controls(&[(31, "first"), (32, "second")]);
+        let raw = controls(&[(31, r#"{"first":1}"#), (32, r#"{"second":2}"#)]);
         let mut frame = FrameControls::default();
-        assert_eq!(frame.acceptance(&raw, 32).unwrap(), "second");
-        assert_eq!(frame.acceptance(&raw, 31).unwrap(), "first");
+        assert_eq!(frame.acceptance(&raw, 32).unwrap(), r#"{"second":2}"#);
+        assert_eq!(frame.acceptance(&raw, 31).unwrap(), r#"{"first":1}"#);
         assert!(frame.acceptance(&raw, 30).is_err());
         assert!(frame.acceptance(&raw, u64::MAX).is_err());
         for invalid in [32, 34] {
-            let raw = controls(&[(32, "one"), (invalid, "two")]);
+            let raw = controls(&[(32, "{}"), (invalid, "{}")]);
             assert!(matches!(
                 FrameControls::scan(&raw),
                 Err(StoreError::Corrupt(_))

@@ -47,14 +47,23 @@ Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory
 without a Store is rejected.
 
-Schema 66 uses a hybrid durable layout combining concatenated checksummed
+Schema 67 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints
 (`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`) and a slim `512 B`-page
 WAL SQLite catalog (`sessions.sqlite3`, using `PRAGMA synchronous = NORMAL`
 during live steps with explicit tail-seal and `PRAGMA wal_checkpoint(TRUNCATE)`
 barriers on close and maintenance). Frame 0 of each Session log stores the
-immutable `SessionHeader`; intra-turn appends stage small records in a
+immutable `SessionHeader` as one JSON line. Each subsequent frame contains
+newline-terminated compact JSON records. A Fact carries `k` ("f"), `s`
+(sequence), `ms` (timestamp) and `d` (the typed body). A control carries
+`k` ("c"), `s`, `fs` (its Fact watermark), `ms` and `d`. Writers use this key
+order so readers can locate records while skipping unselected bodies. A
+referenced claim stores its acceptance sequence in its body. The Fact index
+counts reconstructed protocol bytes. The control index counts stored bytes
+excluding compact envelope overhead, including any JSON body whitespace used
+by the reader's page and replay limits.
+Intra-turn appends stage small records in a
 crash-safe compressed `tail_frame` on `sessions` and seal multi-record
 checksummed Zstandard frames (`~32 KiB` uncompressed) into `.log.zst`, sharing
 an LZ77 window across repeated protocol keys while isolating large records into
@@ -82,10 +91,8 @@ against control replay.
 
 The Store uses the [Session Header](../session-protocol/README.md) with separate
 history provenance and Agent execution ownership. A mailbox row retains routing, lifecycle and acceptance
-coordinates, never a second message body. Body reads join the indexed acceptance
-to its canonical control in the same query and bound that control before allocating
-its JSON. Typed decoding transfers the accepted message without cloning its body;
-the exact compact message byte count uses a counting writer rather than a JSON copy.
+coordinates. Body reads follow the indexed acceptance to its canonical control
+in the same snapshot. Typed decoding transfers the accepted message.
 Metadata-only queue inspection and summary queries do not decode control bodies.
 Within an atomic append, earlier controls in the same batch are available by
 sequence as typed input. Reading a control from an earlier commit uses the
@@ -118,28 +125,14 @@ claim borrows the caller's Fact until the controls determine its acceptance
 reference. The Store checks durable tail metadata when loading the catalog row.
 Sealing transfers the frame's metadata into the index.
 
-The control payload column holds canonical JSON text or a checksummed zstd
-frame. Large human and application message acceptances use the frame when it
-reduces the stored row. Read limits use the original UTF-8 size. Mailbox
-selection still reads the indexed source and delivery coordinates. Command
-acceptances retain their searchable invocation identity in plain JSON.
-
-The Store returns the same self-contained logical Facts through all read paths.
-One bounded joined query supplies the physical Fact and its accepted control;
-typed decoding moves the accepted content into the logical Fact without SQL JSON
-rehydration or per-message follow-up queries. The Fact reader decodes the acceptance
-identity and message projection, validating the resulting logical Fact once. Full
-control routing and options are validated by canonical control replay; reading a
-Fact does not construct and count a second complete control value. Logical byte lengths govern page,
-window and suffix admission, and cold validation checks their indexed lengths
-against reconstructed Facts. Physical JSON lengths are bounded before allocation.
-Page and single-Fact reads borrow bounded physical JSON and indexed text from
-the current SQLite row through validation. The returned
-logical Fact owns its decoded contents. Pooled connections reuse the prepared
-SQL for single-Fact, forward, reverse, per-Turn and suffix reads. Each call
-binds its own Session, coordinates and byte limit.
-Verification compares the stored outgoing edges with the references declared by
-each typed record and checks that every indexed edge has a canonical source.
+All Fact reads return self-contained logical values. The reader groups selected
+Facts and their required acceptances by log frame or catalog tail and decompresses
+each touched segment once per batch. It decodes the acceptance identity and
+message projection needed for each referenced claim. Canonical control replay
+validates its routing and options. Each decoded Fact must match its indexed
+logical length and Turn.
+Verification compares the stored outgoing edges with the other Sessions and CAS
+objects referenced by each typed record and checks that every indexed edge has a canonical source.
 Offline verification checks those edges during its existing canonical scan.
 Offline rebuild writes the edges in one transaction after read-only preflight.
 The activation lookup indexes only controls carrying an activation identity.
@@ -178,8 +171,10 @@ without acquiring multiple bounded pin leases that could exhaust its own permits
 
 Session maintenance persists operation receipts and retirement tombstones outside
 Session-owned rows. An outgoing reference stores its source position, target
-identity and, for CAS objects, its byte length. Records with no references
-occupy no space in the reference index.
+identity and, for CAS objects, its byte length. The index retains other
+Sessions and CAS objects. References to the source Session remain in its
+canonical record and add no index rows. Purging that Session removes the
+source and target together.
 Maintenance retains a bounded, checksummed execution-location projection for purge
 recovery instead of complete Header copies. It is collected during the same
 admission read as the immutable selection; protected Headers are never admitted.
@@ -296,18 +291,11 @@ unrestricted page cannot provide the same budget or cursor contract.
 Exact activity summaries select all requested identities in one bounded query and
 snapshot, preserving request order and explicit absence without reading Headers.
 
-Forward Fact windows perform a length-only bounded selection in one read
-transaction before projecting admitted bodies in one ordered query over those
-exact coordinates. Oversized coordinates are absent from that query, so their
-payloads need no second length scan; returned coordinates and canonical lengths
-must match the admitted selection. Oversized records remain explicit
-coordinate/length omissions. At most 256 coordinates and the caller's encoded
-byte budget are materialized; session integrity preparation remains a separate
-Store boundary. The Memory testkit implements the same contract before cloning.
-
-Bounded suffix reads first admit row lengths and then fetch that contiguous
-range in one ascending query within the same snapshot. No rejected Fact body
-is materialized. Integrity-check failures preserve a bounded SQLite diagnostic.
+Forward Fact windows use indexed logical lengths to select up to 256 coordinates
+within the caller's byte budget. A Fact that exceeds the entire budget is
+reported by sequence and length. Suffix reads walk lengths backward and return
+the admitted contiguous range in ascending order. Both paths select and decode
+in one snapshot, skipping unselected bodies within shared frames.
 
 CAS reads check the reference length against database metadata and enforce that
 exact length as the physical file-read ceiling before allocating file contents.

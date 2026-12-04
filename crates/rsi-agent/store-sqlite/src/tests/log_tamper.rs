@@ -1,30 +1,17 @@
-//! White-box Schema 63 `SessionIndex` and `.log.zst` tampering helpers for unit tests.
+//! White-box `SessionIndex` and `.log.zst` tampering helpers for unit tests.
 
 use super::*;
 use crate::session_log::{
-    BorrowedFrameRecord, ControlEntryMeta, FactEntryMeta, LogSegmentMeta, RawLogRecord,
-    SessionIndex, TailMeta, compress_frame, decode_session_index, decompress_frame,
-    encode_session_index, header_frame_raw, iter_frame_records, load_any_session_log_state,
-    session_log_path, session_shard_dir,
+    ControlEntryMeta, FactEntryMeta, LogSegmentMeta, SessionIndex, TailMeta, compress_frame,
+    decode_session_index, decompress_frame, encode_session_index, header_frame_raw,
+    load_any_session_log_state, session_log_path, session_shard_dir,
 };
 use std::io::{Seek as _, SeekFrom};
 
-#[derive(Clone, Debug)]
-pub(super) struct RawFactRow {
-    pub seq: u64,
-    pub turn_ord: u32,
-    pub acceptance: u64,
-    pub logical_bytes: u32,
-    pub json: String,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct RawControlRow {
-    pub seq: u64,
-    pub fact_seq: u64,
-    pub encoded_bytes: u32,
-    pub json: String,
-}
+#[path = "../../tests/common/compact_record.rs"]
+mod compact_record;
+pub(super) use compact_record::{RawControlRow, RawFactRow};
+use compact_record::{raw_line, read_rows};
 
 pub(super) fn mutate_index(
     connection: &Connection,
@@ -67,86 +54,21 @@ pub(super) fn load_raw_records(
         let start = seg.byte_offset as usize;
         let end = start + seg.byte_len as usize;
         let raw = decompress_frame(&log_data[start..end], seg.raw_len as usize).unwrap();
-        let mut fact_idx = 0_usize;
-        iter_frame_records(&raw, |_, _, rec| {
-            match rec {
-                BorrowedFrameRecord::Fact {
-                    seq,
-                    acceptance,
-                    logical_bytes,
-                    json,
-                } => {
-                    let turn_ord = seg.facts.get(fact_idx).map_or(u32::MAX, |m| m.1);
-                    fact_idx += 1;
-                    facts.push(RawFactRow {
-                        seq,
-                        turn_ord,
-                        acceptance,
-                        logical_bytes,
-                        json: String::from_utf8(json.to_vec()).unwrap(),
-                    });
-                }
-                BorrowedFrameRecord::Control {
-                    seq,
-                    fact_seq,
-                    encoded_bytes,
-                    json,
-                } => {
-                    controls.push(RawControlRow {
-                        seq,
-                        fact_seq,
-                        encoded_bytes,
-                        json: String::from_utf8(json.to_vec()).unwrap(),
-                    });
-                }
-            }
-            Ok(())
-        })
-        .unwrap();
+        read_rows(
+            &raw,
+            seg.facts.iter().map(|f| (f.0, f.1, f.2)),
+            &mut facts,
+            &mut controls,
+        );
     }
     if let Some(tail) = &state.tail_frame {
         let raw = decompress_frame(tail, state.index.tail.raw_len as usize).unwrap();
-        let mut fact_idx = 0_usize;
-        iter_frame_records(&raw, |_, _, rec| {
-            match rec {
-                BorrowedFrameRecord::Fact {
-                    seq,
-                    acceptance,
-                    logical_bytes,
-                    json,
-                } => {
-                    let turn_ord = state
-                        .index
-                        .tail
-                        .facts
-                        .get(fact_idx)
-                        .map_or(u32::MAX, |m| m.1);
-                    fact_idx += 1;
-                    facts.push(RawFactRow {
-                        seq,
-                        turn_ord,
-                        acceptance,
-                        logical_bytes,
-                        json: String::from_utf8(json.to_vec()).unwrap(),
-                    });
-                }
-                BorrowedFrameRecord::Control {
-                    seq,
-                    fact_seq,
-                    encoded_bytes,
-                    json,
-                } => {
-                    controls.push(RawControlRow {
-                        seq,
-                        fact_seq,
-                        encoded_bytes,
-                        json: String::from_utf8(json.to_vec()).unwrap(),
-                    });
-                }
-            }
-            Ok(())
-        })
-        .unwrap();
+        read_rows(
+            &raw,
+            state.index.tail.facts.iter().map(|f| (f.0, f.1, f.2)),
+            &mut facts,
+            &mut controls,
+        );
     }
     (facts, controls)
 }
@@ -178,14 +100,7 @@ pub(super) fn rewrite_raw_records(
     let mut segments = Vec::new();
     for fact in &facts {
         let meta = FactEntryMeta(fact.logical_bytes, fact.turn_ord, fact.acceptance);
-        let mut raw = Vec::new();
-        RawLogRecord::Fact {
-            seq: fact.seq,
-            meta,
-            physical_json: fact.json.clone(),
-        }
-        .write_into(&mut raw)
-        .unwrap();
+        let raw = raw_line(fact.seq, None, &fact.json);
         let compressed = compress_frame(&raw).unwrap();
         let byte_offset = out_bytes.len() as u64;
         let byte_len = compressed.len() as u32;
@@ -202,14 +117,7 @@ pub(super) fn rewrite_raw_records(
     }
     for ctrl in &controls {
         let meta = ControlEntryMeta(ctrl.fact_seq, ctrl.encoded_bytes);
-        let mut raw = Vec::new();
-        RawLogRecord::Control {
-            seq: ctrl.seq,
-            meta,
-            json: ctrl.json.clone(),
-        }
-        .write_into(&mut raw)
-        .unwrap();
+        let raw = raw_line(ctrl.seq, Some(ctrl.fact_seq), &ctrl.json);
         let compressed = compress_frame(&raw).unwrap();
         let byte_offset = out_bytes.len() as u64;
         let byte_len = compressed.len() as u32;
@@ -263,6 +171,7 @@ pub(super) fn rewrite_raw_records(
         .unwrap();
 }
 
+#[cfg(unix)]
 pub(super) fn append_raw_control(
     root: &Path,
     connection: &Connection,
@@ -271,26 +180,21 @@ pub(super) fn append_raw_control(
     fact_seq: u64,
     json: &str,
 ) {
+    use std::os::unix::fs::OpenOptionsExt as _;
     let mut state = load_any_session_log_state(connection, session_id).unwrap();
     let sessions_root = root.join("sessions");
     crate::filesystem::prepare_owned_directory(&sessions_root, "Sessions directory").unwrap();
     let (shard_dir, digest) = session_shard_dir(root, session_id);
     crate::filesystem::prepare_owned_directory(&shard_dir, "Session shard directory").unwrap();
     let log_path = shard_dir.join(format!("{digest}.log.zst"));
-    #[cfg(windows)]
-    let mut file = crate::filesystem::private_file(&log_path, true).unwrap();
-    #[cfg(not(windows))]
     let mut file = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
+        .mode(0o600)
         .read(true)
         .write(true)
         .open(&log_path)
         .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-    }
     if state.log_bytes == 0 {
         let frame0 = compress_frame(&header_frame_raw(&state.header_json)).unwrap();
         file.set_len(0).unwrap();
@@ -315,14 +219,7 @@ pub(super) fn append_raw_control(
         state.log_bytes += u64::from(byte_len);
     }
     let meta = ControlEntryMeta(fact_seq, json.len() as u32);
-    let mut raw = Vec::new();
-    RawLogRecord::Control {
-        seq,
-        meta,
-        json: json.to_string(),
-    }
-    .write_into(&mut raw)
-    .unwrap();
+    let raw = raw_line(seq, Some(fact_seq), json);
     let compressed = compress_frame(&raw).unwrap();
     file.seek(SeekFrom::Start(state.log_bytes)).unwrap();
     file.write_all(&compressed).unwrap();

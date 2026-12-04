@@ -1205,14 +1205,11 @@ async fn mixed_program_references_validate_rebuild_and_preserve_cas_roots() {
     ))
     .await;
     let header = store.header(&id).await.unwrap();
-    let mixed: bool = store.test_catalog().writer.lock().unwrap().as_ref().unwrap().query_row(
-        "SELECT EXISTS(SELECT 1 FROM reference_edges GROUP BY session_id,stream,seq HAVING COUNT(DISTINCT target_kind)=2)",
+    let self_edges: u32 = store.test_catalog().writer.lock().unwrap().as_ref().unwrap().query_row(
+        "SELECT COUNT(*) FROM reference_edges WHERE target_kind='session' AND target_id=session_id",
         [], |row| row.get(0),
     ).unwrap();
-    assert!(
-        mixed,
-        "fixture must contain both Session and CAS edges on one record"
-    );
+    assert_eq!(self_edges, 0, "the owner cannot block its own purge");
     assert!(store.preview_cas_gc(256).await.unwrap().is_empty());
     let watermarks = store.read_watermarks(header.session_id()).await.unwrap();
     let request = PurgeRequest {

@@ -50,7 +50,7 @@ impl ReferenceCollector {
         })
     }
     fn insert(&mut self, reference: DurableReference) -> Result<(), String> {
-        if !self.0.contains(&reference) && self.0.len() == MAXIMUM_RECORD_REFERENCES {
+        if self.0.len() == MAXIMUM_RECORD_REFERENCES && !self.0.contains(&reference) {
             return Err("canonical record exceeds its durable reference limit".into());
         }
         self.0.insert(reference);

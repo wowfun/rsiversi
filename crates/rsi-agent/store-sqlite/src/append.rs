@@ -1,7 +1,7 @@
 use super::bounded_text;
 use super::session_log::{
-    self, ControlEntryMeta, FactEntryMeta, IndexedCommandFact, IndexedTurn, RawLogRecord,
-    SessionIndex, SessionLogState, SettledMessageEntry,
+    self, FactEntryMeta, IndexedCommandFact, IndexedTurn, RawLogRecord, SessionIndex,
+    SessionLogState, SettledMessageEntry,
 };
 use super::{
     ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageSource,
@@ -249,7 +249,7 @@ fn admit_atomic_session_state(
 }
 
 enum StagedFactBody<'a> {
-    Encoded(String),
+    Encoded(Vec<u8>),
     InlineClaim(&'a SessionFact),
 }
 
@@ -343,14 +343,12 @@ pub(super) fn apply_atomic_sqlite_append(
                         StagedFactBody::InlineClaim(caller)
                     }
                     rsi_agent_store_protocol::StoreFactAppend::Claimed(_) => {
-                        StagedFactBody::Encoded(session_log::claim_json(fact, acceptance)?)
+                        StagedFactBody::Encoded(session_log::claim_line(fact, acceptance)?)
                     }
                 };
                 (body, next)
             } else {
-                let (json, next) =
-                    rsi_agent_session_protocol::encode_fact_with_prefix_digest(fact_digest, fact)
-                        .map_err(|error| StoreError::Invalid(error.to_string()))?;
+                let (json, next) = session_log::fact_line_with_prefix(fact, fact_digest)?;
                 (StagedFactBody::Encoded(json), next)
             };
         fact_digest = next_digest;
@@ -478,7 +476,7 @@ pub(super) fn apply_atomic_sqlite_append(
     claimed_acceptances.sort_unstable_by_key(|&(seq, _)| seq);
     let mut all_records = Vec::with_capacity(pending_facts.len() + append.controls.len());
     for (seq, mut meta, body) in pending_facts {
-        let physical_json = match body {
+        let line = match body {
             StagedFactBody::Encoded(json) => json,
             StagedFactBody::InlineClaim(fact) => {
                 let acceptance = claimed_acceptances
@@ -486,23 +484,13 @@ pub(super) fn apply_atomic_sqlite_append(
                     .ok()
                     .map(|idx| claimed_acceptances[idx].1);
                 meta.2 = acceptance.unwrap_or(0);
-                session_log::claim_json(fact, acceptance)?
+                session_log::claim_line(fact, acceptance)?
             }
         };
-        all_records.push(RawLogRecord::Fact {
-            seq,
-            meta,
-            physical_json,
-        });
+        all_records.push(RawLogRecord::fact(seq, meta, line));
     }
     for record in &append.controls {
-        let json = encode_json("control record", record)?;
-        let bytes = u32::try_from(json.len()).expect("bounded control");
-        all_records.push(RawLogRecord::Control {
-            seq: record.seq(),
-            meta: ControlEntryMeta(durable_fact_seq, bytes),
-            json,
-        });
+        all_records.push(RawLogRecord::control(record, durable_fact_seq)?);
     }
 
     let pending_write = session_log::append_records_to_state(
@@ -1910,19 +1898,17 @@ pub(super) fn append_facts(
             prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
         }
         references.fact(fact)?;
-        let (json, next) =
-            rsi_agent_session_protocol::encode_fact_with_prefix_digest(fact_prefix_digest, fact)
-                .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        let (json, next) = session_log::fact_line_with_prefix(fact, fact_prefix_digest)?;
         fact_prefix_digest = next;
         let turn_ord =
             update_turn_index(transaction, &batch.session_id, &mut state.index, fact, None)?;
         let logical_bytes =
             u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
-        records.push(RawLogRecord::Fact {
-            seq: fact.seq(),
-            meta: FactEntryMeta(logical_bytes, turn_ord, 0),
-            physical_json: json,
-        });
+        records.push(RawLogRecord::fact(
+            fact.seq(),
+            FactEntryMeta(logical_bytes, turn_ord, 0),
+            json,
+        ));
     }
 
     let pending_write = session_log::append_records_to_state(

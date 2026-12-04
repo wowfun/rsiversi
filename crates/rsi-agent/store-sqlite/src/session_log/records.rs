@@ -1,0 +1,199 @@
+use super::{ChunkEntry, ControlEntryMeta, FactEntryMeta, ReferencedFact};
+use crate::{AgentControlRecord, Result, SessionFact, SessionFactBody, StoreError};
+use std::io::Write as _;
+
+pub(crate) struct RawLogRecord {
+    pub(super) entry: ChunkEntry,
+    pub(super) line: Vec<u8>,
+}
+
+impl RawLogRecord {
+    pub(crate) fn fact(seq: u64, meta: FactEntryMeta, line: Vec<u8>) -> Self {
+        Self {
+            entry: ChunkEntry::Fact(seq, meta),
+            line,
+        }
+    }
+
+    pub(crate) fn control(record: &AgentControlRecord, fact_seq: u64) -> Result<Self> {
+        let seq = record.seq();
+        let mut line = start_line(
+            seq,
+            Some(fact_seq),
+            record.timestamp_ms(),
+            record.encoded_len(),
+        );
+        write_body(&mut line, record.body())?;
+        let meta = ControlEntryMeta(
+            fact_seq,
+            u32::try_from(record.encoded_len()).expect("bounded control"),
+        );
+        Ok(Self {
+            entry: ChunkEntry::Control(seq, meta),
+            line,
+        })
+    }
+}
+
+fn start_line(seq: u64, fact_seq: Option<u64>, ms: u64, reserve: usize) -> Vec<u8> {
+    let mut line = Vec::with_capacity(reserve + 32);
+    if let Some(fs) = fact_seq {
+        write!(line, r#"{{"k":"c","s":{seq},"fs":{fs},"ms":{ms},"d":"#)
+    } else {
+        write!(line, r#"{{"k":"f","s":{seq},"ms":{ms},"d":"#)
+    }
+    .expect("writing into a Vec");
+    line
+}
+
+fn write_body(line: &mut Vec<u8>, body: &impl serde::Serialize) -> Result<()> {
+    serde_json::to_writer(&mut *line, body)
+        .map_err(|error| StoreError::Invalid(error.to_string()))?;
+    line.extend_from_slice(b"}\n");
+    Ok(())
+}
+
+pub(crate) fn fact_line_with_prefix(
+    fact: &SessionFact,
+    previous: [u8; 32],
+) -> Result<(Vec<u8>, [u8; 32])> {
+    let mut line = start_line(fact.seq(), None, fact.timestamp_ms(), fact.encoded_len());
+    let digest =
+        rsi_agent_session_protocol::write_fact_body_with_prefix_digest(previous, fact, &mut line)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+    line.extend_from_slice(b"}\n");
+    Ok((line, digest))
+}
+
+pub(crate) fn claim_line(fact: &SessionFact, acceptance: Option<u64>) -> Result<Vec<u8>> {
+    if let Some(accepted_control_seq) = acceptance {
+        let SessionFactBody::InputMessageClaimed {
+            turn_id, step_id, ..
+        } = fact.body()
+        else {
+            return Err(StoreError::Invalid(
+                "only mailbox claims can reference acceptance".into(),
+            ));
+        };
+        let mut line = start_line(
+            fact.seq(),
+            None,
+            fact.timestamp_ms(),
+            turn_id.as_str().len() + step_id.as_str().len() + 96,
+        );
+        write_body(
+            &mut line,
+            &ReferencedFact::InputMessageClaimed {
+                turn_id,
+                step_id,
+                accepted_control_seq,
+            },
+        )?;
+        Ok(line)
+    } else {
+        let mut line = start_line(fact.seq(), None, fact.timestamp_ms(), fact.encoded_len());
+        write_body(&mut line, fact.body())?;
+        Ok(line)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FrameRecord<'a> {
+    pub(super) seq: u64,
+    pub(super) fact_watermark: Option<u64>,
+    pub(super) ms: u64,
+    pub(super) line_bytes: usize,
+    pub(super) body: &'a [u8],
+}
+
+fn field_number(input: &mut &[u8]) -> Option<u64> {
+    let comma = memchr::memchr(b',', &input[..input.len().min(21)])?;
+    let digits = &input[..comma];
+    if !digits.first()?.is_ascii_digit() || (digits.len() > 1 && digits[0] == b'0') {
+        return None;
+    }
+    let value = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    *input = &input[comma + 1..];
+    Some(value)
+}
+
+impl<'a> FrameRecord<'a> {
+    fn parse(line: &'a [u8]) -> Option<Self> {
+        let (mut rest, control) = if let Some(rest) = line.strip_prefix(br#"{"k":"f","s":"#) {
+            (rest, false)
+        } else {
+            (line.strip_prefix(br#"{"k":"c","s":"#)?, true)
+        };
+        let seq = field_number(&mut rest)?;
+        let fact_watermark = if control {
+            rest = rest.strip_prefix(br#""fs":"#)?;
+            Some(field_number(&mut rest)?)
+        } else {
+            None
+        };
+        rest = rest.strip_prefix(br#""ms":"#)?;
+        let ms = field_number(&mut rest)?;
+        let body = rest.strip_prefix(br#""d":"#)?.strip_suffix(b"}")?;
+        Some(Self {
+            seq,
+            fact_watermark,
+            ms,
+            body,
+            line_bytes: line.len() + 1,
+        })
+    }
+}
+
+pub(super) fn iter_frame_records<'a>(
+    raw: &'a [u8],
+    mut visit: impl FnMut(usize, usize, FrameRecord<'a>) -> Result<()>,
+) -> Result<()> {
+    let mut start = 0;
+    for newline in memchr::memchr_iter(b'\n', raw) {
+        crate::cold_validation::check()?;
+        let record = FrameRecord::parse(&raw[start..newline])
+            .ok_or_else(|| StoreError::Corrupt("invalid compact session record".into()))?;
+        visit(start, newline + 1, record)?;
+        start = newline + 1;
+    }
+    if start != raw.len() {
+        return Err(StoreError::Corrupt(
+            "unterminated compact session record".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_coordinates_are_decimal_and_bodies_are_borrowed_verbatim() {
+        let mut raw = start_line(u64::MAX, Some(0), u64::MAX, 0);
+        write_body(&mut raw, &serde_json::json!({"text": "上一行\n下一行"})).unwrap();
+        let line = std::str::from_utf8(&raw).unwrap();
+        assert_eq!(
+            line,
+            "{\"k\":\"c\",\"s\":18446744073709551615,\"fs\":0,\"ms\":18446744073709551615,\"d\":{\"text\":\"上一行\\n下一行\"}}\n"
+        );
+        iter_frame_records(&raw, |start, end, record| {
+            assert_eq!(start..end, 0..line.len());
+            assert_eq!(record.seq, u64::MAX);
+            assert_eq!(record.fact_watermark, Some(0));
+            assert_eq!(record.ms, u64::MAX);
+            assert_eq!(record.body, r#"{"text":"上一行\n下一行"}"#.as_bytes());
+            Ok(())
+        })
+        .unwrap();
+        for invalid in [
+            line.trim_end().to_owned(),
+            line.replace("\"fs\":0", "\"fs\":00"),
+            line.replace("\"fs\":0", "\"fs\":+1"),
+            line.replace("\"fs\":0", "\"fs\":18446744073709551616"),
+            line.replace("\"ms\"", "\"timestamp_ms\""),
+        ] {
+            assert!(iter_frame_records(invalid.as_bytes(), |_, _, _| Ok(())).is_err());
+        }
+    }
+}

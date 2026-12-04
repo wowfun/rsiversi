@@ -16,6 +16,9 @@ async fn offline_inspection_includes_unloaded_domain_cas_references() {
         .unwrap();
     let mut references = ReferenceCollector::default();
     references.cas(&object.sha256, object.byte_len).unwrap();
+    let other = seed_session(&store, "retained-by-domain").await;
+    references.session(&id).unwrap();
+    references.session(&other).unwrap();
     let snapshot = DomainSnapshot::new(
         DomainIdentity::new("removed.plugin", 1).unwrap(),
         DomainStateValue::new(false.into()).unwrap(),
@@ -50,10 +53,19 @@ async fn offline_inspection_includes_unloaded_domain_cas_references() {
         .await
         .unwrap();
     let digest = object.sha256.clone();
+    store.validate_references().await.unwrap();
     drop(object);
     drop(store);
     fs::remove_file(root.path().join("cas").join(&digest)).unwrap();
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let targets: Vec<String> = connection
+        .prepare("SELECT target_id FROM reference_edges WHERE session_id='domain-inspection' AND stream='control' AND seq=1 ORDER BY target_kind DESC")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(targets, [other.as_str(), digest.as_str()]);
     connection
         .execute("DELETE FROM cas_objects WHERE sha256 = ?1", [&digest])
         .unwrap();
