@@ -223,8 +223,7 @@ pub(super) fn validate_all(root: &Path, connection: &Connection) -> Result<()> {
     while let Some(row) = rows.next().map_err(sql_error)? {
         let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
             .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        validation::validate_session_observed(root, connection, &id, &mut observer)?;
-        validation::validate_canonical_fact_prefix(root, connection, &id, &mut observer)?;
+        validation::audit_session(root, connection, &id, &mut observer)?;
     }
     observer.finish(root)
 }
@@ -439,8 +438,7 @@ pub(super) fn rebuild(root: &Path, connection: &Connection) -> Result<u64> {
             break;
         }
         for id in &ids {
-            validation::validate_session_observed(root, connection, id, &mut rebuilder)?;
-            validation::validate_canonical_fact_prefix(root, connection, id, &mut rebuilder)?;
+            validation::audit_session(root, connection, id, &mut rebuilder)?;
         }
         cursor = ids.last().cloned();
     }

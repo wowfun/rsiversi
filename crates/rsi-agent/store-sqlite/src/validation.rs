@@ -115,24 +115,33 @@ pub(super) fn validate_session(
     connection: &Connection,
     session_id: &SessionId,
 ) -> Result<ControlReplaySummary> {
-    validate_session_observed(root, connection, session_id, &mut Unobserved)
+    replay_session_controls(root, connection, session_id, &mut Unobserved)
+        .map(|(controls, _)| controls)
 }
 
-pub(super) fn validate_session_observed(
+pub(super) fn audit_session(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
     observer: &mut impl CanonicalObserver,
-) -> Result<ControlReplaySummary> {
+) -> Result<u64> {
+    let (controls, state) = replay_session_controls(root, connection, session_id, observer)?;
+    let facts = validate_canonical_fact_prefix(root, connection, session_id, &state, observer)?;
+    Ok(controls.activity_ms.max(facts))
+}
+
+fn replay_session_controls(
+    root: &Path,
+    connection: &Connection,
+    session_id: &SessionId,
+    observer: &mut impl CanonicalObserver,
+) -> Result<(ControlReplaySummary, SessionLogState)> {
     let session = read_session_summary(connection, session_id)?;
     let header = &session.header;
     observer.header(header)?;
     let mut state = session_log::load_any_session_log_state(connection, session_id)?;
-    state.index = super::session_index_pages::load_merged_session_index(
-        connection,
-        session_id,
-        &state.index,
-    )?;
+    state.index =
+        super::session_index_pages::load_merged_session_index(connection, session_id, state.index)?;
     rsi_agent_store_protocol::validate_program_header(
         &super::program_graph::Graph { root, connection },
         header,
@@ -157,7 +166,8 @@ pub(super) fn validate_session_observed(
 
     validate_turn_index(connection, session_id, &state)?;
     validate_session_lineage(connection, header)?;
-    validate_agent_indexes_observed(root, connection, &session, &state, observer)
+    let controls = validate_agent_indexes_observed(root, connection, &session, &state, observer)?;
+    Ok((controls, state))
 }
 
 fn validate_session_lineage(connection: &Connection, header: &SessionHeader) -> Result<()> {
@@ -636,8 +646,7 @@ pub(super) fn validate_database_observed(
         }
         for session_id in &page {
             observer.checkpoint()?;
-            let controls = validate_session_observed(root, connection, session_id, observer)?;
-            let facts = validate_canonical_fact_prefix(root, connection, session_id, observer)?;
+            let last_record = audit_session(root, connection, session_id, observer)?;
             let (created, activity) = connection
                 .query_row(
                     "SELECT created_at_ms, last_activity_ms FROM sessions WHERE session_id = ?1",
@@ -646,9 +655,7 @@ pub(super) fn validate_database_observed(
                 )
                 .map_err(sql_error)?;
             if decode_u64("activity timestamp", activity)?
-                != decode_u64("creation timestamp", created)?
-                    .max(facts)
-                    .max(controls.activity_ms)
+                != decode_u64("creation timestamp", created)?.max(last_record)
             {
                 return Err(StoreError::Corrupt(
                     "activity index differs from canonical records".into(),
@@ -1381,18 +1388,13 @@ impl ActivationProjection {
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn validate_canonical_fact_prefix(
+fn validate_canonical_fact_prefix(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
+    state: &SessionLogState,
     observer: &mut impl CanonicalObserver,
 ) -> Result<u64> {
-    let mut state = session_log::load_any_session_log_state(connection, session_id)?;
-    state.index = super::session_index_pages::load_merged_session_index(
-        connection,
-        session_id,
-        &state.index,
-    )?;
     session_log::verify_session_log_file(
         root,
         session_id,
@@ -1446,7 +1448,7 @@ pub(super) fn validate_canonical_fact_prefix(
     let mut observed_conv_intents = Vec::new();
     let mut observed_comp_intents = Vec::new();
 
-    session_log::stream_facts(root, connection, session_id, &state, |fact| {
+    session_log::stream_merged_facts(root, connection, session_id, state, |fact| {
         observer.checkpoint()?;
         if fact.seq() != next_sequence {
             return Err(StoreError::Corrupt(
@@ -1692,7 +1694,7 @@ fn validate_agent_indexes_observed(
         }
     }
 
-    session_log::stream_controls(
+    session_log::stream_merged_controls(
         root,
         connection,
         selected,

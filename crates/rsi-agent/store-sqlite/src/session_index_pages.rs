@@ -2011,7 +2011,7 @@ pub(super) fn find_activation_controls(
 pub(super) fn load_merged_session_index(
     connection: &Connection,
     session_id: &SessionId,
-    hot: &SessionIndex,
+    hot: SessionIndex,
 ) -> Result<SessionIndex> {
     if hot.page_count == 0 {
         if hot.first_turn_ord != 0
@@ -2023,7 +2023,7 @@ pub(super) fn load_merged_session_index(
                 "unpaged session_index carries nonzero spill offsets".into(),
             ));
         }
-        return Ok(hot.clone());
+        return Ok(hot);
     }
 
     let lookahead = hot
@@ -2183,9 +2183,9 @@ pub(super) fn load_merged_session_index(
         ));
     }
 
-    merged.segments.extend(hot.segments.iter().cloned());
-    merged.tail = hot.tail.clone();
-    merged.turns.extend(hot.turns.iter().cloned());
+    merged.segments.extend(hot.segments);
+    merged.tail = hot.tail;
+    merged.turns.extend(hot.turns);
     for (ord, effects) in pending_turn_effects {
         let turn = merged.turns.get_mut(ord as usize).ok_or_else(|| {
             StoreError::Corrupt("spilled turn effect ordinal out of range".into())
@@ -2201,45 +2201,25 @@ pub(super) fn load_merged_session_index(
         }
         turn.has_spilled_effects = false;
     }
-    merged
-        .conversation_intents
-        .extend(hot.conversation_intents.iter().copied());
-    merged
-        .compaction_intents
-        .extend(hot.compaction_intents.iter().copied());
-    merged
-        .settled_messages
-        .extend(hot.settled_messages.iter().cloned());
-    for (op, &seq) in &hot.queue_mutations {
-        if merged.queue_mutations.insert(op.clone(), seq).is_some() {
+    merged.conversation_intents.extend(hot.conversation_intents);
+    merged.compaction_intents.extend(hot.compaction_intents);
+    merged.settled_messages.extend(hot.settled_messages);
+    for (op, seq) in hot.queue_mutations {
+        if merged.queue_mutations.insert(op, seq).is_some() {
             return Err(StoreError::Corrupt(
                 "duplicate queue mutation across page and hot index".into(),
             ));
         }
     }
-    for (k, v) in &hot.domain_versions {
-        merged
-            .domain_versions
-            .entry(k.clone())
-            .or_default()
-            .extend(v.iter().copied());
+    for (k, v) in hot.domain_versions {
+        merged.domain_versions.entry(k).or_default().extend(v);
     }
-    for (k, r) in &hot.domain_removals {
-        merged
-            .domain_removals
-            .entry(k.clone())
-            .or_default()
-            .extend(r.iter().copied());
+    for (k, r) in hot.domain_removals {
+        merged.domain_removals.entry(k).or_default().extend(r);
     }
-    merged
-        .domain_memberships
-        .extend(hot.domain_memberships.iter().cloned());
-    for (k, req) in &hot.domain_requests {
-        if merged
-            .domain_requests
-            .insert(k.clone(), req.clone())
-            .is_some()
-        {
+    merged.domain_memberships.extend(hot.domain_memberships);
+    for (k, req) in hot.domain_requests {
+        if merged.domain_requests.insert(k, req).is_some() {
             return Err(StoreError::Corrupt(
                 "duplicate domain request across page and hot index".into(),
             ));
@@ -2247,28 +2227,18 @@ pub(super) fn load_merged_session_index(
     }
     merged
         .generation_selections
-        .extend(hot.generation_selections.iter().copied());
-    merged.program_runs.extend(hot.program_runs.iter().cloned());
-    for (k, seqs) in &hot.activation_controls {
-        if merged
-            .activation_controls
-            .insert(k.clone(), seqs.clone())
-            .is_some()
-        {
+        .extend(hot.generation_selections);
+    merged.program_runs.extend(hot.program_runs);
+    for (k, seqs) in hot.activation_controls {
+        if merged.activation_controls.insert(k, seqs).is_some() {
             return Err(StoreError::Corrupt(
                 "duplicate activation entry across page and hot index".into(),
             ));
         }
     }
-    for (k, seqs) in &hot.message_feedback {
-        merged
-            .message_feedback
-            .entry(*k)
-            .or_default()
-            .extend(seqs.iter().copied());
+    for (k, seqs) in hot.message_feedback {
+        merged.message_feedback.entry(k).or_default().extend(seqs);
     }
-    merged
-        .command_facts
-        .extend(hot.command_facts.iter().cloned());
+    merged.command_facts.extend(hot.command_facts);
     Ok(merged)
 }

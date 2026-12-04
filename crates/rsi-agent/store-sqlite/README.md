@@ -135,6 +135,9 @@ the hot or paged index entry when admitting the Fact to the result.
 Verification compares the stored outgoing edges with the other Sessions and CAS
 objects referenced by each typed record and checks that every indexed edge has a canonical source.
 Offline verification checks those edges during its existing canonical scan.
+For each live Session, offline verification and reference-index rebuilding
+read the log state once. Control and Fact replay share its merged index. With
+no spilled pages, the decoded catalog index is already the complete index.
 Offline rebuild writes the edges in one transaction after read-only preflight.
 The activation lookup indexes only controls carrying an activation identity.
 Purge removes Facts before their

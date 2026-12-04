@@ -40,7 +40,7 @@ const MAXIMUM_TAIL_FRAME_BLOB_BYTES: usize = 64 * 1024;
 const MAXIMUM_SEGMENT_RAW_BYTES: usize = MAXIMUM_SESSION_FACT_BYTES + 64 * 1024;
 /// Maximum `.intent` file payload bytes inside `sessions/staging`.
 const MAXIMUM_INTENT_FILE_BYTES: usize = 4096;
-/// Bounded LRU capacity for cross-segment claimed-message control frames during `stream_facts`.
+/// Bounded LRU capacity for cross-segment claimed-message control frames during canonical Fact replay.
 const STREAM_FACTS_CONTROL_LRU_SEGMENTS: usize = 4;
 const STREAM_FACTS_CONTROL_LRU_BYTES: usize = 4 * 1024 * 1024;
 
@@ -2167,9 +2167,8 @@ pub(super) fn read_controls_admitted(
         .collect()
 }
 
-/// Streams all canonical controls of a session in ascending sequence order across paged and hot
-/// segments, decompressing each segment at most once.
-pub(super) fn stream_controls(
+/// Replays controls from the merged index, decompressing each contributing segment once.
+pub(super) fn stream_merged_controls(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
@@ -2179,39 +2178,25 @@ pub(super) fn stream_controls(
     let mut log_file: Option<(File, u64)> = None;
     let mut cache = PagedIndexCache::default();
 
-    for page_seq in 0..state.index.page_count {
-        let page = cache.get_or_load_page_by_seq(
-            connection,
-            session_id,
-            state.index.page_count,
-            page_seq,
-        )?;
-        for seg in &page.segments {
-            if seg.controls.is_empty() {
-                continue;
-            }
-            let raw =
-                read_sealed_segment_bytes(root, session_id, state.log_bytes, seg, &mut log_file)?;
-            decode_streamed_control_frame(&raw, seg.first_control_seq, &seg.controls, &mut visit)?;
-        }
-    }
-
-    let hot_sources = (0..state.index.segments.len())
-        .map(SegmentSource::Sealed)
-        .chain((!state.index.tail.is_empty()).then_some(SegmentSource::Tail));
-
-    for source in hot_sources {
-        let (first_seq, metas): (u64, &[ControlEntryMeta]) = match source {
-            SegmentSource::Sealed(idx) => {
-                let seg = &state.index.segments[idx];
-                (seg.first_control_seq, &seg.controls)
-            }
-            SegmentSource::Tail => (
-                state.index.tail.first_control_seq,
-                &state.index.tail.controls,
-            ),
-            SegmentSource::Paged { .. } => unreachable!(),
-        };
+    let tail = &state.index.tail;
+    let segments = state
+        .index
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(idx, seg)| {
+            (
+                SegmentSource::Sealed(idx),
+                seg.first_control_seq,
+                &seg.controls,
+            )
+        })
+        .chain(std::iter::once((
+            SegmentSource::Tail,
+            tail.first_control_seq,
+            &tail.controls,
+        )));
+    for (source, first_seq, metas) in segments {
         if metas.is_empty() {
             continue;
         }
@@ -2304,10 +2289,10 @@ impl ControlSegmentLru {
     }
 }
 
-/// Streams all canonical logical Facts of a session in ascending sequence order, resolving
+/// Replays logical Facts from the merged index in sequence order, resolving
 /// referenced mailbox claims on demand via same-frame borrowing or a bounded `<= 4` segment /
 /// `<= 4 MiB` control-segment LRU.
-pub(super) fn stream_facts(
+pub(super) fn stream_merged_facts(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
@@ -2318,65 +2303,19 @@ pub(super) fn stream_facts(
     let mut cache = PagedIndexCache::default();
     let mut ctrl_lru = ControlSegmentLru::default();
 
-    for page_seq in 0..state.index.page_count {
-        let seg_count = cache
-            .get_or_load_page_by_seq(connection, session_id, state.index.page_count, page_seq)?
-            .segments
-            .len();
-        for seg_idx in 0..seg_count {
-            let source = SegmentSource::Paged { page_seq, seg_idx };
-            let (first_seq, metas) = {
-                let page = cache.get_or_load_page_by_seq(
-                    connection,
-                    session_id,
-                    state.index.page_count,
-                    page_seq,
-                )?;
-                let seg = &page.segments[seg_idx];
-                (seg.first_fact_seq, seg.facts.clone())
-            };
-            if metas.is_empty() {
-                continue;
-            }
-            let raw = read_decompressed_segment(
-                root,
-                connection,
-                session_id,
-                state,
-                &mut cache,
-                source,
-                &mut log_file,
-            )?;
-            decode_streamed_fact_frame(
-                root,
-                connection,
-                session_id,
-                state,
-                &mut cache,
-                &mut ctrl_lru,
-                &mut log_file,
-                source,
-                &raw,
-                first_seq,
-                &metas,
-                &mut visit,
-            )?;
-        }
-    }
-
-    let hot_sources = (0..state.index.segments.len())
-        .map(SegmentSource::Sealed)
-        .chain((!state.index.tail.is_empty()).then_some(SegmentSource::Tail));
-
-    for source in hot_sources {
-        let (first_seq, metas): (u64, &[FactEntryMeta]) = match source {
-            SegmentSource::Sealed(idx) => {
-                let seg = &state.index.segments[idx];
-                (seg.first_fact_seq, &seg.facts)
-            }
-            SegmentSource::Tail => (state.index.tail.first_fact_seq, &state.index.tail.facts),
-            SegmentSource::Paged { .. } => unreachable!(),
-        };
+    let tail = &state.index.tail;
+    let segments = state
+        .index
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(idx, seg)| (SegmentSource::Sealed(idx), seg.first_fact_seq, &seg.facts))
+        .chain(std::iter::once((
+            SegmentSource::Tail,
+            tail.first_fact_seq,
+            &tail.facts,
+        )));
+    for (source, first_seq, metas) in segments {
         if metas.is_empty() {
             continue;
         }

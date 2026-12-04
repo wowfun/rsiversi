@@ -1381,7 +1381,7 @@ impl SessionStore for SqliteStore {
                     let _ = release.recv();
                 }
             }
-            let merged = load_merged_session_index(transaction, &session_id, &state.index)?;
+            let merged = load_merged_session_index(transaction, &session_id, state.index)?;
             let mut completed: Vec<&session_log::IndexedTurn> = merged
                 .turns
                 .iter()

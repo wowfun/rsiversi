@@ -317,6 +317,41 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
 
     SqliteStore::verify(root.path()).unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
+    {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+        static LOG_READS: AtomicU64 = AtomicU64::new(0);
+        static PAGE_SCANS: AtomicU64 = AtomicU64::new(0);
+        let mut connection = Connection::open_with_flags(
+            root.path().join("sessions.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        connection
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_PROFILE,
+                Some(|event: TraceEvent<'_>| {
+                    if let TraceEvent::Profile(statement, _) = event {
+                        let sql = statement.sql();
+                        if sql.contains("THEN tail_frame END") {
+                            LOG_READS.fetch_add(1, Ordering::Relaxed);
+                        } else if sql.contains("FROM session_index_pages")
+                            && sql.contains("ORDER BY page_seq")
+                        {
+                            PAGE_SCANS.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+        crate::reference_index::validate_all(root.path(), &connection).unwrap();
+        assert_eq!(
+            (
+                LOG_READS.load(Ordering::Relaxed),
+                PAGE_SCANS.load(Ordering::Relaxed)
+            ),
+            (1, 1)
+        );
+    }
     let first_page = store
         .read_facts(
             &id,
