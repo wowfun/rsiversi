@@ -123,6 +123,24 @@ export interface HostPluginPage {
 
 export const HOST_PLUGIN_PAGE_SIZE = 32;
 
+interface ProfileTarget {
+  root: string;
+  profile: string;
+  leaf: string;
+}
+
+export interface ProfileCatalogPage {
+  root: string | null;
+  profiles: string[];
+  leaves: Array<{
+    target: ProfileTarget;
+    plugin: string;
+    enabled: boolean;
+    allowed: string[];
+  }>;
+  next: string | null;
+}
+
 export interface SetupModelState {
   loading: boolean;
   busyOperation: string | null;
@@ -405,6 +423,24 @@ export class SetupController {
       `/api/v2/${CONFIG_API}/configuration/plugins/3/read`,
       { target: { kind: "host" }, offset, limit: HOST_PLUGIN_PAGE_SIZE },
     );
+  }
+
+  readProfilePage(profile: string | null, after: string | null, signal: AbortSignal) {
+    return this.mux.call<ProfileCatalogPage>(
+      `/api/v2/${CONFIG_API}/profile-leaves/catalog/3/read`, {profile, after}, signal,
+    );
+  }
+
+  async setProfileLeaf(target: ProfileTarget, enabled: boolean, signal: AbortSignal) {
+    const change = {kind: "enabled", enabled};
+    const prefix = `/api/v2/${CONFIG_API}/profile-leaves/`;
+    const {host_epoch, digest} = await this.mux.call<{host_epoch: string; digest: string}>(
+      prefix + "preview/3/read", {target, change}, signal,
+    );
+    const {outcome} = await this.mux.call<{outcome: {state: string; application?: string; failure?: {kind: string}}}>(
+      prefix + "commit/3/mutation", {target, change, host_epoch, digest}, signal,
+    );
+    return outcome;
   }
 
   async refreshProviderSettings(): Promise<void> {

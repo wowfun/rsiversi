@@ -1,3 +1,4 @@
+import { mountPluginProfile } from "./plugin-profile.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { icon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
@@ -130,69 +131,6 @@ function renderWorkspace(panel: HTMLElement, controller: WorkbenchController) {
   panel.appendChild(wsCard);
 }
 
-function renderProfile(panel: HTMLElement, controller: WorkbenchController) {
-  const doc = panel.ownerDocument;
-  const wbSnap = controller.store.getSnapshot();
-  const leafCheckboxes = new Map<string, HTMLInputElement>();
-  if (wbSnap.writableProfiles.length === 0 || !wbSnap.selectedProfile) {
-    const note = doc.createElement("p");
-    note.className = "rsi-muted-note";
-    note.textContent = t("settings.noProfile");
-    panel.appendChild(note);
-  } else {
-    const profileSelect = doc.createElement("select");
-    profileSelect.className = "rsi-select";
-    for (const prof of wbSnap.writableProfiles) {
-      const opt = doc.createElement("option");
-      opt.value = prof;
-      opt.textContent = prof;
-      opt.selected = prof === wbSnap.selectedProfile;
-      profileSelect.appendChild(opt);
-    }
-    profileSelect.addEventListener("change", () => {
-      void controller.loadProfileCatalog(profileSelect.value);
-    });
-    const label = doc.createElement("label");
-    label.className = "rsi-field";
-    label.append(t("settings.profile"), profileSelect);
-    panel.append(label);
-
-    for (const leaf of wbSnap.profileLeaves) {
-      const row = doc.createElement("label");
-      row.className = "rsi-leaf-toggle";
-      const cb = doc.createElement("input");
-      cb.type = "checkbox";
-      cb.dataset.leaf = leaf.leaf;
-      cb.checked = leaf.enabled;
-      cb.disabled = leaf.enabled ? !leaf.canDisable : !leaf.canEnable;
-      leafCheckboxes.set(leaf.leaf, cb);
-      const span = doc.createElement("span");
-      span.textContent = `${t("settings.leafEnable", { leaf: leaf.leaf })} (${leaf.plugin})`;
-      row.append(cb, span);
-      panel.appendChild(row);
-    }
-
-    if (leafCheckboxes.size > 0) {
-      const applyRow = doc.createElement("div");
-      applyRow.className = "rsi-modal-actions";
-      const saveLeavesBtn = doc.createElement("button");
-      saveLeavesBtn.type = "button";
-      saveLeavesBtn.className = "rsi-btn rsi-btn-primary";
-      saveLeavesBtn.dataset.action = "apply-profile-leaves";
-      saveLeavesBtn.textContent = t("settings.save");
-      saveLeavesBtn.addEventListener("click", () => {
-        const desired: Record<string, boolean> = {};
-        for (const [leaf, cb] of leafCheckboxes) {
-          desired[leaf] = cb.checked;
-        }
-        void controller.applyProfileLeafToggles(desired);
-      });
-      applyRow.appendChild(saveLeavesBtn);
-      panel.appendChild(applyRow);
-    }
-  }
-
-}
 const tabs = ["installed", "workspace", "profile"] as const;
 type PluginTab = typeof tabs[number];
 
@@ -221,6 +159,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   content.className = "rsi-plugins-content";
   container.replaceChildren(header, bar, notice, content);
 
+  let stopProfile: (() => void) | undefined;
   let selected: PluginTab = "installed";
   let installedPage: HostPluginPage | null = null;
   const panels = new Map<PluginTab, HTMLElement>();
@@ -307,10 +246,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       renderWorkspace(panel, controller);
       void controller.refreshWorkspacePlugins();
     }
-    if (tab === "profile") {
-      renderProfile(panel, controller);
-      void controller.loadProfileCatalog();
-    }
+    if (tab === "profile") stopProfile = mountPluginProfile(panel, controller.setup);
   }
 
   for (const tab of tabs) {
@@ -346,26 +282,18 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     bar.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
   });
 
-  function renderSection(tab: "workspace" | "profile", keepEdits = false) {
-    const panel = panels.get(tab);
+  function updateWorkspace() {
+    const panel = panels.get("workspace");
     if (!panel?.hasChildNodes()) return;
     const focus = panel.contains(doc.activeElement) ? doc.activeElement as HTMLElement : null;
     const action = focus?.dataset.action;
     const rowId = focus?.closest<HTMLElement>("[data-workspace-plugin-id]")?.dataset.workspacePluginId;
-    const leaf = focus?.dataset.leaf;
-    const edits = keepEdits ? Array.from(panel.querySelectorAll<HTMLInputElement>("[data-leaf]"), cb => [cb.dataset.leaf!, cb.checked] as const) : [];
     panel.replaceChildren();
-    if (tab === "workspace") renderWorkspace(panel, controller);
-    else renderProfile(panel, controller);
-    for (const [id, checked] of edits) {
-      const cb = panel.querySelector<HTMLInputElement>('[data-leaf="' + CSS.escape(id) + '"]');
-      if (cb && !cb.disabled) cb.checked = checked;
-    }
+    renderWorkspace(panel, controller);
     if (focus) {
       const target = (action && panel.querySelector<HTMLElement>('[data-action="' + CSS.escape(action) + '"]')) ||
         (rowId && panel.querySelector<HTMLElement>('[data-workspace-plugin-id="' + CSS.escape(rowId) + '"] button')) ||
-        (leaf && panel.querySelector<HTMLElement>('[data-leaf="' + CSS.escape(leaf) + '"]')) ||
-        (focus.tagName === "SELECT" && panel.querySelector("select")) || panel;
+        panel;
       target.focus({preventScroll:true});
     }
   }
@@ -382,8 +310,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   let previous = controller.store.getSnapshot();
   const stopModel = controller.store.subscribe(() => {
     const next = controller.store.getSnapshot();
-    if (next.workspacePlugins !== previous.workspacePlugins || next.workspacePluginsSupported !== previous.workspacePluginsSupported) renderSection("workspace");
-    if (next.profileLeaves !== previous.profileLeaves || next.writableProfiles !== previous.writableProfiles || next.selectedProfile !== previous.selectedProfile) renderSection("profile");
+    if (next.workspacePlugins !== previous.workspacePlugins || next.workspacePluginsSupported !== previous.workspacePluginsSupported) updateWorkspace();
     if (next.lastError !== previous.lastError) {
       notice.textContent = next.lastError;
       notice.hidden = !next.lastError;
@@ -393,19 +320,19 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   let allowed = controller.setup.store.getSnapshot().allowed;
   const stopSetup = controller.setup.store.subscribe(() => {
     const next = controller.setup.store.getSnapshot().allowed;
-    if (next !== allowed) renderSection("workspace");
+    if (next !== allowed) updateWorkspace();
     allowed = next;
   });
   const stopLocale = localeStore.subscribe(() => {
     labels();
     const installed = panels.get("installed");
     if (installedPage && installed) showInventory(installed, installedPage);
-    renderSection("workspace");
-    renderSection("profile", true);
+    updateWorkspace();
   });
   return () => {
     stopModel();
     stopSetup();
+    stopProfile?.();
     stopLocale();
     container.replaceChildren();
   };

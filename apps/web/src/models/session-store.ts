@@ -16,7 +16,6 @@ import {
 } from "./model-live.ts";
 import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
 import {
-  CONFIG_API,
   SetupController,
   modelRouteKey,
   type LanguageModelDescriptionWire,
@@ -214,15 +213,6 @@ export interface ReviewChangedFile {
   removed: number;
 }
 
-export interface ProfileLeafItem {
-  leaf: string;
-  plugin: string;
-  enabled: boolean;
-  effectiveEnabled: boolean;
-  canEnable: boolean;
-  canDisable: boolean;
-}
-
 export interface TaskSummaryItem {
   id: string;
   kind: "reminder" | "workflow";
@@ -286,10 +276,6 @@ export interface WorkbenchModelState {
   terminalOpen: boolean;
   terminalOutput: string;
   tasks: TaskSummaryItem[];
-  writableRoot: string | null;
-  writableProfiles: string[];
-  selectedProfile: string | null;
-  profileLeaves: ProfileLeafItem[];
   lastExport: ExportResultSnapshot | null;
   lastError: string | null;
 }
@@ -706,10 +692,6 @@ export class WorkbenchController {
     terminalOpen: false,
     terminalOutput: "",
     tasks: [],
-    writableRoot: null,
-    writableProfiles: [],
-    selectedProfile: null,
-    profileLeaves: [],
     lastExport: null,
     lastError: null,
   });
@@ -2917,125 +2899,6 @@ export class WorkbenchController {
         lastError: String(err instanceof Error ? err.message : err),
       }));
       return null;
-    }
-  }
-
-  async loadProfileCatalog(profileOverride?: string | null): Promise<void> {
-    try {
-      const rootRes = await this.mux.call<Record<string, unknown>>(
-        `/api/v2/${CONFIG_API}/profile-leaves/catalog/3/read`,
-        { profile: null, after: null },
-      );
-      const page = ((rootRes as { Ok?: unknown })?.Ok ?? rootRes ?? {}) as Record<string, unknown>;
-      const root = typeof page.root === "string" ? page.root : null;
-      const profiles = Array.isArray(page.profiles) ? page.profiles.map(String) : [];
-      const chosenProfile =
-        profileOverride && profiles.includes(profileOverride)
-          ? profileOverride
-          : (this.store.getSnapshot().selectedProfile &&
-              profiles.includes(this.store.getSnapshot().selectedProfile!))
-            ? this.store.getSnapshot().selectedProfile
-            : (profiles[0] ?? null);
-
-      if (!root || !chosenProfile) {
-        this.store.setState(s => ({
-          ...s,
-          writableRoot: null,
-          writableProfiles: [],
-          selectedProfile: null,
-          profileLeaves: [],
-        }));
-        return;
-      }
-
-      const leavesRes = await this.mux.call<Record<string, unknown>>(
-        `/api/v2/${CONFIG_API}/profile-leaves/catalog/3/read`,
-        { profile: chosenProfile, after: null },
-      );
-      const leavesPage = ((leavesRes as { Ok?: unknown })?.Ok ?? leavesRes ?? {}) as Record<
-        string,
-        unknown
-      >;
-      const rawLeaves = Array.isArray(leavesPage.leaves)
-        ? (leavesPage.leaves as Array<Record<string, unknown>>)
-        : [];
-      const profileLeaves: ProfileLeafItem[] = rawLeaves.map(l => {
-        const target = (l.target ?? {}) as Record<string, unknown>;
-        const allowed = Array.isArray(l.allowed) ? l.allowed.map(String) : [];
-        return {
-          leaf: String(target.leaf ?? ""),
-          plugin: String(l.plugin ?? ""),
-          enabled: Boolean(l.enabled),
-          effectiveEnabled: Boolean(l.effective_enabled),
-          canEnable: allowed.includes("enable"),
-          canDisable: allowed.includes("disable"),
-        };
-      });
-
-      this.store.setState(s => ({
-        ...s,
-        writableRoot: root,
-        writableProfiles: profiles,
-        selectedProfile: chosenProfile,
-        profileLeaves,
-      }));
-    } catch {
-      this.store.setState(s => ({
-        ...s,
-        writableRoot: null,
-        writableProfiles: [],
-        selectedProfile: null,
-        profileLeaves: [],
-      }));
-    }
-  }
-
-  async applyProfileLeafToggles(desiredEnabledByLeaf: Record<string, boolean>): Promise<boolean> {
-    const { writableRoot, selectedProfile, profileLeaves } = this.store.getSnapshot();
-    if (!writableRoot || !selectedProfile) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: "No writable Host Profile selected.",
-      }));
-      return false;
-    }
-    try {
-      const hostEpoch = this.mux.hostEpoch ?? (await this.mux.ensureHostEpoch());
-      for (const item of profileLeaves) {
-        const nextEnabled = desiredEnabledByLeaf[item.leaf];
-        if (typeof nextEnabled !== "boolean" || nextEnabled === item.enabled) continue;
-        if ((nextEnabled && !item.canEnable) || (!nextEnabled && !item.canDisable)) {
-          throw new Error(`Missing configuration grant for ${selectedProfile}/${item.leaf}`);
-        }
-        const target = { root: writableRoot, profile: selectedProfile, leaf: item.leaf };
-        const change = { kind: "enabled", enabled: nextEnabled };
-        const prevRes = await this.mux.call<Record<string, unknown>>(
-          `/api/v2/${CONFIG_API}/profile-leaves/preview/3/read`,
-          { target, change },
-        );
-        const preview = ((prevRes as { Ok?: unknown })?.Ok ?? prevRes ?? {}) as Record<
-          string,
-          unknown
-        >;
-        const digest = typeof preview.digest === "string" ? preview.digest : "";
-        if (!digest) {
-          throw new Error(`Preview rejected for ${selectedProfile}/${item.leaf}`);
-        }
-        await this.mux.call(`/api/v2/${CONFIG_API}/profile-leaves/commit/3/mutation`, {
-          host_epoch: hostEpoch,
-          target,
-          change,
-          digest,
-        });
-      }
-      await this.loadProfileCatalog(selectedProfile);
-      return true;
-    } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
-      return false;
     }
   }
 

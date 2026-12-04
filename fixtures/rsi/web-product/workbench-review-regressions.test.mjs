@@ -119,6 +119,26 @@ const mockMux = {
   },
   async call(path, req) {
     rpcLog.push({ path, req });
+    if (path.endsWith("/profile-leaves/catalog/3/read")) {
+      const page = {root:wsA, host_epoch:"catalog-epoch", profiles:[], leaves:[], next:null};
+      if (!req.profile) {
+        page.profiles = req.after ? ["omega"] : ["alpha", "beta"];
+        page.next = req.after ? null : "beta";
+      } else {
+        if (req.profile === "alpha") await new Promise(resolve => { window.__E2E__.finishAlpha = resolve; });
+        const name = req.after ? "second" : "first";
+        const leaf = req.profile + "-" + name;
+        const target = {root:wsA, profile:req.profile, leaf};
+        page.leaves = [{target, plugin:"rsi.fixture", enabled:window.__E2E__.savedLeaf === leaf, allowed:["enable","disable"]}];
+        page.next = req.after ? null : leaf;
+      }
+      return page;
+    }
+    if (path.endsWith("/profile-leaves/preview/3/read")) return {digest:shaV1, host_epoch:"preview-epoch"};
+    if (path.endsWith("/profile-leaves/commit/3/mutation")) {
+      window.__E2E__.savedLeaf = req.target.leaf;
+      return {outcome:{state:"saved", application:"applied", directory_synced:true}};
+    }
     if (path.endsWith("/session/message-feedback/1/read")) return { body: window.__E2E__.feedback ?? null };
     if (path.endsWith("/session/change-message-feedback/1/mutation")) {
       const current = window.__E2E__.feedback ?? null;
@@ -844,7 +864,7 @@ window.__E2E__ = {
       window.__savedDialog = document.querySelector('.rsi-modal[role="dialog"]');
       // Trigger live store refresh while user is typing in `#rsi-prov-secret`!
       window.__E2E__.controller.setup.store.setState(s => ({ ...s, lastDiagnostic: null }));
-      window.__E2E__.controller.store.setState(s => ({ ...s, writableProfiles: ['default'] }));
+      window.__E2E__.controller.store.setState(s => ({ ...s, sessions: [...s.sessions] }));
     });
     const settingsPreserved = await page.evaluate(() => {
       const sec = document.getElementById('rsi-prov-secret');
@@ -1269,6 +1289,26 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await profileReads(), reads);
     await workspace.press('End');
     assert.equal(await page.locator('[data-plugin-tab="profile"]').getAttribute('aria-selected'), 'true');
+    const profile = main.getByRole('combobox');
+    await page.waitForFunction(() => typeof window.__E2E__.finishAlpha === 'function', undefined, {timeout:5000});
+    await profile.selectOption('beta', {timeout:5000});
+    await page.locator('[data-leaf="beta-first"]').waitFor();
+    await page.evaluate(() => window.__E2E__.finishAlpha());
+    await main.getByRole('button', {name:locale === 'en' ? 'More profiles' : '更多配置档案'}).click();
+    await profile.getByRole('option', {name:'omega', exact:true}).waitFor({state:'attached'});
+    assert.equal(await profile.inputValue(), 'beta');
+    assert.equal(await page.locator('[data-leaf="alpha-first"]').count(), 0);
+    await main.getByRole('button', {name:locale === 'en' ? 'More leaves' : '更多插件项'}).click();
+    await page.locator('[data-leaf="beta-second"]').check();
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `profile-${locale}-${compact ? "touch" : "desktop"}.png`)});
+    }
+    await main.locator('[data-action="apply-profile-leaves"]').click();
+    await page.waitForFunction(() => window.__E2E__.savedLeaf === 'beta-second');
+    const profileCalls = await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('profile-leaves/')));
+    assert.deepEqual(profileCalls.filter(c => c.path.includes('/catalog/') && !c.req.profile).map(c => c.req.after), [null,'beta']);
+    const committed = profileCalls.find(c => c.path.includes('/commit/'));
+    assert.deepEqual(committed.req, {target:{root:'1'.repeat(64),profile:'beta',leaf:'beta-second'}, change:{kind:'enabled',enabled:true}, digest:'a'.repeat(64), host_epoch:'preview-epoch'});
     await page.locator('[data-action="close-plugins"]').click();
     assert.equal(await prompt.inputValue(), 'Draft still on this page');
     assert.equal(await (compact ? prompt : opener).evaluate(el => document.activeElement === el), true);

@@ -1194,6 +1194,8 @@ body,
 .rsi-plugins .rsi-card-header > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .rsi-plugins .rsi-composer-group { flex-wrap: wrap; }
 .rsi-plugins .rsi-leaf-toggle { padding-block: 8px; }
+.rsi-profile-leaves { min-width: 0; margin: 0; padding: 0; border: 0; }
+.rsi-profile-leaves > button { margin: 8px 8px 0 0; }
 .rsi-plugin-pages { display: flex; gap: 8px; margin-top: 16px; }
 @media (pointer: coarse) {
   .rsi-plugins :is(button, select), [data-action="open-plugins"] { min-height: 44px; }

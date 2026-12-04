@@ -136,9 +136,14 @@ Opening Models & Access reads provider deployments and credential status.
 Plugins opens a main-panel workspace from the sidebar or rail. Its Installed
 view pages through Host inventory. Workspace shows the selected workspace's
 plugin declarations and approval controls. Host profile loads the editable
-profile and its leaves when selected. Returning to the conversation preserves
+profile and its leaves when selected. More profiles and leaves are loaded on
+request. Selecting a profile retires the previous leaf read and its edits.
+Saving uses the selected leaves' exact targets and the Host epoch from each
+preview. The editor rereads the source after a partial or uncertain save.
+Returning to the conversation preserves
 its draft and open inspector. Appearance uses local preferences.
 The settings header and tab controls stay visible while the selected panel scrolls.
+Closing Settings returns focus to the current opener even if the session list refreshed.
 
 The Settings dialog (`Models & Access` and `Appearance`)
 drives revision-fenced [Configuration](../../../crates/rsi/configuration-api/README.md),

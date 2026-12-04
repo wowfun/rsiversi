@@ -63,7 +63,7 @@ export function mountWorkbenchApp(
   const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440);
   const shortcuts = new ShortcutRegistry();
 
-  let previouslyFocusedElement: HTMLElement | null = null;
+  let settingsOpener: "configure-models" | "open-settings" = "open-settings";
   let modelScope: "session" | "turn" | "default" = "session";
   const questionDraftAnswers = new Map<string, string[]>();
 
@@ -385,14 +385,14 @@ export function mountWorkbenchApp(
   emptyPlaceholderEl.append(emptyHeading, emptyWorkspace, chooseWorkspace);
 
   const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, () => {
-    if (previouslyFocusedElement && typeof previouslyFocusedElement.focus === "function") {
-      previouslyFocusedElement.focus();
-    }
-    previouslyFocusedElement = null;
+    const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
+    if (opener?.checkVisibility()) opener.focus();
+    else if (pluginArea.hidden) promptInput.focus();
+    else pluginArea.querySelector<HTMLElement>("h1")?.focus();
   });
 
   configureModelBtn.addEventListener("click", () => {
-    previouslyFocusedElement = configureModelBtn;
+    settingsOpener = "configure-models";
     settingsDialog.open("models", true);
   });
 
@@ -490,7 +490,7 @@ export function mountWorkbenchApp(
     settingsBtn.setAttribute("aria-label", t("nav.settings"));
     settingsBtn.append(icon(doc, "settings"));
     settingsBtn.addEventListener("click", () => {
-      previouslyFocusedElement = settingsBtn;
+      settingsOpener = "open-settings";
       settingsDialog.open("models", true);
     });
     if (rail) {

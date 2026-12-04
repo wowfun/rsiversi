@@ -201,8 +201,28 @@ try {
   await historyPlugin.first().scrollIntoViewIfNeeded({timeout:5000});
   const historyInstance = await historyPlugin.first().innerText();
   await page.screenshot({path:join(report,'live-host-plugins.png'),fullPage:true});
+  await page.getByRole('tab', {name:'Host profile'}).click();
+  const profilePanel = page.getByRole('tabpanel', {name:'Host profile'});
+  const profileSelect = profilePanel.getByRole('combobox');
+  await profileSelect.selectOption('fixture');
+  await profilePanel.locator('fieldset [role="status"]').waitFor({state:'hidden'});
+  const selectedProfile = await profileSelect.inputValue();
+  assert.equal(selectedProfile, 'fixture');
+  const referencesLeaf = profilePanel.locator('[data-leaf="agent-references"]');
+  await referencesLeaf.waitFor();
+  assert(await referencesLeaf.isChecked());
+  assert(await referencesLeaf.isDisabled(), 'No profile write grant was issued to this device');
+  const catalogLeaves = profilePanel.getByRole('checkbox');
+  const firstLeafPage = await catalogLeaves.count();
+  const moreLeaves = profilePanel.getByRole('button', {name:'More leaves'});
+  if (await moreLeaves.isVisible()) {
+    await moreLeaves.click();
+    await catalogLeaves.nth(firstLeafPage).waitFor({state:'attached'});
+  }
+  const visibleLeaves = await catalogLeaves.count();
+  await page.screenshot({path:join(report,'live-host-profile.png'),fullPage:true});
   await page.locator('[data-action="close-plugins"]').click();
-  await writeFile(join(report,'settings.json'),JSON.stringify({startup,host_history_plugin:historyInstance},null,2));
+  await writeFile(join(report,'settings.json'),JSON.stringify({startup,host_history_plugin:historyInstance,selected_profile:selectedProfile,first_leaf_page:firstLeafPage,loaded_leaves:visibleLeaves},null,2));
   await writeFile(join(report,'transcript.txt'),transcript);
   assert(await page.locator('.rsi-error-banner').isHidden());
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
