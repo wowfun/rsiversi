@@ -190,8 +190,8 @@ impl WebAssetControl {
             .prepare(move || {
                 let _token = token;
                 let files = load(
-                    &config,
-                    &owner.stop,
+                    config,
+                    Some(&owner.stop),
                     &owner.budget,
                     previous.as_ref().map(|bundle| &bundle.files),
                 )?;

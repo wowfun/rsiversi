@@ -600,6 +600,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         styles: vec!["b.css".into(), "a.css".into()],
         ..spec_ab
     };
+    let first = graph.current().unwrap();
     let pub_ba = graph
         .stage_workbench(
             WorkbenchSource::LeasedPackage(&web_lease),
@@ -615,6 +616,11 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         "stylesheet cascade reorder must change generation revision"
     );
     assert!(!pub_ba.reload_required);
+    let previous_index = graph.get_asset("/document/index.html").unwrap().unwrap();
+    assert!(
+        std::ptr::eq(first.core_sha256(), graph.current().unwrap().core_sha256()),
+        "changing a module in the same workbench package must reuse its verified core"
+    );
     let pub_policy = graph
         .stage_workbench(
             WorkbenchSource::LeasedPackage(&web_lease),
@@ -629,6 +635,12 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         pub_policy.reload_required,
         "document CSP change (trusted_inline_styles) must set reload_required = true"
     );
+    let current_index = graph.get_asset("/document/index.html").unwrap().unwrap();
+    assert_ne!(current_index.policy, previous_index.policy);
+    assert!(std::ptr::eq(
+        current_index.bytes.as_bytes(),
+        previous_index.bytes.as_bytes()
+    ));
     let fresh_boot = graph.boot_manifest(&bridge).unwrap();
     assert!(
         !fresh_boot.reload_required,
@@ -908,7 +920,8 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     // S10: Identical refresh while `current` is leased must consume 0 retiring slots!
     let _lease2 = graph.acquire_lease(&pub2.revision).unwrap();
     for _ in 0..4 {
-        let same = graph
+        let used = graph.retained_bytes();
+        let candidate = graph
             .stage_workbench_with_bridge(
                 WorkbenchSource::LeasedPackage(&web_lease),
                 Some(&store),
@@ -916,9 +929,13 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
                 false,
                 &bridge,
             )
-            .unwrap()
-            .publish(Some(&pub2.revision))
             .unwrap();
+        assert_eq!(
+            graph.retained_bytes(),
+            used,
+            "identical staging duplicated the rendered document"
+        );
+        let same = candidate.publish(Some(&pub2.revision)).unwrap();
         assert_eq!(same.revision, pub2.revision);
         assert!(!same.reload_required);
     }

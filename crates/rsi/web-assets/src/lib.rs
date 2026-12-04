@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use rsi_api_http::{AssetType, HttpAsset, HttpAssetsContract};
-use rsi_api_protocol::{ByteBudget, MAXIMUM_API_BYTES};
+use rsi_api_protocol::{ByteBudget, MAXIMUM_API_BYTES, RetainedBytes};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::Deserialize;
 use std::{
@@ -171,8 +171,8 @@ struct LoadedAssets {
     desktop_bridge: Option<rsi_api_protocol::ProtocolDescriptor>,
 }
 fn load(
-    config: &Config,
-    stop: &CancellationToken,
+    mut config: Config,
+    stop: Option<&CancellationToken>,
     budget: &ByteBudget,
     previous: Option<&BTreeMap<String, HttpAsset>>,
 ) -> AssetResult<LoadedAssets> {
@@ -183,7 +183,6 @@ fn load(
         .map(|identity| pairing::read(&directory, &config.directory, identity))
         .transpose()?
         .flatten();
-    let mut config = config.clone();
     if let Some(receipt) = &receipt {
         receipt.configure(&mut config)?;
     } else if config.pairing.is_some() && config.discover_renderers {
@@ -216,48 +215,21 @@ fn load(
                 .map_err(|e| AssetError::Invalid(e.to_string()))?;
         }
     }
-    let config = &config;
     let mut files = BTreeMap::new();
-    let mut pending = std::collections::VecDeque::from(config.files.clone());
-    let mut admitted = config.clone();
-    while let Some(name) = pending.pop_front() {
-        if stop.is_cancelled() {
+    let mut next = 0;
+    while let Some(name) = config.files.get(next) {
+        if stop.is_some_and(CancellationToken::is_cancelled) {
             return Err(AssetError::Closed);
         }
-        let mut file = open_file(&directory, &config.directory, &name).map_err(io_error)?;
-        let metadata = file.metadata().map_err(io_error)?;
-        if !metadata.is_file() || metadata.len() > MAXIMUM_API_BYTES as u64 {
-            return Err(AssetError::Invalid(
-                "Web asset must be a regular file within 64 MiB".into(),
-            ));
-        }
-        let size = usize::try_from(metadata.len()).expect("bounded asset length");
-        if let Some(old) = previous.and_then(|files| files.get(&format!("/{name}"))) {
-            if old.bytes.len() == size && identical(&mut file, old.bytes.as_bytes(), stop)? {
-                let mut asset = old.clone();
-                if name == "index.html" {
-                    asset.policy = application_policy(config.trusted_inline_styles);
-                }
-                files.insert(format!("/{name}"), asset);
-                discover_renderer_files(config, &mut admitted, &mut pending, &name, old)?;
-                continue;
-            }
-            file.rewind().map_err(io_error)?;
-        }
-        let reserved = budget.reserve(size).map_err(|_| AssetError::Capacity)?;
-        let mut bytes = vec![0; size];
-        for chunk in bytes.chunks_mut(128 * 1024) {
-            if stop.is_cancelled() {
-                return Err(AssetError::Closed);
-            }
-            file.read_exact(chunk).map_err(io_error)?;
-        }
-        if file.read(&mut [0; 1]).map_err(io_error)? != 0 {
-            return Err(AssetError::Invalid("Web asset grew while loading".into()));
-        }
-        let bytes = reserved
-            .retain_vec(bytes)
-            .map_err(|_| AssetError::Capacity)?;
+        next += 1;
+        let path = format!("/{name}");
+        let file = open_file(&directory, &config.directory, name).map_err(io_error)?;
+        let bytes = read_asset_bytes(
+            file,
+            previous.and_then(|files| files.get(&path)),
+            budget,
+            stop,
+        )?;
         let asset = HttpAsset {
             policy: match name.as_str() {
                 "preview-local.html" => rsi_api_http::DocumentPolicy::SandboxLocalPreview,
@@ -266,11 +238,13 @@ fn load(
                 "index.html" => application_policy(config.trusted_inline_styles),
                 _ => rsi_api_http::DocumentPolicy::default(),
             },
-            kind: kind(&name).expect("validated extension"),
+            kind: kind(name).expect("validated extension"),
             bytes,
         };
-        discover_renderer_files(config, &mut admitted, &mut pending, &name, &asset)?;
-        files.insert(format!("/{name}"), asset);
+        if config.discover_renderers && name == "ui-renderers.json" {
+            discover_renderer_files(&mut config, &asset)?;
+        }
+        files.insert(path, asset);
     }
     let desktop_bridge = match receipt {
         Some(receipt) => Some(pairing::verify(receipt, &files)?),
@@ -295,17 +269,13 @@ fn parse_desktop_bridge_meta(
     let Some(pos) = html.find(marker) else {
         return Ok(None);
     };
-    let window_start = pos.saturating_sub(128);
-    let window_end = (pos + 256).min(html.len());
-    let tag_window = &html[window_start..window_end];
-    let tag_start = tag_window[..pos - window_start]
+    let tag_start = html[..pos]
         .rfind('<')
-        .map_or(0, |idx| idx);
-    let tag_end = tag_window[pos - window_start..]
+        .ok_or_else(|| AssetError::Invalid("missing rsi-desktop-bridge meta tag".into()))?;
+    let tag_end = html[pos..]
         .find('>')
-        .map(|idx| pos - window_start + idx)
         .ok_or_else(|| AssetError::Invalid("unclosed rsi-desktop-bridge meta tag".into()))?;
-    let tag = &tag_window[tag_start..tag_end];
+    let tag = &html[tag_start..pos + tag_end];
     let content_key = r#"content=""#;
     let content_start = tag.find(content_key).ok_or_else(|| {
         AssetError::Invalid("missing content on rsi-desktop-bridge meta tag".into())
@@ -350,33 +320,59 @@ fn application_policy(inline: bool) -> rsi_api_http::DocumentPolicy {
         }
     }
 }
-fn discover_renderer_files(
-    config: &Config,
-    admitted: &mut Config,
-    pending: &mut std::collections::VecDeque<String>,
-    name: &str,
-    asset: &HttpAsset,
-) -> AssetResult<()> {
-    if !config.discover_renderers || name != "ui-renderers.json" {
-        return Ok(());
-    }
+fn discover_renderer_files(config: &mut Config, asset: &HttpAsset) -> AssetResult<()> {
     let catalog = publication::renderer_catalog(asset)?;
     for renderer in catalog.renderers {
         for file in renderer.files {
-            if !admitted.files.contains(&file.name) {
-                admitted.files.push(file.name.clone());
-                pending.push_back(file.name);
+            if !config.files.contains(&file.name) {
+                config.files.push(file.name);
             }
         }
     }
-    admitted
+    config
         .validate()
         .map_err(|error| AssetError::Invalid(error.to_string()))
 }
-fn identical(file: &mut File, expected: &[u8], stop: &CancellationToken) -> AssetResult<bool> {
+fn read_asset_bytes(
+    mut file: File,
+    previous: Option<&HttpAsset>,
+    budget: &ByteBudget,
+    stop: Option<&CancellationToken>,
+) -> AssetResult<RetainedBytes> {
+    let metadata = file.metadata().map_err(io_error)?;
+    if !metadata.is_file() || metadata.len() > MAXIMUM_API_BYTES as u64 {
+        return Err(AssetError::Invalid(
+            "Web asset must be a regular file within 64 MiB".into(),
+        ));
+    }
+    let size = usize::try_from(metadata.len()).expect("bounded asset length");
+    if let Some(previous) = previous.filter(|asset| asset.bytes.len() == size) {
+        if identical(&mut file, previous.bytes.as_bytes(), stop)? {
+            return Ok(previous.bytes.clone());
+        }
+        file.rewind().map_err(io_error)?;
+    }
+    let reserved = budget.reserve(size).map_err(|_| AssetError::Capacity)?;
+    let mut bytes = vec![0; size];
+    for chunk in bytes.chunks_mut(128 * 1024) {
+        if stop.is_some_and(CancellationToken::is_cancelled) {
+            return Err(AssetError::Closed);
+        }
+        file.read_exact(chunk).map_err(io_error)?;
+    }
+    if file.read(&mut [0; 1]).map_err(io_error)? != 0 {
+        return Err(AssetError::Invalid("Web asset grew while loading".into()));
+    }
+    reserved.retain_vec(bytes).map_err(|_| AssetError::Capacity)
+}
+fn identical(
+    file: &mut File,
+    expected: &[u8],
+    stop: Option<&CancellationToken>,
+) -> AssetResult<bool> {
     let mut buffer = [0_u8; 8192];
     for chunk in expected.chunks(buffer.len()) {
-        if stop.is_cancelled() {
+        if stop.is_some_and(CancellationToken::is_cancelled) {
             return Err(AssetError::Closed);
         }
         file.read_exact(&mut buffer[..chunk.len()])

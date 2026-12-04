@@ -340,6 +340,47 @@ async fn changed_bridge_requires_restart_without_replacing_the_held_generation()
     assert!(running.shutdown().await.is_clean());
 }
 
+fn verified_host() -> rsi_host::Host {
+    let mut builder = HostBuilder::without_paths("independent-web");
+    builder
+        .register_local_contract::<HttpAssetsContract>()
+        .unwrap();
+    builder
+        .register_local_contract::<WebAssetControlContract>()
+        .unwrap();
+    builder
+        .register_linked(
+            "assets",
+            "1",
+            UpdateMode::RestartRequired,
+            Arc::new(rsi_web_assets::VerifiedWebAssetsFactory),
+        )
+        .unwrap();
+    builder.build().unwrap()
+}
+
+#[tokio::test]
+async fn receiptless_localized_launcher_retains_its_bridge_descriptor() {
+    let root = tempfile::tempdir().unwrap();
+    let html = format!(
+        r#"<title>{}</title><meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/7">{}"#,
+        "文".repeat(100),
+        "界".repeat(100)
+    );
+    std::fs::write(root.path().join("index.html"), html).unwrap();
+    let running = verified_host()
+        .start(Profile::new(vec![ProfileEntry::new(
+            "assets",
+            "assets",
+            serde_json::json!({"directory":root.path()}),
+        )]))
+        .await
+        .unwrap();
+    let control = running.lookup_local::<WebAssetControlContract>().unwrap();
+    assert_eq!(control.desktop_bridge().unwrap().unwrap().version, 7);
+    assert!(running.shutdown().await.is_clean());
+}
+
 #[tokio::test]
 async fn independent_bundles_keep_internal_integrity_without_core_family_equality() {
     for corrupt in [false, true] {
@@ -358,24 +399,7 @@ async fn independent_bundles_keep_internal_integrity_without_core_family_equalit
         if corrupt {
             std::fs::write(root.path().join("worker.js"), b"foreign worker").unwrap();
         }
-        let mut builder = HostBuilder::without_paths("independent-web");
-        builder
-            .register_local_contract::<HttpAssetsContract>()
-            .unwrap();
-        builder
-            .register_local_contract::<WebAssetControlContract>()
-            .unwrap();
-        builder
-            .register_linked(
-                "assets",
-                "1",
-                UpdateMode::RestartRequired,
-                Arc::new(rsi_web_assets::VerifiedWebAssetsFactory),
-            )
-            .unwrap();
-        let result = builder
-            .build()
-            .unwrap()
+        let result = verified_host()
             .start(Profile::new(vec![ProfileEntry::new(
                 "assets",
                 "assets",
