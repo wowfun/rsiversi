@@ -66,3 +66,14 @@ and the four managed config, data, state and cache roots. The stopped state
 subtotal includes the session database, compression logs, Base domains and
 checkpoints. The report checks both the 60,000-byte ceiling and the
 reference's allocated home total.
+
+Use `--conversation-open --binary PATH --assets DIRECTORY` to open a saved
+240-turn conversation. Both products receive the same prompts and replies
+through their ordinary composers and local streaming providers. Each sample
+starts from a blank conversation in a reloaded workbench. The browser measures
+from the sidebar row's click event to the first animation frame in which the
+last answer's text intersects the viewport. The Host and browser process stay
+running. The report compares the medians of seven opens against the 10×
+feature target and records each sample separately. Provider calls during setup
+include each product's own history maintenance. Opening history must issue zero
+provider calls.

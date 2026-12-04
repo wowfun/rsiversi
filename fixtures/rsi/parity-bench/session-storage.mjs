@@ -10,15 +10,19 @@ import { fixtureReply, startService } from '../web-product/service.mjs';
 import { connectWithDeviceReceipt, launchBrowserOptions, protocols, readSessionHistory,
   registerWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { launchShell } from './shell-process.mjs';
+import { measureConversationOpen } from './conversation-open.mjs';
 import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
 const captureScreenshots = process.argv.includes('--screenshots');
+const measureOpen = process.argv.includes('--conversation-open');
 const sampler = fileURLToPath(new URL('./session_storage.py', import.meta.url));
-const prompts = Array.from({ length: 45 }, (_, index) => 'Storage corpus turn ' + String(index + 1).padStart(2, '0'));
+const turns = measureOpen ? 240 : 45;
+const prompts = Array.from({ length: turns }, (_, index) => 'Storage corpus turn ' + String(index + 1).padStart(2, '0'));
 const snapshots = {};
 function sample(root, phase) {
+  if (measureOpen) return;
   snapshots[phase] = JSON.parse(execFileSync(process.env.RSI_STORAGE_PYTHON,
     [sampler, product, root, phase], { encoding: 'utf8' }));
 }
@@ -34,7 +38,7 @@ async function messagesProvider() {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const prompt = JSON.stringify(body.messages.at(-1)).match(/Storage corpus turn [0-9]{2}/)?.[0];
+      const prompt = JSON.stringify(body.messages.at(-1)).match(/Storage corpus turn [0-9]+/)?.[0];
       requests.push(prompt ?? 'auxiliary');
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = event => response.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
@@ -92,7 +96,7 @@ async function nativeCorpus(page) {
     await waitForWorkbench(page);
     await page.locator(`[data-action="select-workspace"][data-workspace-id="${workspace.id}"]`).click();
     const editor = page.locator('textarea[name="prompt"]');
-    await privateDraft(editor, root);
+    if (!measureOpen) await privateDraft(editor, root);
     const fresh = 'sess_storage_fixture';
     const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',
       { workspace_id: workspace.id, fresh, agent_preset_id: null });
@@ -110,13 +114,19 @@ async function nativeCorpus(page) {
     }
     measuring = false;
     assert.equal(turnCalls.submits, prompts.length);
+    const seedRequests = service.provider.requests.length;
+    assert.deepEqual(service.provider.requests.map(request => request.prompt)
+      .filter(prompt => prompt.startsWith('Storage corpus turn ')), prompts);
     const history = await readSessionHistory(page, fresh);
-    assert.equal(service.provider.requests.length, prompts.length);
+    const open_ms = measureOpen ? await measureConversationOpen(page,
+      page.locator('[data-session-id="' + fresh + '"]'), 'Reviewed: ' + prompts.at(-1),
+      () => waitForWorkbench(page)) : undefined;
+    assert.equal(service.provider.requests.length, measureOpen ? seedRequests : prompts.length);
     sample(root, 'running');
     if (captureScreenshots) await page.screenshot({ path: join(report, 'conversation.png') });
     await page.close();
     finished = true;
-    return { durable_seq: history.durable_seq, requests: service.provider.requests.length, turn_calls: turnCalls };
+    return { durable_seq: history.durable_seq, requests: service.provider.requests.length, turn_calls: turnCalls, open_ms };
   } finally {
     await service.close(() => { if (finished) sample(root, 'stopped'); });
   }
@@ -124,6 +134,7 @@ async function nativeCorpus(page) {
 
 async function referenceCorpus(page) {
   const provider = await messagesProvider();
+  let open_ms;
   try {
     const shell = launchShell({ product, home, reference, environment: {
       DEEPSEEK_API_KEY: 'isolated-fixture-secret', DEEPSEEK_BASE_URL: provider.origin } });
@@ -140,13 +151,22 @@ async function referenceCorpus(page) {
       await onboarding.or(editor).first().waitFor();
       if (await onboarding.isVisible()) await page.getByRole('button', { name: 'Close', exact: true }).click();
       await page.getByText('Default workspace', { exact: true }).first().waitFor();
-      await privateDraft(editor, home);
+      if (!measureOpen) await privateDraft(editor, home);
       for (const prompt of prompts) {
         await editor.fill(prompt);
         await page.getByRole('button', { name: 'Send message', exact: true }).click();
         await page.getByText('Reviewed: ' + prompt, { exact: true }).last().waitFor();
       }
       assert.deepEqual([...new Set(provider.requests.filter(prompt => prompts.includes(prompt)))], prompts);
+      if (measureOpen) {
+        const seedRequests = provider.requests.length;
+        const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
+        const id = await selected.getAttribute('data-row-key');
+        const row = page.locator('[data-row-key=' + JSON.stringify(id) + ']');
+        open_ms = await measureConversationOpen(page, row, 'Reviewed: ' + prompts.at(-1),
+          () => editor.waitFor());
+        assert.equal(provider.requests.length, seedRequests, 'opening a saved conversation sent a model request');
+      }
       sample(home, 'running');
       if (captureScreenshots) await page.screenshot({ path: join(report, 'conversation.png') });
       await page.close();
@@ -159,7 +179,7 @@ async function referenceCorpus(page) {
       await shell.close();
     }
     sample(home, 'stopped');
-    return { requests: provider.requests.length, request_labels: provider.requests };
+    return { requests: provider.requests.length, request_labels: provider.requests, open_ms };
   } finally {
     await provider.close();
   }
@@ -171,7 +191,7 @@ try {
   try {
     const evidence = product === 'native' ? await nativeCorpus(page) : await referenceCorpus(page);
     await writeFile(join(report, 'result.json'), JSON.stringify({ turns: prompts.length,
-      browser: browser.version(), ...evidence, snapshots }, null, 2));
+      browser: browser.version(), ...evidence, ...(measureOpen ? {} : {snapshots}) }, null, 2));
   } catch (error) {
     if (product === 'native' && captureScreenshots && !page.isClosed()) {
       await page.screenshot({ path: join(report, 'failure.png') }).catch(() => {});

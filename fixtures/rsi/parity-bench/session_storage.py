@@ -1,8 +1,9 @@
-"""Filesystem snapshots and matched 45-turn browser runs."""
+"""Filesystem snapshots and paired browser runs over saved conversations."""
 import json
 import os
 from pathlib import Path
 import sqlite3
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,7 @@ def snapshot(product, home, stopped):
     return result
 
 
-def benchmark(directory, reference, binary, assets, screenshots):
+def benchmark(directory, reference, binary, assets, screenshots, *, conversation_open=False):
     with tempfile.TemporaryDirectory(prefix="rsi-session-bench-") as temporary:
         root = Path(temporary)
         reference_home = root / "reference-home"
@@ -47,8 +48,17 @@ def benchmark(directory, reference, binary, assets, screenshots):
                     str(reference), str(binary), str(assets), str(report.resolve())]
             if screenshots:
                 args.append("--screenshots")
+            if conversation_open:
+                args.append("--conversation-open")
             subprocess.run(args, check=True, env={**os.environ, "RSI_STORAGE_PYTHON": sys.executable})
             runs[product] = json.loads((report / "result.json").read_text(encoding="utf-8"))
+
+    if conversation_open:
+        medians = {name: median(run["open_ms"]) for name, run in runs.items()}
+        ratio = medians["reference"] / medians["native"]
+        return {"workload": "conversation_open", "turns": runs["native"]["turns"],
+                "platform": sys.platform, "runs": runs, "median_ms": medians,
+                "ratio": ratio, "target_ratio": 10, "passed": ratio >= 10}
 
     native = runs["native"]["snapshots"]
     baseline = runs["reference"]["snapshots"]
