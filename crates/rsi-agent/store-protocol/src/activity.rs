@@ -126,11 +126,8 @@ impl StoreActivityPage {
 }
 /// Maximum complete manual-order membership.
 pub const MAXIMUM_ORDER_MEMBERS: usize = 1024;
-/// Maximum encoded complete membership document.
-pub const MAXIMUM_ORDER_SEED_BYTES: usize = 128 * 1024;
 /// Exact member and its dictionary-encoded execution coordinate group.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreOrderMember {
     /// Immutable Header creation time from the same membership snapshot.
     pub created_at_ms: u64,
@@ -142,8 +139,7 @@ pub struct StoreOrderMember {
     pub group: u16,
 }
 /// Complete membership or explicit inability to enumerate within the contract.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StoreOrderSeed {
     /// All selected identities, strictly increasing and without duplicates.
     Available {
@@ -176,9 +172,9 @@ impl StoreOrderSeed {
             if created_at_ms == 0 || last_activity_ms == 0 {
                 return Err(StoreError::Corrupt("invalid member activity".into()));
             }
-            let group = *lookup.entry(coordinates.clone()).or_insert_with(|| {
+            let group = *lookup.entry(coordinates).or_insert_with_key(|coordinates| {
                 let index = u16::try_from(groups.len()).expect("bounded membership");
-                groups.push(coordinates);
+                groups.push(coordinates.clone());
                 index
             });
             members.push(StoreOrderMember {
@@ -188,16 +184,7 @@ impl StoreOrderSeed {
                 group,
             });
         }
-        let seed = Self::Available { groups, members };
-        if serde_json::to_vec(&seed)
-            .map_err(|_| StoreError::Corrupt("invalid order membership".into()))?
-            .len()
-            > MAXIMUM_ORDER_SEED_BYTES
-        {
-            Ok(Self::TooLarge)
-        } else {
-            Ok(seed)
-        }
+        Ok(Self::Available { groups, members })
     }
 }
 /// Projects this commit's qualifying timestamps; zero means no activity.
@@ -359,7 +346,7 @@ mod tests {
         assert_eq!(appended_activity(None, &[], &[human(4, 30, "fresh")]), 30);
     }
     #[test]
-    fn complete_order_seed_enforces_cardinality_and_encoded_bytes_independently() {
+    fn complete_order_seed_enforces_cardinality_for_short_and_long_identities() {
         let coordinates = ExecutionCoordinates::new(
             rsi_agent_session_protocol::ExecutionLocation::Local,
             "/project",
@@ -400,9 +387,9 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(
+        assert!(matches!(
             StoreOrderSeed::from_members(large).unwrap(),
-            StoreOrderSeed::TooLarge
-        );
+            StoreOrderSeed::Available { members, groups } if members.len() == 1024 && groups.len() == 1
+        ));
     }
 }

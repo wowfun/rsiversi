@@ -1967,11 +1967,48 @@ async fn protected_scope_is_hidden_in_pages_pins_order_membership_and_exact_summ
         .await
         .unwrap();
     assert_eq!(summaries.entries, vec![None]);
+    // Protected coordinate strings alone exceed the wire limit before admission.
+    let fact = Arc::new(
+        owner
+            .store
+            .read_facts(header.session_id(), 0, 1, 8192)
+            .await
+            .unwrap()
+            .facts
+            .pop()
+            .unwrap(),
+    );
+    for index in 0..9 {
+        let protected = SessionHeader::new_local(
+            SessionId::new(format!("protected-{index}")).unwrap(),
+            1000,
+            format!("/protected-{index}-{}", "p".repeat(15_000)),
+            header.agent_preset_id().clone(),
+            header.settings().clone(),
+        )
+        .unwrap()
+        .with_protection(header.protection().unwrap().clone())
+        .unwrap();
+        owner
+            .store
+            .append(AppendBatch {
+                session_id: protected.session_id().clone(),
+                expected_seq: 0,
+                header: Some(protected),
+                facts: vec![fact.clone()],
+            })
+            .await
+            .unwrap();
+    }
     let seed = owner
         .order_seed(&device, rsi_navigation_api::OrderScope::All)
         .unwrap()
         .await
         .unwrap();
+    assert!(
+        matches!(&seed.membership, rsi_navigation_api::OrderMembership::Available { members, .. } if members.len() == 300),
+        "protected coordinates suppressed the visible manual order"
+    );
     let encoded = serde_json::to_string(&seed).unwrap();
     assert!(!encoded.contains("protected"));
     owner.state.lock().unwrap().document = Arc::new(Document {

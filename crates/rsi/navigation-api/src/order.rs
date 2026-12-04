@@ -3,7 +3,9 @@ use super::{
     NavigationOperation, Never, Result, Serialize, SessionId, call_json, revision,
 };
 use rsi_agent_session_protocol::ExecutionCoordinates;
-use rsi_agent_store_protocol::{MAXIMUM_ORDER_MEMBERS, MAXIMUM_ORDER_SEED_BYTES};
+use rsi_agent_store_protocol::MAXIMUM_ORDER_MEMBERS;
+
+const MAXIMUM_ORDER_SEED_BYTES: usize = 128 * 1024;
 
 /// Complete ordering scope independent of search, archive and pin filtering.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

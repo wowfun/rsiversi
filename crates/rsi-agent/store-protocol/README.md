@@ -193,7 +193,7 @@ Invalid selection diagnostics identify the access or activity-cut operation and
 its cardinality and uniqueness requirements.
 
 Complete ordering membership is a separate single-snapshot query returning at
-most 1024 identities within 128 KiB of encoded JSON. Overflow returns an explicit
+most 1024 identities. Count overflow returns an explicit
 TooLarge result, never a truncated list masquerading as complete membership.
 These indexes are projections of durable coordinates and records, not execution
 or machine-use authority.
@@ -577,8 +577,9 @@ Turn binding determine the result; adapters do not duplicate that decision.
 Complete order seeds dictionary-encode execution coordinates and carry a group
 index and indexed last-activity key beside every SessionId. Both derive from the same read transaction, so a
 flat view can reject cross-machine/workspace moves without reading all summaries.
-Groups are unique, referenced, in first-member order, and share the seed's 128 KiB
-bound. Summary pages are independent later read snapshots.
+Groups are unique, referenced and in first-member order. The caller applies its
+publication byte limit after selecting authorized members and their groups.
+Summary pages are independent later read snapshots.
 
 Program history selects at most sixteen canonical mechanical heads in descending
 acceptance-control order within one Session and a fixed watermark. Store owns the

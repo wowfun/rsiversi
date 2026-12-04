@@ -84,6 +84,7 @@ Manual ordering reads an `order_seed` for all coordinates or one exact coordinat
 Search text does not remove members. The single Store membership snapshot includes
 at most 1,024 identities; the complete wire seed including pin/archive partitions
 must fit 128 KiB. `too_large` pauses manual mode without replacing saved order.
+Coordinates hidden by Session protection do not consume the published byte limit.
 Malformed membership remains an error; only encoded-size overflow is downgraded
 to that explicit capacity result when adding the wire envelope.
 The response binds the immutable scope, Host epoch and metadata revision. Clients

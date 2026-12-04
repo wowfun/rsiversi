@@ -232,6 +232,11 @@ try {
   });
   assert.equal(navigation.status,200,navigation.rawText);
   assert(navigation.body.entries.some(entry => entry.session === target.session_id && entry.metadata.title === promptTitle));
+  const order = await rsiApi(page, protocols.navigation, 'navigation', 'order_seed', 4, 'read', {kind:'all'});
+  assert.equal(order.status, 200);
+  assert.equal(order.body.membership.kind, 'available');
+  const member = order.body.membership.members.find(row => row.session === target.session_id);
+  assert(member && order.body.membership.groups[member.group].coordinates.path === navigation.body.entries[0].path);
   const pinnedTitle = 'Release verification notes';
   const pin = await rsiApi(page, protocols.navigation, 'navigation', 'replace', 4, 'mutation', {
     session:target.session_id, expected_revision:navigation.body.metadata_revision,
