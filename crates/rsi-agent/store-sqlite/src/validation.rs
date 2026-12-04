@@ -740,7 +740,12 @@ pub(super) fn session_id_page(
 struct MailboxProjection {
     accepted_messages: u64,
     settled_checked: usize,
-    expected_messages: BTreeMap<(SessionId, MessageId), StoreAgentMessage>,
+    expected_messages: BTreeMap<MessageId, PendingReplay>,
+}
+
+struct PendingReplay {
+    message: StoreAgentMessage,
+    ready_order: Option<(u64, u64)>,
 }
 
 impl MailboxProjection {
@@ -763,10 +768,9 @@ impl MailboxProjection {
         match record.body() {
             AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => {
                 let mut predecessor = expected_messages
-                    .remove(&(session_id.clone(), predecessor_id.clone()))
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("queue predecessor is not pending".into())
-                    })?;
+                    .remove(predecessor_id)
+                    .ok_or_else(|| StoreError::Corrupt("queue predecessor is not pending".into()))?
+                    .message;
                 super::queue::validate_successor(
                     root,
                     connection,
@@ -804,21 +808,24 @@ impl MailboxProjection {
                 })?;
                 if expected_messages
                     .insert(
-                        (session_id.clone(), message.message_id.clone()),
-                        StoreAgentMessage {
-                            queue_slot: slot.expect("canonical acceptance slot").clone(),
-                            delivery: *delivery,
-                            bound_turn_id: bound_turn_id.clone(),
-                            accepted_timestamp_ms: record.timestamp_ms(),
-                            message: message.clone(),
-                            encoded_message_bytes: message
-                                .encoded_len()
-                                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                            root_session_id: root_session_id.clone(),
-                            target: *target,
-                            wake_required: *wake_required,
-                            accepted_control_seq: record.seq(),
-                            state: StoreAgentMessageState::Pending,
+                        message.message_id.clone(),
+                        PendingReplay {
+                            ready_order: None,
+                            message: StoreAgentMessage {
+                                queue_slot: slot.expect("canonical acceptance slot").clone(),
+                                delivery: *delivery,
+                                bound_turn_id: bound_turn_id.clone(),
+                                accepted_timestamp_ms: record.timestamp_ms(),
+                                message: message.clone(),
+                                encoded_message_bytes: message
+                                    .encoded_len()
+                                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                                root_session_id: root_session_id.clone(),
+                                target: *target,
+                                wake_required: *wake_required,
+                                accepted_control_seq: record.seq(),
+                                state: StoreAgentMessageState::Pending,
+                            },
                         },
                     )
                     .is_some()
@@ -835,11 +842,10 @@ impl MailboxProjection {
                 step_id,
                 claimed_fact_seq,
             } => {
-                let expected = expected_messages
-                    .get_mut(&(session_id.clone(), message_id.clone()))
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("canonical claim has no accepted message".into())
-                    })?;
+                let pending = expected_messages.get_mut(message_id).ok_or_else(|| {
+                    StoreError::Corrupt("canonical claim has no accepted message".into())
+                })?;
+                let expected = &mut pending.message;
                 if !matches!(expected.state, StoreAgentMessageState::Pending) {
                     return Err(StoreError::Corrupt(
                         "canonical claim references a non-pending message".into(),
@@ -854,29 +860,28 @@ impl MailboxProjection {
                 };
             }
             AgentControlRecordBody::MessagePromoted { message_id } => {
-                let expected = expected_messages
-                    .get_mut(&(session_id.clone(), message_id.clone()))
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("canonical promotion has no accepted message".into())
-                    })?;
+                let pending = expected_messages.get_mut(message_id).ok_or_else(|| {
+                    StoreError::Corrupt("canonical promotion has no accepted message".into())
+                })?;
+                let expected = &mut pending.message;
                 if !matches!(expected.state, StoreAgentMessageState::Pending)
                     || expected.target != MessageTarget::NextStep
-                    || expected.wake_required
                     || !expected.permits_promotion()
                 {
                     return Err(StoreError::Corrupt(
                         "canonical promotion requires eligible pending next-Step input".into(),
                     ));
                 }
+                pending.ready_order =
+                    Some(expected.promotion_order(record.timestamp_ms(), record.seq()));
                 expected.target = MessageTarget::NextTurn;
                 expected.wake_required = true;
             }
             AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
-                let expected = expected_messages
-                    .get_mut(&(session_id.clone(), message_id.clone()))
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("canonical discard has no accepted message".into())
-                    })?;
+                let pending = expected_messages.get_mut(message_id).ok_or_else(|| {
+                    StoreError::Corrupt("canonical discard has no accepted message".into())
+                })?;
+                let expected = &mut pending.message;
                 if !matches!(expected.state, StoreAgentMessageState::Pending) {
                     return Err(StoreError::Corrupt(
                         "canonical discard references a non-pending message".into(),
@@ -908,8 +913,9 @@ impl MailboxProjection {
         | AgentControlRecordBody::MessageDiscarded { message_id, .. } = record.body()
         {
             let expected = expected_messages
-                .remove(&(session_id.clone(), message_id.clone()))
-                .expect("validated closing message");
+                .remove(message_id)
+                .expect("validated closing message")
+                .message;
             validate_indexed_message(root, connection, session_id, state, &expected)?;
             *settled_checked += 1;
         }
@@ -934,8 +940,8 @@ impl MailboxProjection {
             expected_messages,
         } = self;
 
-        for ((session_id, _), expected) in expected_messages {
-            validate_indexed_message(root, connection, &session_id, state, &expected)?;
+        for pending in expected_messages.values() {
+            validate_indexed_message(root, connection, selected, state, &pending.message)?;
         }
         if state.index.settled_messages.len() != settled_checked {
             return Err(StoreError::Corrupt(
@@ -958,7 +964,7 @@ impl MailboxProjection {
                 "mailbox index cardinality differs from canonical controls".into(),
             ));
         }
-        Ok(())
+        validate_ready_messages(connection, selected, &expected_messages)
     }
 }
 
@@ -1001,11 +1007,11 @@ pub(super) fn validate_indexed_message(
         let matches: Option<bool> = connection
             .query_row(
                 "SELECT message_source = ?3 AND root_session_id = ?4 AND target = ?5
-                    AND wake_required = ?6 AND accepted_control_seq = ?7
-                    AND delivery = ?8 AND bound_turn_id IS ?9
-                    AND accepted_timestamp_ms = ?10 AND queue_slot_id = ?11
-                    AND queue_timestamp_ms = ?12 AND queue_control_seq = ?13
-                    AND has_turn_options = ?14 AND command_key IS ?15
+                    AND accepted_control_seq = ?6
+                    AND delivery = ?7 AND bound_turn_id IS ?8
+                    AND accepted_timestamp_ms = ?9 AND queue_slot_id = ?10
+                    AND queue_timestamp_ms = ?11 AND queue_control_seq = ?12
+                    AND has_turn_options = ?13 AND command_key IS ?14
                  FROM pending_messages WHERE session_id = ?1 AND message_id = ?2",
                 params![
                     session_id.as_str(),
@@ -1013,7 +1019,6 @@ pub(super) fn validate_indexed_message(
                     super::append::message_source_name(&expected.message.source),
                     expected.root_session_id.as_str(),
                     message_target_name(expected.target),
-                    expected.wake_required,
                     sqlite_u64("acceptance control", expected.accepted_control_seq)?,
                     super::append::message_delivery_name(expected.delivery),
                     expected.bound_turn_id.as_ref().map(TurnId::as_str),
@@ -1087,7 +1092,6 @@ pub(super) fn validate_indexed_message(
         || settled.message_source != super::append::message_source_name(&expected.message.source)
         || settled.has_turn_options != expected_has_options
         || settled.target != message_target_name(expected.target)
-        || settled.wake_required != expected.wake_required
     {
         return Err(StoreError::Corrupt(
             "mailbox settled projection differs from canonical controls".into(),
@@ -1569,177 +1573,49 @@ pub(super) fn validate_canonical_fact_prefix(
     Ok(activity.latest())
 }
 
-#[derive(Default)]
-struct ReadyProjection {
-    expected: BTreeMap<(String, String), (String, u64, u64, String)>,
-    accepted_roots: BTreeMap<
-        (String, String),
-        (
-            String,
-            rsi_agent_session_protocol::MessageDelivery,
-            u64,
-            u64,
-        ),
-    >,
-}
-
-impl ReadyProjection {
-    #[allow(clippy::too_many_lines)]
-    fn apply(
-        &mut self,
-        selected: &SessionId,
-        record: &AgentControlRecord,
-        slot: Option<&rsi_agent_session_protocol::QueueSlot>,
-    ) -> Result<()> {
-        let session_id = selected.as_str();
-        let Self {
-            expected,
-            accepted_roots,
-        } = self;
-        match record.body() {
-            AgentControlRecordBody::MessageAccepted {
-                message,
-                delivery,
-                bound_turn_id: _,
-                root_session_id,
-                target,
-                wake_required,
-            } => {
-                let slot = slot.expect("canonical acceptance slot");
-                let key = (session_id.to_owned(), message.message_id.to_string());
-                if accepted_roots
-                    .insert(
-                        key.clone(),
-                        (
-                            root_session_id.to_string(),
-                            *delivery,
-                            slot.control_seq,
-                            slot.timestamp_ms,
-                        ),
-                    )
-                    .is_some()
-                {
-                    return Err(StoreError::Corrupt(
-                        "ready-message source repeats one accepted identity".into(),
-                    ));
-                }
-                if !wake_required {
-                    return Ok(());
-                }
-                if expected
-                    .insert(
-                        key,
-                        (
-                            root_session_id.to_string(),
-                            slot.control_seq,
-                            slot.timestamp_ms,
-                            message_target_name(*target).into(),
-                        ),
-                    )
-                    .is_some()
-                {
-                    return Err(StoreError::Corrupt(
-                        "ready-message source repeats one pending identity".into(),
-                    ));
-                }
-            }
-            AgentControlRecordBody::MessagePromoted { message_id } => {
-                let key = (session_id.to_owned(), message_id.to_string());
-                let root_session_id = accepted_roots.get(&key).ok_or_else(|| {
-                    StoreError::Corrupt("ready promotion has no accepted message".into())
-                })?;
-                let (control_seq, timestamp_ms) =
-                    if root_session_id.1 == rsi_agent_session_protocol::MessageDelivery::Steer {
-                        (root_session_id.2, root_session_id.3)
-                    } else {
-                        (record.seq(), record.timestamp_ms())
-                    };
-                if expected
-                    .insert(
-                        key,
-                        (
-                            root_session_id.0.clone(),
-                            control_seq,
-                            timestamp_ms,
-                            message_target_name(MessageTarget::NextTurn).into(),
-                        ),
-                    )
-                    .is_some()
-                {
-                    return Err(StoreError::Corrupt(
-                        "ready promotion repeats a waking message identity".into(),
-                    ));
-                }
-            }
-            AgentControlRecordBody::MessageSuccessor {
-                predecessor_id: message_id,
-                ..
-            }
-            | AgentControlRecordBody::MessageClaimed { message_id, .. }
-            | AgentControlRecordBody::MessageDiscarded { message_id, .. } => {
-                let key = (session_id.to_owned(), message_id.to_string());
-                expected.remove(&key);
-                accepted_roots.remove(&key);
-            }
-            AgentControlRecordBody::ActivationStarted { .. }
-            | AgentControlRecordBody::ActivationWaitingForDescendants { .. }
-            | AgentControlRecordBody::ActivationSettled { .. }
-            | AgentControlRecordBody::WaitParked { .. }
-            | AgentControlRecordBody::WaitResumed { .. }
-            | AgentControlRecordBody::CompletionReserved { .. }
-            | AgentControlRecordBody::TurnBoundaryRecorded { .. }
-            | AgentControlRecordBody::DomainStateCommitted { .. }
-            | AgentControlRecordBody::ProgramRun { .. }
-            | AgentControlRecordBody::QueueMutationRecorded { .. }
-            | AgentControlRecordBody::ProgramCompletionReserved { .. }
-            | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
-            | AgentControlRecordBody::MessageFeedbackChanged { .. }
-            | AgentControlRecordBody::WorkingDirectoryChanged { .. }
-            | AgentControlRecordBody::InboxPaused
-            | AgentControlRecordBody::InboxResumed => {}
+fn validate_ready_messages(
+    connection: &Connection,
+    selected: &SessionId,
+    pending: &BTreeMap<MessageId, PendingReplay>,
+) -> Result<()> {
+    let mut statement = connection
+        .prepare(
+            "SELECT message_id, root_session_id, timestamp_ms, ready_control_seq
+             FROM ready_messages WHERE session_id = ?1 ORDER BY message_id COLLATE BINARY LIMIT ?2",
+        )
+        .map_err(sql_error)?;
+    let limit = i64::try_from(pending.len() + 1).expect("pending mailbox is bounded");
+    let mut rows = statement
+        .query(params![selected.as_str(), limit])
+        .map_err(sql_error)?;
+    let mut expected = pending
+        .iter()
+        .filter(|(_, entry)| entry.message.wake_required);
+    let mismatch = || {
+        StoreError::Corrupt("ready-message index differs from the canonical control streams".into())
+    };
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        #[cfg(test)]
+        READY_ROWS.set(READY_ROWS.get() + 1);
+        let (id, entry) = expected.next().ok_or_else(mismatch)?;
+        let message = &entry.message;
+        let (timestamp, seq) = entry.ready_order.unwrap_or((
+            message.queue_slot.timestamp_ms,
+            message.queue_slot.control_seq,
+        ));
+        if super::text::borrowed_text(row, 0, 256).map_err(sql_error)? != id.as_str()
+            || super::text::borrowed_text(row, 1, 256).map_err(sql_error)?
+                != message.root_session_id.as_str()
+            || decode_u64("ready timestamp", row.get(2).map_err(sql_error)?)? != timestamp
+            || decode_u64("ready control sequence", row.get(3).map_err(sql_error)?)? != seq
+        {
+            return Err(mismatch());
         }
-        Ok(())
     }
-
-    fn finish(self, connection: &Connection, selected: &SessionId) -> Result<()> {
-        let Self { expected, .. } = self;
-        let mut statement = connection
-            .prepare(
-                "SELECT session_id, message_id, root_session_id, ready_control_seq, timestamp_ms, target
-                 FROM ready_messages WHERE session_id = ?1 ORDER BY message_id COLLATE BINARY LIMIT ?2",
-            )
-            .map_err(sql_error)?;
-        let lookahead = i64::try_from(expected.len() + 1).expect("ready projection is bounded");
-        let mut rows = statement
-            .query(params![selected.as_str(), lookahead])
-            .map_err(sql_error)?;
-        let mut expected = expected.into_iter();
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            #[cfg(test)]
-            READY_ROWS.set(READY_ROWS.get() + 1);
-            let key = (
-                bounded_text(row, 0, 256).map_err(sql_error)?,
-                bounded_text(row, 1, 256).map_err(sql_error)?,
-            );
-            let value = (
-                bounded_text(row, 2, 256).map_err(sql_error)?,
-                decode_u64("ready control sequence", row.get(3).map_err(sql_error)?)?,
-                decode_u64("ready timestamp", row.get(4).map_err(sql_error)?)?,
-                bounded_text(row, 5, 16).map_err(sql_error)?,
-            );
-            if expected.next() != Some((key, value)) {
-                return Err(StoreError::Corrupt(
-                    "ready-message index differs from the canonical control streams".into(),
-                ));
-            }
-        }
-        if expected.next().is_some() {
-            return Err(StoreError::Corrupt(
-                "ready-message index differs from the canonical control streams".into(),
-            ));
-        }
-        Ok(())
+    if expected.next().is_some() {
+        return Err(mismatch());
     }
+    Ok(())
 }
 
 /// Canonical replay results consumed by online projection and offline audit.
@@ -1759,7 +1635,6 @@ fn validate_agent_indexes_observed(
     let header = &session.header;
     let selected = header.session_id();
     let mut mailbox = MailboxProjection::default();
-    let mut ready = ReadyProjection::default();
     let mut activation = ActivationProjection::default();
     let mut domains = super::domain::Projection::default();
     let mut programs = super::program::Projection::default();
@@ -1906,7 +1781,6 @@ fn validate_agent_indexes_observed(
                 }
                 _ => {}
             }
-            ready.apply(selected, &record, slot.as_ref())?;
             activation.apply(header, &record)?;
             domains.apply(root, connection, selected, state, &record)?;
             programs.apply(selected, &record)?;
@@ -1991,7 +1865,6 @@ fn validate_agent_indexes_observed(
         ));
     }
     mailbox.finish(root, connection, selected, state)?;
-    ready.finish(connection, selected)?;
     activation.finish(connection, selected)?;
     domains.finish(connection, selected, &state.index)?;
     programs.finish(connection, selected, state)?;

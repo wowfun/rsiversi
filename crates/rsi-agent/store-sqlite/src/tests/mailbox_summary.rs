@@ -91,7 +91,7 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
     .unwrap();
     let base_state = session_log::load_any_session_log_state(writer, &id).unwrap();
     validation::validate_indexed_message(root.path(), writer, &id, &base_state, &expected).unwrap();
-    for case in 0..14_u8 {
+    for case in 0..13_u8 {
         let mut mutated = base_state.clone();
         let settled = &mut mutated.index.settled_messages[0];
         match case {
@@ -99,15 +99,14 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
             1 => settled.message_source = "application".into(),
             2 => settled.root_session_id = "foreign".into(),
             3 => settled.target = "next_step".into(),
-            4 => settled.wake_required = false,
-            5 => settled.accepted_control_seq = 3,
-            6 => settled.delivery = "next_step".into(),
-            7 => settled.bound_turn_id = Some("other-turn".into()),
-            8 => settled.accepted_timestamp_ms = 9,
-            9 => settled.queue_slot_id = "different".into(),
-            10 => settled.queue_timestamp_ms = 9,
-            11 => settled.queue_control_seq = 1,
-            12 => settled.has_turn_options = true,
+            4 => settled.accepted_control_seq = 3,
+            5 => settled.delivery = "next_step".into(),
+            6 => settled.bound_turn_id = Some("other-turn".into()),
+            7 => settled.accepted_timestamp_ms = 9,
+            8 => settled.queue_slot_id = "different".into(),
+            9 => settled.queue_timestamp_ms = 9,
+            10 => settled.queue_control_seq = 1,
+            11 => settled.has_turn_options = true,
             _ => settled.settled_control_seq = 2,
         }
         assert!(
@@ -132,7 +131,6 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
         "message_source = 'application'",
         "root_session_id = 'foreign'",
         "target = 'next_step'",
-        "wake_required = 0",
         "accepted_control_seq = 3",
         "delivery = 'next_step'",
         "bound_turn_id = 'other-turn'",

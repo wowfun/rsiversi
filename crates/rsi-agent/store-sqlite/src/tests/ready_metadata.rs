@@ -148,7 +148,6 @@ async fn ready_projection_bounds_source_and_rejects_corrupt_lookahead_without_fi
         "UPDATE pending_messages SET message_source = CAST(X'ff' AS TEXT) WHERE message_id = 'message-2'",
         "UPDATE pending_messages SET root_session_id = 'other-root' WHERE message_id = 'message-2'",
         "UPDATE pending_messages SET target = 'next_step' WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET wake_required = 0 WHERE message_id = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();

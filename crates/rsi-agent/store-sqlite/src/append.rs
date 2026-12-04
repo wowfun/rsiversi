@@ -684,12 +684,11 @@ impl ControlIndexer<'_, '_> {
                 bound_turn_id,
                 root_session_id,
                 target,
-                wake_required,
+                ..
             } => self.insert_message_accepted(
                 message,
                 root_session_id,
                 *target,
-                *wake_required,
                 *delivery,
                 bound_turn_id.as_ref(),
             ),
@@ -769,7 +768,6 @@ impl ControlIndexer<'_, '_> {
         message: &AgentMessage,
         root_session_id: &SessionId,
         target: MessageTarget,
-        wake_required: bool,
         delivery: rsi_agent_session_protocol::MessageDelivery,
         bound_turn_id: Option<&TurnId>,
     ) -> Result<()> {
@@ -849,10 +847,10 @@ impl ControlIndexer<'_, '_> {
             .execute(
                 "INSERT INTO pending_messages
                     (session_id, message_id, accepted_control_seq, root_session_id,
-                     message_source, command_key, target, wake_required,
+                     message_source, command_key, target,
                      delivery, bound_turn_id, accepted_timestamp_ms, queue_slot_id,
                      queue_timestamp_ms, queue_control_seq, has_turn_options)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     self.session_id.as_str(),
                     message.message_id.as_str(),
@@ -861,7 +859,6 @@ impl ControlIndexer<'_, '_> {
                     message_source_name(&message.source),
                     command_key,
                     message_target_name(target),
-                    wake_required,
                     message_delivery_name(delivery),
                     bound_turn_id.map(TurnId::as_str),
                     sqlite_u64("acceptance timestamp", self.record.timestamp_ms())?,
@@ -872,21 +869,20 @@ impl ControlIndexer<'_, '_> {
                 ],
             )
             .map_err(sql_error)?;
-        if !wake_required {
+        if target != MessageTarget::NextTurn {
             return Ok(());
         }
         self.transaction
             .execute(
                 "INSERT INTO ready_messages
-                    (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms, target)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     root_session_id.as_str(),
                     self.session_id.as_str(),
                     message.message_id.as_str(),
                     sqlite_u64("queue control sequence", slot.control_seq)?,
                     sqlite_u64("queue timestamp", slot.timestamp_ms)?,
-                    message_target_name(target),
                 ],
             )
             .map_err(sql_error)?;
@@ -909,10 +905,7 @@ impl ControlIndexer<'_, '_> {
         })?;
         let (timestamp_ms, control_seq) =
             entry.promotion_order(self.record.timestamp_ms(), self.record.seq());
-        if entry.target != MessageTarget::NextStep
-            || entry.wake_required
-            || !entry.permits_promotion()
-        {
+        if entry.target != MessageTarget::NextStep || !entry.permits_promotion() {
             return Err(StoreError::Corrupt(
                 "mailbox promotion requires eligible pending next-Step input".into(),
             ));
@@ -920,9 +913,9 @@ impl ControlIndexer<'_, '_> {
         let changed = self
             .transaction
             .execute(
-                "UPDATE pending_messages SET target = 'next_turn', wake_required = 1
+                "UPDATE pending_messages SET target = 'next_turn'
                  WHERE session_id = ?1 AND message_id = ?2
-                   AND target = 'next_step' AND wake_required = 0",
+                   AND target = 'next_step'",
                 params![self.session_id.as_str(), message_id.as_str()],
             )
             .map_err(sql_error)?;
@@ -933,8 +926,8 @@ impl ControlIndexer<'_, '_> {
         self.transaction
             .execute(
                 "INSERT INTO ready_messages
-                    (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms, target)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'next_turn')",
+                    (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     entry.root_session_id.as_str(),
                     self.session_id.as_str(),
@@ -1217,7 +1210,6 @@ pub(super) struct PendingRowData {
     pub message_source: String,
     pub has_turn_options: bool,
     pub target: String,
-    pub wake_required: bool,
 }
 
 impl PendingRowData {
@@ -1239,7 +1231,6 @@ impl PendingRowData {
             message_source: self.message_source,
             has_turn_options: self.has_turn_options,
             target: self.target,
-            wake_required: self.wake_required,
             settled_control_seq,
             discarded_reason,
         }
@@ -1263,14 +1254,13 @@ pub(super) fn read_pending_row_from_sql(row: &rusqlite::Row<'_>) -> Result<Pendi
         message_source: bounded_text(row, 9, 32).map_err(sql_error)?,
         has_turn_options: row.get(10).map_err(sql_error)?,
         target: bounded_text(row, 11, 16).map_err(sql_error)?,
-        wake_required: row.get(12).map_err(sql_error)?,
     })
 }
 
 pub(super) const PENDING_MESSAGE_COLUMNS: &str =
     "message_id, accepted_control_seq, accepted_timestamp_ms, delivery, bound_turn_id,
      queue_slot_id, queue_timestamp_ms, queue_control_seq, root_session_id, message_source,
-     has_turn_options, target, wake_required";
+     has_turn_options, target";
 
 pub(super) fn read_pending_row(
     connection: &Connection,
@@ -1347,7 +1337,6 @@ pub(super) fn decode_pending_message_from_row(
         &row.message_source,
         row.has_turn_options,
         &row.target,
-        row.wake_required,
         StoreAgentMessageState::Pending,
     )
 }
@@ -1422,7 +1411,6 @@ pub(super) fn decode_settled_message(
         &entry.message_source,
         entry.has_turn_options,
         &entry.target,
-        entry.wake_required,
         msg_state,
     )
 }
@@ -1442,7 +1430,6 @@ fn build_store_agent_message(
     message_source: &str,
     has_turn_options: bool,
     target: &str,
-    wake_required: bool,
     state: StoreAgentMessageState,
 ) -> Result<StoreAgentMessage> {
     if acceptance.seq() != accepted_control_seq
@@ -1510,7 +1497,7 @@ fn build_store_agent_message(
         root_session_id: SessionId::new(root_session_id)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
         target,
-        wake_required,
+        wake_required: target == MessageTarget::NextTurn,
         accepted_control_seq,
         state,
     })
@@ -1612,23 +1599,14 @@ pub(super) fn decode_message_source(
 }
 
 pub(super) fn decode_ready_message(
-    row: (String, String, i64, i64, String, Vec<u8>, bool),
+    row: (String, String, i64, i64, Vec<u8>, bool),
 ) -> Result<StoreReadyMessage> {
-    let source_kind = decode_message_source(&row.5)?;
-    if !row.6 {
+    let source_kind = decode_message_source(&row.4)?;
+    if !row.5 {
         return Err(StoreError::Corrupt(
             "ready message differs from pending mailbox routing".into(),
         ));
     }
-    let target = match row.4.as_str() {
-        "next_turn" => MessageTarget::NextTurn,
-        "next_step" => MessageTarget::NextStep,
-        _ => {
-            return Err(StoreError::Corrupt(
-                "ready message target is invalid".into(),
-            ));
-        }
-    };
     Ok(StoreReadyMessage {
         source_kind,
         session_id: SessionId::new(row.0)
@@ -1637,7 +1615,7 @@ pub(super) fn decode_ready_message(
             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
         control_seq: decode_u64("ready control sequence", row.2)?,
         timestamp_ms: decode_u64("ready timestamp", row.3)?,
-        target,
+        target: MessageTarget::NextTurn,
     })
 }
 

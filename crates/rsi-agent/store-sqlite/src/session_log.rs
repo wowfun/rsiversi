@@ -1,6 +1,6 @@
 //! Per-session concatenated checksummed Zstandard `.log.zst` streams, `.ckpt.zst`
 //! checkpoints, rollback/crash intent reconciliation, and compressed `SessionIndex`
-//! projections for Schema 64.
+//! projections for Schema 65.
 
 use super::session_index_pages::PagedIndexCache;
 use super::{
@@ -177,7 +177,6 @@ pub(super) struct SettledMessageEntry {
     pub message_source: String,
     pub has_turn_options: bool,
     pub target: String,
-    pub wake_required: bool,
     pub settled_control_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discarded_reason: Option<MessageDiscardReason>,

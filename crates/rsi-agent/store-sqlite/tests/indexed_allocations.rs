@@ -307,7 +307,7 @@ async fn excessive_ready_rows_do_not_grow_aggregate_peak() {
                      SELECT 1 UNION ALL SELECT seq + 2 FROM cnt WHERE seq + 2 <= 500
                  )
                  INSERT INTO ready_messages
-                 SELECT ?1, ?1, printf('excess-%04d', seq), seq, seq, 'next_turn'
+                 SELECT ?1, ?1, printf('excess-%04d', seq), seq, seq
                  FROM cnt LIMIT ?2",
                 rusqlite::params![id.as_str(), count],
             )

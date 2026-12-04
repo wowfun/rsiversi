@@ -10,11 +10,11 @@ use rsi_agent_store_protocol::{MailboxRead, admit_page_record};
 use std::ops::ControlFlow;
 
 pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str =
-    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.timestamp_ms, r.target,
+    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.timestamp_ms,
             CASE WHEN length(CAST(m.message_source AS BLOB)) <= 12
                  THEN CAST(m.message_source AS BLOB) ELSE X'' END,
             COALESCE(m.root_session_id = r.root_session_id
-                     AND m.target = r.target AND m.wake_required = 1, 0)
+                     AND m.target = 'next_turn', 0)
      FROM ready_messages AS r
      LEFT JOIN pending_messages AS m ON m.session_id = r.session_id AND m.message_id = r.message_id
      WHERE r.root_session_id = ?1
@@ -23,11 +23,11 @@ pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str =
      ORDER BY r.timestamp_ms, r.session_id, r.ready_control_seq LIMIT ?5";
 
 const LIST_READY_MESSAGES_FIRST_SQL: &str =
-    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.timestamp_ms, r.target,
+    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.timestamp_ms,
             CASE WHEN length(CAST(m.message_source AS BLOB)) <= 12
                  THEN CAST(m.message_source AS BLOB) ELSE X'' END,
             COALESCE(m.root_session_id = r.root_session_id
-                     AND m.target = r.target AND m.wake_required = 1, 0)
+                     AND m.target = 'next_turn', 0)
      FROM ready_messages AS r
      LEFT JOIN pending_messages AS m ON m.session_id = r.session_id AND m.message_id = r.message_id
      WHERE r.root_session_id = ?1
@@ -1858,9 +1858,8 @@ impl SessionStore for SqliteStore {
                             bounded_text(row, 1, 256)?,
                             row.get::<_, i64>(2)?,
                             row.get::<_, i64>(3)?,
-                            bounded_text(row, 4, 16)?,
-                            row.get::<_, Vec<u8>>(5)?,
-                            row.get::<_, bool>(6)?,
+                            row.get::<_, Vec<u8>>(4)?,
+                            row.get::<_, bool>(5)?,
                         ))
                     },
                 )
@@ -2403,7 +2402,7 @@ impl SessionStore for SqliteStore {
                     "SELECT message_id, message_source = 'continuation' FROM pending_messages
                      WHERE session_id = ?1
                        AND (message_source = 'continuation' OR
-                            (target = 'next_step' AND wake_required = 0 AND
+                            (target = 'next_step' AND
                              (message_source IN ('completion', 'program') OR delivery = 'steer' AND bound_turn_id IS NOT NULL)))
                      ORDER BY accepted_control_seq LIMIT ?2",
                 )

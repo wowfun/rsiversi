@@ -47,7 +47,7 @@ Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory
 without a Store is rejected.
 
-Schema 64 uses a hybrid durable layout combining concatenated checksummed
+Schema 65 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints
 (`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`) and a slim `512 B`-page
@@ -412,8 +412,9 @@ It streams and decodes each canonical Agent control once. That same
 ordered pass checks row/record sequence agreement, the exact control watermark,
 and nondecreasing Fact anchors within the durable Fact watermark; it does not
 prescan the control stream for counts or anchors. It checks the
-terminal control marker against its indexed Turn and Fact sequence and feeds separate
-mailbox, ready, active-activation and bounded domain-head projections. Domain
+terminal control marker against its indexed Turn and Fact sequence and reconstructs
+the mailbox, active activations and bounded domain heads. The reconstructed
+pending messages also supply the expected ready rows in message-ID order. Domain
 version/request membership and exact canonical update positions are verified in
 that same pass. Domain indexes retain positions and derived capacity metadata;
 only controls contain the authoritative complete state. Queue receipt indexes
@@ -550,8 +551,12 @@ SQLite BINARY collation agrees with Rust's byte ordering of validated identifier
 One foreground reader remains held for this bounded page; the other can serve
 an independent read. The contract does not promise a wall-clock latency bound.
 Duplicate messages do not determine selection work, with or without statistics.
-Ready pages join mailbox source metadata by its complete primary key, rejecting
-missing or inconsistent projections without decoding message bodies. Waiting
+Ready rows store their root, owner, message ID and ready ordering. Membership
+implies a next-Turn target. Ready pages join the pending mailbox by its complete
+primary key and require the same root and a next-Turn target. Pending and
+settled message projections derive the wake flag from the resolved target,
+including after promotion.
+They reject missing or inconsistent projections without decoding message bodies. Waiting
 pages use a partial Session-id index containing only waiting activations, so
 unrelated running or parked activations do not determine page work.
 Each immutable CAS candidate is hashed once under bounded publication admission;

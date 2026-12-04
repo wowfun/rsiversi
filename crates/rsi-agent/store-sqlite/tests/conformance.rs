@@ -585,7 +585,7 @@ async fn durable_agent_tree_accepts_exactly_its_declared_node_bound() {
 }
 
 #[tokio::test]
-async fn ready_index_schema_rejects_nonwaking_next_step_rows() {
+async fn ready_membership_implies_next_turn_and_rejects_a_nonwaking_pending_message() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
     let session = SessionId::new("ready-target-schema").unwrap();
@@ -634,20 +634,49 @@ async fn ready_index_schema_rejects_nonwaking_next_step_rows() {
         })
         .await
         .unwrap();
-    drop(store);
-
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let error = connection
+    for (table, redundant) in [
+        ("ready_messages", "target"),
+        ("pending_messages", "wake_required"),
+    ] {
+        let present: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+                [table, redundant],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            !present,
+            "{table}.{redundant} duplicates the resolved route"
+        );
+    }
+    assert!(
+        store
+            .list_ready_messages(&session, None, 1)
+            .await
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+    connection
         .execute(
             "INSERT INTO ready_messages
-                 (root_session_id, session_id, message_id, ready_control_seq,
-                  timestamp_ms, target)
-             VALUES (?1, ?1, ?2, 1, 1, 'next_step')",
+                 (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms)
+             VALUES (?1, ?1, ?2, 1, 1)",
             rusqlite::params![session.as_str(), message.as_str()],
         )
-        .unwrap_err();
-    assert!(matches!(error, rusqlite::Error::SqliteFailure(code, _)
-        if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK));
+        .unwrap();
+    assert!(matches!(
+        store.list_ready_messages(&session, None, 1).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    drop(connection);
+    drop(store);
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Corrupt(_))
+    ));
 }
 
 #[tokio::test]
@@ -1327,7 +1356,7 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
         .execute_batch(&format!(
             "PRAGMA ignore_check_constraints = ON;
              UPDATE pending_messages
-             SET message_source = 'completion', target = 'next_step', wake_required = 0
+             SET message_source = 'completion', target = 'next_step'
              WHERE session_id = '{session}';
 
              WITH RECURSIVE counter(value) AS (
@@ -1335,14 +1364,14 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
              )
              INSERT INTO pending_messages
                  (session_id, message_id, accepted_control_seq, root_session_id,
-                  message_source, target, wake_required,
+                  message_source, target,
                   delivery, bound_turn_id, accepted_timestamp_ms, queue_slot_id, queue_timestamp_ms, queue_control_seq, has_turn_options)
              SELECT '{session}',
                     CASE WHEN value = {corrupt_count}
                          THEN printf('%.*c', 257, 'x')
                          ELSE printf('completion-%03d', value) END,
                     value, '{session}', 'completion',
-                    'next_step', 0,
+                    'next_step',
                     'next_step', NULL, 1, printf('completion-slot-%03d', value), 1, value, 0
              FROM counter;",
             session = session.as_str(),
@@ -1407,7 +1436,6 @@ fn verify_rejects_a_fabricated_claim_for_a_never_claimed_message() {
                 "message_source": "human",
                 "has_turn_options": false,
                 "target": "next_turn",
-                "wake_required": true,
                 "settled_control_seq": 2,
             }]),
         );
