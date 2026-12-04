@@ -1,4 +1,3 @@
-import {readFactEvidence} from './fact-evidence.mjs';
 import {png} from './png.mjs';
 import { cleanupAll } from './cleanup.mjs';
 import { liveProxyEnvironment } from './live-limits.mjs';
@@ -356,16 +355,6 @@ export async function startService({ binary, assets, report, configure, registra
           .map(process => process.pid);
       },
       waitForExit: () => deadline(stopped, 'foreground service exit', 20_000),
-      async readSessionFacts(session) {
-        assert(typeof session==='string'&&session.length>0&&session.length<=128);
-        const {DatabaseSync}=await import('node:sqlite');
-        const database=new DatabaseSync(join(env.XDG_STATE_HOME,'rsiversi/agent/sessions.sqlite3'),{readOnly:true});
-        try {
-          const {facts,selection}=readFactEvidence(database,session);
-          await writeFile(join(report,'fact-evidence-source.json'),JSON.stringify(selection));
-          return facts;
-        } finally {database.close();}
-      },
       probe(program, input, args = []) { return boundedRun(program, args, {cwd: workspace, env, encoding: 'utf8', input: JSON.stringify(input)}); },
       async restart(change, {crashHost = false} = {}) { await stopProcess(crashHost); await change?.(); await startProcess(); },
     };

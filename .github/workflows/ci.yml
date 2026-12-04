@@ -351,7 +351,7 @@ jobs:
           source "$GITHUB_WORKSPACE/.github/scripts/sandbox-policy.sh" full
           RSI_PAIRED_BUNDLE=$(cd "$GITHUB_WORKSPACE" && cargo run --quiet --locked -p rsi-app-tools -- fixture-path web)
           export RSI_PAIRED_BUNDLE
-          RSI_TEST_NODE="$(command -v node)" RSI_WEB_REPORT="$RUNNER_TEMP/rsi-web-evidence/workflow-dock" node workflow-verify.mjs --dock-only
+          RSI_TEST_NODE="$(command -v node)" RSI_WEB_REPORT="$RUNNER_TEMP/rsi-web-evidence/workflow-dock" node workflow-verify.mjs
 
       - name: Preserve failed Workflow evidence before integration probes
         if: ${{ !cancelled() && steps.web_workflow.outcome == 'failure' }}

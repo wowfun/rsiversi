@@ -1,6 +1,4 @@
 import {execFileSync} from 'node:child_process';
-import {DatabaseSync} from 'node:sqlite';
-import {storedFact} from './fact-evidence.mjs';
 // Keyless opt-in Node setup shared by deterministic and explicit live fixtures.
 import assert from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
@@ -18,7 +16,6 @@ export async function configureProgram({config,node=process.env.RSI_TEST_NODE}) 
 // Sandbox user namespaces may deny /proc/<pid>/cwd or /exe. Match the owning
 // Host's actual descendant chain and (when supplied) its reported namespace PID.
 export async function nativePrograms(service, namespacePid, diagnostic=false) {
-  const {execFileSync}=await import('node:child_process');
   const script=`import json,pathlib,sys
 owner=int(sys.argv[1]); ns=int(sys.argv[2]) if sys.argv[2] else None
 rows={}; failures=[]
@@ -43,22 +40,6 @@ for row in rows.values():
 print(json.dumps({"owner":owner,"selected":found,"descendants":descendants,"failures":failures}))`;
   const result=JSON.parse(execFileSync('python3',['-c',script,String(service.foregroundPids[0]),namespacePid===undefined?'':String(namespacePid)],{encoding:'utf8'}));
   return diagnostic?result:result.selected;
-}
-
-// Inspect the fixture-owned Store without modifying canonical evidence.
-export function programEvidence(workspace) {
-  const db=new DatabaseSync(join(workspace,'../state/rsiversi/agent/sessions.sqlite3'),{readOnly:true});
-  try {
-    db.exec('BEGIN');
-    const {bytes}=db.prepare(`SELECT coalesce((SELECT sum(coalesce(logical_bytes,length(CAST(fact_json AS BLOB)))) FROM facts),0)
-      + coalesce((SELECT sum(length(CAST(control_json AS BLOB))) FROM agent_controls),0) AS bytes`).get();
-    assert(bytes<=16*1024*1024,'Program evidence exceeds its bounded selection');
-    const controls=Array.from(db.prepare('SELECT session_id,control_json FROM agent_controls ORDER BY session_id,seq').iterate(),
-      row=>({session_id:row.session_id,record:JSON.parse(row.control_json)}));
-    const facts=Array.from(db.prepare('SELECT session_id,fact_json,fact_frame,logical_bytes FROM facts ORDER BY session_id,seq').iterate(),
-      row=>({session_id:row.session_id,record:storedFact(row)}));
-    return {controls,facts};
-  } finally {db.close();}
 }
 
 // Matches the Session UI's actual cancelling feedback, including its casing.

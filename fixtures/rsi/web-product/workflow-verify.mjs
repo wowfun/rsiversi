@@ -4,18 +4,18 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { startService, waitUntil } from './service.mjs';
-import { configureProgram, nativePrograms, programEvidence } from './program-fixture.mjs';
+import { configureProgram, nativePrograms } from './program-fixture.mjs';
 import {
-  cancelSession,
   connectWithLocalLaunch,
   createWorkspaceSession,
+  launchBrowserOptions,
+  protocols,
+  rsiApi,
   submitSessionPrompt,
 } from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 import { cleanupAll } from './cleanup.mjs';
 
-const dockOnly = process.argv.includes('--dock-only');
-assert(process.argv.slice(2).every(arg => arg === '--dock-only'), 'unknown workflow verification argument');
 const report = process.env.RSI_WEB_REPORT;
 assert(report && process.env.RSI_TEST_NODE, 'new report and explicit RSI_TEST_NODE required');
 await mkdir(report, { recursive: false });
@@ -39,48 +39,83 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       foregroundHost: true,
       configure: configureProgram,
     });
-    browser = await engine.launch({ headless: true });
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    browser = await engine.launch(launchBrowserOptions());
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
     page.on('pageerror', error => errors.push(error.message));
 
     await connectWithLocalLaunch(page, service.launchUrl);
-    const { sessionId } = await createWorkspaceSession(page, service.workspace);
+    const { sessionId, target, workspace } = await createWorkspaceSession(page, service.workspace);
+    async function latestRun() {
+      const response = await rsiApi(page, protocols.session, 'session', 'list-workflows', 2, 'read',
+        { target, input: { cursor: null, limit: 1 } });
+      assert.equal(response.status, 200, response.rawText);
+      return response.body.body.runs[0];
+    }
     await submitSessionPrompt(page, sessionId, 'WORKFLOW_FIXTURE_COMPLETE');
 
+    let completed;
     await waitUntil(
-      () => programEvidence(service.workspace).controls.some(({ record }) => record.type === 'program_run' && record.event.event === 'terminal'),
+      async () => {
+        completed = await latestRun();
+        if (!completed?.outcome) return false;
+        assert.equal(completed.outcome.status, 'completed');
+        return true;
+      },
       'canonical workflow completion',
       90_000,
     );
-    await page.screenshot({ path: join(folder, 'completed-wide.png') });
-
     await service.restart();
     await connectWithLocalLaunch(page, service.launchUrl);
+    const restored = await latestRun();
+    assert.equal(restored?.run_id, completed.run_id);
+    assert.deepEqual(restored.outcome, completed.outcome);
+    const toggle = page.locator(`[data-action="toggle-workspace"][data-workspace-id="${workspace.id}"]`);
+    await toggle.waitFor();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
+    await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+    const workflows = page.getByRole('region', { name: 'Conversation workflows' });
+    await workflows.getByText('Completed', { exact: true }).waitFor();
+    await page.screenshot({ path: join(folder, 'completed-wide.png') });
 
     await submitSessionPrompt(page, sessionId, 'WORKFLOW_FIXTURE_CANCEL');
 
+    let running;
+    await waitUntil(async () => {
+      running = await latestRun();
+      return running?.run_id !== completed.run_id && running?.phase === 'Await cancellation';
+    }, 'background workflow reached its cancellation phase');
     await waitUntil(async () => (await nativePrograms(service)).length === 1, 'one live Node');
     const identity = (await nativePrograms(service))[0];
 
-    const stopped = await cancelSession(page, sessionId);
+    const stopped = await rsiApi(page, protocols.session, 'session', 'cancel-workflow', 2, 'mutation',
+      { target, input: running.run_id });
     assert.equal(stopped.status, 200);
-    await service.close();
-    service = undefined;
+    let cancelled;
+    await waitUntil(async () => {
+      cancelled = await latestRun();
+      if (cancelled?.run_id !== running.run_id || !cancelled.outcome) return false;
+      assert.equal(cancelled.outcome.status, 'cancelled');
+      return true;
+    }, 'recorded workflow cancellation');
     await waitUntil(async () => {
       try { process.kill(identity.pid, 0); return false; }
       catch (err) { return err.code === 'ESRCH'; }
     }, 'actual Node reaped');
 
-    const data = programEvidence(folder);
+    await workflows.getByRole('button', { name: 'Refresh' }).click();
+    await workflows.getByText('Cancelled', { exact: true }).waitFor();
+    await page.screenshot({ path: join(folder, 'cancelled-wide.png') });
     assert.deepEqual(errors, []);
     results.push({
-      scope: dockOnly ? 'dock' : 'dock-and-inline',
+      scope: 'tasks-panel',
       browser: name,
       version: browser.version(),
       node: identity,
-      controls_recorded: data.controls.length >= 0,
+      completed: { run_id: completed.run_id, status: completed.outcome.status },
+      cancelled: { run_id: cancelled.run_id, status: cancelled.outcome.status },
       ok: true,
     });
   } catch (error) {
