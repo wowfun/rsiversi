@@ -1,0 +1,60 @@
+"""Measure exact visible RGB differences in matched idle-shell captures."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from PIL import Image, ImageChops
+
+from process_family import prepare_home
+
+
+def compare(root, native, reference):
+    width, height = native["viewport"]["width"], native["viewport"]["height"]
+    density = native["density"]
+    size = width * density, height * density
+    mask = Image.new("L", size, 255)
+    images = []
+    for product, view in (("native", native), ("reference", reference)):
+        with Image.open(root / product / (view["id"] + ".png")) as image:
+            if image.size != size:
+                raise ValueError(f"{product} {view['id']} capture was {image.size}, expected {size}")
+            images.append(image.convert("RGB"))
+        for rect in view["masks"]:
+            mask.paste(0, tuple(rect))
+    red, green, blue = ImageChops.difference(*images).split()
+    difference = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    histogram = difference.histogram(mask)
+    changed = sum(histogram[1:])
+    compared = sum(histogram)
+    return {"id": native["id"], "compared": compared, "changed": changed,
+            "masked": size[0] * size[1] - compared, "ratio": changed / compared,
+            "passed": changed * 20 <= compared}
+
+
+def benchmark(directory, reference, binary, assets, screenshots):
+    with tempfile.TemporaryDirectory(prefix="rsi-shell-visual-") as temp:
+        root = Path(temp)
+        captures = (screenshots or root).resolve()
+        runs = {}
+        for product in ("native", "reference"):
+            home = root / (product + "-home")
+            home.mkdir()
+            prepare_home(home)
+            output = captures / product
+            output.mkdir(parents=True, exist_ok=True)
+            args = ["node", str(directory / "shell-visual.mjs"), product, str(home),
+                    str(reference), str(binary), str(assets), str(output)]
+            runs[product] = json.loads(subprocess.check_output(args, text=True, encoding="utf-8"))
+        if runs["native"]["browser"] != runs["reference"]["browser"]:
+            raise ValueError("Captured different Chromium versions")
+        paired = []
+        for native, baseline in zip(runs["native"]["views"], runs["reference"]["views"], strict=True):
+            if native["id"] != baseline["id"]:
+                raise ValueError("Capture configurations differ")
+            paired.append(compare(captures, native, baseline))
+        return {"workload": "idle_shell_visual", "platform": sys.platform,
+                "browser": runs["native"]["browser"], "target_ratio": 0.05, "views": paired,
+                "passed": all(view["passed"] for view in paired)}

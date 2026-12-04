@@ -39,6 +39,14 @@ the memory and storage results separately. The executable digest identifies
 the measured build independently of the native checkout revision recorded at
 run time. This workload covers the idle shell.
 
+Use `--shell-visual --binary PATH --assets DIRECTORY` with Python Pillow to
+compare the idle workbench in both products. The runner captures English and
+Chinese at 1440×900 and 390×844, each at 1× and 2× density in light and dark
+themes. Each pair uses the same Chromium executable and reduced motion. The
+report counts pixels with any RGB difference outside the visible logo and
+wordmark bounds. Every pair must be at or below 5%. Use `--screenshots DIR`
+to retain the original captures.
+
 Use `--session-storage --binary PATH --assets DIRECTORY` to measure 45
 submitted prompts in each product. Both browsers use the same prompt and
 reply text and local streaming providers. The report records requests,

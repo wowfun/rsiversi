@@ -14,6 +14,7 @@ def main():
     parser.add_argument("--reference", type=Path, help="built reference checkout at the pinned commit")
     workloads = parser.add_mutually_exclusive_group()
     workloads.add_argument("--shell", action="store_true", help="measure idle process families and disk")
+    workloads.add_argument("--shell-visual", action="store_true", help="compare the idle shell across locales, sizes, densities and themes")
     workloads.add_argument("--session-storage", action="store_true", help="measure drafts and 45 durable turns")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--assets", type=Path)
@@ -27,9 +28,11 @@ def main():
     ).strip()
     if revision != "841f76d3c51966375ebed9b25512ebce4ac02079":
         parser.error(f"unexpected reference revision {revision}")
-    if args.shell or args.session_storage:
+    if args.shell or args.session_storage or args.shell_visual:
         if args.shell:
             from process_family import benchmark
+        elif args.shell_visual:
+            from shell_visual import benchmark
         else:
             from session_storage import benchmark
         if not args.binary or not args.assets:

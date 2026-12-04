@@ -115,15 +115,20 @@ def allocation(home, supplied_file=None):
     return totals
 
 
+def prepare_home(home):
+    if sys.platform.startswith("linux"):
+        (home / "Documents").mkdir()
+        supplied = home / ".config/user-dirs.dirs"
+        supplied.parent.mkdir()
+        supplied.write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n', encoding="utf-8")
+        return supplied
+    return None
+
+
 def measure(directory, product, reference, binary, assets, samples, screenshots):
     with tempfile.TemporaryDirectory(prefix="rsi-bench-") as temp:
         home = Path(temp)
-        supplied_file = None
-        if sys.platform.startswith("linux"):
-            (home / "Documents").mkdir()
-            supplied_file = home / ".config" / "user-dirs.dirs"
-            supplied_file.parent.mkdir()
-            supplied_file.write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n', encoding="utf-8")
+        supplied_file = prepare_home(home)
         args = ["node", str(directory / "idle-shell.mjs"), product, str(home),
                 str(reference), str(binary), str(assets)]
         if screenshots:

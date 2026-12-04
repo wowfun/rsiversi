@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from process_family import allocation
+from process_family import allocation, prepare_home
 
 
 def snapshot(product, home, stopped):
@@ -38,10 +38,7 @@ def benchmark(directory, reference, binary, assets, screenshots):
         root = Path(temporary)
         reference_home = root / "reference-home"
         reference_home.mkdir()
-        if sys.platform.startswith("linux"):
-            (reference_home / "Documents").mkdir()
-            (reference_home / ".config").mkdir()
-            (reference_home / ".config/user-dirs.dirs").write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n')
+        prepare_home(reference_home)
         runs = {}
         for product in ("native", "reference"):
             report = (screenshots or root) / product
