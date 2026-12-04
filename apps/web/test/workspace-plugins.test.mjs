@@ -88,6 +88,7 @@ test("an unavailable plugin observer falls back once and reconnects to the selec
     subscribe(_path, _request, handlers) { subscriptions++; observer = handlers; return () => {}; },
     async call(path) {
       if (path.includes("/workspace/list/")) return {records:[{id, coordinates:{location:{kind:"local"}, path:"/repo"}}]};
+      if (path.includes("/workspace-plugins/set-approval/")) return {};
       assert.ok(path.includes("/workspace-plugins/list/"));
       reads++;
       return {workspace_id:id, supported_location:true, plugins:[]};
@@ -103,12 +104,14 @@ test("an unavailable plugin observer falls back once and reconnects to the selec
     observer.onError();
     observer.onEnd();
     assert.equal(reads, 2);
+    assert.equal(await controller.forgetWorkspacePlugin("removed"), true);
+    assert.equal(reads, 3);
     mux.connected = false;
     status(false);
     mux.connected = true;
     status(true);
     assert.equal(subscriptions, 2);
-    assert.equal(reads, 2);
+    assert.equal(reads, 3);
   } finally { controller.dispose(); }
 });
 

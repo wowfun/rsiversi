@@ -67,6 +67,8 @@ The active workspace's subscription delivers its initial plugin inventory and
 later changes. If observation is unavailable, the workbench reads the inventory
 once. Opening the plugin inventory or choosing Rescan checks the files on disk.
 A newer observed inventory supersedes an outstanding read for that workspace.
+Successful approval changes and graduations reach every open workbench through
+that subscription. A disconnected editor reads back its own changes.
 
 The sidebar reads authorized pins and activity-ordered conversations from
 Navigation. Older conversations load on request. A scan with no visible

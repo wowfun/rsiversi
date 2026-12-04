@@ -920,49 +920,26 @@ export class WorkbenchController {
     }
   }
 
-  async setWorkspacePluginApproval(
+  setWorkspacePluginApproval(pluginId: string, expectedContentSha256: string, enabled: boolean): Promise<boolean> {
+    return this.#writeWorkspaceApproval(pluginId, {expected_content_sha256:expectedContentSha256, enabled});
+  }
+
+  forgetWorkspacePlugin(pluginId: string): Promise<boolean> {
+    return this.#writeWorkspaceApproval(pluginId, {enabled:false, remove:true});
+  }
+
+  async #writeWorkspaceApproval(
     pluginId: string,
-    expectedContentSha256: string,
-    enabled: boolean,
+    change: {expected_content_sha256: string; enabled: boolean} | {remove: true; enabled: false},
   ): Promise<boolean> {
     const wsId = this.store.getSnapshot().activeWorkspaceId;
     if (!wsId) return false;
     try {
       await this.mux.call(
         `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/set-approval/1/mutation`,
-        {
-          workspace_id: wsId,
-          plugin_id: pluginId,
-          expected_content_sha256: expectedContentSha256,
-          enabled,
-        },
+        {workspace_id: wsId, plugin_id: pluginId, ...change},
       );
-      await this.refreshWorkspacePlugins(wsId);
-      return true;
-    } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
-      await this.refreshWorkspacePlugins(wsId);
-      return false;
-    }
-  }
-
-  async forgetWorkspacePlugin(pluginId: string): Promise<boolean> {
-    const wsId = this.store.getSnapshot().activeWorkspaceId;
-    if (!wsId) return false;
-    try {
-      await this.mux.call(
-        `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/set-approval/1/mutation`,
-        {
-          workspace_id: wsId,
-          plugin_id: pluginId,
-          enabled: false,
-          remove: true,
-        },
-      );
-      await this.refreshWorkspacePlugins(wsId);
+      if (!this.#workspacePluginWatch) await this.refreshWorkspacePlugins(wsId);
       return true;
     } catch (err) {
       this.store.setState(s => ({
@@ -1017,7 +994,7 @@ export class WorkbenchController {
         typeof unwrapped.plugin_id === "string" ? unwrapped.plugin_id : normalizedId;
       const targetWs =
         typeof unwrapped.workspace_id === "string" ? unwrapped.workspace_id : activeWorkspaceId;
-      if (targetWs) {
+      if (targetWs && !this.#workspacePluginWatch) {
         await this.refreshWorkspacePlugins(targetWs);
       }
       return { status: "graduated", pluginId: resolvedPluginId };
