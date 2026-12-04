@@ -153,6 +153,21 @@ const mockMux = {
         [{ name: "notes.txt", path: "646f63732f6e6f7465732e747874", kind: "file" }];
       return { body: { entries, total: req.input.path === "" ? 1 : 2, truncated: false } };
     }
+    if (path.endsWith("/navigation/query/4/read")) {
+      if (req.filter.query === "delayed") return new Promise(resolve => {
+        window.__E2E__.releaseTitleSearch = () => resolve({entries: [
+          {session: "stale-id", path: "/delayed", metadata: {title:"Stale conversation"}},
+        ], next: null});
+      });
+      if (req.filter.query !== "older") return {entries: [], next: null};
+      return req.after
+        ? {entries: [{session: "old-id", path: "/older", metadata: {title: "Older saved conversation"}}], next: null}
+        : {entries: [], next: {token: "next-cut"}};
+    }
+    if (path.endsWith("/navigation/pinned/4/read")) return {entries: req.query === "older" ? [
+      {status: "available", entry: {session: "pin-id", path: "/older", metadata: {title: "Older pinned conversation"}}},
+      {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
+    ] : []};
     if (path.endsWith("/history/discover/2/mutation")) return {
       kind: "progress", progress: { discovery_complete: true, pending_sources: 0, continuation: null },
     };
@@ -1075,6 +1090,28 @@ window.__E2E__ = {
     await page.keyboard.press('Control+k');
     const search = page.locator('dialog.rsi-history-search');
     const query = search.getByRole('searchbox');
+    await query.evaluate(el => {
+      el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+      el.value = '候';
+      el.dispatchEvent(new InputEvent('input', {bubbles:true, isComposing:true}));
+    });
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.some(c => c.req?.filter?.query === '候')), false);
+    await query.evaluate(el => {
+      el.value = 'delayed';
+      el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
+    });
+    await page.waitForFunction(() => typeof window.__E2E__.releaseTitleSearch === 'function');
+    await query.fill('older');
+    await search.getByRole('button', {name:'Older pinned conversation'}).waitFor({timeout:3000});
+    assert.equal(await search.getByText('Missing pin').count(), 0);
+    await search.locator('[data-action="more-conversations"]').click();
+    await search.getByRole('button', {name:'Older saved conversation'}).waitFor();
+    assert.equal(await search.getByRole('button', {name:'Older saved conversation'}).evaluate(el => el === document.activeElement), true);
+    await page.evaluate(() => window.__E2E__.releaseTitleSearch());
+    assert.equal(await search.getByRole('button', {name:'Stale conversation'}).count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      c.path.endsWith('/navigation/query/4/read') && c.req.filter.query === 'older').map(c => c.req.after)), [null, {token:'next-cut'}]);
     await query.fill('ssnb');
     assert.equal(await search.locator('[data-history="recent"] button').count(), 1);
     assert.equal(await search.locator('[data-history="recent"] button').textContent(), 'Session B');

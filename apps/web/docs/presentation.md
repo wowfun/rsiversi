@@ -57,7 +57,11 @@ directory change affects the displayed path. Equal path strings on different
 machines identify different workspaces.
 
 Search conversations opens from the sidebar or the platform's primary shortcut
-with K. Typing filters recent conversation titles and paths locally. Submitting
+with K. Typing filters recent conversation titles and paths locally. After a
+pause in typing, Navigation searches saved titles, identities and workspace
+paths, including available pins. Older matches load on request, even when the
+preceding scan returned no visible rows. Editing or closing cancels the
+previous title search. Composing text with an IME waits for commitment. Submitting
 searches authorized saved message text through the History service. The dialog
 offers the next page and further indexing when the Host reports partial coverage.
 Opening a native match selects its session. External matches reread the selected

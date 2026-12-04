@@ -19,6 +19,12 @@ interface Matches {
   matches: Match[];
   next: object | null;
 }
+interface NavigationHit {
+  session: string;
+  path: string;
+  metadata: { title: string | null };
+}
+type NavigationPin = { status: "available"; entry: NavigationHit } | { status: "missing" };
 
 function matchesTitle(title: string, query: string): boolean {
   let pos = 0;
@@ -78,6 +84,8 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   const titles = new Map(sessions.map(s => [s.sessionId, s.title]));
   const index = sessions.map(item => ({ item, title: item.title.toLowerCase(), path: item.cwd.toLowerCase() }));
   let revision = 0;
+  let titleTimer: number | undefined;
+  let pendingTitles: AbortController | undefined;
   let coverage: Promise<{ progress: Coverage }> | undefined;
   function current(id: number) { return id === revision && dialog.open; }
 
@@ -86,21 +94,87 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
     void controller.selectSession(id);
   }
 
-  function filterRecent() {
+  function cancelTitles() {
+    window.clearTimeout(titleTimer);
+    pendingTitles?.abort();
+    pendingTitles = undefined;
+  }
+
+  function filterRecent(composing = false) {
+    cancelTitles();
     revision++;
     const query = input.value.trim().toLowerCase();
-    const found = query ? index.filter(({title, path}) => matchesTitle(title, query) || path.includes(query)) : index;
-    function page(start: number) {
+    const found: {sessionId: string; title: string; cwd: string}[] = [];
+    for (const {item, title, path} of index) {
+      if (!query || matchesTitle(title, query) || path.includes(query)) found.push(item);
+    }
+    const positions = new Map(found.map((item, i) => [item.sessionId, i]));
+    let start = 0;
+    let next: object | null = null;
+    function page(focusRow?: string) {
+      const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
       recent.replaceChildren();
-      for (const { item } of found.slice(start, start + 32)) {
-        const row = button(item.title, () => select(item.sessionId));
+      for (const item of found.slice(start, start + 32)) {
+        const id = item.sessionId;
+        const row = button(item.title, () => select(id));
+        row.dataset.sessionId = id;
         row.title = item.cwd;
         recent.append(row);
+        if (id === focused) row.focus();
       }
-      if (start) recent.append(button(t("workspace.back"), () => page(start - 32)));
-      if (found.length > start + 32) recent.append(button(t("history.more"), () => page(start + 32)));
+      if (start) recent.append(button(t("workspace.back"), () => { start -= 32; page(found[start]?.sessionId); }));
+      if (found.length > start + 32 || next) {
+        const more = button(t("history.moreTitles"), () => {
+          if (found.length > start + 32) { start += 32; page(found[start]?.sessionId); }
+          else { more.disabled = true; void searchTitles(next); }
+        });
+        more.dataset.action = "more-conversations";
+        recent.append(more);
+      }
     }
-    page(0);
+    const filter = {query, archived: false, workspace: {kind: "all"}};
+    async function searchTitles(after: object | null) {
+      const request = new AbortController();
+      pendingTitles = request;
+      const navigation = "/api/v2/rsi-navigation-api/16/navigation/";
+      try {
+        const [matches, pins] = await Promise.all([
+          controller.mux.call<{entries: NavigationHit[]; next: object | null}>(
+            navigation + "query/4/read", {filter, after}, request.signal),
+          after ? undefined : controller.mux.call<{entries: NavigationPin[]}>(
+            navigation + "pinned/4/read", filter, request.signal),
+        ]);
+        if (request.signal.aborted || !dialog.open) return;
+        const previousCount = found.length;
+        function include(hit: NavigationHit) {
+          const title = hit.metadata.title ?? hit.session;
+          titles.set(hit.session, title);
+          const position = positions.get(hit.session) ?? found.length;
+          positions.set(hit.session, position);
+          found[position] = {sessionId: hit.session, title, cwd: hit.path};
+        }
+        for (const pin of pins?.entries ?? []) if (pin.status === "available") include(pin.entry);
+        for (const hit of matches.entries) include(hit);
+        next = matches.next;
+        if (after && previousCount === start + 32 && found.length > previousCount) start += 32;
+        const focus = after && (doc.activeElement === doc.body || recent.contains(doc.activeElement));
+        page(focus ? found[previousCount]?.sessionId : undefined);
+        if (focus && found.length === previousCount) {
+          (recent.querySelector<HTMLElement>('[data-action="more-conversations"]') ?? input).focus();
+        }
+      } catch (error) {
+        if (request.signal.aborted || !dialog.open) return;
+        page();
+        const notice = doc.createElement("p");
+        notice.setAttribute("role", "status");
+        notice.textContent = error instanceof Error ? error.message : String(error);
+        recent.append(notice);
+      } finally {
+        if (pendingTitles === request) pendingTitles = undefined;
+      }
+    }
+    page();
+    if (query && !composing) titleTimer = window.setTimeout(() => void searchTitles(null), 250);
     submit.disabled = !query;
     form.removeAttribute("aria-busy");
     results.replaceChildren();
@@ -183,9 +257,11 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
     } catch (error) { failure(id, error); }
     finally { if (current(id)) form.removeAttribute("aria-busy"); }
   }
-  input.addEventListener("input", filterRecent);
+  input.addEventListener("input", event => filterRecent((event as InputEvent).isComposing));
+  input.addEventListener("compositionend", () => filterRecent());
   form.addEventListener("submit", event => { event.preventDefault(); void search(); });
   dialog.addEventListener("close", () => {
+    cancelTitles();
     dialog.remove();
     if (opener instanceof HTMLElement && root.contains(opener)) opener.focus();
     else root.querySelector<HTMLElement>('[data-action="search-history"]')?.focus();
