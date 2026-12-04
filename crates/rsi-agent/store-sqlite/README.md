@@ -104,6 +104,11 @@ not validate a rehydrated substitute or reread a just-inserted Fact. Explicit
 Facts also support same-append acceptance. Claims without a mailbox acceptance
 remain inline.
 
+When a Fact page or replay needs mailbox bodies from a frame, the reader locates
+its control records in one traversal. Claims borrow the selected JSON until
+decoding. Cross-frame replay keeps those locations with the existing bounded
+control-frame cache.
+
 Atomic append stages encoded Facts and their index metadata. An inline input
 claim borrows the caller's Fact until the controls determine its acceptance
 reference. The Store checks durable tail metadata when loading the catalog row.

@@ -1991,32 +1991,55 @@ fn read_sealed_segment_bytes(
     decompress_frame(&compressed, seg.raw_len as usize)
 }
 
-fn extract_claim_acceptance_json<'a>(raw: &'a [u8], target_seq: u64) -> Result<&'a str> {
-    let mut found = None;
-    iter_frame_records(raw, |_, _, record| {
-        if let BorrowedFrameRecord::Control {
-            seq,
-            encoded_bytes,
-            json,
-            ..
-        } = record
-            && seq == target_seq
-        {
-            if encoded_bytes as usize > MAXIMUM_SESSION_FACT_BYTES
-                || json.len() != encoded_bytes as usize
-            {
-                return Err(StoreError::Corrupt(
-                    "claim acceptance control exceeds byte bound".into(),
-                ));
+#[derive(Default)]
+struct FrameControls {
+    first_seq: u64,
+    bodies: Vec<std::ops::Range<usize>>,
+}
+
+impl FrameControls {
+    fn scan(raw: &[u8]) -> Result<Self> {
+        let mut controls = Self::default();
+        iter_frame_records(raw, |_, end, record| {
+            if let BorrowedFrameRecord::Control { seq, json, .. } = record {
+                if controls.bodies.is_empty() {
+                    controls.first_seq = seq;
+                }
+                if seq.checked_sub(controls.first_seq) != Some(controls.bodies.len() as u64) {
+                    return Err(StoreError::Corrupt(
+                        "non-contiguous controls in session frame".into(),
+                    ));
+                }
+                controls.bodies.push(end - json.len()..end);
             }
-            let text = std::str::from_utf8(json).map_err(|error| {
-                StoreError::Corrupt(format!("invalid acceptance UTF-8: {error}"))
-            })?;
-            found = Some(text);
+            Ok(())
+        })?;
+        Ok(controls)
+    }
+
+    fn acceptance<'a>(&mut self, raw: &'a [u8], seq: u64) -> Result<&'a str> {
+        if self.bodies.is_empty() {
+            *self = Self::scan(raw)?;
         }
-        Ok(())
-    })?;
-    found.ok_or_else(|| StoreError::Corrupt("missing claim acceptance control in frame".into()))
+        let body = seq
+            .checked_sub(self.first_seq)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| self.bodies.get(index))
+            .ok_or_else(|| {
+                StoreError::Corrupt("missing claim acceptance control in frame".into())
+            })?;
+        if body.len() > MAXIMUM_SESSION_FACT_BYTES {
+            return Err(StoreError::Corrupt(
+                "claim acceptance control exceeds byte bound".into(),
+            ));
+        }
+        std::str::from_utf8(&raw[body.clone()])
+            .map_err(|error| StoreError::Corrupt(format!("invalid acceptance UTF-8: {error}")))
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        self.bodies.capacity() * size_of::<std::ops::Range<usize>>()
+    }
 }
 
 #[cfg(test)]
@@ -2192,7 +2215,7 @@ pub(super) fn read_facts_admitted(
 
     let mut log_file: Option<(File, u64)> = None;
     let mut acceptance_payloads: BTreeMap<u64, String> = BTreeMap::new();
-    let mut cached_frames: BTreeMap<SegmentSource, Vec<u8>> = BTreeMap::new();
+    let mut cached_frames = BTreeMap::new();
 
     for (ctrl_source, ctrl_seqs) in &needed_acceptances {
         let raw = read_decompressed_segment(
@@ -2204,29 +2227,33 @@ pub(super) fn read_facts_admitted(
             *ctrl_source,
             &mut log_file,
         )?;
+        let mut controls = FrameControls::default();
         for &ctrl_seq in ctrl_seqs {
-            let text = extract_claim_acceptance_json(&raw, ctrl_seq)?;
+            let text = controls.acceptance(&raw, ctrl_seq)?;
             acceptance_payloads.insert(ctrl_seq, text.to_owned());
         }
         if fact_by_source.contains_key(ctrl_source) {
-            cached_frames.insert(*ctrl_source, raw);
+            cached_frames.insert(*ctrl_source, (raw, controls));
         }
     }
 
     let mut decoded_facts: BTreeMap<u64, SessionFact> = BTreeMap::new();
     for (source, wanted) in fact_by_source {
-        let raw = if let Some(cached) = cached_frames.remove(&source) {
+        let (raw, mut controls) = if let Some(cached) = cached_frames.remove(&source) {
             cached
         } else {
-            read_decompressed_segment(
-                root,
-                connection,
-                session_id,
-                state,
-                cache,
-                source,
-                &mut log_file,
-            )?
+            (
+                read_decompressed_segment(
+                    root,
+                    connection,
+                    session_id,
+                    state,
+                    cache,
+                    source,
+                    &mut log_file,
+                )?,
+                FrameControls::default(),
+            )
         };
         iter_frame_records(&raw, |_, _, record| {
             if let BorrowedFrameRecord::Fact {
@@ -2243,7 +2270,7 @@ pub(super) fn read_facts_admitted(
                         if let Some(s) = acceptance_payloads.get(&acc_seq) {
                             Some(s.as_str())
                         } else {
-                            Some(extract_claim_acceptance_json(&raw, acc_seq)?)
+                            Some(controls.acceptance(&raw, acc_seq)?)
                         }
                     }
                 };
@@ -2511,42 +2538,45 @@ fn decode_streamed_control_frame(
 
 #[derive(Default)]
 struct ControlSegmentLru {
-    entries: VecDeque<(SegmentSource, Vec<u8>)>,
+    entries: VecDeque<(SegmentSource, Vec<u8>, FrameControls)>,
     total_bytes: usize,
 }
 
 impl ControlSegmentLru {
     #[allow(clippy::too_many_arguments)]
-    fn get_or_load<'a>(
-        &'a mut self,
+    fn acceptance(
+        &mut self,
         root: &Path,
         connection: &Connection,
         session_id: &SessionId,
         state: &SessionLogState,
         cache: &mut PagedIndexCache,
         source: SegmentSource,
+        seq: u64,
         log_file: &mut Option<(File, u64)>,
-    ) -> Result<&'a [u8]> {
-        if let Some(pos) = self.entries.iter().position(|(src, _)| *src == source) {
+    ) -> Result<&str> {
+        if let Some(pos) = self.entries.iter().position(|(src, ..)| *src == source) {
             let item = self.entries.remove(pos).expect("present entry");
             self.entries.push_back(item);
-            return Ok(self.entries.back().expect("pushed entry").1.as_slice());
-        }
-        let raw = read_decompressed_segment(
-            root, connection, session_id, state, cache, source, log_file,
-        )?;
-        let len = raw.len();
-        while !self.entries.is_empty()
-            && (self.entries.len() >= STREAM_FACTS_CONTROL_LRU_SEGMENTS
-                || self.total_bytes.saturating_add(len) > STREAM_FACTS_CONTROL_LRU_BYTES)
-        {
-            if let Some((_, evicted)) = self.entries.pop_front() {
-                self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
+        } else {
+            let raw = read_decompressed_segment(
+                root, connection, session_id, state, cache, source, log_file,
+            )?;
+            let controls = FrameControls::scan(&raw)?;
+            let len = raw.len() + controls.allocated_bytes();
+            while !self.entries.is_empty()
+                && (self.entries.len() >= STREAM_FACTS_CONTROL_LRU_SEGMENTS
+                    || self.total_bytes + len > STREAM_FACTS_CONTROL_LRU_BYTES)
+            {
+                if let Some((_, evicted, offsets)) = self.entries.pop_front() {
+                    self.total_bytes -= evicted.len() + offsets.allocated_bytes();
+                }
             }
+            self.total_bytes += len;
+            self.entries.push_back((source, raw, controls));
         }
-        self.total_bytes = self.total_bytes.saturating_add(len);
-        self.entries.push_back((source, raw));
-        Ok(self.entries.back().expect("pushed entry").1.as_slice())
+        let (_, raw, controls) = self.entries.back_mut().expect("frame loaded");
+        controls.acceptance(raw, seq)
     }
 }
 
@@ -2668,6 +2698,7 @@ fn decode_streamed_fact_frame(
     metas: &[FactEntryMeta],
     visit: &mut impl FnMut(SessionFact) -> Result<()>,
 ) -> Result<()> {
+    let mut controls = FrameControls::default();
     let mut cursor = 0_usize;
     iter_frame_records(raw, |_, _, record| {
         if let BorrowedFrameRecord::Fact {
@@ -2693,7 +2724,7 @@ fn decode_streamed_fact_frame(
                     Some(cache.turn_id_for_ord(connection, session_id, &state.index, ord)?)
                 }
             };
-            let fact = if let Some(acc_seq) = meta.acceptance_control_seq() {
+            let acceptance_json = if let Some(acc_seq) = meta.acceptance_control_seq() {
                 let (ctrl_meta, ctrl_source) =
                     cache.locate_control(connection, session_id, &state.index, acc_seq)?;
                 if ctrl_meta.encoded_bytes() > MAXIMUM_SESSION_FACT_BYTES {
@@ -2701,49 +2732,32 @@ fn decode_streamed_fact_frame(
                         "claim acceptance control exceeds byte bound".into(),
                     ));
                 }
-                if ctrl_source == source {
-                    let acc_json = extract_claim_acceptance_json(raw, acc_seq)?;
-                    decode_logical_fact_with_turn(
-                        expected_turn.as_deref(),
-                        expected_seq,
-                        meta,
-                        acceptance,
-                        logical_bytes,
-                        json,
-                        Some(acc_json),
-                    )?
+                Some(if ctrl_source == source {
+                    controls.acceptance(raw, acc_seq)?
                 } else {
-                    let ctrl_raw = ctrl_lru.get_or_load(
+                    ctrl_lru.acceptance(
                         root,
                         connection,
                         session_id,
                         state,
                         cache,
                         ctrl_source,
+                        acc_seq,
                         log_file,
-                    )?;
-                    let acc_json = extract_claim_acceptance_json(ctrl_raw, acc_seq)?;
-                    decode_logical_fact_with_turn(
-                        expected_turn.as_deref(),
-                        expected_seq,
-                        meta,
-                        acceptance,
-                        logical_bytes,
-                        json,
-                        Some(acc_json),
                     )?
-                }
+                })
             } else {
-                decode_logical_fact_with_turn(
-                    expected_turn.as_deref(),
-                    expected_seq,
-                    meta,
-                    acceptance,
-                    logical_bytes,
-                    json,
-                    None,
-                )?
+                None
             };
+            let fact = decode_logical_fact_with_turn(
+                expected_turn.as_deref(),
+                expected_seq,
+                meta,
+                acceptance,
+                logical_bytes,
+                json,
+                acceptance_json,
+            )?;
             visit(fact)?;
         }
         Ok(())
@@ -3057,4 +3071,40 @@ pub(super) fn drain_null_operation_reclamations(
     }
     tx.commit().map_err(sql_error)?;
     Ok(rows.len())
+}
+
+#[cfg(test)]
+mod frame_control_tests {
+    use super::*;
+
+    fn controls(records: &[(u64, &str)]) -> Vec<u8> {
+        let mut raw = Vec::new();
+        for &(seq, json) in records {
+            RawLogRecord::Control {
+                seq,
+                meta: ControlEntryMeta(1, u32::try_from(json.len()).unwrap()),
+                json: json.to_owned(),
+            }
+            .write_into(&mut raw)
+            .unwrap();
+        }
+        raw
+    }
+
+    #[test]
+    fn resolves_out_of_order_claims_against_the_same_frame() {
+        let raw = controls(&[(31, "first"), (32, "second")]);
+        let mut frame = FrameControls::default();
+        assert_eq!(frame.acceptance(&raw, 32).unwrap(), "second");
+        assert_eq!(frame.acceptance(&raw, 31).unwrap(), "first");
+        assert!(frame.acceptance(&raw, 30).is_err());
+        assert!(frame.acceptance(&raw, u64::MAX).is_err());
+        for invalid in [32, 34] {
+            let raw = controls(&[(32, "one"), (invalid, "two")]);
+            assert!(matches!(
+                FrameControls::scan(&raw),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+    }
 }
