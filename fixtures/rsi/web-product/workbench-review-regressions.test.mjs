@@ -164,6 +164,13 @@ const mockMux = {
       })), incomplete: false}};
     }
     rpcLog.push({ path, req });
+    if (path.includes("/session/answer-question/")) {
+      return new Promise((resolve, reject) => {
+        window.__E2E__.settleReview = accepted => accepted === "reject"
+          ? reject(new MuxCallError("domain", "Review temporarily unavailable"))
+          : resolve({target:req.target, body:accepted});
+      });
+    }
     if (path.endsWith("/profile-leaves/catalog/3/read")) {
       const page = {root:wsA, host_epoch:"catalog-epoch", profiles:[], leaves:[], next:null};
       if (!req.profile) {
@@ -559,6 +566,7 @@ window.__E2E__ = {
       }
       source.handlers.onItem({target:source.req.target, body:{approvals:[], questions:[]}});
     });
+    await checkClosedReview(page, locale);
     await checkUserMessage(page, locale);
     await checkAnswerActions(page, locale);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
@@ -1612,4 +1620,59 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await prompt.inputValue(), 'Draft still on this page');
     assert.equal(await (compact ? prompt : opener).evaluate(el => document.activeElement === el), true);
     await prompt.fill(previousDraft);
+}
+
+async function checkClosedReview(page, locale) {
+  const plan = "Release notes\n\n<em>Check every heading.</em>\n" + "界".repeat(200);
+  const original = await page.evaluate(() => {
+    const {store} = window.__E2E__.controller;
+    const entries = store.getSnapshot().entries;
+    store.setState(s => ({...s, entries:Array.from({length:16}, (_, i) => ({
+      id:"review-turn-" + i, role:"user", text:"Review the release documentation.",
+    }))}));
+    return entries;
+  });
+  const publish = (binding, prompt) => page.evaluate(({binding, prompt}) => {
+    const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
+    source.handlers.onItem({target: source.req.target, body: {approvals: [], questions: [
+      {id:"review", turn_id:"turn", session_id:"sess_a", questions:[{id:"doc", prompt, options:[]}],
+        review:{binding, choices:[{id:"approve_execute",label:"Approve and execute"}, {id:"request_changes",label:"Revise"}]}},
+    ]}});
+  }, {binding, prompt});
+  await publish("first", plan);
+  const card = page.locator('[data-question-id="review"]');
+  assert.deepEqual(await card.getByRole('button').allTextContents(), [locale === "en" ? "Approve and execute" : "批准并执行", "Revise"]);
+  assert.equal(await card.locator('.rsi-review-document').textContent(), plan);
+  assert.equal(await card.locator('em').count(), 0);
+  assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  assert(await card.getByRole("button").evaluateAll(buttons => buttons.every(button => {
+    const r = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  })), "the decisions must be visible and clickable above the composer");
+  const feedback = card.getByRole('textbox', {name:locale === 'en' ? 'Feedback (optional)' : '反馈（选填）'});
+  await feedback.fill("  Keep examples. 界  ");
+  await feedback.press('Enter');
+  assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c=>c.path.includes("/answer-question/")).length), 0);
+  const revise = card.getByRole('button',{name:'Revise'});
+  await revise.click();
+  assert.equal(await revise.isDisabled(), true);
+  assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c=>c.path.includes("/answer-question/")).req.input), {
+    id:"review", answer:{answers:[],review:{binding:"first",choice_id:"request_changes",feedback:"  Keep examples. 界  \n"}},
+  });
+  await page.evaluate(() => window.__E2E__.settleReview("reject"));
+  await revise.waitFor();
+  assert.equal(await feedback.inputValue(), "  Keep examples. 界  \n");
+  await revise.click();
+  await publish("second", "Replacement document");
+  assert.equal(await feedback.inputValue(), "");
+  await page.evaluate(() => window.__E2E__.settleReview(true));
+  assert.equal(await card.locator('.rsi-review-document').textContent(), "Replacement document");
+  await revise.click();
+  await page.evaluate(() => window.__E2E__.settleReview(true));
+  await card.waitFor({state:"detached"});
+  await page.evaluate(entries => {
+    const {controller} = window.__E2E__;
+    controller.clearError();
+    controller.store.setState(s => ({...s, entries}));
+  }, original);
 }

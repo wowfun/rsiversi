@@ -105,6 +105,13 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "question.title": "Clarification Requested",
     "question.placeholder": "Type your response…",
     "question.submit": "Submit Answer",
+    "question.review": "Review requested",
+    "question.feedback": "Feedback (optional)",
+    "question.choice.approve_execute": "Approve and execute",
+    "question.choice.request_changes": "Request changes",
+    "question.choice.decline": "Decline and end turn",
+    "question.incomplete": "Answer every question before submitting.",
+    "question.unavailable": "This request is no longer pending.",
     "dock.files": "Files",
     "dock.tools": "Workspace tools",
     "page.previous": "Previous page",
@@ -351,6 +358,13 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "question.title": "需要补充信息",
     "question.placeholder": "请输入补充回答…",
     "question.submit": "提交回答",
+    "question.review": "请审阅",
+    "question.feedback": "反馈（选填）",
+    "question.choice.approve_execute": "批准并执行",
+    "question.choice.request_changes": "要求修改",
+    "question.choice.decline": "拒绝并结束本轮",
+    "question.incomplete": "请回答全部问题后再提交。",
+    "question.unavailable": "此请求已结束。",
     "dock.files": "文件树",
     "dock.tools": "工作区工具",
     "page.previous": "上一页",
@@ -539,4 +553,9 @@ export function t(key: string, params?: Record<string, string | number>): string
   return template.replace(/\{(\w+)\}/g, (_, k: string) =>
     Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : `{${k}}`,
   );
+}
+
+export function reviewChoiceLabel(choice: {id: string; label: string}): string {
+  const key = `question.choice.${choice.id}`;
+  return DICTIONARIES.en[key] === choice.label ? t(key) : choice.label;
 }

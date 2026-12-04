@@ -1,4 +1,4 @@
-import { t } from "../kernel/i18n.ts";
+import { reviewChoiceLabel, t } from "../kernel/i18n.ts";
 import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController } from "../models/session-store.ts";
 
 function approvalCard(doc: Document, controller: WorkbenchController, approval: PendingApprovalItem) {
@@ -59,9 +59,53 @@ function questionCard(doc: Document, controller: WorkbenchController, question: 
   form.append(submit);
   form.addEventListener("submit", event => {
     event.preventDefault();
-    void controller.answerQuestion(question.id, inputs.map(input => input.value));
+    void controller.answerQuestion(question.id, {answers: inputs.map(input => input.value)});
   });
   return form;
+}
+
+function reviewCard(doc: Document, controller: WorkbenchController, question: PendingQuestionItem,
+  review: NonNullable<PendingQuestionItem["review"]>) {
+  const card = doc.createElement("section");
+  card.className = "rsi-interaction-card";
+  card.dataset.questionId = question.id;
+  card.dataset.reviewBinding = review.binding;
+  const heading = doc.createElement("strong");
+  const documentText = doc.createElement("div");
+  documentText.className = "rsi-review-document";
+  documentText.textContent = question.questions[0]!.prompt;
+  documentText.tabIndex = 0;
+  const controls = doc.createElement("fieldset");
+  controls.className = "rsi-review-controls";
+  const label = doc.createElement("label");
+  const feedback = doc.createElement("textarea");
+  feedback.className = "rsi-input";
+  feedback.rows = 2;
+  feedback.maxLength = 4096;
+  label.append(doc.createElement("span"), feedback);
+  const choices = doc.createElement("div");
+  choices.className = "rsi-composer-group";
+  for (const choice of review.choices) {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "rsi-btn";
+    button.addEventListener("click", async () => {
+      controls.disabled = true;
+      card.setAttribute("aria-busy", "true");
+      const accepted = await controller.answerQuestion(question.id, {
+        answers: [], review: {binding:review.binding, choice_id:choice.id, feedback:feedback.value.trim() ? feedback.value : null},
+      });
+      if (!accepted && card.isConnected) {
+        controls.disabled = false;
+        card.removeAttribute("aria-busy");
+        if (doc.activeElement === doc.body) button.focus();
+      }
+    });
+    choices.append(button);
+  }
+  controls.append(label, choices);
+  card.append(heading, documentText, controls);
+  return card;
 }
 
 export function createInteractionCards(zone: HTMLElement, controller: WorkbenchController) {
@@ -94,16 +138,24 @@ export function createInteractionCards(zone: HTMLElement, controller: WorkbenchC
     }
     for (const question of questions) {
       const key = `q/${question.turn_id}/${question.id}`;
-      const existing = previous.get(key);
-      const el = existing ?? questionCard(doc, controller, question);
+      const previousCard = previous.get(key);
+      const existing = previousCard?.dataset.reviewBinding === question.review?.binding ? previousCard : undefined;
+      const el = existing ?? (question.review
+        ? reviewCard(doc, controller, question, question.review) : questionCard(doc, controller, question));
       if (!existing || localeChanged) {
-        el.firstChild!.textContent = t("question.title");
-        el.querySelector('button[type="submit"]')!.textContent = t("question.submit");
-        for (const input of el.querySelectorAll("input")) input.placeholder = t("question.placeholder");
+        el.firstChild!.textContent = t(question.review ? "question.review" : "question.title");
+        if (question.review) {
+          el.querySelector("label span")!.textContent = t("question.feedback");
+          const buttons = el.querySelectorAll("button");
+          question.review.choices.forEach((choice, index) => { buttons[index]!.textContent = reviewChoiceLabel(choice); });
+        } else {
+          el.querySelector('button[type="submit"]')!.textContent = t("question.submit");
+          for (const input of el.querySelectorAll("input")) input.placeholder = t("question.placeholder");
+        }
       }
       next.set(key, el);
     }
-    for (const [key, el] of previous) if (!next.has(key)) el.remove();
+    for (const [key, el] of previous) if (next.get(key) !== el) el.remove();
     let cursor = zone.firstElementChild;
     for (const el of next.values()) {
       if (el === cursor) cursor = cursor.nextElementSibling;

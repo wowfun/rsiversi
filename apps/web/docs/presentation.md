@@ -64,6 +64,11 @@ subsequent changes supply the approval and question cards. An approval shows
 the requested action and reason, and its buttons address the exact owning
 Session and request. HTTP-only access reads the two lists independently.
 Switching conversations scopes outstanding answers to their original Session.
+Ordinary questions preserve the operator's nonblank answers verbatim. A closed
+review displays the complete submitted text, its offered decisions and optional
+feedback. Only an explicit decision sends the displayed binding and choice ID.
+While it is being sent the choices are disabled. A rejected answer leaves the
+feedback editable. A replaced review opens with its own text and controls.
 The conversation opens at its latest fact page. Load earlier messages reads
 the preceding page and preserves the reader's position, selected session
 and live turn. An older tool intent can name a result on the following page.

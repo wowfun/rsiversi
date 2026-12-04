@@ -8,6 +8,7 @@ import {
 } from "../kernel/mux-client.ts";
 import { readConversations } from "./navigation.ts";
 import { createStore } from "../kernel/store.ts";
+import { t } from "../kernel/i18n.ts";
 import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
 import {
   LiveTurnReconciler,
@@ -205,7 +206,11 @@ export interface PendingQuestionItem {
   id: string;
   turn_id: string;
   questions: PendingQuestionPrompt[];
+  review?: {binding: string; choices: {id: string; label: string}[]} | null;
 }
+
+type QuestionAnswer = {answers: string[]; review?: never} |
+  {answers: []; review: {binding: string; choice_id: string; feedback: string | null}};
 
 export interface ReviewChangedFile {
   path: string;
@@ -1644,29 +1649,27 @@ export class WorkbenchController {
     }
   }
 
-  async answerQuestion(questionId: string, answers: string[]): Promise<boolean> {
+  async answerQuestion(questionId: string, answer: QuestionAnswer): Promise<boolean> {
     const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
     if (!activeSessionId || !activeHeaderKey) return false;
     const selection = this.#selectionSeq;
-    const cleaned = answers.map(a => a.trim());
-    if (cleaned.length === 0 || cleaned.some(a => a.length === 0)) {
-      this.store.setState(s => ({ ...s, lastError: "Please answer every question before submitting." }));
+    if (!answer.review && (!answer.answers.length || answer.answers.some(text => !text.trim()))) {
+      this.store.setState(s => ({ ...s, lastError: t("question.incomplete") }));
       return false;
     }
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
     try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/answer-question/2/mutation`, {
-        target,
-        input: {
-          id: questionId,
-          answer: { answers: cleaned },
+      const {body: accepted} = await this.mux.call<{body: boolean}>(
+        `/api/v2/${SESSION_API}/session/answer-question/2/mutation`, {
+          target, input: {id: questionId, answer},
         },
-      });
+      );
       if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,
-        questions: s.questions.filter(q => q.id !== questionId),
+        questions: s.questions.filter(q => q.id !== questionId || q.review?.binding !== answer.review?.binding),
+        lastError: accepted ? s.lastError : t("question.unavailable"),
       }));
-      return true;
+      return accepted;
     } catch (err) {
       if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,

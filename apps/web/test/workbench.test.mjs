@@ -249,7 +249,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
         if (payload.input.answer.answers[0] === "FAIL") {
           throw new MuxCallError("domain", "Rejected answer");
         }
-        return { ok: true };
+        return {target:payload.target, body:payload.input.answer.answers[0] !== "Expired"};
       }
       if (path.includes("session/submit")) {
         if (submitOutcomeMode === "unknown") {
@@ -318,11 +318,15 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   // 3. Multi-question preserves card on failure and clears on valid `{ answers }`!
   await controller.refreshInteractions("sess_fast_B", "hk-b");
   assert.equal(controller.store.getSnapshot().questions[0]?.questions.length, 2);
-  const failedQ = await controller.answerQuestion("q-multi", ["FAIL", "Reason"]);
+  const failedQ = await controller.answerQuestion("q-multi", {answers:["FAIL", "Reason"]});
   assert.equal(failedQ, false);
   assert.equal(controller.store.getSnapshot().questions.length, 1, "question card must stay mounted on error");
-  const okQ = await controller.answerQuestion("q-multi", ["Teal", "Clarity"]);
+  const okQ = await controller.answerQuestion("q-multi", {answers:["Teal", "  Clarity  "]});
   assert.equal(okQ, true);
+  assert.deepEqual(calls.at(-1).payload.input.answer.answers, ["Teal", "  Clarity  "]);
+  assert.equal(controller.store.getSnapshot().questions.length, 0);
+  await controller.refreshInteractions("sess_fast_B", "hk-b");
+  assert.equal(await controller.answerQuestion("q-multi", {answers:["Expired", "Reason"]}), false);
   assert.equal(controller.store.getSnapshot().questions.length, 0);
 
   // 4. FileRef attachment + outcome_unknown idempotent messageId reuse!
