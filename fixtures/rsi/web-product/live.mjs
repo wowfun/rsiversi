@@ -112,6 +112,12 @@ try {
   });
   assert(fact, 'Selected answer must have a durable fact');
   await answer.getByRole('button', {name:'Helpful',exact:true}).click();
+  const feedbackDialog = page.locator('dialog.rsi-feedback');
+  await feedbackDialog.getByRole('combobox').selectOption('task-result');
+  const feedbackNote = '  Verified the file contents.  ';
+  await feedbackDialog.getByRole('textbox').fill(feedbackNote);
+  await feedbackDialog.locator('button[type="submit"]').click();
+  await feedbackDialog.waitFor({state:'detached'});
   let feedback;
   await waitUntil(async () => {
     const read = await rsiApi(page, protocols.session, 'session', 'message-feedback', 1, 'read',
@@ -120,6 +126,7 @@ try {
     feedback = read.body?.body ?? read.body;
     return feedback?.value?.rating === 'positive';
   }, 'durable positive answer feedback', 5000);
+  assert.deepEqual(feedback.value, {rating:'positive', category:'task-result', note:feedbackNote});
   assert.equal(await answer.getByRole('button', {name:'Helpful',exact:true}).getAttribute('aria-pressed'), 'true');
   await writeFile(join(report,'message-feedback.json'),JSON.stringify({message_seq:fact.seq, feedback}, null, 2));
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));

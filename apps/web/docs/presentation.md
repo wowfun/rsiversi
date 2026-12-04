@@ -36,6 +36,12 @@ when it belongs to a Turn. Copy preserves the answer's Markdown source.
 Earlier message actions appear on hover or keyboard focus. Touch screens and
 the newest message of each role keep their actions visible. Feedback controls
 expose their selected state to assistive technology.
+Opening a rating reads that answer's current saved feedback. The operator
+can submit a rating alone or include a category and an optional note. The
+dialog preserves nonblank notes verbatim. Selecting the displayed rating
+again retracts it. A concurrent edit shows the current result and leaves
+the operator's draft available for review. Switching sessions closes the
+dialog and keeps late replies scoped to their original answer.
 The selected Session's observation controls the Stop button. Refreshing
 recent conversations updates their directories and activity order.
 The conversation opens at its latest fact page. Load earlier messages reads

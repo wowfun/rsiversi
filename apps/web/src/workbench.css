@@ -1126,6 +1126,7 @@ body,
   .rsi-composer, .rsi-entry-user { outline: 1px solid CanvasText; }
 }
 
+.rsi-feedback,
 .rsi-history-search,
 .rsi-workspace-picker {
   color: var(--rsi-text);
@@ -1135,7 +1136,15 @@ body,
   width: min(420px, calc(100vw - 32px));
   padding: 20px;
 }
-.rsi-history-search::backdrop, .rsi-workspace-picker::backdrop { background: #0006; }
+.rsi-history-search::backdrop, .rsi-workspace-picker::backdrop, .rsi-feedback::backdrop { background: #0006; }
+.rsi-feedback { width: min(26rem, calc(100vw - 32px)); max-height: 85dvh; overflow-y: auto; }
+.rsi-feedback form, .rsi-feedback fieldset, .rsi-feedback label { display: grid; gap: 8px; }
+.rsi-feedback fieldset { margin: 0; padding: 0; border: 0; min-width: 0; gap: 16px; }
+.rsi-feedback h2 { margin: 0 0 8px; }
+.rsi-feedback textarea { resize: vertical; }
+.rsi-feedback footer { display: flex; justify-content: flex-end; gap: 8px; }
+.rsi-feedback button[type="submit"] { background: var(--rsi-accent); color: var(--rsi-accent-fg); }
+.rsi-feedback [role="status"]:empty { display: none; }
 .rsi-history-search { width: min(36rem, calc(100vw - 32px)); max-height: 78dvh; overflow: auto; }
 .rsi-history-search :is(header, form, footer) { display: flex; align-items: center; gap: 8px; }
 .rsi-history-search header { justify-content: space-between; margin-bottom: 12px; }

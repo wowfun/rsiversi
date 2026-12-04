@@ -119,6 +119,14 @@ const mockMux = {
   },
   async call(path, req) {
     rpcLog.push({ path, req });
+    if (path.endsWith("/session/message-feedback/1/read")) return { body: window.__E2E__.feedback ?? null };
+    if (path.endsWith("/session/change-message-feedback/1/mutation")) {
+      const current = window.__E2E__.feedback ?? null;
+      if ((current?.version ?? null) !== req.input.if_version) return { body: { status: "conflict", current } };
+      const saved = req.input.value && { version: (current?.version ?? 0) + 1, value: req.input.value };
+      window.__E2E__.feedback = saved;
+      return { body: { status: "saved", current: saved } };
+    }
     if (path.endsWith("/files/tree/1/read")) {
       const entries = req.input.path === "" ? [{ name: "docs", path: "646f6373", kind: "directory" }] :
         req.input.offset ? [{ name: "icon.svg", path: "646f63732f69636f6e2e737667", kind: "file" }] :
@@ -1165,10 +1173,10 @@ https://operator:${password}@example.invalid  `;
 async function checkAnswerActions(page, locale) {
   const source = '**Answer** with [a link](https://example.invalid/)';
   await page.evaluate(source => window.__E2E__.controller.store.setState(state => ({
-    ...state, entries: [
-      { id: 'answer-one', role: 'assistant', text: 'Earlier reply' },
+    ...state, activeSessionId: 'sess_a', activeHeaderKey: 'header-a', entries: [
+      { id: 'answer-one', role: 'assistant', text: 'Earlier reply', factSeq: 2 },
       { id: 'question-two', role: 'user', text: 'Follow-up' },
-      { id: 'answer-two', role: 'assistant', text: source, turnId: 'turn-two' },
+      { id: 'answer-two', role: 'assistant', text: source, turnId: 'turn-two', factSeq: 5 },
     ],
   })), source);
   const old = page.locator('[data-entry-id="answer-one"]');
@@ -1183,10 +1191,18 @@ async function checkAnswerActions(page, locale) {
   assert.equal(await opacity(old), '1');
   const rating = last.getByRole('button', { name: locale === 'en' ? 'Helpful' : '有帮助', exact: true });
   assert.equal(await rating.getAttribute('aria-pressed'), 'false');
-  await rating.focus();
-  await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({
-    ...state, entries: state.entries.map(entry => entry.id === 'answer-two' ? { ...entry, rating: 'positive' } : entry),
-  })));
+  await rating.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('combobox').selectOption('task-result');
+  await dialog.getByRole('textbox').fill('  Reviewed 界  ');
+  if (process.env.RSI_WEB_REPORT) {
+    await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
+    await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `feedback-${locale}-${hover ? 'pointer' : 'touch'}.png`)});
+  }
+  await dialog.locator('button[type="submit"]').click();
+  await dialog.waitFor({state: 'detached'});
+  assert.deepEqual(await page.evaluate(() => window.__E2E__.feedback.value),
+    {rating:'positive', category:'task-result', note:'  Reviewed 界  '});
   assert.equal(await rating.getAttribute('aria-pressed'), 'true');
   assert(await rating.evaluate(button => button === document.activeElement));
   const copy = last.getByRole('button', { name: locale === 'en' ? 'Copy message' : '复制消息' });
@@ -1202,5 +1218,23 @@ async function checkAnswerActions(page, locale) {
     await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
     await page.screenshot({ path: join(process.env.RSI_WEB_REPORT, `answer-actions-${locale}-${hover ? 'pointer' : 'touch'}.png`) });
   }
+  await rating.click();
+  await page.waitForFunction(() => window.__E2E__.feedback === null);
+  assert.equal(await rating.getAttribute('aria-pressed'), 'false');
+  await rating.click();
+  await dialog.getByRole('textbox').fill('Keep this draft');
+  await page.evaluate(() => { window.__E2E__.feedback = {version: 8, value: {rating:'negative'}}; });
+  await dialog.locator('button[type="submit"]').click();
+  await dialog.getByRole('status').getByText(locale === 'en' ? /Needs Work/ : /需改进/).waitFor();
+  assert.equal(await dialog.getByRole('textbox').inputValue(), 'Keep this draft');
+  assert.equal(await page.evaluate(() => window.__E2E__.feedback.version), 8);
+  await dialog.locator('button[type="submit"]').click();
+  await dialog.waitFor({state:'detached'});
+  assert.deepEqual(await page.evaluate(() => window.__E2E__.feedback), {version:9, value:{rating:'positive', note:'Keep this draft'}});
+  await last.getByRole('button', {name:locale === 'en' ? 'Needs Work' : '需改进'}).click();
+  await dialog.getByRole('textbox').fill('Private draft');
+  await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({...state, activeSessionId: 'sess_b'})));
+  await dialog.waitFor({state:'detached'});
+  assert.equal(await page.evaluate(() => window.__E2E__.feedback.value.note), 'Keep this draft');
   await page.locator('textarea[name="prompt"]').focus();
 }

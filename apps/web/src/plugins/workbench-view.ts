@@ -27,6 +27,7 @@ import {
 } from "../models/session-store.ts";
 import { modelRouteKey, parseModelRouteKey } from "../models/setup-store.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
+import { openMessageFeedback } from "./message-feedback.ts";
 import {
   createSessionSurfacesCoordinator,
   renderHistoricalSurfaceEntry,
@@ -1000,15 +1001,16 @@ export function mountWorkbenchApp(
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       actions.append(messageAction("copy", t("message.copy"), () => void bridge.copyText(entry.text)));
-      for (const [rating, glyph, label] of [
-        ["positive", "thumb-up", "feedback.helpful"],
-        ["negative", "thumb-down", "feedback.unhelpful"],
-      ] as const) {
-        const selected = entry.rating === rating;
-        const button = messageAction(glyph, t(label), () =>
-          void controller.setMessageFeedback(entry.effectId ?? entry.id, selected ? null : rating));
-        button.setAttribute("aria-pressed", String(selected));
-        actions.append(button);
+      if (entry.factSeq && controller.store.getSnapshot().activeHeaderKey) {
+        for (const [rating, glyph, label] of [
+          ["positive", "thumb-up", "feedback.helpful"],
+          ["negative", "thumb-down", "feedback.unhelpful"],
+        ] as const) {
+          const selected = entry.rating === rating;
+          const button = messageAction(glyph, t(label), () => openMessageFeedback(root, controller, article, entry, rating));
+          button.setAttribute("aria-pressed", String(selected));
+          actions.append(button);
+        }
       }
 
       const turnId = entry.turnId;
@@ -1744,6 +1746,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       filesPane?.dispose();
       sessionSurfacesView.dispose();
       for (const d of composerSlotDisposers) d();

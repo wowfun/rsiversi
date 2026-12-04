@@ -275,6 +275,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
           },
         };
       }
+      if (path.includes("session/message-feedback")) return {body: null};
       return {};
     },
   };
@@ -347,10 +348,19 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
 
   // 5. MessageFeedback conflict reconciles rating and version from server `current`!
   feedbackOutcomeMode = "conflict";
-  await controller.setMessageFeedback("eff-1", "positive");
+  const answer = controller.store.getSnapshot().entries.find(e => e.effectId === "eff-1");
+  const editor = controller.feedbackFor(answer);
+  assert.equal(await editor.read(), null);
+  const conflict = await editor.change(null, { rating: "positive", category: "task-result", note: "  clear  " });
+  assert.equal(conflict.status, "conflict");
+  assert.deepEqual(calls.findLast(c => c.path.includes("change-message-feedback")).payload.input, {
+    message_seq: answer.factSeq, if_version: null, value: {rating: "positive", category: "task-result", note: "  clear  "},
+  });
   const assistantEntry = controller.store.getSnapshot().entries.find(e => e.effectId === "eff-1");
   assert.equal(assistantEntry?.rating, "negative");
   assert.equal(assistantEntry?.feedbackVersion, 9);
+  await controller.selectSession("another", "other-key");
+  assert.equal(await editor.change(conflict.current, null), null);
 });
 
 test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Output and Result<Reply, Never> workspace review envelopes", async () => {
@@ -517,7 +527,7 @@ test("sanitizeLinkHref blocks javascript: and data: URIs while admitting https: 
   assert.equal(sanitizeLinkHref("mailto:dev@example.com"), "mailto:dev@example.com");
 });
 
-test("compiled ESM workbench modules link cleanly with zero missing exports", async () => {
+test("compiled workbench modules link and the classic spreadsheet worker runs in its own realm", async () => {
   const { mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { dirname, join } = await import("node:path");
@@ -533,6 +543,15 @@ test("compiled ESM workbench modules link cleanly with zero missing exports", as
     }
     for (const [rel] of files) {
       if (!rel.endsWith(".js") || rel === "assets/main.js") continue;
+      if (rel === "assets/preview-sheet.js") {
+        const { runInNewContext } = await import("node:vm");
+        let result;
+        const self = {postMessage: message => { result = message; }};
+        runInNewContext(files.get(rel).toString(), { self, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer });
+        self.onmessage({data: {format: "csv", bytes: new TextEncoder().encode("cell,7")}});
+        assert.equal(result.sheets[0].rows[0][1], "7");
+        continue;
+      }
       const mod = await import(pathToFileURL(join(temp, rel)).href);
       assert.ok(mod && typeof mod === "object", `linked ${rel}`);
     }

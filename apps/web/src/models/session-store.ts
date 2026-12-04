@@ -157,6 +157,19 @@ export interface LoadedWorkspacePluginWire {
   payload: SurfacePayloadWire;
 }
 
+export type FeedbackRating = "positive" | "negative";
+export const feedbackCategories = ["task-result", "instruction-following", "product-interaction",
+  "service-stability", "resource-cost", "security-privacy-permission", "other"] as const;
+export interface AnswerFeedback {
+  rating: FeedbackRating;
+  category?: typeof feedbackCategories[number];
+  note?: string;
+}
+export interface SavedAnswerFeedback {
+  version: number;
+  value: AnswerFeedback;
+}
+
 export interface ConversationEntry {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
@@ -171,7 +184,7 @@ export interface ConversationEntry {
   historicalSurface?: HistoricalSurfaceSummary;
   isError?: boolean;
   streaming?: boolean;
-  rating?: "positive" | "negative" | null;
+  rating?: FeedbackRating;
 }
 
 export interface PendingApprovalItem {
@@ -2039,83 +2052,42 @@ export class WorkbenchController {
     }));
   }
 
-  async setMessageFeedback(
-    effectOrMessageId: string,
-    rating: "positive" | "negative" | null,
-    note?: string,
-  ): Promise<void> {
-    const { activeSessionId, activeHeaderKey, entries } = this.store.getSnapshot();
-    if (!activeSessionId) return;
-    const entry = entries.find(
-      e => e.id === effectOrMessageId || e.effectId === effectOrMessageId,
-    );
-    const messageSeq = entry?.factSeq ?? 1;
-    const ifVersion = entry?.feedbackVersion ?? null;
-    const target = activeHeaderKey
-      ? { session_id: activeSessionId, header_key: activeHeaderKey }
-      : { session_id: activeSessionId };
-
-    const prevRating = entry?.rating ?? null;
-    this.store.setState(s => ({
-      ...s,
-      entries: s.entries.map(e =>
-        e.id === effectOrMessageId || e.effectId === effectOrMessageId ? { ...e, rating } : e,
-      ),
-    }));
-
-    try {
-      const res = await this.mux.call<Record<string, unknown>>(
-        `/api/v2/${SESSION_API}/session/change-message-feedback/1/mutation`,
-        {
-          target,
-          input: {
-            message_seq: messageSeq,
-            if_version: ifVersion,
-            value:
-              rating === null
-                ? null
-                : {
-                    rating,
-                    ...(note && note.trim() ? { note: note.trim() } : {}),
-                  },
-          },
-        },
-      );
-      const outcome = (res?.body ?? res ?? {}) as Record<string, unknown>;
-      const current = (outcome.current ?? null) as {
-        version?: number;
-        value?: { rating?: "positive" | "negative" };
-      } | null;
-      const reconciledRating =
-        outcome.status === "saved" || outcome.status === "conflict"
-          ? (current?.value?.rating ?? null)
-          : rating;
-      const reconciledVersion =
-        typeof current?.version === "number" ? current.version : entry?.feedbackVersion;
-
-      this.store.setState(s => ({
-        ...s,
-        entries: s.entries.map(e =>
-          e.id === effectOrMessageId || e.effectId === effectOrMessageId
-            ? {
-                ...e,
-                rating: reconciledRating,
-                feedbackVersion: reconciledVersion,
-              }
-            : e,
-        ),
-      }));
-    } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        entries: s.entries.map(e =>
-          e.id === effectOrMessageId || e.effectId === effectOrMessageId
-            ? { ...e, rating: prevRating }
-            : e,
-        ),
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
-    }
+  feedbackFor({ id, factSeq }: Pick<ConversationEntry, "id" | "factSeq">) {
+    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+    if (!activeSessionId || !activeHeaderKey || !factSeq) return null;
+    const target = { session_id: activeSessionId, header_key: activeHeaderKey };
+    const selection = this.#selectionSeq;
+    const currentSession = () => this.#selectionSeq === selection
+      && this.store.getSnapshot().activeSessionId === activeSessionId;
+    const publish = (head: SavedAnswerFeedback | null) => {
+      if (!currentSession()) return;
+      this.store.setState(state => {
+        const index = state.entries.findIndex(item => item.id === id);
+        const current = state.entries[index];
+        const rating = head?.value.rating;
+        if (!current || (current.rating === rating && current.feedbackVersion === head?.version)) return state;
+        const entries = state.entries.slice();
+        entries[index] = { ...current, rating, feedbackVersion: head?.version };
+        return { ...state, entries };
+      });
+    };
+    return {
+      currentSession,
+      read: async () => {
+        const { body } = await this.mux.call<{ body: SavedAnswerFeedback | null }>(
+          `/api/v2/${SESSION_API}/session/message-feedback/1/read`, { target, input: factSeq });
+        publish(body);
+        return body;
+      },
+      change: async (observed: SavedAnswerFeedback | null, value: AnswerFeedback | null) => {
+        if (!currentSession()) return null;
+        const { body } = await this.mux.call<{ body: { status: "saved" | "conflict"; current: SavedAnswerFeedback | null } }>(
+          `/api/v2/${SESSION_API}/session/change-message-feedback/1/mutation`,
+          { target, input: { message_seq: factSeq, if_version: observed?.version ?? null, value } });
+        publish(body.current);
+        return body;
+      },
+    };
   }
 
   async completeFileReference(prefix: string): Promise<string[]> {
