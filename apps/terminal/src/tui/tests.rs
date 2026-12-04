@@ -1236,7 +1236,7 @@ async fn pending_menu_waits_for_transient_read_capacity_without_losing_the_draft
     use rsi_agent_store_protocol::{StoreAgentSessionStatus, StoreAgentSubtreeSnapshot};
     let (mut client, handle, runtime, surface) = client().await;
     *handle.inspection.lock().unwrap() = Some(StoreSessionInspection {
-        header: client.state.header.clone(),
+        header: client.state.header.as_ref().clone(),
         durable_fact_seq: 0,
         durable_control_seq: 0,
         pending: Vec::new(),
@@ -1377,7 +1377,7 @@ async fn stop_keeps_draft_and_pending_messages_and_targets_only_displayed_turn()
         StoreAgentSessionStatus, StoreAgentSubtreeSnapshot, StorePendingMessage,
     };
     let (mut client, handle, runtime, surface) = client().await;
-    let header = client.state.header.clone();
+    let header = client.state.header.as_ref().clone();
     let own = MessageId::new("owned").unwrap();
     let other = MessageId::new("foreign").unwrap();
     let pending = [own.clone(), other.clone()]
@@ -1607,7 +1607,7 @@ async fn restoring_a_saved_anchor_reads_its_neighborhood_and_a_separate_live_tai
     let (mut client, handle, runtime, surface) = client().await;
     *handle.history_facts.lock().unwrap() = Some((1..=2000).map(history_fact).collect());
     *handle.inspection.lock().unwrap() = Some(StoreSessionInspection {
-        header: client.state.header.clone(),
+        header: client.state.header.as_ref().clone(),
         durable_fact_seq: 2000,
         durable_control_seq: 0,
         pending: vec![],
@@ -1859,9 +1859,9 @@ async fn scroll_anchors_survive_history_prepend_and_reject_another_session() {
     client.state.transcript.apply_history(&history_fact(1));
     client.scroll(&view, false);
     assert_eq!(client.state.top, expected);
-    let mut header = serde_json::to_value(&client.state.header).unwrap();
+    let mut header = serde_json::to_value(client.state.header.as_ref()).unwrap();
     header["session_id"] = serde_json::json!("another-session");
-    client.state.header = serde_json::from_value(header).unwrap();
+    client.state.header = Arc::new(serde_json::from_value(header).unwrap());
     assert!(!view.belongs_to(&client.state));
     client.state.top = None;
     client.scroll(&view, false);
@@ -2051,7 +2051,7 @@ async fn gated_attachment_keeps_pretransition_input_with_its_original_session() 
         let (mut client, handle, runtime, surface) = client().await;
         client.state.remote = remote;
         let original = client.state.header.clone();
-        let mut wire = serde_json::to_value(&original).unwrap();
+        let mut wire = serde_json::to_value(original.as_ref()).unwrap();
         wire["session_id"] = serde_json::json!("new-attachment");
         let next: SessionHeader = serde_json::from_value(wire).unwrap();
         let (release, admitted) = tokio::sync::oneshot::channel();
@@ -2064,7 +2064,7 @@ async fn gated_attachment_keeps_pretransition_input_with_its_original_session() 
         client.state.editor.insert("before attachment").unwrap();
         assert_eq!(client.state.header.session_id(), original.session_id());
         release.send(()).unwrap();
-        client.switch_session_draft(attachment.await);
+        client.switch_session_draft(Arc::new(attachment.await));
         assert!(client.state.editor.text().is_empty());
         assert_eq!(
             client.drafts[original.session_id()].editor.text(),

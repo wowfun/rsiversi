@@ -215,6 +215,15 @@ async fn fixture() -> (Arc<Remote>, SessionClient, Arc<dyn SessionHandle>) {
 }
 
 #[tokio::test]
+async fn repeated_header_reads_share_the_attached_snapshot() {
+    let (remote, _, handle) = fixture().await;
+    let first = handle.header().await.unwrap();
+    let second = handle.header().await.unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(remote.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn summary_reads_keep_one_cut_and_reject_foreign_or_inconsistent_metadata() {
     let remote = Remote::new();
     let client = SessionClient::new(remote.clone());

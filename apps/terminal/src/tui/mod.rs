@@ -125,7 +125,7 @@ async fn select_workspace(
 
 struct Attachment {
     handle: Arc<dyn SessionHandle>,
-    header: SessionHeader,
+    header: Arc<SessionHeader>,
     inspection: Option<StoreSessionInspection>,
     page: Option<HistoryPage>,
     live_page: Option<HistoryPage>,
@@ -186,7 +186,7 @@ async fn attachment(
 
 async fn attachment_from_header(
     handle: Arc<dyn SessionHandle>,
-    header: SessionHeader,
+    header: Arc<SessionHeader>,
     durable: bool,
     display_seq: Option<u64>,
 ) -> Result<Attachment> {
@@ -451,7 +451,7 @@ struct Client {
 }
 
 impl Client {
-    fn switch_session_draft(&mut self, header: SessionHeader) {
+    fn switch_session_draft(&mut self, header: Arc<SessionHeader>) {
         self.live_claims = rsi_client::LiveInputClaims::default();
         let old = self.state.header.session_id().clone();
         let draft = std::mem::take(&mut self.state.editor);

@@ -131,7 +131,7 @@ async fn preset_failure_preserves_values_and_success_resets_defaults_on_the_same
         Err(SessionError::CommandRevisionConflict { .. })
     ));
     let reconnected = fixture.create("preset").await;
-    assert_eq!(reconnected.header().await.unwrap(), selected.header);
+    assert_eq!(*reconnected.header().await.unwrap(), selected.header);
     assert_eq!(
         reconnected
             .command_status(&invocation.request_id)

@@ -109,7 +109,7 @@ impl DeviceAuthentication for Authentication {
 }
 #[derive(Debug)]
 struct Reads {
-    header: SessionHeader,
+    header: Arc<SessionHeader>,
     available: AtomicBool,
     calls: AtomicUsize,
     active: Arc<AtomicUsize>,
@@ -143,7 +143,7 @@ impl SessionReads for Reads {
         }
         self.active.fetch_add(1, Ordering::SeqCst);
         Ok(SessionReadLease::new(
-            self.header.clone(),
+            Arc::clone(&self.header),
             self.retiring.child_token(),
             Activity(self.active.clone()),
             self.lifecycle.attach()?.read()?,
@@ -257,7 +257,7 @@ impl Harness {
         )
         .unwrap();
         let reads = Arc::new(Reads {
-            header,
+            header: Arc::new(header),
             available: AtomicBool::new(true),
             calls: AtomicUsize::new(0),
             active: Arc::new(AtomicUsize::new(0)),

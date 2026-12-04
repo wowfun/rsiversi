@@ -67,7 +67,7 @@ fn sample_declarative(id: &str, title: &str) -> MountSurfaceRequest {
 #[derive(Debug)]
 struct StubSessionReads {
     allowed_devices: Mutex<BTreeSet<DeviceId>>,
-    headers: Mutex<BTreeMap<SessionId, (String, SessionHeader, Arc<SessionLifecycle>)>>,
+    headers: Mutex<BTreeMap<SessionId, (String, Arc<SessionHeader>, Arc<SessionLifecycle>)>>,
 }
 
 impl StubSessionReads {
@@ -102,7 +102,7 @@ impl StubSessionReads {
         let gate = Arc::new(SessionLifecycle::default());
         self.headers.lock().unwrap().insert(
             session_id.clone(),
-            (header_key.into(), header, gate.clone()),
+            (header_key.into(), Arc::new(header), gate.clone()),
         );
         gate
     }
@@ -130,7 +130,7 @@ impl SessionReads for StubSessionReads {
         let activity = gate.attach()?.read()?;
         let retiring = activity.retiring().child_token();
         Ok(SessionReadLease::new(
-            header.clone(),
+            Arc::clone(header),
             retiring,
             (),
             activity,

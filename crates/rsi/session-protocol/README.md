@@ -442,7 +442,9 @@ for a read. The cache remains independent of durable Session history.
 
 `SessionReadContract` is a trusted server-side Local capability for finite
 workspace reads. It checks a `SessionTarget` against the actual current Header
-and returns a non-cloneable `SessionReadLease`. Admission receives the actual
+and returns a non-cloneable `SessionReadLease`. Handles and finite leases
+share their immutable published Header snapshot. Draft edits produce a new
+snapshot for subsequent reads. Admission receives the actual
 trusted ingress `CallOrigin` and checks its current execution-location access;
 the target and fingerprint never substitute for the caller. That lease keeps an unpublished
 draft active only for the admitted read and exposes the Session service's

@@ -682,7 +682,7 @@ async fn fresh_reads_reconcile_competing_publications_without_submitting() {
                     if conflicting {
                         assert!(matches!(result, Err(SessionError::NotFound(_))));
                     } else {
-                        assert_eq!(result.unwrap(), durable);
+                        assert_eq!(*result.unwrap(), durable);
                     }
                 }
                 "history" => {
@@ -695,7 +695,7 @@ async fn fresh_reads_reconcile_competing_publications_without_submitting() {
                 }
                 "attach" => {
                     assert_eq!(
-                        service
+                        *service
                             .attach(draft.session_id())
                             .await
                             .unwrap()
@@ -719,7 +719,7 @@ async fn fresh_reads_reconcile_competing_publications_without_submitting() {
                 ));
             }
             let attached = service.attach(draft.session_id()).await.unwrap();
-            assert_eq!(attached.header().await.unwrap(), durable);
+            assert_eq!(*attached.header().await.unwrap(), durable);
             assert_eq!(
                 attached
                     .history_before(None, 128)
@@ -843,7 +843,7 @@ async fn workspace_read_lease_holds_actual_draft_only_until_finite_read_ends() {
         .acquire(rsi_api_protocol::CallOrigin::Local, &target)
         .await
         .unwrap();
-    assert_eq!(read.header(), &header);
+    assert_eq!(read.header(), header.as_ref());
     tokio::time::advance(std::time::Duration::from_mins(61)).await;
     tokio::task::yield_now().await;
     assert!(

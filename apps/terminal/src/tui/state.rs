@@ -4,6 +4,7 @@ use super::{
 };
 use rsi_agent_session_protocol::{AgentPresetId, SessionHeader, SessionId};
 use rsi_ai_protocol::ModelRef;
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub(super) enum Action {
@@ -171,7 +172,7 @@ pub(super) struct State {
     pub(super) ui_edit: Option<super::ui::Edit>,
     pub(super) queue_edit: Option<super::queue::Edit>,
     pub(super) view_revision: u64,
-    pub(super) header: SessionHeader,
+    pub(super) header: Arc<SessionHeader>,
     pub(super) workspace_label: String,
     pub(super) transcript: Transcript,
     pub(super) editor: Editor,
@@ -263,7 +264,7 @@ impl State {
         self.detail_previous = None;
         self.detail_actions = None;
     }
-    pub(super) fn new(header: SessionHeader, remote: bool) -> Self {
+    pub(super) fn new(header: Arc<SessionHeader>, remote: bool) -> Self {
         Self {
             markdown: true,
             activity: None,

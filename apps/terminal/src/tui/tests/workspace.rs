@@ -138,7 +138,8 @@ async fn new_with_explicit_preset_stays_on_the_attached_ssh_target() {
         AgentPresetId::new("standard").unwrap(),
         header.settings().clone(),
     )
-    .unwrap();
+    .unwrap()
+    .into();
     *handle.draft_header.lock().unwrap() = Some(client.state.header.clone());
     client.workspace = registry.clone();
     for (command, expected) in [("/new", None), ("/new standard", Some("standard"))] {

@@ -377,7 +377,8 @@ async fn cancelled_terminal_keeps_its_finish_line_under_renderer_backpressure() 
 #[derive(Debug, Default)]
 pub(crate) struct UnknownThenAcceptedHandle {
     pub(crate) created: std::sync::Mutex<Vec<CreateSession>>,
-    pub(crate) draft_header: std::sync::Mutex<Option<rsi_agent_session_protocol::SessionHeader>>,
+    pub(crate) draft_header:
+        std::sync::Mutex<Option<Arc<rsi_agent_session_protocol::SessionHeader>>>,
     pub(crate) approvals: std::sync::Mutex<Vec<rsi_approval_protocol::ApprovalRequest>>,
     pub(crate) approval_answers: std::sync::atomic::AtomicUsize,
     pub(crate) approval_failure: std::sync::atomic::AtomicBool,
@@ -591,8 +592,9 @@ impl SessionHandle for UnknownThenAcceptedHandle {
                 .draft_header
                 .lock()
                 .unwrap()
-                .clone()
-                .expect("fixture draft"),
+                .as_deref()
+                .expect("fixture draft")
+                .clone(),
             revision: 0,
             command_inputs: Vec::new(),
         })
@@ -753,7 +755,7 @@ impl SessionHandle for UnknownThenAcceptedHandle {
 
     async fn header(
         &self,
-    ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::SessionHeader> {
+    ) -> rsi_session_protocol::Result<Arc<rsi_agent_session_protocol::SessionHeader>> {
         use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings, SessionHeader};
         if let Some(header) = self.draft_header.lock().unwrap().as_ref() {
             return Ok(header.clone());
@@ -776,7 +778,8 @@ impl SessionHandle for UnknownThenAcceptedHandle {
             )
             .unwrap(),
         )
-        .unwrap())
+        .unwrap()
+        .into())
     }
 
     async fn submit(

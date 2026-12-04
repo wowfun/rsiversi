@@ -54,7 +54,7 @@ impl SessionTarget {
 
 /// Finite read binding retaining the actual unpublished draft activity owner.
 pub struct SessionReadLease {
-    header: SessionHeader,
+    header: Arc<SessionHeader>,
     fence: SessionReadFence,
     _activity: Box<dyn Send + Sync>,
     lifecycle: crate::SessionLifecycleActivity,
@@ -69,7 +69,7 @@ impl fmt::Debug for SessionReadLease {
 impl SessionReadLease {
     /// Construct from an already validated Header and its provider-owned activity.
     pub fn new(
-        header: SessionHeader,
+        header: Arc<SessionHeader>,
         retiring: CancellationToken,
         activity: impl Send + Sync + 'static,
         lifecycle: crate::SessionLifecycleActivity,
@@ -148,7 +148,7 @@ mod tests {
         .unwrap();
         let gate = Arc::new(crate::SessionLifecycle::default());
         let lease = SessionReadLease::new(
-            header,
+            Arc::new(header),
             CancellationToken::new(),
             (),
             gate.attach().unwrap().read().unwrap(),

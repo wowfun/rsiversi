@@ -25,7 +25,7 @@ evidence can be selected. Source growth does not change an already frozen CAS
 envelope. A source identity or original-text mismatch rejects capture.
 Suffix, selected native and observed captures consume a non-serializable capture context
 issued by the product after independently admitting source reading and target
-mutation. It binds complete source coordinates and identity, receiving Header and
+mutation. It binds complete source coordinates and identity, the shared receiving Header and
 both admission lifetimes. This owner verifies that binding and source integrity;
 admission remains current before reading and before and after CAS publication.
 Host grant policy stays with the product. Protected sources and targets cannot

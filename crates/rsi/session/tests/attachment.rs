@@ -1969,7 +1969,9 @@ async fn attach_and_history_need_only_the_durable_store() {
     assert_eq!(read.header(), &header);
     drop(read);
     let handle = application.attach(&session_id).await.unwrap();
-    assert_eq!(handle.header().await.unwrap(), header);
+    let snapshot = handle.header().await.unwrap();
+    assert_eq!(*snapshot, header);
+    assert!(Arc::ptr_eq(&snapshot, &handle.header().await.unwrap()));
     assert_eq!(
         handle.history_before(None, 8).await.unwrap().facts,
         [accepted]

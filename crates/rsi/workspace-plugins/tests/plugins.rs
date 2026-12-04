@@ -225,7 +225,7 @@ impl WorkspaceIngress for StubWorkspaceIngress {
 
 #[derive(Debug)]
 struct StubSessionReads {
-    headers: Mutex<BTreeMap<SessionId, (String, SessionHeader, Arc<SessionLifecycle>)>>,
+    headers: Mutex<BTreeMap<SessionId, (String, Arc<SessionHeader>, Arc<SessionLifecycle>)>>,
 }
 
 impl StubSessionReads {
@@ -255,7 +255,7 @@ impl StubSessionReads {
             session_id.clone(),
             (
                 header_key.into(),
-                header,
+                Arc::new(header),
                 Arc::new(SessionLifecycle::default()),
             ),
         );
@@ -278,7 +278,7 @@ impl SessionReads for StubSessionReads {
         }
         let activity = gate.attach()?.read()?;
         Ok(SessionReadLease::new(
-            header.clone(),
+            Arc::clone(header),
             CancellationToken::new(),
             (),
             activity,

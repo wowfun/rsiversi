@@ -395,7 +395,7 @@ mod tests {
                 sessions: vec![rsi_session_protocol::SessionSummary {
                     working_directory: None,
                     last_activity_ms: header.created_at_ms(),
-                    header,
+                    header: Arc::unwrap_or_clone(header),
                     durable_fact_seq: 0,
                     durable_control_seq: 0,
                 }],

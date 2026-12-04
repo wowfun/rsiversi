@@ -42,7 +42,7 @@ impl rsi_session_protocol::SessionReads for LocalSessionService {
         let retiring_task = retiring.clone();
         drop(self.execution.spawn(async move {tokio::select!{()=retiring_task.cancelled()=>{},()=owner_retiring.cancelled()=>retiring_task.cancel(),()=session_retiring.cancelled()=>retiring_task.cancel()}}));
         Ok(rsi_session_protocol::SessionReadLease::new(
-            (*header).clone(),
+            header,
             retiring,
             (activity, admission),
             lifecycle,

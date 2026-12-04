@@ -1000,7 +1000,7 @@ mod tests {
         });
         let header = handle.header().await.unwrap();
         let snapshot = rsi_agent_store_protocol::StoreSessionInspection {
-            header: header.clone(),
+            header: header.as_ref().clone(),
             durable_fact_seq: 4,
             durable_control_seq: 3,
             pending: Vec::new(),

@@ -7,7 +7,7 @@ use std::any::Any;
 pub struct CaptureContext {
     source: ReferenceSource,
     coordinates: ExecutionCoordinates,
-    target: SessionHeader,
+    target: Arc<SessionHeader>,
     _retained: Box<dyn Any + Send + Sync>,
     current: Box<dyn Fn() -> bool + Send + Sync>,
 }
@@ -25,12 +25,12 @@ impl CaptureContext {
     pub fn new<T: Send + Sync + 'static>(
         source: ReferenceSource,
         coordinates: ExecutionCoordinates,
-        target: SessionHeader,
+        target: impl Into<Arc<SessionHeader>>,
         retained: T,
         current: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<Self> {
         source.validate().map_err(invalid)?;
-        target.validate().map_err(invalid)?;
+        let target = target.into();
         if target.protection().is_some() {
             return Err(invalid("protected reference target"));
         }

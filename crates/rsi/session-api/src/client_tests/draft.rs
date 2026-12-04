@@ -12,7 +12,7 @@ async fn workspace_open_uses_the_chosen_identity_without_a_second_attachment() {
     };
     remote.reply(&chosen);
     let handle = client.open_workspace(request.clone()).await.unwrap();
-    assert_eq!(handle.header().await.unwrap(), chosen);
+    assert_eq!(*handle.header().await.unwrap(), chosen);
     assert_eq!(
         remote.requests.lock().unwrap().as_slice(),
         &[(Operation::WorkspaceConversation.spec(), json!(request))]
@@ -250,7 +250,7 @@ async fn selection_updates_one_atomic_binding_and_already_open_streams_keep_the_
         handle.select_preset(select("other", 3)).await.unwrap(),
         selected
     );
-    assert_eq!(handle.header().await.unwrap(), selected.header);
+    assert_eq!(*handle.header().await.unwrap(), selected.header);
     assert!(stream.next().await.unwrap().unwrap().approvals().is_empty());
     assert!(stream.next().await.unwrap().is_err());
     remote.reply(&envelope_at(
@@ -279,7 +279,7 @@ async fn selection_rejects_changed_immutable_fields_wrong_revision_and_wrong_err
             handle.select_preset(select("other", 3)).await,
             Err(SessionError::Api(ApiError::OutcomeUnknown))
         ));
-        assert_eq!(handle.header().await.unwrap(), header());
+        assert_eq!(*handle.header().await.unwrap(), header());
     }
     let mut changed = serde_json::to_value(view("other", 4)).unwrap();
     changed["header"]["canonical_cwd"] = json!("/foreign");
@@ -320,7 +320,7 @@ async fn create_retry_correlates_original_input_while_returning_the_current_sele
         draft: selected.clone(),
     });
     let handle = client.create(request.clone()).await.unwrap();
-    assert_eq!(handle.header().await.unwrap(), selected.header);
+    assert_eq!(*handle.header().await.unwrap(), selected.header);
     let stale = SessionDraftView {
         header: selected.header.clone(),
         revision: 1,

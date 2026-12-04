@@ -182,7 +182,7 @@ impl SessionHandle for Handle {
     }
     async fn header(
         &self,
-    ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::SessionHeader> {
+    ) -> rsi_session_protocol::Result<Arc<rsi_agent_session_protocol::SessionHeader>> {
         missing()
     }
     async fn submit(&self, request: SubmitInput) -> rsi_session_protocol::Result<MessageReceipt> {

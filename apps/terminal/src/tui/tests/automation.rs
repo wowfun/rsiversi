@@ -152,9 +152,11 @@ async fn protected_queue_has_read_access_without_mutation_or_editor_controls() {
     client.state.header = client
         .state
         .header
+        .as_ref()
         .clone()
         .with_protection(SessionProtectionScope::new("fixture", "readonly").unwrap())
-        .unwrap();
+        .unwrap()
+        .into();
     let message = AgentMessage {
         message_id: MessageId::new("queued-protected").unwrap(),
         source: AgentMessageSource::Human { attribution: None },
@@ -225,11 +227,13 @@ async fn protected_question_draft_remains_local_without_dispatch() {
     client.state.header = client
         .state
         .header
+        .as_ref()
         .clone()
         .with_protection(
             rsi_agent_session_protocol::SessionProtectionScope::new("fixture", "readonly").unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .into();
     let request = rsi_user_questions_protocol::QuestionRequest {
         review: None,
         id: "question".into(),

@@ -1015,8 +1015,8 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         message_id: &MessageId,
         accepted_control_seq: u64,
     ) -> Result<AgentMessage>;
-    /// Reads the immutable candidate or durable Header.
-    async fn header(&self) -> Result<SessionHeader>;
+    /// Retains the immutable candidate or durable Header snapshot at admission.
+    async fn header(&self) -> Result<Arc<SessionHeader>>;
     /// Accepts one multimodal message and waits for durable mailbox acceptance.
     /// `NextStep` publishes held context without waking execution.
     async fn submit(&self, request: SubmitInput) -> Result<MessageReceipt>;

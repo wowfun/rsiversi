@@ -191,7 +191,7 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
     assert_eq!(read.header(), &headers[1]);
     drop(read);
     let handle = scoped.attach(remote).await.unwrap();
-    assert_eq!(handle.header().await.unwrap(), headers[1]);
+    assert_eq!(*handle.header().await.unwrap(), headers[1]);
     let attempted_override = SubmitInput {
         origin: rsi_session_protocol::SubmissionOrigin::User,
         attribution: None,

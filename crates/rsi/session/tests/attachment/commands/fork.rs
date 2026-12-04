@@ -192,7 +192,7 @@ async fn manual_draft_retries_rebinds_captured_state_and_publishes_only_with_inp
     );
     assert_eq!(
         fixture.store.header(&request.session_id).await.unwrap(),
-        header
+        *header
     );
     assert_eq!(
         fixture.store.read_watermarks(&source_id).await.unwrap(),

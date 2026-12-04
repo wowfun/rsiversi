@@ -278,7 +278,7 @@ fn root_operations(
             let scratch = attach_scratch.clone();
             async move {
                 let reservation = scratch.reserve(Operation::Attach).await?;
-                let result: rsi_session_protocol::Result<SessionHeader> =
+                let result: rsi_session_protocol::Result<Arc<SessionHeader>> =
                     async { service.attach(&request.session_id).await?.header().await }.await;
                 admitted(result, reservation)
             }

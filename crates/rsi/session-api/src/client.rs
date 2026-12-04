@@ -952,8 +952,8 @@ impl SessionHandle for Handle {
     {
         self.checked_command_status(request_id).await
     }
-    async fn header(&self) -> rsi_session_protocol::Result<SessionHeader> {
-        Ok(self.binding().header.as_ref().clone())
+    async fn header(&self) -> rsi_session_protocol::Result<Arc<SessionHeader>> {
+        Ok(Arc::clone(&self.binding().header))
     }
     async fn read_message(
         &self,

@@ -1621,7 +1621,7 @@ impl SessionHandle for LocalSessionHandle {
                 },
             },
             source_coordinates.clone(),
-            (*header).clone(),
+            header,
             (source_admission, admission, activity),
             move || {
                 !stopped.is_cancelled()
@@ -2270,11 +2270,11 @@ impl SessionHandle for LocalSessionHandle {
         Err(SessionError::NotFound("exact message acceptance".into()))
     }
 
-    async fn header(&self) -> Result<SessionHeader> {
+    async fn header(&self) -> Result<Arc<SessionHeader>> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
         self.reconcile_fresh_read().await?;
-        self.header_snapshot().await.map(|header| (*header).clone())
+        self.header_snapshot().await
     }
 
     async fn submit(&self, request: SubmitInput) -> Result<MessageReceipt> {
