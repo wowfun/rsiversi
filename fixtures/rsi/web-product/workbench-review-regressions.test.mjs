@@ -1230,8 +1230,23 @@ window.__E2E__ = {
     await checkPlugins(page, locale, false);
 
     // 5. R11: Composer scope `session` vs `default`
+    const previousDescriptionCount = await page.evaluate(() =>
+      window.__E2E__.rpcLog.filter(c => c.path.includes('models/describe/1')).length);
+    assert.equal(await page.locator('[data-action="model-options"]').textContent(),
+      locale === 'zh-CN' ? '选择模型' : 'Choose model');
     await page.locator('[data-action="model-options"]').click();
+    assert.equal(await page.locator('.rsi-model-menu [role=status]').innerText(), 'offline');
+    assert.equal(await page.locator('select[data-action="select-effort"]').isHidden(), true);
+    assert.equal(await page.locator('select[data-action="select-model"]').inputValue(), '');
+    assert.equal(await page.evaluate(() =>
+      window.__E2E__.rpcLog.filter(c => c.path.includes('models/describe/1')).length), previousDescriptionCount);
+    await page.locator('select[data-action="select-model-scope"]').selectOption('turn');
+    await page.locator('select[data-action="select-model"]').selectOption({label:'lab / vendor/chat:v1'});
+    assert.equal(await page.locator('[data-action="model-options"]').textContent(), 'vendor/chat:v1');
+    assert.equal(await page.locator('.rsi-model-menu [role=status]').isHidden(), true);
+    await page.locator('select[data-action="select-effort"]').waitFor({state:'visible'});
     await page.locator('select[data-action="select-model-scope"]').selectOption('session');
+    assert.equal(await page.locator('.rsi-model-menu [role=status]').innerText(), 'offline');
     await page.locator('select[data-action="select-model"]').selectOption({label:'lab / vendor/chat:v1'});
     await page.waitForFunction(() =>
       window.__E2E__.rpcLog.some(c => c.path.includes('session/select-model/1')),
@@ -1256,6 +1271,23 @@ window.__E2E__ = {
 
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('.rsi-model-menu').isVisible(), false);
+
+    const catalog = await page.evaluate(() => window.__E2E__.controller.setup.store.getSnapshot().configuredModels);
+    await page.evaluate(() => {
+      window.__E2E__.controller.setup.store.setState(s => ({...s, configuredModels:[], allowed:false}));
+    });
+    const trigger = page.locator('[data-action="model-options"]');
+    await trigger.click();
+    const menu = page.locator('.rsi-model-menu:popover-open');
+    assert.equal(await menu.getByRole('status').textContent(), 'offline');
+    assert.equal(await menu.getByRole('button').count(), 0);
+    assert.equal(await menu.getByRole('combobox').count(), 0);
+    await page.evaluate(() => window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:true})));
+    await menu.getByRole('button', {name:locale === 'en' ? 'Set up model' : '配置模型'}).click();
+    assert.equal(await page.locator('.rsi-modal-backdrop').isVisible(), true);
+    await page.keyboard.press('Escape');
+    await trigger.evaluate(button => { if (document.activeElement !== button) throw Error('model picker lost focus'); });
+    await page.evaluate(rows => window.__E2E__.controller.setup.store.setState(s => ({...s, configuredModels:rows})), catalog);
 
     // 6. R9: Visible Export button streams > 32 MiB (33 MiB) via showSaveFilePicker and aborts sink on SHA mismatch!
     await page.evaluate(() => {

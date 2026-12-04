@@ -272,8 +272,12 @@ The composer reads selectable models, defaults and configuration access at start
 Model enumeration follows the Host's exclusive cursor through its final page.
 Only the most recent catalog refresh publishes choices. Descriptions completed
 against a replaced catalog cannot supply reasoning efforts for the new one.
-The composer shows the selected model while closed. Its option elements exist
-only while the model menu is open.
+The composer shows the selected model while closed. When the Session reports
+its selection unavailable, the trigger invites the user to choose a model.
+Opening it explains the Host's reason and offers the current catalog choices.
+The stored selection is preserved until a replacement is chosen. A single-Turn
+override shows its own route and efforts. Option elements exist only while
+the model menu is open.
 Opening Models & Access reads provider deployments and credential status.
 The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash

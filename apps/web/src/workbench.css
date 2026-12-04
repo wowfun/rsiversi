@@ -991,6 +991,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-model-menu label + label { margin-top: 8px; }
 .rsi-model-menu label:has([hidden]) { display: none; }
 .rsi-model-menu select { width: 100%; }
+.rsi-model-menu [role="status"] { overflow-wrap: anywhere; }
 
 .rsi-input:focus-visible,
 .rsi-composer-icon:focus-visible,

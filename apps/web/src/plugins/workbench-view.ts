@@ -94,7 +94,7 @@ export function mountWorkbenchApp(
   const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440);
   const shortcuts = new ShortcutRegistry();
 
-  let settingsOpener: "configure-models" | "open-settings" = "open-settings";
+  let settingsOpener: "configure-models" | "model-options" | "open-settings" = "open-settings";
   let modelScope: "session" | "turn" | "default" = "session";
 
   const shell = doc.createElement("div");
@@ -247,6 +247,10 @@ export function mountWorkbenchApp(
   const modelMenu = doc.createElement("div");
   modelMenu.className = "rsi-model-menu";
   modelMenu.popover = "auto";
+  const modelStatus = doc.createElement("p");
+  modelStatus.className = "rsi-muted-note";
+  modelStatus.setAttribute("role", "status");
+  modelMenu.append(modelStatus);
   const modelButton = doc.createElement("button");
   modelButton.type = "button";
   modelButton.className = "rsi-btn-ghost rsi-model-trigger";
@@ -262,8 +266,8 @@ export function mountWorkbenchApp(
 
   const configureModelBtn = doc.createElement("button");
   configureModelBtn.type = "button";
-  configureModelBtn.className = "rsi-btn-ghost rsi-model-trigger";
-  configureModelBtn.dataset.action = "configure-models";
+  configureModelBtn.className = "rsi-btn-ghost";
+  modelMenu.append(configureModelBtn);
 
   const applyComposerModelChange = () => {
     const model = selectedModel(modelSelect);
@@ -403,7 +407,7 @@ export function mountWorkbenchApp(
   sendBtn.append(icon(doc, "arrow-up"));
   sendBtn.dataset.action = "send-prompt";
 
-  rightComposerActions.append(modelButton, modelMenu, configureModelBtn, stopBtn, sendBtn);
+  rightComposerActions.append(modelButton, modelMenu, stopBtn, sendBtn);
   composerControls.append(leftComposerActions, rightComposerActions);
   composerForm.append(attachmentStrip, autocompleteBox, promptInput, composerControls);
   const conversationBody = doc.createElement("div");
@@ -527,8 +531,14 @@ export function mountWorkbenchApp(
     else pluginArea.querySelector<HTMLElement>("h1")?.focus();
   });
 
-  configureModelBtn.addEventListener("click", () => {
+  modelButton.addEventListener("click", () => {
+    if (modelButton.popoverTargetElement) return;
     settingsOpener = "configure-models";
+    settingsDialog.open("models", true);
+  });
+  configureModelBtn.addEventListener("click", () => {
+    modelMenu.hidePopover();
+    settingsOpener = "model-options";
     settingsDialog.open("models", true);
   });
 
@@ -956,18 +966,25 @@ export function mountWorkbenchApp(
             reasoning_effort: setupSnap.defaultReasoningEffort,
           }
         : null);
-    const activeRouteKey = effectiveSelection ? modelRouteKey(effectiveSelection.model) : "";
-
-    modelButton.hidden = configuredModels.length === 0;
-    if (configuredModels.length === 0) {
+    const unavailable = state.turnModelOverride ? null : state.sessionModelUnavailableReason;
+    const activeRouteKey = unavailable === null && effectiveSelection ? modelRouteKey(effectiveSelection.model) : "";
+    const empty = configuredModels.length === 0;
+    if (empty && unavailable === null && setupSnap.allowed) {
       if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
-      configureModelBtn.hidden = false;
-      configureModelBtn.textContent = t("composer.model.configure");
+      modelButton.popoverTargetElement = null;
+      modelButton.dataset.action = "configure-models";
+      modelButton.textContent = modelButton.title = t("composer.model.configure");
     } else {
-      modelButton.textContent = effectiveSelection?.model.model ?? t("composer.model.label");
-      modelButton.title = activeRouteKey || t("composer.model.label");
-      configureModelBtn.hidden = true;
+      modelButton.popoverTargetElement = modelMenu;
+      modelButton.dataset.action = "model-options";
+      modelButton.textContent = unavailable === null && effectiveSelection ? effectiveSelection.model.model : t("composer.model.choose");
+      modelButton.title = activeRouteKey || t("composer.model.choose");
       if (!open) return;
+      modelStatus.textContent = unavailable ?? (empty ? t("composer.model.empty") : "");
+      modelStatus.hidden = !modelStatus.textContent;
+      configureModelBtn.hidden = !empty || !setupSnap.allowed;
+      configureModelBtn.textContent = t("composer.model.configure");
+      modelSelect.hidden = empty;
       modelFields[0]!.textContent = t("composer.model.label");
       modelFields[1]!.textContent = t("composer.effort.label");
       modelFields[2]!.textContent = t("composer.scope.label");
@@ -979,17 +996,19 @@ export function mountWorkbenchApp(
       extraModelOption?.remove();
       extraModelOption = undefined;
       if (modelSelect.value !== activeRouteKey) modelSelect.value = activeRouteKey;
-      if (modelSelect.selectedIndex < 0) {
-        extraModelOption = effectiveSelection ? modelOption(doc, effectiveSelection.model) : doc.createElement("option");
-        extraModelOption.value = activeRouteKey;
-        extraModelOption.textContent = effectiveSelection ? activeRouteKey + " (!)" : t("composer.model.empty");
+      if (!empty && modelSelect.selectedIndex < 0) {
+        extraModelOption = doc.createElement("option");
+        extraModelOption.value = "";
+        extraModelOption.disabled = true;
+        extraModelOption.textContent = t("composer.model.choose");
         modelSelect.prepend(extraModelOption);
         extraModelOption.selected = true;
       }
 
-      const desc = controller.setup.cachedDescription(activeRouteKey);
-      if (effectiveSelection?.model && !desc) {
-        void controller.setup.describeModel(effectiveSelection.model);
+      const route = selectedModel(modelSelect);
+      const desc = route ? controller.setup.cachedDescription(activeRouteKey) : null;
+      if (route && !desc) {
+        void controller.setup.describeModel(route);
       }
       const supportedEfforts = desc?.profile?.reasoning_efforts?.supported ?? [];
 
@@ -1020,7 +1039,7 @@ export function mountWorkbenchApp(
         modelScope = "turn";
       }
       scopeSelect.replaceChildren();
-      scopeSelect.hidden = !state.activeSessionId;
+      scopeSelect.hidden = empty || !state.activeSessionId;
       const scopeChoices: Array<["session" | "turn" | "default", string]> = [
         ["session", "composer.scope.session"],
         ["turn", "composer.scope.turn"],
@@ -1666,6 +1685,7 @@ export function mountWorkbenchApp(
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) stopBtn.hidden = !next.activeSessionRunning;
     if (next.sandboxMode !== prevModel.sandboxMode) sandboxSelect.value = next.sandboxMode;
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
+        next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
         next.turnModelOverride !== prevModel.turnModelOverride) {
       if (!next.turnModelOverride && prevModel.turnModelOverride && modelScope === "turn") modelScope = "session";
       renderModelOptions();
