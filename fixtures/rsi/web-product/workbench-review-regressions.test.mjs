@@ -319,6 +319,8 @@ const mockMux = {
         models: [
           { deployment: "deepseek-prod", model: "deepseek-reasoner" },
           { deployment: "deepseek-prod", model: "deepseek-chat" },
+          { deployment: "lab", model: "vendor/chat:v1" },
+          { deployment: "lab/vendor", model: "chat:v1" },
         ],
         has_more: false,
       };
@@ -1220,10 +1222,12 @@ window.__E2E__ = {
     // 5. R11: Composer scope `session` vs `default`
     await page.locator('[data-action="model-options"]').click();
     await page.locator('select[data-action="select-model-scope"]').selectOption('session');
-    await page.locator('select[data-action="select-model"]').selectOption('deepseek-prod/deepseek-chat');
+    await page.locator('select[data-action="select-model"]').selectOption({label:'lab / vendor/chat:v1'});
     await page.waitForFunction(() =>
       window.__E2E__.rpcLog.some(c => c.path.includes('session/select-model/1')),
     );
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
+      c.path.includes('session/select-model/1')).req.input.selection.model), {deployment:'lab',model:'vendor/chat:v1'});
     assert.equal(
       await page.evaluate(
         () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/1')).length,
@@ -1233,10 +1237,12 @@ window.__E2E__ = {
     );
 
     await page.locator('select[data-action="select-model-scope"]').selectOption('default');
-    await page.locator('select[data-action="select-model"]').selectOption('deepseek-prod/deepseek-reasoner');
+    await page.locator('select[data-action="select-model"]').selectOption({label:'lab/vendor / chat:v1'});
     await page.waitForFunction(() =>
       window.__E2E__.rpcLog.some(c => c.path.includes('settings/set_fields/1')),
     );
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
+      c.path.includes('settings/set_fields/1')).req.fields.default_model), {deployment:'lab/vendor',model:'chat:v1'});
 
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('.rsi-model-menu').isVisible(), false);

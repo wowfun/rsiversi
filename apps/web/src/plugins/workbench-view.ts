@@ -34,7 +34,8 @@ import {
   type SandboxMode,
   type WorkspaceItem,
 } from "../models/session-store.ts";
-import { modelRouteKey, parseModelRouteKey } from "../models/setup-store.ts";
+import { modelRouteKey } from "../models/setup-store.ts";
+import { modelOption, selectedModel } from "./model-option.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown } from "./markdown.ts";
 import { openMessageFeedback } from "./message-feedback.ts";
 import {
@@ -267,16 +268,16 @@ export function mountWorkbenchApp(
   configureModelBtn.dataset.action = "configure-models";
 
   const applyComposerModelChange = () => {
-    const parsed = parseModelRouteKey(modelSelect.value);
-    if (!parsed) return;
+    const model = selectedModel(modelSelect);
+    if (!model) return;
     const effort = effortSelect.value || null;
     const activeSessionId = controller.store.getSnapshot().activeSessionId;
     const effectiveScope = !activeSessionId ? "default" : modelScope;
     if (effectiveScope === "turn") {
-      controller.setTurnModelOverride({ model: parsed, reasoning_effort: effort });
+      controller.setTurnModelOverride({ model, reasoning_effort: effort });
     } else if (effectiveScope === "default") {
       controller.setTurnModelOverride(null);
-      void controller.setup.setDefaultConversationModel(parsed, effort).then(ok => {
+      void controller.setup.setDefaultConversationModel(model, effort).then(ok => {
         if (!ok && controller.setup.store.getSnapshot().lastDiagnostic) {
           controller.store.setState(s => ({
             ...s,
@@ -286,7 +287,7 @@ export function mountWorkbenchApp(
       });
     } else {
       controller.setTurnModelOverride(null);
-      void controller.selectSessionModel({ model: parsed, reasoning_effort: effort });
+      void controller.selectSessionModel({ model, reasoning_effort: effort });
     }
   };
 
@@ -966,7 +967,7 @@ export function mountWorkbenchApp(
       modelSelect.hidden = false;
       modelSelect.replaceChildren();
 
-      const seenKeys = new Set<string>();
+      let hasSelection = false;
       if (!activeRouteKey) {
         const placeholderOpt = doc.createElement("option");
         placeholderOpt.value = "";
@@ -975,18 +976,14 @@ export function mountWorkbenchApp(
         modelSelect.appendChild(placeholderOpt);
       }
       for (const route of configuredModels) {
-        const rk = modelRouteKey(route);
-        seenKeys.add(rk);
-        const opt = doc.createElement("option");
-        opt.value = rk;
-        opt.textContent = rk;
-        opt.selected = rk === activeRouteKey;
+        const opt = modelOption(doc, route);
+        opt.selected = opt.value === activeRouteKey;
+        if (opt.selected) hasSelection = true;
         modelSelect.appendChild(opt);
       }
-      if (activeRouteKey && !seenKeys.has(activeRouteKey)) {
-        const unavailOpt = doc.createElement("option");
-        unavailOpt.value = activeRouteKey;
-        unavailOpt.textContent = `${activeRouteKey} (!)` ;
+      if (effectiveSelection && !hasSelection) {
+        const unavailOpt = modelOption(doc, effectiveSelection.model);
+        unavailOpt.textContent += " (!)";
         unavailOpt.selected = true;
         modelSelect.prepend(unavailOpt);
       }

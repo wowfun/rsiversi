@@ -1,4 +1,5 @@
 import { tabList } from "../primitives/tab-list.ts";
+import { modelOption, selectedModel } from "./model-option.ts";
 import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
 import { setThemePreference, themeStore, type ThemePreference } from "../kernel/theme.ts";
@@ -10,7 +11,6 @@ import {
   formatCapacity,
   modelRouteKey,
   parseCapacity,
-  parseModelRouteKey,
   supplementDiscoveredModel,
   type DiscoveredModelWire,
   type LanguageModelLimitsWire,
@@ -206,7 +206,7 @@ export function createSettingsDialogController(
     for (const row of d.rows) {
       const id = row.id.trim();
       if (!id) continue;
-      if (!/^[A-Za-z0-9._:/-]{1,128}$/.test(id)) {
+      if (!/^[!-~]{1,255}$/.test(id)) {
         return { error: `Invalid model ID "${id}".` };
       }
       if (Object.hasOwn(languageModels, id)) {
@@ -373,11 +373,8 @@ export function createSettingsDialogController(
       routeSelect.appendChild(emptyOpt);
 
       for (const m of setupSnap.configuredModels) {
-        const key = modelRouteKey(m);
-        const opt = doc.createElement("option");
-        opt.value = key;
-        opt.textContent = key;
-        opt.selected = key === currentDefaultKey;
+        const opt = modelOption(doc, m);
+        opt.selected = opt.value === currentDefaultKey;
         routeSelect.appendChild(opt);
       }
 
@@ -407,8 +404,7 @@ export function createSettingsDialogController(
       }
 
       routeSelect.addEventListener("change", () => {
-        const parsed = parseModelRouteKey(routeSelect.value);
-        void controller.setup.setDefaultConversationModel(parsed, null);
+        void controller.setup.setDefaultConversationModel(selectedModel(routeSelect), null);
       });
       effortSelect.addEventListener("change", () => {
         if (!setupSnap.defaultModel) return;

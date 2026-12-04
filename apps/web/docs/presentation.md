@@ -258,6 +258,10 @@ queried) and ignored build/dependency directories (`node_modules`, `.git`,
 
 The composer reads selectable models, defaults and configuration access at startup.
 Opening Models & Access reads provider deployments and credential status.
+The model picker and default model setting retain each catalog row's exact
+deployment and model. Both identifiers can contain slashes. A spaced slash
+separates them in the displayed route. Model IDs in the editor accept the AI
+protocol's 1–255 non-whitespace printable ASCII characters.
 A provider form saves against the revision the operator opened. Refreshing
 the list keeps the draft at that revision. A conflicting save preserves the
 draft and the other editor's configuration. A refused form save focuses

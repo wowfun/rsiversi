@@ -96,7 +96,7 @@ try {
   await page.locator('[data-action="save-provider"]').click();
   await page.waitForFunction(model => {
     const select = document.querySelector('select[data-setting="default-model"]');
-    return select?.value === `live-deepseek/${model}` && !select.disabled;
+    return select?.value === `live-deepseek / ${model}` && !select.disabled;
   }, process.env.RSI_LIVE_MODEL);
   await page.locator('[data-action="close-settings"]').click();
   await page.locator('[data-action="new-session"]').click();

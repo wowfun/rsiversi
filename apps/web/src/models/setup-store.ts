@@ -163,16 +163,7 @@ const CAPACITY_SCALE: Record<string, number> = { k: 1_000, m: 1_000_000 };
 const IDENTIFIER_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
 export function modelRouteKey(ref: ModelRefWire): string {
-  return `${ref.deployment}/${ref.model}`;
-}
-
-export function parseModelRouteKey(key: string): ModelRefWire | null {
-  const slash = key.indexOf("/");
-  if (slash <= 0 || slash >= key.length - 1) return null;
-  const deployment = key.slice(0, slash);
-  const model = key.slice(slash + 1);
-  if (!IDENTIFIER_RE.test(deployment) || !IDENTIFIER_RE.test(model)) return null;
-  return { deployment, model };
+  return `${ref.deployment} / ${ref.model}`;
 }
 
 export function parseCapacity(text: string): number | null {

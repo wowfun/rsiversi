@@ -3,7 +3,7 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
-import {startService} from './service.mjs';
+import {startService, waitUntil} from './service.mjs';
 import {connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -39,12 +39,23 @@ try {
   }
   const winner = 'https://second-editor.invalid';
   const older = 'https://first-editor.invalid';
+  const modelId = 'vendor/' + 'm'.repeat(241) + ':v1@new';
+  assert.equal(modelId.length, 255);
   await first.locator('#rsi-prov-endpoint').fill(older);
   await second.locator('#rsi-prov-endpoint').fill(winner);
+  await second.locator('[data-action="add-model-row"]').click();
+  await second.locator('#rsi-model-id-1').fill(modelId);
   await second.locator('[data-action="save-provider"]').click();
   await second.locator('[data-section="provider-editor"]').waitFor({state:'hidden'});
   const committed = (await read()).body;
   assert.equal(committed.deployments[0].config.endpoint, winner);
+  assert(Object.hasOwn(committed.deployments[0].config.language_models, modelId));
+  await second.locator('[data-setting="default-model"]').selectOption({label:'collaboration / '+modelId});
+  await waitUntil(async () => {
+    const snapshot = await rsiApi(second,protocols.settings,'settings','read',1,'read',{namespace:'rsi.agent'});
+    const selected = snapshot.body.value.default_model;
+    return selected?.deployment === 'collaboration' && selected.model === modelId;
+  }, 'selected catalog model on the Host');
   await first.locator('[data-action="remove-provider-collaboration"]').click();
   const confirmation = first.locator('[data-action="confirm-remove-collaboration"]');
   assert(await confirmation.isVisible());
@@ -60,6 +71,7 @@ try {
   await writeFile(join(report,'result.json'),JSON.stringify({
     platform:process.platform, browser:browser.version(),opened:seeded.body.desired_revision,
     winner:committed.desired_revision,after:observed.desired_revision,endpoint:observed.deployments[0].config.endpoint,
+    selected_model:modelId,
     draft_visible:await first.locator('#rsi-prov-endpoint').isVisible(), provider_requests:service.provider.requests.length,
   },null,2));
   assert.deepEqual(observed, committed, 'a refreshed older editor must leave the committed provider unchanged');

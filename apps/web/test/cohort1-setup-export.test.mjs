@@ -455,6 +455,12 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   assert.equal(d1?.profile.reasoning_efforts.default, "high");
   assert.equal(d1, d2);
   assert.equal(calls.filter(c => c.path.includes("models/describe/1")).length, 1);
+  const nestedModel = { deployment: "lab", model: "vendor/chat:v1" };
+  const nestedDeployment = { deployment: "lab/vendor", model: "chat:v1" };
+  const modelDescription = await controller.setup.describeModel(nestedModel);
+  const deploymentDescription = await controller.setup.describeModel(nestedDeployment);
+  assert.deepEqual(modelDescription?.model, nestedModel);
+  assert.deepEqual(deploymentDescription?.model, nestedDeployment);
 
   // Credential outcome_unknown NEVER replays!
   const credOk = await controller.setup.saveCredential("deepseek", "default", "sk-secret-1");
