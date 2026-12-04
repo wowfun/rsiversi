@@ -307,7 +307,9 @@ export function mountWorkbenchApp(
   const composerPluginOutlet = doc.createElement("div");
   composerPluginOutlet.className = "rsi-composer-group";
   composerPluginOutlet.dataset.slot = "conversation.composer.toolbar";
-  let composerSlotDisposers: Array<() => void> = [];
+  const composerMounts = new Map<RegisteredSlotContribution, {host: HTMLElement; dispose(): void}>();
+  let composerSession = slots.activeSessionId;
+  let renderingComposerSlots = false;
   interface MountedRightPluginState {
     key: string;
     pluginId: string;
@@ -329,18 +331,49 @@ export function mountWorkbenchApp(
     prev.dispose();
   };
 
-  const renderComposerPluginSlots = () => {
-    for (const d of composerSlotDisposers) d();
-    composerSlotDisposers = [];
+  const clearComposerPluginSlots = () => {
+    for (const mount of composerMounts.values()) mount.dispose();
+    composerMounts.clear();
     composerPluginOutlet.replaceChildren();
-    const items = slots.contributionsFor("conversation.composer.toolbar");
+  };
+  const syncComposerMounts = (items: readonly RegisteredSlotContribution[]) => {
+    const current = new Set(items);
+    for (const [item, mount] of composerMounts) {
+      if (current.has(item)) continue;
+      composerMounts.delete(item);
+      mount.dispose();
+      mount.host.remove();
+    }
     composerPluginOutlet.hidden = items.length === 0;
+    let cursor = composerPluginOutlet.firstChild;
     for (const item of items) {
+      const existing = composerMounts.get(item);
+      if (existing) {
+        cursor = existing.host.nextSibling;
+        continue;
+      }
       const host = doc.createElement("span");
-      composerPluginOutlet.appendChild(host);
-      composerSlotDisposers.push(
-        slots.mountContribution(item, host, `composer:${item.pluginId}:${item.id}`),
-      );
+      composerPluginOutlet.insertBefore(host, cursor);
+      const dispose = slots.mountContribution(item, host, `composer:${item.pluginId}:${item.id}`);
+      composerMounts.set(item, {host, dispose});
+    }
+  };
+  const renderComposerPluginSlots = () => {
+    if (renderingComposerSlots) return;
+    renderingComposerSlots = true;
+    try {
+      let items: readonly RegisteredSlotContribution[];
+      do {
+        if (composerSession !== slots.activeSessionId) {
+          composerSession = slots.activeSessionId;
+          clearComposerPluginSlots();
+        }
+        items = slots.contributionsFor("conversation.composer.toolbar");
+        syncComposerMounts(items);
+        // A plugin may register or remove a peer while mounting.
+      } while (items !== slots.contributionsFor("conversation.composer.toolbar") || composerSession !== slots.activeSessionId);
+    } finally {
+      renderingComposerSlots = false;
     }
   };
 
@@ -1741,13 +1774,13 @@ export function mountWorkbenchApp(
     if (settingsDialog.isOpen) settingsDialog.rerender();
   });
 
-  const unsubSlots = slots.store.subscribe(() => {
+  const unsubComposerSlots = slots.subscribe("conversation.composer.toolbar", renderComposerPluginSlots);
+  const unsubInspectorSlots = slots.subscribe("sidebar.right.tab", () => {
     const availablePluginKeys = new Set(
       slots.contributionsFor("sidebar.right.tab").map(c => pluginDockKey(c.pluginId, c.id)),
     );
     dock.reconcilePluginTabs(availablePluginKeys);
     renderTopbar();
-    renderComposerPluginSlots();
     renderRightDock();
   });
 
@@ -1842,12 +1875,13 @@ export function mountWorkbenchApp(
       disposePlugins?.();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       readPane?.dispose();
+      unsubComposerSlots();
+      unsubInspectorSlots();
       sessionSurfacesView.dispose();
-      for (const d of composerSlotDisposers) d();
+      clearComposerPluginSlots();
       unmountRightPlugin();
       unsubKey();
       unsubBridge();
-      unsubSlots();
       unsubTheme();
       unsubLocale();
       unsubDock();

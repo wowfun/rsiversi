@@ -117,3 +117,32 @@ test("a stale slot disposer preserves the replacement registration and its mount
   assert.equal(host.textContent, "");
   assert.deepEqual(slots.contributionsFor(contribution.slot), []);
 });
+
+test("moving and discarding contributions publish the affected slots together", () => {
+  const slots = new SlotRegistry();
+  const composer = "conversation.composer.toolbar";
+  const inspector = "sidebar.right.tab";
+  const registrar = slots.forGeneration("notes@1", "notes");
+  const entry = {id: "editor", slot: composer, order: 1, render() {}};
+  const removeEditor = registrar.register(entry);
+  const original = slots.contributionsFor(composer);
+  const observed = [];
+  const watch = slot => slots.subscribe(slot, () => observed.push([
+    slot, slots.contributionsFor(composer).length, slots.contributionsFor(inspector).length,
+  ]));
+  const unwatchComposer = watch(composer);
+  const unwatchInspector = watch(inspector);
+  const removeInspector = registrar.register({...entry, slot: inspector});
+  removeEditor();
+  assert.deepEqual(observed, [[composer, 0, 1], [inspector, 0, 1]]);
+  assert.equal(original.length, 1);
+  registrar.register({...entry, id: "stamp"});
+  observed.length = 0;
+  slots.discardGeneration("notes@1");
+  removeInspector();
+  assert.deepEqual(observed, [[composer, 0, 0], [inspector, 0, 0]]);
+  unwatchComposer();
+  unwatchInspector();
+  registrar.register(entry);
+  assert.equal(observed.length, 2);
+});

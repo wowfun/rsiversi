@@ -25,6 +25,10 @@ owns only its registration or mount. Calling it again leaves a replacement
 intact. The registry tracks `activeSessionId` from the workbench store across
 initial load, session creation, workspace switches, forks, and manual selection
 so stale action callbacks become inert immediately on unmount or session change.
+Each slot exposes an ordered snapshot and notifies its subscribers when its
+entries change. Moving a contribution publishes both slot snapshots before
+notifying either outlet. A composer contribution keeps its mounted controls,
+draft and focus while peers change within the same Session.
 Reconnecting observers send their `displayed_revision` and
 `displayed_core_sha256`; unretained stale revisions or `core_sha256` transitions
 (`trusted_inline_styles` or core workbench changes) trigger a clean reload.

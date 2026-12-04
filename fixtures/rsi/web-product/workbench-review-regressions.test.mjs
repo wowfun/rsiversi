@@ -909,6 +909,39 @@ window.__E2E__ = {
     assert.equal(dockPreserved.stats.dockMountCount, 1);
     assert.equal(dockPreserved.stats.dockDisposeCount, 0);
 
+    await page.evaluate(() => {
+      const registrar = window.__E2E__.app.slots.forGeneration('notes@composer', 'notes');
+      let removePeer;
+      const removeEditor = registrar.register({
+        id: 'draft', slot: 'conversation.composer.toolbar', order: 5,
+        render(container) {
+          const field = document.createElement('input');
+          field.setAttribute('aria-label', 'Plugin draft');
+          container.append(field);
+          if (!removePeer) {
+            removePeer = registrar.register({id:'peer', slot:'conversation.composer.toolbar', order:6, render() {}});
+          }
+        },
+      });
+      window.__E2E__.changePeers = () => {
+        const removeTab = registrar.register({id:'detail', slot:'sidebar.right.tab', order:1, render() {}});
+        const removePeer = registrar.register({id:'before', slot:'conversation.composer.toolbar', order:1, render() {}});
+        removeTab();
+        removePeer();
+      };
+      window.__E2E__.removeEditor = () => { removePeer(); removeEditor(); };
+    });
+    const pluginDraft = page.getByRole('textbox', {name:'Plugin draft'});
+    await pluginDraft.fill('retain while peers change');
+    const retainedDraft = await pluginDraft.elementHandle();
+    await page.evaluate(() => window.__E2E__.changePeers());
+    assert(await retainedDraft.evaluate(el => el.isConnected && el === document.activeElement && el.value === 'retain while peers change'),
+      'plugin activity must preserve the focused composer field and its draft');
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `composer-plugin-draft-${locale}.png`)});
+    }
+    await page.evaluate(() => window.__E2E__.removeEditor());
+
     const replacementTitle = locale === 'en' ? 'Review notes' : '审阅笔记';
     await page.evaluate(title => {
       window.__E2E__.app.slots.forGeneration('ext.notes@1', 'ext.notes').register({

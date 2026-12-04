@@ -1,5 +1,3 @@
-import { createStore } from "./store.ts";
-
 export type SlotName =
   | "sidebar.brand.mark"
   | "sidebar.brand.name"
@@ -52,13 +50,39 @@ function compareContributions(
   );
 }
 
+interface Slot {
+  entries: RegisteredSlotContribution[];
+  listeners: Set<() => void>;
+}
+
+const emptySlot: readonly RegisteredSlotContribution[] = [];
+
+function notify(slot: Slot): void {
+  for (const listener of slot.listeners) listener();
+}
+
 export class SlotRegistry {
-  readonly #store = createStore<RegisteredSlotContribution[]>([]);
+  readonly #slots = new Map<SlotName, Slot>();
   #activeSessionId: string | null = null;
   #sessionEpoch = 1;
 
-  get store() {
-    return this.#store;
+  #slot(name: SlotName): Slot {
+    let slot = this.#slots.get(name);
+    if (!slot) {
+      slot = {entries: [], listeners: new Set()};
+      this.#slots.set(name, slot);
+    }
+    return slot;
+  }
+
+  subscribe(name: SlotName, listener: () => void): () => void {
+    const {listeners} = this.#slot(name);
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }
+
+  contributionsFor(name: SlotName): readonly RegisteredSlotContribution[] {
+    return this.#slots.get(name)?.entries ?? emptySlot;
   }
 
   get activeSessionId(): string | null {
@@ -77,16 +101,28 @@ export class SlotRegistry {
       ...contribution,
       pluginGenerationId: contribution.pluginGenerationId ?? contribution.pluginId,
     };
-    this.#store.setState(prev => {
-      const next = prev.filter(c => c.pluginGenerationId !== normalized.pluginGenerationId || c.id !== normalized.id);
-      next.push(normalized);
-      return next.sort(compareContributions);
-    });
+    const target = this.#slot(normalized.slot);
+    let movedFrom: Slot | undefined;
+    const next = target.entries.slice();
+    for (const slot of this.#slots.values()) {
+      const index = slot.entries.findIndex(c => c.pluginGenerationId === normalized.pluginGenerationId && c.id === normalized.id);
+      if (index < 0) continue;
+      if (slot === target) next.splice(index, 1);
+      else {
+        slot.entries = slot.entries.toSpliced(index, 1);
+        movedFrom = slot;
+      }
+      break;
+    }
+    next.push(normalized);
+    target.entries = next.sort(compareContributions);
+    if (movedFrom) notify(movedFrom);
+    notify(target);
     return () => {
-      this.#store.setState(prev => {
-        const index = prev.indexOf(normalized);
-        return index < 0 ? prev : prev.toSpliced(index, 1);
-      });
+      const index = target.entries.indexOf(normalized);
+      if (index < 0) return;
+      target.entries = target.entries.toSpliced(index, 1);
+      notify(target);
     };
   }
 
@@ -102,14 +138,13 @@ export class SlotRegistry {
   }
 
   discardGeneration(pluginGenerationId: string): void {
-    this.#store.setState(prev => {
-      const next = prev.filter(c => c.pluginGenerationId !== pluginGenerationId);
-      return next.length === prev.length ? prev : next;
-    });
-  }
-
-  contributionsFor(slot: SlotName): RegisteredSlotContribution[] {
-    return this.#store.getSnapshot().filter(c => c.slot === slot);
+    const changed: Slot[] = [];
+    for (const slot of this.#slots.values()) {
+      if (!slot.entries.some(c => c.pluginGenerationId === pluginGenerationId)) continue;
+      slot.entries = slot.entries.filter(c => c.pluginGenerationId !== pluginGenerationId);
+      changed.push(slot);
+    }
+    for (const slot of changed) notify(slot);
   }
 
   /**
