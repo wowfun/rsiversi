@@ -540,6 +540,19 @@ window.__E2E__ = {
       const workspace = touchPage.getByRole('combobox', {name:locale === 'en' ? 'Choose workspace' : '选择工作区'});
       assert((await workspace.boundingBox()).height >= 32);
       assert.equal(await workspace.evaluate(el => getComputedStyle(el).fontSize), '16px');
+      const editor = touchPage.locator('.rsi-composer-input');
+      const initialHeight = (await editor.boundingBox()).height;
+      await editor.fill(Array(6).fill('行 Draft').join('\n'));
+      assert((await editor.boundingBox()).height > initialHeight * 2);
+      await editor.fill(Array(40).fill('行 Draft').join('\n'));
+      const fullHeight = (await editor.boundingBox()).height;
+      assert(await editor.evaluate(el => el.scrollHeight > el.clientHeight));
+      await touchPage.setViewportSize({width:390,height:390});
+      assert((await editor.boundingBox()).height < fullHeight);
+      const sendBox = await touchPage.locator('[data-action="send-prompt"]').boundingBox();
+      assert(sendBox.y + sendBox.height <= 390, JSON.stringify(sendBox));
+      await editor.fill('');
+      assert.equal((await editor.boundingBox()).height, initialHeight);
     } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });

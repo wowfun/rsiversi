@@ -23,6 +23,12 @@ model button displays the current selection and opens the model, reasoning
 effort and scope controls together.
 
 A new conversation centers the workspace and composer in the same column.
+The column follows the available pane width when the sidebar or inspector
+changes size. The blank heading identifies the developer preview. Its logo
+wraps above the title when the two no longer fit together. A short draft
+starts with room for two lines. Longer drafts
+expand the editor up to fourteen lines, then scroll inside it. A short
+viewport leaves room for the controls below the editor.
 Its header offers navigation and one workspace tools button. The button opens
 the available inspector choices. Conversation views and export actions appear
 after attaching a Session. At 390 pixels the idle composer keeps attachment,

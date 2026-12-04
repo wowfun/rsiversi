@@ -335,7 +335,10 @@ export function mountWorkbenchApp(
   rightComposerActions.append(modelButton, modelMenu, configureModelBtn, stopBtn, sendBtn);
   composerControls.append(leftComposerActions, rightComposerActions);
   composerForm.append(attachmentStrip, autocompleteBox, promptInput, composerControls);
-  mainArea.append(topbar, errorBanner, transcript, surfaceStrip, interactionZone, composerForm);
+  const conversationBody = doc.createElement("div");
+  conversationBody.className = "rsi-conversation-body";
+  conversationBody.append(transcript, surfaceStrip, interactionZone, composerForm);
+  mainArea.append(topbar, errorBanner, conversationBody);
 
   const sessionSurfacesView = createSessionSurfacesCoordinator({
     doc,
@@ -390,6 +393,16 @@ export function mountWorkbenchApp(
   const emptyPlaceholderEl = doc.createElement("div");
   emptyPlaceholderEl.className = "rsi-empty-state";
   const emptyHeading = doc.createElement("h2");
+  const heroLogo = doc.createElement("img");
+  heroLogo.src = "/logo.svg";
+  heroLogo.alt = "";
+  heroLogo.width = 34;
+  heroLogo.height = 25;
+  const heroTitle = doc.createElement("span");
+  const headingText = doc.createElement("span");
+  const previewLabel = doc.createElement("small");
+  heroTitle.append(headingText, previewLabel);
+  emptyHeading.append(heroLogo, heroTitle);
   const emptyWorkspace = doc.createElement("p");
   const workspaceChip = doc.createElement("label");
   workspaceChip.className = "rsi-workspace-chip";
@@ -1228,7 +1241,9 @@ export function mountWorkbenchApp(
     const empty = durable + live === 0;
     mainArea.classList.toggle("rsi-new-conversation", !state.activeSessionId && empty);
     if (empty) {
-      emptyHeading.textContent = t("empty.heading");
+      headingText.textContent = t("empty.heading");
+      previewLabel.textContent = t("empty.preview");
+      heroLogo.hidden = previewLabel.hidden = Boolean(state.activeSessionId);
       emptyWorkspace.textContent = state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.name ?? state.activeWorkspace;
       emptyWorkspace.title = state.activeWorkspace;
       chooseWorkspace.textContent = t("workspace.choose");
