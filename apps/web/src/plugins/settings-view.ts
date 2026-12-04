@@ -11,6 +11,7 @@ import {
   formatCapacity,
   modelRouteKey,
   parseCapacity,
+  setupMessage,
   supplementDiscoveredModel,
   type DiscoveredModelWire,
   type LanguageModelLimitsWire,
@@ -177,16 +178,16 @@ export function createSettingsDialogController(
   ): { definition: ManagedProviderWire; firstModelId: string } | { error: string } => {
     const deployment = d.deployment.trim();
     if (!/^[A-Za-z0-9._-]{1,128}$/.test(deployment)) {
-      return { error: "Deployment name must be 1..=128 ASCII letters, digits, '.', '_', or '-'." };
+      return { error: t("settings.models.nameInvalid") };
     }
     const endpoint = d.endpoint.trim();
     try {
       const parsed = new URL(endpoint);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return { error: "Endpoint URL must start with http:// or https://." };
+        return { error: t("settings.models.endpointInvalid") };
       }
     } catch {
-      return { error: "Enter a valid HTTP or HTTPS endpoint URL." };
+      return { error: t("settings.models.endpointInvalid") };
     }
     const slot = d.slot.trim() || "default";
     const languageModels: Record<string, LanguageModelLimitsWire> = Object.create(null);
@@ -207,10 +208,10 @@ export function createSettingsDialogController(
       const id = row.id.trim();
       if (!id) continue;
       if (!/^[!-~]{1,255}$/.test(id)) {
-        return { error: `Invalid model ID "${id}".` };
+        return { error: t("settings.models.modelInvalid") };
       }
       if (Object.hasOwn(languageModels, id)) {
-        return { error: `Duplicate model ID "${id}".` };
+        return { error: t("settings.models.modelDuplicate", {id}) };
       }
       if (!firstModelId) firstModelId = id;
 
@@ -226,12 +227,12 @@ export function createSettingsDialogController(
       const out = enriched.max_output_tokens;
       if (typeof ctx !== "number" || !Number.isInteger(ctx) || ctx < 2) {
         return {
-          error: `Model "${id}" requires a valid context window (e.g. 128K or 1M).`,
+          error: t("settings.models.contextInvalid", {id}),
         };
       }
       if (typeof out !== "number" || !Number.isInteger(out) || out < 1 || out >= ctx) {
         return {
-          error: `Model "${id}" max output tokens must be a positive integer smaller than context (${formatCapacity(ctx)}).`,
+          error: t("settings.models.outputInvalid", {id, context: formatCapacity(ctx)}),
         };
       }
       const prevReserve = baseModels[id]?.default_output_reserve_tokens;
@@ -254,7 +255,7 @@ export function createSettingsDialogController(
           .filter(Boolean);
         const unique = Array.from(new Set(parts));
         if (unique.length !== parts.length || unique.length > 16) {
-          return { error: `Model "${id}" reasoning efforts must be 1..=16 unique IDs.` };
+          return { error: t("settings.models.effortsInvalid", {id}) };
         }
         const prevEff = baseEfforts[id];
         let resolvedDefault: string | null;
@@ -277,7 +278,7 @@ export function createSettingsDialogController(
     }
 
     if (!firstModelId) {
-      return { error: "Add at least one model ID before saving the provider." };
+      return { error: t("settings.models.modelsRequired") };
     }
 
     const config: Record<string, unknown> = { ...baseCfg };
@@ -339,7 +340,7 @@ export function createSettingsDialogController(
       convBanner.setAttribute("role", "status");
       convBanner.textContent =
         setupSnap.providersSnapshot.diagnostic ??
-        `Applying provider routes (desired rev ${setupSnap.providersSnapshot.desired_revision}, applied rev ${setupSnap.providersSnapshot.applied_revision})…`;
+        t("settings.models.applyingRevisions", {desired: setupSnap.providersSnapshot.desired_revision, applied: setupSnap.providersSnapshot.applied_revision});
       panel.appendChild(convBanner);
     }
 
@@ -489,7 +490,7 @@ export function createSettingsDialogController(
       keyPill.textContent =
         avail?.kind === "configured"
           ? avail.source.kind === "environment"
-            ? `Key: ${avail.source.variable}`
+            ? avail.source.variable
             : t("settings.models.keyConfigured")
           : t("settings.models.keyMissing");
 
@@ -571,7 +572,7 @@ export function createSettingsDialogController(
       // Family + Deployment name
       const kindSelect = doc.createElement("select");
       kindSelect.className = "rsi-select";
-      kindSelect.setAttribute("aria-label", "Provider Family");
+
       for (const [val, label] of [
         ["deepseek", "DeepSeek"],
         ["openai", "OpenAI"],
@@ -595,7 +596,7 @@ export function createSettingsDialogController(
       depInput.type = "text";
       depInput.className = "rsi-input";
       depInput.value = d.deployment;
-      depInput.setAttribute("aria-label", "Deployment Name");
+
       depInput.addEventListener("input", () => {
         d.deployment = depInput.value;
       });
@@ -614,7 +615,7 @@ export function createSettingsDialogController(
       epInput.className = "rsi-input";
       epInput.placeholder = "https://api.deepseek.com";
       epInput.value = d.endpoint;
-      epInput.setAttribute("aria-label", "API Endpoint");
+
       epInput.addEventListener("input", () => {
         d.endpoint = epInput.value;
       });
@@ -628,7 +629,7 @@ export function createSettingsDialogController(
       if (d.provider === "deepseek") {
         const protoSelect = doc.createElement("select");
         protoSelect.className = "rsi-select";
-        protoSelect.setAttribute("aria-label", "DeepSeek Wire Protocol");
+
         for (const [val, label] of [
           ["responses", "Stateless Responses (/responses)"],
           ["chat-completions", "Chat Completions (/chat/completions)"],
@@ -650,7 +651,7 @@ export function createSettingsDialogController(
         pathInput.type = "text";
         pathInput.className = "rsi-input";
         pathInput.value = d.compatiblePath;
-        pathInput.setAttribute("aria-label", "Completions Path");
+
         pathInput.addEventListener("input", () => {
           d.compatiblePath = pathInput.value;
         });
@@ -662,7 +663,7 @@ export function createSettingsDialogController(
         slotInput.type = "text";
         slotInput.className = "rsi-input";
         slotInput.value = d.slot;
-        slotInput.setAttribute("aria-label", "Credential Slot");
+
         slotInput.addEventListener("input", () => {
           d.slot = slotInput.value;
         });
@@ -699,10 +700,10 @@ export function createSettingsDialogController(
       secretInput.className = "rsi-input";
       secretInput.value = d.secret;
       secretInput.placeholder = credReadOnly
-        ? "Read-only credential store"
-        : "sk-… (never echoed or retained)";
+        ? t("settings.models.keyReadOnly")
+        : "sk-…";
       secretInput.disabled = credReadOnly || Boolean(setupSnap.busyOperation);
-      secretInput.setAttribute("aria-label", "API Key");
+
       secretInput.addEventListener("input", () => {
         d.secret = secretInput.value;
       });
@@ -812,6 +813,9 @@ export function createSettingsDialogController(
       rowsHeading.append(rowsLbl, addRowBtn);
       editorCard.appendChild(rowsHeading);
 
+      const modelLabel = t("settings.models.modelId");
+      const contextLabel = t("settings.models.contextWindow");
+      const outputLabel = t("settings.models.maxOutput");
       d.rows.forEach((row, idx) => {
         const rowGrid = doc.createElement("div");
         rowGrid.className = "rsi-grid-3";
@@ -819,9 +823,9 @@ export function createSettingsDialogController(
         const idInput = doc.createElement("input");
         idInput.type = "text";
         idInput.className = "rsi-input";
-        idInput.placeholder = "Model ID (e.g. deepseek-chat)";
+        idInput.placeholder = "deepseek-chat";
         idInput.value = row.id;
-        idInput.setAttribute("aria-label", `Model ID ${idx + 1}`);
+        idInput.setAttribute("aria-label", `${modelLabel} ${idx + 1}`);
         idInput.addEventListener("input", () => {
           row.id = idInput.value;
           const auto = supplementDiscoveredModel(
@@ -841,9 +845,9 @@ export function createSettingsDialogController(
         const ctxInput = doc.createElement("input");
         ctxInput.type = "text";
         ctxInput.className = "rsi-input";
-        ctxInput.placeholder = "Context (128K)";
+        ctxInput.placeholder = "128K";
         ctxInput.value = row.contextText;
-        ctxInput.setAttribute("aria-label", `Context Window ${idx + 1}`);
+        ctxInput.setAttribute("aria-label", `${contextLabel} ${idx + 1}`);
         ctxInput.addEventListener("input", () => {
           row.contextText = ctxInput.value;
         });
@@ -854,9 +858,9 @@ export function createSettingsDialogController(
         outInput.id = `rsi-model-out-${idx}`;
         outInput.type = "text";
         outInput.className = "rsi-input";
-        outInput.placeholder = "Max out (8192)";
+        outInput.placeholder = "8192";
         outInput.value = row.outputText;
-        outInput.setAttribute("aria-label", `Max Output ${idx + 1}`);
+        outInput.setAttribute("aria-label", `${outputLabel} ${idx + 1}`);
         outInput.addEventListener("input", () => {
           row.outputText = outInput.value;
         });
@@ -868,7 +872,7 @@ export function createSettingsDialogController(
           rmRowBtn.className = "rsi-btn-ghost";
           rmRowBtn.dataset.action = `remove-model-row-${idx}`;
           rmRowBtn.textContent = "✕";
-          rmRowBtn.setAttribute("aria-label", `Remove model row ${idx + 1}`);
+          rmRowBtn.setAttribute("aria-label", t("settings.models.removeModel", {row: idx + 1}));
           rmRowBtn.addEventListener("click", () => {
             d.rows.splice(idx, 1);
             rerender();
@@ -880,12 +884,12 @@ export function createSettingsDialogController(
         outFieldWrap.className = "rsi-field";
         const outLbl = doc.createElement("label");
         outLbl.htmlFor = `rsi-model-out-${idx}`;
-        outLbl.textContent = idx === 0 ? "Max Output" : "";
+        outLbl.textContent = outputLabel;
         outFieldWrap.append(outLbl, outWrap);
 
         rowGrid.append(
-          makeField(doc, `rsi-model-id-${idx}`, idx === 0 ? "Model ID" : "", idInput),
-          makeField(doc, `rsi-model-ctx-${idx}`, idx === 0 ? "Context" : "", ctxInput),
+          makeField(doc, `rsi-model-id-${idx}`, modelLabel, idInput),
+          makeField(doc, `rsi-model-ctx-${idx}`, contextLabel, ctxInput),
           outFieldWrap,
         );
         editorCard.appendChild(rowGrid);
@@ -965,7 +969,9 @@ export function createSettingsDialogController(
       for (const rec of setupSnap.receipts) {
         const item = doc.createElement("div");
         item.className = `rsi-receipt is-${rec.outcome}`;
-        item.textContent = `[${rec.operation}] ${rec.message}`;
+        item.textContent = typeof rec.message === "string"
+          ? `${t("settings.operation." + rec.operation)} · ${rec.message}`
+          : setupMessage(rec.message);
         recBox.appendChild(item);
       }
       panel.appendChild(recBox);

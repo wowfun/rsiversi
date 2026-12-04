@@ -69,8 +69,17 @@ try {
     assert(content <= visible,`provider settings at ${width}px needs ${content}px inside a ${visible}px panel`);
   }
   await second.locator('[data-action="edit-provider-collaboration"]').click();
-  assert.equal(await second.locator('#rsi-model-id-1').inputValue(),modelId);
+  assert(await second.getByRole('combobox',{name:'服务商类型',exact:true}).isVisible());
+  assert.equal(await second.getByRole('textbox',{name:'模型标识 2',exact:true}).inputValue(),modelId);
+  assert(await second.getByRole('button',{name:'移除模型 2',exact:true}).isVisible());
+  assert.equal(await second.locator('.rsi-receipt-list > :first-child').innerText(),'已保存默认会话模型。');
+  await second.getByRole('textbox',{name:'模型标识 2',exact:true}).scrollIntoViewIfNeeded();
+  await second.screenshot({path:join(report,'provider-model-editor-390.png')});
   assert(await second.locator('.rsi-settings-panel').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await second.locator('[data-settings-tab="appearance"]').click();
+  await second.getByLabel('界面语言',{exact:true}).selectOption('en');
+  await second.getByRole('tab',{name:'Models & Access',exact:true}).click();
+  assert.equal(await second.locator('.rsi-receipt-list > :first-child').innerText(),'Default conversation model saved.');
   await first.locator('[data-action="remove-provider-collaboration"]').click();
   const confirmation = first.locator('[data-action="confirm-remove-collaboration"]');
   assert(await confirmation.isVisible());

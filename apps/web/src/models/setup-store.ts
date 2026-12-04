@@ -1,4 +1,5 @@
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
 
 export const CONFIG_API = "rsi-configuration-api/6";
@@ -110,10 +111,16 @@ export interface SettingsVersionWire {
   revision: number;
 }
 
+type SetupMessage = string | [string, Record<string, string | number>?];
+
+export function setupMessage(message: SetupMessage): string {
+  return typeof message === "string" ? message : t(...message);
+}
+
 export interface SetupReceipt {
   operation: string;
   outcome: "confirmed" | "failed" | "unknown";
-  message: string;
+  message: SetupMessage;
 }
 
 export interface HostPluginPage {
@@ -293,12 +300,12 @@ export class SetupController {
   #pushReceipt(
     operation: string,
     outcome: "confirmed" | "failed" | "unknown",
-    message: string,
+    message: SetupMessage,
   ): void {
     this.store.setState(s => ({
       ...s,
       receipts: [{ operation, outcome, message }, ...s.receipts.slice(0, 2)],
-      lastDiagnostic: outcome === "confirmed" ? null : message,
+      lastDiagnostic: outcome === "confirmed" ? null : setupMessage(message),
     }));
   }
 
@@ -527,7 +534,7 @@ export class SetupController {
       this.#pushReceipt(
         "credential-set",
         "failed",
-        "API key must be a single non-empty line without control characters (at most 64 KiB).",
+        ["settings.models.keyInvalid"],
       );
       return false;
     }
@@ -541,20 +548,20 @@ export class SetupController {
         this.#pushReceipt(
           "credential-set",
           "unknown",
-          "Credential write outcome is unknown; refresh status before retrying. Secret was not replayed.",
+          ["settings.models.keyUnconfirmed"],
         );
         return false;
       }
       await this.checkCredentialStatus(provider, slot);
       this.store.setState(s => ({ ...s, busyOperation: null }));
-      this.#pushReceipt("credential-set", "confirmed", `Saved API key in ${provider}/${slot}.`);
+      this.#pushReceipt("credential-set", "confirmed", ["settings.models.keySaved", {slot: `${provider}/${slot}`}]);
       return true;
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
         this.#pushReceipt(
           "credential-set",
           "unknown",
-          "Credential write outcome is unknown; refresh status before retrying. Secret was not replayed.",
+          ["settings.models.keyUnconfirmed"],
         );
       } else {
         this.#pushReceipt(
@@ -578,14 +585,14 @@ export class SetupController {
       });
       await this.checkCredentialStatus(provider, slot);
       this.store.setState(s => ({ ...s, busyOperation: null }));
-      this.#pushReceipt("credential-unset", "confirmed", `Removed stored key in ${provider}/${slot}.`);
+      this.#pushReceipt("credential-unset", "confirmed", ["settings.models.keyRemoved", {slot: `${provider}/${slot}`}]);
       return true;
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
         this.#pushReceipt(
           "credential-unset",
           "unknown",
-          "Credential removal outcome is unknown; refresh status before retrying.",
+          ["settings.models.removalUnconfirmed"],
         );
       } else {
         this.#pushReceipt(
@@ -669,7 +676,7 @@ export class SetupController {
       this.#pushReceipt(
         "providers-replace",
         "failed",
-        "Deployment name must be 1..=128 ASCII letters, digits, '.', '_', or '-'.",
+        ["settings.models.nameInvalid"],
       );
       return null;
     }
@@ -682,7 +689,7 @@ export class SetupController {
       this.#pushReceipt(
         "providers-replace",
         "failed",
-        `Deployment "${deploymentName}" already exists.`,
+        ["settings.models.nameTaken", {deployment: deploymentName}],
       );
       return null;
     }
@@ -705,18 +712,14 @@ export class SetupController {
         updated.applied_revision !== updated.desired_revision ||
         updated.diagnostic
       ) {
-        const detail =
-          updated.diagnostic ??
-          "Provider configuration saved, while runtime routes are still converging.";
-        this.#pushReceipt("providers-replace", "confirmed", detail);
-        this.store.setState(s => ({ ...s, lastDiagnostic: detail }));
+        this.#pushReceipt("providers-replace", "confirmed", ["settings.models.routeSaved", {deployment: deploymentName}]);
         return updated;
       }
 
       this.#pushReceipt(
         "providers-replace",
         "confirmed",
-        `Saved and converged provider deployment "${deploymentName}" (rev ${updated.applied_revision}).`,
+        ["settings.models.routeApplied", {deployment: deploymentName, revision: updated.applied_revision}],
       );
       await this.#refreshAfterProviderWrite();
       return updated;
@@ -725,7 +728,7 @@ export class SetupController {
         this.#pushReceipt(
           "providers-replace",
           "unknown",
-          "Provider update outcome is unknown; refresh setup before making further edits.",
+          ["settings.models.providerUnconfirmed"],
         );
       } else {
         this.#pushReceipt(
@@ -761,7 +764,7 @@ export class SetupController {
       this.#pushReceipt(
         "providers-remove",
         "confirmed",
-        `Removed provider deployment "${deploymentName}".`,
+        ["settings.models.routeRemoved", {deployment: deploymentName}],
       );
       await this.#refreshAfterProviderWrite();
       return true;
@@ -770,7 +773,7 @@ export class SetupController {
         this.#pushReceipt(
           "providers-remove",
           "unknown",
-          "Provider removal outcome is unknown; refresh setup before retrying.",
+          ["settings.models.providerUnconfirmed"],
         );
       } else {
         this.#pushReceipt(
@@ -806,7 +809,7 @@ export class SetupController {
       this.#pushReceipt(
         "default-model",
         "failed",
-        "Agent settings namespace is not writable on this connection.",
+        ["settings.models.defaultReadOnly"],
       );
       return false;
     }
@@ -838,8 +841,8 @@ export class SetupController {
         "default-model",
         "confirmed",
         model
-          ? `Default conversation model set to ${model.deployment}/${model.model}.`
-          : "Cleared default conversation model.",
+          ? ["settings.models.defaultSaved"]
+          : ["settings.models.defaultCleared"],
       );
       return true;
     } catch (err) {
@@ -847,7 +850,7 @@ export class SetupController {
         this.#pushReceipt(
           "default-model",
           "unknown",
-          "Default model write outcome is unknown; refresh settings before retrying.",
+          ["settings.models.defaultUnconfirmed"],
         );
       } else {
         if (err instanceof MuxCallError && err.kind === "domain") {

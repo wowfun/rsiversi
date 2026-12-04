@@ -491,6 +491,10 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
     null,
   );
   assert.equal(provPending.applying, true);
+  assert.equal(controller.setup.store.getSnapshot().lastDiagnostic, null);
+  assert.deepEqual(controller.setup.store.getSnapshot().receipts[0].message, [
+    "settings.models.routeSaved", {deployment: "deepseek"},
+  ]);
   assert.equal(provPending, controller.setup.store.getSnapshot().providersSnapshot);
   assert.equal(calls.filter(c => c.path.includes("settings/set_fields/1")).length, 0);
   const committedDefinition = provPending.deployments[0];

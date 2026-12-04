@@ -271,6 +271,9 @@ protocol's 1–255 non-whitespace printable ASCII characters.
 The provider overview shows each deployment's endpoint and credential status.
 Model identifiers appear in the route selector and the deployment editor.
 Long identifiers fit within the settings panel at desktop and phone widths.
+Visible field labels also name the provider controls for assistive technology.
+Each model row identifies its numbered fields and removal action in the active
+language. Setup confirmations identify the completed action in that language.
 A provider form saves against the revision the operator opened. Refreshing
 the list keeps the draft at that revision. A conflicting save preserves the
 draft and the other editor's configuration. A refused form save focuses
