@@ -1,11 +1,11 @@
 import {closePaired} from './paired-env.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions} from './workbench-browser.mjs';
+import {attachSession, connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 // Explicit opt-in only: no key is read by the deterministic suite.
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {chromium,firefox} from 'playwright';
-import {startService} from './service.mjs';
+import {startService, waitUntil} from './service.mjs';
 import {liveLimits,readDeepseekKey} from './live-limits.mjs';
 import {decodeMuxFrame, MuxFrameKind} from '../../../apps/web/src/kernel/mux-client.ts';
 
@@ -100,6 +100,28 @@ try {
   assert.equal(service.provider.requests.length,0,'live scenario must not use the fixture provider');
   assert(modelStream.binary_bytes > 0, 'Expected compact model bytes in at least one mux item');
   await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);
+  const answer = page.locator('.rsi-entry-assistant').filter({hasText:'LIVE_GUI_VERIFIED'}).last();
+  const {target} = await attachSession(page, await page.locator('.rsi-session-item').getAttribute('data-session-id'));
+  const history = await rsiApi(page, protocols.session, 'session', 'history', 7, 'read',
+    {target, input: {before:null, limit:128}});
+  assert.equal(history.status, 200);
+  const answerId = await answer.getAttribute('data-entry-id');
+  const fact = (history.body.body ?? history.body).facts.find(f => {
+    const body = f.body ?? f;
+    return body.type === 'model_attempt_settled' && 'assistant-' + body.effect_id === answerId;
+  });
+  assert(fact, 'Selected answer must have a durable fact');
+  await answer.getByRole('button', {name:'Helpful',exact:true}).click();
+  let feedback;
+  await waitUntil(async () => {
+    const read = await rsiApi(page, protocols.session, 'session', 'message-feedback', 1, 'read',
+      {target, input:fact.seq});
+    assert.equal(read.status, 200);
+    feedback = read.body?.body ?? read.body;
+    return feedback?.value?.rating === 'positive';
+  }, 'durable positive answer feedback', 5000);
+  assert.equal(await answer.getByRole('button', {name:'Helpful',exact:true}).getAttribute('aria-pressed'), 'true');
+  await writeFile(join(report,'message-feedback.json'),JSON.stringify({message_seq:fact.seq, feedback}, null, 2));
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await page.screenshot({path:join(report,'live-conversation.png'),fullPage:true});
   await page.locator('.rsi-segmented button').nth(1).click();
