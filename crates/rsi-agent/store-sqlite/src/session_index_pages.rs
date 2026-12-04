@@ -622,15 +622,19 @@ impl PagedIndexCache {
         Ok((meta, SegmentSource::Paged { page_seq, seg_idx }))
     }
 
-    pub(super) fn turn_id_for_ord(
+    pub(super) fn fact_turn_matches(
         &mut self,
         connection: &Connection,
         session_id: &SessionId,
         index: &SessionIndex,
-        global_ord: usize,
-    ) -> Result<String> {
+        ordinal: Option<usize>,
+        actual: Option<&TurnId>,
+    ) -> Result<bool> {
+        let (Some(global_ord), Some(actual)) = (ordinal, actual) else {
+            return Ok(ordinal.is_none() && actual.is_none());
+        };
         if let Some(turn) = index.turn_by_global_ord(global_ord) {
-            return Ok(turn.turn_id.clone());
+            return Ok(turn.turn_id == actual.as_str());
         }
         if index.page_count == 0 {
             return Err(StoreError::Corrupt("Fact turn ordinal out of range".into()));
@@ -638,7 +642,7 @@ impl PagedIndexCache {
         for (_, (_, _, _, _, page)) in &self.pages {
             let start = page.first_turn_ord as usize;
             if global_ord >= start && global_ord < start.saturating_add(page.turns.len()) {
-                return Ok(page.turns[global_ord - start].turn_id.clone());
+                return Ok(page.turns[global_ord - start].turn_id == actual.as_str());
             }
         }
         // Binary search `0..index.page_count` for the page owning `global_ord`.
@@ -655,7 +659,7 @@ impl PagedIndexCache {
             } else if global_ord >= end {
                 lo = mid + 1;
             } else {
-                return Ok(page.turns[global_ord - start].turn_id.clone());
+                return Ok(page.turns[global_ord - start].turn_id == actual.as_str());
             }
         }
         Err(StoreError::Corrupt("Fact turn ordinal out of range".into()))

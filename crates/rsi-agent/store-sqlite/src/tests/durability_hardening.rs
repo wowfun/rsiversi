@@ -327,7 +327,13 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
         .await
         .unwrap();
     assert_eq!(first_page.facts.len(), 6);
-    assert_eq!(first_page.facts[0].seq(), 1);
+    for (offset, fact) in first_page.facts.iter().enumerate() {
+        assert_eq!(fact.seq(), offset as u64 + 1);
+        assert_eq!(
+            fact.body().turn_id().unwrap().as_str(),
+            format!("turn-{}", offset / 3 + 1)
+        );
+    }
 
     // S10: ForkTurnSelection::None resolves the invoking spilled turn with zero Fact decodes.
     store.inner.fact_materializations.store(0, Ordering::SeqCst);

@@ -130,7 +130,8 @@ Facts and their required acceptances by log frame or catalog tail and decompress
 each touched segment once per batch. It decodes the acceptance identity and
 message projection needed for each referenced claim. Canonical control replay
 validates its routing and options. Each decoded Fact must match its indexed
-logical length and Turn.
+logical length and Turn. The reader compares the decoded Turn directly with
+the hot or paged index entry when admitting the Fact to the result.
 Verification compares the stored outgoing edges with the other Sessions and CAS
 objects referenced by each typed record and checks that every indexed edge has a canonical source.
 Offline verification checks those edges during its existing canonical scan.

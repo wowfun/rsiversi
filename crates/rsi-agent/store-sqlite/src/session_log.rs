@@ -1873,8 +1873,11 @@ fn decode_control(record: FrameRecord<'_>, meta: ControlEntryMeta) -> Result<Age
         .map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
-fn decode_logical_fact_with_turn(
-    expected_turn: Option<&str>,
+fn decode_logical_fact(
+    connection: &Connection,
+    session_id: &SessionId,
+    index: &SessionIndex,
+    cache: &mut PagedIndexCache,
     meta: FactEntryMeta,
     record: FrameRecord<'_>,
     acceptance_json: Option<&str>,
@@ -1922,7 +1925,15 @@ fn decode_logical_fact_with_turn(
     };
     let fact = SessionFact::new(record.seq, record.ms, body)
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    if fact.encoded_len() != length || fact.body().turn_id().map(TurnId::as_str) != expected_turn {
+    if fact.encoded_len() != length
+        || !cache.fact_turn_matches(
+            connection,
+            session_id,
+            index,
+            meta.turn_ord(),
+            fact.body().turn_id(),
+        )?
+    {
         return Err(StoreError::Corrupt(
             "indexed Fact differs from its stored projection".into(),
         ));
@@ -1943,10 +1954,7 @@ pub(super) fn read_facts_admitted(
     if seqs.is_empty() {
         return Ok(Vec::new());
     }
-    let mut fact_by_source: BTreeMap<
-        SegmentSource,
-        BTreeMap<u64, (FactEntryMeta, Option<String>)>,
-    > = BTreeMap::new();
+    let mut fact_by_source: BTreeMap<SegmentSource, BTreeMap<u64, FactEntryMeta>> = BTreeMap::new();
     let mut needed_acceptances: BTreeMap<SegmentSource, BTreeSet<u64>> = BTreeMap::new();
 
     for &seq in seqs {
@@ -1956,10 +1964,6 @@ pub(super) fn read_facts_admitted(
                 "session Fact exceeds its byte bound".into(),
             ));
         }
-        let expected_turn = match meta.turn_ord() {
-            None => None,
-            Some(ord) => Some(cache.turn_id_for_ord(connection, session_id, &state.index, ord)?),
-        };
         if let Some(acc_seq) = meta.acceptance_control_seq() {
             let (ctrl_meta, ctrl_source) =
                 cache.locate_control(connection, session_id, &state.index, acc_seq)?;
@@ -1975,10 +1979,7 @@ pub(super) fn read_facts_admitted(
                     .insert(acc_seq);
             }
         }
-        fact_by_source
-            .entry(source)
-            .or_default()
-            .insert(seq, (meta, expected_turn));
+        fact_by_source.entry(source).or_default().insert(seq, meta);
     }
 
     let mut log_file: Option<(File, u64)> = None;
@@ -2026,7 +2027,7 @@ pub(super) fn read_facts_admitted(
         iter_frame_records(&raw, |_, _, record| {
             let seq = record.seq;
             if record.fact_watermark.is_none()
-                && let Some((meta, expected_turn)) = wanted.get(&seq)
+                && let Some(&meta) = wanted.get(&seq)
             {
                 let acc_json = match meta.acceptance_control_seq() {
                     None => None,
@@ -2038,9 +2039,12 @@ pub(super) fn read_facts_admitted(
                         }
                     }
                 };
-                let fact = decode_logical_fact_with_turn(
-                    expected_turn.as_deref(),
-                    *meta,
+                let fact = decode_logical_fact(
+                    connection,
+                    session_id,
+                    &state.index,
+                    cache,
+                    meta,
                     record,
                     acc_json,
                 )?;
@@ -2048,18 +2052,13 @@ pub(super) fn read_facts_admitted(
             }
             Ok(())
         })?;
-        if wanted.keys().any(|seq| !decoded_facts.contains_key(seq)) {
-            return Err(StoreError::Corrupt(
-                "indexed Fact missing from segment frame".into(),
-            ));
-        }
     }
 
     seqs.iter()
         .map(|seq| {
-            decoded_facts
-                .remove(seq)
-                .ok_or_else(|| StoreError::Corrupt("missing decoded Fact".into()))
+            decoded_facts.remove(seq).ok_or_else(|| {
+                StoreError::Corrupt("indexed Fact missing from segment frame".into())
+            })
         })
         .collect()
 }
@@ -2157,18 +2156,13 @@ pub(super) fn read_controls_admitted(
             }
             Ok(())
         })?;
-        if wanted.keys().any(|seq| !decoded.contains_key(seq)) {
-            return Err(StoreError::Corrupt(
-                "missing admitted control inside segment frame".into(),
-            ));
-        }
     }
 
     seqs.iter()
         .map(|seq| {
-            decoded
-                .remove(seq)
-                .ok_or_else(|| StoreError::Corrupt("missing decoded control".into()))
+            decoded.remove(seq).ok_or_else(|| {
+                StoreError::Corrupt("missing admitted control inside segment frame".into())
+            })
         })
         .collect()
 }
@@ -2443,12 +2437,6 @@ fn decode_streamed_fact_frame(
                     "indexed Fact sequence differs from its durable row".into(),
                 ));
             }
-            let expected_turn = match meta.turn_ord() {
-                None => None,
-                Some(ord) => {
-                    Some(cache.turn_id_for_ord(connection, session_id, &state.index, ord)?)
-                }
-            };
             let acceptance_json = if let Some(acc_seq) = meta.acceptance_control_seq() {
                 let (ctrl_meta, ctrl_source) =
                     cache.locate_control(connection, session_id, &state.index, acc_seq)?;
@@ -2474,8 +2462,11 @@ fn decode_streamed_fact_frame(
             } else {
                 None
             };
-            let fact = decode_logical_fact_with_turn(
-                expected_turn.as_deref(),
+            let fact = decode_logical_fact(
+                connection,
+                session_id,
+                &state.index,
+                cache,
                 meta,
                 record,
                 acceptance_json,
