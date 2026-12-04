@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import test from "node:test";
 import { compileOwnedWorkbenchAssets } from "../scripts/build-workbench.mjs";
 import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
+import { t } from "../src/kernel/i18n.ts";
 import {
   MuxCallError,
   MuxClient,
@@ -723,9 +724,22 @@ test("one interaction subscription updates pending cards independently of tool f
   const current = streams.find(s => s.path.includes("/interactions/") && s.req.target.session_id === "other");
   publish(current, [approval("other")], []);
   publish(source, [], []);
-  receipt.resolve({body:null});
+  receipt.resolve({body:true});
   assert.equal(await answering, true);
   assert.equal(controller.store.getSnapshot().approvals.length, 1);
+});
+
+test("an unavailable approval receipt dismisses only the answered request and reports its status", async () => {
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {}, subscribe: () => () => {},
+    call: async () => ({body:false}),
+  });
+  const item = owner => ({subject:{session_id:owner}, id:"same", action:"Read", reason:"Check file"});
+  const own = item("root"), sibling = item("child");
+  controller.store.setState(s => ({...s, activeSessionId:"root", activeHeaderKey:"h", approvals:[own, sibling]}));
+  assert.equal(await controller.answerApproval(own, false), false);
+  assert.deepEqual(controller.store.getSnapshot().approvals, [sibling]);
+  assert.equal(controller.store.getSnapshot().lastError, t("interaction.unavailable"));
 });
 
 test("pending list reads preserve cards on a transient failure and clear revoked access", async () => {

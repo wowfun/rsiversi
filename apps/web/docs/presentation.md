@@ -61,8 +61,14 @@ The selected Session's observation controls the Stop button. Refreshing
 recent conversations updates their directories and activity order.
 The selected Session observes pending interactions. Its initial snapshot and
 subsequent changes supply the approval and question cards. An approval shows
-the requested action and reason, and its buttons address the exact owning
-Session and request. HTTP-only access reads the two lists independently.
+the requested action and reason. Where the Host supplies a prepared review,
+the operator can inspect its arguments, working directory, requested sandbox
+and supplied execution location before deciding. Standard tool and policy
+wording follows the selected language. Custom reasons are displayed verbatim.
+Both buttons address the exact owning Session and
+request and are disabled while a decision is being sent. A transport failure
+leaves the request available to retry. An unavailable receipt dismisses the
+stale request and tells the operator it has ended. HTTP-only access reads the two lists independently.
 Switching conversations scopes outstanding answers to their original Session.
 Ordinary questions preserve the operator's nonblank answers verbatim. A closed
 review displays the complete submitted text, its offered decisions and optional

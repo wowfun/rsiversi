@@ -164,7 +164,7 @@ const mockMux = {
       })), incomplete: false}};
     }
     rpcLog.push({ path, req });
-    if (path.includes("/session/answer-question/")) {
+    if (path.includes("/session/answer-question/") || path.includes("/session/answer-approval/")) {
       return new Promise((resolve, reject) => {
         window.__E2E__.settleReview = accepted => accepted === "reject"
           ? reject(new MuxCallError("domain", "Review temporarily unavailable"))
@@ -566,6 +566,7 @@ window.__E2E__ = {
       }
       source.handlers.onItem({target:source.req.target, body:{approvals:[], questions:[]}});
     });
+    await checkToolApproval(page, locale);
     await checkClosedReview(page, locale);
     await checkUserMessage(page, locale);
     await checkAnswerActions(page, locale);
@@ -1620,6 +1621,46 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await prompt.inputValue(), 'Draft still on this page');
     assert.equal(await (compact ? prompt : opener).evaluate(el => document.activeElement === el), true);
     await prompt.fill(previousDraft);
+}
+
+async function checkToolApproval(page, locale) {
+  const publish = digest => page.evaluate(digest => {
+    const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
+    source.handlers.onItem({target: source.req.target, body: {questions:[], approvals:[{
+      id:"prepared", subject:{session_id:"child", turn_id:"turn", effect_id:"effect"},
+      action:digest[0] === "a" ? "run tool read_file" : "Read file",
+      reason:digest[0] === "a" ? "Required by the execution policy" : "Check release notes",
+      review:{request_sha256:digest, arguments:{path:"<em>release</em>.md", revision:digest[0]},
+        cwd:"/work/docs", sandbox:"read-only", execution:{binding:{location:{kind:"ssh",target:"docs-host"}},workspace:"/work"}},
+    }]}});
+  }, digest);
+  await publish("a".repeat(64));
+  const card = page.locator('[data-approval-id="prepared"]');
+  const deny = card.getByRole("button", {name:locale === "en" ? "Deny" : "拒绝"});
+  const allow = card.getByRole("button", {name:locale === "en" ? "Allow once" : "仅允许此次执行"});
+  assert.equal(await card.locator("strong").textContent(), locale === "en" ? "Run read_file" : "运行 read_file");
+  assert.equal(await card.locator("p").textContent(), locale === "en" ? "The execution policy requires approval." : "执行策略要求审批。");
+  assert.deepEqual(JSON.parse(await card.locator("pre").textContent()), {path:"<em>release</em>.md",revision:"a"});
+  assert.equal(await card.locator("em").count(), 0);
+  assert.deepEqual((await card.locator("dd").allTextContents()).slice(0,4),
+    ["SSH · docs-host","/work","/work/docs",locale === "en" ? "Read Only" : "只读沙箱"]);
+  await deny.click();
+  assert(await allow.isDisabled() && await deny.isDisabled());
+  assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c=>c.path.includes("/answer-approval/")).req.input),
+    {owner:"child",id:"prepared",decision:"deny"});
+  await page.evaluate(() => window.__E2E__.settleReview("reject"));
+  await allow.click();
+  await publish("b".repeat(64));
+  await page.evaluate(() => window.__E2E__.settleReview(true));
+  assert.equal(JSON.parse(await card.locator("pre").textContent()).revision, "b");
+  assert.equal(await card.locator("strong").textContent(), "Read file");
+  assert.equal(await card.locator("p").textContent(), "Check release notes");
+  await deny.click();
+  await page.evaluate(() => window.__E2E__.settleReview(false));
+  await card.waitFor({state:"detached"});
+  assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().lastError),
+    locale === "en" ? "This request is no longer pending." : "此请求已结束。");
+  await page.evaluate(() => window.__E2E__.controller.clearError());
 }
 
 async function checkClosedReview(page, locale) {

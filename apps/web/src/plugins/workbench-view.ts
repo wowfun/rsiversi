@@ -19,7 +19,7 @@ import {
   truncateDockTabTitle,
   type RightDockTab,
 } from "../kernel/dockkit.ts";
-import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
+import { localeStore, sandboxLabels, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution } from "../kernel/slots.ts";
@@ -848,12 +848,7 @@ export function mountWorkbenchApp(
     sendBtn.setAttribute("aria-label", sendBtn.title);
 
     sandboxSelect.replaceChildren();
-    for (const [val, key] of [
-      ["", "composer.sandbox.default"],
-      ["read-only", "composer.sandbox.readOnly"],
-      ["workspace-write", "composer.sandbox.workspaceWrite"],
-      ["danger-full-access", "composer.sandbox.dangerFullAccess"],
-    ] as const) {
+    for (const [val, key] of Object.entries(sandboxLabels)) {
       const opt = doc.createElement("option");
       opt.value = val;
       opt.textContent = t(key);

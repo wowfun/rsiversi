@@ -99,9 +99,16 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "feedback.security-privacy-permission": "Security, privacy or permissions",
     "feedback.other": "Other",
     "feedback.unhelpful": "Needs Work",
-    "approval.title": "Approval Required",
-    "approval.approve": "Approve",
+    "approval.runTool": "Run {tool}",
+    "approval.executionPolicy": "The execution policy requires approval.",
+    "approval.approve": "Allow once",
     "approval.deny": "Deny",
+    "approval.arguments": "Prepared arguments",
+    "approval.cwd": "Working directory",
+    "approval.sandbox": "Requested sandbox",
+    "approval.location": "Execution location",
+    "approval.local": "Service machine",
+    "approval.workspace": "Workspace",
     "question.title": "Clarification Requested",
     "question.placeholder": "Type your response…",
     "question.submit": "Submit Answer",
@@ -111,7 +118,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "question.choice.request_changes": "Request changes",
     "question.choice.decline": "Decline and end turn",
     "question.incomplete": "Answer every question before submitting.",
-    "question.unavailable": "This request is no longer pending.",
+    "interaction.unavailable": "This request is no longer pending.",
     "dock.files": "Files",
     "dock.tools": "Workspace tools",
     "page.previous": "Previous page",
@@ -352,9 +359,16 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "feedback.security-privacy-permission": "安全、隐私或权限",
     "feedback.other": "其他",
     "feedback.unhelpful": "需改进",
-    "approval.title": "需要操作审批",
-    "approval.approve": "批准执行",
+    "approval.runTool": "运行 {tool}",
+    "approval.executionPolicy": "执行策略要求审批。",
+    "approval.approve": "仅允许此次执行",
     "approval.deny": "拒绝",
+    "approval.arguments": "待执行参数",
+    "approval.cwd": "工作目录",
+    "approval.sandbox": "请求的沙箱模式",
+    "approval.location": "执行位置",
+    "approval.local": "服务所在机器",
+    "approval.workspace": "工作区",
     "question.title": "需要补充信息",
     "question.placeholder": "请输入补充回答…",
     "question.submit": "提交回答",
@@ -364,7 +378,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "question.choice.request_changes": "要求修改",
     "question.choice.decline": "拒绝并结束本轮",
     "question.incomplete": "请回答全部问题后再提交。",
-    "question.unavailable": "此请求已结束。",
+    "interaction.unavailable": "此请求已结束。",
     "dock.files": "文件树",
     "dock.tools": "工作区工具",
     "page.previous": "上一页",
@@ -527,6 +541,13 @@ export function detectInitialLocale(navLang?: string): LocaleCode {
 }
 
 export const localeStore = createStore<LocaleCode>(detectInitialLocale());
+
+export const sandboxLabels = {
+  "": "composer.sandbox.default",
+  "read-only": "composer.sandbox.readOnly",
+  "workspace-write": "composer.sandbox.workspaceWrite",
+  "danger-full-access": "composer.sandbox.dangerFullAccess",
+} as const;
 
 if (typeof document !== "undefined") {
   document.documentElement.lang = localeStore.getSnapshot();

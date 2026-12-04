@@ -747,7 +747,18 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   overflow-wrap: anywhere;
 }
 
-.rsi-review-controls {
+.rsi-approval-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+.rsi-approval-details dt { color: var(--rsi-text-muted); }
+.rsi-approval-details dd, .rsi-approval-details pre { margin: 0; }
+.rsi-approval-details dt:last-of-type, .rsi-approval-details dd:last-of-type { grid-column: 1 / -1; }
+.rsi-approval-details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.rsi-approval-actions, .rsi-review-controls {
   border: 0;
   margin: 0;
   padding: 0;
@@ -762,7 +773,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-review-controls textarea { resize: vertical; }
 
 @media (pointer: coarse) {
-  .rsi-review-controls button { min-block-size: 44px; }
+  .rsi-approval-actions button, .rsi-review-controls button { min-block-size: 44px; }
 }
 
 .rsi-composer {

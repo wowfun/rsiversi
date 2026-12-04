@@ -1,4 +1,4 @@
-import { reviewChoiceLabel, t } from "../kernel/i18n.ts";
+import { reviewChoiceLabel, sandboxLabels, t } from "../kernel/i18n.ts";
 import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController } from "../models/session-store.ts";
 
 function approvalCard(doc: Document, controller: WorkbenchController, approval: PendingApprovalItem) {
@@ -7,17 +7,53 @@ function approvalCard(doc: Document, controller: WorkbenchController, approval: 
   card.dataset.approvalId = approval.id;
   const title = doc.createElement("strong");
   const reason = doc.createElement("p");
-  const bar = doc.createElement("div");
-  bar.className = "rsi-composer-group";
+  card.append(title, reason);
+  if (approval.review) {
+    const review = approval.review;
+    const details = doc.createElement("dl");
+    details.className = "rsi-approval-details rsi-review-document";
+    details.tabIndex = 0;
+    const row = (label: string) => {
+      const term = doc.createElement("dt");
+      term.dataset.label = label;
+      const value = doc.createElement("dd");
+      details.append(term, value);
+      return value;
+    };
+    if (review.execution) {
+      const location = review.execution.binding.location;
+      const value = row("approval.location");
+      if (location.kind === "local") value.dataset.label = "approval.local";
+      else value.textContent = `SSH · ${location.target}`;
+      if (review.execution.workspace !== review.cwd) row("approval.workspace").textContent = review.execution.workspace;
+    }
+    row("approval.cwd").textContent = review.cwd;
+    row("approval.sandbox").dataset.label = sandboxLabels[review.sandbox];
+    const args = doc.createElement("pre");
+    args.textContent = JSON.stringify(review.arguments, null, 2);
+    row("approval.arguments").append(args);
+    card.append(details);
+  }
+  const bar = doc.createElement("fieldset");
+  bar.className = "rsi-approval-actions rsi-composer-group";
   for (const allow of [true, false]) {
     const button = doc.createElement("button");
     button.type = "button";
     button.className = allow ? "rsi-btn rsi-btn-primary" : "rsi-btn rsi-btn-danger";
     button.dataset.action = allow ? "approve-tool" : "deny-tool";
-    button.addEventListener("click", () => void controller.answerApproval(approval, allow));
+    button.dataset.label = allow ? "approval.approve" : "approval.deny";
+    button.addEventListener("click", async () => {
+      bar.disabled = true;
+      card.setAttribute("aria-busy", "true");
+      try { await controller.answerApproval(approval, allow); }
+      finally {
+        bar.disabled = false;
+        card.removeAttribute("aria-busy");
+      }
+    });
     bar.append(button);
   }
-  card.append(title, reason, bar);
+  card.append(bar);
   return card;
 }
 
@@ -123,16 +159,20 @@ export function createInteractionCards(zone: HTMLElement, controller: WorkbenchC
     }
     const next = new Map<string, HTMLElement>();
     for (const approval of approvals) {
-      const key = `a/${approval.subject.session_id}/${approval.id}`;
+      const key = `a/${approval.subject.session_id}/${approval.id}/${approval.review?.request_sha256 ?? ""}`;
       const existing = previous.get(key);
       const el = existing ?? approvalCard(doc, controller, approval);
-      const title = `${t("approval.title")}: ${approval.action}`;
-      if (el.firstChild!.textContent !== title) el.firstChild!.textContent = title;
+      const tool = /^run tool ([A-Za-z0-9][\w.-]*)$/.exec(approval.action);
+      const title = tool ? t("approval.runTool", {tool: tool[1]!}) : approval.action;
+      if (el.firstChild!.textContent !== title) {
+        el.firstChild!.textContent = title;
+        el.querySelector("fieldset")!.setAttribute("aria-label", title);
+      }
       const reason = el.children[1]!;
-      if (reason.textContent !== approval.reason) reason.textContent = approval.reason;
+      const explanation = approval.reason === "Required by the execution policy" ? t("approval.executionPolicy") : approval.reason;
+      if (reason.textContent !== explanation) reason.textContent = explanation;
       if (!existing || localeChanged) {
-        el.querySelector('[data-action="approve-tool"]')!.textContent = t("approval.approve");
-        el.querySelector('[data-action="deny-tool"]')!.textContent = t("approval.deny");
+        for (const label of el.querySelectorAll<HTMLElement>("[data-label]")) label.textContent = t(label.dataset.label!);
       }
       next.set(key, el);
     }

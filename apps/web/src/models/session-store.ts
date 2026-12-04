@@ -194,6 +194,13 @@ export interface PendingApprovalItem {
   subject: {session_id: string};
   action: string;
   reason: string;
+  review?: {
+    arguments: unknown;
+    cwd: string;
+    sandbox: Exclude<SandboxMode, "">;
+    request_sha256: string;
+    execution?: {binding: {location: {kind: "local"} | {kind: "ssh"; target: string}}; workspace: string} | null;
+  } | null;
 }
 
 export interface PendingQuestionPrompt {
@@ -1627,7 +1634,7 @@ export class WorkbenchController {
     const selection = this.#selectionSeq;
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
     try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/answer-approval/1/mutation`, {
+      const {body: accepted} = await this.mux.call<{body: boolean}>(`/api/v2/${SESSION_API}/session/answer-approval/1/mutation`, {
         target,
         input: {
           owner: item.subject.session_id,
@@ -1637,9 +1644,11 @@ export class WorkbenchController {
       });
       if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,
-        approvals: s.approvals.filter(a => a.id !== item.id || a.subject.session_id !== item.subject.session_id),
+        approvals: s.approvals.filter(a => a.id !== item.id || a.subject.session_id !== item.subject.session_id
+          || a.review?.request_sha256 !== item.review?.request_sha256),
+        lastError: accepted ? s.lastError : t("interaction.unavailable"),
       }));
-      return true;
+      return accepted;
     } catch (err) {
       if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,
@@ -1667,7 +1676,7 @@ export class WorkbenchController {
       if (selection === this.#selectionSeq) this.store.setState(s => ({
         ...s,
         questions: s.questions.filter(q => q.id !== questionId || q.review?.binding !== answer.review?.binding),
-        lastError: accepted ? s.lastError : t("question.unavailable"),
+        lastError: accepted ? s.lastError : t("interaction.unavailable"),
       }));
       return accepted;
     } catch (err) {
