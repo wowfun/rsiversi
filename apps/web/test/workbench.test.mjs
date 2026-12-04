@@ -655,6 +655,18 @@ test("workspace selection distinguishes Host and SSH sessions with the same path
   controller.refreshWorkspacePlugins = async () => {};
   for (const {id} of workspaces) controller.selectWorkspace(id);
   assert.deepEqual(selections, ["session0", "session1", "session2"]);
+  controller.selectWorkspace("ws0", "blank");
+  controller.store.getSnapshot().draft.text = "Host draft";
+  const visible = [];
+  const stop = controller.store.subscribe(() => {
+    const state = controller.store.getSnapshot();
+    visible.push([state.activeWorkspaceId, state.draft.text]);
+  });
+  controller.selectWorkspace("ws1", "blank");
+  stop();
+  assert.deepEqual(visible, [["ws1", ""]]);
+  controller.selectWorkspace("ws0", "blank");
+  assert.equal(controller.store.getSnapshot().draft.text, "Host draft");
 });
 
 test("earlier history joins split turns and tools without losing a concurrent live update", async () => {

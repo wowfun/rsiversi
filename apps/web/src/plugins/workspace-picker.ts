@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { WorkbenchController, WorkspaceLocation } from "../models/session-store.ts";
 
-export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchController, createSession = false) {
+export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchController, conversation: "recent" | "blank" | "create" = "recent") {
   const doc = root.ownerDocument;
   const opener = doc.activeElement;
   const dialog = doc.createElement("dialog");
@@ -125,9 +125,9 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
     try {
       const id = await controller.registerWorkspace(selectedLocation(), path.value);
       if (!dialog.open) return;
-      controller.selectWorkspace(id);
+      controller.selectWorkspace(id, conversation === "recent" ? "recent" : "blank");
       dialog.close();
-      if (createSession) await controller.createSession(id);
+      if (conversation === "create") await controller.createSession(id);
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : String(error);
     } finally {
@@ -137,9 +137,12 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
   });
   dialog.addEventListener("close", () => {
     dialog.remove();
-    const fallback = createSession ? "new-session" : "add-workspace";
-    if (opener instanceof HTMLElement && root.contains(opener)) opener.focus();
-    else root.querySelector<HTMLElement>(`[data-action="${fallback}"]`)?.focus();
+    if (opener instanceof HTMLElement && root.contains(opener) && opener.checkVisibility()) {
+      opener.focus();
+    } else {
+      const fallback = { create: "new-session", blank: "select-blank-workspace", recent: "add-workspace" };
+      root.querySelector<HTMLElement>(`[data-action="${fallback[conversation]}"]`)?.focus();
+    }
   }, { once: true });
   dialog.showModal();
 }

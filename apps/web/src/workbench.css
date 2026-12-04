@@ -478,6 +478,27 @@ body,
   margin: 0;
   color: var(--rsi-text-muted);
 }
+.rsi-workspace-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.rsi-workspace-chip .rsi-icon { width: 16px; height: 16px; }
+.rsi-workspace-chip select {
+  field-sizing: content;
+  max-width: calc(100% - 20px);
+  min-height: 28px;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+  color: inherit;
+  background: var(--rsi-bg);
+  border: 0;
+}
+@media (pointer: coarse) {
+  .rsi-workspace-chip select { min-height: 32px; font-size: 16px; }
+}
 
 @media (min-height: 450px) {
   .rsi-new-conversation .rsi-transcript {

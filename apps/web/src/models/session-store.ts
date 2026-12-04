@@ -1152,38 +1152,32 @@ export class WorkbenchController {
     return workspace.id;
   }
 
-  selectWorkspace(workspaceId: string): void {
+  selectWorkspace(workspaceId: string, conversation: "recent" | "blank" = "recent"): void {
     const snap = this.store.getSnapshot();
     const ws = snap.workspaces.find(w => w.id === workspaceId);
     if (!ws) return;
     const wsChanged = ws.id !== snap.activeWorkspaceId;
-    this.store.setState(s => ({
-      ...s,
+    const workspace = {
       activeWorkspaceId: ws.id,
       activeWorkspace: ws.path,
-      ...(wsChanged
-        ? {
-            workspacePlugins: [],
-            mountedWorkspacePlugins: [],
-          }
-        : {}),
-    }));
-    if (wsChanged) {
-      void this.refreshWorkspacePlugins(ws.id);
-    }
-    const matching = snap.sessions.find(s =>
+      ...(wsChanged ? { workspacePlugins: [], mountedWorkspacePlugins: [] } : {}),
+    };
+    const matching = conversation === "recent" && snap.sessions.find(s =>
       s.workspaceId ? s.workspaceId === ws.id : sameWorkspace(ws, s.workspaceCoordinates),
     );
     if (matching) {
+      this.store.setState(s => ({ ...s, ...workspace }));
       void this.selectSession(matching.sessionId, matching.headerKey ?? null);
     } else {
       this.#selectionSeq += 1;
       this.#disposeSessionStreams();
       this.#terminal?.stopObserving?.();
       this.#terminal = null;
-      const draft = this.#selectComposer(`workspace:${ws.id}`);
+      const unassigned = !snap.activeSessionId && !snap.activeWorkspaceId ? snap.draft : undefined;
+      const draft = this.#selectComposer(`workspace:${ws.id}`, unassigned);
       this.store.setState(s => ({
         ...s,
+        ...workspace,
         activeSessionId: null,
         terminalOpen: false,
         terminalOutput: "",
@@ -1205,6 +1199,7 @@ export class WorkbenchController {
         questions: [],
       }));
     }
+    if (wsChanged) void this.refreshWorkspacePlugins(ws.id);
   }
 
   async refreshRecentSessions(): Promise<void> {

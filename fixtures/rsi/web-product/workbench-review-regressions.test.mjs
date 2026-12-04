@@ -519,6 +519,10 @@ window.__E2E__ = {
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
       await checkAnswerActions(touchPage, locale);
       await checkPlugins(touchPage, locale, true);
+      await touchPage.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
+      const workspace = touchPage.getByRole('combobox', {name:locale === 'en' ? 'Choose workspace' : '选择工作区'});
+      assert((await workspace.boundingBox()).height >= 32);
+      assert.equal(await workspace.evaluate(el => getComputedStyle(el).fontSize), '16px');
     } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
@@ -1083,6 +1087,31 @@ window.__E2E__ = {
     assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
       button === button.ownerDocument.activeElement), true);
     assert.deepEqual(pageErrors, []);
+
+    const { wsA, wsB, beforeCreates } = await page.evaluate(() => {
+      const { controller, wsA, wsB, rpcLog } = window.__E2E__;
+      controller.selectWorkspace(wsA, 'blank');
+      return { wsA, wsB, beforeCreates: rpcLog.filter(r => r.path.includes('/session/create/')).length };
+    });
+    const blankWorkspace = page.getByRole('combobox', {name: locale === 'en' ? 'Choose workspace' : '选择工作区', exact:true});
+    await blankWorkspace.waitFor({timeout:3000});
+    await prompt.fill('Draft in workspace A');
+    await blankWorkspace.selectOption(wsB);
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId), null);
+    assert.equal(await prompt.inputValue(), '');
+    await prompt.fill('Draft in workspace B');
+    await blankWorkspace.selectOption(wsA);
+    assert.equal(await prompt.inputValue(), 'Draft in workspace A');
+    await blankWorkspace.selectOption(wsB);
+    assert.equal(await prompt.inputValue(), 'Draft in workspace B');
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes('/session/create/')).length), beforeCreates);
+    await blankWorkspace.focus();
+    await blankWorkspace.press('End');
+    await picker.waitFor();
+    await page.keyboard.press('Escape');
+    await picker.waitFor({state:'detached'});
+    assert.equal(await blankWorkspace.inputValue(), wsB);
+    assert.equal(await blankWorkspace.evaluate(el => el === document.activeElement), true);
 
     await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({
       ...state, workspaces: [], sessions: [], entries: [], liveEntries: [],

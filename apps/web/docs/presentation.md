@@ -67,9 +67,11 @@ The Add workspace button sits beside the workspace selector and accepts a
 directory on the Host or a named SSH target. Browse
 reads the directory picker only on request. A manual path remains available
 when browsing is unavailable. Registration selects the returned workspace.
-With no registered workspace the empty conversation offers the directory picker
-beside the composer. Sending a draft opens the picker and keeps the text in
-the composer for review after registration.
+The blank conversation offers a workspace selector beside the composer.
+Selecting a registered workspace opens its unsent draft, even when it has
+recent sessions. The selector can also open the directory picker. With no
+registered workspace, choosing one or sending a draft opens the picker and
+keeps the text in the composer for review after registration.
 
 Each conversation and each workspace's unsent conversation keeps its text
 and attachments in memory for the lifetime of the document. Switching away

@@ -25,6 +25,7 @@ import {
   type BrowserExportWritable,
   type ConversationEntry,
   type SandboxMode,
+  type WorkspaceItem,
 } from "../models/session-store.ts";
 import { modelRouteKey, parseModelRouteKey } from "../models/setup-store.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
@@ -41,6 +42,18 @@ export interface MountedWorkbench {
   dock: ReturnType<typeof createDockStore>;
   bridge: DesktopBridgeClient;
   dispose(): void;
+}
+
+function fillWorkspaceOptions(select: HTMLSelectElement, workspaces: WorkspaceItem[], selected: string | null) {
+  select.replaceChildren();
+  for (const workspace of workspaces) {
+    const option = select.ownerDocument.createElement("option");
+    option.value = workspace.id;
+    option.textContent = workspace.name;
+    option.title = workspace.sshTarget ? `${workspace.sshTarget}:${workspace.path}` : workspace.path;
+    option.selected = workspace.id === selected;
+    select.append(option);
+  }
 }
 
 export function mountWorkbenchApp(
@@ -359,7 +372,7 @@ export function mountWorkbenchApp(
     const toSend = promptInput.value;
     const state = controller.store.getSnapshot();
     if (!state.activeSessionId && !state.activeWorkspaceId && !sendBtn.disabled) {
-      openWorkspacePicker(shell, controller);
+      openWorkspacePicker(shell, controller, "blank");
       return;
     }
     setDraft("");
@@ -377,12 +390,35 @@ export function mountWorkbenchApp(
   emptyPlaceholderEl.className = "rsi-empty-state";
   const emptyHeading = doc.createElement("h2");
   const emptyWorkspace = doc.createElement("p");
+  const workspaceChip = doc.createElement("label");
+  workspaceChip.className = "rsi-workspace-chip";
+  const blankWorkspace = doc.createElement("select");
+  blankWorkspace.dataset.action = "select-blank-workspace";
+  blankWorkspace.addEventListener("change", () => {
+    if (blankWorkspace.value) {
+      controller.selectWorkspace(blankWorkspace.value, "blank");
+    } else {
+      blankWorkspace.value = controller.store.getSnapshot().activeWorkspaceId ?? "";
+      openWorkspacePicker(shell, controller, "blank");
+    }
+  });
+  workspaceChip.append(icon(doc, "folder"), blankWorkspace);
   const chooseWorkspace = doc.createElement("button");
   chooseWorkspace.type = "button";
   chooseWorkspace.className = "rsi-btn-ghost";
   chooseWorkspace.dataset.action = "choose-workspace";
-  chooseWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller));
-  emptyPlaceholderEl.append(emptyHeading, emptyWorkspace, chooseWorkspace);
+  chooseWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller, "blank"));
+  emptyPlaceholderEl.append(emptyHeading, emptyWorkspace, chooseWorkspace, workspaceChip);
+  const renderBlankWorkspaceOptions = () => {
+    const state = controller.store.getSnapshot();
+    if (state.activeSessionId) return;
+    fillWorkspaceOptions(blankWorkspace, state.workspaces, state.activeWorkspaceId);
+    const add = doc.createElement("option");
+    add.value = "";
+    add.textContent = t("workspace.add");
+    blankWorkspace.append(add);
+    blankWorkspace.setAttribute("aria-label", t("workspace.choose"));
+  };
 
   const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
@@ -462,7 +498,7 @@ export function mountWorkbenchApp(
     newBtn.addEventListener("click", () => {
       showConversation();
       if (controller.store.getSnapshot().activeWorkspaceId) void controller.createSession();
-      else openWorkspacePicker(shell, controller, true);
+      else openWorkspacePicker(shell, controller, "create");
     });
 
     const pluginsBtn = doc.createElement("button");
@@ -521,13 +557,7 @@ export function mountWorkbenchApp(
     wsSelect.dataset.action = "select-workspace";
     wsSelect.className = "rsi-select rsi-full";
     wsSelect.setAttribute("aria-label", t("nav.workspaces"));
-    for (const ws of state.workspaces) {
-      const opt = doc.createElement("option");
-      opt.value = ws.id;
-      opt.textContent = ws.name;
-      opt.selected = ws.id === state.activeWorkspaceId;
-      wsSelect.appendChild(opt);
-    }
+    fillWorkspaceOptions(wsSelect, state.workspaces, state.activeWorkspaceId);
     wsSelect.addEventListener("change", () => {
       if (wsSelect.value) controller.selectWorkspace(wsSelect.value);
     });
@@ -1168,8 +1198,13 @@ export function mountWorkbenchApp(
       emptyWorkspace.textContent = state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.name ?? state.activeWorkspace;
       emptyWorkspace.title = state.activeWorkspace;
       chooseWorkspace.textContent = t("workspace.choose");
-      chooseWorkspace.hidden = Boolean(state.activeWorkspaceId || state.activeSessionId);
-      emptyWorkspace.hidden = !chooseWorkspace.hidden;
+      emptyWorkspace.hidden = !state.activeSessionId;
+      chooseWorkspace.hidden = Boolean(state.activeSessionId || state.workspaces.length);
+      workspaceChip.hidden = Boolean(state.activeSessionId || !state.workspaces.length);
+      if (!workspaceChip.hidden) {
+        blankWorkspace.value = state.activeWorkspaceId ?? "";
+        blankWorkspace.title = state.activeWorkspace;
+      }
       if (!emptyPlaceholderEl.parentElement) transcript.append(emptyPlaceholderEl);
     } else {
       emptyPlaceholderEl.remove();
@@ -1575,6 +1610,7 @@ export function mountWorkbenchApp(
       renderAttachments();
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
+    if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
       if (modelScope === "turn") {
         modelScope = "session";
@@ -1693,6 +1729,7 @@ export function mountWorkbenchApp(
   });
 
   const unsubLocale = localeStore.subscribe(() => {
+    renderBlankWorkspaceOptions();
     renderLeftSidebar();
     renderTopbar();
     renderComposerLabels();
@@ -1788,6 +1825,7 @@ export function mountWorkbenchApp(
   })();
 
   renderLeftSidebar();
+  renderBlankWorkspaceOptions();
   setDraft(controller.store.getSnapshot().draft.text);
   renderTopbar();
   renderComposerLabels();
