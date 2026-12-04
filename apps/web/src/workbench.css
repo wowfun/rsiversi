@@ -1502,7 +1502,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-composer, .rsi-entry-user { outline: 1px solid CanvasText; }
 }
 
-.rsi-shortcuts,
 .rsi-feedback,
 .rsi-history-search,
 .rsi-workspace-picker {
@@ -1513,17 +1512,57 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   width: min(420px, calc(100vw - 32px));
   padding: 20px;
 }
-.rsi-shortcuts::backdrop, .rsi-history-search::backdrop, .rsi-workspace-picker::backdrop, .rsi-feedback::backdrop { background: #0006; }
-.rsi-shortcuts header, .rsi-shortcuts dd { display: flex; align-items: center; gap: 4px; }
-.rsi-shortcuts header { justify-content: space-between; gap: 12px; }
-.rsi-shortcuts h2 { margin: 0; font-size: 1.2rem; }
-.rsi-shortcuts dl { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; margin-bottom: 0; }
-.rsi-shortcuts dd { margin: 0; justify-content: end; }
-.rsi-shortcuts kbd { padding: 2px 6px; border: 1px solid var(--rsi-border); border-radius: 5px; }
-.rsi-shortcut-keys { display: inline-flex; align-items: center; gap: 4px; color: inherit; background: transparent; border: 0; padding: 4px; }
+.rsi-history-search::backdrop, .rsi-workspace-picker::backdrop, .rsi-feedback::backdrop { background: #0006; }
+.rsi-shortcuts {
+  width: min(480px, calc(100% - 48px));
+  height: min(600px, calc(100dvh - 108px));
+  max-height: none;
+  padding: 0;
+  border: 0;
+  border-radius: 24px;
+  corner-shape: superellipse(1.5);
+  transform: translateY(30px);
+  color: var(--rsi-text);
+  background: light-dark(#fff, #2c2c2e);
+  box-shadow: 0 0 1px #0003, 0 0 4px #00000005, 0 12px 32px #00000014;
+}
+.rsi-shortcuts[open] { display: flex; flex-direction: column; }
+.rsi-shortcuts::backdrop { background: light-dark(rgb(0 0 0 / 24%), #00000080); }
+.rsi-shortcuts header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 14px 0 24px; }
+.rsi-shortcuts h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
+.rsi-shortcuts header button, .rsi-shortcut-search button {
+  display: grid; place-items: center; border: 0; background: transparent; color: inherit;
+  cursor: pointer; border-radius: 50%; width: 28px; height: 28px; padding: 0; font: 20px/1 system-ui;
+}
+.rsi-shortcut-search {
+  display: flex; align-items: center; flex: none; gap: 8px; margin: 12px 20px 10px;
+  height: 36px; padding: 0 10px 0 14px; border-radius: 12px;
+  border: var(--rsi-hairline-width) solid var(--rsi-border); background: var(--rsi-sidebar);
+}
+.rsi-shortcut-search .rsi-icon { width: 14px; height: 14px; color: var(--rsi-text-muted); }
+.rsi-shortcut-search input {
+  flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit;
+  font: inherit; font-size: 13px;
+}
+.rsi-shortcut-search input:focus { outline: none; }
+.rsi-shortcut-search:has(input:focus-visible) { border-color: var(--rsi-accent); }
+.rsi-shortcuts dl { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0 16px 12px; }
+.rsi-shortcuts dl > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; padding: 6px 8px; font-size: 13px; line-height: 18px; }
+.rsi-shortcuts dt { min-width: 0; overflow-wrap: anywhere; }
+.rsi-shortcuts dd { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: 4px; margin: 0; }
+.rsi-shortcut-keys {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 4px 10px;
+  border: 0; border-radius: 8px; color: var(--rsi-text-muted); background: light-dark(#f5f6f7, #353638); font: inherit;
+}
+.rsi-shortcuts kbd { font-family: inherit; font-size: 12px; line-height: 18px; }
+.rsi-shortcuts kbd + kbd::before { content: "+ "; }
 button.rsi-shortcut-keys { cursor: pointer; }
-.rsi-shortcut-keys:is(:focus-visible, [aria-pressed="true"]) { outline: 2px solid var(--rsi-accent); border-radius: 5px; }
-.rsi-shortcuts [role="status"]:empty { margin: 0; }
+.rsi-shortcut-keys:is(:focus-visible, [aria-pressed="true"]) { outline: 2px solid var(--rsi-accent); }
+.rsi-shortcuts [role="status"] { margin: 0 24px 12px; font-size: 13px; }
+.rsi-shortcuts [role="status"]:empty { display: none; }
+@media (pointer: coarse) {
+  .rsi-shortcut-search input { font-size: 16px; }
+}
 .rsi-feedback { width: min(26rem, calc(100vw - 32px)); max-height: 85dvh; overflow-y: auto; }
 .rsi-feedback form, .rsi-feedback fieldset, .rsi-feedback label { display: grid; gap: 8px; }
 .rsi-feedback fieldset { margin: 0; padding: 0; border: 0; min-width: 0; gap: 16px; }

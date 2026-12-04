@@ -1,5 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import type { ShortcutRegistry } from "../kernel/shortcuts.ts";
+import { icon } from "../primitives/icon.ts";
 
 export function openKeyboardShortcuts(
   root: HTMLElement, shortcuts: ShortcutRegistry, isCompositionKey: (event: KeyboardEvent) => boolean,
@@ -15,15 +16,56 @@ export function openKeyboardShortcuts(
   dialog.setAttribute("aria-labelledby", title.id);
   const close = doc.createElement("button");
   close.type = "button";
-  close.className = "rsi-btn";
-  close.textContent = t("settings.close");
+  close.setAttribute("aria-label", t("settings.close"));
+  close.textContent = "×";
   close.addEventListener("click", () => dialog.close());
   header.append(title, close);
+  const searchBar = doc.createElement("div");
+  searchBar.className = "rsi-shortcut-search";
+  const search = doc.createElement("input");
+  search.setAttribute("role", "searchbox");
+  search.enterKeyHint = "search";
+  search.autofocus = true;
+  search.placeholder = t("shortcuts.search");
+  search.setAttribute("aria-label", search.placeholder);
+  const clearSearch = doc.createElement("button");
+  clearSearch.type = "button";
+  clearSearch.textContent = "×";
+  clearSearch.setAttribute("aria-label", t("shortcuts.clearSearch"));
+  searchBar.append(icon(doc, "search"), search, clearSearch);
   const list = doc.createElement("dl");
+  const empty = doc.createElement("p");
+  empty.setAttribute("role", "status");
+  empty.textContent = t("shortcuts.noMatches");
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
   let recording: {id: string; expected: string} | undefined;
   let saving = false;
+
+  function filter() {
+    const query = search.value.toLowerCase().replace(/[\s+]/g, "");
+    let matched = false;
+    for (const row of list.children) {
+      const entry = row as HTMLElement;
+      entry.hidden = !entry.dataset.search!.includes(query);
+      if (!entry.hidden) matched = true;
+    }
+    clearSearch.hidden = !search.value;
+    empty.hidden = matched;
+  }
+
+  search.addEventListener("input", () => {
+    if (recording) {
+      recording = undefined;
+      status.textContent = "";
+      render();
+    } else filter();
+  });
+  clearSearch.addEventListener("click", () => {
+    search.value = "";
+    filter();
+    search.focus();
+  });
 
   function render(focusId?: string) {
     list.replaceChildren();
@@ -73,8 +115,12 @@ export function openKeyboardShortcuts(
         reset.addEventListener("click", () => void save(row.id,row.binding,row.defaultBinding));
         binding.append(reset);
       }
-      list.append(name, binding);
+      const entry = doc.createElement("div");
+      entry.dataset.search = (row.label + " " + row.keys.join("")).toLowerCase().replace(/[\s+]/g, "");
+      entry.append(name, binding);
+      list.append(entry);
     }
+    filter();
     if (focusId) doc.getElementById("rsi-shortcut-" + focusId)?.focus();
   }
 
@@ -111,7 +157,7 @@ export function openKeyboardShortcuts(
   };
   shortcuts.onBindingsChanged = changed;
   render();
-  dialog.append(header, list, status);
+  dialog.append(header, searchBar, list, empty, status);
   root.append(dialog);
   dialog.addEventListener("close", () => {
     if (shortcuts.onBindingsChanged === changed) shortcuts.onBindingsChanged = undefined;

@@ -255,7 +255,9 @@ position and unrelated transcript updates preserve its open state.
 Keyboard shortcuts use Command on Apple devices and Control elsewhere.
 The primary modifier with slash opens the keyboard shortcut reference.
 Appearance settings opens the same dialog. Its labels and key combinations
-come from the commands registered in the current workbench.
+come from the commands registered in the current workbench. The search field
+receives focus on open and filters those commands by label or displayed keys.
+The filter lasts until the dialog closes.
 Choose a binding to record a replacement or remove it. Reset restores its default.
 The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab

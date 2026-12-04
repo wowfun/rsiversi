@@ -29,6 +29,18 @@ try {
       assert(await dialog.getByText('Ctrl',{exact:true}).first().isVisible());
       assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
       await page.screenshot({path:join(report,locale+'-shortcuts.png')});
+      const filter = dialog.getByRole('searchbox', {name:locale==='en'?'Search shortcuts':'搜索快捷键'});
+      assert(await filter.evaluate(el=>el===document.activeElement));
+      await filter.fill('ctrl+k');
+      const visibleCommands = dialog.locator('dt:visible');
+      assert.deepEqual(await visibleCommands.allTextContents(),[locale==='en'?'Search conversations':'搜索会话']);
+      await filter.fill(locale==='en'?'send':'发送');
+      assert.deepEqual(await visibleCommands.allTextContents(),[commands.find(command => command.includes(locale==='en'?'Send':'发送'))]);
+      await filter.fill('zz-unmatched');
+      await dialog.getByText(locale==='en'?'No matching shortcuts':'没有匹配的快捷键',{exact:true}).waitFor();
+      await dialog.getByRole('button',{name:locale==='en'?'Clear search':'清空搜索'}).click();
+      assert.deepEqual(await visibleCommands.allTextContents(),commands);
+      assert(await filter.evaluate(el=>el===document.activeElement));
       await page.keyboard.press('Escape');
       await dialog.waitFor({state:'detached'});
       assert(await prompt.evaluate(el=>el===document.activeElement));
@@ -127,10 +139,10 @@ try {
         await status.waitFor();
         return status.textContent();
       }));
-      assert.equal(new Set(statuses).size,2);
       const winners = await page.evaluate(() => ['toggle-left','toggle-right']
         .filter(id => localStorage.getItem('rsi.shortcut.'+id)==='Mod+Alt+KeyM'));
-      assert.equal(winners.length,1);
+      assert.equal(new Set(statuses).size,2,JSON.stringify({statuses,winners}));
+      assert.equal(winners.length,1,JSON.stringify({statuses,winners}));
       await peer.close();
       results.push({locale,width,commands,custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners});
     } finally {await context.close();}
