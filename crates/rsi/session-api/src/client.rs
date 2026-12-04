@@ -36,7 +36,6 @@ pub(super) struct State {
     pub projections: rsi_session_protocol::ProjectionRetention,
     pub jobs: rsi_session_protocol::JobsRetention,
     preview: preview::Budget,
-    workflow_bytes: rsi_api_protocol::ByteBudget,
 }
 /// Shared Session application proxy over one negotiated API generation.
 #[derive(Clone, Debug)]
@@ -65,7 +64,6 @@ impl SessionClient {
                 projections: rsi_session_protocol::ProjectionRetention::default(),
                 jobs: rsi_session_protocol::JobsRetention::default(),
                 preview: preview::Budget::default(),
-                workflow_bytes: rsi_api_protocol::ByteBudget::default(),
             }),
         }
     }
@@ -1194,19 +1192,10 @@ impl SessionHandle for Handle {
         request: rsi_session_protocol::WorkflowList,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::WorkflowPage> {
         request.validate()?;
-        let reservation = self
-            .state
-            .workflow_bytes
-            .reserve(4 * 1024 * 1024)
-            .map_err(SessionError::Api)?;
-        let mut page: rsi_session_protocol::WorkflowPage =
+        let page: rsi_session_protocol::WorkflowPage =
             self.call(Operation::ListWorkflows, &request).await?;
         page.validate(&self.session_id, &request)
             .map_err(|_| malformed(Operation::ListWorkflows))?;
-        let guard = Arc::new(reservation);
-        for run in &mut page.runs {
-            run.retention = Some(guard.clone());
-        }
         Ok(page)
     }
     async fn read_workflow(
@@ -1214,17 +1203,11 @@ impl SessionHandle for Handle {
         request: rsi_session_protocol::WorkflowRead,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::WorkflowDetail> {
         request.validate()?;
-        let reservation = self
-            .state
-            .workflow_bytes
-            .reserve(2 * 1024 * 1024)
-            .map_err(SessionError::Api)?;
-        let mut detail: rsi_session_protocol::WorkflowDetail =
+        let detail: rsi_session_protocol::WorkflowDetail =
             self.call(Operation::ReadWorkflow, &request).await?;
         detail
             .validate(&self.session_id, &request)
             .map_err(|_| malformed(Operation::ReadWorkflow))?;
-        detail.run.retention = Some(Arc::new(reservation));
         Ok(detail)
     }
     async fn cancel_workflow(

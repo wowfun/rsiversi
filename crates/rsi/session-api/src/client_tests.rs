@@ -904,6 +904,55 @@ async fn cancellation_receipts_reject_foreign_runs_without_replay() {
     }
 }
 
+#[tokio::test]
+async fn retained_workflow_history_allows_paging_and_reading_a_run() {
+    use rsi_session_protocol::{WorkflowList, WorkflowRead};
+
+    let (remote, _, handle) = fixture().await;
+    let mut pages = Vec::new();
+    let mut cursor = None;
+    for seq in (1..=17).rev() {
+        let run = json!({
+            "session_id": "session", "run_id": format!("program-{seq}"),
+            "accepted_control_seq": seq, "control_seq": seq, "started": true,
+            "detached": false, "cancelling": false, "orphaned": false,
+            "children": 0, "settled_children": 0,
+            "script_ref": {"sha256": "a".repeat(64), "bytes": 1},
+        });
+        let next = (seq > 1).then(|| {
+            json!({
+                "seed_control_seq": "17", "before_accepted_control_seq": seq.to_string()
+            })
+        });
+        remote.reply(&envelope(
+            json!({"seed_control_seq":"17", "runs":[run], "next":next}),
+        ));
+        let page = handle
+            .list_workflows(WorkflowList { cursor, limit: 1 })
+            .await
+            .unwrap();
+        cursor = page.next.clone();
+        pages.push(page);
+    }
+    let first = &pages[0].runs[0];
+    remote.reply(&envelope(
+        json!({"run":first, "children":[], "children_offset":0}),
+    ));
+    let detail = handle
+        .read_workflow(WorkflowRead {
+            run_id: first.run_id.clone(),
+            expected_control_seq: Some(first.control_seq),
+            children_offset: 0,
+            result_offset: None,
+            script_offset: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail.run.run_id, first.run_id);
+    assert_eq!(pages.last().unwrap().runs[0].accepted_control_seq, 1);
+    assert_eq!(remote.output.used(), 0);
+}
+
 #[test]
 fn workflow_failures_are_bound_to_their_actual_operations() {
     for operation in Operation::ALL {

@@ -325,7 +325,8 @@ server-captured seed. Older-page requests preserve that seed. No preliminary
 Session inspection is needed.
 These three reads are authenticated finite Data operations. Cancel-workflow v2 is
 a Control mutation that preserves the original caller credential. They use the existing exact Session/Header target. History
-responses fit 4 MiB and details 2 MiB, with shared retained client byte admission.
+responses fit 4 MiB and details 2 MiB. Each page is owned by its caller, who
+can retain earlier history pages while requesting a run's details or the next page.
 Clients reject foreign runs, stale revisions, reordered acceptance positions and
 nonadvancing child or CAS pages. Every cancellation receipt echoes the requested
 run identity; clients authenticate it before accepting the acknowledgement. Lost cancellation acknowledgements preserve the
