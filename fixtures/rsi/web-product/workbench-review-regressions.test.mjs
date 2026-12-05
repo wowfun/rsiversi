@@ -1962,8 +1962,12 @@ async function checkSidebarPanels(context, origin, locale) {
     assert(await schedule.isHidden());
     assert(await action('open-plugins').isVisible());
     await nav.click();
+    const launcherFill = () => more.evaluate(button => getComputedStyle(button).backgroundColor);
+    const closedFill = await launcherFill();
     await more.press('Enter');
     assert(await focused(schedule));
+    await schedule.hover();
+    assert.notEqual(await launcherFill(), closedFill, 'open launcher stays highlighted over its menu');
     await schedule.press('End');
     assert(await focused(action('draft-plugin')));
     await action('draft-plugin').press('ArrowDown');
