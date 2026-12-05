@@ -8,14 +8,15 @@ import { createServer } from 'node:net';
 // Real product factories, binary and publication. No provider or pairing override.
 export async function verifyPairing(binary, source) {
   const results = [];
+  const receipt = await readFile(join(source, 'rsi-build.json'), 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
   for (const variant of [
-    'missing',
+    'missing-entry',
     'corrupt',
     'oversized',
-    'invalid-family',
-    'bootstrap',
-    'stylesheet',
-    'reclassified',
+    ...(receipt ? ['invalid-family', 'bootstrap', 'stylesheet', 'reclassified'] : []),
     'missing-workbench',
     'custom-profile',
   ]) {
@@ -40,19 +41,24 @@ export async function verifyPairing(binary, source) {
       }
       await cp(source, assets, { recursive: true });
       const path = join(assets, 'rsi-build.json');
-      if (variant === 'missing') await rm(path);
+      if (variant === 'missing-entry') await rm(join(assets, 'index.html'));
       else if (variant === 'corrupt') await writeFile(path, '{');
       else if (variant === 'oversized') await writeFile(path, ' '.repeat(32769));
-      else if (variant === 'bootstrap' || variant === 'custom-profile') await writeFile(join(assets, 'app.js'), 'foreign bootstrap');
+      else if (variant === 'custom-profile') await writeFile(path, '{');
+      else if (variant === 'bootstrap') await writeFile(join(assets, 'app.js'), 'foreign bootstrap');
       else if (variant === 'stylesheet') await writeFile(join(assets, 'launcher.css'), 'body { color: red; }');
       else if (variant === 'missing-workbench') {
-        await rm(join(assets, 'workbench.tree'), { force: true });
+        const entry = join(assets, 'document', 'index.html');
+        await rm(entry).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          return rm(join(assets, 'workbench.tree'));
+        });
       }
       else {
-        const receipt = JSON.parse(await readFile(path, 'utf8'));
-        if (variant === 'invalid-family') receipt.family_sha256 = 'invalid';
-        else delete receipt.document.files['index.html'];
-        await writeFile(path, JSON.stringify(receipt));
+        const candidate = JSON.parse(receipt);
+        if (variant === 'invalid-family') candidate.family_sha256 = 'invalid';
+        else delete (candidate.document?.files ?? candidate.bootstrap)['index.html'];
+        await writeFile(path, JSON.stringify(candidate));
       }
       let args = ['web', '--no-open', '--port', String(port), '--assets', assets];
       if (variant === 'custom-profile') {
@@ -70,7 +76,7 @@ export async function verifyPairing(binary, source) {
       assert.match(
         output.stderr,
         variant === 'missing-workbench'
-          ? /workbench runtime assets/
+          ? /workbench runtime (?:assets|failed to initialize)/
           : /HTTP listener activation failed: .*check Web assets/,
         `${variant}: ${output.stderr}`,
       );

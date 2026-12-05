@@ -11,7 +11,10 @@ isolated temporary Service Host homes in Chromium.
   Verifies that `rsi web` and `rsi serve --assets` admit verified launcher and
   open `/document/` workbench assets (`document/` directory or package
   `workbench` `web_assets` export) before binding a listener or announcing
-  readiness.
+  readiness. A standalone launcher can be supplied without a receipt. Missing
+  entry documents and invalid optional receipts must still fail startup.
+  When a launcher includes a receipt, the fixture also checks its family
+  format and the integrity of its declared files.
 - **Local Launch & Recovery (`local-launch.mjs`)**:
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
   fragment stripping before `/document/` navigation, `HttpOnly` cookie session reuse,

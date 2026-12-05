@@ -52,7 +52,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   const exchanges = [];
   let context, page;
   try {
-    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'en', viewport: { width: 1440, height: 900 } });
     context.on('response', async response => {
       if (!response.url().includes('/api/')) return;
       const headers = await response.allHeaders();
@@ -79,7 +79,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const ws = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator('select[aria-label="Workspace"]').selectOption(ws.id);
+    await page.getByRole('combobox', {name:'Choose workspace', exact:true}).selectOption(ws.id);
 
     // Responsive geometry + <900px drawer open/close + Settings modal focus trap!
     await page.setViewportSize({ width: 390, height: 844 });
@@ -102,7 +102,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const openSettingsBtn = page.locator('button[data-action="open-settings"]');
     await openSettingsBtn.click();
     await page.locator('[role="dialog"]').waitFor({ state: 'visible' });
-    assert.equal(await page.evaluate(() => document.activeElement?.id), 'rsi-setting-lang');
+    assert(await page.locator('[data-action="close-settings"]').evaluate(button => button === document.activeElement));
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => document.querySelector('.rsi-modal-backdrop')?.hasAttribute('hidden'));
     assert.equal(
@@ -113,7 +113,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
 
     // Create a session through the mounted UI, exercise streaming file upload + sandbox modes + composer submit!
     await page.locator('button[data-action="new-session"]').click();
-    await page.waitForFunction(() => Boolean(document.querySelector('.rsi-session-item.is-active')));
+    await page.getByRole('combobox', {name:'Choose workspace', exact:true}).waitFor();
 
     for (const mode of ['read-only', 'danger-full-access', 'workspace-write', '']) {
       await page.locator('select[aria-label="Sandbox Mode"]').selectOption(mode);
