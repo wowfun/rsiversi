@@ -63,6 +63,9 @@ pending review visible in the running Host. The completed comparison is
 published to history only if it found a changed file. An interval with no
 observed changes releases its baseline and its list entry.
 
+A failed baseline listing with no captured files has no comparable paths and
+requires no ending capture. A complete empty listing still detects additions.
+
 A completed native comparison records its Turn ID in the Session's control
 history. The running Host owns its counts, coverage, file list and patches.
 Evicting the comparison releases its listing and scratch together. After a

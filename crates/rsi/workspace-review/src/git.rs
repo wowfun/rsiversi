@@ -104,6 +104,10 @@ pub(super) struct Capture {
     pub omissions: Vec<Omission>,
 }
 impl Capture {
+    pub(super) fn can_compare(&self) -> bool {
+        self.listed_complete || !self.files.is_empty()
+    }
+
     fn omit(&mut self, reason: OmissionKind) {
         if let Some(row) = self.omissions.iter_mut().find(|row| row.kind == reason) {
             row.count = row.count.saturating_add(1);

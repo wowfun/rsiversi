@@ -214,6 +214,33 @@ async fn independent_sessions_retain_their_diffs_until_scratch_is_needed() {
 }
 
 #[tokio::test]
+async fn failed_inventory_finishes_without_waiting_for_another_capture_worker() {
+    let temporary = tempfile::tempdir().unwrap();
+    std::fs::write(temporary.path().join(".git"), b"invalid gitfile\n").unwrap();
+    let runtime = Runtime::default();
+    let process = install_process(&runtime).await;
+    let markers = Arc::new(Markers::default());
+    let owner = owner(&runtime, temporary.path().join("scratch"), markers.clone()).await;
+    let interval = owner.admit(start(temporary.path(), false)).unwrap();
+    let stop = CancellationToken::new();
+    interval.begin(stop.clone()).await;
+    interval.first_tool(stop.clone()).await;
+
+    let _held = owner.workers.clone().acquire_many_owned(2).await.unwrap();
+    let end = ExecutionObservationEnd {
+        begin_completed: true,
+        controlled_work: ControlledWorkStatus::Settled,
+    };
+    let ending = std::pin::pin!(interval.end_work(end, &stop));
+    assert!(futures_util::poll!(ending).is_ready());
+    assert!(owner.state.lock().unwrap().entries.is_empty());
+    assert!(markers.0.lock().unwrap().is_empty());
+    owner.close().await;
+    assert!(process.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn three_devices_can_list_live_summaries_together() {
     let temporary = tempfile::tempdir().unwrap();
     let runtime = Runtime::default();

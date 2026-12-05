@@ -493,7 +493,7 @@ impl Interval {
             for row in &before.omissions {
                 omission(&mut inner.omissions, row.kind, row.count);
             }
-            if evidence.begin_completed {
+            if evidence.begin_completed && before.can_compare() {
                 if let Ok(_permit) = self.capture_permit(stop).await {
                     let comparison = async {
                         let after = self.capture(&mut scratch, stop).await?;
