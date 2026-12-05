@@ -8,6 +8,8 @@ access. The factory maps these to Meta InvalidInput and Activation respectively.
 
 Each unit selects single or per-record layout. Names and keys are hashed for
 native filenames; every document carries and verifies its original identity.
+On per-record reads the declared table is resolved from its directory once.
+Each envelope must match that table and its key's filename, or the global slot.
 Keys retain the Storage UTF-8 contract, including slashes, empty strings and NUL.
 Opening a unit reserves its name until its last handle and admitted worker finish.
 There is no cross-process merge or external-edit watcher; composition supplies

@@ -614,11 +614,21 @@ mod native {
         for bad in [
             valid.replace("\"version\":1", "\"version\":9"),
             valid.replace("\"unit\":\"unit\"", "\"unit\":\"other\""),
+            valid.replace("\"key\":\"bad\"", "\"key\":\"misplaced\""),
+            valid.replace("\"table\":\"rows\"", "\"table\":\"other\""),
         ] {
             fs::write(&path, &bad).unwrap();
             assert!(backend.open(disposable.clone()).await.is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), bad);
         }
+        fs::write(&path, &valid).unwrap();
+        let global = backend.config.path.join(hash(b"unit")).join("global.json");
+        fs::rename(&path, &global).unwrap();
+        assert!(matches!(
+            backend.open(disposable).await,
+            Err(StorageError::Corrupt(_))
+        ));
+        assert_eq!(fs::read_to_string(global).unwrap(), valid);
         assert_eq!(
             fs::read_dir(backend.config.path.join(".quarantine"))
                 .unwrap()

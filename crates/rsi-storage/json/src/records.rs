@@ -83,7 +83,7 @@ pub(super) fn load(
         // record reads or an unbounded filesystem task queue.
         paths.sort();
         for (path, table) in paths {
-            match load_record(owner, root, &path, table) {
+            match load_record(owner, &path, table) {
                 Ok((address, value)) => {
                     size = size
                         .with_entry(None, address.raw_entry_bytes(value.encoded_len())?)
@@ -142,7 +142,6 @@ impl From<StorageError> for RecordError {
 }
 fn load_record(
     owner: &UnitOwner,
-    root: &Path,
     path: &Path,
     table: Option<&str>,
 ) -> Result<(Address, EncodedValue), RecordError> {
@@ -161,10 +160,15 @@ fn load_record(
     if input.format != JSON_STORAGE_FORMAT {
         return Err(corrupt("unsupported JSON storage format").into());
     }
-    if input.unit != owner.descriptor.name()
-        || table != (!input.address.is_global()).then_some(input.address.table())
-        || record_path(root, &input.address) != path
-    {
+    let matches_address = match table {
+        Some(name) => {
+            input.address.table() == name
+                && path.file_stem().and_then(|stem| stem.to_str())
+                    == Some(hash(input.address.key().as_bytes()).as_str())
+        }
+        None => input.address.is_global(),
+    };
+    if input.unit != owner.descriptor.name() || !matches_address {
         return Err(corrupt("record identity mismatch").into());
     }
     owner
@@ -372,13 +376,14 @@ fn record_paths<'a>(
             .to_str()
             .and_then(|name| tables.get(name))
             .ok_or_else(|| corrupt("undeclared per-record table"))?;
-        directory_exists(&entry.path())?;
-        for entry in fs::read_dir(entry.path()).map_err(io_error)? {
+        let directory = entry.path();
+        directory_exists(&directory)?;
+        for entry in fs::read_dir(directory).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
-            if residue(&entry.file_name()) {
+            let name = entry.file_name();
+            if residue(&name) {
                 continue;
             }
-            let name = entry.file_name();
             let name = name
                 .to_str()
                 .ok_or_else(|| corrupt("invalid record filename"))?;
