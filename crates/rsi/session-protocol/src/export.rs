@@ -46,6 +46,25 @@ pub enum ExportInclude {
     /// Normalized persisted output of that call.
     LastProviderResponse,
 }
+
+/// Nonempty selection in which reasoning always includes messages.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "BTreeSet<ExportInclude>")]
+pub struct ExportSections(BTreeSet<ExportInclude>);
+
+impl TryFrom<BTreeSet<ExportInclude>> for ExportSections {
+    type Error = SessionError;
+
+    fn try_from(sections: BTreeSet<ExportInclude>) -> Result<Self> {
+        if sections.is_empty()
+            || (sections.contains(&ExportInclude::Reasoning)
+                && !sections.contains(&ExportInclude::Messages))
+        {
+            return Err(invalid("invalid export include set"));
+        }
+        Ok(Self(sections))
+    }
+}
 /// Options have no filesystem or execution authority.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,53 +72,43 @@ pub struct ExportOptions {
     /// Requested encoding.
     pub format: ExportFormat,
     /// Exact section set; reasoning requires messages.
-    pub include: BTreeSet<ExportInclude>,
+    pub include: ExportSections,
 }
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             format: ExportFormat::Markdown,
-            include: BTreeSet::from([ExportInclude::Messages]),
+            include: ExportSections(BTreeSet::from([ExportInclude::Messages])),
         }
     }
 }
 impl ExportOptions {
-    /// Rejects noncanonical empty or unexpanded option sets.
-    pub fn validate(&self) -> Result<()> {
-        if self.include.is_empty()
-            || (self.has(ExportInclude::Reasoning) && !self.has(ExportInclude::Messages))
-        {
-            return Err(invalid("invalid export include set"));
-        }
-        Ok(())
-    }
     /// Whether a section is selected.
     pub fn has(&self, section: ExportInclude) -> bool {
-        self.include.contains(&section)
+        self.include.0.contains(&section)
     }
     /// Parses the user-facing include vocabulary and expands reasoning.
     pub fn select(&mut self, value: &str) -> Result<()> {
         let mut include = BTreeSet::new();
         for token in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            include.insert(match token {
+            let section = match token {
                 "header" | "h" => ExportInclude::Header,
                 "messages" | "m" => ExportInclude::Messages,
-                "reasoning" | "r" => ExportInclude::Reasoning,
+                "reasoning" | "r" => {
+                    include.insert(ExportInclude::Messages);
+                    ExportInclude::Reasoning
+                }
                 "provider-input-evidence" | "pie" => ExportInclude::ProviderInputEvidence,
                 "last-provider-request" | "lpr" => ExportInclude::LastProviderRequest,
                 "last-provider-response" => ExportInclude::LastProviderResponse,
                 _ => return Err(invalid("unknown export include value")),
-            });
+            };
+            include.insert(section);
         }
-        if include.contains(&ExportInclude::Reasoning) {
-            include.insert(ExportInclude::Messages);
+        if include.is_empty() {
+            return Err(invalid("invalid export include set"));
         }
-        let options = Self {
-            format: self.format,
-            include,
-        };
-        options.validate()?;
-        *self = options;
+        self.include = ExportSections(include);
         Ok(())
     }
 }
@@ -158,7 +167,6 @@ impl ExportVerifier {
                 options,
                 filename,
             } => {
-                options.validate()?;
                 decimal(through_seq)?;
                 if self.started
                     || !digest(header_sha256)
@@ -275,11 +283,21 @@ mod tests {
             ),
         ] {
             options.select(names).unwrap();
-            assert_eq!(options.include, expected);
+            assert_eq!(options.include.0, expected);
         }
         for invalid in ["", ",", "all", "lpresp", "message"] {
             assert!(options.select(invalid).is_err());
         }
+    }
+    #[test]
+    fn wire_rejects_invalid_selections_and_round_trips_canonical_options() {
+        for sections in [serde_json::json!([]), serde_json::json!(["reasoning"])] {
+            let value = serde_json::json!({"format":"json","include":sections});
+            assert!(serde_json::from_value::<ExportOptions>(value).is_err());
+        }
+        let valid = serde_json::json!({"format":"json","include":["messages","reasoning"]});
+        let options: ExportOptions = serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(serde_json::to_value(options).unwrap(), valid);
     }
     #[test]
     fn filename_suggestions_cannot_be_dot_components() {

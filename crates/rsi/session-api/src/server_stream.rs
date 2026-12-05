@@ -138,10 +138,6 @@ async fn export(
     let request: HandleRequest<rsi_session_protocol::export::ExportOptions> =
         serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("invalid Session export request".into()))?;
-    request
-        .input
-        .validate()
-        .map_err(|_| ApiError::Invalid("invalid export options".into()))?;
     let result = async {
         handle(service, &request.target)
             .await?

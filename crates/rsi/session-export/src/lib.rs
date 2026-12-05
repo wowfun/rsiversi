@@ -53,7 +53,7 @@ pub enum ExportSession {
 /// Captures the selected source intervals before producing a lazy artifact.
 ///
 /// # Errors
-/// Rejects invalid options, an unavailable source or a changed Header or fork boundary.
+/// Rejects an unavailable source or a changed Header or fork boundary.
 pub async fn export(
     store: Arc<dyn SessionStore>,
     session: ExportSession,
@@ -61,7 +61,6 @@ pub async fn export(
     stopped: CancellationToken,
     context_budget: rsi_agent_context::ContextBudget,
 ) -> Result<ExportStream> {
-    options.validate()?;
     let (header, through, mut leases) = match session {
         ExportSession::Draft(header) => (header, 0, vec![]),
         ExportSession::Published(header) => {

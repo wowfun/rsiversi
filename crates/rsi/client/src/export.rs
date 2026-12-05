@@ -111,7 +111,6 @@ pub fn parse_export_tokens(tokens: impl IntoIterator<Item = String>) -> Result<E
     {
         return Err(usage());
     }
-    command.options.validate()?;
     Ok(command)
 }
 fn usage() -> SessionError {

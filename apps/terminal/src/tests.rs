@@ -292,7 +292,14 @@ fn cli_export_accepts_inline_values_for_every_short_option() {
             rsi_session_protocol::export::ExportFormat::Json
         );
         assert_eq!(command.export_command.path.as_deref(), Some("out.json"));
-        assert_eq!(command.export_command.options.include.len(), 2);
+        use rsi_session_protocol::export::ExportInclude::{Header, Messages};
+        assert_eq!(
+            command.export_command.options.include,
+            rsi_session_protocol::export::ExportSections::try_from(
+                std::collections::BTreeSet::from([Header, Messages])
+            )
+            .unwrap()
+        );
     }
 }
 

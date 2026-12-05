@@ -24,7 +24,10 @@ async fn unpublished_draft_supports_every_section_combination_in_both_formats() 
             if include.contains(&ExportInclude::Reasoning) {
                 include.insert(ExportInclude::Messages);
             }
-            let options = ExportOptions { format, include };
+            let options = ExportOptions {
+                format,
+                include: include.try_into().unwrap(),
+            };
             let header = header();
             let mut source = export(
                 store.clone(),

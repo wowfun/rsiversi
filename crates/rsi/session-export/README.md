@@ -14,7 +14,8 @@ The Session owner authorizes access and admits at most two simultaneous exports;
 Markdown and JSON select `header`, `messages`, `reasoning`,
 `provider-input-evidence`, `last-provider-request`, and `last-provider-response`.
 Short include names are `h`, `m`, `r`, `pie`, and `lpr`. The default is messages;
-reasoning implies messages. Unselected sections are absent. Header metadata
+reasoning implies messages. The wire decoder rejects an empty set or reasoning
+without messages. Typed options always carry a valid selection. Unselected sections are absent. Header metadata
 excludes instruction text. Messages preserve persisted conversation and Tool
 content, optional readable reasoning, media references and partial output; they
 exclude injected instructions and opaque provider reasoning state. Each record

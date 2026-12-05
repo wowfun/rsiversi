@@ -2565,7 +2565,6 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_session_protocol::export::ExportStream> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
-        options.validate()?;
         let published = self.reconcile_fresh_read().await?;
         let header = self.header_snapshot().await?;
         let permit = self

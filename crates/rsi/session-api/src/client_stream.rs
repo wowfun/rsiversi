@@ -378,7 +378,6 @@ pub(super) async fn export(
     options: rsi_session_protocol::export::ExportOptions,
 ) -> rsi_session_protocol::Result<rsi_session_protocol::export::ExportStream> {
     use rsi_session_protocol::export::{ExportEvent, ExportVerifier};
-    options.validate()?;
     let operation = Operation::Export;
     let (session, mut source) = open(handle, operation, &options).await?;
     Ok(Box::pin(async_stream::try_stream! {
