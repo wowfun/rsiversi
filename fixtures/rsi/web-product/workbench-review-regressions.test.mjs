@@ -795,10 +795,14 @@ window.__E2E__ = {
     assert.equal(await send.isEnabled(), true);
     await prompt.fill('');
     await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.media.setState({
-      files:[{id:'attachment-ui', name:'notes.txt', bytes:5}], uploading:0,
+      files:['notes.txt', 'alias.txt', 'alias.txt'].map(name => ({id:'attachment-ui', name, bytes:5})), uploading:0,
     }));
     assert.equal(await send.isEnabled(), true);
-    await page.locator('.rsi-attachments button').click();
+    const chips = page.locator('.rsi-attachments .rsi-chip');
+    await chips.nth(1).getByRole('button').click();
+    assert.deepEqual(await chips.locator('span').allTextContents(), ['notes.txt (5 B)', 'alias.txt (5 B)']);
+    await chips.last().getByRole('button').click();
+    await chips.first().getByRole('button').click();
     assert.equal(await send.isDisabled(), true);
     await prompt.focus();
     const composing = await prompt.evaluate(el => {

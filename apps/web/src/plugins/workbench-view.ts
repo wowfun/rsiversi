@@ -1117,7 +1117,7 @@ export function mountWorkbenchApp(
       rmBtn.className = "rsi-chip-remove";
       rmBtn.textContent = "×";
       rmBtn.setAttribute("aria-label", t("composer.removeAttachment", { name: att.name }));
-      rmBtn.addEventListener("click", () => controller.removePendingAttachment(att.id));
+      rmBtn.addEventListener("click", () => controller.removePendingAttachment(att));
       chip.append(labelSpan, rmBtn);
       attachmentStrip.appendChild(chip);
     }

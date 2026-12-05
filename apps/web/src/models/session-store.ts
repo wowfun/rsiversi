@@ -2057,10 +2057,10 @@ export class WorkbenchController {
     }
   }
 
-  removePendingAttachment(fileId: string): void {
+  removePendingAttachment(file: PublishedFileRef): void {
     this.store.getSnapshot().draft.media.setState(s => ({
       ...s,
-      files: s.files.filter(a => a.id !== fileId),
+      files: s.files.filter(candidate => candidate !== file),
     }));
   }
 

@@ -35,3 +35,5 @@ attachments stream directly over `POST /api/v2/media/publish-file`
 (`application/octet-stream`) without base64 JSON inflation. The composer accepts
 empty files and displays sub-kibibyte sizes in bytes. It publishes a portable leaf name bounded to 255 UTF-8 bytes and
 uses the Host's receipt for the exact uploaded byte count and content identity.
+Removing an attachment from a draft removes the selected occurrence. Other
+attachments with the same bytes or filename remain available to send.
