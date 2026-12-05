@@ -1406,7 +1406,6 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
             facts: (vec![test_fact(2)]).into_iter().map(Into::into).collect(),
         };
         let references = reference_index::Writer::new(&transaction, &batch.session_id).unwrap();
-        admit_append(&transaction, &batch, &references).unwrap();
         let mut journal = crate::session_log::LogRollbackJournal::new(&writer_root);
         append_facts(
             &writer_root,

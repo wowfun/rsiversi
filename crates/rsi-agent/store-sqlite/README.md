@@ -56,9 +56,12 @@ during live steps with explicit tail-seal and `PRAGMA wal_checkpoint(TRUNCATE)`
 barriers on close and maintenance). Frame 0 of each Session log stores the
 immutable `SessionHeader` as one JSON line. Each subsequent frame contains
 newline-terminated compact JSON records. Event range reads and ordinary
-appends project the log state without loading the immutable Header. The
-writer fetches its stored bytes when it needs to emit Frame 0, and offline
-verification compares that frame with the exact catalog bytes. A Fact carries
+appends project the log state without loading the immutable Header. Both
+append paths read the session head once in the writer transaction and
+check the expected sequences before decoding the compressed index. Fact-only
+appends require the Fact sequence. Atomic Agent appends also require the
+control sequence. The writer fetches the Header when it needs to emit Frame 0.
+Offline verification compares that frame with the exact catalog bytes. A Fact carries
 `k` ("f"), `s` (sequence), `ms` (timestamp) and `d` (the typed body). A control carries
 `k` ("c"), `s`, `fs` (its Fact watermark), `ms` and `d`. Writers use this key
 order so readers can locate records while skipping unselected bodies. A

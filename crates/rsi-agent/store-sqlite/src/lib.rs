@@ -1076,8 +1076,8 @@ mod window;
 use text::{bounded_text, optional_text};
 
 use append::{
-    admit_append, append_facts, apply_atomic_sqlite_append, decode_ready_message,
-    message_target_name, validate_sqlite_activation_guards, validate_sqlite_quiescence_guard,
+    append_facts, apply_atomic_sqlite_append, decode_ready_message, message_target_name,
+    validate_sqlite_activation_guards, validate_sqlite_quiescence_guard,
 };
 use cas::{
     decode_context_checkpoint, decode_json, decode_projected_json, decode_sha256, decode_u64,

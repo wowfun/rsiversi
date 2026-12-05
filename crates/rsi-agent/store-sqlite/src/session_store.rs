@@ -441,7 +441,6 @@ impl SessionStore for SqliteStore {
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
-                admit_append(&transaction, &batch, &references)?;
                 let durable_seq =
                     append_facts(&root, &transaction, &batch, &references, &mut journal)?;
                 super::activity::advance_activity(

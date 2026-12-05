@@ -1136,6 +1136,16 @@ fn load_session_log_state_inner(
     session_id: &SessionId,
     require_live: bool,
 ) -> Result<SessionLogState> {
+    query_session_log_state(connection, session_id, require_live, |_, _| Ok(()))?
+        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
+}
+
+pub(super) fn query_session_log_state(
+    connection: &Connection,
+    session_id: &SessionId,
+    require_live: bool,
+    check_head: impl FnOnce(u64, u64) -> Result<()>,
+) -> Result<Option<SessionLogState>> {
     const SQL: &str = "SELECT durable_seq, control_seq,
             CASE WHEN octet_length(fact_prefix_sha256) <= 64 THEN fact_prefix_sha256 END,
             log_bytes, CASE WHEN octet_length(session_index) <= ?2 THEN session_index END,
@@ -1155,10 +1165,12 @@ fn load_session_log_state_inner(
             i64::try_from(MAXIMUM_TAIL_FRAME_BLOB_BYTES).expect("bounded tail frame"),
         ])
         .map_err(sql_error)?;
-    let row = rows
-        .next()
-        .map_err(sql_error)?
-        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+    let Some(row) = rows.next().map_err(sql_error)? else {
+        return Ok(None);
+    };
+    let durable_seq = decode_u64("durable sequence", row.get(0).map_err(sql_error)?)?;
+    let control_seq = decode_u64("control sequence", row.get(1).map_err(sql_error)?)?;
+    check_head(durable_seq, control_seq)?;
     let index = match row.get_ref(4).map_err(sql_error)? {
         rusqlite::types::ValueRef::Blob(bytes) => decode_session_index(bytes)?,
         rusqlite::types::ValueRef::Null => {
@@ -1173,9 +1185,9 @@ fn load_session_log_state_inner(
         return Err(StoreError::Corrupt("tail_frame exceeds byte bound".into()));
     }
     validate_tail_meta(&index.tail, tail_frame.as_deref())?;
-    Ok(SessionLogState {
-        durable_seq: decode_u64("durable sequence", row.get(0).map_err(sql_error)?)?,
-        control_seq: decode_u64("control sequence", row.get(1).map_err(sql_error)?)?,
+    Ok(Some(SessionLogState {
+        durable_seq,
+        control_seq,
         fact_prefix_sha256: row
             .get::<_, Option<String>>(2)
             .map_err(sql_error)?
@@ -1184,7 +1196,7 @@ fn load_session_log_state_inner(
         needs_prompt_title: row.get(7).map_err(sql_error)?,
         index,
         tail_frame,
-    })
+    }))
 }
 
 pub(super) fn read_header_json(connection: &Connection, session_id: &SessionId) -> Result<String> {

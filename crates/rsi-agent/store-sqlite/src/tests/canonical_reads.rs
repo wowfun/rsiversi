@@ -63,6 +63,103 @@ async fn history_pages_read_the_header_only_when_requested() {
     assert_eq!(HEADER_QUERIES.load(Ordering::Relaxed), 0);
 }
 
+#[tokio::test]
+async fn ordinary_appends_read_the_session_head_once() {
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    fn trace(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(_, sql) = event
+            && sql.trim_start().starts_with("SELECT")
+            && sql.contains("FROM sessions")
+        {
+            READS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::initialize(root.path()).unwrap();
+    store
+        .with_writer(|db| {
+            db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
+                .map_err(sql_error)
+        })
+        .await
+        .unwrap();
+    let id = seed_session(&store, "one-head").await;
+    let created = READS.swap(0, Ordering::Relaxed);
+    store
+        .append(AppendBatch {
+            session_id: id,
+            expected_seq: 1,
+            header: None,
+            facts: vec![test_fact(2).into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!([created, READS.load(Ordering::Relaxed)], [1, 1]);
+}
+
+#[tokio::test]
+async fn append_conflicts_precede_log_index_decoding() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "stale-writer").await;
+    store
+        .with_writer(|db| {
+            db.execute("UPDATE sessions SET session_index=x'01'", [])
+                .map_err(sql_error)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let batch = |expected_seq| AppendBatch {
+        session_id: id.clone(),
+        expected_seq,
+        header: None,
+        facts: vec![test_fact(expected_seq + 1).into()],
+    };
+    assert!(matches!(
+        store.append(batch(0)).await,
+        Err(StoreError::Conflict {
+            actual: 1,
+            expected: 0
+        })
+    ));
+    let atomic = AtomicSessionAppend {
+        session_id: id.clone(),
+        expected_fact_seq: 1,
+        expected_control_seq: 1,
+        header: None,
+        facts: vec![test_fact(2).into()],
+        controls: Vec::new(),
+    };
+    assert!(matches!(
+        store
+            .commit_agent(AtomicAgentCommit {
+                sessions: vec![atomic],
+                required_active_activations: Vec::new(),
+                quiescent_descendants_of: None,
+            })
+            .await,
+        Err(StoreError::ControlConflict {
+            actual: 0,
+            expected: 1,
+            ..
+        })
+    ));
+    assert!(matches!(
+        store.append(batch(1)).await,
+        Err(StoreError::Corrupt(_))
+    ));
+
+    // Exercise the writer after preflight succeeded but the row disappeared.
+    let absent = SessionId::new("gone-before-write").unwrap();
+    store.mark_session_validated(absent.clone());
+    let mut stale = batch(1);
+    stale.session_id = absent.clone();
+    assert!(
+        matches!(store.append(stale).await, Err(StoreError::NotFound(name)) if name == absent.as_str())
+    );
+}
+
 async fn damaged_store(
     tamper: impl FnOnce(&Path, &Connection, &SessionId),
 ) -> (tempfile::TempDir, SqliteStore, SessionId) {

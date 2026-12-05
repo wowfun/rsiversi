@@ -7,9 +7,9 @@ use super::{
     ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageSource,
     AppendBatch, AtomicAgentCommit, AtomicSessionAppend, Connection, EMPTY_FACT_PREFIX_DIGEST,
     MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId,
-    MessageTarget, OptionalExtension, Path, Result, SessionFact, SessionFactBody, SessionHeader,
-    SessionId, StepId, StoreAgentMessage, StoreAgentMessageState, StoreAgentSubtreeSnapshot,
-    StoreError, StoreFactTurnRole, StoreReadyMessage, StoreSessionWatermarks, Transaction, TurnId,
+    MessageTarget, Path, Result, SessionFact, SessionFactBody, SessionHeader, SessionId, StepId,
+    StoreAgentMessage, StoreAgentMessageState, StoreAgentSubtreeSnapshot, StoreError,
+    StoreFactTurnRole, StoreReadyMessage, StoreSessionWatermarks, Transaction, TurnId,
     advance_fact_prefix_digest, decode_sha256, decode_u64, encode_json, optional_text, params,
     read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
@@ -195,33 +195,34 @@ fn validate_and_record_compaction_fact(
     Ok(())
 }
 
-fn admit_atomic_session_state(
+fn admit_session_append(
     transaction: &Transaction<'_>,
-    append: &AtomicSessionAppend,
+    session_id: &SessionId,
+    expected_fact: u64,
+    expected_control: Option<u64>,
+    header: Option<&SessionHeader>,
     references: &super::reference_index::Writer<'_>,
 ) -> Result<SessionLogState> {
-    let existing = match session_log::load_any_session_log_state(transaction, &append.session_id) {
-        Ok(state) => Some(state),
-        Err(StoreError::NotFound(_)) => None,
-        Err(error) => return Err(error),
-    };
-    let (actual_fact, actual_control) = existing
-        .as_ref()
-        .map_or((0, 0), |state| (state.durable_seq, state.control_seq));
-    if actual_fact != append.expected_fact_seq {
-        return Err(StoreError::Conflict {
-            expected: append.expected_fact_seq,
-            actual: actual_fact,
-        });
-    }
-    if actual_control != append.expected_control_seq {
-        return Err(StoreError::ControlConflict {
-            session: append.session_id.to_string(),
-            expected: append.expected_control_seq,
-            actual: actual_control,
-        });
-    }
-    match (existing, append.header.as_ref()) {
+    let existing =
+        session_log::query_session_log_state(transaction, session_id, false, |fact, control| {
+            if fact != expected_fact {
+                return Err(StoreError::Conflict {
+                    expected: expected_fact,
+                    actual: fact,
+                });
+            }
+            if let Some(expected) = expected_control
+                && expected != control
+            {
+                return Err(StoreError::ControlConflict {
+                    session: session_id.to_string(),
+                    expected,
+                    actual: control,
+                });
+            }
+            Ok(())
+        })?;
+    match (existing, header) {
         (None, Some(header)) => {
             insert_session(transaction, header, references)?;
             Ok(SessionLogState {
@@ -234,12 +235,12 @@ fn admit_atomic_session_state(
                 tail_frame: None,
             })
         }
-        (None, None) => Err(StoreError::NotFound(append.session_id.to_string())),
+        (None, None) => Err(StoreError::NotFound(session_id.to_string())),
         (Some(state), header) => {
             admit_existing_header(
                 transaction,
-                &append.session_id,
-                actual_fact == 0 && actual_control == 0,
+                session_id,
+                state.durable_seq == 0 && state.control_seq == 0,
                 header,
             )?;
             Ok(state)
@@ -260,7 +261,14 @@ pub(super) fn apply_atomic_sqlite_append(
     journal: &mut session_log::LogRollbackJournal,
 ) -> Result<StoreSessionWatermarks> {
     let references = super::reference_index::Writer::new(transaction, &append.session_id)?;
-    let mut state = admit_atomic_session_state(transaction, &append, &references)?;
+    let mut state = admit_session_append(
+        transaction,
+        &append.session_id,
+        append.expected_fact_seq,
+        Some(append.expected_control_seq),
+        append.header.as_ref(),
+        &references,
+    )?;
     let mut fact_digest = decode_sha256("Fact-prefix digest", &state.fact_prefix_sha256)?;
     let suffix = append.fact_suffix()?;
     let durable_fact_seq = suffix.last().map_or(
@@ -1633,41 +1641,6 @@ pub(super) fn decode_ready_message(
     })
 }
 
-pub(super) fn admit_append(
-    transaction: &Transaction<'_>,
-    batch: &AppendBatch,
-    references: &super::reference_index::Writer<'_>,
-) -> Result<()> {
-    let existing = transaction
-        .query_row(
-            "SELECT durable_seq, control_seq FROM sessions WHERE session_id = ?1",
-            [batch.session_id.as_str()],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-        )
-        .optional()
-        .map_err(sql_error)?;
-    let actual = existing
-        .map(|(value, _)| decode_u64("durable_seq", value))
-        .transpose()?
-        .unwrap_or(0);
-    if actual != batch.expected_seq {
-        return Err(StoreError::Conflict {
-            expected: batch.expected_seq,
-            actual,
-        });
-    }
-    match (existing, batch.header.as_ref()) {
-        (None, Some(header)) => insert_session(transaction, header, references),
-        (None, None) => Err(StoreError::NotFound(batch.session_id.as_str().into())),
-        (Some((fact, control)), header) => admit_existing_header(
-            transaction,
-            &batch.session_id,
-            fact == 0 && control == 0,
-            header,
-        ),
-    }
-}
-
 fn admit_existing_header(
     transaction: &Transaction<'_>,
     id: &SessionId,
@@ -1871,7 +1844,14 @@ pub(super) fn append_facts(
         .last()
         .expect("validated append is nonempty")
         .seq();
-    let mut state = session_log::load_any_session_log_state(transaction, &batch.session_id)?;
+    let mut state = admit_session_append(
+        transaction,
+        &batch.session_id,
+        batch.expected_seq,
+        None,
+        batch.header.as_ref(),
+        references,
+    )?;
     let mut fact_prefix_digest = decode_sha256("Fact-prefix digest", &state.fact_prefix_sha256)?;
     let mut seen_unopened_effects = BTreeSet::new();
     let mut records = Vec::with_capacity(batch.facts.len());
