@@ -140,8 +140,12 @@ export function mountWorkbenchApp(
     const state = dock.store.getSnapshot();
     if (state.rightOpen && !state.isCompactViewport) inspectorSize.sync(window.innerWidth, state.leftOpen);
   };
-  shell.append(drawerScrim, leftAside, mainArea, pluginArea, inspectorSize.divider, rightAside, settingsModal);
+  const overlayOutlet = doc.createElement("div");
+  const showOverlay = slotList(overlayOutlet, slots, "shell.overlay",
+    (item, host) => slots.mountContribution(item, host, `overlay:${item.pluginId}:${item.id}`, undefined, "root"));
+  shell.append(drawerScrim, leftAside, mainArea, pluginArea, inspectorSize.divider, rightAside, overlayOutlet, settingsModal);
   root.replaceChildren(shell);
+  showOverlay(true);
 
   const topbar = doc.createElement("header");
   topbar.className = "rsi-topbar";
@@ -2020,6 +2024,7 @@ export function mountWorkbenchApp(
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);
       showFooterSlots(undefined);
+      showOverlay(undefined);
       sidebarMark.show(false);
       sidebarName.show(false);
       heroMark.show(false);

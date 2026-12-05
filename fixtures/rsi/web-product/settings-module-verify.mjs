@@ -14,6 +14,25 @@ const name = 'fixture.notebook';
 const source = `export function activate({slots}) {
   const chinese = document.documentElement.lang.startsWith('zh');
   const title = chinese ? '笔记本' : 'Notebook';
+  const editTitle = chinese ? '编辑笔记' : 'Edit note';
+  let openNote;
+  const overlay = slots.register({id:'editor', order:0, slot:'shell.overlay', render(host) {
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('aria-label', editTitle);
+    const label = document.createElement('label');
+    label.textContent = editTitle;
+    const input = document.createElement('input');
+    label.append(document.createElement('br'), input);
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    const done = document.createElement('button');
+    done.textContent = chinese ? '完成' : 'Done';
+    form.append(label, document.createElement('br'), done);
+    dialog.append(form);
+    host.append(dialog);
+    openNote = () => dialog.showModal();
+    return () => { openNote = undefined; dialog.close(); };
+  }});
   const settings = slots.register({id:'notes', order:0, title, slot:'settings.section', render(host, context) {
     const label = document.createElement('label');
     label.textContent = title;
@@ -31,11 +50,15 @@ const source = `export function activate({slots}) {
     button.setAttribute('aria-expanded', 'false');
     const note = document.createElement('p');
     note.textContent = chinese ? '发布笔记' : 'Release notes';
+    const edit = document.createElement('button');
+    edit.textContent = editTitle;
+    edit.onclick = () => openNote();
+    note.append(' ', edit);
     note.hidden = true;
     button.onclick = () => { note.hidden = !note.hidden; button.setAttribute('aria-expanded', String(!note.hidden)); };
     host.append(button, note);
   }});
-  return () => { footer(); settings(); };
+  return () => { footer(); overlay(); settings(); };
 }`;
 
 let service, browser;
@@ -83,11 +106,29 @@ try {
     await page.keyboard.press('Enter');
     assert.equal(await action.getAttribute('aria-expanded'), 'true');
     await page.screenshot({path:join(report, locale+'-footer.png')});
+    const editTitle = locale === 'en' ? 'Edit note' : '编辑笔记';
+    const editor = page.getByRole('dialog', {name:editTitle});
+    const edit = sidebar.getByRole('button', {name:editTitle});
+    assert.equal(await page.locator('[data-slot="shell.overlay"] dialog').count(), 1);
+    await edit.focus();
+    await page.keyboard.press('Enter');
+    const note = editor.getByRole('textbox', {name:editTitle});
+    await note.fill(draft);
+    await page.keyboard.press('Escape');
+    assert(await edit.evaluate(el => el === document.activeElement));
+    await edit.click();
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await note.inputValue(), draft);
+    assert(await note.evaluate(el => el === document.activeElement));
+    await page.screenshot({path:join(report, locale+'-overlay.png')});
+    await editor.getByRole('button', {name:locale === 'en' ? 'Done' : '完成'}).click();
+    await editor.waitFor({state:'hidden'});
+    await page.setViewportSize({width:1000,height:800});
     await sidebar.locator('[data-action="toggle-navigation"]').click();
     const railLabel = await action.innerText();
     assert.equal(railLabel, locale === 'en' ? 'N' : '笔');
     assert.equal(await action.getAttribute('aria-expanded'), 'false');
-    results.push({locale, entry:entry.entry_url, draft, expandedLabel, railLabel});
+    results.push({locale, entry:entry.entry_url, draft, expandedLabel, railLabel, overlayDraft:draft});
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);

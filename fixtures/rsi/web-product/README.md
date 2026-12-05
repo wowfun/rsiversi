@@ -41,7 +41,7 @@ isolated temporary Service Host homes in Chromium.
   - `navigation-verify.mjs` opens 65 shared blank conversations in isolated workspaces. The sidebar must show the Host's next page, focus the older conversation and attach it without a model request.
   - `archive-verify.mjs` exercises pin, unpin, cancellation, stop-and-archive, search, restore and Undo through a local Host on desktop and touch viewports. A separately paired device checks that it can edit a visible pin and that the Host's archive capability governs the sidebar action and shortcut.
   - `workspace-plugins-verify.mjs` opens a declarative plugin in two independently registered browsers. Approving and disabling it in one browser must update the other's open inventory.
-  - `settings-module-verify.mjs` installs a portable Web module into an isolated Host, enables it in the Host Profile and opens its contributed Settings page through the served workbench.
+  - `settings-module-verify.mjs` installs a portable Web module into an isolated Host. In both locales it opens the module's Settings page, activates its sidebar action by keyboard and edits a root dialog across a viewport change.
   - `provider-edit-verify.mjs` opens one provider in two registered browsers, commits one editor's change, refreshes the other editor and verifies that its old draft cannot overwrite the committed configuration.
   - `export-verify.mjs`: Authenticated `session/export/1/stream` conversation export downloads.
   - `automation-verify.mjs` & `ssh-targets.mjs`: Local operator grants, SSH `sshd` + helper lifecycle, and revocation enforcement.

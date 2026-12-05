@@ -35,6 +35,10 @@ and `wide: false` in the rail. Switching between rail and expanded layouts
 remounts the actions with the new props. Closing the drawer unmounts them.
 Changing Sessions leaves visible root actions mounted. Each contribution owns
 the accessible label and keyboard behavior of its control.
+The root list slot `shell.overlay` spans the workbench. Its contributions stay
+mounted across Session, panel and viewport changes. Only their rendered
+elements receive pointer input. Contributions own their dialog labels, focus
+and dismissal, and their disposers run when the generation or workbench closes.
 Declarative cards keep their controls and focus through appearance changes.
 Their published Session revision or approved workspace content digest identifies
 the view and its action bindings. Color changes apply through the stylesheet.

@@ -1,4 +1,5 @@
 export type SlotName =
+  | "shell.overlay"
   | "sidebar.brand.mark"
   | "sidebar.brand.name"
   | "sidebar.footer.action"

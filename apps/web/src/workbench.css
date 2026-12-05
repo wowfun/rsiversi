@@ -71,6 +71,15 @@ body,
   overflow: hidden;
 }
 
+[data-slot="shell.overlay"] {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+[data-slot="shell.overlay"] > span { display: contents; }
+[data-slot="shell.overlay"] > span > * { pointer-events: auto; }
+
 .rsi-pane-left {
   width: 280px;
   min-width: 0;

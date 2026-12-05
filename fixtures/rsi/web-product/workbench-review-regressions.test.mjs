@@ -1969,6 +1969,13 @@ async function checkBrandSlots(context, origin, locale) {
       const registrar = slots.forGeneration('brand@1', 'notebook');
       const seen = new Map();
       window.__brandMounts = seen;
+      registrar.register({id:'editor', slot:'shell.overlay', order:0, render(host, ctx) {
+        const input = document.createElement('input');
+        input.hidden = true;
+        input.value = 'initial';
+        host.append(input);
+        seen.set('overlay', ctx);
+      }});
       registrar.register({id:'open-notebook', slot:'sidebar.footer.action', order:1, render(host, ctx) {
         if (ctx.sessionId !== null) throw Error('Footer actions belong to the root');
         const button = document.createElement('button');
@@ -2017,6 +2024,8 @@ async function checkBrandSlots(context, origin, locale) {
     assert.equal(await sidebar.locator('strong').innerText(), name);
     assert.equal(await page.evaluate(() => window.__brandMounts.has('conversation.hero.brand.mark')), false);
     const mark = await sidebar.locator('[data-slot="sidebar.brand.mark"]').elementHandle();
+    const overlayInput = await page.locator('[data-slot="shell.overlay"] input').elementHandle();
+    await overlayInput.evaluate(el => { el.value = 'unsaved'; });
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
     const hero = page.locator('[data-slot="conversation.hero.brand.mark"]');
     assert.equal(await hero.innerText(), 'N');
@@ -2036,7 +2045,14 @@ async function checkBrandSlots(context, origin, locale) {
     await sidebar.waitFor({state:'hidden'});
     assert.equal(await page.evaluate(() => window.__brandMounts.get('footer').isActionValid()), false);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.mark').isActionValid()), false);
+    assert.deepEqual(await overlayInput.evaluate(el => [el.isConnected, el.value]), [true, 'unsaved']);
+    assert.deepEqual(await page.evaluate(() => {
+      const ctx = window.__brandMounts.get('overlay');
+      return [ctx.sessionId, ctx.isActionValid()];
+    }), [null, true]);
     await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('brand@1'));
+    assert.equal(await overlayInput.evaluate(el => el.isConnected), false);
+    assert.equal(await page.evaluate(() => window.__brandMounts.get('overlay').isActionValid()), false);
     assert.equal(await hero.locator('img').getAttribute('src'), '/logo.svg');
     assert.equal(await page.evaluate(() => window.__brandMounts.get('conversation.hero.brand.mark').isActionValid()), false);
   } finally { await page.close(); }
