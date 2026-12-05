@@ -496,6 +496,61 @@ pub struct SessionHistoryPage {
     pub has_more: bool,
 }
 
+/// Exclusive position inside one immutable ancestor interval, numbered newest first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InheritedCursor {
+    /// Position in the captured ancestry.
+    pub interval: usize,
+    /// Exclusive source sequence, or the selected terminal when absent.
+    pub before: Option<u64>,
+}
+
+/// Presentation-only page, independent of the child observation watermark.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InheritedPage {
+    /// Session owning this page, absent for an empty selection.
+    pub source: Option<SessionId>,
+    /// Read-only messages, each bound to a source Session.
+    pub messages: Vec<InheritedMessage>,
+    /// Earlier selected Facts or an earlier ancestor.
+    pub earlier: Option<InheritedCursor>,
+}
+
+/// Visible contents of one prepared input group, assistant response or tool result.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InheritedMessage {
+    /// Source Fact sequence.
+    pub seq: u64,
+    /// Presentation role.
+    pub role: InheritedRole,
+    /// Rendered text window.
+    pub text: String,
+    /// Readable model reasoning for Trajectory.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
+    /// Whether any displayed field is a preview of longer content.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// Whether a tool reported an error.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+}
+
+/// Roles displayed in inherited conversation history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InheritedRole {
+    /// Entered human input.
+    User,
+    /// Conversation model output.
+    Assistant,
+    /// Model-facing tool result.
+    Tool,
+}
+
 /// Opaque principal-bound scan continuation with a public visible ordering cut.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1052,6 +1107,10 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         exclusive_before_seq: Option<u64>,
         limit: usize,
     ) -> Result<SessionHistoryPage>;
+    /// Reads a display page within this child's immutable fork selection.
+    async fn inherited_history(&self, _cursor: InheritedCursor) -> Result<InheritedPage> {
+        Err(SessionError::NotFound("inherited history".into()))
+    }
     /// Reconnectably observes durable control records and Facts after exact cursors.
     async fn observe(&self, cursor: ObservationCursor) -> Result<SessionObservationStream>;
     /// Opens one conversation feed. A draft follows projections and Goal state until publication.

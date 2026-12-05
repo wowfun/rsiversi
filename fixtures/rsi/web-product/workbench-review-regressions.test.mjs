@@ -374,7 +374,7 @@ const mockMux = {
     if (path.includes("session/select-model/1")) {
       return { ok: true };
     }
-    if (path.includes("session/history/8")) {
+    if (path.includes("session/history/9")) {
       const target = typeof req.target === "string" ? {session_id:req.target,header_key:"a".repeat(64)} : req.target;
       if (target.session_id === "paged-fixture") {
         const start = req.input.before === null ? 33 : 1;
@@ -769,7 +769,7 @@ window.__E2E__ = {
       controller.store.setState(s => ({...s, sessions:s.sessions.map(row => row === active
         ? {...row, title:'<Draft> 讨论计划'} : row)}));
       const candidate = document.querySelector('main:not([hidden]) header h1');
-      const result = {text:candidate.textContent, markup:candidate.childElementCount,
+      const result = {text:candidate.textContent, markup:candidate.querySelector("button").childElementCount,
         keptFocus:focused === document.activeElement, namedMain:candidate.closest('main').getAttribute('aria-labelledby') === candidate.id};
       controller.store.setState(s => ({...s, sessions:before.sessions}));
       return result;

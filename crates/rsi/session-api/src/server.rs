@@ -13,14 +13,20 @@ pub(super) async fn handle(
     service: &dyn SessionService,
     target: &Target,
 ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
+    Ok(bound_header(service, target).await?.0)
+}
+async fn bound_header(
+    service: &dyn SessionService,
+    target: &Target,
+) -> rsi_session_protocol::Result<(Arc<dyn SessionHandle>, Arc<SessionHeader>)> {
     target.validate()?;
-    let (handle, _, key) = attach_header(service, &target.session_id).await?;
+    let (handle, header, key) = attach_header(service, &target.session_id).await?;
     if key != target.header_key {
         return Err(rsi_session_protocol::SessionError::NotFound(
             "Session Header no longer matches".into(),
         ));
     }
-    Ok(handle)
+    Ok((handle, header))
 }
 async fn attach_header(
     service: &dyn SessionService,
@@ -270,6 +276,12 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
                 owner.read_resource(request).await
             }
         ),
+        add!(
+            InheritedHistory,
+            |owner, cursor: rsi_session_protocol::InheritedCursor| async move {
+                owner.inherited_history(cursor).await
+            }
+        ),
         add!(IsHostOwner, |owner, (): ()| async move {
             owner.is_host_owner().await
         }),
@@ -501,8 +513,11 @@ async fn read_history(
     owner: &dyn SessionService,
     request: wire::HistoryRequest,
 ) -> rsi_session_protocol::Result<wire::HistoryReply> {
-    let (session, target, coordinates) = match request.target {
-        wire::HistoryAddress::Exact(target) => (handle(owner, &target).await?, target, None),
+    let (session, header, target, coordinates) = match request.target {
+        wire::HistoryAddress::Exact(target) => {
+            let (session, header) = bound_header(owner, &target).await?;
+            (session, header, target, None)
+        }
         wire::HistoryAddress::Latest(session_id) => {
             if request.input.before.is_some() {
                 return Err(rsi_session_protocol::SessionError::Invalid(
@@ -510,13 +525,15 @@ async fn read_history(
                 ));
             }
             let (session, header, header_key) = attach_header(owner, &session_id).await?;
+            let coordinates = header.coordinates().clone();
             (
                 session,
+                header,
                 Target {
                     session_id,
                     header_key,
                 },
-                Some(header.coordinates().clone()),
+                Some(coordinates),
             )
         }
     };
@@ -525,7 +542,17 @@ async fn read_history(
             .history_before(request.input.before, request.input.limit)
             .await?,
     );
+    let has_inherited = request.input.include_inherited
+        && !body.has_more
+        && header.history_origin().is_some_and(|origin| {
+            origin.effective_turns > 0
+                || matches!(
+                    origin.requested_turns,
+                    rsi_agent_session_protocol::ForkTurnSelection::All
+                )
+        });
     Ok(wire::HistoryReply {
+        has_inherited,
         target,
         body,
         coordinates,

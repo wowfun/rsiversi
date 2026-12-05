@@ -524,6 +524,22 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   border-radius: 12px;
 }
 .rsi-transcript-rows { display: contents; }
+.rsi-inherited-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 0 20px;
+  color: var(--rsi-text-muted);
+  font-size: .8125rem;
+}
+.rsi-inherited-divider::before, .rsi-inherited-divider::after {
+  content: "";
+  flex: 1;
+  min-width: 16px;
+  border-top: var(--rsi-hairline-width) solid var(--rsi-border);
+}
+.rsi-inherited-divider > span { display: flex; align-items: center; gap: 6px; }
+.rsi-inherited-divider svg { width: 14px; height: 14px; }
 .rsi-record-toggle { display: none; }
 .rsi-transcript[aria-labelledby="rsi-tab-trajectory"] {
   gap: 0;

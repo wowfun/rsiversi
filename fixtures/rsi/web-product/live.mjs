@@ -145,7 +145,7 @@ try {
   await page.getByRole('heading', {level:1,name:promptTitle,exact:true}).waitFor();
   const answer = page.locator('.rsi-entry-assistant').filter({hasText:'LIVE_GUI_VERIFIED'}).last();
   const sessionId = await page.locator('.rsi-session-item').getAttribute('data-session-id');
-  const history = await rsiApi(page, protocols.session, 'session', 'history', 8, 'read',
+  const history = await rsiApi(page, protocols.session, 'session', 'history', 9, 'read',
     {target:sessionId, input: {before:null, limit:128}});
   assert.equal(history.status, 200);
   const target = history.body.target;

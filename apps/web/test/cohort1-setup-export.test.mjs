@@ -449,7 +449,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     const resolvers = [];
     let streamEnded = false;
 
-    client.subscribe("/api/v2/rsi-session-api/47/session/export/1/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/48/session/export/1/stream", {}, {
       onItem: item => {
         trace.push(`start:${item.seq}`);
         return new Promise(resolve => {

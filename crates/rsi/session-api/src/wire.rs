@@ -91,6 +91,7 @@ pub enum Operation {
     Cancel,
     WaitIdle,
     History,
+    InheritedHistory,
     Observe,
     SurfaceObserve,
     ModelObserve,
@@ -120,7 +121,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 77] = [
+    pub const ALL: [Self; 78] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -172,6 +173,7 @@ impl Operation {
         Self::Cancel,
         Self::WaitIdle,
         Self::History,
+        Self::InheritedHistory,
         Self::Observe,
         Self::SurfaceObserve,
         Self::ModelObserve,
@@ -284,6 +286,7 @@ impl Operation {
             Self::ReadMessage => ("read-message", Data, Read, 8192, OBSERVATION_REPLY),
             Self::Cancel => ("cancel", Control, Mutation, 128 * 1024, 8192),
             Self::WaitIdle => ("wait-idle", Control, Read, 8192, 8192),
+            Self::InheritedHistory => ("inherited-history", Data, Read, 8192, LARGE_REPLY),
             Self::History => (HISTORY_NAME, Data, Read, 8192, LARGE_REPLY),
             Self::ModelObserve => ("model-observe", Subscription, Read, 8192, MODEL_REPLY),
             Self::Observe => ("observe", Subscription, Read, 8192, OBSERVATION_REPLY),
@@ -372,7 +375,7 @@ impl Operation {
             Self::SurfaceObserve | Self::ModelObserve => 3,
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
-            Self::History => 8,
+            Self::History => 9,
             Self::Submit | Self::ReadMessage => 7,
             Self::ExecuteCommand
             | Self::MessageStatus
@@ -451,6 +454,8 @@ pub(crate) struct Recent {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct History {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_inherited: bool,
     pub before: Option<u64>,
     pub limit: usize,
 }
@@ -463,6 +468,8 @@ pub(crate) enum HistoryAddress {
 pub(crate) type HistoryRequest = HandleRequest<History, HistoryAddress>;
 #[derive(Serialize)]
 pub(crate) struct HistoryReply {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_inherited: bool,
     pub target: Target,
     pub body: rsi_session_protocol::SessionHistoryPage,
     #[serde(skip_serializing_if = "Option::is_none")]

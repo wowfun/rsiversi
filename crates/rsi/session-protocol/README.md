@@ -52,6 +52,15 @@ Each row includes the count of completed turns retained by its immutable
 inherited-history selection. A nonempty inherited conversation is distinct from
 an empty unpublished draft; enumeration reads that count from the Header rather
 than opening the source transcript. A `None` history selection has count zero.
+
+A child can read its captured conversation prefix before or after publication.
+Inherited pages use an ancestor interval and an exclusive source cursor. They
+expose entered user content, readable conversation answers and tool results.
+Each page visits up to 32 source Facts and groups human inputs by preparation.
+Each text and reasoning preview retains up to 64 KiB, with an explicit
+truncation flag. Exports preserve full selected messages. Ancestor coordinates
+are read-only and never advance local observation cursors.
+
 A surface can follow durable records, model prefixes, interactions, projections
 and live Goal state through one caller-scoped Session attachment. Each item
 identifies its source. Durable replay resumes at the last delivered Fact and

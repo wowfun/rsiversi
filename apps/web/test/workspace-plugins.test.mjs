@@ -247,7 +247,7 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
           {session:"sess_b1", metadata:{title:"B1"}, workspace:wsB, path:"/repo/b", location:{kind:"local"}, last_activity_ms:"42"},
         ], next:null};
       }
-      if (path.endsWith("/session/history/8/read")) {
+      if (path.endsWith("/session/history/9/read")) {
         return {target:req.target, body:{durable_seq:0, facts:[]}};
       }
       return {};

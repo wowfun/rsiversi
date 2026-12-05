@@ -100,6 +100,21 @@ impl ModelPreviewState {
     pub fn blocks(&self) -> impl Iterator<Item = &ModelBlockPreview> {
         self.blocks.values()
     }
+    /// Consumes the ordered preview, reusing the first block's text allocation.
+    pub fn into_text(self) -> (String, bool) {
+        let mut text = String::new();
+        for part in self.blocks.into_values() {
+            if text.is_empty() {
+                text = part.window.text;
+            } else {
+                text.push_str(&part.window.text);
+            }
+            if part.window.more {
+                return (text, true);
+            }
+        }
+        (text, false)
+    }
 }
 /// Projects one durable compact attempt with the same reducer as live output.
 pub fn model_previews(
@@ -134,18 +149,7 @@ pub fn compaction_preview(
             state.push(elapsed, &event);
         }
     }
-    let mut text = String::new();
-    for part in state.blocks.into_values() {
-        if text.is_empty() {
-            text = part.window.text;
-        } else {
-            text.push_str(&part.window.text);
-        }
-        if part.window.more {
-            return (text, true);
-        }
-    }
-    (text, false)
+    state.into_text()
 }
 
 /// One admitted projection and one bounded candidate awaiting its durable start.

@@ -1131,6 +1131,12 @@ impl SessionHandle for Handle {
         }
         Ok(result)
     }
+    async fn inherited_history(
+        &self,
+        cursor: rsi_session_protocol::InheritedCursor,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::InheritedPage> {
+        self.call(Operation::InheritedHistory, &cursor).await
+    }
     async fn history_before(
         &self,
         before: Option<u64>,
@@ -1139,7 +1145,14 @@ impl SessionHandle for Handle {
         rsi_agent_store_protocol::validate_read_limit(limit)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         let page: SessionHistoryPage = self
-            .call(Operation::History, &wire::History { before, limit })
+            .call(
+                Operation::History,
+                &wire::History {
+                    before,
+                    limit,
+                    include_inherited: false,
+                },
+            )
             .await?;
         let maximum_before = page
             .durable_seq

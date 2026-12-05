@@ -1238,7 +1238,7 @@ export function mountWorkbenchApp(
         const text = Array.isArray(content)
           ? content.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n")
           : "";
-        pre.textContent = text || JSON.stringify(entry.toolResult ?? entry.text, null, 2);
+        pre.textContent = text || entry.text || JSON.stringify(entry.toolResult ?? {}, null, 2);
       };
       result.addEventListener("toggle", renderOutput);
       renderOutput();
@@ -1248,6 +1248,11 @@ export function mountWorkbenchApp(
       renderSafeMarkdown(body, entry.text, code => void bridge.copyText(code));
     }
 
+    if (entry.previewOnly) {
+      const note = doc.createElement("small");
+      note.textContent = t("history.truncated");
+      article.append(note);
+    }
     if (entry.role === "tool" && entry.historicalSurface) {
       article.appendChild(renderHistoricalSurfaceEntry(doc, entry.historicalSurface));
     }
@@ -1351,6 +1356,14 @@ export function mountWorkbenchApp(
       return visible;
     };
   };
+  const renderInheritedRows = makeTranscriptRows();
+  const inheritedDivider = doc.createElement("div");
+  inheritedDivider.className = "rsi-inherited-divider";
+  inheritedDivider.setAttribute("role", "separator");
+  const inheritedCaption = doc.createElement("span");
+  inheritedCaption.append(icon(doc, "fork"), doc.createElement("span"));
+  inheritedDivider.append(inheritedCaption);
+  transcript.append(inheritedDivider);
   const renderDurableRows = makeTranscriptRows();
   const renderLiveRows = makeTranscriptRows();
 
@@ -1378,12 +1391,18 @@ export function mountWorkbenchApp(
     }
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
+    const inherited = renderInheritedRows(state.inheritedEntries, state.viewMode, modeChanged, localeChanged, trajectoryQuery);
+    inheritedDivider.hidden = !inherited;
+    if (localeChanged || !inheritedCaption.lastElementChild!.textContent) {
+      inheritedCaption.lastElementChild!.textContent = t("history.inherited");
+      inheritedDivider.setAttribute("aria-label", t("history.inherited"));
+    }
     const durable = renderDurableRows(state.entries, state.viewMode, modeChanged, localeChanged, trajectoryQuery);
     const live = renderLiveRows(state.liveEntries, state.viewMode, modeChanged, localeChanged, trajectoryQuery);
-    const matches = durable + live;
+    const matches = inherited + durable + live;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
     if (filterStatus.textContent !== status) filterStatus.textContent = status;
-    const empty = !trajectoryQuery && !matches;
+    const empty = !trajectoryQuery && !matches && state.earlierHistoryBefore === null;
     mainArea.classList.toggle("rsi-new-conversation", !state.activeSessionId && empty);
     if (empty) {
       headingText.textContent = t("empty.heading");
@@ -1721,7 +1740,7 @@ export function mountWorkbenchApp(
     }
     if (
       sessionChanged ||
-      next.entries !== prevModel.entries ||
+      next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
       next.liveEntries !== prevModel.liveEntries ||
       next.loadingEarlierHistory !== prevModel.loadingEarlierHistory ||
       next.earlierHistoryBefore !== prevModel.earlierHistoryBefore ||
@@ -1730,7 +1749,7 @@ export function mountWorkbenchApp(
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.activeWorkspace !== prevModel.activeWorkspace
     ) {
-      renderTranscript(!sessionChanged && prevModel.loadingEarlierHistory && next.entries !== prevModel.entries &&
+      renderTranscript(!sessionChanged && prevModel.loadingEarlierHistory && (next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries) &&
         next.earlierHistoryBefore !== prevModel.earlierHistoryBefore);
     }
     if (

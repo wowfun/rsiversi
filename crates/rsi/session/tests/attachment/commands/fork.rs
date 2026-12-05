@@ -255,3 +255,115 @@ async fn create_enumerated_fork(
     drop(empty_handle);
     draft
 }
+
+#[tokio::test]
+async fn inherited_history_pages_only_the_selected_completed_turns() {
+    use rsi_agent_session_protocol::{
+        ForkPoint, ForkTurnSelection, InputClaimRef, PreparedInput, SessionFact, SessionFactBody,
+        StepId, StepInputDecision, TurnId, TurnOutcome,
+    };
+    use rsi_agent_store_protocol::AppendBatch;
+    use rsi_session_protocol::InheritedCursor;
+    let fixture = Fixture::new().await;
+    let parent = fixture.create("paged-parent").await;
+    let header = parent.header().await.unwrap();
+    let mut facts = Vec::new();
+    for index in 0..15 {
+        let turn_id = TurnId::new(format!("turn-{index}")).unwrap();
+        let start = facts.len() as u64 + 1;
+        let bodies = [
+            SessionFactBody::TurnAccepted {
+                turn_id: turn_id.clone(),
+                text: format!("input {index}"),
+                model: None,
+                reasoning_effort: None,
+                sandbox: SandboxMode::ReadOnly,
+                require_approval: false,
+            },
+            SessionFactBody::StepInputsPrepared {
+                turn_id: turn_id.clone(),
+                step_id: StepId::new(format!("step-{index}")).unwrap(),
+                decision: StepInputDecision::enter(vec![PreparedInput::Claimed {
+                    claim: InputClaimRef::new(start, 0).unwrap(),
+                }])
+                .unwrap(),
+            },
+            SessionFactBody::TurnTerminal {
+                turn_id,
+                outcome: TurnOutcome::Completed,
+                result: None,
+            },
+        ];
+        facts.extend(
+            bodies
+                .into_iter()
+                .enumerate()
+                .map(|(n, body)| Arc::new(SessionFact::new(start + n as u64, 1, body).unwrap())),
+        );
+    }
+    rsi_agent_testkit::append_history_fixture(
+        fixture.store.as_ref(),
+        AppendBatch {
+            session_id: header.session_id().clone(),
+            expected_seq: 0,
+            header: Some((*header).clone()),
+            facts,
+        },
+    )
+    .await
+    .unwrap();
+    let mut request = Fixture::request("paged-child");
+    request.fork = Some(ForkDraft {
+        source_session_id: header.session_id().clone(),
+        point: ForkPoint::through(&TurnId::new("turn-13").unwrap()),
+        turns: ForkTurnSelection::Last(12),
+    });
+    let child = fixture.service.create(request.clone()).await.unwrap();
+    let start = InheritedCursor {
+        interval: 0,
+        before: None,
+    };
+    let latest = child.inherited_history(start).await.unwrap();
+    assert_eq!(latest.source.as_ref(), Some(header.session_id()));
+    let earlier = child
+        .inherited_history(latest.earlier.unwrap())
+        .await
+        .unwrap();
+    assert!(earlier.earlier.is_none());
+    let texts: Vec<_> = earlier
+        .messages
+        .iter()
+        .chain(&latest.messages)
+        .map(|m| m.text.clone())
+        .collect();
+    assert_eq!(
+        texts,
+        (2..14)
+            .map(|index| format!("input {index}"))
+            .collect::<Vec<_>>()
+    );
+    for forged in [
+        InheritedCursor {
+            interval: 1,
+            before: None,
+        },
+        InheritedCursor {
+            interval: 0,
+            before: Some(44),
+        },
+        InheritedCursor {
+            interval: 0,
+            before: Some(6),
+        },
+    ] {
+        assert!(matches!(
+            child.inherited_history(forged).await,
+            Err(SessionError::Invalid(_))
+        ));
+    }
+    let local = child.history_before(None, 1).await.unwrap();
+    assert_eq!(local.durable_seq, 0);
+    assert!(local.facts.is_empty());
+    assert!(fixture.store.header(&request.session_id).await.is_err());
+    fixture.stop().await;
+}

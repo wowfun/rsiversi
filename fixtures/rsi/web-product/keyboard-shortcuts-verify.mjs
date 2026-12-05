@@ -279,6 +279,7 @@ try {
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
       await page.locator('[data-session-id="'+session+'"]').filter({hasText:finalTitle.trim()}).click();
       await titleButton.filter({hasText:finalTitle.trim()}).waitFor();
+      const parentAnswer = await page.locator('.rsi-entry-assistant .rsi-entry-body').last().innerText();
       const parentTurn = await page.locator('[data-action="fork-turn"]').last().evaluate(el => el.closest('[data-turn-id]').dataset.turnId);
       await prompt.focus();
       await page.keyboard.press('Control+Shift+f');
@@ -289,6 +290,13 @@ try {
       assert.equal(header.fork_origin.history.parent_session_id,session);
       assert.deepEqual(header.fork_origin.history.point,{kind:'through_turn',turn_id:parentTurn});
       if (width < 768) await page.keyboard.press('Escape');
+      const divider = page.getByRole('separator',{name:locale==='en'?'Inherited history above':'以上为继承的历史消息'});
+      await divider.waitFor();
+      assert.equal(await divider.count(),1);
+      assert.equal(await page.locator('.rsi-entry-user .rsi-entry-body').innerText(),originalTitle);
+      assert.equal(await page.locator('.rsi-entry-assistant .rsi-entry-body').innerText(),parentAnswer);
+      assert.equal(await page.locator('.rsi-entry-assistant [data-action="fork-turn"],.rsi-entry-assistant [aria-pressed]').count(),0);
+      await page.screenshot({path:join(report,locale+'-inherited-history.png')});
       await prompt.focus();
       await page.keyboard.press('Control+Alt+n');
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();

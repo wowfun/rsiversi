@@ -189,12 +189,19 @@ export interface SavedAnswerFeedback {
   value: AnswerFeedback;
 }
 
+type InheritedCursor = {interval: number; before: number | null};
+type InheritedMessage = {
+  seq: number; role: "user" | "assistant" | "tool"; text: string;
+  reasoning?: string; truncated?: boolean; is_error?: boolean;
+};
+
 export interface ConversationEntry {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
   turnId?: string;
   effectId?: string;
   factSeq?: number;
+  previewOnly?: boolean;
   feedbackVersion?: number;
   text: string;
   reasoning?: string;
@@ -282,7 +289,8 @@ export interface WorkbenchModelState {
   sessionModelUnavailableReason: string | null;
   sessionCommandRevision: CommandRevisionWire | null;
   turnModelOverride: ModelSelectionWire | null;
-  earlierHistoryBefore: number | null;
+  earlierHistoryBefore: number | InheritedCursor | null;
+  inheritedEntries: ConversationEntry[];
   loadingEarlierHistory: boolean;
   entries: ConversationEntry[];
   liveEntries: ConversationEntry[];
@@ -304,7 +312,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/47";
+export const SESSION_API = "rsi-session-api/48";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/8";
@@ -681,7 +689,7 @@ export class WorkbenchController {
     sessionCommandRevision: null,
     turnModelOverride: null,
     entries: [],
-    earlierHistoryBefore: null,
+    inheritedEntries: [], earlierHistoryBefore: null,
     loadingEarlierHistory: false,
     liveEntries: [],
     liveSurfaces: [],
@@ -1156,7 +1164,7 @@ export class WorkbenchController {
         sessionCommandRevision: null,
         turnModelOverride: null,
         entries: [],
-        earlierHistoryBefore: null,
+        inheritedEntries: [], earlierHistoryBefore: null,
         loadingEarlierHistory: false,
         liveEntries: [],
         liveSurfaces: [],
@@ -1313,7 +1321,7 @@ export class WorkbenchController {
     try {
       if (activeSessionId) {
         // A long running turn can fill the entire visible tail.
-        let before = earlierHistoryBefore;
+        let before = typeof earlierHistoryBefore === "number" ? earlierHistoryBefore : null;
         while (!this.#lastTerminalTurn && before !== null) {
           const page = await this.#readHistoryPage(activeSessionId, activeHeaderKey, before);
           if (selection !== this.#selectionSeq) return null;
@@ -1407,7 +1415,7 @@ export class WorkbenchController {
       sessionCommandRevision: null,
       turnModelOverride: null,
       entries: [],
-      earlierHistoryBefore: null,
+      inheritedEntries: [], earlierHistoryBefore: null,
       loadingEarlierHistory: false,
       liveEntries: [],
       liveSurfaces: [],
@@ -1445,9 +1453,10 @@ export class WorkbenchController {
     }
     this.#durableTurnRunning = running;
     this.store.setState(s => ({
-      ...s, activeHeaderKey: resolvedHeaderKey, entries, earlierHistoryBefore: page.before, activeSessionRunning: running,
+      ...s, activeHeaderKey: resolvedHeaderKey, entries, earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null), activeSessionRunning: running,
     }));
 
+    if (page.hasInherited && page.before === null) void this.loadEarlierHistory();
     void this.refreshSessionModelAndRevision(sessionId, resolvedHeaderKey, seq);
 
     if (this.mux.connected) {
@@ -1624,11 +1633,11 @@ export class WorkbenchController {
   async #readHistoryPage(sessionId: string, headerKey: string | null, before: number | null) {
     const target = headerKey ? { session_id: sessionId, header_key: headerKey } : sessionId;
     type Reply = {
-      target: { session_id: string; header_key: string }; coordinates?: WorkspaceCoordinates;
+      target: { session_id: string; header_key: string }; coordinates?: WorkspaceCoordinates; has_inherited?: boolean;
       body: { facts: Record<string, unknown>[]; durable_seq: number; has_more: boolean };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/history/8/read`, { target, input: { before, limit: 128 } },
+      `/api/v2/${SESSION_API}/session/history/9/read`, { target, input: { before, limit: 128, include_inherited: true } },
     );
     if (reply.target?.session_id !== sessionId ||
         (headerKey ? reply.target.header_key !== headerKey : !/^[0-9a-f]{64}$/.test(reply.target.header_key))) {
@@ -1641,7 +1650,7 @@ export class WorkbenchController {
       throw new Error("Invalid session history page");
     }
     return { resolvedHeaderKey: reply.target.header_key, coordinates: reply.coordinates, facts,
-      durableSeq: durable_seq, before: has_more ? Number(facts[0]!.seq) : null };
+      durableSeq: durable_seq, hasInherited: reply.has_inherited === true, before: has_more ? Number(facts[0]!.seq) : null };
   }
 
   async loadEarlierHistory(): Promise<void> {
@@ -1650,6 +1659,30 @@ export class WorkbenchController {
     const selection = this.#selectionSeq;
     this.store.setState(s => ({ ...s, loadingEarlierHistory: true }));
     try {
+      if (typeof earlierHistoryBefore === "object") {
+        const target = {session_id:activeSessionId, header_key:activeHeaderKey};
+        const cursor = earlierHistoryBefore;
+        type Page = {source:string | null; messages:InheritedMessage[]; earlier:InheritedCursor | null};
+        const reply = await this.mux.call<{target:typeof target; body:Page}>(
+          `/api/v2/${SESSION_API}/session/inherited-history/1/read`, {target, input:cursor});
+        if (selection !== this.#selectionSeq) return;
+        if (reply.target?.session_id !== activeSessionId || reply.target.header_key !== activeHeaderKey) {
+          throw Error("Inherited history target mismatch");
+        }
+        const {source, messages, earlier} = reply.body;
+        if (!Array.isArray(messages) || (messages.length && !source) || (earlier && !(
+          (earlier.interval === cursor.interval + 1 && earlier.before === null) ||
+          (earlier.interval === cursor.interval && earlier.before !== null && Number.isSafeInteger(earlier.before) &&
+            earlier.before > 0 && (cursor.before === null || earlier.before < cursor.before))
+        ))) throw Error("Invalid inherited history page");
+        const entries: ConversationEntry[] = messages.map(row => ({
+          id:`inherited-${source}-${row.seq}`, role:row.role, text:row.text,
+          reasoning:row.reasoning, isError:row.is_error, previewOnly:row.truncated,
+        }));
+        this.store.setState(s => ({...s, inheritedEntries:entries.concat(s.inheritedEntries),
+          earlierHistoryBefore:earlier, loadingEarlierHistory:false}));
+        return;
+      }
       const page = await this.#readHistoryPage(activeSessionId, activeHeaderKey, earlierHistoryBefore);
       if (selection !== this.#selectionSeq) return;
       const older: ConversationEntry[] = [];
@@ -1675,7 +1708,7 @@ export class WorkbenchController {
             older.push(entry);
           }
         }
-        return { ...s, entries: older, earlierHistoryBefore: page.before, loadingEarlierHistory: false };
+        return { ...s, entries: older, earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null), loadingEarlierHistory: false };
       });
     } catch (err) {
       if (selection === this.#selectionSeq) this.store.setState(s => ({

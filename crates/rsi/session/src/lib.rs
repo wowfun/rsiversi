@@ -32,6 +32,7 @@ mod activity;
 mod commands;
 mod drafts;
 mod goal;
+mod inherited;
 mod interactions;
 mod lifecycle;
 mod maintenance;
@@ -2586,6 +2587,18 @@ impl SessionHandle for LocalSessionHandle {
             let _permit = permit;
             while let Some(item) = futures_util::StreamExt::next(&mut source).await { yield item?; }
         }))
+    }
+
+    async fn inherited_history(
+        &self,
+        cursor: rsi_session_protocol::InheritedCursor,
+    ) -> Result<rsi_session_protocol::InheritedPage> {
+        self.read_until_retired(async {
+            let _admission = self.admit()?;
+            let header = self.header_snapshot().await?;
+            inherited::read(self.store.as_ref(), &header, cursor).await
+        })
+        .await
     }
 
     async fn history_before(

@@ -1,6 +1,9 @@
 //! Borrowed presentation of one final user message.
 use crate::{FactField, SourceRef};
-use rsi_agent_session_protocol::{AgentMessageContent, InputMessageSource};
+use rsi_agent_session_protocol::{
+    AgentMessageContent, InputMessageSource, PreparedInput, PreparedInputRole, SessionFact,
+    SessionFactBody,
+};
 use rsi_media_protocol::{ImagePresentation, MediaRef};
 
 /// Contents of an entered input, still borrowing the owning Fact.
@@ -181,4 +184,113 @@ impl<'a> EnteredInput<'a> {
             ))
         })
     }
+}
+
+/// Visits the final user inputs in order. Missing unchanged claims are read on demand.
+///
+/// # Errors
+/// Returns the read error for a missing source, or `invalid` when a claim does
+/// not identify an input from the same Turn.
+pub async fn visit_inputs<'a, E, F: Future<Output = Result<Option<SessionFact>, E>>>(
+    fact: &SessionFact,
+    lookup: impl Fn(u64) -> Option<&'a SessionFact>,
+    mut read_missing: impl FnMut(u64) -> F,
+    invalid: impl Fn() -> E,
+    mut visit: impl FnMut(EnteredInput<'_>) -> std::ops::ControlFlow<()>,
+) -> Result<(), E> {
+    let SessionFactBody::StepInputsPrepared {
+        decision, turn_id, ..
+    } = fact.body()
+    else {
+        return Ok(());
+    };
+    let mut last: Option<SessionFact> = None;
+    let mut authored = 0;
+    // A Tool claim may contain thousands of messages in any requested order.
+    let mut tool_offsets = (0, Vec::new());
+    for (index, entry) in decision.messages().unwrap_or_default().iter().enumerate() {
+        let row = match entry {
+            PreparedInput::Added { message } | PreparedInput::Replacement { message, .. } => {
+                let offset = authored;
+                authored += u32::try_from(message.content().len()).expect("bounded prepared input");
+                if message.role() == PreparedInputRole::Developer {
+                    continue;
+                }
+                EnteredInput {
+                    index,
+                    source: EnteredSource::Application(&message.attribution().source),
+                    seq: fact.seq(),
+                    offset,
+                    content: EnteredContent::Blocks(message.content()),
+                }
+            }
+            PreparedInput::Claimed { claim } => {
+                let seq = claim.fact_seq(fact.seq());
+                let original = if let Some(found) = lookup(seq) {
+                    found
+                } else {
+                    if last.as_ref().is_none_or(|source| source.seq() != seq) {
+                        last = read_missing(seq).await?;
+                    }
+                    last.as_ref()
+                        .filter(|f| f.seq() == seq)
+                        .ok_or_else(&invalid)?
+                };
+                if original.body().turn_id() != Some(turn_id) {
+                    return Err(invalid());
+                }
+                let (source, offset, content) = match (original.body(), claim.ordinal()) {
+                    (SessionFactBody::TurnAccepted { text, .. }, 0) => {
+                        (EnteredSource::Direct, 0, EnteredContent::Direct(text))
+                    }
+                    (
+                        SessionFactBody::InputMessageClaimed {
+                            source, content, ..
+                        },
+                        0,
+                    ) => {
+                        if source.input_role() == PreparedInputRole::Developer {
+                            continue;
+                        }
+                        (
+                            EnteredSource::Claim(source),
+                            0,
+                            EnteredContent::Blocks(content),
+                        )
+                    }
+                    (SessionFactBody::ToolContextsClaimed { messages, .. }, ordinal) => {
+                        let pos = ordinal as usize;
+                        let message = &messages.get(pos).ok_or_else(&invalid)?.message;
+                        if tool_offsets.0 != seq {
+                            tool_offsets.0 = seq;
+                            tool_offsets.1.clear();
+                            let mut offset = 0;
+                            for row in messages {
+                                tool_offsets.1.push(offset);
+                                offset += u32::try_from(row.message.text.len())
+                                    .expect("bounded tool context");
+                            }
+                        }
+                        (
+                            EnteredSource::Application(&message.source),
+                            tool_offsets.1[pos],
+                            EnteredContent::Tool(&message.text),
+                        )
+                    }
+                    _ => return Err(invalid()),
+                };
+                EnteredInput {
+                    index,
+                    source,
+                    seq,
+                    offset,
+                    content,
+                }
+            }
+        };
+        if visit(row).is_break() {
+            break;
+        }
+    }
+    Ok(())
 }

@@ -120,10 +120,14 @@ the batch's Command provenance, first-Step delivery, identity and ordering.
 read-summary v1. Create admits an optional fork selection before an accepted Turn
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
-`history` v8 accepts a Session ID for the latest page, returning the admitted
+`history` v9 accepts a Session ID for the latest page, returning the admitted
 Session target, workspace coordinates and page in one read. A cursor requires
 the exact target. Reads with an exact target return the bound page and reject a
-changed Header. Both forms use the caller's Session authority.
+changed Header. A workbench read can request an inheritance hint at the beginning
+of local history. The child-targeted `inherited-history` operation returns a
+bounded page of display messages and its earlier cursor. Each cursor addresses
+an interval selected by the child Header. Both forms use the caller's Session
+authority.
 Read-message and submit are v7; discard-draft-inputs is v2 and mutate-queue is v3.
 Direct submitted messages and their consumed Facts retain optional original
 application attribution under the Session protocol contract. Message-status is

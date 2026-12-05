@@ -55,7 +55,7 @@ test("StreamingDiffParser handles cross-64KiB hunk assembly, truncates >256KiB l
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/47/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/48/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -95,7 +95,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const client = new MuxClient();
     await client.connect();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/47/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/48/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -1010,7 +1010,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session", expected);
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/history\/8\/read$/);
+    assert.match(requests[0], /\/session\/history\/9\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -1134,6 +1134,41 @@ test("earlier history joins split turns and tools without losing a concurrent li
   assert.equal(state.activeSessionRunning, true);
   assert.equal(state.earlierHistoryBefore, null);
   assert.equal(state.loadingEarlierHistory, false);
+});
+
+test("a child pages immutable parent entries without taking the parent observation cursor or actions", async () => {
+  const header_key = "a".repeat(64);
+  let unblock;
+  const observed = [];
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {},
+    close() {},
+    subscribe(path, req) { if (path.includes("/session/observe/")) observed.push(req); return () => {}; },
+    async call(path, {target,input}) {
+      if (path.includes("/session/history/")) return {target:{session_id:target,header_key},
+        has_inherited:target === "child", body:{facts:[],durable_seq:0,has_more:false}};
+      if (path.includes("/session/inherited-history/")) {
+        assert.deepEqual(target,{session_id:"child",header_key});
+        if (input.before === null) return {target,body:{source:"parent",earlier:{interval:0,before:8},
+          messages:[{role:"assistant",seq:9,text:"retained answer"}]}};
+        return new Promise(resolve => {unblock = () => resolve({target,body:{source:"parent",earlier:null,
+          messages:[{role:"user",seq:3,text:"older prompt"}]}});});
+      }
+      return {};
+    },
+  });
+  await controller.selectSession("child");
+  const [entry] = controller.store.getSnapshot().inheritedEntries;
+  assert.equal(entry.text, "retained answer");
+  assert.equal(entry.factSeq, undefined);
+  assert.equal(entry.turnId, undefined);
+  assert.deepEqual(observed[0].input, {control_seq:0,fact_seq:0});
+  const paging = controller.loadEarlierHistory();
+  await controller.selectSession("other");
+  unblock();
+  await paging;
+  assert.deepEqual(controller.store.getSnapshot().inheritedEntries, []);
+  controller.dispose();
 });
 
 test("New Session explains a missing default model", async () => {

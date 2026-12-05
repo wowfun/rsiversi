@@ -58,3 +58,5 @@ mismatch without retaining transcript text in document state, while the
 native close attempts. The document acknowledges an attempt after its close
 hooks settle. A failing hook vetoes that attempt and leaves the window open
 for a subsequent user request.
+
+Chat and Trajectory display the selected fork prefix before local messages, with one inherited-history divider. Opening a fork reads its latest page. Earlier messages load on request. Parent entries support copying and retain their source identity.
