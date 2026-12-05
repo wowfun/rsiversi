@@ -10,12 +10,13 @@ including a system appearance change, only updates the document.
 
 The origin-private file `rsi-shortcuts.json` maps changed command IDs to key
 combinations. An empty string leaves a command unassigned and accessible from
-its ordinary control. Restoring the last default leaves an empty JSON object,
+its ordinary control. A saved chord takes precedence over a newly registered
+default. Releasing the chord makes that default available again without a
+second preference entry. Restoring the last default leaves an empty JSON object,
 so an older tab's cached preferences cannot be imported again. A fresh
 workbench creates no shortcut file. Existing per-command preferences migrate
-on first load, with their old keys removed after the file commits. If legacy
-commands already claim the same key, the existing default keeps it first,
-then the first registered custom command. Other claimants become unassigned.
+on first load, with their old keys removed after the file commits. If multiple
+legacy customizations claim one chord, the first registered command keeps it.
 
 An editor acquires the origin's shortcut Web Lock, reads the current file,
 checks the expected and conflicting bindings, and closes its write before

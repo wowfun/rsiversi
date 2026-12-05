@@ -69,8 +69,7 @@ function readLegacy(items: Iterable<Item>): [Item, string][] {
   return entries;
 }
 
-function bind(item: Item, value: string | undefined) {
-  const binding = item.combo === "Escape" ? item.combo : value ?? item.combo;
+function bind(item: Item, binding: string) {
   if (binding === item.binding) return;
   item.binding = binding;
   const parts = item.binding.split("+");
@@ -91,11 +90,13 @@ export class ShortcutRegistry {
 
   register(spec: ShortcutSpec): () => void {
     const item: Item = { ...spec, binding: "", code: null, mod:false, alt:false, shift:false };
-    bind(item, this.#overrides[spec.id]);
     this.#items.set(spec.id, item);
+    if (spec.id in this.#overrides) this.#apply(this.#overrides);
+    else bind(item, this.#effective(item, this.#overrides));
     return () => {
       if (this.#items.get(spec.id) === item) {
         this.#items.delete(spec.id);
+        if (spec.id in this.#overrides) this.#apply(this.#overrides);
       }
     };
   }
@@ -116,9 +117,22 @@ export class ShortcutRegistry {
     return recordable(binding) ? binding : null;
   }
 
+  #effective(item: Item, values: Overrides) {
+    if (item.combo === "Escape") return item.combo;
+    if (item.id in values) return values[item.id]!;
+    if (item.combo) {
+      for (const id in values) {
+        if (values[id] !== item.combo) continue;
+        const owner = this.#items.get(id);
+        if (owner && owner.combo !== "Escape") return "";
+      }
+    }
+    return item.combo;
+  }
+
   #apply(values: Overrides) {
     this.#overrides = values;
-    for (const item of this.#items.values()) bind(item, values[item.id]);
+    for (const item of this.#items.values()) bind(item, this.#effective(item, values));
   }
 
   // Called under the origin lock. The committed file wins even when it is {}.
@@ -133,9 +147,6 @@ export class ShortcutRegistry {
           if (value !== item.combo && (!value || recordable(value))) legacy[item.id] = value;
         }
         const claimed = new Set<string>();
-        for (const item of this.#items.values()) {
-          if (!(item.id in legacy)) claimed.add(item.combo);
-        }
         for (const id of Object.keys(legacy)) {
           const binding = legacy[id]!;
           if (claimed.has(binding)) legacy[id] = "";
@@ -198,7 +209,7 @@ export class ShortcutRegistry {
     const item = this.#items.get(id);
     if (!item || item.combo === "Escape" || (binding !== "" && !recordable(binding))) return "invalid";
     return this.#edit(values => {
-      const current = values[id] ?? item.combo;
+      const current = this.#effective(item, values);
       if (current !== expected) return "changed";
       if (binding === current) return "saved";
       for (const row of this.#items.values()) {

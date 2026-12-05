@@ -253,6 +253,11 @@ in an expandable result. Expanding a result preserves the current scroll
 position and unrelated transcript updates preserve its open state.
 
 Keyboard shortcuts use Command on Apple devices and Control elsewhere.
+In a conversation with at least one Turn, choosing its title or pressing the
+primary modifier with Alt+G opens the rename dialog. The dialog selects the
+current title. Saving changes the selected conversation's title and preserves
+its pin and archive settings. A concurrent navigation edit leaves the draft
+available and requires a fresh view of the title before overwriting it.
 The primary modifier with slash opens the keyboard shortcut reference.
 Appearance settings opens the same dialog. Its labels and key combinations
 come from the commands registered in the current workbench. The search field

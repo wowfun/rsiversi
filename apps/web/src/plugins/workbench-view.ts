@@ -9,6 +9,7 @@ import { mountTasks } from "./tasks.ts";
 import { mountWorkspaceFiles } from "./workspace-files.ts";
 import { mountPluginWorkspace } from "./plugin-workspace.ts";
 import { openHistorySearch } from "./history-search.ts";
+import { openRenameSession } from "./rename-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
@@ -139,16 +140,36 @@ export function mountWorkbenchApp(
   const conversationHeading = doc.createElement("h1");
   conversationHeading.id = "rsi-conversation-heading";
   conversationHeading.dir = "auto";
+  const renameTitle = doc.createElement("button");
+  renameTitle.type = "button";
+  renameTitle.className = "rsi-session-rename";
+  renameTitle.title = t("rename.title");
+  renameTitle.onclick = renameActiveSession;
+
+  function activeSummary() {
+    const state = controller.store.getSnapshot();
+    return state.sessions.find(item => item.sessionId === state.activeSessionId) ??
+      (state.activeSummary?.sessionId === state.activeSessionId ? state.activeSummary : undefined);
+  }
+  function renameActiveSession() {
+    const {activeSessionId} = controller.store.getSnapshot();
+    if (!activeSessionId || activeSummary()?.blank || !pluginArea.hidden) {
+      controller.store.setState(s => ({...s, lastError: t("rename.unavailable")}));
+      return;
+    }
+    openRenameSession(shell, controller, activeSessionId, isCompositionKey);
+  }
 
   function renderConversationTitle() {
-    const state = controller.store.getSnapshot();
-    const summary = state.sessions.find(item => item.sessionId === state.activeSessionId) ??
-      (state.activeSummary?.sessionId === state.activeSessionId ? state.activeSummary : undefined);
+    const summary = activeSummary();
     const title = conversationTitle(summary?.title ?? null, summary?.blank);
-    if (conversationHeading.textContent !== title) {
-      conversationHeading.textContent = title;
-      conversationHeading.title = title;
+    if (summary?.blank) {
+      if (conversationHeading.firstChild === renameTitle || conversationHeading.textContent !== title) conversationHeading.textContent = title;
+    } else {
+      if (renameTitle.textContent !== title) renameTitle.textContent = title;
+      if (conversationHeading.firstChild !== renameTitle) conversationHeading.replaceChildren(renameTitle);
     }
+    conversationHeading.title = title;
   }
 
   const errorBanner = doc.createElement("div");
@@ -1856,6 +1877,13 @@ export function mountWorkbenchApp(
       combo: "",
       allowInInput: true,
       handler: addWorkspaceDirectory,
+    });
+    shortcuts.register({
+      id: "rename-session",
+      label: () => t("rename.title"),
+      combo: "Mod+Alt+KeyG",
+      allowInInput: true,
+      handler: renameActiveSession,
     });
     shortcuts.register({
       id: "open-settings",

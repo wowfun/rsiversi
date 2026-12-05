@@ -1572,10 +1572,13 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 2px solid var(--rsi-acc
 .rsi-shortcuts > footer button { display: inline-flex; align-items: center; gap: 8px; padding: 6px 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .rsi-shortcuts > footer .rsi-icon { width: 12px; height: 12px; }
 .rsi-shortcuts > footer button:disabled { opacity: .45; cursor: default; }
-.rsi-shortcut-confirm { width: min(380px, calc(100% - 40px)); padding: 24px; border: 0; border-radius: 16px; background: var(--rsi-surface); color: var(--rsi-text); }
-.rsi-shortcut-confirm::backdrop { background: rgb(0 0 0 / 32%); }
-.rsi-shortcut-confirm p { margin: 12px 0 20px; font-size: 14px; line-height: 1.5; }
-.rsi-shortcut-confirm > div { display: flex; justify-content: flex-end; gap: 8px; }
+.rsi-modal-form { width: min(380px, calc(100% - 40px)); padding: 24px; border: 0; border-radius: 16px; background: var(--rsi-surface); color: var(--rsi-text); }
+.rsi-modal-form::backdrop { background: rgb(0 0 0 / 32%); }
+.rsi-modal-form p { margin: 12px 0 20px; font-size: 14px; line-height: 1.5; }
+.rsi-modal-form > div { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.rsi-session-rename { display: block; overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.rsi-rename-session input { width: 100%; margin: 12px 0 20px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 8px; color: inherit; background: var(--rsi-sidebar); font: inherit; }
+.rsi-rename-session [role="alert"]:empty { display: none; }
 @media (pointer: coarse) {
   .rsi-shortcut-search input { font-size: 16px; }
 }

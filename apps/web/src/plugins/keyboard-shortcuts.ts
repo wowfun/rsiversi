@@ -115,7 +115,7 @@ export function openKeyboardShortcuts(
         clear.addEventListener("click", () => void save(row.id, expected, ""));
         binding.append(clear);
       }
-      if (row.binding !== row.defaultBinding) {
+      if (row.id in shortcuts.overrides) {
         const reset = doc.createElement("button");
         reset.type = "button";
         reset.className = "rsi-btn-ghost";
@@ -151,7 +151,7 @@ export function openKeyboardShortcuts(
     status.textContent = "";
     render();
     const confirmation = doc.createElement("dialog");
-    confirmation.className = "rsi-shortcut-confirm";
+    confirmation.className = "rsi-modal-form rsi-shortcut-confirm";
     const heading = doc.createElement("h2");
     heading.id = "rsi-shortcut-confirm-title";
     heading.textContent = t("shortcuts.confirmTitle");

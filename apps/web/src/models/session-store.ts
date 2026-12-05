@@ -6,7 +6,7 @@ import {
   randomHex,
   sha256Hex,
 } from "../kernel/mux-client.ts";
-import { readConversations } from "./navigation.ts";
+import { readConversations, readRenameTarget, renameConversation, type RenameTarget } from "./navigation.ts";
 import { createStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
 import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
@@ -1170,7 +1170,7 @@ export class WorkbenchController {
     try {
       const {entries, next, metadata_revision} = await readConversations(this.mux, "", after, read.signal);
       if (read.signal.aborted) return;
-      this.#directoryRevision = metadata_revision;
+      this.#directoryRevision = after && this.#directoryRevision !== metadata_revision ? null : metadata_revision;
       const rows = new Map<string, SessionSummaryItem>();
       if (after) {
         for (const item of this.store.getSnapshot().sessions) rows.set(item.sessionId, item);
@@ -1200,6 +1200,26 @@ export class WorkbenchController {
     } finally {
       if (this.#recentRead === read) this.#recentRead = undefined;
     }
+  }
+
+  async renameTarget(session: string, signal: AbortSignal, reload = false): Promise<RenameTarget> {
+    const row = this.store.getSnapshot().sessions.find(item => item.sessionId === session);
+    if (row?.blank) throw Error(t("rename.unavailable"));
+    if (!reload && row && this.#directoryRevision && !this.#recentRead) return {
+      session, revision: this.#directoryRevision, metadata: {title: row.title, pinned: !!row.pinned, archived: false},
+    };
+    return readRenameTarget(this.mux, session, signal);
+  }
+
+  async renameSession(target: RenameTarget, title: string) {
+    const revision = await renameConversation(this.mux, target, title);
+    const refresh = this.#recentRead || this.store.getSnapshot().recentNext || this.#directoryRevision !== target.revision;
+    this.#directoryRevision = refresh ? undefined : revision;
+    this.store.setState(s => ({
+      ...s, sessions: s.sessions.map(row => row.sessionId === target.session ? {...row, title} : row),
+      activeSummary: s.activeSessionId === target.session ? {sessionId: target.session, title, blank: false} : s.activeSummary,
+    }));
+    if (refresh) void this.refreshRecentSessions();
   }
 
   async createSession(

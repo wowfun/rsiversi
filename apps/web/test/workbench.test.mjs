@@ -603,6 +603,63 @@ test("a recent-page refresh follows the saved directory without resetting a runn
   assert.equal(state.sessions[0].cwd, "/moved/文档");
 });
 
+test("renaming a loaded pin writes only its captured metadata and preserves the current selection", async () => {
+  const calls = [];
+  const entry = {session:"pinned",metadata:{title:"First prompt",pinned:true,archived:false},path:"/repo",location:{kind:"local"}};
+  const controller = new WorkbenchController({
+    onStatusChange:() => () => {},
+    async call(path, request) {
+      calls.push(path);
+      if (path.includes("/pinned/")) return {metadata_revision:"5",entries:[{status:"available",entry}]};
+      if (path.includes("/query/")) return {metadata_revision:"5",entries:[],next:null};
+      assert.deepEqual(request,{session:"pinned",expected_revision:"5",metadata:{...entry.metadata,title:"Renamed"},stop_activity:false});
+      return {session:"pinned",revision:"6",metadata:request.metadata};
+    },
+  });
+  await controller.refreshRecentSessions();
+  const signal = new AbortController().signal;
+  const target = await controller.renameTarget("pinned",signal);
+  controller.store.setState(s => ({...s,activeSessionId:"other",activeSummary:{sessionId:"other",title:"Other"}}));
+  await controller.renameSession(target,"Renamed");
+  assert.equal(calls.length,3);
+  assert.match(calls[2],/replace\/4\/mutation$/);
+  assert.equal(controller.store.getSnapshot().activeSummary.title,"Other");
+  assert.deepEqual(await controller.renameTarget("pinned",signal),{session:"pinned",revision:"6",metadata:{...entry.metadata,title:"Renamed"}});
+  assert.equal(calls.length,3);
+});
+
+test("a conversation outside the loaded pages uses exact metadata for renaming", async () => {
+  const entry = {session:"older",metadata:{title:"Archived",pinned:false,archived:true}};
+  const controller = new WorkbenchController({
+    onStatusChange:() => () => {},
+    async call(path, request) {
+      if (path.includes("/query/")) return {metadata_revision:"11",entries:[],next:{token:"next"}};
+      assert.match(path,/summaries\/5\/read$/);
+      assert.deepEqual(request,{sessions:["older"],metadata_revision:"11"});
+      return {metadata_revision:"11",entries:[entry]};
+    },
+  });
+  assert.deepEqual(await controller.renameTarget("older",new AbortController().signal),
+    {session:"older",revision:"11",metadata:entry.metadata});
+});
+
+test("loading another page cannot bind an old pin to a newer navigation revision", async () => {
+  const pin = {session:"pin",metadata:{title:"Old pin",pinned:true,archived:false},path:"/repo",location:{kind:"local"}};
+  const current = {...pin.metadata,title:"Unpinned",pinned:false};
+  const controller = new WorkbenchController({
+    onStatusChange:() => () => {},
+    async call(path, request) {
+      if (path.includes("/pinned/")) return {metadata_revision:"5",entries:[{status:"available",entry:pin}]};
+      if (request.filter.query === "pin") return {metadata_revision:"6",entries:[{...pin,metadata:current}]};
+      return {metadata_revision:"6",entries:[],next:request.after ? null : {token:"second"}};
+    },
+  });
+  await controller.refreshRecentSessions();
+  await controller.refreshRecentSessions("next");
+  assert.deepEqual(await controller.renameTarget("pin",new AbortController().signal),
+    {session:"pin",revision:"6",metadata:current});
+});
+
 test("title search refreshes the saved directory once on a changed revision", async () => {
   let revision = "1";
   let fullReads = 0;

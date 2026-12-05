@@ -224,7 +224,51 @@ try {
       assert.deepEqual(await readFile(page),{});
       assert(await resetAll.isDisabled());
       assert(await filter.evaluate(el=>el===document.activeElement));
-      results.push({locale,width,commands,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session});
+      await page.keyboard.press('Escape');
+      if (width < 768) await page.keyboard.press('Escape');
+      const originalTitle = 'Rename fixture ' + locale;
+      await prompt.fill(originalTitle);
+      await page.locator('[data-action="send-prompt"]').click();
+      const titleButton = page.locator('#rsi-conversation-heading button');
+      await titleButton.filter({hasText:originalTitle}).waitFor();
+      await titleButton.click();
+      const rename = page.locator('.rsi-rename-session');
+      const field = rename.getByRole('textbox');
+      await page.waitForFunction(text => {
+        const el = document.querySelector('.rsi-rename-session input');
+        return el?.value === text && el === document.activeElement && el.selectionEnd-el.selectionStart === text.length;
+      }, originalTitle);
+      await field.fill('界'.repeat(86));
+      await field.press('Enter');
+      await rename.getByRole('alert').filter({hasText:'256'}).waitFor();
+      assert(await field.isEditable());
+      await field.fill('Draft ' + locale);
+      await field.dispatchEvent('keydown',{key:'Enter',isComposing:true,bubbles:true});
+      assert(await rename.isVisible());
+      await page.screenshot({path:join(report,locale+'-rename.png')});
+      const concurrent = await context.newPage();
+      await concurrent.goto(service.origin+'/document/');
+      if (width < 768) await concurrent.locator('[data-action="toggle-navigation"]:visible').click();
+      await concurrent.locator('[data-session-id="'+session+'"]').click();
+      await concurrent.locator('#rsi-conversation-heading button').filter({hasText:originalTitle}).waitFor();
+      await concurrent.locator('textarea[name="prompt"]').focus();
+      await concurrent.keyboard.press('Control+Alt+g');
+      await concurrent.locator('.rsi-rename-session input:not([readonly])').fill('Peer ' + locale);
+      await concurrent.keyboard.press('Enter');
+      await concurrent.locator('#rsi-conversation-heading button').filter({hasText:'Peer '+locale}).waitFor();
+      await field.press('Enter');
+      await rename.getByRole('alert').filter({hasText:/./}).waitFor();
+      assert.equal(await field.inputValue(),'Draft '+locale);
+      await rename.getByRole('button',{name:locale==='en'?'Reload current title':'重新载入当前名称'}).click();
+      await page.waitForFunction(value => document.querySelector('.rsi-rename-session input')?.value===value,'Peer '+locale);
+      const finalTitle = '  独立会话标记 ' + locale + '  ';
+      await field.fill(finalTitle);
+      await field.press('Enter');
+      await titleButton.filter({hasText:finalTitle.trim()}).waitFor();
+      await page.reload();
+      if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
+      await page.locator('[data-session-id="'+session+'"]').filter({hasText:finalTitle.trim()}).waitFor();
+      results.push({locale,width,commands,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session,rename:{originalTitle,keptDraft:true,persisted:finalTitle.trim()}});
     } finally {await context.close();}
   }
   const migration = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});
@@ -232,15 +276,15 @@ try {
     const page = await migration.newPage();
     await page.goto(service.origin);
     await page.evaluate(() => {
-      localStorage.setItem('rsi.shortcut.search-history','Mod+Alt+KeyY');
+      localStorage.setItem('rsi.shortcut.search-history','Mod+Alt+KeyG');
       localStorage.setItem('rsi.shortcut.toggle-left','');
-      localStorage.setItem('rsi.shortcut.toggle-right','Mod+Alt+KeyY');
+      localStorage.setItem('rsi.shortcut.toggle-right','Mod+Alt+KeyG');
     });
     await connectWithDeviceReceipt(page,service.origin,service.register('migrate shortcut preferences'));
     await page.locator('textarea[name="prompt"]').focus();
-    await page.keyboard.press('Control+Alt+y');
+    await page.keyboard.press('Control+Alt+g');
     await page.locator('dialog.rsi-history-search[open]').waitFor();
-    assert.deepEqual(await readFile(page),{'search-history':'Mod+Alt+KeyY','toggle-left':'','toggle-right':''});
+    assert.deepEqual(await readFile(page),{'search-history':'Mod+Alt+KeyG','toggle-left':'','toggle-right':''});
     assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k=>k.startsWith('rsi.shortcut.'))),[]);
     await page.evaluate(() => localStorage.setItem('rsi.shortcut.search-history','Mod+Alt+KeyZ'));
     await page.addInitScript(() => {
@@ -254,6 +298,10 @@ try {
     await page.locator('textarea[name="prompt"]').focus();
     await page.keyboard.press('Control+/');
     await page.locator('[data-shortcut="toggle-left"]').filter({hasText:'Unassigned'}).waitFor();
+    await page.locator('[data-shortcut="rename-session"]').filter({hasText:'Unassigned'}).waitFor();
+    assert.equal(await page.locator('[data-reset-shortcut="rename-session"]').count(),0);
+    await page.locator('[data-reset-shortcut="search-history"]').click();
+    await page.locator('[data-shortcut="rename-session"] kbd').filter({hasText:'G'}).waitFor();
     await page.evaluate(async () => {
       const dir = await navigator.storage.getDirectory();
       const file = await dir.getFileHandle('rsi-shortcuts.json');
