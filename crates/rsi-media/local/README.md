@@ -35,7 +35,11 @@ a 32 MiB per-file limit, a 64-alias limit per digest, and an atomic cross-instan
 the existing published digest inode), cleaning orphaned `.staging/` files under an
 exclusive lock at startup and immediately unlinking incomplete files on drop or
 cancellation, then fsyncing and atomically hard-linking completed files into place to
-return `FileRef`.
+return `FileRef`. A live upload retains the staging lease until it finishes or is
+dropped, including when its writer is deactivated. Opening a writer leaves the
+quota marker untouched. Publication loads usage on demand and invalidates the
+other writers' cached usage before making a new digest visible. Filename aliases
+share the existing digest's charge.
 
 Factory preparation preserves malformed configuration as `MetaError::InvalidInput`
 and reports unavailable native capability as `MetaError::Activation`, the Meta
