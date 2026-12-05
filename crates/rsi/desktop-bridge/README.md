@@ -7,7 +7,8 @@ The native owner checks Tauri's remote Origin capability and the current main
 window/root document. Mandatory HTTP sandbox CSP gives preview frames an opaque
 Origin and prevents them from accessing the main document or native IPC before decoding a request of at most 512 KiB.
 
-Export open accepts the existing Session export Start event. Write accepts one
+Export open accepts the existing Session export Start event. Closing its chooser
+rejects the open with `Export cancelled` before a token is issued. Write accepts one
 existing event; finish declares transport EOF after verified Complete. Native
 tokens are opaque and scoped to a single active save operation. The owner
 retains the task until persistence or cancellation finishes. Close acknowledgments

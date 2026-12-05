@@ -65,8 +65,8 @@ offsets, final length and EOF before closing the sink or releasing a download.
 Browser exports stream through `showSaveFilePicker`
 (`FileSystemWritableFileStream`) when available or trigger a `<= 32 MiB`
 `Blob` download. A framing, offset or length error aborts the sink. A successful
-export returns its filename and byte count directly to the caller. The workbench
-publishes an error when saving fails. The
+export returns its filename and byte count directly to the caller. Dismissing
+the save picker leaves the workbench as it was. A failed write reports an error. The
 [Desktop adapter](../../desktop/README.md) forwards frames through
 `rsi.desktop.bridge` v8 (`export_open`, `export_write`, `export_finish`,
 `export_cancel` scoped to each request's acquired token) and coordinates

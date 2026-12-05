@@ -898,7 +898,7 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   assert.equal(hugeRes, null);
   assert.match(controller.store.getSnapshot().lastError ?? "", /32 MiB/);
 
-  // 4. Desktop Bridge v6 (`export_open` -> `export_write` -> `export_finish` + `export_cancel` on error)!
+  // The native reservation owns the file until finish or cancellation.
   const origWindow = globalThis.window;
   const bridgeCalls = [];
   const validToken = "a1".repeat(32);
@@ -924,6 +924,14 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
     const desktopBridge = new DesktopBridgeClient();
     assert.equal(desktopBridge.isDesktop, true);
     controller.attachDesktopBridge(desktopBridge);
+
+    const savedInvoke = globalThis.window.__RSI_DESKTOP_INVOKE__;
+    globalThis.window.__RSI_DESKTOP_INVOKE__ = async () => { throw "Export cancelled"; };
+    exportFrames = [{type:"start",session_id:"sess_exp",header_sha256:"hk_exp",filename:"cancel.md"}];
+    const beforeCancel = controller.store.getSnapshot();
+    assert.equal(await controller.exportActiveSession("markdown"), null);
+    assert.strictEqual(controller.store.getSnapshot(), beforeCancel, "closing the picker must not publish a failure");
+    globalThis.window.__RSI_DESKTOP_INVOKE__ = savedInvoke;
 
     exportFrames = [{type:"start",session_id:"other",header_sha256:"hk_exp",filename:"other.json"}];
     assert.equal(await controller.exportActiveSession("json"), null);

@@ -2589,10 +2589,10 @@ export class WorkbenchController {
         if (cancelToken) {
           await bridge.exportCancel(cancelToken);
         }
-        this.store.setState(s => ({
-          ...s,
-          lastError: String(err instanceof Error ? err.message : err),
-        }));
+        const message = err instanceof Error ? err.message : String(err);
+        if (cancelToken || message !== "Export cancelled") {
+          this.store.setState(s => ({ ...s, lastError: message }));
+        }
         return null;
       }
     }
