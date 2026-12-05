@@ -603,6 +603,7 @@ window.__E2E__ = {
     await checkUserMessage(page, locale);
     await checkAnswerActions(page, locale);
     await checkBrandSlots(context, serverOrigin, locale);
+    await checkSidebarPanels(context, serverOrigin, locale);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
       const touchPage = await touch.newPage();
@@ -771,12 +772,12 @@ window.__E2E__ = {
     assert.equal((await newSessionButton.boundingBox()).width, 36);
     assert.equal(await newSessionButton.locator('kbd:visible').count(), 0);
     const remindersLabel = locale === 'en' ? 'Scheduled reminders' : '计划提醒';
-    assert.equal(await left.getByRole('button', {name:remindersLabel}).getAttribute('aria-controls'), 'rsi-inspector');
+    assert.equal(await left.getByRole('button', {name:remindersLabel, exact:true}).getAttribute('aria-controls'), 'rsi-inspector');
     await page.setViewportSize({ width: 767, height: 844 });
     await left.waitFor({ state: 'hidden' });
     await page.locator('[data-action="toggle-navigation"]').click();
     await left.waitFor({ state: 'visible' });
-    await left.getByRole('button', {name:remindersLabel}).press('Enter');
+    await left.getByRole('button', {name:remindersLabel, exact:true}).press('Enter');
     await left.waitFor({ state: 'hidden' });
     await page.getByRole('region', {name:remindersLabel}).waitFor();
     const closeTasks = page.locator('#rsi-inspector .rsi-dock-header button');
@@ -1856,6 +1857,69 @@ window.__E2E__ = {
     await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
     await rm(buildDir, { recursive: true, force: true });
+  }
+}
+
+async function checkSidebarPanels(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440, height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const action = id => page.locator(`[data-action="${id}"]`);
+    const more = action('more-panels');
+    const pin = action('pin-schedules');
+    const schedule = action('open-schedules');
+    const nav = page.locator('[data-action="toggle-navigation"]:visible');
+    const focused = control => control.evaluate(el => el === document.activeElement);
+    await pin.focus();
+    await pin.press('Enter');
+    assert(await focused(more));
+    assert(await schedule.isHidden());
+    assert(await action('open-plugins').isVisible());
+    await nav.click();
+    await more.press('Enter');
+    assert(await focused(schedule));
+    assert.equal(await pin.getAttribute('aria-label'), locale === 'en'
+      ? 'Pin Scheduled reminders to sidebar' : '将「计划提醒」固定到侧栏');
+    if (process.env.RSI_WEB_REPORT) {
+      await mkdir(process.env.RSI_WEB_REPORT, {recursive:true});
+      await page.screenshot({path: join(process.env.RSI_WEB_REPORT, `sidebar-more-${locale}.png`)});
+    }
+    await schedule.press('Escape');
+    assert(await focused(more));
+    await more.click();
+    await pin.click();
+    assert(await focused(schedule));
+    await nav.click();
+    await pin.click();
+    await page.setViewportSize({width:390, height:844});
+    await more.waitFor({state:'hidden'});
+    await nav.click();
+    await more.click();
+    await schedule.click();
+    assert(await focused(page.locator('.rsi-dock-header button').first()));
+    await page.locator('.rsi-dock-header button').first().click();
+    if (!await more.isVisible()) await nav.click();
+    await more.click();
+    await action('browse-plugins').click();
+    assert(await focused(page.locator('#rsi-plugins-title')));
+    await action('close-plugins').click();
+    const prompt = page.locator('textarea[name="prompt"]');
+    await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
+    await prompt.fill('Existing draft');
+    await nav.click();
+    await more.click();
+    await action('draft-plugin').click();
+    assert(await focused(prompt));
+    assert.equal(await prompt.inputValue(), 'Existing draft\n\n' + (locale === 'en'
+      ? 'Create an RSIversi workspace plugin.' : '创建一个 RSIversi 工作区插件。'));
+    await page.reload();
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await nav.click();
+    assert(await schedule.isVisible());
+  } finally {
+    await page.close();
   }
 }
 

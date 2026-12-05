@@ -29,6 +29,13 @@ as a rail. Below 768 pixels it opens over the conversation as a drawer.
 New Session centers its icon and label in the expanded sidebar. Hover or
 keyboard focus shows its current shortcut. The rail keeps the named icon
 button and the same accessible keyboard shortcut.
+Plugins stays in the sidebar. Scheduled reminders can move into More from
+the expanded sidebar or drawer. More also opens from the rail. Pinning a
+hidden launcher restores its sidebar button and keyboard focus. Unpinning
+moves focus to More. The choice lasts for this workbench mount.
+More opens the plugin catalog or prepares an editable plugin request in the
+workspace's private composer. Preparing the request preserves existing draft
+text and attachments and leaves submission to the user.
 The resizable inspector first opens at 45% of the frame width. It keeps its
 preferred pixel width across close and reopen in the same workbench. Resizing
 allows at least 300 pixels, caps the inspector at 70% of the frame and reserves

@@ -4,6 +4,7 @@ import { brandSlot } from "./brand-slot.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { fileCompletion } from "./file-completion.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
+import { sidebarPanels } from "./sidebar-panels.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
 import { renderReviewLines } from "./review-lines.ts";
@@ -595,7 +596,11 @@ export function mountWorkbenchApp(
     if (focus) (leftAside.hidden ? promptInput : opener ?? promptInput).focus();
   }
   function openPlugins() {
-    if (!pluginArea.hidden) return;
+    if (!pluginArea.hidden) {
+      if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
+      pluginArea.querySelector("h1")?.focus();
+      return;
+    }
     mainArea.hidden = true;
     heroMark.show(false);
     pluginArea.hidden = false;
@@ -649,6 +654,19 @@ export function mountWorkbenchApp(
     showConversation();
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
   }, archive);
+  const panels = sidebarPanels(doc, openPlugins, () => {
+    showConversation();
+    dock.selectRightTab({kind: "builtin", tab: "tasks"});
+    rightAside.querySelector<HTMLButtonElement>(".rsi-dock-header button")?.focus();
+  }, () => {
+    showConversation();
+    const state = controller.store.getSnapshot();
+    if (state.activeSessionId) controller.selectWorkspace(state.activeWorkspaceId, "blank");
+    const draft = controller.store.getSnapshot().draft.text;
+    setDraft((draft ? draft + "\n\n" : "") + t("nav.pluginPrompt"));
+    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
+    promptInput.focus();
+  }, rightAside.id);
   const connBadge = doc.createElement("span");
   connBadge.className = "rsi-status-dot";
   function showConnection(connected: boolean) {
@@ -709,27 +727,17 @@ export function mountWorkbenchApp(
     newBtn.title = newSession;
     newBtn.setAttribute("aria-label", newSession);
 
-    function sidebarAction(action: string, name: WorkbenchIcon, label: string, run: () => void) {
-      const button = doc.createElement("button");
-      button.type = "button";
-      button.className = "rsi-btn-ghost rsi-full";
-      button.dataset.action = action;
-      button.title = label;
-      button.setAttribute("aria-label", label);
-      button.append(icon(doc, name));
-      if (!rail) button.append(label);
-      button.addEventListener("click", run);
-      return button;
-    }
-    const pluginsBtn = sidebarAction("open-plugins", "plugins", t("nav.plugins"), openPlugins);
-    if (!pluginArea.hidden) pluginsBtn.setAttribute("aria-current", "page");
-    const schedulesBtn = sidebarAction("open-schedules", "clock", t("tasks.schedules"), () => {
-      showConversation();
-      dock.selectRightTab({kind: "builtin", tab: "tasks"});
-      rightAside.querySelector<HTMLButtonElement>(".rsi-dock-header button")?.focus();
-    });
-    schedulesBtn.setAttribute("aria-controls", rightAside.id);
-    const settingsBtn = sidebarAction("open-settings", "settings", t("nav.settings"), openSettings);
+    if (pluginArea.hidden) panels.plugins.removeAttribute("aria-current");
+    else panels.plugins.setAttribute("aria-current", "page");
+    const settingsBtn = doc.createElement("button");
+    settingsBtn.type = "button";
+    settingsBtn.className = "rsi-btn-ghost rsi-full";
+    settingsBtn.dataset.action = "open-settings";
+    settingsBtn.title = t("nav.settings");
+    settingsBtn.setAttribute("aria-label", settingsBtn.title);
+    settingsBtn.append(icon(doc, "settings"));
+    if (!rail) settingsBtn.append(settingsBtn.title);
+    settingsBtn.onclick = openSettings;
     const searchBtn = doc.createElement("button");
     searchBtn.type = "button";
     searchBtn.className = "rsi-btn-ghost";
@@ -741,7 +749,7 @@ export function mountWorkbenchApp(
     if (rail) {
       const expand = navigationToggle(false);
       expand.prepend(sidebarMark.element);
-      leftAside.append(expand, newBtn, pluginsBtn, schedulesBtn, searchBtn, settingsBtn);
+      leftAside.append(expand, newBtn, panels.root, searchBtn, settingsBtn);
       sidebarName.show(false);
       sidebarMark.show(true);
       return;
@@ -776,7 +784,7 @@ export function mountWorkbenchApp(
     logoutBtn.textContent = t("nav.disconnect");
     logoutStatus.textContent = t("nav.logoutFailed");
     footer.append(settingsBtn, logoutBtn, logoutStatus);
-    leftAside.append(brandBar, newBtn, pluginsBtn, schedulesBtn, workspaceActions, sessionContainer, footer);
+    leftAside.append(brandBar, newBtn, panels.root, workspaceActions, sessionContainer, footer);
     sidebarMark.show(true);
     sidebarName.show(true);
   };
@@ -1852,6 +1860,7 @@ export function mountWorkbenchApp(
 
   const unsubLocale = localeStore.subscribe(() => {
     preset.sync();
+    panels.localize();
     renderBlankWorkspaceOptions();
     renderLeftSidebar();
     renderTopbar();

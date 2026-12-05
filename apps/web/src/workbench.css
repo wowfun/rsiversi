@@ -150,6 +150,25 @@ body,
 .is-rail .rsi-new-session span { display: none; }
 .is-rail .rsi-new-session .rsi-icon { width: 18px; height: 18px; }
 
+.rsi-panel-list { display: grid; gap: 2px; flex: none; }
+.rsi-panel-row { display: flex; }
+.rsi-panel-row [data-action="open-schedules"] { flex: 1; }
+.rsi-panel-list button { min-height: 32px; text-align: start; }
+.rsi-panel-list button:is(:hover, :focus-visible) { background: var(--rsi-surface-muted); }
+.rsi-panel-row [data-action="pin-schedules"] { padding: 6px; }
+.rsi-panel-row [data-action="pin-schedules"] .rsi-icon { width: 15px; height: 15px; }
+@media (hover: hover) {
+  .rsi-panel-list > .rsi-panel-row:not(:hover, :focus-within) [data-action="pin-schedules"] { opacity: 0; }
+}
+@media (pointer: coarse) {
+  .rsi-panel-list button { min-width: 44px; min-height: 44px; }
+}
+.is-rail .rsi-panel-list > button,
+.is-rail .rsi-panel-list > .rsi-panel-row > button { padding: 6px; justify-content: center; }
+.is-rail .rsi-panel-list > button span,
+.is-rail .rsi-panel-list > .rsi-panel-row :is(span, [data-action="pin-schedules"]) { display: none; }
+[data-action="more-panels"] { anchor-name: --sidebar-panels; }
+
 .rsi-icon {
   width: 18px;
   height: 18px;
@@ -497,8 +516,8 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 }
 .rsi-tools-trigger { margin-inline-start: auto; anchor-name: --workspace-tools; }
 [data-action="workspace-tools"] .rsi-icon { transform: scaleX(-1); }
-.rsi-inspector-choices:not(:popover-open) { display: none; }
-.rsi-inspector-choices:popover-open {
+:is(.rsi-inspector-choices, .rsi-panel-choices):not(:popover-open) { display: none; }
+:is(.rsi-inspector-choices, .rsi-panel-choices):popover-open {
   inset: 48px 12px auto auto;
   margin: 0;
   display: flex;
@@ -516,7 +535,18 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 }
 .rsi-inspector-choices button { text-align: start; }
 .rsi-conversation-identity ~ .rsi-inspector-choices:popover-open { top: 84px; }
+.rsi-panel-choices:popover-open {
+  inset: min(var(--panel-top, 0px), max(0px, 100dvh - 10rem)) auto auto var(--panel-left, 0px);
+  max-width: calc(100vw - 24px);
+}
 @supports (position-area: bottom) {
+  .rsi-panel-choices:popover-open {
+    inset: auto;
+    position-anchor: --sidebar-panels;
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-block;
+    justify-self: start;
+  }
   .rsi-topbar .rsi-inspector-choices:popover-open {
     inset: auto;
     position-anchor: --workspace-tools;
