@@ -414,6 +414,12 @@ A generation selection can have no replacements or inputs. Turn and continuation
 domain mutations require replacements. Readers validate the complete publication
 and verify one digest covering the source, replacements, removed owners, Fact
 bodies digest and ordered command inputs, including when the domain set is empty.
+The Turn writer binds accompanying Facts as a stream. It checks each Fact's
+Turn and sequence before feeding its body to the span digest, and stops
+consuming the source at the first invalid Fact. An empty stream has no span.
+Turn requests bind that span before sealing the commit. A consumer with a
+validated commit can compare its recorded span with the accompanying Facts
+without reconstructing the commit or encoding its domain snapshots again.
 
 Durable command inputs carry the same delivery intent as mailbox messages. A
 follow-up targets the next Turn even when the current Turn is running. Draft

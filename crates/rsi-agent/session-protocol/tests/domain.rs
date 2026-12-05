@@ -240,7 +240,8 @@ fn recovery_receipts_validate_and_bind_exact_removed_owners() {
 fn mixed_domain_receipts_bind_fact_bodies_but_not_allocated_positions() {
     use rsi_agent_session_protocol::{
         DomainFactSpan, DomainFactSpanBuilder, DomainMutationSource, DomainRequestId,
-        DomainStateCommit, DomainStateUpdate, SessionFact, SessionFactBody, StepId, TurnId,
+        DomainStateCommit, DomainStateUpdate, MAXIMUM_FACTS_PER_READ, SessionFact, SessionFactBody,
+        StepId, TurnId,
     };
     let turn = TurnId::new("mixed-turn").unwrap();
     let fact = |seq, timestamp, step: &str| {
@@ -273,6 +274,17 @@ fn mixed_domain_receipts_bind_fact_bodies_but_not_allocated_positions() {
     .unwrap();
     let first = fact(2, 3, "a");
     let bound = commit.clone().with_facts([&first]).unwrap();
+    let request = |turn, facts: &[&SessionFact]| {
+        DomainStateCommit::turn_request(
+            DomainRequestId::new("mixed").unwrap(),
+            turn,
+            commit.updates().to_vec(),
+            facts.iter().copied(),
+        )
+    };
+    assert_eq!(request(turn.clone(), &[&first]).unwrap(), bound);
+    assert_eq!(request(turn.clone(), &[]).unwrap(), commit);
+    assert!(request(TurnId::new("another-turn").unwrap(), &[&first]).is_err());
     let moved = commit.clone().with_facts([&fact(20, 99, "a")]).unwrap();
     assert_eq!(bound.request_sha256(), moved.request_sha256());
     assert_ne!(bound.fact_span(), moved.fact_span());
@@ -280,6 +292,7 @@ fn mixed_domain_receipts_bind_fact_bodies_but_not_allocated_positions() {
     assert_ne!(
         bound.request_sha256(),
         commit
+            .clone()
             .with_facts([&fact(2, 3, "b")])
             .unwrap()
             .request_sha256()
@@ -287,8 +300,25 @@ fn mixed_domain_receipts_bind_fact_bodies_but_not_allocated_positions() {
     let mut stream = DomainFactSpanBuilder::default();
     stream.push(&first).unwrap();
     assert_eq!(Some(&stream.finish().unwrap()), bound.fact_span());
+    assert!(commit.clone().with_facts([]).unwrap().fact_span().is_none());
+    let gap = fact(4, 3, "b");
+    let mut consumed = 0;
+    let invalid = std::iter::once(&first)
+        .chain(std::iter::repeat(&gap))
+        .inspect(|_| consumed += 1);
+    assert!(commit.with_facts(invalid).is_err());
+    assert_eq!(consumed, 2);
     assert!(DomainFactSpan::from_facts([&first, &fact(4, 3, "b")]).is_err());
-    assert!(DomainFactSpan::from_facts([&first; 513]).is_err());
+    let contiguous: Vec<_> = (1..=MAXIMUM_FACTS_PER_READ as u64 + 1)
+        .map(|seq| fact(seq, 3, "bounded"))
+        .collect();
+    assert_eq!(
+        DomainFactSpan::from_facts(&contiguous[..MAXIMUM_FACTS_PER_READ])
+            .unwrap()
+            .count(),
+        MAXIMUM_FACTS_PER_READ as u64
+    );
+    assert!(DomainFactSpan::from_facts(&contiguous).is_err());
     assert_eq!(
         serde_json::from_value::<DomainStateCommit>(serde_json::to_value(&bound).unwrap()).unwrap(),
         bound

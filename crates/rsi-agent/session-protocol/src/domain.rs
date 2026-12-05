@@ -463,6 +463,23 @@ impl DomainFactSpan {
         }
         builder.finish()
     }
+    /// Binds a possibly empty sequence from one Turn without retaining its Facts.
+    pub fn for_turn<'a>(
+        turn_id: &crate::TurnId,
+        facts: impl IntoIterator<Item = &'a crate::SessionFact>,
+    ) -> Result<Option<Self>> {
+        let mut span = None;
+        for fact in facts {
+            if fact.body().turn_id() != Some(turn_id) {
+                return Err(SessionError::Invalid(
+                    "domain request Facts changed the originating Turn".into(),
+                ));
+            }
+            span.get_or_insert_with(DomainFactSpanBuilder::default)
+                .push(fact)?;
+        }
+        span.map(DomainFactSpanBuilder::finish).transpose()
+    }
     fn new(first_seq: u64, count: u64, bodies_sha256: String) -> Result<Self> {
         if first_seq == 0
             || count == 0
@@ -545,7 +562,11 @@ impl DomainFactSpanBuilder {
             .first_seq
             .ok_or_else(|| SessionError::Invalid("domain Fact span is empty".into()))?;
         self.writer.0.update(b"]");
-        DomainFactSpan::new(first, self.count, hex::encode(self.writer.0.finalize()))
+        Ok(DomainFactSpan {
+            first_seq: first,
+            count: self.count,
+            bodies_sha256: hex::encode(self.writer.0.finalize()),
+        })
     }
 }
 
@@ -587,6 +608,23 @@ impl DomainStateCommit {
         updates: Vec<DomainStateUpdate>,
     ) -> Result<Self> {
         Self::new_with_command_inputs(request_id, source, updates, vec![])
+    }
+    /// Seals one Turn request with its final updates and accompanying Facts.
+    pub fn turn_request<'a>(
+        request_id: crate::DomainRequestId,
+        turn_id: crate::TurnId,
+        updates: Vec<DomainStateUpdate>,
+        facts: impl IntoIterator<Item = &'a crate::SessionFact>,
+    ) -> Result<Self> {
+        let span = DomainFactSpan::for_turn(&turn_id, facts)?;
+        Self::assemble(
+            Some(request_id),
+            DomainMutationSource::Turn { turn_id },
+            updates,
+            vec![],
+            span,
+            vec![],
+        )
     }
     /// Validates one atomic publication, including commands with inputs only.
     /// Non-generation publications require at least one replacement or input.
@@ -743,23 +781,7 @@ impl DomainStateCommit {
                 "only a Turn domain request binds Facts".into(),
             ));
         };
-        let facts = facts
-            .into_iter()
-            .take(crate::MAXIMUM_FACTS_PER_READ + 1)
-            .collect::<Vec<_>>();
-        if facts
-            .iter()
-            .any(|fact| fact.body().turn_id() != Some(turn_id))
-        {
-            return Err(SessionError::Invalid(
-                "domain request Facts changed the originating Turn".into(),
-            ));
-        }
-        self.fact_span = if facts.is_empty() {
-            None
-        } else {
-            Some(DomainFactSpan::from_facts(facts)?)
-        };
+        self.fact_span = DomainFactSpan::for_turn(turn_id, facts)?;
         self.seal()
     }
     /// Binds exact command-produced messages to the same atomic control publication.

@@ -257,11 +257,13 @@ impl PublicationObserver for Pending {
             .map(rsi_agent_session_protocol::DomainRequestId::as_str)
             != Some(self.effect.as_str())
             || !matches!(commit.source(), rsi_agent_session_protocol::DomainMutationSource::Turn { turn_id } if turn_id == &self.turn)
-            || commit
-                .clone()
-                .with_facts(receipt.facts.iter().map(AsRef::as_ref))
-                .map_err(invalid)?
-                != *commit
+            || rsi_agent_session_protocol::DomainFactSpan::for_turn(
+                &self.turn,
+                receipt.facts.iter().map(AsRef::as_ref),
+            )
+            .map_err(invalid)?
+            .as_ref()
+                != commit.fact_span()
             || !commit.updates().iter().any(|update| {
                 update.snapshot() == proposal.snapshot()
                     && update.expected_revision() == proposal.expected_revision()

@@ -14,6 +14,8 @@ extension's staged guidance. Omitted same-Step updates retain their existing mea
 The owner commits its proposal together with the matching ToolResult or complete
 contribution stage. A receipt must contain the exact proposed snapshot and CAS
 predecessor; a matching public operation name alone is insufficient.
+Tool settlement also compares the receipt's accompanying Facts to the
+sealed span for the originating Turn before acknowledging the publication.
 
 The built-in `ExtensionJournal` reference envelope is owned by the Session
 protocol. Tool restoration and resource reads select the journal domain directly

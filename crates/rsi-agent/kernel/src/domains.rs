@@ -1,9 +1,7 @@
 //! Claim-owned mixed domain commits. Plugins never select provenance or a free lane.
 
 use super::*;
-use rsi_agent_session_protocol::{
-    DomainMutationSource, DomainStateCommit, DomainStateUpdate, MAXIMUM_SESSION_DOMAINS,
-};
+use rsi_agent_session_protocol::{DomainStateCommit, DomainStateUpdate, MAXIMUM_SESSION_DOMAINS};
 use rsi_agent_turn_protocol::{DomainMutation, DomainMutationReceipt};
 
 struct RetainedBytes {
@@ -148,14 +146,12 @@ impl AgentKernel {
                     .map_err(|error| TurnError::Invalid(error.to_string()))
             })
             .collect::<TurnResult<Vec<_>>>()?;
-        let commit = DomainStateCommit::new(
-            Some(request.request_id.clone()),
-            DomainMutationSource::Turn {
-                turn_id: claim.turn_id().clone(),
-            },
+        let commit = DomainStateCommit::turn_request(
+            request.request_id.clone(),
+            claim.turn_id().clone(),
             updates,
+            &facts,
         )
-        .and_then(|commit| commit.with_facts(&facts))
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
         // Retry identity precedes current revision, Step, effect and budget checks.
         if let Some(existing) = self
