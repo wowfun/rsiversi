@@ -295,8 +295,16 @@ impl SemanticState {
         }
     }
 
-    pub fn record(&mut self, session: &SessionId, fact: &SessionFact) -> Result<Option<TurnKey>> {
+    pub fn record(
+        &mut self,
+        session: &SessionId,
+        fact: &SessionFact,
+        prefix: Option<&mut [u8; 32]>,
+    ) -> Result<Option<TurnKey>> {
         let Some(turn) = fact.body().turn_id() else {
+            if let Some(chain) = prefix {
+                *chain = crate::advance_fact_prefix(*chain, fact)?;
+            }
             return Ok(None);
         };
         let key = TurnKey::new(session, turn);
@@ -310,7 +318,16 @@ impl SemanticState {
                 through_seq: fact.seq(),
                 facts_sha256: [0; 32],
             });
-        source.facts_sha256 = crate::advance_fact_prefix(source.facts_sha256, fact)?;
+        if let Some(chain) = prefix {
+            (*chain, source.facts_sha256) = rsi_agent_session_protocol::advance_fact_prefix_pair(
+                *chain,
+                source.facts_sha256,
+                fact,
+            )
+            .map_err(|error| ContextError::Invalid(error.to_string()))?;
+        } else {
+            source.facts_sha256 = crate::advance_fact_prefix(source.facts_sha256, fact)?;
+        }
         source.through_seq = fact.seq();
         if self.sources.len() > crate::MAXIMUM_CONTEXT_MESSAGES {
             return Err(ContextError::TooLarge);

@@ -544,13 +544,14 @@ impl ContextFold {
         &mut self,
         fact: &SessionFact,
         source: &rsi_agent_session_protocol::SessionId,
+        prefix: Option<&mut [u8; 32]>,
     ) -> Result<()> {
         self.admit_fact(fact)?;
         self.ingesting_source = Some(source.clone());
         self.accounting_impact = AccountingImpact::Turns;
         let result = (|| {
             self.apply_body(fact)?;
-            let turn = self.semantic_mut().record(source, fact)?;
+            let turn = self.semantic_mut().record(source, fact, prefix)?;
             self.compact_retained()?;
             self.reaccount_fact(turn)
         })();
@@ -796,8 +797,8 @@ impl ContextFold {
                     fact.seq()
                 )));
             }
-            let next_digest = advance_fact_prefix(self.fact_prefix_digest, fact)?;
-            self.apply_admitted_fact(fact, &session)?;
+            let mut next_digest = self.fact_prefix_digest;
+            self.apply_admitted_fact(fact, &session, Some(&mut next_digest))?;
             self.through_seq = fact.seq();
             self.seed_source = None;
             self.fact_prefix_digest = next_digest;
@@ -894,7 +895,7 @@ impl ContextFold {
                     fact.seq()
                 )));
             }
-            self.apply_admitted_fact(fact, &parent_session)?;
+            self.apply_admitted_fact(fact, &parent_session, None)?;
             self.seed_through_seq = fact.seq();
             expected = expected
                 .checked_add(1)
@@ -977,8 +978,8 @@ impl ContextFold {
                     "claim page Facts are not increasing within its watermark".into(),
                 ));
             }
-            let next_digest = advance_fact_prefix(self.fact_prefix_digest, fact)?;
-            self.apply_admitted_fact(fact, &session)?;
+            let mut next_digest = self.fact_prefix_digest;
+            self.apply_admitted_fact(fact, &session, Some(&mut next_digest))?;
             if fact.seq() != previous.saturating_add(1) {
                 self.checkpointable_prefix = false;
             }

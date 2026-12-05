@@ -3339,6 +3339,49 @@ pub fn advance_fact_prefix_digest(previous: [u8; 32], fact: &SessionFact) -> Res
     hash_record(prefix_hasher(FACT_PREFIX_DOMAIN, previous), fact)
 }
 
+/// Advances two digest chains from one canonical Fact encoding.
+pub fn advance_fact_prefix_pair(
+    first: [u8; 32],
+    second: [u8; 32],
+    fact: &SessionFact,
+) -> Result<([u8; 32], [u8; 32])> {
+    if first == second {
+        let next = advance_fact_prefix_digest(first, fact)?;
+        return Ok((next, next));
+    }
+    struct Pair {
+        hashes: [Sha256; 2],
+        buffer: sha2::digest::block_buffer::EagerBuffer<sha2::digest::consts::U128>,
+    }
+    impl std::io::Write for Pair {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            // Batch the serializer's punctuation and escaped characters for both hashes.
+            self.buffer.digest_blocks(bytes, |blocks| {
+                for block in blocks {
+                    for hash in &mut self.hashes {
+                        hash.update(block);
+                    }
+                }
+            });
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut pair = Pair {
+        hashes: [first, second].map(|prefix| prefix_hasher(FACT_PREFIX_DOMAIN, prefix)),
+        buffer: Default::default(),
+    };
+    serde_json::to_writer(&mut pair, fact)
+        .map_err(|error| SessionError::Encoding(error.to_string()))?;
+    let [first, second] = pair
+        .hashes
+        .map(|hash| hash.chain_update(pair.buffer.get_data()).finalize().into());
+    Ok((first, second))
+}
+
 fn prefix_hasher(domain: &[u8], previous: [u8; 32]) -> Sha256 {
     Sha256::new().chain_update(domain).chain_update(previous)
 }

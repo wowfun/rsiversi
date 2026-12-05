@@ -24,7 +24,15 @@ fn cancellation_fact_preserves_hook_text_and_native_diagnostics() {
 #[test]
 fn persisted_fact_json_matches_the_streamed_prefix_at_every_position() {
     let mut prefix = EMPTY_FACT_PREFIX_DIGEST;
-    for (seq, text) in [(1, "换行\n\""), (2, "🙂")] {
+    let texts = [
+        "换行\n\"".to_owned(),
+        "🙂".to_owned(),
+        "a".repeat(512),
+        "x\"".repeat(900),
+        "界".repeat(512),
+    ];
+    for (index, text) in texts.into_iter().enumerate() {
+        let seq = index + 1;
         let fact: SessionFact = serde_json::from_value(json!({
             "type":"cancel_requested", "seq":seq, "timestamp_ms":1,
             "turn_id":"turn", "reason":{"kind":"hook","reason":text}
@@ -37,6 +45,15 @@ fn persisted_fact_json_matches_the_streamed_prefix_at_every_position() {
             serde_json::to_vec(fact.body()).unwrap()
         );
         assert_eq!(next, advance_fact_prefix_digest(prefix, &fact).unwrap());
+        assert_eq!(
+            advance_fact_prefix_pair(prefix, prefix, &fact).unwrap(),
+            (next, next)
+        );
+        let other = [0x1a; 32];
+        assert_eq!(
+            advance_fact_prefix_pair(prefix, other, &fact).unwrap(),
+            (next, advance_fact_prefix_digest(other, &fact).unwrap())
+        );
         prefix = next;
     }
 }

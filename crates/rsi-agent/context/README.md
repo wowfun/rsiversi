@@ -166,6 +166,8 @@ message. An error after Fact workspace admission invalidates the cursor for
 further use: mutable projection, semantic state and assemblers are dropped,
 temporary credit is released, and only the immutable Header remains charged.
 Sequence and prefix-digest metadata retain the last successful prefix for diagnostics.
+During replay the child Session and its Turn compaction source consume the
+same canonical Fact encoding. An inherited Fact advances its source alone.
 Further ingestion, projection, planning and checkpoint creation reject that
 cursor. An installed-summary query returns false because the summary has been
 released. Discard the cursor and rebuild from authoritative Facts. Sequence/Fact-validation
