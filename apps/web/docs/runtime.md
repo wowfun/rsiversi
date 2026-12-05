@@ -60,3 +60,9 @@ hooks settle. A failing hook vetoes that attempt and leaves the window open
 for a subsequent user request.
 
 Chat and Trajectory display the selected fork prefix before local messages, with one inherited-history divider. Opening a fork reads its latest page. Earlier messages load on request. Parent entries support copying and retain their source identity.
+
+The workbench uses the navigation owner's archive capability for sidebar actions
+and the archive shortcut. The first request names a Session. If work is running,
+the operator can review what would stop and confirm that same Session. Archiving
+the selected conversation returns to its workspace. Archived conversations are
+available in history search, where an authorized operator can restore them.

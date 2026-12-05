@@ -6,7 +6,7 @@ import {
   randomHex,
   sha256Hex,
 } from "../kernel/mux-client.ts";
-import { readConversations, readRenameTarget, renameConversation, type DraftKind, type RenameTarget } from "./navigation.ts";
+import { changeArchive, readConversations, readNavigationEntry, renameConversation, type ArchiveAction, type DraftKind, type RenameTarget } from "./navigation.ts";
 import { createStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
 import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
@@ -81,9 +81,10 @@ export interface SessionSummaryItem {
   workspaceId?: string;
   attention: boolean;
   pinned?: boolean;
+  archived?: boolean;
 }
 
-export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "draftKind">;
+export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "draftKind" | "archived">;
 
 export function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinates | undefined): boolean {
   return !!coordinates && ws.path === coordinates.path && ws.locationKind === coordinates.location.kind &&
@@ -279,6 +280,7 @@ export interface WorkbenchModelState {
   sessions: SessionSummaryItem[];
   recentNext: object | null;
   recentError: string | null;
+  canArchive: boolean;
   activeSessionId: string | null;
   activeSummary?: ConversationLabel;
   activeHeaderKey: string | null;
@@ -679,6 +681,7 @@ export class WorkbenchController {
     sessions: [],
     recentNext: null,
     recentError: null,
+    canArchive: false,
     activeSessionId: null,
     activeHeaderKey: null,
     activeSessionRunning: false,
@@ -1125,17 +1128,17 @@ export class WorkbenchController {
     return workspace.id;
   }
 
-  selectWorkspace(workspaceId: string, conversation: "recent" | "blank" = "recent"): void {
+  selectWorkspace(workspaceId: string | null, conversation: "recent" | "blank" = "recent"): void {
     const snap = this.store.getSnapshot();
     const ws = snap.workspaces.find(w => w.id === workspaceId);
-    if (!ws) return;
-    const wsChanged = ws.id !== snap.activeWorkspaceId;
+    if (!ws && workspaceId !== null) return;
+    const wsChanged = workspaceId !== snap.activeWorkspaceId;
     const workspace = {
-      activeWorkspaceId: ws.id,
-      activeWorkspace: ws.path,
+      activeWorkspaceId: workspaceId,
+      activeWorkspace: ws?.path ?? "",
       ...(wsChanged ? { workspacePluginsSupported: true, workspacePlugins: [], mountedWorkspacePlugins: [] } : {}),
     };
-    const matching = conversation === "recent" && snap.sessions.find(s =>
+    const matching = ws && conversation === "recent" && snap.sessions.find(s =>
       s.workspaceId ? s.workspaceId === ws.id : sameWorkspace(ws, s.workspaceCoordinates),
     );
     if (matching) {
@@ -1147,7 +1150,7 @@ export class WorkbenchController {
       this.#terminal?.stopObserving?.();
       this.#terminal = null;
       const unassigned = !snap.activeSessionId && !snap.activeWorkspaceId ? snap.draft : undefined;
-      const draft = this.#selectComposer(`workspace:${ws.id}`, unassigned);
+      const draft = this.#selectComposer(`workspace:${workspaceId ?? ""}`, unassigned);
       this.store.setState(s => ({
         ...s,
         ...workspace,
@@ -1172,12 +1175,12 @@ export class WorkbenchController {
         questions: [],
       }));
     }
-    if (wsChanged) this.#watchWorkspacePlugins(ws.id);
+    if (wsChanged && ws) this.#watchWorkspacePlugins(ws.id);
   }
 
-  async searchConversations(query: string, after: object | null, signal: AbortSignal) {
+  async searchConversations(query: string, after: object | null, signal: AbortSignal, archived = false) {
     const revision = this.#directoryRevision;
-    const page = await readConversations(this.mux, query, after, signal);
+    const page = await readConversations(this.mux, query, after, signal, archived);
     if (!signal.aborted && this.#directoryRevision === revision && page.metadata_revision !== revision) {
       this.#directoryRevision = page.metadata_revision;
       void this.refreshRecentSessions();
@@ -1192,7 +1195,7 @@ export class WorkbenchController {
     const read = new AbortController();
     this.#recentRead = read;
     try {
-      const {entries, next, metadata_revision} = await readConversations(this.mux, "", after, read.signal);
+      const {entries, next, metadata_revision, can_archive} = await readConversations(this.mux, "", after, read.signal);
       if (read.signal.aborted) return;
       this.#directoryRevision = after && this.#directoryRevision !== metadata_revision ? null : metadata_revision;
       const rows = new Map<string, SessionSummaryItem>();
@@ -1214,7 +1217,7 @@ export class WorkbenchController {
           pinned: entry.metadata.pinned,
         });
       }
-      this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null,
+      this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null, canArchive:can_archive === true,
         activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ?? s.activeSummary : undefined}));
     } catch (error) {
       if (!read.signal.aborted) {
@@ -1232,7 +1235,9 @@ export class WorkbenchController {
     if (!reload && row && this.#directoryRevision && !this.#recentRead) return {
       session, revision: this.#directoryRevision, metadata: {title: row.title, pinned: !!row.pinned, archived: false},
     };
-    return readRenameTarget(this.mux, session, signal);
+    const {entry, revision} = await readNavigationEntry(this.mux, session, signal);
+    if (!entry || entry.blank) throw Error(t("rename.unavailable"));
+    return {session, revision, metadata:entry.metadata};
   }
 
   async renameSession(target: RenameTarget, title: string) {
@@ -1241,9 +1246,34 @@ export class WorkbenchController {
     this.#directoryRevision = refresh ? undefined : revision;
     this.store.setState(s => ({
       ...s, sessions: s.sessions.map(row => row.sessionId === target.session ? {...row, title} : row),
-      activeSummary: s.activeSessionId === target.session ? {sessionId: target.session, title} : s.activeSummary,
+      activeSummary: s.activeSessionId === target.session ? {...s.activeSummary, sessionId: target.session, title} : s.activeSummary,
     }));
     if (refresh) void this.refreshRecentSessions();
+  }
+
+  async archiveSession(session: string, action: ArchiveAction) {
+    let uncertain = false;
+    try {
+      const activity = await changeArchive(this.mux, session, action);
+      if (activity) return activity;
+    } catch (error) {
+      // The owner can commit the archive before a stop fails. Reconcile an
+      // ambiguous write from its exact entry without replaying the mutation.
+      if (action !== "stop_and_archive" && !(error instanceof MuxCallError && error.kind === "outcome_unknown")) throw error;
+      const current = await readNavigationEntry(this.mux, session).catch(() => null);
+      if (current?.entry?.metadata.archived !== (action !== "restore")) throw error;
+      uncertain = action === "stop_and_archive";
+    }
+    const state = this.store.getSnapshot();
+    if (state.activeSessionId === session && action !== "restore") {
+      this.selectWorkspace(state.activeWorkspaceId, "blank");
+    } else if (state.activeSummary?.sessionId === session && state.activeSummary.archived) {
+      const activeSummary = {...state.activeSummary, archived:false};
+      this.store.setState(s => ({...s, activeSummary}));
+    }
+    await this.refreshRecentSessions();
+    if (uncertain) throw Error(t("archive.stopUnknown"));
+    return null;
   }
 
   async createSession(

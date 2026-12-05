@@ -10,6 +10,7 @@ import { mountWorkspaceFiles } from "./workspace-files.ts";
 import { mountPluginWorkspace } from "./plugin-workspace.ts";
 import { openHistorySearch } from "./history-search.ts";
 import { openRenameSession } from "./rename-session.ts";
+import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
@@ -598,6 +599,7 @@ export function mountWorkbenchApp(
     openWorkspacePicker(shell, controller);
   }
   function searchConversations() {
+    shell.querySelector(".rsi-archive-notice")?.remove();
     showConversation();
     openHistorySearch(shell, controller);
   }
@@ -623,10 +625,11 @@ export function mountWorkbenchApp(
     return button;
   };
 
+  const archive = createArchiveAction(shell, controller);
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, () => {
     showConversation();
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-  });
+  }, archive);
   const renderSidebarFrame = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -1717,7 +1720,7 @@ export function mountWorkbenchApp(
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.sessions !== prevModel.sessions ||
-      next.recentNext !== prevModel.recentNext || next.recentError !== prevModel.recentError ||
+      next.recentNext !== prevModel.recentNext || next.recentError !== prevModel.recentError || next.canArchive !== prevModel.canArchive ||
       sessionChanged
     ) {
       renderLeftSidebar(true);
@@ -1911,6 +1914,17 @@ export function mountWorkbenchApp(
       combo: bridge.isDesktop ? "Mod+Alt+KeyF" : "Mod+Shift+KeyF",
       allowInInput: true,
       handler: () => { void controller.forkLatestTurn(); },
+    });
+    shortcuts.register({
+      id: "archive-session",
+      label: () => t("archive.title"),
+      combo: bridge.isDesktop ? "Mod+Shift+KeyA" : "Mod+Alt+KeyA",
+      allowInInput: true,
+      handler: () => {
+        const target = activeSummary();
+        if (pluginArea.hidden && target && target.draftKind !== "local" && controller.store.getSnapshot().canArchive) void archive(target);
+        else controller.store.setState(s => ({...s, lastError:t("archive.unavailable")}));
+      },
     });
     shortcuts.register({
       id: "open-settings",

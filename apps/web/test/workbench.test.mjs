@@ -603,6 +603,57 @@ test("a recent-page refresh follows the saved directory without resetting a runn
   assert.equal(state.sessions[0].cwd, "/moved/文档");
 });
 
+test("archiving confirms active work for its original target and archived search skips pins", async () => {
+  const calls = [];
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    async call(path, req) {
+      calls.push({path, req});
+      if (path.includes("/archive/")) {
+        if (req.action === "archive") throw new MuxCallError("domain", "Running", [{kind:"turn"}]);
+        return {session:req.session, metadata:{archived:req.action !== "restore", title:"Before", pinned:false}};
+      }
+      return {entries:[], next:null, metadata_revision:"5", can_archive:true};
+    },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"A", activeSummary:{sessionId:"A",title:"Before"}}));
+  assert.deepEqual(await controller.archiveSession("A","archive"), [{kind:"turn"}]);
+  assert.equal(calls.length, 1);
+  controller.store.setState(s => ({...s, activeSessionId:"B", activeSummary:{sessionId:"B",title:"After"}}));
+  assert.equal(await controller.archiveSession("A","stop_and_archive"), null);
+  assert.equal(controller.store.getSnapshot().activeSessionId, "B");
+  assert.deepEqual(calls[1].req, {session:"A", action:"stop_and_archive"});
+  calls.length = 0;
+  await controller.searchConversations("", null, new AbortController().signal, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].req.filter.archived, true);
+  await controller.archiveSession("A","restore");
+  assert.deepEqual(calls[1].req, {session:"A", action:"restore"});
+  assert.equal(controller.store.getSnapshot().activeSessionId, "B");
+});
+
+test("a failed stop reads the archived identity before closing the selected session", async () => {
+  const writes = [];
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    async call(path, request) {
+      if (path.includes("/archive/")) {
+        writes.push(request);
+        throw new MuxCallError("api", "Backend failure");
+      }
+      if (request?.filter?.archived === null) {
+        assert.equal(request.filter.query, "A");
+        return {metadata_revision:"7", entries:[{session:"A", metadata:{archived:true, title:"Saved", pinned:false}}]};
+      }
+      return {entries:[], next:null, metadata_revision:"7", can_archive:true};
+    },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"A"}));
+  await assert.rejects(controller.archiveSession("A","stop_and_archive"), {message:t("archive.stopUnknown")});
+  assert.deepEqual(writes, [{session:"A", action:"stop_and_archive"}]);
+  assert.equal(controller.store.getSnapshot().activeSessionId, null);
+});
+
 test("renaming a loaded pin writes only its captured metadata and preserves the current selection", async () => {
   const calls = [];
   const entry = {session:"pinned",metadata:{title:"First prompt",pinned:true,archived:false},path:"/repo",location:{kind:"local"}};

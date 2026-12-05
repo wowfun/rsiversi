@@ -1,6 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import { conversationTitle } from "../models/navigation.ts";
-import { sameWorkspace, type SessionSummaryItem, type WorkbenchController, type WorkspaceItem } from "../models/session-store.ts";
+import { sameWorkspace, type ConversationLabel, type SessionSummaryItem, type WorkbenchController, type WorkspaceItem } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 
 interface Group {
@@ -15,14 +15,15 @@ const pageSize = 5;
 
 export function findSidebarControl(root: HTMLElement, control: HTMLElement | null) {
   if (!control) return null;
-  const {sessionId, action, workspaceId} = control.dataset;
-  const selector = sessionId ? `[data-session-id="${CSS.escape(sessionId)}"]` :
+  const {sessionId, action, workspaceId, archiveSession} = control.dataset;
+  const selector = archiveSession ? `[data-archive-session="${CSS.escape(archiveSession)}"]` :
+    sessionId ? `[data-session-id="${CSS.escape(sessionId)}"]` :
     action ? `[data-action="${CSS.escape(action)}"]` +
       (workspaceId === undefined ? "" : `[data-workspace-id="${CSS.escape(workspaceId)}"]`) : null;
   return selector ? root.querySelector<HTMLElement>(selector) : null;
 }
 
-export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void) {
+export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void, archive: (target: ConversationLabel) => void) {
   const root = doc.createElement("nav");
   root.className = "rsi-session-scroll";
   // An absent group follows the current workspace and pins. Zero folds the group.
@@ -40,7 +41,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function render(conversationVisible: boolean) {
     const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeHeaderKey, activeSummary,
-      recentNext, recentError} = controller.store.getSnapshot();
+      recentNext, recentError, canArchive} = controller.store.getSnapshot();
     root.setAttribute("aria-label", t("nav.workspaceList"));
     const groups = new Map<string, Group>();
     for (const workspace of workspaces) {
@@ -78,7 +79,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
     }
     for (const item of sessions) append(item);
-    if (activeSessionId && !currentListed) append({
+    if (activeSessionId && !currentListed && !activeSummary?.archived) append({
       sessionId:activeSessionId, headerKey:activeHeaderKey ?? undefined,
       workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace,
       title:activeSummary?.title ?? null, draftKind:activeSummary?.draftKind, attention:false,
@@ -134,6 +135,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           const li = doc.createElement("li");
           li.append(control);
           list.append(li);
+          return li;
         }
         if (ws) {
           const draft = button("workspace-draft", t("empty.heading"));
@@ -167,7 +169,17 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
             row.append(badge);
           }
           row.onclick = () => { navigate(); void controller.selectSession(item, item.headerKey ?? null); };
-          addRow(row);
+          const li = addRow(row);
+          if (canArchive && item.draftKind !== "local") {
+            const action = button("archive-session", "");
+            action.dataset.archiveSession = item.sessionId;
+            action.className = "rsi-btn-ghost rsi-row-archive";
+            action.title = t("archive.title");
+            action.setAttribute("aria-label", `${action.title} · ${title.textContent}`);
+            action.append(icon(doc, "archive"));
+            action.onclick = () => archive(item);
+            li.append(action);
+          }
         }
         if (count < group.rows.length) {
           const more = button("more-in-workspace", t("history.moreTitles"));

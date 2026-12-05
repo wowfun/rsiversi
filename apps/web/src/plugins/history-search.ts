@@ -65,6 +65,10 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   submit.className = "rsi-btn";
   submit.textContent = t("history.search");
   form.append(input, submit);
+  const archiveFilter = doc.createElement("label");
+  const archived = doc.createElement("input");
+  archived.type = "checkbox";
+  archiveFilter.append(archived, doc.createTextNode(t("archive.show")));
   const recent = doc.createElement("div");
   recent.dataset.history = "recent";
   const status = doc.createElement("p");
@@ -72,7 +76,7 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   const results = doc.createElement("div");
   results.dataset.history = "messages";
   const actions = doc.createElement("footer");
-  dialog.append(header, form, recent, status, results, actions);
+  dialog.append(header, form, archiveFilter, recent, status, results, actions);
   root.append(dialog);
   const mask = createUserMessageRenderer();
   const range = { kind: "accessible_host" };
@@ -109,18 +113,21 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
     cancelTitles();
     revision++;
     const query = input.value.trim().toLowerCase();
+    input.placeholder = t(archived.checked ? "archive.query" : "history.query");
+    input.setAttribute("aria-label", input.placeholder);
     const currentSessions = controller.store.getSnapshot().sessions;
     if (sessions !== currentSessions) {
       sessions = currentSessions;
       index = indexSessions(sessions);
     }
     const found: {sessionId: string; title: string; cwd: string}[] = [];
-    for (const {item, title, path, id} of index) {
+    for (const {item, title, path, id} of archived.checked ? [] : index) {
       if (!query || matchesTitle(title, query) || path.includes(query) || id.includes(query)) found.push(item);
     }
     const positions = new Map(found.map((item, i) => [item.sessionId, i]));
     let start = 0;
     let next: object | null = null;
+    let canRestore = false;
     function page(focusRow?: string) {
       const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
       recent.replaceChildren();
@@ -129,7 +136,29 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
         const row = button(item.title, () => select(id));
         row.dataset.sessionId = id;
         row.title = item.cwd;
-        recent.append(row);
+        if (archived.checked && canRestore) {
+          const line = doc.createElement("div");
+          line.className = "rsi-archive-result";
+          const restore = button(t("archive.restore"), async () => {
+            const focused = doc.activeElement === restore;
+            restore.disabled = true;
+            try {
+              await controller.archiveSession(id, "restore");
+              if (dialog.open && archived.checked && recent.contains(restore)) {
+                filterRecent();
+                if (focused && (doc.activeElement === doc.body || doc.activeElement === restore)) input.focus();
+              }
+            } catch (error) {
+              if (dialog.open && recent.contains(restore)) {
+                restore.disabled = false;
+                status.textContent = error instanceof Error ? error.message : String(error);
+              }
+            }
+          });
+          restore.setAttribute("aria-label", `${t("archive.restore")} · ${item.title}`);
+          line.append(row, restore);
+          recent.append(line);
+        } else recent.append(row);
         if (id === focused) row.focus();
       }
       if (start) recent.append(button(t("workspace.back"), () => { start -= 32; page(found[start]?.sessionId); }));
@@ -146,13 +175,14 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       const request = new AbortController();
       pendingTitles = request;
       try {
-        const matches = await controller.searchConversations(query, after, request.signal);
+        const matches = await controller.searchConversations(query, after, request.signal, archived.checked);
         if (request.signal.aborted || !dialog.open) return;
         const previousCount = found.length;
+        canRestore = matches.can_archive;
         for (const hit of matches.entries) {
           const draftKind = hit.blank ? "shared" : undefined;
           const title = conversationTitle(hit.metadata.title, draftKind);
-          titles.set(hit.session, {sessionId:hit.session, title:hit.metadata.title, draftKind});
+          titles.set(hit.session, {sessionId:hit.session, title:hit.metadata.title, draftKind, archived: hit.metadata.archived});
           const position = positions.get(hit.session) ?? found.length;
           positions.set(hit.session, position);
           found[position] = {sessionId: hit.session, title, cwd: hit.working_directory ?? hit.path};
@@ -161,6 +191,7 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
         if (after && previousCount === start + 32 && found.length > previousCount) start += 32;
         const focus = after && (doc.activeElement === doc.body || recent.contains(doc.activeElement));
         page(focus ? found[previousCount]?.sessionId : undefined);
+        if (archived.checked && !found.length && !next) status.textContent = t("archive.empty");
         if (focus && found.length === previousCount) {
           (recent.querySelector<HTMLElement>('[data-action="more-conversations"]') ?? input).focus();
         }
@@ -176,8 +207,12 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       }
     }
     page();
-    if (query && !composing) titleTimer = window.setTimeout(() => void searchTitles(null), 250);
-    submit.disabled = !query;
+    if (!composing) {
+      if (query) titleTimer = window.setTimeout(() => void searchTitles(null), 250);
+      else if (archived.checked) void searchTitles(null);
+    }
+    submit.hidden = archived.checked;
+    submit.disabled = !query || archived.checked;
     form.removeAttribute("aria-busy");
     results.replaceChildren();
     actions.replaceChildren();
@@ -262,7 +297,8 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   }
   input.addEventListener("input", event => filterRecent((event as InputEvent).isComposing));
   input.addEventListener("compositionend", () => filterRecent());
-  form.addEventListener("submit", event => { event.preventDefault(); void search(); });
+  archived.onchange = () => filterRecent();
+  form.addEventListener("submit", event => { event.preventDefault(); if (!archived.checked) void search(); });
   dialog.addEventListener("close", () => {
     cancelTitles();
     dialog.remove();
