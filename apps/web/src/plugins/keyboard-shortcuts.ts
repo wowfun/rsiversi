@@ -1,5 +1,5 @@
 import { t } from "../kernel/i18n.ts";
-import type { ShortcutRegistry } from "../kernel/shortcuts.ts";
+import type { ShortcutCommand, ShortcutRegistry } from "../kernel/shortcuts.ts";
 import { icon } from "../primitives/icon.ts";
 
 export function toggleKeyboardShortcuts(
@@ -51,6 +51,10 @@ export function toggleKeyboardShortcuts(
   footer.append(resetAll, customCount);
   let recording: {id: string; expected: string} | undefined;
   let saving = false;
+  const rows: {
+    entry: HTMLElement; command: ShortcutCommand; label: string; alias: string; binding: string;
+    expected?: string; modified: boolean;
+  }[] = [];
   dialog.addEventListener("cancel", event => {
     if (saving || recording) event.preventDefault();
     if (recording && !saving) {
@@ -66,8 +70,9 @@ export function toggleKeyboardShortcuts(
     let matched = false;
     for (const row of list.children) {
       const entry = row as HTMLElement;
-      entry.hidden = !entry.dataset.search!.includes(query);
-      if (!entry.hidden) matched = true;
+      const hidden = !entry.dataset.search!.includes(query);
+      if (entry.hidden !== hidden) entry.hidden = hidden;
+      if (!hidden) matched = true;
     }
     clearSearch.hidden = !search.value;
     empty.hidden = matched;
@@ -90,12 +95,21 @@ export function toggleKeyboardShortcuts(
     const count = Object.keys(shortcuts.overrides).length;
     customCount.textContent = count ? t("shortcuts.modifiedCount", {count}) : "";
     resetAll.disabled = !count || saving;
-    list.replaceChildren();
+    let index = 0;
     for (const row of shortcuts.bindings()) {
+      const previous = rows[index++];
+      const expected = recording?.id === row.id ? recording.expected : undefined;
+      const modified = row.id in shortcuts.overrides;
+      const label = row.label();
+      const alias = row.alias?.() ?? "";
+      const value = row.binding;
+      if (previous?.command === row && previous.binding === value && previous.label === label &&
+          previous.alias === alias && previous.expected === expected && previous.modified === modified) continue;
+      const labels = shortcuts.keyLabels(value);
       const name = doc.createElement("dt");
-      name.textContent = row.label;
+      name.textContent = label;
       const binding = doc.createElement("dd");
-      const editable = row.defaultBinding !== "Escape";
+      const editable = row.combo !== "Escape";
       const keys = editable ? doc.createElement("button") : doc.createElement("span");
       keys.className = "rsi-shortcut-keys";
       if (keys instanceof HTMLButtonElement) {
@@ -103,46 +117,58 @@ export function toggleKeyboardShortcuts(
         keys.type = "button";
         keys.id = "rsi-shortcut-" + row.id;
         keys.dataset.shortcut = row.id;
-        keys.setAttribute("aria-label", t("shortcuts.record", {action:row.label, keys:row.keys.join(" + ") || t("shortcuts.unassigned")}));
-        keys.setAttribute("aria-pressed", String(recording?.id === row.id));
+        keys.setAttribute("aria-label", t("shortcuts.record", {action:label, keys:labels.join(" + ") || t("shortcuts.unassigned")}));
+        keys.setAttribute("aria-pressed", String(expected !== undefined));
         keys.addEventListener("click", () => {
           if (saving) return;
-          recording = {id: row.id, expected: row.binding};
+          recording = {id: row.id, expected: value};
           status.textContent = t("shortcuts.press");
           render(row.id);
         });
       }
-      if (!row.keys.length) keys.textContent = t("shortcuts.unassigned");
-      for (const key of row.keys) {
+      if (!labels.length) keys.textContent = t("shortcuts.unassigned");
+      for (const key of labels) {
         const cap = doc.createElement("kbd");
         cap.textContent = key;
         keys.append(cap, " ");
       }
       binding.append(keys);
-      if (recording?.id === row.id && row.binding) {
+      if (expected !== undefined && value) {
         const clear = doc.createElement("button");
         clear.type = "button";
         clear.className = "rsi-btn-ghost";
+        clear.dataset.clearShortcut = row.id;
         clear.textContent = t("shortcuts.clear");
-        const expected = recording.expected;
         clear.addEventListener("click", () => void save(row.id, expected, ""));
         binding.append(clear);
       }
-      if (row.id in shortcuts.overrides) {
+      if (modified) {
         const reset = doc.createElement("button");
         reset.type = "button";
         reset.className = "rsi-btn-ghost";
         reset.dataset.resetShortcut = row.id;
         reset.textContent = t("shortcuts.restore");
-        reset.setAttribute("aria-label", t("shortcuts.restoreAction", {action:row.label}));
-        reset.addEventListener("click", () => void save(row.id,row.binding,row.defaultBinding));
+        reset.setAttribute("aria-label", t("shortcuts.restoreAction", {action:label}));
+        reset.addEventListener("click", () => void save(row.id,value,row.combo));
         binding.append(reset);
       }
       const entry = doc.createElement("div");
-      entry.dataset.search = (row.label + " " + row.alias + " " + row.keys.join("")).toLowerCase().replace(/[\s+]/g, "");
+      entry.dataset.search = (label + " " + alias + " " + labels.join("")).toLowerCase().replace(/[\s+]/g, "");
       entry.append(name, binding);
-      list.append(entry);
+      if (previous) {
+        const focused = doc.activeElement as HTMLElement | null;
+        const restore = !focusId && focused && previous.entry.contains(focused);
+        previous.entry.replaceWith(entry);
+        if (restore) {
+          const action = focused.dataset.resetShortcut ? "[data-reset-shortcut]" :
+            focused.dataset.clearShortcut ? "[data-clear-shortcut]" : null;
+          const next = action ? entry.querySelector<HTMLElement>(action) : keys;
+          (next ?? keys).focus();
+        }
+      } else list.append(entry);
+      rows[index - 1] = {entry, command:row, label, alias, binding:value, expected, modified};
     }
+    while (rows.length > index) rows.pop()!.entry.remove();
     filter();
     if (focusId) doc.getElementById("rsi-shortcut-" + focusId)?.focus();
   }
@@ -225,16 +251,12 @@ export function toggleKeyboardShortcuts(
     if (value) void save(recording.id,recording.expected,value);
     else status.textContent = t("shortcuts.invalid");
   });
-  const changed = () => {
-    const focusId = (doc.activeElement as HTMLElement | null)?.dataset.shortcut;
-    render(focusId);
-  };
-  shortcuts.onBindingsChanged = changed;
+  shortcuts.onBindingsChanged = render;
   render();
   dialog.append(header, searchBar, list, empty, status, footer);
   root.append(dialog);
   dialog.addEventListener("close", () => {
-    if (shortcuts.onBindingsChanged === changed) shortcuts.onBindingsChanged = undefined;
+    if (shortcuts.onBindingsChanged === render) shortcuts.onBindingsChanged = undefined;
     dialog.remove();
   }, {once: true});
   dialog.showModal();

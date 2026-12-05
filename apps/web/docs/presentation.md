@@ -304,6 +304,8 @@ keyboard focus. Reset restores the command's default.
 The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab
 navigation available. A conflicting change leaves the existing bindings active.
+An edit in another window updates the affected rows in place. Keyboard focus
+stays on the current control when that control is still available.
 The shortcut reference shows how many bindings are customized. Restoring all
 defaults requires confirmation with Cancel initially focused. Cancelling returns
 to the reference with the current bindings and search intact.

@@ -190,11 +190,20 @@ try {
       }
       await peer.keyboard.press('Control+/');
       await peerDialog.locator('[data-shortcut="search-history"]').filter({hasText:unassigned}).waitFor();
+      const resetSearch = dialog.locator('[data-reset-shortcut="search-history"]');
+      await resetSearch.focus();
+      const focusedReset = await resetSearch.elementHandle();
+      const beforePeerEdit = await dialog.locator('dl').evaluateHandle(list => [...list.children]);
       await peerDialog.locator('[data-shortcut="toggle-left"]').click();
       await peer.keyboard.press('Control+Alt+k');
       const peerReset = peerDialog.locator('[data-reset-shortcut="toggle-left"]');
       await peerReset.waitFor();
-      await dialog.locator('[data-reset-shortcut="search-history"]').click();
+      await dialog.locator('[data-reset-shortcut="toggle-left"]').waitFor();
+      const replacedRows = await beforePeerEdit.evaluate(rows => rows.filter(row => !row.isConnected).length);
+      assert(await focusedReset.evaluate(button => button === document.activeElement),
+        `another window's edit replaced ${replacedRows} rows and lost the focused reset control`);
+      assert(replacedRows <= 1, `one changed command replaced ${replacedRows} rows`);
+      await resetSearch.press('Enter');
       await dialog.getByRole('status').filter({hasText:locale==='en'?'Another command':'其他命令'}).waitFor();
       assert.equal(await stored(),'');
       await peerReset.click();
@@ -356,7 +365,7 @@ try {
         const active = document.querySelector('.rsi-session-item[aria-current="page"]');
         return active?.dataset.sessionId && active.dataset.sessionId !== previous;
       },fork);
-      results.push({locale,width,commands,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+Alt+K',statuses,winners,navigation,session,fork,parentTurn,rename:{originalTitle,keptDraft:true,persisted:finalTitle.trim()}});
+      results.push({locale,width,commands,replacedRows,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+Alt+K',statuses,winners,navigation,session,fork,parentTurn,rename:{originalTitle,keptDraft:true,persisted:finalTitle.trim()}});
     } finally {await context.close();}
   }
   const migration = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});

@@ -24,6 +24,7 @@ function recordable(binding: string): boolean {
   return Boolean(parts[1] || parts[2] || /^F(?:[1-9]|1\d|2[0-4])$/.test(code));
 }
 type Item = ShortcutSpec & {binding: string; code: string | null; mod: boolean; alt: boolean; shift: boolean};
+export type ShortcutCommand = Readonly<Pick<Item, "id" | "label" | "alias" | "combo" | "binding">>;
 
 type Overrides = Record<string, string>;
 
@@ -120,12 +121,11 @@ export class ShortcutRegistry {
     };
   }
 
-  *bindings() {
-    for (const item of this.#items.values()) {
-      const keys = keyLabels(item.binding, this.#apple);
-      yield {id: item.id, label: item.label(), alias: item.alias?.() ?? "", keys, binding:item.binding, defaultBinding:item.combo};
-    }
+  bindings(): Iterable<ShortcutCommand> {
+    return this.#items.values();
   }
+
+  keyLabels(binding: string) { return keyLabels(binding, this.#apple); }
 
   recorded(event: KeyboardEvent): string | null {
     if ((this.#apple ? event.ctrlKey : event.metaKey) || event.getModifierState("AltGraph")) return null;
