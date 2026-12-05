@@ -1,4 +1,4 @@
-use rsi_media_protocol::{FileRef, MediaId};
+use rsi_media_protocol::{FilePublishOptions, FileRef, MediaId};
 use serde_json::json;
 
 #[test]
@@ -9,6 +9,7 @@ fn verbatim_references_preserve_names_identity_and_empty_files() {
         ("_CON.txt", 9_007_199_254_740_991),
         ("input.bin", 1024),
     ] {
+        FilePublishOptions { name: name.into() }.validate().unwrap();
         let reference = FileRef::new(id.clone(), name, bytes).unwrap();
         assert_eq!(reference.name(), name);
         assert_eq!(reference.bytes(), bytes);
@@ -25,6 +26,7 @@ fn external_file_metadata_cannot_supply_paths_or_unsafe_names() {
         "", ".", "..", "../x", "a/b", "a\\b", "C:x", "x\0", "x.", "x ", "CON", "CON .txt",
         "lpt1.pdf", "COM²", "a|b",
     ] {
+        assert!(FilePublishOptions { name: name.into() }.validate().is_err());
         assert!(
             serde_json::from_value::<FileRef>(json!({"id":"a".repeat(64),"name":name,"bytes":0}))
                 .is_err(),
@@ -38,5 +40,15 @@ fn external_file_metadata_cannot_supply_paths_or_unsafe_names() {
         json!({"id":"a".repeat(64),"name":"file","bytes":0,"path":"/etc/passwd"}),
     ] {
         assert!(serde_json::from_value::<FileRef>(value).is_err());
+    }
+}
+
+#[test]
+fn upload_and_reference_bound_the_utf8_name_at_255_bytes() {
+    let id = MediaId::new("b".repeat(64)).unwrap();
+    for (name, valid) in [("界".repeat(85), true), ("界".repeat(85) + "a", false)] {
+        let options = FilePublishOptions { name };
+        assert_eq!(options.validate().is_ok(), valid);
+        assert_eq!(FileRef::new(id.clone(), options.name, 0).is_ok(), valid);
     }
 }

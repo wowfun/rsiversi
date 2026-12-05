@@ -32,15 +32,8 @@ impl FileRef {
     /// Checks external metadata without granting access or verifying file bytes.
     pub fn new(id: MediaId, name: impl Into<String>, bytes: u64) -> Result<Self> {
         let name = name.into();
-        if name.is_empty()
-            || name.len() > 255
-            || name.ends_with(['.', ' '])
-            || name
-                .chars()
-                .any(|c| c <= '\u{1f}' || c == '\u{7f}' || "<>:\"/\\|?*".contains(c))
-            || reserved_name(&name)
-            || bytes > (1_u64 << 53) - 1
-        {
+        validate_file_name(&name)?;
+        if bytes > (1_u64 << 53) - 1 {
             return Err(MediaError::InvalidInput(
                 "invalid verbatim file reference".into(),
             ));
@@ -60,6 +53,22 @@ impl FileRef {
     pub const fn bytes(&self) -> u64 {
         self.bytes
     }
+}
+
+fn validate_file_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.len() > 255
+        || name.ends_with(['.', ' '])
+        || name
+            .chars()
+            .any(|c| c <= '\u{1f}' || c == '\u{7f}' || "<>:\"/\\|?*".contains(c))
+        || reserved_name(name)
+    {
+        return Err(MediaError::InvalidInput(
+            "invalid verbatim file reference".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn reserved_name(name: &str) -> bool {
@@ -97,10 +106,7 @@ pub struct FilePublishOptions {
 impl FilePublishOptions {
     /// Validates options and ensures `name` satisfies [`FileRef`] portable leaf rules.
     pub fn validate(&self) -> Result<()> {
-        let dummy =
-            MediaId::new("0000000000000000000000000000000000000000000000000000000000000000")?;
-        FileRef::new(dummy, &self.name, 0)?;
-        Ok(())
+        validate_file_name(&self.name)
     }
 }
 
