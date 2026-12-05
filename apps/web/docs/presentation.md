@@ -261,7 +261,9 @@ The filter lasts until the dialog closes. New Session, Add workspace and
 Open settings start unassigned. Users can record their own keys for these
 actions, including when the sidebar is collapsed. If New Session requires a
 default model, the workbench directs the user to model settings.
-Choose a binding to record a replacement or remove it. Reset restores its default.
+Choose anywhere on an editable command row to record a replacement or remove
+its binding. A pencil marks editable rows on touch devices, on hover and on
+keyboard focus. Reset restores the command's default.
 The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab
 navigation available. A conflicting change leaves the existing bindings active.

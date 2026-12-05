@@ -42,7 +42,7 @@ export function openKeyboardShortcuts(
   const footer = doc.createElement("footer");
   const resetAll = doc.createElement("button");
   resetAll.type = "button";
-  resetAll.textContent = t("shortcuts.restoreAll");
+  resetAll.append(icon(doc, "restore"), t("shortcuts.restoreAll"));
   const customCount = doc.createElement("span");
   footer.append(resetAll, customCount);
   let recording: {id: string; expected: string} | undefined;
@@ -86,6 +86,7 @@ export function openKeyboardShortcuts(
       const keys = editable ? doc.createElement("button") : doc.createElement("span");
       keys.className = "rsi-shortcut-keys";
       if (keys instanceof HTMLButtonElement) {
+        binding.append(icon(doc, "edit"));
         keys.type = "button";
         keys.id = "rsi-shortcut-" + row.id;
         keys.dataset.shortcut = row.id;

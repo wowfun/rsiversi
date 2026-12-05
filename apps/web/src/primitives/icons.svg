@@ -4,6 +4,8 @@
     <g id="more" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></g>
     <path id="folder" d="M3 18V6a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 18l3-7h16l-3 8H4a1 1 0 0 1-1-1Z"/>
     <g id="search"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></g>
+    <path id="edit" d="m4 15-1 6 6-1L20 9a2 2 0 0 0-5-5Zm9-9 5 5M12 21h9"/>
+    <path id="restore" d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/>
     <g id="plus"><circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/></g>
     <path id="add" d="M5 12h14m-7-7v14"/>
     <path id="arrow-up" d="M12 20V4m-7 7 7-7 7 7"/>

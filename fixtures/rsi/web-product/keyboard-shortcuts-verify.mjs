@@ -22,7 +22,7 @@ try {
   browser = await chromium.launch(launchBrowserOptions());
   const results = [];
   for (const [locale,width] of [['en',1440],['zh-CN',390]]) {
-    const context = await browser.newContext({locale,viewport:{width,height:900},ignoreHTTPSErrors:true});
+    const context = await browser.newContext({locale,viewport:{width,height:900},hasTouch:width < 768,ignoreHTTPSErrors:true});
     try {
       const page = await context.newPage();
       await connectWithDeviceReceipt(page,service.origin,service.register('shortcuts '+locale));
@@ -47,6 +47,15 @@ try {
       await filter.fill('ctrl+k');
       const visibleCommands = dialog.locator('dt:visible');
       assert.deepEqual(await visibleCommands.allTextContents(),[locale==='en'?'Search conversations':'搜索会话']);
+      const label = await visibleCommands.boundingBox();
+      const x = label.x + 2, y = label.y + label.height / 2;
+      if (width < 768) await page.touchscreen.tap(x,y);
+      else await page.mouse.click(x,y);
+      const recorder = dialog.locator('[data-shortcut="search-history"]');
+      assert.equal(await recorder.getAttribute('aria-pressed'),'true','choosing the command label starts recording');
+      assert(await recorder.evaluate(el=>el===document.activeElement));
+      await page.keyboard.press('Escape');
+      assert.equal(await recorder.getAttribute('aria-pressed'),'false');
       await filter.fill(locale==='en'?'send':'发送');
       assert.deepEqual(await visibleCommands.allTextContents(),[commands.find(command => command.includes(locale==='en'?'Send':'发送'))]);
       await filter.fill('zz-unmatched');
@@ -215,7 +224,7 @@ try {
       assert.deepEqual(await readFile(page),{});
       assert(await resetAll.isDisabled());
       assert(await filter.evaluate(el=>el===document.activeElement));
-      results.push({locale,width,commands,custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session});
+      results.push({locale,width,commands,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session});
     } finally {await context.close();}
   }
   const migration = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});
