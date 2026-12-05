@@ -178,7 +178,7 @@ export function toggleKeyboardShortcuts(
     saving = true;
     const result = await shortcuts.change(id, expected, value);
     saving = false;
-    recording = undefined;
+    if (result === "saved" || result === "changed" || recording?.id !== id) recording = undefined;
     if (!dialog.open) return;
     status.textContent = t("shortcuts." + result);
     render(id);

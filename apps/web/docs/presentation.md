@@ -320,7 +320,10 @@ its binding. A pencil marks editable rows on touch devices, on hover and on
 keyboard focus. Reset restores the command's default.
 The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab
-navigation available. A conflicting change leaves the existing bindings active.
+navigation available. If another command already uses the recorded keys or a
+write fails, the recorder stays focused and accepts another combination. If a
+peer has changed this command, recording ends so its new binding can be
+reviewed before another edit.
 An edit in another window updates the affected rows in place. Keyboard focus
 stays on the current control when that control is still available.
 The shortcut reference shows how many bindings are customized. Restoring all

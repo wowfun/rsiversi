@@ -152,19 +152,22 @@ try {
       await page.keyboard.press('Control+Alt+b');
       await dialog.getByRole('status').filter({hasText:locale==='en'?'Another command':'其他命令'}).waitFor();
       assert.equal(await stored(),null);
+      assert.equal(await search.getAttribute('aria-pressed'),'true','a conflicting chord should leave the recorder active');
+      assert(await search.evaluate(el => el === document.activeElement));
+      await page.screenshot({path:join(report,locale+'-shortcut-conflict.png')});
       const peer = await context.newPage();
       await peer.goto(service.origin+'/document/');
       await peer.locator('textarea[name="prompt"]').focus();
       await peer.keyboard.press('Control+/');
       const peerDialog = peer.getByRole('dialog',{name:title,exact:true});
       await peerDialog.locator('[data-shortcut="search-history"]').click();
-      await search.click();
       await page.keyboard.press('Control+Alt+y');
       await dialog.getByRole('status').filter({hasText:locale==='en'?'Shortcut saved':'快捷键已保存'}).waitFor();
       assert.equal(await stored(),'Mod+Alt+KeyY');
       await peerDialog.locator('[data-shortcut="search-history"] kbd').filter({hasText:'Y'}).waitFor();
       await peer.keyboard.press('Control+Alt+u');
       await peerDialog.getByRole('status').filter({hasText:locale==='en'?'another window':'其他窗口'}).waitFor();
+      assert.equal(await peerDialog.locator('[data-shortcut="search-history"]').getAttribute('aria-pressed'),'false');
       assert.equal(await stored(),'Mod+Alt+KeyY');
       await page.screenshot({path:join(report,locale+'-custom-shortcut.png')});
       await peer.reload();
@@ -423,6 +426,7 @@ try {
     await page.locator('[data-shortcut="search-history"]').click();
     await page.keyboard.press('Control+Alt+z');
     await page.getByRole('status').filter({hasText:'could not save'}).waitFor();
+    assert.equal(await page.locator('[data-shortcut="search-history"]').getAttribute('aria-pressed'),'true');
     assert.equal(await page.evaluate(async () => {
       const dir = await navigator.storage.getDirectory();
       return (await (await dir.getFileHandle('rsi-shortcuts.json')).getFile()).text();
