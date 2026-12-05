@@ -608,20 +608,6 @@ function isSafeExportFilename(filename: string): boolean {
   );
 }
 
-function unwrapNullableSessionReply(raw: unknown): Record<string, unknown> | null {
-  if (raw === null || raw === undefined || typeof raw !== "object") {
-    return null;
-  }
-  const obj = raw as Record<string, unknown>;
-  if ("body" in obj) {
-    const body = obj.body;
-    return body !== null && typeof body === "object" && Object.keys(body as object).length > 0
-      ? (body as Record<string, unknown>)
-      : null;
-  }
-  return Object.keys(obj).length > 0 ? obj : null;
-}
-
 interface ActiveTerminalBinding {
   sessionId: string;
   headerKey: string;
@@ -1994,41 +1980,18 @@ export class WorkbenchController {
       void this.refreshRecentSessions();
       return {};
     } catch (err) {
-      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
-        // Reconcile via `session/message-status/3/read` before deciding whether to restore or retain idempotent messageId!
-        try {
-          const statusRes = await this.mux.call<Record<string, unknown> | null>(
-            `/api/v2/${SESSION_API}/session/message-status/3/read`,
-            { target, input: messageId },
-          );
-          const found = unwrapNullableSessionReply(statusRes);
-          if (
-            found &&
-            (typeof found.message_id !== "string" || found.message_id === messageId)
-          ) {
-            draft.retry = null;
-            if (!selected()) return {};
-            const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
-            if (updatedHeaderKey && selected()) {
-              await this.#attachSession(activeSessionId, updatedHeaderKey);
-            }
-            return {};
-          }
-          // Authoritative `body: null` means the message was never accepted!
+      if (err instanceof MuxCallError && (err.kind === "outcome_unknown" ||
+        (err.kind === "domain" && (err.detail as {code?: string} | null)?.code === "message_outcome_unknown"))) {
+        const status = await this.mux.call<{body: {session_id: string; message_id: string} | null}>(
+          `/api/v2/${SESSION_API}/session/message-status/3/read`, {target, input:messageId},
+        ).catch(() => null);
+        if (status?.body?.message_id === messageId && status.body.session_id === activeSessionId) {
           draft.retry = null;
-        } catch (statusErr) {
-          if (statusErr instanceof MuxCallError && statusErr.kind === "domain") {
-            // Determinate NotFound: message was never accepted!
-            draft.retry = null;
-          } else {
-            // Still uncertain: retain exact `messageId` so user retry is idempotent!
-            draft.retry = {
-              messageId,
-              text,
-              files: attachments,
-            };
-          }
+          draft.error = null;
+          if (selected()) await this.#attachSession(activeSessionId, null);
+          return {};
         }
+        draft.retry = {messageId, text, files:attachments};
       } else {
         draft.retry = null;
       }
@@ -2486,12 +2449,11 @@ export class WorkbenchController {
       let confirmed = false;
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
         try {
-          const statusRes = await this.mux.call<{ body?: unknown } | null>(
+          const status = await this.mux.call<{body: {request_id: string; command: string} | null}>(
             `/api/v2/${SESSION_API}/session/command-status/1/read`,
             { target, input: request.request_id },
           );
-          const found = unwrapNullableSessionReply(statusRes);
-          confirmed = found?.request_id === request.request_id && found.command === "rsi.model-selection.command";
+          confirmed = status.body?.request_id === request.request_id && status.body.command === "rsi.model-selection.command";
         } catch { /* The original request remains available for an explicit retry. */ }
       } else {
         if (this.#modelRequests.get(activeSessionId) === request) this.#modelRequests.delete(activeSessionId);

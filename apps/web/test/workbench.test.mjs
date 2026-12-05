@@ -606,6 +606,76 @@ test("confirmed submissions keep the observed durable header and reattach after 
   assert.equal(attachmentCount(), 1);
 });
 
+test("a lost submit receipt recovers the accepted conversation in one history read", async () => {
+  const key = "a".repeat(64);
+  for (const kind of ["outcome_unknown", "domain"]) {
+    const calls = [];
+    let messageId;
+    const controller = new WorkbenchController({
+      onStatusChange: () => () => {},
+      close() {},
+      callRaw: async path => { calls.push(path); return {jsonBytes: new Uint8Array()}; },
+      async call(path, {target, input}) {
+        calls.push(path);
+        if (path.includes("/submit/")) {
+          messageId = input.message_id;
+          throw new MuxCallError(kind, "Reply lost", {code:"message_outcome_unknown", session:"session", message:messageId});
+        }
+        if (path.includes("/message-status/")) {
+          assert.equal(input, messageId);
+          return {target, body:{session_id:"session", message_id:messageId}};
+        }
+        if (path.includes("/history/")) {
+          assert.equal(target, "session");
+          return {target:{session_id:"session", header_key:key}, body:{
+            durable_seq:1, facts:[{seq:1, body:{type:"turn_accepted", text:"Accepted once"}}],
+          }};
+        }
+        return {body:null};
+      },
+    });
+    controller.store.setState(s => ({...s, activeSessionId:"session", activeHeaderKey:key}));
+    assert.deepEqual(await controller.submitPrompt("Accepted once"), {});
+    assert.equal(calls.filter(path => path.includes("/attach/")).length, 0);
+    assert.deepEqual(calls.filter(path => /\/(submit|message-status|history)\//.test(path))
+      .map(path => path.split("/").at(-3)), ["submit", "message-status", "history"]);
+    const {activeHeaderKey, entries} = controller.store.getSnapshot();
+    assert.equal(activeHeaderKey, key);
+    assert.deepEqual(entries.map(e => [e.id, e.text]), [["user-1", "Accepted once"]]);
+    controller.dispose();
+  }
+});
+
+test("an inconclusive message status preserves the original ID for an explicit retry", async () => {
+  for (const status of ["missing identity", "another session", "another message", "unavailable"]) {
+    const submissions = [];
+    const controller = new WorkbenchController({
+      onStatusChange: () => () => {},
+      close() {},
+      async call(path, {target, input}) {
+        if (path.includes("/submit/")) {
+          submissions.push(input.message_id);
+          if (submissions.length === 1) throw new MuxCallError("outcome_unknown", "Reply lost");
+        }
+        if (path.includes("/message-status/")) {
+          if (status === "unavailable") throw new MuxCallError("domain", "Shutting down", {code:"shutting_down"});
+          if (status === "missing identity") return {target, body:{state:"pending"}};
+          return {target, body:{session_id:status === "another session" ? "other" : "session",
+            message_id:status === "another message" ? "other" : input}};
+        }
+        return {};
+      },
+    });
+    controller.store.setState(s => ({...s, activeSessionId:"session", activeHeaderKey:"key",
+      sessionCommandRevision:{kind:"durable",control_seq:1}}));
+    assert.deepEqual(await controller.submitPrompt("Try again"), {restoreText:"Try again"}, status);
+    assert.equal(submissions.length, 1);
+    assert.deepEqual(await controller.submitPrompt("Try again"), {});
+    assert.deepEqual(submissions, [submissions[0], submissions[0]], status);
+    controller.dispose();
+  }
+});
+
 test("a recent-page refresh follows the saved directory without resetting a running turn", async () => {
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},

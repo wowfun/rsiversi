@@ -244,7 +244,11 @@ fork must match the requested source and Turn boundary before it can appear.
 Sending a first message carries
 the workspace draft into its new session. A published session keeps its
 immutable Header binding across successful submissions. Draft promotion and
-uncertain submission outcomes reconcile with the Host.
+uncertain submission outcomes reconcile with the Host. When a submission
+outcome is unknown, the composer queries the original message ID. A receipt
+for that message and session confirms acceptance. The selected conversation
+recovers its binding and transcript together from the latest history page.
+An unconfirmed message keeps its ID for an explicit retry.
 
 An attached composer completes a workspace file or directory after `@` at
 the caret. Arrow keys select a suggestion while the editor keeps focus.
