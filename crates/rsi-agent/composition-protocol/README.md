@@ -355,9 +355,11 @@ contribute `NamedPromptSection` entries merged into native `PromptAssembler` whe
 Each ordinary command receives a read-only publication outcome handle. Its
 move-only owner transfers through callback preparation and admission. Dropping
 it before Store admission proves rejection; entering a potentially durable write
-first marks the outcome unresolved. Only exact canonical evidence resolves that
+first marks the outcome unresolved under exclusive ownership. Only exact canonical evidence resolves that
 state. The owner records the complete durable control or applied draft receipt,
-baseline and held inputs before notifying observers. A failed notification cannot
+baseline and held inputs before notifying observers. Draft notifications borrow
+that immutable outcome throughout delivery. Independent readers can observe the
+first recorded outcome without waiting for the writer. A failed notification cannot
 erase that evidence. Reconciliation reads this retained outcome and never reruns
 the callback; unresolved evidence cannot authorize rollback. Initial continuation
 reservations have no such handle because they admit no publication observers.

@@ -1,7 +1,7 @@
 //! Process-local evidence retained independently of publication notification.
 use crate::{DomainBaseline, DraftPublicationReceipt, PreparedCommandInput, PublicationReceipt};
 use rsi_agent_session_protocol::{DomainStateCommit, SessionCommandReceipt, SessionId};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 /// Immutable evidence owned by the command's publication authority.
 #[derive(Clone, Debug)]
@@ -35,14 +35,11 @@ pub enum CommandOutcomeEvidence {
 
 /// Read-only proof; absence means unresolved, never rejection.
 #[derive(Clone, Debug)]
-pub struct CommandOutcome(Arc<Mutex<Option<Arc<CommandOutcomeEvidence>>>>);
+pub struct CommandOutcome(Arc<OnceLock<Arc<CommandOutcomeEvidence>>>);
 impl CommandOutcome {
     /// Reads immutable evidence without callbacks, I/O or changing authority.
     pub fn evidence(&self) -> Option<Arc<CommandOutcomeEvidence>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.0.get().cloned()
     }
 }
 
@@ -50,13 +47,13 @@ impl CommandOutcome {
 #[derive(Debug)]
 pub struct CommandOutcomeOwner {
     outcome: CommandOutcome,
-    reject_on_drop: std::sync::atomic::AtomicBool,
+    reject_on_drop: bool,
 }
 impl Default for CommandOutcomeOwner {
     fn default() -> Self {
         Self {
-            outcome: CommandOutcome(Arc::new(Mutex::new(None))),
-            reject_on_drop: std::sync::atomic::AtomicBool::new(true),
+            outcome: CommandOutcome(Arc::new(OnceLock::new())),
+            reject_on_drop: true,
         }
     }
 }
@@ -67,31 +64,28 @@ impl CommandOutcomeOwner {
     }
 
     /// Call before any write whose cancellation or panic could conceal publication.
-    pub fn begin_publication(&self) {
-        self.reject_on_drop
-            .store(false, std::sync::atomic::Ordering::Release);
+    pub fn begin_publication(&mut self) {
+        self.reject_on_drop = false;
     }
 
-    fn record(&self, evidence: CommandOutcomeEvidence) {
-        let mut slot = self
-            .outcome
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot.is_none() {
-            *slot = Some(Arc::new(evidence));
-        }
+    fn record(
+        &mut self,
+        evidence: impl FnOnce() -> CommandOutcomeEvidence,
+    ) -> &Arc<CommandOutcomeEvidence> {
+        let recorded = self.outcome.0.get_or_init(|| Arc::new(evidence()));
+        self.reject_on_drop = false;
+        recorded
     }
 
     /// Records a definite refusal, without overriding an already proven publication.
-    pub fn rejected(&self) {
-        self.record(CommandOutcomeEvidence::Rejected);
+    pub fn rejected(&mut self) {
+        self.record(|| CommandOutcomeEvidence::Rejected);
     }
 
     /// Records the exact canonical command control before notifying observers.
-    pub fn committed(&self, receipt: &PublicationReceipt<'_>) {
+    pub fn committed(&mut self, receipt: &PublicationReceipt<'_>) {
         if let Some((control_seq, commit)) = receipt.domain_commit {
-            self.record(CommandOutcomeEvidence::Durable {
+            self.record(|| CommandOutcomeEvidence::Durable {
                 session_id: receipt.session_id.clone(),
                 control_seq,
                 commit: commit.clone(),
@@ -99,23 +93,23 @@ impl CommandOutcomeOwner {
         }
     }
 
-    /// Records the exact applied draft state before notifying observers.
-    pub fn draft_committed(&self, receipt: &DraftPublicationReceipt<'_>) {
-        self.record(CommandOutcomeEvidence::Draft {
+    /// Records the exact applied draft state and shares it with its publication observers.
+    pub fn draft_committed(
+        &mut self,
+        receipt: &DraftPublicationReceipt<'_>,
+    ) -> Arc<CommandOutcomeEvidence> {
+        Arc::clone(self.record(|| CommandOutcomeEvidence::Draft {
             selection: receipt.selection.clone(),
             session_id: receipt.session_id.clone(),
             receipt: receipt.receipt.clone(),
             baseline: receipt.baseline.clone(),
             inputs: receipt.inputs.to_vec(),
-        });
+        }))
     }
 }
 impl Drop for CommandOutcomeOwner {
     fn drop(&mut self) {
-        if self
-            .reject_on_drop
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.reject_on_drop {
             self.rejected();
         }
     }

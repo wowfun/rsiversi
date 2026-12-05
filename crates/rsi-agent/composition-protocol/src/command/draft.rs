@@ -1,9 +1,11 @@
 //! Draft-local command preparation and atomic application; the lease owner schedules calls.
 
-use super::{SessionCommandContext, SessionCommandOutput, SessionCommandRegistration};
+use super::{
+    CommandOutcomeEvidence, SessionCommandContext, SessionCommandOutput, SessionCommandRegistration,
+};
 use crate::{
-    AgentCompositionPin, AgentSessionDraft, ContributionError, ContributionKind, DomainBaseline,
-    DomainError, DraftPublicationReceipt, Publication,
+    AgentCompositionPin, AgentSessionDraft, ContributionError, ContributionKind, DomainError,
+    DraftPublicationReceipt, Publication,
 };
 use rsi_agent_session_protocol::{
     CommandRevision, DomainRequestId, DomainRevision, DomainStateView, SessionCommandDescriptor,
@@ -126,7 +128,7 @@ pub struct DraftCommandMutation {
 
 impl DraftCommandMutation {
     /// Marks the boundary after which a lost first-turn reply needs a receipt lookup.
-    pub fn begin_publication(&self) {
+    pub fn begin_publication(&mut self) {
         self.outcome.begin_publication();
     }
 
@@ -149,12 +151,9 @@ impl DraftCommandMutation {
 /// Completed local admission with deferred notification outside the draft mutation lock.
 #[derive(Debug)]
 pub struct AppliedDraftCommand {
-    selection: rsi_agent_session_protocol::GenerationSelection,
     result: DraftCommandResult<SessionCommandReceipt>,
-    session: rsi_agent_session_protocol::SessionId,
-    baseline: DomainBaseline,
+    evidence: Option<Arc<CommandOutcomeEvidence>>,
     publications: Vec<Publication>,
-    inputs: Vec<super::PreparedCommandInput>,
 }
 impl AppliedDraftCommand {
     /// Delivers exact success evidence or definite rejection, then returns the owner result.
@@ -163,21 +162,27 @@ impl AppliedDraftCommand {
     /// # Errors
     /// Propagates local admission or notification failure. The caller owns its deadline.
     pub async fn finish(mut self) -> DraftCommandResult<SessionCommandReceipt> {
+        let applied = match self.evidence.as_deref() {
+            Some(CommandOutcomeEvidence::Draft {
+                selection,
+                session_id,
+                receipt,
+                baseline,
+                inputs,
+            }) => Some(DraftPublicationReceipt {
+                selection,
+                session_id,
+                receipt,
+                baseline,
+                inputs,
+            }),
+            _ => None,
+        };
         let notification = async {
             for publication in &mut self.publications {
-                match &self.result {
-                    Ok(receipt) => {
-                        publication
-                            .draft_committed(&DraftPublicationReceipt {
-                                selection: &self.selection,
-                                session_id: &self.session,
-                                receipt,
-                                baseline: &self.baseline,
-                                inputs: &self.inputs,
-                            })
-                            .await?;
-                    }
-                    Err(_) => publication.rejected().await?,
+                match &applied {
+                    Some(receipt) => publication.draft_committed(receipt).await?,
+                    None => publication.rejected().await?,
                 }
             }
             Ok::<_, ContributionError>(())
@@ -319,22 +324,22 @@ impl AgentSessionDraft {
     /// changed request, invalid proposals or capacity, and must finish outside admission.
     pub fn apply_command(&mut self, mut mutation: DraftCommandMutation) -> AppliedDraftCommand {
         let result = self.apply_command_state(&mut mutation);
-        match &result {
-            Ok(receipt) => mutation.outcome.draft_committed(&DraftPublicationReceipt {
+        let evidence = match &result {
+            Ok(receipt) => Some(mutation.outcome.draft_committed(&DraftPublicationReceipt {
                 selection: self.composition.selection(),
                 session_id: self.header.session_id(),
                 receipt,
                 baseline: &self.baseline,
                 inputs: &self.command_inputs,
-            }),
-            Err(_) => mutation.outcome.rejected(),
-        }
+            })),
+            Err(_) => {
+                mutation.outcome.rejected();
+                None
+            }
+        };
         AppliedDraftCommand {
-            selection: self.composition.selection().clone(),
             result,
-            session: self.header.session_id().clone(),
-            baseline: self.baseline.clone(),
-            inputs: self.command_inputs.clone(),
+            evidence,
             publications: std::mem::take(&mut mutation.output.publications),
         }
     }

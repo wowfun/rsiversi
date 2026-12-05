@@ -40,3 +40,29 @@ fn publication_moves_callback_content_and_counts_the_exact_escaped_wire_bytes() 
     );
     assert_eq!(message.delivery, MessageDelivery::Steer);
 }
+#[test]
+fn dropping_a_command_owner_preserves_the_publication_phase() {
+    use rsi_agent_composition_protocol::{CommandOutcomeEvidence, CommandOutcomeOwner};
+
+    let before = CommandOutcomeOwner::default();
+    let view = before.view();
+    drop(before);
+    assert!(matches!(
+        view.evidence().as_deref(),
+        Some(CommandOutcomeEvidence::Rejected)
+    ));
+
+    let mut publishing = CommandOutcomeOwner::default();
+    let view = publishing.view();
+    publishing.begin_publication();
+    drop(publishing);
+    assert!(view.evidence().is_none());
+
+    let mut rejected = CommandOutcomeOwner::default();
+    let view = rejected.view();
+    rejected.rejected();
+    let recorded = view.evidence().unwrap();
+    rejected.rejected();
+    drop(rejected);
+    assert!(std::sync::Arc::ptr_eq(&recorded, &view.evidence().unwrap()));
+}

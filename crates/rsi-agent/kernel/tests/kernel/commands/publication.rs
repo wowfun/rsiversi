@@ -157,6 +157,7 @@ struct Observer {
     confirmed: AtomicUsize,
     rejected: AtomicUsize,
     uncertain: AtomicUsize,
+    notified_baseline: AtomicUsize,
 }
 impl Observer {
     fn new(fixture: &Fixture, blocked: bool, fail: bool) -> Arc<Self> {
@@ -169,6 +170,7 @@ impl Observer {
             confirmed: AtomicUsize::new(0),
             rejected: AtomicUsize::new(0),
             uncertain: AtomicUsize::new(0),
+            notified_baseline: AtomicUsize::new(0),
         });
         *fixture.callback.observer.lock().unwrap() = Some(observer.clone());
         observer
@@ -208,6 +210,10 @@ impl PublicationObserver for Observer {
         receipt: &DraftPublicationReceipt<'_>,
     ) -> ContributionResult<()> {
         assert_eq!(receipt.receipt.state_sha256(), receipt.state_sha256());
+        self.notified_baseline.store(
+            std::ptr::from_ref(receipt.baseline).addr(),
+            Ordering::SeqCst,
+        );
         assert!(matches!(
             self.store.header(receipt.session_id).await,
             Err(StoreError::NotFound(_))
@@ -343,8 +349,18 @@ async fn draft_publication_cancellation_preserves_swap_and_cross_draft_rejects()
         .unwrap()
         .evidence()
         .unwrap();
-    assert!(
-        matches!(evidence.as_ref(), rsi_agent_composition_protocol::CommandOutcomeEvidence::Draft { receipt: stored, .. } if stored == &receipt)
+    let rsi_agent_composition_protocol::CommandOutcomeEvidence::Draft {
+        receipt: stored,
+        baseline,
+        ..
+    } = evidence.as_ref()
+    else {
+        panic!("expected committed draft evidence");
+    };
+    assert_eq!(stored, &receipt);
+    assert_eq!(
+        observer.notified_baseline.load(Ordering::SeqCst),
+        std::ptr::from_ref(baseline).addr()
     );
     assert_eq!(observer.uncertain.load(Ordering::SeqCst), 1);
     assert!(

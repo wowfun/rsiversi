@@ -346,17 +346,17 @@ impl AgentKernel {
         let cancellation = self.inner.submission_admission.closed.child_token();
         let _cancel = cancellation.clone().drop_guard();
         let deadline = Instant::now() + Duration::from_secs(30);
-        let outcome = CommandOutcomeOwner::default();
+        let mut outcome = CommandOutcomeOwner::default();
         let candidate = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(TurnError::ShuttingDown),
-            result = tokio::time::timeout_at(deadline, self.prepare_session_command(session, invocation, authorization, cancellation.clone(), &outcome)) => {
+            result = tokio::time::timeout_at(deadline, self.prepare_session_command(session, invocation, authorization, cancellation.clone(), &mut outcome)) => {
                 result.map_err(|_| TurnError::Invalid("command preparation exceeded its deadline".into()))??
             }
         };
         match candidate {
             Ok(receipt) => Ok(receipt),
-            Err(candidate) => self.commit_session_command(candidate, &outcome).await,
+            Err(candidate) => self.commit_session_command(candidate, &mut outcome).await,
         }
     }
 
@@ -370,7 +370,7 @@ impl AgentKernel {
         invocation: SessionCommandInvocation,
         authorization: CommandAuthorization,
         cancellation: CancellationToken,
-        outcome: &CommandOutcomeOwner,
+        outcome: &mut CommandOutcomeOwner,
     ) -> TurnResult<std::result::Result<DomainMutationReceipt, PreparedCommandCommit>> {
         let (header, composition) = self.inner.resume_issuer.inspect(&session)?;
         if let Some(receipt) = self
@@ -490,7 +490,7 @@ impl AgentKernel {
         invocation: SessionCommandInvocation,
         authorization: CommandAuthorization,
         mut output: rsi_agent_composition_protocol::SessionCommandOutput,
-        outcome: &CommandOutcomeOwner,
+        outcome: &mut CommandOutcomeOwner,
     ) -> TurnResult<std::result::Result<DomainMutationReceipt, PreparedCommandCommit>> {
         if output.publications.len() > rsi_agent_composition_protocol::MAXIMUM_AGENT_CONTRIBUTIONS {
             return Err(TurnError::Invalid("command publication capacity".into()));
@@ -797,7 +797,7 @@ impl AgentKernel {
     async fn commit_session_command(
         &self,
         mut prepared: PreparedCommandCommit,
-        outcome: &CommandOutcomeOwner,
+        outcome: &mut CommandOutcomeOwner,
     ) -> CommandResult {
         let mut publications = std::mem::take(&mut prepared.publications);
         let canonical_candidate = prepared.receipt.clone();
@@ -824,7 +824,7 @@ impl AgentKernel {
     async fn commit_session_command_inner(
         &self,
         prepared: PreparedCommandCommit,
-        outcome: &CommandOutcomeOwner,
+        outcome: &mut CommandOutcomeOwner,
     ) -> CommandResult {
         let PreparedCommandCommit {
             candidate,
@@ -985,7 +985,7 @@ async fn notify_publications(
     })?
 }
 
-fn record_outcome(outcome: &CommandOutcomeOwner, receipt: &DomainMutationReceipt) {
+fn record_outcome(outcome: &mut CommandOutcomeOwner, receipt: &DomainMutationReceipt) {
     outcome.committed(&PublicationReceipt {
         session_id: receipt.session_id(),
         facts: &[],
