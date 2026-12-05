@@ -265,7 +265,7 @@ export interface ReviewChangedFile {
 
 export const MAXIMUM_BROWSER_EXPORT_BYTES = 32 * 1024 * 1024;
 
-export interface ExportResultSnapshot {
+export interface ExportResult {
   format: "markdown" | "json";
   filename: string;
   bytes: number;
@@ -322,7 +322,6 @@ export interface WorkbenchModelState {
   reviewHunks: ParsedDiffHunk[];
   terminalOpen: boolean;
   terminalOutput: string;
-  lastExport: ExportResultSnapshot | null;
   lastError: string | null;
 }
 
@@ -707,7 +706,6 @@ export class WorkbenchController {
     reviewHunks: [],
     terminalOpen: false,
     terminalOutput: "",
-    lastExport: null,
     lastError: null,
   });
 
@@ -2525,7 +2523,7 @@ export class WorkbenchController {
       writable?: BrowserExportWritable;
       triggerDownload?: (blob: Blob, filename: string) => void;
     },
-  ): Promise<ExportResultSnapshot | null> {
+  ): Promise<ExportResult | null> {
     const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
     if (!activeSessionId) return null;
     const headerKey = activeHeaderKey ?? (await this.resolveHeaderKey(activeSessionId));
@@ -2545,7 +2543,7 @@ export class WorkbenchController {
       let acquiredToken: string | null = null;
 
       try {
-        const snapshot = await new Promise<ExportResultSnapshot>((resolve, reject) => {
+        return await new Promise<ExportResult>((resolve, reject) => {
           this.mux.subscribe<Record<string, unknown>>(
             `/api/v2/${SESSION_API}/session/export/2/stream`,
             { target, input: { format, include: ["header", "messages"] } },
@@ -2582,8 +2580,6 @@ export class WorkbenchController {
             },
           );
         });
-        this.store.setState(s => ({ ...s, lastExport: snapshot }));
-        return snapshot;
       } catch (err) {
         const cancelToken = acquiredToken;
         acquiredToken = null;
@@ -2708,13 +2704,11 @@ export class WorkbenchController {
         );
       });
 
-      const snapshot: ExportResultSnapshot = {
+      return {
         format,
         filename,
         bytes: Number(totalBytesBig),
       };
-      this.store.setState(s => ({ ...s, lastExport: snapshot }));
-      return snapshot;
     } catch (err) {
       chunks.length = 0;
       if (writable && !writableClosed) {

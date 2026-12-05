@@ -831,7 +831,7 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
 
   // 1. Valid multi-chunk UTF-8 Browser export -> Blob download without retaining `text` in state!
   const part1 = "# Session Export\n\n";
-  const part2 = "Assistant: 你好，验证流式 SHA-256! 🎯\n";
+  const part2 = "Assistant: 你好，验证流式导出！🎯\n";
   const b1 = Buffer.from(part1, "utf8");
   const b2 = Buffer.from(part2, "utf8");
 
@@ -843,6 +843,7 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   ];
 
   let downloaded = null;
+  const beforeDownload = controller.store.getSnapshot();
   const receipt = await controller.exportActiveSession("markdown", {
     triggerDownload: (blob, filename) => {
       downloaded = { blob, filename };
@@ -851,7 +852,7 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   assert.ok(receipt);
   assert.equal(receipt.filename, "sess_exp.md");
   assert.equal(receipt.bytes, b1.length + b2.length);
-  assert.equal("text" in controller.store.getSnapshot().lastExport, false, "transcript text must not be retained in store");
+  assert.strictEqual(controller.store.getSnapshot(), beforeDownload, "saving should not publish workbench state");
   assert.equal(downloaded.filename, "sess_exp.md");
   assert.equal(await downloaded.blob.text(), part1 + part2);
 
@@ -934,7 +935,9 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
       { type: "chunk", offset: String(b1.length), text: part2 },
       { type: "complete", bytes: String(b1.length + b2.length) },
     ];
+    const beforeNativeSave = controller.store.getSnapshot();
     const desktopRes = await controller.exportActiveSession("json");
+    assert.strictEqual(controller.store.getSnapshot(), beforeNativeSave);
     assert.deepEqual(desktopRes, {
       format: "json",
       filename: "sess_exp.json",
