@@ -29,28 +29,6 @@ export interface ModelLivePage {
   status: ModelLiveStatus;
 }
 
-export type NormalizedLanguageEvent =
-  | {
-      type: "content_started";
-      index: number;
-      content:
-        | { type: "text" }
-        | { type: "reasoning" }
-        | { type: "tool_call"; id: string; name: string; kind?: string };
-    }
-  | {
-      type: "content_delta";
-      index: number;
-      delta:
-        | { type: "text"; text: string }
-        | { type: "reasoning"; text: string }
-        | { type: "tool_arguments"; arguments: string };
-    }
-  | { type: "content_finished"; index: number }
-  | { type: "finished"; reason: string; replay?: unknown }
-  | { type: "failed"; code?: string; message?: string }
-  | Record<string, unknown>;
-
 export interface DecodedLiveBlock {
   index: number;
   kind: "text" | "reasoning" | "tool_call";
@@ -74,6 +52,7 @@ export interface ModelLiveSnapshot {
 }
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const DELTA_BLOCK_KINDS = ["text", "reasoning", "tool_call"] as const;
 
 export function decodeBase64Strict(b64: string): Uint8Array {
   if (b64.length === 0) return new Uint8Array(0);
@@ -97,31 +76,25 @@ export function decodeBase64Strict(b64: string): Uint8Array {
 }
 
 function readVarint(bytes: Uint8Array, pos: number): { value: number; nextPos: number } {
-  let result = 0n;
-  let shift = 0n;
-  let cursor = pos;
-  for (let step = 0; step < 10; step++) {
-    const byte = bytes[cursor];
+  let value = 0;
+  // Eight base-128 digits cover every exact JavaScript integer.
+  for (let scale = 1; scale <= 2 ** 49; scale *= 128) {
+    const byte = bytes[pos++];
     if (byte === undefined) {
       throw new Error("Truncated varint in model attempt prefix");
     }
-    cursor += 1;
-    if (shift === 63n && byte > 1) {
-      throw new Error("Varint u64 overflow");
-    }
-    result |= BigInt(byte & 0x7f) << shift;
+    value += (byte & 0x7f) * scale;
     if ((byte & 0x80) === 0) {
-      if (shift !== 0n && byte === 0) {
+      if (scale !== 1 && byte === 0) {
         throw new Error("Noncanonical varint trailing zero byte");
       }
-      if (result > BigInt(Number.MAX_SAFE_INTEGER)) {
+      if (!Number.isSafeInteger(value)) {
         throw new Error("Varint exceeds JS safe integer bound");
       }
-      return { value: Number(result), nextPos: cursor };
+      return { value, nextPos: pos };
     }
-    shift += 7n;
   }
-  throw new Error("Unterminated varint");
+  throw new Error("Varint exceeds JS safe integer bound");
 }
 
 export function computeEncodedLengthFromRaw(rawBytes: number): number {
@@ -135,8 +108,7 @@ export function computeEncodedLengthFromRaw(rawBytes: number): number {
   return sum + 64 + 4096;
 }
 
-function applyEventToBlocks(blocks: Map<number, DecodedLiveBlock>, rawEvent: NormalizedLanguageEvent): void {
-  const ev = rawEvent as Record<string, unknown>;
+function applyJsonEvent(blocks: Map<number, DecodedLiveBlock>, ev: Record<string, unknown>): void {
   const type = String(ev.type ?? "");
   if (type === "content_started" || "ContentStarted" in ev) {
     const inner = ("ContentStarted" in ev ? ev.ContentStarted : ev) as Record<string, unknown>;
@@ -163,30 +135,7 @@ function applyEventToBlocks(blocks: Map<number, DecodedLiveBlock>, rawEvent: Nor
     return;
   }
   if (type === "content_delta") {
-    const idx = Number(ev.index ?? 0);
-    const delta = ev.delta as Record<string, unknown>;
-    let block = blocks.get(idx);
-    if (!block) {
-      const kind =
-        delta.type === "reasoning"
-          ? "reasoning"
-          : delta.type === "tool_arguments"
-            ? "tool_call"
-            : "text";
-      block = { index: idx, kind, text: "", finished: false };
-      blocks.set(idx, block);
-    }
-    if (delta.type === "text" && typeof delta.text === "string") {
-      if (block.kind !== "text") throw new Error("ContentDelta block type mismatch");
-      block.text += delta.text;
-    } else if (delta.type === "reasoning" && typeof delta.text === "string") {
-      if (block.kind !== "reasoning") throw new Error("ContentDelta block type mismatch");
-      block.text += delta.text;
-    } else if (delta.type === "tool_arguments" && typeof delta.arguments === "string") {
-      if (block.kind !== "tool_call") throw new Error("ContentDelta block type mismatch");
-      block.text += delta.arguments;
-    }
-    return;
+    throw new Error("Content deltas require a compact binary tag");
   }
   if (type === "content_finished" || "ContentFinished" in ev) {
     const inner = ("ContentFinished" in ev ? ev.ContentFinished : ev) as Record<string, unknown>;
@@ -259,6 +208,7 @@ class PrefixAccumulator {
       if (tag !== 0) {
         const idxVar = readVarint(buf, pos);
         blockIndex = idxVar.value;
+        if (blockIndex > 0xffffffff) throw new Error("Model block index exceeds u32");
         pos = idxVar.nextPos;
       }
       const lenVar = readVarint(buf, pos);
@@ -270,27 +220,20 @@ class PrefixAccumulator {
       const slice = buf.subarray(pos, pos + bodyLen);
       pos += bodyLen;
 
-      let event: NormalizedLanguageEvent;
+      const text = utf8Decoder.decode(slice);
       if (tag === 0) {
-        const jsonStr = utf8Decoder.decode(slice);
-        event = JSON.parse(jsonStr) as NormalizedLanguageEvent;
+        applyJsonEvent(this.#blocks, JSON.parse(text));
       } else {
-        const text = utf8Decoder.decode(slice);
-        if (tag === 1) {
-          event = { type: "content_delta", index: blockIndex, delta: { type: "text", text } };
-        } else if (tag === 2) {
-          event = { type: "content_delta", index: blockIndex, delta: { type: "reasoning", text } };
-        } else if (tag === 3) {
-          event = {
-            type: "content_delta",
-            index: blockIndex,
-            delta: { type: "tool_arguments", arguments: text },
-          };
+        const kind = DELTA_BLOCK_KINDS[tag - 1];
+        if (!kind) throw new Error(`Unknown compact model event tag: ${tag}`);
+        const block = this.#blocks.get(blockIndex);
+        if (block) {
+          if (block.kind !== kind) throw new Error("ContentDelta block type mismatch");
+          block.text += text;
         } else {
-          throw new Error(`Unknown compact model event tag: ${tag}`);
+          this.#blocks.set(blockIndex, { index: blockIndex, kind, text, finished: false });
         }
       }
-      applyEventToBlocks(this.#blocks, event);
       this.#eventCount += 1;
     }
     return [...this.#blocks.values()]

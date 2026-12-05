@@ -79,6 +79,26 @@ function encodeCompactModelEvents(events) {
   return merged;
 }
 
+test("compact model records preserve exact varints and reserve binary tags for deltas", () => {
+  function read(raw, eventCount = 1) {
+    const pages = buildModelLivePages({
+      revision: 1, offset: 0, status: { state: "streaming" }, rawPrefix: Uint8Array.from(raw), eventCount,
+    });
+    return new ModelLiveDecoder().push(...pages[0]);
+  }
+  for (const elapsed of [0, 127, 128, 0xffffffff, Number.MAX_SAFE_INTEGER]) {
+    const record = [...writeVarint(elapsed), 2, ...writeVarint(0xffffffff), 1, 65];
+    assert.deepEqual(read(record).blocks, [{ index: 0xffffffff, kind: "reasoning", text: "A", finished: false }]);
+  }
+  for (const bad of [[128], [128, 0], [...Array(7).fill(255), 16], Array(10).fill(255)]) {
+    assert.throws(() => read(bad), /varint/i);
+  }
+  const delta = utf8Encoder.encode(JSON.stringify({ type: "content_delta", index: 0, delta: { type: "text", text: "A" } }));
+  assert.throws(() => read([0, 0, ...writeVarint(delta.length), ...delta]), /delta/i);
+  assert.throws(() => read([0, 3, ...writeVarint(0x100000000), 0]), /index/i);
+  assert.throws(() => read([0, 1, 0, 1, 65, 0, 2, 0, 1, 66], 2), /block type mismatch/i);
+});
+
 function buildModelLivePages({
   session_id,
   turn_id,

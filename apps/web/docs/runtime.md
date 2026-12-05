@@ -42,6 +42,11 @@ surfacing `500 outcome_unknown` without replaying mutations. Binary `/api/v2/mux
 subscriptions execute synchronous handlers inline and defer `GrantCredit`
 replenishment across asynchronous item promises for end-to-end backpressure.
 
+Live model pages and settled prefixes share the [compact event format](../../../crates/rsi-agent/session-protocol/README.md).
+The renderer appends UTF-8 text, reasoning and tool arguments to their indexed
+blocks directly. Tag zero carries other events as JSON. The renderer accepts
+minimal unsigned varints within JavaScript's exact integer range.
+
 The mux retires an export subscription on completion, disconnect or handler
 failure. The export consumer owns cleanup of its file sink or native reservation.
 Aborting a pending mux call cancels that call. Settlement releases its abort
