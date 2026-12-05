@@ -248,9 +248,11 @@ In-process attempts share raw immutable blocks. Event cursors and transport
 suffixes borrow those bytes directly at the first unread offset. JSON writers
 encode the requested bytes at the wire or persistence boundary.
 Readers preserve the original event index and elapsed time within its single settlement Fact.
-Payload extraction copies contiguous decoded slices across block boundaries;
-it preserves the same raw cursor and canonical-record validation without a
-per-byte dispatch loop. Cross-language consumers use the Rust-owned fixtures.
+Durable and live admission check each structural record's canonical JSON.
+Replay decodes the admitted immutable bytes directly. A structural record
+within one block can be parsed from its borrowed slice. A record spanning
+blocks is gathered for decoding. The live admission cursor advances after
+the grammar accepts the record. Cross-language consumers use the Rust-owned fixtures.
 
 The attempt builder checks stream grammar as events enter the accepted prefix.
 Sealing a local attempt reuses that validation. Deserializing an attempt checks

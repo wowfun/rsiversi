@@ -4,7 +4,7 @@ use crate::{Result, SessionError};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rsi_ai_protocol::{ContentDelta, LanguageEvent, LanguageStreamValidator};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 /// Complete encoded settlement body ceiling, including identities and terminal reserve.
 pub const MAXIMUM_MODEL_ATTEMPT_BYTES: usize = 32 * 1024 * 1024;
@@ -112,7 +112,7 @@ impl ModelAttemptLog {
         }
         let mut validator = LanguageStreamValidator::new();
         let mut terminal = None;
-        for event in Events::new(&data.chunks) {
+        for event in Events::new(&data.chunks).checking_canonical_json() {
             let (_, event) = event?;
             validator
                 .push(&event)
@@ -201,20 +201,11 @@ fn events_after<'a>(
     chunks: &'a [Chunk],
     cursor: &'a mut ModelEventCursor,
 ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
-    let mut events = Events::new(chunks);
-    events.chunks = chunks
-        .get(cursor.raw_offset / RAW_CHUNK_BYTES..)
-        .unwrap_or_default()
-        .iter();
-    events.raw_offset = cursor.raw_offset;
-    events.elapsed = cursor.elapsed;
-    events.initial_skip = cursor.raw_offset % RAW_CHUNK_BYTES;
+    let mut events = Events::at(chunks, cursor);
     std::iter::from_fn(move || {
         let next = events.next()?;
         if next.is_ok() {
-            cursor.raw_offset = events.raw_offset;
-            cursor.elapsed = events.elapsed;
-            cursor.count += 1;
+            events.advance(cursor);
         }
         Some(next)
     })
@@ -327,11 +318,13 @@ impl ModelPrefixDecoder {
     /// Checks only the new event suffix, then shares the complete validated prefix.
     pub fn prefix(&mut self, expected_events: u64) -> Result<ModelAttemptPrefix> {
         let mut prefix = self.builder.prefix();
-        for item in prefix.events_after(&mut self.cursor) {
+        let mut events = Events::at(&prefix.chunks, &self.cursor).checking_canonical_json();
+        while let Some(item) = events.next() {
             self.builder
                 .validator
                 .push(&item?.1)
                 .map_err(|error| invalid(error.to_string()))?;
+            events.advance(&mut self.cursor);
         }
         if self.cursor.event_count() != expected_events {
             return Err(invalid("prefix event count differs"));
@@ -504,6 +497,7 @@ struct Events<'a> {
     failed: bool,
     raw_offset: usize,
     initial_skip: usize,
+    check_canonical_json: bool,
 }
 impl<'a> Events<'a> {
     fn new(chunks: &'a [Chunk]) -> Self {
@@ -515,7 +509,28 @@ impl<'a> Events<'a> {
             failed: false,
             raw_offset: 0,
             initial_skip: 0,
+            check_canonical_json: false,
         }
+    }
+    fn checking_canonical_json(mut self) -> Self {
+        self.check_canonical_json = true;
+        self
+    }
+    fn at(chunks: &'a [Chunk], cursor: &ModelEventCursor) -> Self {
+        let mut reader = Self::new(
+            chunks
+                .get(cursor.raw_offset / RAW_CHUNK_BYTES..)
+                .unwrap_or_default(),
+        );
+        reader.raw_offset = cursor.raw_offset;
+        reader.elapsed = cursor.elapsed;
+        reader.initial_skip = cursor.raw_offset % RAW_CHUNK_BYTES;
+        reader
+    }
+    fn advance(&self, cursor: &mut ModelEventCursor) {
+        cursor.raw_offset = self.raw_offset;
+        cursor.elapsed = self.elapsed;
+        cursor.count += 1;
     }
     fn available(&mut self) -> Result<bool> {
         if self.offset == self.decoded.len() {
@@ -543,6 +558,16 @@ impl<'a> Events<'a> {
     }
     fn required_byte(&mut self) -> Result<u8> {
         self.byte()?.ok_or_else(|| invalid("truncated record"))
+    }
+    fn take_bytes(&mut self, maximum: usize) -> Result<&'a [u8]> {
+        if !self.available()? && maximum != 0 {
+            return Err(invalid("truncated record"));
+        }
+        let end = (self.offset + maximum).min(self.decoded.len());
+        let bytes = &self.decoded[self.offset..end];
+        self.offset = end;
+        self.raw_offset += bytes.len();
+        Ok(bytes)
     }
     fn varint(&mut self, first: Option<u8>) -> Result<u64> {
         let mut byte = match first {
@@ -581,27 +606,33 @@ impl<'a> Events<'a> {
         if length > STREAM_BYTES {
             return Err(invalid("record too large"));
         }
-        let mut data = Vec::with_capacity(length);
-        while data.len() < length {
-            if !self.available()? {
-                return Err(invalid("truncated record"));
+        let first = self.take_bytes(length)?;
+        let data = if first.len() == length {
+            Cow::Borrowed(first)
+        } else {
+            let mut data = Vec::with_capacity(length);
+            data.extend_from_slice(first);
+            while data.len() < length {
+                data.extend_from_slice(self.take_bytes(length - data.len())?);
             }
-            let count = (length - data.len()).min(self.decoded.len() - self.offset);
-            data.extend_from_slice(&self.decoded[self.offset..self.offset + count]);
-            self.offset += count;
-            self.raw_offset += count;
-        }
+            Cow::Owned(data)
+        };
         let event = if tag == 0 {
             let event: LanguageEvent =
                 serde_json::from_slice(&data).map_err(|error| invalid(error.to_string()))?;
-            if matches!(event, LanguageEvent::ContentDelta { .. })
-                || serde_json::to_vec(&event).map_err(|error| invalid(error.to_string()))? != data
+            if self.check_canonical_json
+                && (matches!(event, LanguageEvent::ContentDelta { .. })
+                    || serde_json::to_vec(&event)
+                        .map_err(|error| invalid(error.to_string()))?
+                        .as_slice()
+                        != data.as_ref())
             {
                 return Err(invalid("noncanonical event"));
             }
             event
         } else {
-            let text = String::from_utf8(data).map_err(|_| invalid("invalid UTF-8"))?;
+            let text =
+                String::from_utf8(data.into_owned()).map_err(|_| invalid("invalid UTF-8"))?;
             let delta = match tag {
                 1 => ContentDelta::Text(text),
                 2 => ContentDelta::Reasoning(text),
@@ -675,6 +706,7 @@ mod tests {
                 .to_string()
                 .contains("block type")
         );
+        assert!(decoder.prefix(2).is_err());
         let mut raw = first.raw_pages_after(0).next().unwrap().to_vec();
         raw.extend(wrong);
         let durable = serde_json::json!({
@@ -810,6 +842,36 @@ mod tests {
                 "v": 1, "retain_context": true, "chunks": [STANDARD.encode(bytes)]
             }))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn durable_and_live_admission_reject_noncanonical_structural_json() {
+        let terminal = LanguageEvent::Finished {
+            reason: FinishReason::Stop,
+            replay: None,
+        };
+        let mut payload = serde_json::to_vec(&terminal).unwrap();
+        payload.push(b' ');
+        let mut raw = vec![0, 0];
+        put_varint(payload.len() as u64, |byte| raw.push(byte));
+        raw.extend(payload);
+        let wire =
+            serde_json::json!({"v": 1, "retain_context": true, "chunks": [STANDARD.encode(&raw)]});
+        assert!(
+            serde_json::from_value::<ModelAttemptLog>(wire)
+                .unwrap_err()
+                .to_string()
+                .contains("noncanonical event")
+        );
+        let mut decoder = ModelPrefixDecoder::default();
+        decoder.append(&raw).unwrap();
+        assert!(
+            decoder
+                .prefix(1)
+                .unwrap_err()
+                .to_string()
+                .contains("noncanonical event")
         );
     }
 
