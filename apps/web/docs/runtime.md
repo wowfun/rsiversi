@@ -66,3 +66,7 @@ and the archive shortcut. The first request names a Session. If work is running,
 the operator can review what would stop and confirm that same Session. Archiving
 the selected conversation returns to its workspace. Archived conversations are
 available in history search, where an authorized operator can restore them.
+
+A published conversation's sidebar row supports pinning and unpinning by mouse,
+keyboard or touch. A pinned row keeps its pin control visible. The navigation
+owner supplies the pin order and preserves both custom and first-prompt titles.

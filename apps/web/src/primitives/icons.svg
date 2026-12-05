@@ -7,6 +7,7 @@
     <path id="edit" d="m4 15-1 6 6-1L20 9a2 2 0 0 0-5-5Zm9-9 5 5M12 21h9"/>
     <path id="restore" d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/>
     <path id="archive" d="M3 4h18v5H3zM5 9v11h14V9M9 13h6"/>
+    <path id="pin" d="m15 3 6 6-2 2-2-1-4 4v3l-2 2-6-6 2-2h3l4-4-1-2ZM8 16l-5 5"/>
     <g id="plus"><circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/></g>
     <path id="add" d="M5 12h14m-7-7v14"/>
     <path id="arrow-up" d="M12 20V4m-7 7 7-7 7 7"/>

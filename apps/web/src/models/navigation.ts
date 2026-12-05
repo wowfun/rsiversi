@@ -12,7 +12,7 @@ interface Entry {
   metadata: { title: string | null; pinned: boolean; archived: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
-const api = "/api/v2/rsi-navigation-api/17/navigation/";
+const api = "/api/v2/rsi-navigation-api/18/navigation/";
 
 export interface RenameTarget {
   session: string;
@@ -42,6 +42,13 @@ export async function renameConversation(mux: MuxClient, target: RenameTarget, t
 }
 
 export type DraftKind = "local" | "shared";
+
+export async function changePin(mux: MuxClient, session: string, pinned: boolean) {
+  const outcome = await mux.call<string>(api + "pin/1/mutation", {session, pinned});
+  if (outcome === "applied") return;
+  if (outcome === "archived" || outcome === "unknown") throw Error(t("nav.pinUnavailable"));
+  throw new MuxCallError("outcome_unknown", t("nav.pinUnknown"));
+}
 
 export type ArchiveAction = "archive" | "stop_and_archive" | "restore";
 export type ArchiveActivity = {kind: "turn"} | {kind: "job" | "subagent"; items: {id: string; label: string}[]};

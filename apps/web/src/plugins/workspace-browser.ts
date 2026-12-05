@@ -15,8 +15,9 @@ const pageSize = 5;
 
 export function findSidebarControl(root: HTMLElement, control: HTMLElement | null) {
   if (!control) return null;
-  const {sessionId, action, workspaceId, archiveSession} = control.dataset;
-  const selector = archiveSession ? `[data-archive-session="${CSS.escape(archiveSession)}"]` :
+  const {sessionId, action, workspaceId, archiveSession, pinSession} = control.dataset;
+  const selector = pinSession ? `[data-pin-session="${CSS.escape(pinSession)}"]` :
+    archiveSession ? `[data-archive-session="${CSS.escape(archiveSession)}"]` :
     sessionId ? `[data-session-id="${CSS.escape(sessionId)}"]` :
     action ? `[data-action="${CSS.escape(action)}"]` +
       (workspaceId === undefined ? "" : `[data-workspace-id="${CSS.escape(workspaceId)}"]`) : null;
@@ -170,10 +171,27 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           }
           row.onclick = () => { navigate(); void controller.selectSession(item, item.headerKey ?? null); };
           const li = addRow(row);
+          if (item.pinned !== undefined && !item.archived) {
+            const pin = button("pin-session", "");
+            pin.dataset.pinSession = item.sessionId;
+            pin.className = "rsi-btn-ghost rsi-row-action";
+            pin.classList.toggle("is-pinned", item.pinned);
+            pin.title = t(item.pinned ? "nav.unpin" : "nav.pin");
+            pin.setAttribute("aria-label", `${pin.title} · ${title.textContent}`);
+            pin.append(icon(doc, "pin"));
+            pin.onclick = async () => {
+              if (pin.hasAttribute("aria-busy")) return;
+              pin.setAttribute("aria-busy", "true");
+              try { await controller.setSessionPin(item.sessionId, !item.pinned); }
+              catch (error) { controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)})); }
+              finally { pin.removeAttribute("aria-busy"); }
+            };
+            li.append(pin);
+          }
           if (canArchive && item.draftKind !== "local") {
             const action = button("archive-session", "");
             action.dataset.archiveSession = item.sessionId;
-            action.className = "rsi-btn-ghost rsi-row-archive";
+            action.className = "rsi-btn-ghost rsi-row-action";
             action.title = t("archive.title");
             action.setAttribute("aria-label", `${action.title} · ${title.textContent}`);
             action.append(icon(doc, "archive"));

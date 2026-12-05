@@ -48,6 +48,13 @@ fn operation_envelopes_admit_maximal_identifiers_and_escaped_small_requests() {
         ),
         (NavigationOperation::Pinned, json!(filter)),
         (
+            NavigationOperation::Pin,
+            json!(PinRequest {
+                session: session.clone(),
+                pinned: true
+            }),
+        ),
+        (
             NavigationOperation::Archive,
             json!({"session":session,"action":"stop_and_archive"}),
         ),

@@ -38,6 +38,22 @@ try {
         return response.body.entries.some(row => row.session === session);
       };
       assert(await query(false));
+      const pin = page.locator(`[data-pin-session="${session}"]`);
+      await pin.focus();
+      await pin.press('Enter');
+      const pinned = page.locator(`[data-pin-session="${session}"].is-pinned`);
+      await pinned.waitFor();
+      assert(await pinned.evaluate(el => el === document.activeElement));
+      const pins = await rsiApi(page, protocols.navigation, 'navigation', 'pinned', 5, 'read', {
+        query:'', archived:false, workspace:{kind:'all'},
+      });
+      assert.equal(pins.status, 200);
+      assert(pins.body.entries.some(row => row.entry?.session === session && row.entry.metadata.title === title));
+      await page.screenshot({path:join(directory, 'pinned.png')});
+      if (width === 390) await pinned.tap();
+      else await pinned.press('Enter');
+      await pinned.waitFor({state:'detached'});
+      assert(await query(false));
       const archive = page.locator(`[data-archive-session="${session}"]`);
       await archive.waitFor({state:'attached'});
       if (width === 390) await page.keyboard.press('Escape');
@@ -74,7 +90,11 @@ try {
       await search.waitFor({state:'detached'});
       if (width === 390) await navigation.click();
       await archive.waitFor({state:'attached'});
-      await archive.click();
+      if (width === 390) await archive.tap();
+      else {
+        await page.locator(`[data-session-id="${session}"]`).hover();
+        await archive.click();
+      }
       const undo = page.locator('[data-action="undo-archive"]');
       await undo.waitFor();
       assert(await query(true));
@@ -87,7 +107,7 @@ try {
       await undo.click();
       await undo.waitFor({state:'detached'});
       assert(await query(false));
-      results.push({locale, width, height, session, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true});
+      results.push({locale, width, height, session, pinnedAndUnpinned:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true});
     } finally {
       await context.close();
       await service.close();
@@ -114,12 +134,15 @@ try {
     assert.equal(response.status, 200);
     assert.equal(response.body.can_archive, false);
     assert(response.body.entries.some(entry => entry.session === id));
+    await row.hover();
+    await page.locator(`[data-pin-session="${id}"]`).click();
+    await page.locator(`[data-pin-session="${id}"].is-pinned`).waitFor();
     assert.equal(await page.locator('[data-archive-session]').count(), 0);
     await input.focus();
     await page.keyboard.press('Control+Alt+a');
     await page.getByRole('alert').filter({hasText:'host workbench'}).waitFor();
     assert.equal(await row.getAttribute('data-session-id'), id);
-    results.push({pairedDevice:id, canArchive:false, sidebarAction:false, shortcutUnavailable:true});
+    results.push({pairedDevice:id, pinApplied:true, canArchive:false, sidebarAction:false, shortcutUnavailable:true});
   } finally {
     await context.close();
     await service.close();

@@ -603,6 +603,26 @@ test("a recent-page refresh follows the saved directory without resetting a runn
   assert.equal(state.sessions[0].cwd, "/moved/文档");
 });
 
+test("an uncertain pin refreshes the directory without replaying or setting a display title", async () => {
+  const writes = [];
+  const entry = {session:"pinned",metadata:{title:"First prompt",pinned:true,archived:false},path:"/repo",location:{kind:"local"}};
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    async call(path, request) {
+      if (path.includes("/pin/")) {
+        writes.push(request);
+        throw new MuxCallError("outcome_unknown", "Reply lost");
+      }
+      return {entries:path.includes("/pinned/") ? [{status:"available",entry}] : [], next:null, metadata_revision:"3"};
+    },
+  });
+  await assert.rejects(controller.setSessionPin("pinned", true), /Reply lost/);
+  assert.deepEqual(writes, [{session:"pinned",pinned:true}]);
+  const [item] = controller.store.getSnapshot().sessions;
+  assert.equal(item.pinned, true);
+  assert.equal(item.title, "First prompt");
+});
+
 test("archiving confirms active work for its original target and archived search skips pins", async () => {
   const calls = [];
   const controller = new WorkbenchController({

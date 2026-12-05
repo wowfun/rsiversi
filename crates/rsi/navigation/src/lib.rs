@@ -40,6 +40,7 @@ mod persistence;
 mod workspace_account;
 pub use attention::AttentionFactory;
 use persistence::{DocumentChange, Revision, domain_schema, domain_spec, load_document};
+pub use rsi_navigation_api::PinOutcome;
 pub use workspace_account::{WorkspaceCatalogMetadata, WorkspaceMoveOutcome};
 
 /// Durable navigation payload version; retained corpora gate encoding changes.
@@ -215,16 +216,6 @@ impl ArchivedSessions {
     pub fn contains(&self, session: &SessionId) -> bool {
         self.0.records.get(session).is_some_and(|row| row.archived)
     }
-}
-/// Domain result for a pin intent on a published Session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PinOutcome {
-    /// The requested state is durable, including an idempotent retry.
-    Applied,
-    /// No published Session is available.
-    Unknown,
-    /// An archived Session cannot be pinned.
-    Archived,
 }
 /// Workspace archive operations on one Session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -788,15 +779,17 @@ impl Navigation {
                     .map_err(|_| ApiError::ShuttingDown)?;
                 let document = owner.document();
                 let previous = document.records.get(&session);
-                if !pinned && !previous.is_some_and(|row| row.pinned) {
-                    return Ok(PinOutcome::Applied);
-                }
                 let Some(header) = owner.metadata_header(&session).await? else {
-                    return Ok(if pinned {
-                        PinOutcome::Unknown
-                    } else {
-                        PinOutcome::Applied
-                    });
+                    return Ok(
+                        if matches!(origin, CallOrigin::Local)
+                            && !pinned
+                            && !previous.is_some_and(|row| row.pinned)
+                        {
+                            PinOutcome::Applied
+                        } else {
+                            PinOutcome::Unknown
+                        },
+                    );
                 };
                 let _admission = owner.admit_metadata(&header, &origin)?;
                 if pinned && previous.is_some_and(|row| row.archived) {

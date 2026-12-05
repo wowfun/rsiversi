@@ -6,7 +6,7 @@ import {
   randomHex,
   sha256Hex,
 } from "../kernel/mux-client.ts";
-import { changeArchive, readConversations, readNavigationEntry, renameConversation, type ArchiveAction, type DraftKind, type RenameTarget } from "./navigation.ts";
+import { changeArchive, changePin, readConversations, readNavigationEntry, renameConversation, type ArchiveAction, type DraftKind, type RenameTarget } from "./navigation.ts";
 import { createStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
 import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
@@ -1249,6 +1249,16 @@ export class WorkbenchController {
       activeSummary: s.activeSessionId === target.session ? {...s.activeSummary, sessionId: target.session, title} : s.activeSummary,
     }));
     if (refresh) void this.refreshRecentSessions();
+  }
+
+  async setSessionPin(session: string, pinned: boolean) {
+    try {
+      await changePin(this.mux, session, pinned);
+    } catch (error) {
+      if (error instanceof MuxCallError && error.kind === "outcome_unknown") await this.refreshRecentSessions();
+      throw error;
+    }
+    await this.refreshRecentSessions();
   }
 
   async archiveSession(session: string, action: ArchiveAction) {

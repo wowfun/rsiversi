@@ -34,7 +34,10 @@ Authenticated callers can read visible Sessions and edit their titles and pins. 
 are at most 256 UTF-8 bytes. A listed Session without a user title can show its
 first-prompt label. A complete metadata replacement sets the supplied title
 explicitly. Clearing a title restores the first-prompt label in subsequent
-directory reads. Search accepts up to 500 UTF-16 code units
+directory reads. The pin operation takes only the Session and the desired pin
+state. It preserves the stored title and account order. Repeating an applied
+pin preserves its rank and revision. An archived Session cannot be pinned.
+Search accepts up to 500 UTF-16 code units
 without control characters. A query scans at most
 256 indexed activity rows and returns at most 64 matches. Its continuation carries an opaque process-local scan token, the exact query,
 archive/workspace filter, Host generation and metadata revision. The owner keeps

@@ -726,6 +726,20 @@ async fn directory_search_uses_first_prompt_until_a_manual_title_is_set() {
     let row = &first.entries[0];
     assert_eq!(row.metadata.title.as_deref(), Some("input"));
     let id = row.session.clone();
+    assert_eq!(
+        owner
+            .set_pin(CallOrigin::Local, id.clone(), true)
+            .unwrap()
+            .await
+            .unwrap(),
+        PinOutcome::Applied
+    );
+    assert_eq!(owner.document().records[&id].title, None);
+    owner
+        .set_pin(CallOrigin::Local, id.clone(), false)
+        .unwrap()
+        .await
+        .unwrap();
     owner
         .set_title(CallOrigin::Local, id.clone(), Some("Manual label".into()))
         .unwrap()
@@ -733,6 +747,20 @@ async fn directory_search_uses_first_prompt_until_a_manual_title_is_set() {
         .unwrap();
     let manual = search("Manual label").await.unwrap();
     assert_eq!(manual.entries[0].session, id);
+    owner
+        .set_pin(CallOrigin::Local, id.clone(), true)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.document().records[&id].title.as_deref(),
+        Some("Manual label")
+    );
+    owner
+        .set_pin(CallOrigin::Local, id.clone(), false)
+        .unwrap()
+        .await
+        .unwrap();
     assert!(
         !search("input")
             .await

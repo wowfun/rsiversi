@@ -252,6 +252,28 @@ pub struct MetadataReceipt {
 /// An applied metadata edit or the work awaiting archive confirmation.
 pub type MetadataEditResult = std::result::Result<MetadataReceipt, Vec<ArchiveActivity>>;
 
+/// Changes only the selected Session's pin.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinRequest {
+    /// Exact Session to edit.
+    pub session: SessionId,
+    /// Desired pin membership.
+    pub pinned: bool,
+}
+
+/// Outcome of an authenticated pin request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinOutcome {
+    /// The desired pin state is durable.
+    Applied,
+    /// The Session is unavailable.
+    Unknown,
+    /// An archived Session cannot be pinned.
+    Archived,
+}
+
 /// Canonical exact revision parser shared by the endpoint owner and client.
 pub fn revision(text: &str) -> Result<u64> {
     text.parse::<u64>()
@@ -274,6 +296,8 @@ pub enum NavigationOperation {
     Replace,
     /// Apply an archive action to one Session's current metadata.
     Archive,
+    /// Apply a pin intent while retaining the other metadata.
+    Pin,
 }
 impl NavigationOperation {
     /// Exact authenticated operation descriptor.
@@ -292,10 +316,11 @@ impl NavigationOperation {
                     Self::Summaries => "summaries",
                     Self::Replace => "replace",
                     Self::Archive => "archive",
+                    Self::Pin => "pin",
                 },
                 match self {
                     Self::Query | Self::Pinned | Self::Summaries => 5,
-                    Self::Archive => 1,
+                    Self::Archive | Self::Pin => 1,
                     Self::OrderSeed | Self::Replace => 4,
                 },
             )
@@ -310,15 +335,16 @@ impl NavigationOperation {
                 Self::Query | Self::Pinned | Self::OrderSeed | Self::Summaries => {
                     OperationEffect::Read
                 }
-                Self::Replace | Self::Archive => OperationEffect::Mutation,
+                Self::Replace | Self::Archive | Self::Pin => OperationEffect::Mutation,
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
-                Self::Query | Self::Pinned | Self::Replace | Self::Archive => 4096,
+                Self::Query | Self::Pinned | Self::Replace | Self::Archive | Self::Pin => 4096,
                 Self::Summaries => 32 * 1024,
                 Self::OrderSeed => 128 * 1024,
             },
             maximum_response_bytes: match self {
+                Self::Pin => 128,
                 // 64 rows with two 16 KiB paths, including JSON control escapes.
                 Self::Query | Self::Pinned | Self::Summaries => 13 * 1024 * 1024,
                 _ => 2 * 1024 * 1024,
@@ -410,6 +436,20 @@ impl NavigationClient {
             _ => Err(ApiError::OutcomeUnknown),
         }
     }
+    /// Changes pin membership without replacing other metadata.
+    pub async fn set_pin(&self, session: SessionId, pinned: bool) -> Result<PinOutcome> {
+        match call_json::<_, PinOutcome, Never>(
+            self.api.as_ref(),
+            &NavigationOperation::Pin.spec(),
+            &PinRequest { session, pinned },
+        )
+        .await?
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(never) => match never {},
+        }
+    }
+
     /// Edits title/archive metadata once against the observed global revision.
     pub async fn replace(
         &self,
