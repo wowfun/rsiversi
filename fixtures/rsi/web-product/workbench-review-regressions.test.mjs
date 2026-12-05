@@ -1896,7 +1896,16 @@ async function checkSidebarPanels(context, origin, locale) {
     await page.setViewportSize({width:390, height:844});
     await more.waitFor({state:'hidden'});
     await nav.click();
+    const drawer = page.locator('#rsi-navigation');
+    assert.equal((await drawer.boundingBox()).width, 280);
+    await page.setViewportSize({width:300, height:844});
+    assert.equal((await drawer.boundingBox()).width, 252);
+    await page.setViewportSize({width:390, height:844});
     await more.click();
+    const popup = await page.locator('.rsi-panel-choices:popover-open').boundingBox();
+    assert.equal(popup.width, 288);
+    const anchor = await more.boundingBox();
+    assert.equal(popup.y, anchor.y + anchor.height + 4);
     await schedule.click();
     assert(await focused(page.locator('.rsi-dock-header button').first()));
     await page.locator('.rsi-dock-header button').first().click();

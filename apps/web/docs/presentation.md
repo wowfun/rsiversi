@@ -26,6 +26,9 @@ label and panel. Releasing that registration reveals the next one.
 
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
 as a rail. Below 768 pixels it opens over the conversation as a drawer.
+The navigation drawer keeps the expanded width where possible and leaves
+at least 48 pixels for dismissing it from the backdrop. Drawers and the
+shortcut dialog use the same theme-dependent dimming.
 New Session centers its icon and label in the expanded sidebar. Hover or
 keyboard focus shows its current shortcut. The rail keeps the named icon
 button and the same accessible keyboard shortcut.
@@ -33,6 +36,10 @@ Plugins stays in the sidebar. Scheduled reminders can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
 hidden launcher restores its sidebar button and keyboard focus. Unpinning
 moves focus to More. The choice lasts for this workbench mount.
+The More popup opens 4 pixels from its button and uses 288 pixels of width
+where the viewport allows. A divider groups hidden launchers above the
+plugin actions. Its translucent surface keeps the menu text legible over
+the sidebar.
 More opens the plugin catalog or prepares an editable plugin request in the
 workspace's private composer. Preparing the request preserves existing draft
 text and attachments and leaves submission to the user.

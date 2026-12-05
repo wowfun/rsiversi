@@ -384,7 +384,6 @@ body,
   position: fixed;
   inset: 0;
   z-index: 25;
-  background: rgba(15, 23, 42, 0.45);
 }
 
 @media (768px <= width < 1100px) {
@@ -403,14 +402,16 @@ body,
     top: 0;
     bottom: 0;
     z-index: 30;
-    width: min(86vw, 320px);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
   }
   .rsi-pane-left {
     left: 0;
+    max-width: max(0px, 100vw - 48px);
+    border-right: 0;
   }
   .rsi-pane-right {
     right: 0;
+    width: min(86vw, 320px);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
   }
 }
 
@@ -536,8 +537,26 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-inspector-choices button { text-align: start; }
 .rsi-conversation-identity ~ .rsi-inspector-choices:popover-open { top: 84px; }
 .rsi-panel-choices:popover-open {
-  inset: min(var(--panel-top, 0px), max(0px, 100dvh - 10rem)) auto auto var(--panel-left, 0px);
+  inset: min(calc(var(--panel-top, 0px) + 4px), max(0px, 100dvh - 10rem)) auto auto var(--panel-left, 0px);
+  width: 288px;
   max-width: calc(100vw - 24px);
+  padding: 4px;
+  gap: 0;
+  border: 0;
+  background: light-dark(rgb(252 253 254 / 70%), rgb(48 49 54 / 64%));
+  backdrop-filter: blur(40px) saturate(150%);
+  font-size: 13px;
+}
+.rsi-panel-choices button { padding-inline: 8px; }
+.rsi-panel-choices .rsi-panel-row { position: relative; margin-bottom: 6px; }
+.rsi-panel-choices .rsi-panel-row::after {
+  content: "";
+  position: absolute;
+  inset: auto 8px -3px;
+  border-bottom: var(--rsi-hairline-width) solid light-dark(#0002, #fff2);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .rsi-panel-choices:popover-open { background: var(--rsi-surface); backdrop-filter: none; }
 }
 @supports (position-area: bottom) {
   .rsi-panel-choices:popover-open {
@@ -546,6 +565,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
     position-area: bottom span-right;
     position-try-fallbacks: flip-block;
     justify-self: start;
+    margin-block: 4px;
   }
   .rsi-topbar .rsi-inspector-choices:popover-open {
     inset: auto;
@@ -1622,7 +1642,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   box-shadow: 0 0 1px #0003, 0 0 4px #00000005, 0 12px 32px #00000014;
 }
 .rsi-shortcuts[open] { display: flex; flex-direction: column; }
-.rsi-shortcuts::backdrop { background: light-dark(rgb(0 0 0 / 24%), #00000080); }
+.rsi-shortcuts::backdrop, .rsi-drawer-scrim { background: light-dark(rgb(0 0 0 / 24%), #00000080); }
 .rsi-shortcuts header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 14px 0 24px; }
 .rsi-shortcuts h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
 .rsi-shortcuts header button, .rsi-shortcut-search button {
