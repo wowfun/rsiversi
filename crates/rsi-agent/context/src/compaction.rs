@@ -308,10 +308,9 @@ impl SemanticState {
                 turn: turn.clone(),
                 after_seq: fact.seq() - 1,
                 through_seq: fact.seq(),
-                facts_sha256: hex::encode([0_u8; 32]),
+                facts_sha256: [0; 32],
             });
-        let previous = crate::decode_sha256("compaction source prefix", &source.facts_sha256)?;
-        source.facts_sha256 = hex::encode(crate::advance_fact_prefix(previous, fact)?);
+        source.facts_sha256 = crate::advance_fact_prefix(source.facts_sha256, fact)?;
         source.through_seq = fact.seq();
         if self.sources.len() > crate::MAXIMUM_CONTEXT_MESSAGES {
             return Err(ContextError::TooLarge);
@@ -495,7 +494,6 @@ impl ContextFold {
             {
                 return Err(invalid("semantic cache source binding is invalid"));
             }
-            crate::decode_sha256("semantic cache source", &source.facts_sha256)?;
         }
         for (turn, indices) in &state.instructions {
             let count = self
@@ -552,7 +550,6 @@ impl ContextFold {
                 if source.after_seq >= source.through_seq {
                     return Err(invalid("semantic cache summary interval is empty"));
                 }
-                crate::decode_sha256("semantic cache transitive source", &source.facts_sha256)?;
             }
         }
         if state
@@ -1977,7 +1974,7 @@ mod view_tests {
                 turn: affected.turn.clone(),
                 after_seq: 0,
                 through_seq: 1,
-                facts_sha256: "1".repeat(64),
+                facts_sha256: [0x11; 32],
             }],
             selections: vec![
                 CompactionSelection {

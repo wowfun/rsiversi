@@ -1843,7 +1843,7 @@ fn invalid_stale_and_unsupported_summaries_are_inert_without_becoming_assistant_
             "builder" => frozen.builder.semantic_version = "99.0.0".into(),
             "view" => frozen.view_sha256 = "a".repeat(64),
             "unsupported" => frozen.version = 3,
-            "source" => frozen.sources[0].facts_sha256 = "a".repeat(64),
+            "source" => frozen.sources[0].facts_sha256 = [0xaa; 32],
             "foreign_prior" => {
                 frozen.prior = Some(rsi_agent_session_protocol::CompactionPrior {
                     session: SessionId::new("unselected-parent").unwrap(),

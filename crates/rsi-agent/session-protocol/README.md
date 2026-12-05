@@ -555,6 +555,9 @@ The protocol also owns the canonical rolling SHA-256 chain over serialized
 Facts. Context projection and Store append accounting share that algorithm but
 derive it independently from their own Fact inputs, so an opaque checkpoint
 cannot supply its own provenance proof.
+Compaction sources keep their per-Turn Fact digest as 32 bytes. Their wire
+and checkpoint field `facts_sha256` uses exactly 64 lowercase hexadecimal
+characters.
 
 Reference envelope admission allows six encoded bytes per text/preview byte plus
 16 KiB of provenance. This includes worst-case JSON control-character escaping;

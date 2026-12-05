@@ -421,6 +421,23 @@ fn protection_is_bounded_immutable_and_part_of_header_identity() {
 }
 
 #[test]
+fn compaction_source_round_trips_its_canonical_digest_and_rejects_malformed_input() {
+    let mut wire = json!({"session":"session","turn":"turn","after_seq":0,"through_seq":1,
+        "facts_sha256":"0123456789abcdef".repeat(4)});
+    let source: CompactionSource = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(source).unwrap(), wire);
+    for invalid in [
+        "C".repeat(64),
+        "g".repeat(64),
+        "a".repeat(63),
+        "a".repeat(65),
+    ] {
+        wire["facts_sha256"] = json!(invalid);
+        assert!(serde_json::from_value::<CompactionSource>(wire.clone()).is_err());
+    }
+}
+
+#[test]
 fn compaction_plan_guards_are_enforced_when_decoding_durable_model_intents() {
     let plan = json!({
         "version":2,"session":"session","builder":{"id":"builder","semantic_version":"2.3.0","config_sha256":"a".repeat(64)},
