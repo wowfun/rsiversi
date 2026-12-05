@@ -1631,10 +1631,10 @@ window.__E2E__ = {
     await trigger.evaluate(button => { if (document.activeElement !== button) throw Error('model picker lost focus'); });
     await page.evaluate(rows => window.__E2E__.controller.setup.store.setState(s => ({...s, configuredModels:rows})), catalog);
 
-    // 6. R9: Visible Export button streams > 32 MiB (33 MiB) via showSaveFilePicker and aborts sink on SHA mismatch!
+    // A bound browser picker streams 33 MiB and aborts the file on a length mismatch.
     await page.evaluate(() => {
       window.__exportCapture = { bytes: 0, closed: false, aborted: false };
-      window.showSaveFilePicker = async () => ({
+      window.showSaveFilePicker = (async () => ({
         createWritable: async () => ({
           write: async chunk => {
             window.__exportCapture.bytes += chunk.byteLength;
@@ -1646,7 +1646,7 @@ window.__E2E__ = {
             window.__exportCapture.aborted = true;
           },
         }),
-      });
+      })).bind(window);
     });
     await chooseConversationAction(page, 'button[data-action="export-json"]');
     await page.waitForFunction(() => window.__exportCapture.closed === true);

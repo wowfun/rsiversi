@@ -62,9 +62,10 @@ by the carrier.
 
 Session exports (`session/export/2`) check the source, contiguous UTF-8 byte
 offsets, final length and EOF before closing the sink or releasing a download.
-Browser exports stream through `showSaveFilePicker`
-(`FileSystemWritableFileStream`) when available or trigger a `<= 32 MiB`
-`Blob` download. A framing, offset or length error aborts the sink. A successful
+The export action opens the browser's available `showSaveFilePicker` on the
+user's click. Each chunk respects the selected file's write backpressure.
+The `Blob` download fallback buffers up to 32 MiB and consumes frames
+synchronously. A framing, offset or length error aborts the sink. A successful
 export returns its filename and byte count directly to the caller. Dismissing
 the save picker leaves the workbench as it was. A failed write reports an error. The
 [Desktop adapter](../../desktop/README.md) forwards frames through

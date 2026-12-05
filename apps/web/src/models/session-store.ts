@@ -2573,7 +2573,7 @@ export class WorkbenchController {
           `/api/v2/${SESSION_API}/session/export/2/stream`,
           { target, input: { format, include: ["header", "messages"] } },
           {
-            onItem: async frame => {
+            onItem: frame => {
               const ev = (frame?.body ?? frame) as Record<string, unknown>;
               if (sawComplete) {
                 throw new Error("Export item follows completion");
@@ -2608,11 +2608,8 @@ export class WorkbenchController {
                   );
                 }
                 totalBytesBig = nextBytesBig;
-                if (writable) {
-                  await writable.write(chunkBytes);
-                } else {
-                  chunks.push(chunkBytes);
-                }
+                if (writable) return writable.write(chunkBytes);
+                chunks.push(chunkBytes);
                 return;
               }
               if (ev.type === "complete") {
@@ -2641,20 +2638,12 @@ export class WorkbenchController {
                 chunks.length = 0;
                 if (options?.triggerDownload) {
                   options.triggerDownload(blob, filename);
-                } else if (
-                  typeof document !== "undefined" &&
-                  typeof URL !== "undefined" &&
-                  typeof URL.createObjectURL === "function"
-                ) {
+                } else {
                   const url = URL.createObjectURL(blob);
                   const anchor = document.createElement("a");
                   anchor.href = url;
                   anchor.download = filename;
-                  anchor.rel = "noopener";
-                  anchor.hidden = true;
-                  document.body.appendChild(anchor);
                   anchor.click();
-                  anchor.remove();
                   setTimeout(() => {
                     URL.revokeObjectURL(url);
                   }, 1_000);

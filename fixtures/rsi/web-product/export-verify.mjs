@@ -34,6 +34,8 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   try {
     service = await startService({ binary, assets, report: directory });
     context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+    // Exercise the browser download fallback independently of native file dialogs.
+    await context.addInitScript(() => { delete window.showSaveFilePicker; });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
     page.on('pageerror', error => errors.push(error.message));

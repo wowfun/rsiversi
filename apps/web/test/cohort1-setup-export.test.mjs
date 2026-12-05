@@ -784,8 +784,9 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   assert.equal(controller.store.getSnapshot().turnModelOverride, null);
 });
 
-test("WorkbenchController.exportActiveSession streams verified Browser exports, rejects SHA/offset tampering & >32MiB Blobs, and drives Desktop Bridge v6", async () => {
+test("session exports buffer Blob chunks synchronously and await native and browser file writes", async () => {
   let exportFrames = [];
+  const deferredFrames = [];
 
   const fakeMux = {
     connected: true,
@@ -806,7 +807,11 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
         void (async () => {
           try {
             for (const f of exportFrames) {
-              await handlers.onItem(f);
+              const pending = handlers.onItem(f);
+              if (pending) {
+                deferredFrames.push(f.type);
+                await pending;
+              }
             }
             await handlers.onEnd?.();
           } catch (err) {
@@ -855,6 +860,7 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   assert.strictEqual(controller.store.getSnapshot(), beforeDownload, "saving should not publish workbench state");
   assert.equal(downloaded.filename, "sess_exp.md");
   assert.equal(await downloaded.blob.text(), part1 + part2);
+  assert.deepEqual(deferredFrames, []);
 
   // 2. Truncated stream (missing complete event) aborts writable stream and returns null without committing!
   let writableAborted = false;
@@ -1082,6 +1088,7 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   ];
   let streamedBytes = 0;
   let streamedClosed = false;
+  deferredFrames.length = 0;
   const streamed33 = await nonDesktopController.exportActiveSession("json", {
     writable: {
       write: async bytes => {
@@ -1102,6 +1109,7 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   });
   assert.equal(streamedBytes, 33 * 1024 * 1024);
   assert.equal(streamedClosed, true);
+  assert.deepEqual(deferredFrames, Array(33).fill("chunk"));
 
   nonDesktopController.dispose();
   controller.dispose();

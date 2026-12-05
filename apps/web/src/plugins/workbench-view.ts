@@ -862,11 +862,7 @@ export function mountWorkbenchApp(
                   })
                 | null;
               const picker = win?.showSaveFilePicker;
-              if (
-                typeof picker === "function" &&
-                (!win?.navigator?.webdriver ||
-                  !Function.prototype.toString.call(picker).includes("[native code]"))
-              ) {
+              if (typeof picker === "function") {
                 const suggestedName = `${state.activeSessionId}.${fmt === "json" ? "json" : "md"}`;
                 let writable: BrowserExportWritable | undefined;
                 try {
