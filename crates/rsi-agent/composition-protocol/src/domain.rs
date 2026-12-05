@@ -653,6 +653,9 @@ impl DomainBaseline {
     /// Rejects duplicate domains, wrong generations, revisions or aggregate bounds.
     /// Failure leaves all previous values and their digest intact.
     pub fn apply_batch(&mut self, proposals: &[ValidatedDomainProposal]) -> Result<()> {
+        if proposals.is_empty() {
+            return Ok(());
+        }
         if proposals.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(DomainError::Capacity);
         }
@@ -704,6 +707,9 @@ impl DomainBaseline {
         inherited: &[DomainSnapshot],
         transformed: &[ValidatedDomainProposal],
     ) -> Result<()> {
+        if inherited.is_empty() && transformed.is_empty() {
+            return Ok(());
+        }
         if inherited.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(DomainError::Capacity);
         }

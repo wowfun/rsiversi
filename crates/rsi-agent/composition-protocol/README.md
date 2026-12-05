@@ -258,7 +258,8 @@ may freeze an admission while retaining the draft for failed-submission retries;
 it serializes freezing, initial-state changes and first publication under one
 draft mutation admission. Freezing preserves the complete baseline and exact
 generation. An initial-state batch is validated as a whole and either replaces
-all requested domains or leaves the draft intact. The initial publication includes
+all requested domains or leaves the draft intact. An empty update or fork overlay
+preserves the frozen domain commit and its owners. The initial publication includes
 the selected digest even for an empty Domain set. A draft command receipt hashes
 that same complete publication, including its selection and held inputs.
 

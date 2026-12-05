@@ -28,6 +28,11 @@ fn frozen_baselines_retain_complete_resource_owners_until_replacement_is_admitte
     assert!(weak.upgrade().is_some());
     let invalid = handle.propose(DomainRevision::new(1), &false).unwrap();
     assert!(baseline.apply(&invalid).is_err());
+    let updates = baseline.commit().unwrap().updates().as_ptr();
+    baseline.apply_batch(&[]).unwrap();
+    assert_eq!(baseline.commit().unwrap().updates().as_ptr(), updates);
+    baseline.inherit(&[]).unwrap();
+    assert_eq!(baseline.commit().unwrap().updates().as_ptr(), updates);
     assert!(weak.upgrade().is_some());
     baseline
         .apply(&handle.propose(DomainRevision::default(), &false).unwrap())
