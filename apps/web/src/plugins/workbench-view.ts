@@ -852,49 +852,26 @@ export function mountWorkbenchApp(
         expBtn.textContent = `${t("view.export")} (${fmt === "markdown" ? "MD" : "JSON"})`;
         expBtn.addEventListener("click", () => {
           dockToggles.hidePopover();
-          void (async () => {
-            if (!bridge.isDesktop) {
-              const win = doc.defaultView as
-                | (Window & {
-                    showSaveFilePicker?: (opts?: Record<string, unknown>) => Promise<{
-                      createWritable: () => Promise<BrowserExportWritable>;
-                    }>;
-                  })
-                | null;
-              const picker = win?.showSaveFilePicker;
-              if (typeof picker === "function") {
-                const suggestedName = `${state.activeSessionId}.${fmt === "json" ? "json" : "md"}`;
-                let writable: BrowserExportWritable | undefined;
-                try {
-                  const handle = await picker.call(win, {
-                    suggestedName,
-                    types: [
-                      fmt === "json"
-                        ? {
-                            description: "JSON Document",
-                            accept: { "application/json": [".json"] },
-                          }
-                        : {
-                            description: "Markdown Document",
-                            accept: { "text/markdown": [".md"] },
-                          },
-                    ],
-                  });
-                  writable = await handle.createWritable();
-                } catch (err) {
-                  if ((err as { name?: string })?.name === "AbortError") {
-                    return;
-                  }
-                  writable = undefined;
-                }
-                if (writable) {
-                  await controller.exportActiveSession(fmt, { writable });
-                  return;
-                }
-              }
-            }
-            await controller.exportActiveSession(fmt);
-          })();
+          const win = doc.defaultView as (Window & {
+            showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<{
+              createWritable(): Promise<BrowserExportWritable>;
+            }>;
+          }) | null;
+          const picker = win?.showSaveFilePicker;
+          void controller.exportActiveSession(fmt, {
+            openWritable: typeof picker === "function" ? async suggestedName => {
+              const handle = await picker.call(win, {
+                suggestedName,
+                types: [fmt === "json"
+                  ? {description:"JSON Document", accept:{"application/json":[".json"]}}
+                  : {description:"Markdown Document", accept:{"text/markdown":[".md"]}}],
+              }).catch((error: unknown) => {
+                if ((error as {name?: string} | null)?.name === "AbortError") return null;
+                throw error;
+              });
+              return handle ? handle.createWritable() : null;
+            } : undefined,
+          });
         });
         dockToggles.appendChild(expBtn);
       }

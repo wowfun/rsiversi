@@ -423,6 +423,7 @@ const mockMux = {
       return () => {};
     }
     if (path.includes("session/export/2/stream")) {
+      window.__exportCapture.source = req.target.session_id;
       queueMicrotask(async () => {
         try {
           const oneMiB = "x".repeat(1024 * 1024);
@@ -1633,29 +1634,38 @@ window.__E2E__ = {
 
     // A bound browser picker streams 33 MiB and aborts the file on a length mismatch.
     await page.evaluate(() => {
-      window.__exportCapture = { bytes: 0, closed: false, aborted: false };
-      window.showSaveFilePicker = (async () => ({
-        createWritable: async () => ({
-          write: async chunk => {
-            window.__exportCapture.bytes += chunk.byteLength;
-          },
-          close: async () => {
-            window.__exportCapture.closed = true;
-          },
-          abort: async () => {
-            window.__exportCapture.aborted = true;
-          },
-        }),
-      })).bind(window);
+      const {activeSessionId, activeHeaderKey} = window.__E2E__.controller.store.getSnapshot();
+      window.__exportCapture = { bytes: 0, closed: false, aborted: false, activeSessionId, activeHeaderKey };
+      window.showSaveFilePicker = (async () => {
+        if (window.__exportCapture.activeSessionId) {
+          window.__E2E__.controller.store.setState(s => ({...s, activeSessionId:"switched-while-choosing", activeHeaderKey:"other-header"}));
+        }
+        return {
+          createWritable: async () => ({
+            write: async chunk => {
+              window.__exportCapture.bytes += chunk.byteLength;
+            },
+            close: async () => {
+              window.__exportCapture.closed = true;
+            },
+            abort: async () => {
+              window.__exportCapture.aborted = true;
+            },
+          }),
+        };
+      }).bind(window);
     });
     await chooseConversationAction(page, 'button[data-action="export-json"]');
     await page.waitForFunction(() => window.__exportCapture.closed === true);
     const validExportCapture = await page.evaluate(() => window.__exportCapture);
+    assert.equal(validExportCapture.source, validExportCapture.activeSessionId);
     assert.equal(validExportCapture.bytes, 33 * 1024 * 1024);
     assert.equal(validExportCapture.aborted, false);
     assert.equal(await page.locator('.rsi-error-banner').isHidden(), true);
 
     await page.evaluate(() => {
+      const {activeSessionId,activeHeaderKey} = window.__exportCapture;
+      window.__E2E__.controller.store.setState(s => ({...s,activeSessionId,activeHeaderKey}));
       window.__exportCapture = { bytes: 0, closed: false, aborted: false };
       window.__E2E__.setExportMode('wrong_length');
     });

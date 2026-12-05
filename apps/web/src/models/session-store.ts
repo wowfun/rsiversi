@@ -2482,29 +2482,32 @@ export class WorkbenchController {
   async exportActiveSession(
     format: "markdown" | "json" = "markdown",
     options?: {
-      writable?: BrowserExportWritable;
+      openWritable?: (suggestedName: string) => Promise<BrowserExportWritable | null>;
       triggerDownload?: (blob: Blob, filename: string) => void;
     },
   ): Promise<ExportResult | null> {
     const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
     if (!activeSessionId) return null;
-    const headerKey = activeHeaderKey ?? (await this.resolveHeaderKey(activeSessionId));
-    if (!headerKey) return null;
-    if (!this.mux.connected) {
-      await this.mux.connect();
-    }
-    const target = { session_id: activeSessionId, header_key: headerKey };
-    function checkSource(event: Record<string, unknown>) {
-      if (event.session_id !== activeSessionId || event.header_sha256 !== headerKey) {
-        throw new Error("Export source does not match request");
-      }
-    }
     const bridge = this.#bridge;
+    let acquiredToken: string | null = null;
+    let writable: BrowserExportWritable | null = null;
 
-    if (bridge?.isDesktop) {
-      let acquiredToken: string | null = null;
+    try {
+      if (options?.openWritable && !bridge?.isDesktop) {
+        writable = await options.openWritable(`${activeSessionId}.${format === "json" ? "json" : "md"}`);
+        if (!writable) return null;
+      }
+      const headerKey = activeHeaderKey ?? (await this.resolveHeaderKey(activeSessionId));
+      if (!headerKey) throw new Error("Export source is unavailable");
+      if (!this.mux.connected) await this.mux.connect();
+      const target = { session_id: activeSessionId, header_key: headerKey };
+      function checkSource(event: Record<string, unknown>) {
+        if (event.session_id !== activeSessionId || event.header_sha256 !== headerKey) {
+          throw new Error("Export source does not match request");
+        }
+      }
 
-      try {
+      if (bridge?.isDesktop) {
         return await new Promise<ExportResult>((resolve, reject) => {
           this.mux.subscribe<Record<string, unknown>>(
             `/api/v2/${SESSION_API}/session/export/2/stream`,
@@ -2542,32 +2545,14 @@ export class WorkbenchController {
             },
           );
         });
-      } catch (err) {
-        const cancelToken = acquiredToken;
-        acquiredToken = null;
-        if (cancelToken && this.#activeDesktopExportToken === cancelToken) {
-          this.#activeDesktopExportToken = null;
-        }
-        if (cancelToken) {
-          await bridge.exportCancel(cancelToken);
-        }
-        const message = err instanceof Error ? err.message : String(err);
-        if (cancelToken || message !== "Export cancelled") {
-          this.store.setState(s => ({ ...s, lastError: message }));
-        }
-        return null;
       }
-    }
 
-    const writable = options?.writable;
-    const chunks: Uint8Array[] = [];
-    let sawStart = false;
-    let sawComplete = false;
-    let writableClosed = false;
-    let filename = `${activeSessionId}.${format === "json" ? "json" : "md"}`;
-    let totalBytesBig = 0n;
+      const chunks: Uint8Array[] = [];
+      let sawStart = false;
+      let sawComplete = false;
+      let filename = "";
+      let totalBytesBig = 0n;
 
-    try {
       await new Promise<void>((resolve, reject) => {
         this.mux.subscribe<Record<string, unknown>>(
           `/api/v2/${SESSION_API}/session/export/2/stream`,
@@ -2628,7 +2613,6 @@ export class WorkbenchController {
               }
               if (writable) {
                 await writable.close();
-                writableClosed = true;
               } else {
                 const mime =
                   format === "json"
@@ -2661,14 +2645,15 @@ export class WorkbenchController {
         bytes: Number(totalBytesBig),
       };
     } catch (err) {
-      chunks.length = 0;
-      if (writable && !writableClosed) {
-        await writable.abort(err).catch(() => {});
+      if (acquiredToken && bridge) {
+        if (this.#activeDesktopExportToken === acquiredToken) this.#activeDesktopExportToken = null;
+        await bridge.exportCancel(acquiredToken);
       }
-      this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
+      if (writable) await writable.abort(err).catch(() => {});
+      const message = err instanceof Error ? err.message : String(err);
+      if (!bridge?.isDesktop || acquiredToken || message !== "Export cancelled") {
+        this.store.setState(s => ({...s, lastError:message}));
+      }
       return null;
     }
   }

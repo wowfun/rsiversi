@@ -63,11 +63,15 @@ by the carrier.
 Session exports (`session/export/2`) check the source, contiguous UTF-8 byte
 offsets, final length and EOF before closing the sink or releasing a download.
 The export action opens the browser's available `showSaveFilePicker` on the
-user's click. Each chunk respects the selected file's write backpressure.
+user's click and saves the conversation selected at that click, including
+when the user changes conversations while choosing a file. Each chunk
+respects the selected file's write backpressure. An operation that opens a
+writer and then loses its Host connection aborts that writer.
 The `Blob` download fallback buffers up to 32 MiB and consumes frames
 synchronously. A framing, offset or length error aborts the sink. A successful
 export returns its filename and byte count directly to the caller. Dismissing
-the save picker leaves the workbench as it was. A failed write reports an error. The
+the save picker leaves the workbench as it was. A failure to open or write the
+selected file reports an error. The
 [Desktop adapter](../../desktop/README.md) forwards frames through
 `rsi.desktop.bridge` v8 (`export_open`, `export_write`, `export_finish`,
 `export_cancel` scoped to each request's acquired token) and coordinates

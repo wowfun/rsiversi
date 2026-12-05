@@ -784,6 +784,35 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   assert.equal(controller.store.getSnapshot().turnModelOverride, null);
 });
 
+test("export owns the selected file across connection failure, picker cancellation and open failure", async () => {
+  let connects = 0;
+  const controller = new WorkbenchController({
+    onStatusChange() {},
+    close() {},
+    connected:false,
+    async connect() { connects++; throw Error("Host disconnected"); },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"source", activeHeaderKey:"header"}));
+  let aborted = 0;
+  const writer = {abort:async () => { aborted++; }};
+  assert.equal(await controller.exportActiveSession("json", {openWritable:async suggestedName => {
+    assert.equal(suggestedName, "source.json");
+    return writer;
+  }}), null);
+  assert.equal(connects, 1);
+  assert.equal(aborted, 1);
+  assert.equal(controller.store.getSnapshot().lastError, "Host disconnected");
+  controller.store.setState(s => ({...s, lastError:null}));
+  assert.equal(await controller.exportActiveSession("json", {openWritable:async () => null}), null);
+  assert.equal(controller.store.getSnapshot().lastError, null);
+  assert.equal(await controller.exportActiveSession("json", {openWritable:async () => {
+    throw new DOMException("Selected file could not be opened", "AbortError");
+  }}), null);
+  assert.equal(controller.store.getSnapshot().lastError, "Selected file could not be opened");
+  assert.equal(connects, 1);
+  controller.dispose();
+});
+
 test("session exports buffer Blob chunks synchronously and await native and browser file writes", async () => {
   let exportFrames = [];
   const deferredFrames = [];
@@ -870,7 +899,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
     { type: "chunk", offset: "0", text: part1 },
   ];
   const incompleteRes = await controller.exportActiveSession("markdown", {
-    writable: {
+    openWritable: async () => ({
       write: async () => {},
       close: async () => {
         writableClosed = true;
@@ -878,7 +907,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
       abort: async () => {
         writableAborted = true;
       },
-    },
+    }),
   });
   assert.equal(incompleteRes, null);
   assert.equal(writableAborted, true);
@@ -1039,7 +1068,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
     { type: "complete", bytes: String(b1.length + 1) },
   ];
   const badLengthRes = await nonDesktopController.exportActiveSession("markdown", {
-    writable: {
+    openWritable: async () => ({
       write: async () => {},
       close: async () => {
         badLengthClosed = true;
@@ -1047,7 +1076,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
       abort: async () => {
         badLengthAborted = true;
       },
-    },
+    }),
   });
   assert.equal(badLengthRes, null);
   assert.equal(badLengthAborted, true);
@@ -1060,7 +1089,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
     { type: "chunk", offset: "5", text: part1 },
   ];
   const badOffRes = await nonDesktopController.exportActiveSession("markdown", {
-    writable: {
+    openWritable: async () => ({
       write: async () => {},
       close: async () => {
         throw new Error("must not close on bad offset");
@@ -1068,7 +1097,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
       abort: async () => {
         badOffAborted = true;
       },
-    },
+    }),
   });
   assert.equal(badOffRes, null);
   assert.equal(badOffAborted, true);
@@ -1090,7 +1119,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
   let streamedClosed = false;
   deferredFrames.length = 0;
   const streamed33 = await nonDesktopController.exportActiveSession("json", {
-    writable: {
+    openWritable: async () => ({
       write: async bytes => {
         streamedBytes += bytes.byteLength;
       },
@@ -1100,7 +1129,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
       abort: async () => {
         throw new Error("valid 33 MiB stream must not abort");
       },
-    },
+    }),
   });
   assert.deepEqual(streamed33, {
     format: "json",
