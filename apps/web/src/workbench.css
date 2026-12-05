@@ -1188,6 +1188,15 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   margin-block-end: 8px;
 }
 .rsi-review-files select { flex: 1 1 9rem; min-inline-size: 0; max-inline-size: 100%; }
+.rsi-diff-pager, .rsi-diff-pager label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rsi-diff-pager { margin-block-end: 8px; }
+.rsi-diff-pager input { inline-size: 9ch; padding: 4px 6px; }
+.rsi-diff-pager button { min-inline-size: 32px; font-size: 18px; padding: 2px 6px; }
+.rsi-diff-pager button:disabled { opacity: .45; cursor: default; }
+@media (pointer: coarse) {
+  .rsi-diff-pager button, .rsi-diff-pager input { min-block-size: 44px; }
+  .rsi-diff-pager button { min-inline-size: 44px; }
+}
 
 .rsi-diff-del {
   background: var(--rsi-del-bg);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -204,8 +204,17 @@ const mockMux = {
       if (req.operation === "latest") return {kind:"summaries",items:[{id:"interval-a",
         phase:window.__E2E__.reviewPending ? "pending" : "complete"}],next:null};
       if (req.operation === "files") return {kind:"files", offset:req.offset,
-        files:(req.offset ? ["three.txt"] : ["one.txt","two.txt"]).map(path=>({path,added:1,removed:1})), has_more:!req.offset};
-      if (req.operation === "diff") return {kind:"diff",text:"@@ -4 +9 @@\\n--- removed\\n+++ "+req.path+"\\n",has_more:false};
+        files:(req.offset ? ["three.txt"] : ["one.txt","two.txt"]).map(path =>
+          path === "two.txt" && window.__E2E__.largeReview ? {path,added:10000,removed:0} : {path,added:1,removed:1}), has_more:!req.offset};
+      if (req.operation === "diff") {
+        const large = window.__E2E__.largeReview;
+        if (large && req.path === "two.txt") {
+          const text = large.slice(req.offset, req.offset + 65536);
+          const end = req.offset + text.length;
+          return {kind:"diff", text, next_offset:end, has_more:end < large.length};
+        }
+        return {kind:"diff",text:"@@ -4 +9 @@\\n--- removed\\n+++ "+req.path+"\\n",has_more:false};
+      }
     }
     if (path.endsWith("/files/tree/1/read")) {
       const entries = req.input.path === "" ? [{ name: "docs", path: "646f6373", kind: "directory" }] :
@@ -1090,6 +1099,64 @@ window.__E2E__ = {
     await page.locator('[data-review-control="previous"]').click();
     await page.locator('.rsi-diff-add').filter({hasText:"+++ one.txt"}).waitFor();
     assert.equal(await reviewFile.locator("option").count(),2);
+
+    await page.evaluate(() => {
+      window.__E2E__.largeReview = "@@ -0,0 +1,10000 @@\n" +
+        Array.from({length:10000}, (_, i) => "+line " + (i + 1) + "\n").join("");
+    });
+    await page.evaluate(() => window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"}));
+    const diffRow = page.locator(".rsi-diff-line");
+    await diffRow.filter({hasText:/^\+line 1$/}).waitFor();
+    const drawing = await page.evaluate(() => ({
+      bodyElements: document.body.querySelectorAll("*").length,
+      inspectorElements: document.querySelector("#rsi-inspector").querySelectorAll("*").length,
+      renderedLines: document.querySelectorAll(".rsi-diff-line").length,
+      diffReads: window.__E2E__.rpcLog.filter(call => call.req?.operation === "diff").length,
+    }));
+    if (process.env.RSI_WEB_REPORT) {
+      await writeFile(join(process.env.RSI_WEB_REPORT, `review-large-${locale}.json`), JSON.stringify(drawing));
+    }
+    assert(drawing.inspectorElements < 500, JSON.stringify(drawing));
+    assert(drawing.bodyElements < 500, JSON.stringify(drawing));
+    const linePage = page.getByRole('spinbutton', {name:locale === 'en' ? 'Diff page' : '差异页码'});
+    const lastPage = await linePage.getAttribute('max');
+    await linePage.fill(lastPage);
+    await linePage.press('Enter');
+    await diffRow.filter({hasText:/^\+line 10000$/}).waitFor();
+    assert(await linePage.evaluate(el=>el===document.activeElement));
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(call=>call.req?.operation === "diff").length), drawing.diffReads);
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-last-${locale}.png`)});
+    }
+    const viewport = page.viewportSize();
+    await page.setViewportSize({width:390, height:844});
+    await page.locator("#rsi-inspector").waitFor({state:"hidden"});
+    await page.locator('[data-action="conversation-actions"]').click();
+    await page.locator('[data-dock-tab="review"]').click();
+    await diffRow.filter({hasText:"+++ one.txt"}).waitFor();
+    await reviewFile.selectOption("two.txt");
+    await linePage.waitFor();
+    await linePage.fill("1");
+    await linePage.press("Enter");
+    await diffRow.filter({hasText:/^\+line 1$/}).waitFor();
+    await page.locator(".rsi-diff-pager button").last().click();
+    await diffRow.filter({hasText:/^\+line 49$/}).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-narrow-${locale}.png`)});
+    }
+    await page.setViewportSize(viewport);
+    await page.evaluate(async () => {
+      window.__E2E__.largeReview = Array.from({length:180}, (_, i) =>
+        "@@ -0,0 +" + (i+1) + " @@\n+fragment " + (i+1) + "\n").join("");
+      await window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"});
+    });
+    await linePage.fill(await linePage.getAttribute("max"));
+    await linePage.press("Enter");
+    await diffRow.filter({hasText:/^\+fragment 180$/}).waitFor();
+    await page.locator(".rsi-diff-pager button").first().click();
+    await diffRow.filter({hasText:/^\+fragment 97$/}).waitFor();
+    assert(await page.evaluate(() => document.body.querySelectorAll("*").length < 500));
 
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await page.locator('button[data-dock-tab="terminal"]').click();

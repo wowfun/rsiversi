@@ -6,6 +6,7 @@ import { fileCompletion } from "./file-completion.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
+import { renderReviewLines } from "./review-lines.ts";
 import { mountWorkspaceFiles } from "./workspace-files.ts";
 import { mountPluginWorkspace } from "./plugin-workspace.ts";
 import { openHistorySearch } from "./history-search.ts";
@@ -1644,31 +1645,7 @@ export function mountWorkbenchApp(
         empty.textContent = t(state.reviewPage ? "review.empty" : "review.none");
         content.appendChild(empty);
       } else {
-        for (const hunk of state.reviewHunks) {
-          const section = doc.createElement("section");
-          section.className = "rsi-diff-hunk";
-          const hHeader = doc.createElement("div");
-          hHeader.className = "rsi-diff-header";
-          hHeader.textContent = hunk.header;
-          section.appendChild(hHeader);
-          if (hunk.truncation === "line_too_long") {
-            const warn = doc.createElement("div");
-            warn.className = "rsi-diff-warn";
-            warn.textContent = t("review.truncatedLine");
-            section.appendChild(warn);
-          }
-          const pre = doc.createElement("pre");
-          pre.className = "rsi-diff-lines";
-          for (const line of hunk.lines) {
-            const row = doc.createElement("div");
-            row.className = `rsi-diff-line rsi-diff-${line.kind}`;
-            const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
-            row.textContent = `${prefix}${line.text}`;
-            pre.appendChild(row);
-          }
-          section.appendChild(pre);
-          content.appendChild(section);
-        }
+        renderReviewLines(content, state.reviewHunks);
       }
     } else if (activeBuiltinTab === "terminal") {
       const termToolbar = doc.createElement("div");

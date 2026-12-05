@@ -78,3 +78,7 @@ Opening a file from a session action resolves the current comparison, including
 when that file also appeared in an earlier one.
 When the focused page control disappears, focus returns to the picker.
 An empty comparison describes the captured changes in that interval.
+
+Large text comparisons can be browsed a page at a time, including a jump to
+any page. Each page retains the original hunk header, line order and text.
+Changing the displayed lines of an already loaded file is local to the pane.
