@@ -59,7 +59,6 @@ impl DirectoryPage {
                 .checked_add(self.entries.len())
                 .is_none_or(|end| end > self.total)
             || (offset < self.total && self.entries.is_empty())
-            || rsi_api_protocol::measure_json(self, MAXIMUM_DIRECTORY_PAGE_BYTES).is_err()
             || !self
                 .entries
                 .windows(2)
@@ -67,17 +66,81 @@ impl DirectoryPage {
         {
             return Err(FilesError::Invalid);
         }
+        let mut bytes = Self::JSON_ENVELOPE_BYTES;
         for entry in &self.entries {
-            let name = entry
-                .path
-                .as_bytes()
-                .rsplit(|byte| *byte == b'/')
-                .next()
-                .ok_or(FilesError::Invalid)?;
-            if path.join(name)? != entry.path || entry.name != String::from_utf8_lossy(name) {
+            let mut parts = entry.path.as_bytes().rsplitn(2, |byte| *byte == b'/');
+            let name = parts.next().unwrap_or_default();
+            if name.is_empty()
+                || parts.next().unwrap_or_default() != path.as_bytes()
+                || entry.name != String::from_utf8_lossy(name)
+            {
                 return Err(FilesError::Invalid);
             }
+            bytes += crate::DirectoryEntry::maximum_json_bytes(&entry.path, &entry.name);
+        }
+        if bytes > MAXIMUM_DIRECTORY_PAGE_BYTES
+            && rsi_api_protocol::measure_json(self, MAXIMUM_DIRECTORY_PAGE_BYTES).is_err()
+        {
+            return Err(FilesError::Invalid);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DirectoryEntry;
+
+    fn entry(parent: &RelativePath, name: &[u8]) -> DirectoryEntry {
+        DirectoryEntry {
+            name: String::from_utf8_lossy(name).into_owned(),
+            path: parent.join(name).unwrap(),
+            kind: Some(FileKind::File),
+        }
+    }
+
+    #[test]
+    fn directory_membership_uses_exact_parent_bytes_and_display_names() {
+        let root = RelativePath::default();
+        let parent = root.join(b"docs").unwrap();
+        let mut page = DirectoryPage {
+            offset: 0,
+            total: 1,
+            entries: vec![entry(&parent, b"\xff")],
+        };
+        assert!(page.validate_range(&parent, 0, 1).is_ok());
+        assert!(page.validate_range(&root, 0, 1).is_err());
+        assert!(
+            page.validate_range(&root.join(b"doc").unwrap(), 0, 1)
+                .is_err()
+        );
+        page.entries[0].name = "different".into();
+        assert!(page.validate_range(&parent, 0, 1).is_err());
+        page.entries[0].name.clear();
+        page.entries[0].path = root.clone();
+        assert!(page.validate_range(&root, 0, 1).is_err());
+    }
+
+    #[test]
+    fn directory_page_accepts_the_exact_wire_limit_and_rejects_one_more_byte() {
+        let root = RelativePath::default();
+        let mut page = DirectoryPage {
+            offset: 0,
+            total: 2,
+            entries: vec![entry(&root, &vec![b'a'; 12_000]), entry(&root, b"b")],
+        };
+        let remaining = MAXIMUM_DIRECTORY_PAGE_BYTES - serde_json::to_vec(&page).unwrap().len();
+        // One ASCII byte adds two hex digits and one label byte. A quote adds one JSON escape.
+        let mut name = vec![b'b'; 1 + remaining / 3];
+        for extra in 0..=1 {
+            name[1..1 + remaining % 3 + extra].fill(b'"');
+            page.entries[1] = entry(&root, &name);
+            assert_eq!(
+                serde_json::to_vec(&page).unwrap().len(),
+                MAXIMUM_DIRECTORY_PAGE_BYTES + extra
+            );
+            assert_eq!(page.validate_range(&root, 0, 2).is_ok(), extra == 0);
+        }
     }
 }

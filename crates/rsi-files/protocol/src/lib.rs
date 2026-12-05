@@ -138,15 +138,19 @@ impl FilesBinding {
 /// Validated relative filename bytes; serialized as lowercase hex.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub struct RelativePath(Box<[u8]>);
+
+fn valid_component(bytes: &[u8]) -> bool {
+    !matches!(bytes, b"" | b"." | b"..") && !bytes.contains(&0)
+}
+
 impl RelativePath {
     /// Validate exact path bytes. Empty selects the root directory.
     pub fn new(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAXIMUM_FILE_PATH_BYTES
-            || bytes.contains(&0)
             || (!bytes.is_empty()
                 && bytes
                     .split(|b| *b == b'/')
-                    .any(|part| part.is_empty() || part == b"." || part == b".."))
+                    .any(|part| !valid_component(part)))
         {
             return Err(FilesError::Invalid);
         }
@@ -158,23 +162,17 @@ impl RelativePath {
     }
     /// Append one native filename, validating the resulting relative path.
     pub fn join(&self, name: &[u8]) -> Result<Self> {
-        if name.is_empty()
-            || name.contains(&b'/')
-            || self
-                .0
-                .len()
-                .saturating_add(name.len())
-                .saturating_add(usize::from(!self.0.is_empty()))
-                > MAXIMUM_FILE_PATH_BYTES
-        {
+        let length = self.0.len() + usize::from(!self.0.is_empty()) + name.len();
+        if length > MAXIMUM_FILE_PATH_BYTES || !valid_component(name) || name.contains(&b'/') {
             return Err(FilesError::Invalid);
         }
-        let mut bytes = self.0.to_vec();
+        let mut bytes = Vec::with_capacity(length);
+        bytes.extend_from_slice(&self.0);
         if !bytes.is_empty() {
             bytes.push(b'/');
         }
         bytes.extend_from_slice(name);
-        Self::new(&bytes)
+        Ok(Self(bytes.into_boxed_slice()))
     }
 }
 impl Serialize for RelativePath {
@@ -297,6 +295,15 @@ pub struct DirectoryEntry {
     /// None for symlinks, sockets, devices and other non-readable kinds.
     pub kind: Option<FileKind>,
 }
+impl DirectoryEntry {
+    /// Upper bound for a JSON array member, including its separator, before copying its name.
+    pub fn maximum_json_bytes(path: &RelativePath, name: &str) -> usize {
+        // Hex paths use two bytes per input byte. JSON name escapes use at most six.
+        name.len()
+            .saturating_mul(6)
+            .saturating_add(128 + path.as_bytes().len() * 2)
+    }
+}
 /// One bounded page of an immutable directory enumeration.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -307,6 +314,10 @@ pub struct DirectoryPage {
     pub total: usize,
     /// Entries ordered by exact native name bytes.
     pub entries: Vec<DirectoryEntry>,
+}
+impl DirectoryPage {
+    /// Allowance for the page's numeric coordinates, field names and array delimiters.
+    pub const JSON_ENVELOPE_BYTES: usize = 256;
 }
 
 /// Shared reader. Entrypoints must establish current authority before every call.
@@ -388,6 +399,19 @@ mod tests {
         assert!(RelativePath::new(&vec![b'a'; MAXIMUM_FILE_PATH_BYTES + 1]).is_err());
         assert!(serde_json::from_str::<RelativePath>("\"2e2e2f78\"").is_err());
         assert!(serde_json::from_str::<FileToken>("\"x\"").is_err());
+    }
+    #[test]
+    fn joined_path_validates_one_component_and_the_combined_length() {
+        let root = RelativePath::default();
+        let parent = root.join(b"docs").unwrap();
+        for invalid in [b"".as_slice(), b".", b"..", b"x/y", b"x\0y"] {
+            assert_eq!(parent.join(invalid), Err(FilesError::Invalid));
+        }
+        assert_eq!(parent.join(b"\xff").unwrap().as_bytes(), b"docs/\xff");
+        let name = vec![b'x'; MAXIMUM_FILE_PATH_BYTES - 5];
+        let full = parent.join(&name).unwrap();
+        assert_eq!(full.as_bytes().len(), MAXIMUM_FILE_PATH_BYTES);
+        assert_eq!(full.join(b"x"), Err(FilesError::Invalid));
     }
     #[test]
     fn caller_identity_is_not_value_equality_and_binding_is_bounded() {

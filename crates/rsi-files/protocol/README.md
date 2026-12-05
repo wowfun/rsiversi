@@ -13,6 +13,10 @@ Directory entries are immediate relative names; consumers combine them with
 the returned directory path. The existing page limits and version checks apply.
 External adapters validate reply shape, absolute resolved path, coordinates,
 bytes and immediate children before exposing typed results in-process.
+Directory-page validation compares each child's exact parent bytes and lossy
+display name. Pages that fit the provider's conservative wire-size bound
+need no trial encoding. Other pages are checked against their exact encoded
+size. Appending a filename validates the new component and total length.
 The retained-root API below remains the contract for scoped, paginated readers.
 
 This library owns read-only filesystem requests, exact byte pages, directory

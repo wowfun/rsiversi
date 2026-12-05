@@ -395,13 +395,12 @@ impl Resource {
         }
         self.verify(cancellation)?;
         let mut page = Vec::new();
-        let mut bytes = 256_usize;
+        let mut bytes = DirectoryPage::JSON_ENVELOPE_BYTES;
         for entry in entries.iter().skip(offset).take(maximum) {
             check(cancellation)?;
             let path = self.path.join(&entry.name)?;
             let name = String::from_utf8_lossy(&entry.name);
-            // Hex paths and worst-case JSON escaping of the lossy UTF-8 name.
-            let cost = path.as_bytes().len() * 2 + name.len() * 6 + 128;
+            let cost = DirectoryEntry::maximum_json_bytes(&path, &name);
             if bytes + cost > MAXIMUM_DIRECTORY_PAGE_BYTES {
                 if page.is_empty() {
                     return Err(FilesError::Capacity);
@@ -410,8 +409,8 @@ impl Resource {
             }
             bytes += cost;
             page.push(DirectoryEntry {
-                name: name.into_owned(),
                 path,
+                name: name.into_owned(),
                 kind: entry.kind,
             });
         }
