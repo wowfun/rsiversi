@@ -115,6 +115,40 @@ body,
   align-items: center;
   gap: 8px;
 }
+.rsi-pane-left button.rsi-new-session {
+  flex: none;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  border: var(--rsi-hairline-width) solid var(--rsi-border);
+  border-radius: 10px;
+  background: var(--rsi-surface);
+  font-weight: 500;
+}
+.rsi-new-session .rsi-icon { width: 14px; height: 14px; }
+.rsi-new-session kbd {
+  display: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 12px;
+  color: var(--rsi-text-muted);
+}
+.rsi-pane-left:not(.is-rail) .rsi-new-session:focus-visible kbd:not(:empty) { display: block; }
+@media (hover: hover) {
+  .rsi-pane-left:not(.is-rail) .rsi-new-session:hover kbd:not(:empty) { display: block; }
+}
+.rsi-pane-left.is-rail .rsi-new-session {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+.is-rail .rsi-new-session span { display: none; }
+.is-rail .rsi-new-session .rsi-icon { width: 18px; height: 18px; }
 
 .rsi-icon {
   width: 18px;

@@ -752,9 +752,24 @@ window.__E2E__ = {
     });
     console.info('local title search', JSON.stringify(searchWork));
     assert.deepEqual(searchWork, {blank:32, composing:32, positions:0});
+    const newSessionButton = left.locator('[data-action="new-session"]');
+    const newSessionName = locale === 'en' ? 'New Session' : '新建会话';
+    assert.equal(await newSessionButton.getAttribute('aria-keyshortcuts'), 'Control+Alt+N');
+    await page.mouse.move(700, 400);
+    assert(await newSessionButton.evaluate(button => {
+      const box = button.getBoundingClientRect();
+      const first = button.querySelector('svg').getBoundingClientRect();
+      const last = button.querySelector('span').getBoundingClientRect();
+      return box.height === 38 && Math.abs((first.left + last.right) - (box.left + box.right)) < 2;
+    }), 'the new-session icon and label should be centered');
+    await newSessionButton.hover();
+    assert.equal(await newSessionButton.locator('kbd:visible').textContent(), 'Ctrl + Alt + N');
     await left.locator('[data-action="toggle-navigation"]').click();
     assert.equal((await left.boundingBox()).width, 56);
-    assert.equal(await left.locator('[data-action="new-session"]').getAttribute('aria-label'), locale === 'en' ? 'New Session' : '新建会话');
+    assert.equal(await newSessionButton.getAttribute('aria-label'), newSessionName);
+    assert.equal(await newSessionButton.getAttribute('title'), newSessionName);
+    assert.equal((await newSessionButton.boundingBox()).width, 36);
+    assert.equal(await newSessionButton.locator('kbd:visible').count(), 0);
     const remindersLabel = locale === 'en' ? 'Scheduled reminders' : '计划提醒';
     assert.equal(await left.getByRole('button', {name:remindersLabel}).getAttribute('aria-controls'), 'rsi-inspector');
     await page.setViewportSize({ width: 767, height: 844 });

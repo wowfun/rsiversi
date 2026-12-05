@@ -26,6 +26,9 @@ label and panel. Releasing that registration reveals the next one.
 
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
 as a rail. Below 768 pixels it opens over the conversation as a drawer.
+New Session centers its icon and label in the expanded sidebar. Hover or
+keyboard focus shows its current shortcut. The rail keeps the named icon
+button and the same accessible keyboard shortcut.
 The resizable inspector first opens at 45% of the frame width. It keeps its
 preferred pixel width across close and reopen in the same workbench. Resizing
 allows at least 300 pixels, caps the inspector at 70% of the frame and reserves

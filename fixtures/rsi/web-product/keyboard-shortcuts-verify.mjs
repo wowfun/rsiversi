@@ -280,6 +280,9 @@ try {
       await prompt.focus();
       await page.keyboard.press('Control+Alt+t');
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
+      const newSessionAction = page.locator('[data-action="new-session"]');
+      assert.equal(await newSessionAction.getAttribute('aria-keyshortcuts'),'Control+Alt+T');
+      assert.equal(await newSessionAction.locator('kbd').textContent(),'Ctrl + Alt + T');
       const selectedDraft = page.locator('.rsi-session-item[aria-current="page"]');
       const session = await selectedDraft.getAttribute('data-session-id',{timeout:5000});
       assert(session);
@@ -292,6 +295,17 @@ try {
       assert.deepEqual(await readFile(page),{});
       assert(await resetAll.isDisabled());
       assert(await filter.evaluate(el=>el===document.activeElement));
+      const newBinding = dialog.locator('[data-shortcut="new-session"]');
+      await newBinding.click();
+      await dialog.locator('[data-clear-shortcut="new-session"]').click();
+      await newBinding.filter({hasText:unassigned}).waitFor();
+      assert.equal(await newSessionAction.getAttribute('aria-keyshortcuts'),null);
+      assert.equal(await newSessionAction.getAttribute('title'),locale==='en'?'New Session':'新建会话');
+      assert.equal(await newSessionAction.locator('kbd').textContent(),'');
+      const restoreNew = dialog.locator('[data-reset-shortcut="new-session"]');
+      await restoreNew.click();
+      await restoreNew.waitFor({state:'detached'});
+      assert.equal(await newSessionAction.getAttribute('aria-keyshortcuts'),'Control+Alt+N');
       await page.keyboard.press('Escape');
       if (width < 768) await page.keyboard.press('Escape');
       await prompt.focus();

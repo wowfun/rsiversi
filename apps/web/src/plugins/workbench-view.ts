@@ -655,6 +655,15 @@ export function mountWorkbenchApp(
     connBadge.classList.toggle("is-online", connected);
     connBadge.title = t(connected ? "status.connected" : "status.reconnecting");
   }
+  const newBtn = doc.createElement("button");
+  newBtn.type = "button";
+  newBtn.className = "rsi-btn rsi-new-session";
+  newBtn.dataset.action = "new-session";
+  const newSessionLabel = doc.createElement("span");
+  const newSessionKeys = doc.createElement("kbd");
+  newSessionKeys.setAttribute("aria-hidden", "true");
+  newBtn.append(icon(doc, "plus"), newSessionLabel, newSessionKeys);
+  newBtn.addEventListener("click", startSession);
   const logoutBtn = doc.createElement("button");
   logoutBtn.type = "button";
   logoutBtn.className = "rsi-btn-ghost rsi-full";
@@ -695,14 +704,10 @@ export function mountWorkbenchApp(
       return;
     }
 
-    const newBtn = doc.createElement("button");
-    newBtn.type = "button";
-    newBtn.className = "rsi-btn rsi-full";
-    newBtn.dataset.action = "new-session";
-    newBtn.title = t("nav.newSession");
-    newBtn.setAttribute("aria-label", t("nav.newSession"));
-    newBtn.append(icon(doc, "plus"));
-    newBtn.addEventListener("click", startSession);
+    const newSession = t("nav.newSession");
+    newSessionLabel.textContent = newSession;
+    newBtn.title = newSession;
+    newBtn.setAttribute("aria-label", newSession);
 
     function sidebarAction(action: string, name: WorkbenchIcon, label: string, run: () => void) {
       const button = doc.createElement("button");
@@ -741,7 +746,6 @@ export function mountWorkbenchApp(
       sidebarMark.show(true);
       return;
     }
-    newBtn.append(t("nav.newSession"));
 
     const brandBar = doc.createElement("div");
     brandBar.className = "rsi-brand-bar";
@@ -1897,6 +1901,7 @@ export function mountWorkbenchApp(
       label: () => t("nav.newSession"),
       combo: navigationModifier + "KeyN",
       allowInInput: true,
+      button: newBtn,
       handler: startSession,
     });
     shortcuts.register({

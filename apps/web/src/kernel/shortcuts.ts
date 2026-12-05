@@ -87,13 +87,17 @@ function bind(item: Item, binding: string, apple: boolean) {
   item.alt = parts.includes("Alt");
   item.shift = parts.includes("Shift");
   if (item.button) {
+    const hint = item.button.querySelector("kbd");
     if (binding) {
       const keys = keyLabels(binding, apple);
-      item.button.title = keys.join(" + ");
+      const label = keys.join(" + ");
+      if (hint) hint.textContent = label;
+      else item.button.title = label;
       if (item.mod) keys[0] = apple ? "Meta" : "Control";
       item.button.setAttribute("aria-keyshortcuts", keys.join("+"));
     } else {
-      item.button.removeAttribute("title");
+      if (hint) hint.textContent = "";
+      else item.button.removeAttribute("title");
       item.button.removeAttribute("aria-keyshortcuts");
     }
   }
