@@ -1,7 +1,7 @@
 import { localeStore, t } from "../kernel/i18n.ts";
-import type { MuxClient } from "../kernel/mux-client.ts";
+import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 
-import { FILES_API } from "../models/session-store.ts";
+import { DIRECTORY_PICKER_API, FILES_API } from "../models/session-store.ts";
 
 interface TreeEntry {
   name: string;
@@ -16,7 +16,8 @@ interface TreePage {
 }
 
 export function mountWorkspaceFiles(
-  content: HTMLElement, mux: MuxClient, target: { session_id: string; header_key: string },
+  content: HTMLElement, closeInspector: HTMLButtonElement, mux: MuxClient, target: { session_id: string; header_key: string },
+  localWorkspace: string | undefined,
 ): () => void {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
@@ -195,6 +196,36 @@ export function mountWorkspaceFiles(
     void load();
   }
   directory(tree, "");
+  if (localWorkspace) {
+    void mux.call<boolean>(`${DIRECTORY_PICKER_API}/desktop/1/read`, null, lifetime.signal).then(available => {
+      if (!available || lifetime.signal.aborted) return;
+      const reveal = button(t("files.fileManager"));
+      reveal.className = "rsi-btn rsi-reveal-workspace";
+      reveal.setAttribute("aria-label", t("files.revealWorkspace"));
+      reveal.title = t("files.revealWorkspace") + "\n" + localWorkspace;
+      const notice = doc.createElement("p");
+      notice.setAttribute("role", "status");
+      notice.hidden = true;
+      reveal.onclick = async () => {
+        if (reveal.hasAttribute("aria-disabled")) return;
+        reveal.setAttribute("aria-disabled", "true");
+        notice.hidden = true;
+        try {
+          await mux.call(`${DIRECTORY_PICKER_API}/reveal/1/mutation`, localWorkspace, lifetime.signal);
+        } catch (error) {
+          if (lifetime.signal.aborted) return;
+          const uncertain = error instanceof MuxCallError && (error.kind === "outcome_unknown" ||
+            (error.detail as {kind?: string} | null)?.kind === "reveal_unknown");
+          notice.textContent = t(uncertain ? "files.revealUnknown" : "files.revealFailed");
+          notice.hidden = false;
+        } finally {
+          reveal.removeAttribute("aria-disabled");
+        }
+      };
+      closeInspector.before(reveal);
+      preview.prepend(notice);
+    }, () => {});
+  }
   return () => {
     lifetime.abort();
     read?.abort();

@@ -363,6 +363,7 @@ body,
   flex: 1 1 auto;
   overflow-y: auto;
 }
+.rsi-reveal-workspace { margin-inline-start: auto; }
 
 .rsi-file-list summary,
 .rsi-file-list button {

@@ -635,7 +635,7 @@ export function mountWorkbenchApp(
   const panels = sidebarPanels(doc, openPlugins, () => {
     showConversation();
     dock.selectRightTab({kind: "builtin", tab: "tasks"});
-    rightAside.querySelector<HTMLButtonElement>(".rsi-dock-header button")?.focus();
+    rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
   }, () => {
     showConversation();
     const state = controller.store.getSnapshot();
@@ -784,7 +784,7 @@ export function mountWorkbenchApp(
     const launcher = topbar.querySelector<HTMLButtonElement>(".rsi-tools-trigger");
     if (launcher) {
       const next = dock.store.getSnapshot().rightOpen
-        ? rightAside.querySelector<HTMLButtonElement>(".rsi-dock-header button")
+        ? rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')
         : launcher;
       next?.focus();
     }
@@ -1510,6 +1510,7 @@ export function mountWorkbenchApp(
       title.title = rawTitle;
       const closeBtn = doc.createElement("button");
       closeBtn.type = "button";
+      closeBtn.dataset.action = "close-inspector";
       closeBtn.className = "rsi-btn-ghost";
       closeBtn.textContent = "✕";
       closeBtn.setAttribute("aria-label", t("settings.close"));
@@ -1561,6 +1562,7 @@ export function mountWorkbenchApp(
     title.textContent = t(`dock.${dockState.rightTab.tab}`);
     const closeBtn = doc.createElement("button");
     closeBtn.type = "button";
+    closeBtn.dataset.action = "close-inspector";
     closeBtn.className = "rsi-btn-ghost";
     closeBtn.textContent = "✕";
     closeBtn.setAttribute("aria-label", t("settings.close"));
@@ -1576,7 +1578,8 @@ export function mountWorkbenchApp(
       if (sessionId && headerKey) {
         readPane = {
           tab: "files", sessionId, headerKey, locale: localeStore.getSnapshot(),
-          dispose: mountWorkspaceFiles(content, controller.mux, { session_id: sessionId, header_key: headerKey }),
+          dispose: mountWorkspaceFiles(content, closeBtn, controller.mux, { session_id: sessionId, header_key: headerKey },
+            controller.localSessionWorkspace),
         };
       } else {
         content.textContent = t("files.session");

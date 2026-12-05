@@ -164,6 +164,13 @@ const mockMux = {
       })), incomplete: false}};
     }
     rpcLog.push({ path, req });
+    if (path.endsWith("/directory-picker/desktop/1/read")) return window.__E2E__.fileManager !== false;
+    if (path.endsWith("/directory-picker/reveal/1/mutation")) {
+      return new Promise((resolve, reject) => {
+        window.__E2E__.finishReveal = accepted => accepted ? resolve(null)
+          : reject(new MuxCallError("domain", "Reveal outcome unknown", {kind:"reveal_unknown"}));
+      });
+    }
     if (path.includes("/session/answer-question/") || path.includes("/session/answer-approval/")) {
       return new Promise((resolve, reject) => {
         window.__E2E__.settleReview = accepted => accepted === "reject"
@@ -1317,6 +1324,16 @@ window.__E2E__ = {
     await page.evaluate(() => window.__E2E__.releaseReviewHistory());
     await diffRow.filter({hasText:'+++ one.txt'}).waitFor();
     assert.deepEqual(await remoteScopes(), [expectedRemoteKey]);
+    const desktopReads = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.path.endsWith('/directory-picker/desktop/1/read')).length);
+    const revealName = locale === 'en' ? 'Show workspace in file manager' : '在文件管理器中显示工作区';
+    const reveal = page.getByRole('button', {name:revealName});
+    const beforeRemoteFiles = await desktopReads();
+    await chooseConversationAction(page, 'button[data-dock-tab="files"]');
+    await page.locator('.rsi-file-list summary').first().waitFor();
+    assert.equal(await desktopReads(), beforeRemoteFiles);
+    assert.equal(await reveal.count(), 0);
+    await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await diffRow.filter({hasText:'+++ one.txt'}).waitFor();
 
@@ -1343,6 +1360,21 @@ window.__E2E__ = {
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     const afterSwitchStats = await page.evaluate(() => window.__E2E__.getDockStats());
     assert.equal(afterSwitchStats.dockDisposeCount, 1);
+    assert.equal(await reveal.textContent(), locale === 'en' ? 'File manager' : '文件管理器');
+    assert.equal(await reveal.getAttribute('title'), revealName + '\n/repo/a');
+    await reveal.focus();
+    await reveal.press('Enter');
+    await reveal.press('Enter');
+    const revealCalls = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.path.endsWith('/directory-picker/reveal/1/mutation')).map(call => call.req));
+    assert.deepEqual(await revealCalls(), ['/repo/a']);
+    await page.evaluate(() => window.__E2E__.finishReveal(false));
+    await page.getByRole('status').getByText(locale === 'en' ? /Check the Host file manager/ : /请先查看主机/).waitFor();
+    assert(await reveal.evaluate(el => el === document.activeElement));
+    await reveal.press('Enter');
+    await page.evaluate(() => window.__E2E__.finishReveal(true));
+    assert.deepEqual(await revealCalls(), ['/repo/a','/repo/a']);
+    assert.equal(await desktopReads(), beforeRemoteFiles + 1);
     await page.locator('.rsi-file-list summary').filter({ hasText: 'docs' }).click();
     const notes = page.getByRole('button', { name: 'notes.txt', exact: true });
     await notes.click();
@@ -1416,8 +1448,11 @@ window.__E2E__ = {
     assert.equal(await fileReads(), firstReads + 3);
     await closeFile.click();
     assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
-    await fileInspector.locator('.rsi-dock-header button').click();
+    await fileInspector.locator('[data-action="close-inspector"]').click();
+    await page.evaluate(() => { window.__E2E__.fileManager = false; });
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
+    await page.locator('.rsi-file-list summary').first().waitFor();
+    assert.equal(await reveal.count(), 0);
     assert.equal((await fileInspector.boundingBox()).width, 500);
 
     // 4. R14 + R10 + R20: Settings dialog preserves secret & focus across live refreshes, traps Tab, saves existing provider losslessly, supports Forget, and closes on Escape!

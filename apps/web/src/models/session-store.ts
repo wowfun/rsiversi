@@ -330,6 +330,7 @@ export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/8";
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
+export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/5/directory-picker";
 const REVIEW_API = "rsi-workspace-review-api/7";
 
 const utf8Encoder = new TextEncoder();
@@ -1120,9 +1121,14 @@ export class WorkbenchController {
 
   browseWorkspace(location: WorkspaceLocation, path: string | null): Promise<DirectoryListing> {
     return this.mux.call<DirectoryListing>(
-      "/api/v2/rsi-directory-picker-api/5/directory-picker/list/2/read",
+      `${DIRECTORY_PICKER_API}/list/2/read`,
       { location, request: { path } },
     );
+  }
+
+  get localSessionWorkspace(): string | undefined {
+    const workspace = this.#attachedWorkspace;
+    return workspace?.location.kind === "local" ? workspace.path : undefined;
   }
 
   async registerWorkspace(location: WorkspaceLocation, path: string): Promise<string> {
@@ -1156,6 +1162,7 @@ export class WorkbenchController {
     } else {
       this.#selectionSeq += 1;
       this.#disposeSessionStreams();
+      this.#attachedWorkspace = undefined;
       this.#terminal?.stopObserving?.();
       this.#terminal = null;
       const unassigned = !snap.activeSessionId && !snap.activeWorkspaceId ? snap.draft : undefined;
