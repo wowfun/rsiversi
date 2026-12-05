@@ -29,6 +29,12 @@ Each slot exposes an ordered snapshot and notifies its subscribers when its
 entries change. Moving a contribution publishes both slot snapshots before
 notifying either outlet. A composer contribution keeps its mounted controls,
 draft and focus while peers change within the same Session.
+The root list slot `sidebar.footer.action` shows plugin actions above Settings.
+Contributions receive `wide: true` in the expanded sidebar or mobile drawer
+and `wide: false` in the rail. Switching between rail and expanded layouts
+remounts the actions with the new props. Closing the drawer unmounts them.
+Changing Sessions leaves visible root actions mounted. Each contribution owns
+the accessible label and keyboard behavior of its control.
 Declarative cards keep their controls and focus through appearance changes.
 Their published Session revision or approved workspace content digest identifies
 the view and its action bindings. Color changes apply through the stylesheet.

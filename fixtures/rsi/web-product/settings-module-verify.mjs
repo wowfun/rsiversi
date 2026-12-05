@@ -12,8 +12,9 @@ assert(report, 'Set RSI_WEB_REPORT to the output directory');
 await mkdir(report, {recursive:true});
 const name = 'fixture.notebook';
 const source = `export function activate({slots}) {
-  const title = document.documentElement.lang.startsWith('zh') ? '笔记本' : 'Notebook';
-  return slots.register({id:'notes', order:0, title, slot:'settings.section', render(host, context) {
+  const chinese = document.documentElement.lang.startsWith('zh');
+  const title = chinese ? '笔记本' : 'Notebook';
+  const settings = slots.register({id:'notes', order:0, title, slot:'settings.section', render(host, context) {
     const label = document.createElement('label');
     label.textContent = title;
     const input = document.createElement('input');
@@ -23,6 +24,18 @@ const source = `export function activate({slots}) {
     button.onclick = context.props.close;
     host.append(label, button);
   }});
+  const footer = slots.register({id:'notebook', order:0, slot:'sidebar.footer.action', render(host, context) {
+    const button = document.createElement('button');
+    button.textContent = context.props.wide ? title : (chinese ? '笔' : 'N');
+    button.setAttribute('aria-label', title);
+    button.setAttribute('aria-expanded', 'false');
+    const note = document.createElement('p');
+    note.textContent = chinese ? '发布笔记' : 'Release notes';
+    note.hidden = true;
+    button.onclick = () => { note.hidden = !note.hidden; button.setAttribute('aria-expanded', String(!note.hidden)); };
+    host.append(button, note);
+  }});
+  return () => { footer(); settings(); };
 }`;
 
 let service, browser;
@@ -58,10 +71,23 @@ try {
     const input = panel.getByRole('textbox', {name:title});
     await input.fill(locale === 'en' ? 'Release notes' : '发布笔记');
     await page.screenshot({path:join(report,locale+'.png')});
-    results.push({locale, entry:entry.entry_url, draft:await input.inputValue()});
+    const draft = await input.inputValue();
     await panel.getByRole('button', {name:'OK'}).click();
     assert(await dialog.isHidden());
     assert(await page.locator('[data-action="open-settings"]').evaluate(el => el === document.activeElement));
+    const sidebar = page.locator('.rsi-pane-left');
+    const action = sidebar.getByRole('button', {name:title, exact:true});
+    const expandedLabel = await action.innerText();
+    assert.equal(expandedLabel, title);
+    await action.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await action.getAttribute('aria-expanded'), 'true');
+    await page.screenshot({path:join(report, locale+'-footer.png')});
+    await sidebar.locator('[data-action="toggle-navigation"]').click();
+    const railLabel = await action.innerText();
+    assert.equal(railLabel, locale === 'en' ? 'N' : '笔');
+    assert.equal(await action.getAttribute('aria-expanded'), 'false');
+    results.push({locale, entry:entry.entry_url, draft, expandedLabel, railLabel});
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);

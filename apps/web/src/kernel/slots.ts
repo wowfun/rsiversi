@@ -1,6 +1,7 @@
 export type SlotName =
   | "sidebar.brand.mark"
   | "sidebar.brand.name"
+  | "sidebar.footer.action"
   | "conversation.hero.brand.mark"
   | "conversation.turn.renderer"
   | "conversation.composer.toolbar"

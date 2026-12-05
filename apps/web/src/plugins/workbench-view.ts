@@ -5,6 +5,7 @@ import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { fileCompletion } from "./file-completion.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
 import { sidebarPanels } from "./sidebar-panels.ts";
+import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
 import { renderReviewLines } from "./review-lines.ts";
@@ -339,8 +340,11 @@ export function mountWorkbenchApp(
 
   const composerPluginOutlet = doc.createElement("div");
   composerPluginOutlet.className = "rsi-composer-group";
-  composerPluginOutlet.dataset.slot = "conversation.composer.toolbar";
-  const composerMounts = new Map<RegisteredSlotContribution, {host: HTMLElement; dispose(): void}>();
+  const showComposerSlots = slotList<string | null>(composerPluginOutlet, slots, "conversation.composer.toolbar",
+    (item, host) => slots.mountContribution(item, host, `composer:${item.pluginId}:${item.id}`));
+  const footerOutlet = doc.createElement("div");
+  const showFooterSlots = slotList<boolean>(footerOutlet, slots, "sidebar.footer.action",
+    (item, host, wide) => slots.mountContribution(item, host, `footer:${item.pluginId}:${item.id}`, {wide}, "root"));
   const pluginTabs = new Map<string, RegisteredSlotContribution>();
   const readPluginTabs = () => {
     pluginTabs.clear();
@@ -349,8 +353,6 @@ export function mountWorkbenchApp(
       if (!pluginTabs.has(key)) pluginTabs.set(key, item);
     }
   };
-  let composerSession = slots.activeSessionId;
-  let renderingComposerSlots = false;
   interface MountedRightPluginState {
     key: string;
     pluginId: string;
@@ -370,52 +372,6 @@ export function mountWorkbenchApp(
     const prev = mountedRightPlugin;
     mountedRightPlugin = null;
     prev.dispose();
-  };
-
-  const clearComposerPluginSlots = () => {
-    for (const mount of composerMounts.values()) mount.dispose();
-    composerMounts.clear();
-    composerPluginOutlet.replaceChildren();
-  };
-  const syncComposerMounts = (items: readonly RegisteredSlotContribution[]) => {
-    const current = new Set(items);
-    for (const [item, mount] of composerMounts) {
-      if (current.has(item)) continue;
-      composerMounts.delete(item);
-      mount.dispose();
-      mount.host.remove();
-    }
-    composerPluginOutlet.hidden = items.length === 0;
-    let cursor = composerPluginOutlet.firstChild;
-    for (const item of items) {
-      const existing = composerMounts.get(item);
-      if (existing) {
-        cursor = existing.host.nextSibling;
-        continue;
-      }
-      const host = doc.createElement("span");
-      composerPluginOutlet.insertBefore(host, cursor);
-      const dispose = slots.mountContribution(item, host, `composer:${item.pluginId}:${item.id}`);
-      composerMounts.set(item, {host, dispose});
-    }
-  };
-  const renderComposerPluginSlots = () => {
-    if (renderingComposerSlots) return;
-    renderingComposerSlots = true;
-    try {
-      let items: readonly RegisteredSlotContribution[];
-      do {
-        if (composerSession !== slots.activeSessionId) {
-          composerSession = slots.activeSessionId;
-          clearComposerPluginSlots();
-        }
-        items = slots.contributionsFor("conversation.composer.toolbar");
-        syncComposerMounts(items);
-        // A plugin may register or remove a peer while mounting.
-      } while (items !== slots.contributionsFor("conversation.composer.toolbar") || composerSession !== slots.activeSessionId);
-    } finally {
-      renderingComposerSlots = false;
-    }
   };
 
   leftComposerActions.append(
@@ -717,6 +673,7 @@ export function mountWorkbenchApp(
     leftAside.replaceChildren();
     renderDrawerScrim();
     if (leftAside.hidden) {
+      showFooterSlots(undefined);
       sidebarMark.show(false);
       sidebarName.show(false);
       return;
@@ -746,10 +703,14 @@ export function mountWorkbenchApp(
     searchBtn.setAttribute("aria-label", searchBtn.title);
     searchBtn.append(icon(doc, "search"));
     searchBtn.addEventListener("click", searchConversations);
+    const footer = doc.createElement("div");
+    footer.className = "rsi-sidebar-footer";
+    footer.append(footerOutlet, settingsBtn);
     if (rail) {
       const expand = navigationToggle(false);
       expand.prepend(sidebarMark.element);
-      leftAside.append(expand, newBtn, panels.root, searchBtn, settingsBtn);
+      leftAside.append(expand, newBtn, panels.root, searchBtn, footer);
+      showFooterSlots(false);
       sidebarName.show(false);
       sidebarMark.show(true);
       return;
@@ -779,12 +740,11 @@ export function mountWorkbenchApp(
     workspaceBrowser.render(Boolean(pluginArea.hidden));
     const sessionContainer = workspaceBrowser.root;
 
-    const footer = doc.createElement("div");
-    footer.className = "rsi-sidebar-footer";
     logoutBtn.textContent = t("nav.disconnect");
     logoutStatus.textContent = t("nav.logoutFailed");
-    footer.append(settingsBtn, logoutBtn, logoutStatus);
+    footer.append(logoutBtn, logoutStatus);
     leftAside.append(brandBar, newBtn, panels.root, workspaceActions, sessionContainer, footer);
+    showFooterSlots(true);
     sidebarMark.show(true);
     sidebarName.show(true);
   };
@@ -797,7 +757,7 @@ export function mountWorkbenchApp(
     if (directoryOnly) workspaceBrowser.render(Boolean(pluginArea.hidden));
     else renderSidebarFrame();
     directory.scrollTop = scrollTop;
-    findSidebarControl(leftAside, focused)?.focus({preventScroll:true});
+    (focused && leftAside.contains(focused) ? focused : findSidebarControl(leftAside, focused))?.focus({preventScroll:true});
   };
 
   const toggleInspector = (tab?: RightDockTab) => {
@@ -1742,7 +1702,7 @@ export function mountWorkbenchApp(
         modelScope = "session";
       }
       slots.setActiveSession(next.activeSessionId);
-      renderComposerPluginSlots();
+      showComposerSlots(slots.activeSessionId);
     }
     if (next.connected !== prevModel.connected) showConnection(next.connected);
     if (
@@ -1880,7 +1840,6 @@ export function mountWorkbenchApp(
     settingsDialog.rerender("appearance");
   });
 
-  const unsubComposerSlots = slots.subscribe("conversation.composer.toolbar", renderComposerPluginSlots);
   readPluginTabs();
   const unsubInspectorSlots = slots.subscribe("sidebar.right.tab", () => {
     readPluginTabs();
@@ -2037,7 +1996,7 @@ export function mountWorkbenchApp(
   renderComposerLabels();
   renderModelOptions();
   renderAttachments();
-  renderComposerPluginSlots();
+  showComposerSlots(slots.activeSessionId);
   renderErrorBanner();
   renderTranscript();
   sessionSurfacesView.sync();
@@ -2057,10 +2016,10 @@ export function mountWorkbenchApp(
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();
       readPane?.dispose();
-      unsubComposerSlots();
       unsubInspectorSlots();
       sessionSurfacesView.dispose();
-      clearComposerPluginSlots();
+      showComposerSlots(undefined);
+      showFooterSlots(undefined);
       sidebarMark.show(false);
       sidebarName.show(false);
       heroMark.show(false);

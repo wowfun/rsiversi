@@ -109,7 +109,8 @@ body,
   align-items: center;
 }
 
-.is-rail [data-action="open-settings"] { margin-top: auto; }
+.is-rail .rsi-sidebar-footer { align-items: center; padding: 0; border: 0; }
+[data-slot="sidebar.footer.action"]:not([hidden]) { display: grid; gap: 6px; }
 .rsi-pane-left button:has(.rsi-icon) {
   display: inline-flex;
   align-items: center;

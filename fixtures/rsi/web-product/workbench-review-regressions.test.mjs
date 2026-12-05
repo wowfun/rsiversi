@@ -1969,6 +1969,14 @@ async function checkBrandSlots(context, origin, locale) {
       const registrar = slots.forGeneration('brand@1', 'notebook');
       const seen = new Map();
       window.__brandMounts = seen;
+      registrar.register({id:'open-notebook', slot:'sidebar.footer.action', order:1, render(host, ctx) {
+        if (ctx.sessionId !== null) throw Error('Footer actions belong to the root');
+        const button = document.createElement('button');
+        button.textContent = ctx.props.wide ? name : 'N';
+        button.setAttribute('aria-label', name);
+        host.append(button);
+        seen.set('footer', ctx);
+      }});
       for (const [slot, label, size] of [
         ['sidebar.brand.name', name, undefined], ['sidebar.brand.mark', 'N', 24],
         ['conversation.hero.brand.mark', 'N', 34],
@@ -1981,6 +1989,20 @@ async function checkBrandSlots(context, origin, locale) {
       }
     }, name);
     assert.equal(await sidebar.locator('strong').innerText(), name);
+    const footer = sidebar.locator('[data-slot="sidebar.footer.action"]');
+    const footerButton = footer.getByRole('button', {name, exact:true});
+    await footerButton.focus();
+    const wideFooterButton = await footerButton.elementHandle();
+    const peer = await page.evaluate(() => {
+      const remove = window.__E2E__.app.slots.forGeneration('notes-peer@1', 'notes-peer').register({
+        id:'sync', slot:'sidebar.footer.action', order:0, render(host) { host.textContent = 'Sync'; },
+      });
+      const first = document.querySelector('[data-slot="sidebar.footer.action"]').firstElementChild.textContent;
+      remove();
+      return first;
+    });
+    assert.equal(peer, 'Sync');
+    assert(await wideFooterButton.evaluate(el => el.isConnected && el === document.activeElement));
     const shadow = await page.evaluate(() => {
       const slot = 'sidebar.brand.name';
       const previous = window.__brandMounts.get(slot);
@@ -1998,16 +2020,21 @@ async function checkBrandSlots(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
     const hero = page.locator('[data-slot="conversation.hero.brand.mark"]');
     assert.equal(await hero.innerText(), 'N');
+    assert(await wideFooterButton.evaluate(el => el.isConnected));
     assert(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.mark').isActionValid()));
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `brand-workbench-${locale}.png`)});
     }
     await sidebar.locator('[data-action="toggle-navigation"]').click();
     await page.mouse.move(500, 300);
+    assert.equal(await footerButton.innerText(), 'N');
+    assert.equal(await wideFooterButton.evaluate(el => el.isConnected), false);
+    assert.equal(await page.evaluate(() => window.__brandMounts.get('footer').props.wide), false);
     assert(await mark.evaluate(el => el.isConnected && Boolean(el.closest('button'))));
     assert.equal(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.name').isActionValid()), false);
     await page.setViewportSize({width:390, height:844});
     await sidebar.waitFor({state:'hidden'});
+    assert.equal(await page.evaluate(() => window.__brandMounts.get('footer').isActionValid()), false);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.mark').isActionValid()), false);
     await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('brand@1'));
     assert.equal(await hero.locator('img').getAttribute('src'), '/logo.svg');
