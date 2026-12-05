@@ -69,7 +69,7 @@ pub(crate) async fn read(
                 )
                 .await
                 .map_err(crate::files_error)?;
-            let data = hex::decode(page.bytes_hex).map_err(|_| Error::Protocol)?;
+            let data = page.bytes;
             if data.is_empty() || page.offset != offset || page.total != opened.length {
                 return Err(Error::Unavailable);
             }

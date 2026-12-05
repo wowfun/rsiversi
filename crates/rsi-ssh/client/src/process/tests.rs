@@ -87,7 +87,7 @@ async fn finite_file_read_uses_one_rpc_without_open_or_release_and_rejects_bad_r
                             page: ReadPage::File(FilePage {
                                 offset: 0,
                                 total: 2,
-                                bytes_hex: if malformed { "61" } else { "6162" }.into(),
+                                bytes: if malformed { b"a".as_slice() } else { b"ab" }.into(),
                             }),
                         },
                     })
@@ -115,7 +115,7 @@ async fn finite_file_read_uses_one_rpc_without_open_or_release_and_rejects_bad_r
             let ReadPage::File(page) = result.unwrap().page else {
                 panic!("file")
             };
-            assert_eq!(page.bytes_hex, "6162");
+            assert_eq!(page.bytes.as_ref(), b"ab");
             drop(files);
             assert!(
                 tokio::time::timeout(Duration::from_millis(20), incoming.next())

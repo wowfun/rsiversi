@@ -419,7 +419,7 @@ mod tests {
         let ReadPage::File(page) = third.await.unwrap().page else {
             panic!("expected file")
         };
-        assert_eq!(page.bytes_hex, "616263");
+        assert_eq!(page.bytes.as_ref(), b"abc");
     }
 
     #[cfg(any(unix, windows))]
@@ -470,8 +470,9 @@ mod tests {
             held.data
                 .read(0, 4, &CancellationToken::new())
                 .unwrap()
-                .bytes_hex,
-            "626f6479"
+                .bytes
+                .as_ref(),
+            b"body"
         );
         drop(held);
         assert_eq!(TOKENS.available_permits(), MAXIMUM_FILE_TOKENS - 1);

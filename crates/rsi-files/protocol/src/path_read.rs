@@ -211,7 +211,7 @@ pub(super) async fn read_body<F: crate::Files + ?Sized>(
         return Err(FilesError::Capacity);
     }
     if page.total <= MAXIMUM_FILE_PAGE_BYTES as u64 {
-        return hex::decode(page.bytes_hex).map_err(|_| FilesError::Invalid);
+        return Ok(page.bytes.into_vec());
     }
     let resolved = first.path.as_bytes();
     let split = resolved
@@ -273,7 +273,10 @@ async fn snapshot_body<F: crate::Files + ?Sized>(
                 cancellation.clone(),
             )
             .await?;
-        hex::decode_to_slice(page.bytes_hex, destination).map_err(|_| FilesError::Invalid)?;
+        if page.bytes.len() != destination.len() {
+            return Err(FilesError::Invalid);
+        }
+        destination.copy_from_slice(&page.bytes);
     }
     Ok(bytes)
 }
@@ -281,6 +284,39 @@ async fn snapshot_body<F: crate::Files + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_pages_decode_bounded_lowercase_hex_once_at_the_wire() {
+        for length in [0, 1, 7, 9, 256, 65535, 65536] {
+            let bytes = (0_u8..=255).cycle().take(length).collect();
+            let page = FilePage {
+                offset: 0,
+                total: length as u64,
+                bytes,
+            };
+            let wire = serde_json::to_value(&page).unwrap();
+            assert_eq!(wire["bytes_hex"], hex::encode(&page.bytes));
+            let restored: FilePage =
+                serde_json::from_slice(&serde_json::to_vec(&wire).unwrap()).unwrap();
+            assert_eq!(restored, page);
+            assert_eq!(restored.bytes.into_vec().capacity(), length);
+            assert_eq!(serde_json::from_value::<FilePage>(wire).unwrap(), page);
+        }
+        for invalid in [
+            "f",
+            "0F",
+            "zz",
+            "00 1",
+            &"00".repeat(MAXIMUM_FILE_PAGE_BYTES + 1),
+        ] {
+            assert!(
+                serde_json::from_value::<FilePage>(serde_json::json!({
+                    "offset": 0, "total": 1, "bytes_hex": invalid
+                }))
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn finite_read_boundary_rejects_invalid_requests_and_mismatched_replies() {
         let request = PathRead::new(
@@ -302,7 +338,7 @@ mod tests {
             page: ReadPage::File(FilePage {
                 offset: 1,
                 total: 4,
-                bytes_hex: "6162".into(),
+                bytes: b"ab".as_slice().into(),
             }),
         };
         valid
@@ -320,17 +356,12 @@ mod tests {
             FilePage {
                 offset: 0,
                 total: 4,
-                bytes_hex: "6162".into(),
+                bytes: b"ab".as_slice().into(),
             },
             FilePage {
                 offset: 1,
                 total: 4,
-                bytes_hex: "61".into(),
-            },
-            FilePage {
-                offset: 1,
-                total: 4,
-                bytes_hex: "zzzz".into(),
+                bytes: b"a".as_slice().into(),
             },
         ] {
             let mut page = valid.clone();

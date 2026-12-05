@@ -52,8 +52,10 @@ executable flag from the same opened regular-file metadata. Directories always
 report false. Permission changes invalidate the token just like content changes;
 consumers must not reopen a path on another machine to derive executable mode.
 It retains a root directory handle and a regular file or bounded directory
-snapshot. File pages are exact hex bytes, with byte offsets and the captured
-size; text decoding belongs to clients. Refresh means opening a new snapshot
+snapshot. File pages carry raw bytes in-process, with byte offsets and the
+captured size. JSON encodes each page once as lowercase hexadecimal in
+`bytes_hex`. Decoding admits at most 64 KiB and rejects malformed hex. Text
+decoding belongs to clients. Refresh means opening a new snapshot
 and releasing the previous token. A continuation rechecks the retained object
 and its current relative name from the original root. Metadata version changes
 (device/inode, type, size, mtime and ctime including nanoseconds) return `Changed`.

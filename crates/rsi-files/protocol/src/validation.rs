@@ -30,13 +30,7 @@ impl FilePage {
         }
         let count = usize::try_from((self.total - offset).min(maximum as u64))
             .map_err(|_| FilesError::Invalid)?;
-        if self.offset != offset
-            || self.bytes_hex.len() != count * 2
-            || !self
-                .bytes_hex
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        if self.offset != offset || self.bytes.len() != count {
             return Err(FilesError::Invalid);
         }
         Ok(())

@@ -189,7 +189,7 @@ impl Browser {
                     .read(opened.target, opened.file, offset, FILE_PAGE_BYTES)
                     .await
                     .map_err(action_error)?;
-                let bytes = crate::view::decode(&result.bytes_hex);
+                let bytes = result.bytes;
                 let next = offset + bytes.len() as u64;
                 page.locator = Some(file_locator(&page.path));
                 page.next_offset = next.to_string();

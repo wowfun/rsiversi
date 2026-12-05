@@ -255,7 +255,36 @@ pub struct FilePage {
     /// Captured total length.
     pub total: u64,
     /// Exact bytes, including invalid UTF-8 and terminal controls.
-    pub bytes_hex: String,
+    #[serde(rename = "bytes_hex", with = "page_bytes")]
+    pub bytes: Box<[u8]>,
+}
+
+mod page_bytes {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+    use std::borrow::Cow;
+
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&hex::encode(bytes))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Box<[u8]>, D::Error> {
+        #[derive(Deserialize)]
+        struct Hex<'a>(#[serde(borrow)] Cow<'a, str>);
+        let Hex(text) = Hex::deserialize(input)?;
+        if text.len() > 2 * super::MAXIMUM_FILE_PAGE_BYTES || !text.len().is_multiple_of(2) {
+            return Err(D::Error::custom("invalid file page byte length"));
+        }
+        let digit = |value| match value {
+            b'0'..=b'9' => Ok(value - b'0'),
+            b'a'..=b'f' => Ok(value - b'a' + 10),
+            _ => Err(D::Error::custom("invalid lowercase file page hex")),
+        };
+        let mut bytes = Vec::with_capacity(text.len() / 2);
+        for pair in text.as_bytes().chunks_exact(2) {
+            bytes.push(digit(pair[0])? << 4 | digit(pair[1])?);
+        }
+        Ok(bytes.into_boxed_slice())
+    }
 }
 /// One untrusted directory entry; symlinks and special files are not selectable.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

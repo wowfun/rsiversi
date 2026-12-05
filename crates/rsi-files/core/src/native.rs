@@ -343,7 +343,9 @@ impl Resource {
         Ok(FilePage {
             offset,
             total: self.version.length,
-            bytes_hex: hex::encode(self.read_bytes(offset, maximum, cancellation)?),
+            bytes: self
+                .read_bytes(offset, maximum, cancellation)?
+                .into_boxed_slice(),
         })
     }
     fn read_bytes(

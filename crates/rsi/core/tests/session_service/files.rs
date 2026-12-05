@@ -35,7 +35,7 @@ pub(super) async fn browse(
         .read(target.clone(), file.clone(), 1, 2)
         .await
         .unwrap();
-    assert_eq!(page.bytes_hex, "00ff");
+    assert_eq!(page.bytes.as_ref(), &[0x00, 0xff]);
     assert_eq!(page.total, 4);
     let directory = files
         .open(

@@ -540,7 +540,7 @@ impl Git {
                 )
                 .await
                 .map_err(|_| OmissionKind::Unreadable)?;
-            let chunk = hex::decode(page.bytes_hex).map_err(|_| OmissionKind::Unreadable)?;
+            let chunk = page.bytes;
             if page.total != opened.length
                 || page.offset != bytes.len() as u64
                 || chunk.is_empty()

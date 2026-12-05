@@ -85,7 +85,7 @@ async fn executable_metadata_and_bytes_share_the_open_version() {
         .read(binding.clone(), refreshed.token.clone(), 0, 64, cancel())
         .await
         .unwrap();
-    assert_eq!(hex::decode(page.bytes_hex).unwrap(), b"same bytes");
+    assert_eq!(page.bytes.as_ref(), b"same bytes");
     let mut directory = service
         .open(
             binding.clone(),
@@ -141,14 +141,7 @@ async fn exact_pages_preserve_non_utf8_controls_offsets_and_reject_wrong_kinds()
         )
         .await
         .unwrap();
-    assert_eq!(
-        [
-            hex::decode(first.bytes_hex).unwrap(),
-            hex::decode(second.bytes_hex).unwrap()
-        ]
-        .concat(),
-        bytes
-    );
+    assert_eq!([first.bytes, second.bytes].concat(), bytes);
     let end = service
         .read(
             binding.clone(),
@@ -159,7 +152,7 @@ async fn exact_pages_preserve_non_utf8_controls_offsets_and_reject_wrong_kinds()
         )
         .await
         .unwrap();
-    assert!(end.bytes_hex.is_empty());
+    assert!(end.bytes.is_empty());
     for (offset, maximum) in [(0, 0), (0, MAXIMUM_FILE_PAGE_BYTES + 1), (u64::MAX, 1)] {
         assert_eq!(
             service
@@ -210,8 +203,9 @@ async fn retained_root_does_not_follow_renamed_root_or_relative_symlink_replacem
             .read(binding.clone(), opened.token.clone(), 0, 100, cancel())
             .await
             .unwrap()
-            .bytes_hex,
-        hex::encode(b"inside")
+            .bytes
+            .as_ref(),
+        b"inside"
     );
     assert!(
         service
@@ -361,8 +355,9 @@ async fn directory_pages_preserve_raw_names_sort_without_following_links_and_bou
             .read(binding, raw.token, 0, 20, cancel())
             .await
             .unwrap()
-            .bytes_hex,
-        hex::encode("raw-name")
+            .bytes
+            .as_ref(),
+        b"raw-name"
     );
     service.close().await;
 }
@@ -409,8 +404,9 @@ async fn token_checks_caller_session_revision_root_and_provider_generation() {
             .read(binding, opened.token, 0, 1, cancel())
             .await
             .unwrap()
-            .bytes_hex,
-        "66"
+            .bytes
+            .as_ref(),
+        b"f"
     );
     service.close().await;
     other.close().await;
@@ -675,8 +671,9 @@ async fn native_non_utf8_filename_round_trips_without_lossy_path_resolution() {
             .read(binding, file.token, 0, 16, cancel())
             .await
             .unwrap()
-            .bytes_hex,
-        hex::encode("raw-name")
+            .bytes
+            .as_ref(),
+        b"raw-name"
     );
     service.close().await;
 }
@@ -709,8 +706,9 @@ async fn retiring_one_caller_releases_only_its_tokens_and_preserves_peer_reads()
             .read(two, second.token, 0, 4, cancel())
             .await
             .unwrap()
-            .bytes_hex,
-        hex::encode("body")
+            .bytes
+            .as_ref(),
+        b"body"
     );
     service.close().await;
 }

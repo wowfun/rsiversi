@@ -97,7 +97,7 @@ async fn finite_reads_resolve_on_host_without_tokens_and_observe_fresh_contents(
         let ReadPage::File(page) = result.page else {
             panic!("file")
         };
-        assert_eq!(hex::decode(page.bytes_hex).unwrap(), b"outside");
+        assert_eq!(page.bytes.as_ref(), b"outside");
     }
     std::fs::write(root.join("outside.txt"), b"changed").unwrap();
     let result = files
@@ -110,7 +110,7 @@ async fn finite_reads_resolve_on_host_without_tokens_and_observe_fresh_contents(
     let ReadPage::File(page) = result.page else {
         panic!("file")
     };
-    assert_eq!(hex::decode(page.bytes_hex).unwrap(), b"changed");
+    assert_eq!(page.bytes.as_ref(), b"changed");
     let result = files
         .read_path(
             request(&root, b".", FileKind::Directory),
@@ -169,7 +169,7 @@ async fn finite_read_follows_physical_parent_and_symlink_semantics_and_rejects_s
     let ReadPage::File(page) = result.page else {
         panic!("file")
     };
-    assert_eq!(hex::decode(page.bytes_hex).unwrap(), b"physical");
+    assert_eq!(page.bytes.as_ref(), b"physical");
     // Apple filesystems reject non-UTF-8 names during fixture creation.
     #[cfg(not(target_vendor = "apple"))]
     {

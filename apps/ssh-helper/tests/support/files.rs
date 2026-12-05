@@ -65,7 +65,7 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
         )
         .await
         .unwrap();
-    assert_eq!(hex::decode(page.bytes_hex).unwrap(), b"target\0bytes");
+    assert_eq!(page.bytes.as_ref(), b"target\0bytes");
     drop(view);
     let view = resource.view(&second).unwrap();
     assert_eq!(view.describe(&binding, &file.token).unwrap(), file);

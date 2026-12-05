@@ -496,7 +496,7 @@ async fn target_files_preserve_exact_bytes_names_versions_and_opaque_caller_bind
     ))
     .await
     .unwrap();
-    assert_eq!(page.bytes_hex, "00ff0d0a");
+    assert_eq!(page.bytes.as_ref(), &[0x00, 0xff, 0x0d, 0x0a]);
     let foreign = fixture.binding(FilesCaller::default());
     assert_eq!(
         files
@@ -604,7 +604,7 @@ async fn target_files_keep_the_opened_root_when_its_path_is_replaced_and_reject_
         )
         .await
         .unwrap();
-    assert_eq!(page.bytes_hex, "6f6c64");
+    assert_eq!(page.bytes.as_ref(), b"old");
     std::os::unix::fs::symlink(
         fixture.root.path().join("retained/file"),
         root.join("escape"),
@@ -702,7 +702,7 @@ async fn ssh_execution_lease_pins_all_capabilities_and_rechecks_revocation_witho
     let rsi_files_protocol::ReadPage::File(page) = page.page else {
         panic!("file")
     };
-    assert_eq!(page.bytes_hex, hex::encode(b"target"));
+    assert_eq!(page.bytes.as_ref(), b"target");
     let binding = fixture.binding(FilesCaller::default());
     let opened = files
         .open(
@@ -724,8 +724,8 @@ async fn ssh_execution_lease_pins_all_capabilities_and_rechecks_revocation_witho
             )
             .await
             .unwrap()
-            .bytes_hex,
-        "746172676574"
+            .bytes.as_ref(),
+        b"target"
     );
     assert_eq!(process.stdin().write(b"before\n").await.unwrap(), 7);
     assert_eq!(
@@ -842,8 +842,8 @@ async fn separate_execution_leases_cannot_read_or_release_each_others_file_token
             )
             .await
             .unwrap()
-            .bytes_hex,
-        "73636f706564"
+            .bytes.as_ref(),
+        b"scoped"
     );
     second.release(&binding, &b.token).unwrap();
     fixture.close().await;

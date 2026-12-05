@@ -608,7 +608,7 @@ async fn real_http_requires_authentication_before_session_binding_and_reads_sele
         .read(harness.target(), file.clone(), 4, 6)
         .await
         .unwrap();
-    assert_eq!(page.bytes_hex, hex::encode(b"o\0\xffwor"));
+    assert_eq!(page.bytes.as_ref(), b"o\0\xffwor");
     let mut wrong = file.clone();
     wrong.path = RelativePath::new(b"sub").unwrap();
     assert_eq!(
@@ -826,8 +826,8 @@ async fn fresh_file_requests_recheck_use_and_reject_replacement_provider_without
             .read(harness.target(), file.clone(), 0, 5)
             .await
             .unwrap()
-            .bytes_hex,
-        hex::encode("hello")
+            .bytes.as_ref(),
+        b"hello"
     );
     *harness.resolver.provider.lock().unwrap() =
         metadata::provider_with_files(ExecutionLocation::Local, harness.reader.clone(), 0);

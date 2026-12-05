@@ -121,11 +121,11 @@ impl Browser {
                 .map_err(action_error)?;
             if page.offset != bytes.len() as u64
                 || page.total != file.length
-                || page.bytes_hex.is_empty()
+                || page.bytes.is_empty()
             {
                 return Err(UiError::Invalid("Invalid preview page".into()));
             }
-            bytes.extend(view::decode(&page.bytes_hex));
+            bytes.extend(page.bytes);
         }
         Ok(bytes)
     }
@@ -404,7 +404,7 @@ impl Browser {
                     )
                     .await
                     .map_err(action_error)?;
-                Ok(view::decode(&page.bytes_hex))
+                Ok(page.bytes.into_vec())
             }
         };
         tokio::select! {biased;()=self.stop.cancelled()=>Err(UiError::Retired),()=target.cancelled()=>Err(UiError::Retired),()=target.view_closed()=>Err(UiError::Retired),result=work=>result}

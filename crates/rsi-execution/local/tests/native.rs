@@ -353,7 +353,7 @@ async fn native_batch_and_files_use_the_fixed_directory_environment_without_reta
         )
         .await
         .unwrap();
-    assert_eq!(page.bytes_hex, "66696c652d70726f6f66");
+    assert_eq!(page.bytes.as_ref(), b"file-proof");
     fixture.gate.revoked.store(true, Ordering::SeqCst);
     assert!(
         files

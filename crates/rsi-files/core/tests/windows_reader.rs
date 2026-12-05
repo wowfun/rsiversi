@@ -32,7 +32,7 @@ async fn native_windows_reader_pages_unicode_and_refuses_changed_identity() {
         .read(scope.clone(), file.token.clone(), 2, 3, token.clone())
         .await
         .unwrap();
-    assert_eq!(first.bytes_hex, "636465");
+    assert_eq!(first.bytes.as_ref(), b"cde");
     assert_eq!(first.total, 10);
     fs::rename(root.join("中文.txt"), root.join("original.txt")).unwrap();
     fs::write(root.join("中文.txt"), "abcdefghij").unwrap();

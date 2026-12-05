@@ -141,7 +141,7 @@ pub(crate) fn file(revision: u64, file: &OpenedFile, page: &FilePage, hex: bool)
     view.elements
         .splice(..0, [path_label(file), exact_path(file)]);
     view.title = "Workspace file".into();
-    let bytes = decode(&page.bytes_hex);
+    let bytes = &page.bytes;
     let end = page.offset + bytes.len() as u64;
     view.elements.push(UiElement::Field {
         label: "Bytes".into(),
@@ -149,9 +149,9 @@ pub(crate) fn file(revision: u64, file: &OpenedFile, page: &FilePage, hex: bool)
     });
     view.elements.push(UiElement::Code {
         text: if hex {
-            rsi_conversation::hex_window(&bytes, page.offset).expect("bounded Files page")
+            rsi_conversation::hex_window(bytes, page.offset).expect("bounded Files page")
         } else {
-            rsi_tools_protocol::safe_tool_text(&bytes)
+            rsi_tools_protocol::safe_tool_text(bytes)
         },
     });
     view.elements.push(button(
@@ -245,24 +245,9 @@ pub(crate) fn directory(revision: u64, file: &OpenedFile, page: DirectoryPage) -
         .push(button(revision, "Release snapshot", Operation::Release));
     view
 }
-pub(crate) fn decode(hex: &str) -> Vec<u8> {
-    let mut bytes = vec![0; hex.len() / 2];
-    hex::decode_to_slice(hex, &mut bytes).expect("validated Session Files page hexadecimal");
-    bytes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn decoded_source_windows_fit_their_retained_allocation_reservation() {
-        for length in [0, 1, 7, 9, 459, 65535, 65536] {
-            let bytes = decode(&"ab".repeat(length));
-            assert_eq!(bytes, vec![0xab; length]);
-            assert_eq!(bytes.capacity(), length, "source window {length}");
-        }
-    }
-
     #[test]
     fn full_path_and_raw_byte_pages_fit_the_shared_view_and_action_limits() {
         let mut bytes = vec![1; rsi_files_protocol::MAXIMUM_FILE_PATH_BYTES];
@@ -280,7 +265,7 @@ mod tests {
         let page = FilePage {
             offset: 0,
             total: opened.length,
-            bytes_hex: "ff".repeat(FILE_PAGE_BYTES),
+            bytes: vec![0xff; FILE_PAGE_BYTES].into_boxed_slice(),
         };
         for hex in [false, true] {
             let view = file(u64::MAX, &opened, &page, hex);
@@ -300,7 +285,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(decode("00ff1b"), [0, 255, 27]);
         let value = serde_json::to_value(Operation::Page {
             offset: u64::MAX,
             hex: true,

@@ -165,12 +165,11 @@ fn file_result(
     relative: &ReadPath,
     page: &rsi_files_protocol::FilePage,
 ) -> rsi_tools_protocol::Result<ToolResult> {
-    let bytes = hex::decode(&page.bytes_hex)
-        .map_err(|_| ToolError::Execution("invalid trusted Files byte page".into()))?;
-    let text = safe_tool_text(&bytes);
+    let bytes = page.bytes.as_ref();
+    let text = safe_tool_text(bytes);
     let changed = text.as_bytes() != bytes;
     let next = page.offset + bytes.len() as u64;
-    let value = json!({"path_hex":relative,"offset":page.offset,"total":page.total,"next_offset":next,"has_more":next < page.total,"text":text,"text_changed":changed,"bytes_hex":page.bytes_hex});
+    let bytes_hex = hex::encode(bytes);
     let mut display = format!(
         "File {:?}, bytes {}..{next}/{} (fresh snapshot)\n{text}",
         safe_tool_text(relative.as_bytes()),
@@ -179,8 +178,9 @@ fn file_result(
     );
     if changed {
         display.push_str("\nExact bytes (hex): ");
-        display.push_str(&page.bytes_hex);
+        display.push_str(&bytes_hex);
     }
+    let value = json!({"path_hex":relative,"offset":page.offset,"total":page.total,"next_offset":next,"has_more":next < page.total,"text":text,"text_changed":changed,"bytes_hex":bytes_hex});
     ToolResult::new(value, vec![ToolContent::Text { text: display }], false)
 }
 

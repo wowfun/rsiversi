@@ -6680,7 +6680,6 @@ name = "rsi-files"
 version = "0.0.1"
 dependencies = [
  "async-trait",
- "hex",
  "rsi-files-native-fs",
  "rsi-files-protocol",
  "rsi-meta",
@@ -6933,7 +6932,6 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
- "hex",
  "rsi-agent-turn-protocol",
  "rsi-api-protocol",
  "rsi-execution",

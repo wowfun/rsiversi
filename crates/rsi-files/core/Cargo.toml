@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 async-trait.workspace = true
-hex.workspace = true
 rsi-files-protocol = { path = "../protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 tokio.workspace = true

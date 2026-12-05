@@ -763,9 +763,7 @@ async fn scan_single_file(
             Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
             Err(_) => return Ok(false),
         };
-        let Ok(chunk) = hex::decode(&page.bytes_hex) else {
-            return Ok(false);
-        };
+        let chunk = page.bytes;
         if chunk.is_empty() {
             break;
         }

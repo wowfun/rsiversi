@@ -21,7 +21,6 @@ serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 url.workspace = true
-hex.workspace = true
 thiserror.workspace = true
 [dev-dependencies]
 rsi-process-local = { path = "../../rsi-process/local" }
