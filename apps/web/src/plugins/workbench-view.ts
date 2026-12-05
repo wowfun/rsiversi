@@ -562,7 +562,8 @@ export function mountWorkbenchApp(
     mainArea.hidden = false;
     heroMark.show(mainArea.classList.contains("rsi-new-conversation"));
     shell.classList.remove("is-managing-plugins");
-    renderLeftSidebar();
+    panels.plugins.removeAttribute("aria-current");
+    workspaceBrowser.updateSelection();
     const opener = leftAside.querySelector<HTMLButtonElement>('[data-action="open-plugins"]');
     if (focus) (leftAside.hidden ? promptInput : opener ?? promptInput).focus();
   }
@@ -576,8 +577,9 @@ export function mountWorkbenchApp(
     heroMark.show(false);
     pluginArea.hidden = false;
     shell.classList.add("is-managing-plugins");
+    panels.plugins.setAttribute("aria-current", "page");
+    workspaceBrowser.updateSelection();
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-    else renderLeftSidebar();
     disposePlugins = mountPluginWorkspace(pluginArea, controller, () => showConversation(true));
   }
   function startSession() {
@@ -627,7 +629,7 @@ export function mountWorkbenchApp(
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, () => {
     showConversation();
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-  }, archive);
+  }, archive, () => Boolean(pluginArea.hidden));
   const panels = sidebarPanels(doc, openPlugins, () => {
     showConversation();
     dock.selectRightTab({kind: "builtin", tab: "tasks"});
@@ -703,8 +705,6 @@ export function mountWorkbenchApp(
     newBtn.title = newSession;
     newBtn.setAttribute("aria-label", newSession);
 
-    if (pluginArea.hidden) panels.plugins.removeAttribute("aria-current");
-    else panels.plugins.setAttribute("aria-current", "page");
     settingsBtn.title = t("nav.settings");
     settingsBtn.setAttribute("aria-label", settingsBtn.title);
     settingsLabel.data = rail ? "" : settingsBtn.title;
@@ -751,7 +751,7 @@ export function mountWorkbenchApp(
     heading.className = "rsi-section-label";
     heading.textContent = t("nav.workspaceList");
     workspaceActions.append(heading, searchBtn, addWorkspace);
-    workspaceBrowser.render(Boolean(pluginArea.hidden));
+    workspaceBrowser.render();
     const sessionContainer = workspaceBrowser.root;
 
     logoutBtn.textContent = t("nav.disconnect");
@@ -769,7 +769,7 @@ export function mountWorkbenchApp(
     const region = directoryOnly ? directory : leftAside;
     const scrollTop = directory.scrollTop;
     const focused = doc.activeElement instanceof HTMLElement && region.contains(doc.activeElement) ? doc.activeElement : null;
-    if (directoryOnly) workspaceBrowser.render(Boolean(pluginArea.hidden));
+    if (directoryOnly) workspaceBrowser.render();
     else renderSidebarFrame();
     directory.scrollTop = scrollTop;
     (focused && leftAside.contains(focused) ? focused : findSidebarControl(leftAside, focused))?.focus({preventScroll:true});

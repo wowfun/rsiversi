@@ -144,6 +144,11 @@ try {
     const action = sidebar.getByRole('button', {name:title, exact:true});
     const expandedLabel = await action.innerText();
     assert.equal(expandedLabel, title);
+    const footer = await action.evaluateHandle(button => button.closest('.rsi-sidebar-footer'));
+    await sidebar.locator('[data-action="open-plugins"]').click();
+    await page.locator('[data-action="close-plugins"]').click();
+    assert(await footer.evaluate(el => el.isConnected), 'switching panels detached the installed footer');
+    await footer.dispose();
     await action.focus();
     await page.keyboard.press('Enter');
     assert.equal(await action.getAttribute('aria-expanded'), 'true');

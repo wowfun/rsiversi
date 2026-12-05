@@ -32,6 +32,9 @@ and the shortcut dialog use the same theme-dependent dimming.
 New Session centers its icon and label in the expanded sidebar. Hover or
 keyboard focus shows its current shortcut. The rail keeps the named icon
 button and the same accessible keyboard shortcut.
+Opening Plugins or returning to the conversation changes the current navigation
+row in place. While the sidebar stays open, its workspace rows and mounted
+plugin controls retain their DOM state across that switch.
 Plugins stays in the sidebar. Scheduled reminders can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
 hidden launcher restores its sidebar button and keyboard focus. Unpinning

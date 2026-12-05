@@ -2439,9 +2439,13 @@ async function checkPlugins(page, locale, compact) {
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     const profileReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('profile-leaves/catalog')).length);
     const reads = await profileReads();
+    const navigation = compact ? null : await page.locator('.rsi-pane-left').evaluateHandle(el => [
+      el.querySelector('[data-action="search-history"]'), ...el.querySelectorAll('[data-action="select-workspace"]'),
+    ]);
     await opener.click();
     const main = page.getByRole('main', {name: locale === 'en' ? 'Plugins' : '插件', exact:true});
     await main.waitFor();
+    if (navigation) assert(await navigation.evaluate(rows => rows.length > 1 && rows.every(row => row?.isConnected)));
     assert(await main.getByRole('tab').evaluateAll(tabs =>
       tabs.every(tab => document.getElementById(tab.getAttribute('aria-controls'))?.getAttribute('aria-labelledby') === tab.id)));
     assert.equal(await page.locator('.rsi-session-item.is-active').count(), 0);
@@ -2503,6 +2507,10 @@ async function checkPlugins(page, locale, compact) {
     await page.locator('[data-action="close-plugins"]').click();
     assert.equal(await prompt.inputValue(), 'Draft still on this page');
     assert.equal(await (compact ? prompt : opener).evaluate(el => document.activeElement === el), true);
+    if (navigation) {
+      assert(await navigation.evaluate(rows => rows[0].isConnected));
+      await navigation.dispose();
+    }
     await prompt.fill(previousDraft);
 }
 

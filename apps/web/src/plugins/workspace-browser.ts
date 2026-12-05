@@ -24,7 +24,8 @@ export function findSidebarControl(root: HTMLElement, control: HTMLElement | nul
   return selector ? root.querySelector<HTMLElement>(selector) : null;
 }
 
-export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void, archive: (target: ConversationLabel) => void) {
+export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void,
+  archive: (target: ConversationLabel) => void, conversationVisible: () => boolean) {
   const root = doc.createElement("nav");
   root.className = "rsi-session-scroll";
   // An absent group follows the current workspace and pins. Zero folds the group.
@@ -41,7 +42,21 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return el;
   }
 
-  function render(conversationVisible: boolean) {
+  function markCurrent(row: HTMLElement) {
+    const visible = conversationVisible();
+    if (visible) row.setAttribute("aria-current", "page");
+    else row.removeAttribute("aria-current");
+    if (row.dataset.sessionId) row.classList.toggle("is-active", visible);
+  }
+
+  function updateSelection() {
+    const {activeSessionId, activeWorkspaceId} = controller.store.getSnapshot();
+    const row = activeSessionId ? root.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(activeSessionId)}"]`)
+      : activeWorkspaceId && root.querySelector<HTMLElement>(`[data-action="workspace-draft"][data-workspace-id="${CSS.escape(activeWorkspaceId)}"]`);
+    if (row) markCurrent(row);
+  }
+
+  function render() {
     const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeHeaderKey, activeSummary,
       recentNext, recentError, canArchive} = controller.store.getSnapshot();
     root.setAttribute("aria-label", t("nav.workspaceList"));
@@ -144,7 +159,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           const draft = button("workspace-draft", t("empty.heading"));
           draft.dataset.workspaceId = key;
           draft.className = "rsi-workspace-draft";
-          if (conversationVisible && key === activeWorkspaceId && !activeSessionId) draft.setAttribute("aria-current", "page");
+          if (key === activeWorkspaceId && !activeSessionId) markCurrent(draft);
           draft.onclick = () => { navigate(); controller.selectWorkspace(key, "blank"); };
           addRow(draft);
         }
@@ -155,10 +170,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           row.dataset.sessionId = item.sessionId;
           row.title = item.title ?? item.sessionId;
           if (item.title === null) row.setAttribute("aria-description", item.sessionId);
-          if (conversationVisible && item.sessionId === activeSessionId) {
-            row.classList.add("is-active");
-            row.setAttribute("aria-current", "page");
-          }
+          if (item.sessionId === activeSessionId) markCurrent(row);
           const title = doc.createElement("span");
           title.className = "rsi-session-title";
           title.textContent = conversationTitle(item.title, item.draftKind);
@@ -269,5 +281,5 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       root.append(more);
     }
   }
-  return {root, render};
+  return {root, render, updateSelection};
 }
