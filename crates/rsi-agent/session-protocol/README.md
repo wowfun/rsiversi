@@ -560,7 +560,9 @@ Custom deserialization revalidates nested protocol values, exact format,
 identifiers, paths, diagnostics, Fact size, and sequence rules. Older formats
 are rejected; this pre-release contract has no migration or compatibility
 reader. A constructed immutable `SessionFact` retains its exact compact-JSON
-length. In-process consumers use that length for accounting and check sequence
+length. Model and manual-compaction settlements use the same measured body
+length for their 32 MiB limit and their enclosing Fact. In-process consumers
+use the Fact length for accounting and check sequence
 and aggregate bounds in the context of the destination page or batch.
 
 The protocol also owns the canonical rolling SHA-256 chain over serialized

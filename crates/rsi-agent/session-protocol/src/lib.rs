@@ -2756,11 +2756,12 @@ pub enum SessionFactBody {
 impl SessionFactBody {
     /// Revalidates all bounded semantic fields.
     pub fn validate(&self) -> Result<()> {
-        self.validate_at(None)
+        self.validate_at(None).map(|_| ())
     }
 
+    /// Returns the measured body length for variants with a separate wire ceiling.
     #[allow(clippy::too_many_lines)] // One exhaustive owning boundary for each semantic Fact variant.
-    fn validate_at(&self, seq: Option<u64>) -> Result<()> {
+    fn validate_at(&self, seq: Option<u64>) -> Result<Option<usize>> {
         match self {
             Self::TurnAccepted {
                 text,
@@ -2881,15 +2882,7 @@ impl SessionFactBody {
                             "manual compaction cannot schedule automatic retry".into(),
                         ));
                     }
-                    let actual = bounded_compact_json_len(self, MAXIMUM_MODEL_ATTEMPT_BYTES)?;
-                    if actual > MAXIMUM_MODEL_ATTEMPT_BYTES {
-                        return Err(SessionError::TooLarge {
-                            kind: "model attempt",
-                            maximum: MAXIMUM_MODEL_ATTEMPT_BYTES,
-                            actual,
-                        });
-                    }
-                    Ok(())
+                    return bounded_compact_json_len(self, MAXIMUM_MODEL_ATTEMPT_BYTES).map(Some);
                 }
             },
             Self::ModelIntent {
@@ -2965,15 +2958,7 @@ impl SessionFactBody {
                         "scheduled retry must start a distinct model effect".into(),
                     ));
                 }
-                let actual = bounded_compact_json_len(self, MAXIMUM_MODEL_ATTEMPT_BYTES)?;
-                if actual > MAXIMUM_MODEL_ATTEMPT_BYTES {
-                    return Err(SessionError::TooLarge {
-                        kind: "model attempt",
-                        maximum: MAXIMUM_MODEL_ATTEMPT_BYTES,
-                        actual,
-                    });
-                }
-                Ok(())
+                return bounded_compact_json_len(self, MAXIMUM_MODEL_ATTEMPT_BYTES).map(Some);
             }
             Self::ToolIntent {
                 identity,
@@ -3045,7 +3030,8 @@ impl SessionFactBody {
                 }
                 Ok(())
             }
-        }
+        }?;
+        Ok(None)
     }
 
     /// Returns the turn identity affected by this Fact.
@@ -3279,14 +3265,22 @@ impl SessionFact {
                 "Fact sequence and timestamp must be nonzero".into(),
             ));
         }
-        body.validate_at(Some(seq))?;
+        let measured_body = body.validate_at(Some(seq))?;
         let mut fact = Self {
             seq,
             timestamp_ms,
             body,
             encoded_len: 0,
         };
-        let encoded_len = compact_json_len(&fact)?;
+        let encoded_len = match measured_body {
+            // Flattening keeps both body braces and adds these two fields before its tag.
+            Some(bytes) => {
+                bytes
+                    + br#""seq":,"timestamp_ms":,"#.len()
+                    + (seq.ilog10() + timestamp_ms.ilog10() + 2) as usize
+            }
+            None => compact_json_len(&fact)?,
+        };
         if encoded_len > MAXIMUM_SESSION_FACT_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "session Fact",
