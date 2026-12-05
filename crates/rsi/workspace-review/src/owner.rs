@@ -1,5 +1,5 @@
 use crate::{
-    git::{Capture, Comparison, Git, Scratch},
+    git::{Capture, Comparison, Git, Scratch, record_omission},
     scratch_root::Root,
 };
 use async_trait::async_trait;
@@ -111,14 +111,6 @@ impl ExecutionObserver for Observer {
         let interval = self.0.admit(start).map_err(|error| error.to_string())?;
         Ok(Arc::new(interval))
     }
-}
-fn omission(rows: &mut Vec<Omission>, kind: OmissionKind, count: u32) {
-    if let Some(row) = rows.iter_mut().find(|row| row.kind == kind) {
-        row.count = row.count.saturating_add(count);
-    } else {
-        rows.push(Omission { kind, count });
-    }
-    rows.sort_by_key(|row| row.kind);
 }
 impl WorkspaceReview {
     pub(super) fn open(
@@ -434,20 +426,20 @@ impl Interval {
             return;
         }
         if self.recovered {
-            omission(
+            record_omission(
                 &mut inner.omissions,
                 OmissionKind::RecoveredWithoutBaseline,
                 1,
             );
         }
         let Ok(_permit) = self.capture_permit(stop).await else {
-            omission(&mut inner.omissions, OmissionKind::Deadline, 1);
+            record_omission(&mut inner.omissions, OmissionKind::Deadline, 1);
             return;
         };
         let mut scratch = self.owner.git.scratch();
         match self.capture(&mut scratch, stop).await {
             Ok(before) => inner.before = Some((scratch, before)),
-            Err(reason) => omission(&mut inner.omissions, reason, 1),
+            Err(reason) => record_omission(&mut inner.omissions, reason, 1),
         }
     }
     async fn capture(
@@ -483,22 +475,22 @@ impl Interval {
             }
         }
         if !evidence.begin_completed {
-            omission(&mut inner.omissions, OmissionKind::MissingBaseline, 1);
+            record_omission(&mut inner.omissions, OmissionKind::MissingBaseline, 1);
         }
         if evidence.controlled_work != ControlledWorkStatus::Settled {
-            omission(&mut inner.omissions, OmissionKind::Unsettled, 1);
+            record_omission(&mut inner.omissions, OmissionKind::Unsettled, 1);
         }
         let mut ready = None;
         if let Some((mut scratch, before)) = inner.before.take() {
             for row in &before.omissions {
-                omission(&mut inner.omissions, row.kind, row.count);
+                record_omission(&mut inner.omissions, row.kind, row.count);
             }
             if evidence.begin_completed && before.can_compare() {
                 if let Ok(_permit) = self.capture_permit(stop).await {
                     let comparison = async {
                         let after = self.capture(&mut scratch, stop).await?;
                         for row in &after.omissions {
-                            omission(&mut inner.omissions, row.kind, row.count);
+                            record_omission(&mut inner.omissions, row.kind, row.count);
                         }
                         self.owner
                             .git
@@ -515,14 +507,14 @@ impl Interval {
                             }));
                         }
                         Ok(_) => {}
-                        Err(reason) => omission(&mut inner.omissions, reason, 1),
+                        Err(reason) => record_omission(&mut inner.omissions, reason, 1),
                     }
                 } else {
-                    omission(&mut inner.omissions, OmissionKind::Deadline, 1);
+                    record_omission(&mut inner.omissions, OmissionKind::Deadline, 1);
                 }
             }
         } else {
-            omission(&mut inner.omissions, OmissionKind::MissingBaseline, 1);
+            record_omission(&mut inner.omissions, OmissionKind::MissingBaseline, 1);
         }
         let Some(changes) = ready else {
             self.owner

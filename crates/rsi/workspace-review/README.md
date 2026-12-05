@@ -77,7 +77,10 @@ Comparison uses the captured object ID and file mode for each path known at
 both ends. Omissions accompany partial comparisons that found changes.
 
 Capture imports validated in-memory file bytes with Git fast-import in batches
-of at most 64 files and 8 MiB of original bytes. Private blob marks never name
+of at most 64 files and 8 MiB of original bytes. Each validated file goes directly
+into the pending Git input. While Git runs, the capture keeps the path and mode
+needed to associate each returned object ID with its file. A failed batch counts
+every excluded file under its omission reason. Private blob marks never name
 worktree paths or refs; no user filters or index writes are involved. Repository
 ignore files apply to listing; ambient global Git configuration is intentionally
 excluded from the fixed execution environment.

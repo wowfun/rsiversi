@@ -103,26 +103,46 @@ pub(super) struct Capture {
     listed_complete: bool,
     pub omissions: Vec<Omission>,
 }
+pub(super) fn record_omission(rows: &mut Vec<Omission>, kind: OmissionKind, count: u32) {
+    match rows.binary_search_by_key(&kind, |row| row.kind) {
+        Ok(index) => rows[index].count = rows[index].count.saturating_add(count),
+        Err(index) => rows.insert(index, Omission { kind, count }),
+    }
+}
+
 impl Capture {
     pub(super) fn can_compare(&self) -> bool {
         self.listed_complete || !self.files.is_empty()
     }
 
     fn omit(&mut self, reason: OmissionKind) {
-        if let Some(row) = self.omissions.iter_mut().find(|row| row.kind == reason) {
-            row.count = row.count.saturating_add(1);
-        } else {
-            self.omissions.push(Omission {
-                kind: reason,
-                count: 1,
-            });
-        }
-        self.omissions.sort_by_key(|row| row.kind);
+        record_omission(&mut self.omissions, reason, 1);
     }
     fn known(&self, path: &str) -> bool {
         !self.excluded.contains(path) && (self.listed_complete || self.files.contains_key(path))
     }
 }
+#[derive(Default)]
+struct ImportBatch {
+    input: Vec<u8>,
+    files: Vec<(String, u32)>,
+}
+
+impl ImportBatch {
+    fn push(&mut self, path: String, data: &[u8], mode: u32) {
+        use std::io::Write as _;
+        self.files.push((path, mode));
+        let mark = self.files.len();
+        writeln!(self.input, "blob\nmark :{mark}\ndata {}", data.len()).expect("Vec write");
+        self.input.extend_from_slice(data);
+        writeln!(self.input, "\nget-mark :{mark}").expect("Vec write");
+    }
+
+    fn full(&self) -> bool {
+        self.files.len() >= 64 || self.input.len() >= FILE_BYTES
+    }
+}
+
 struct Terminate(ManagedProcess);
 impl Drop for Terminate {
     fn drop(&mut self) {
@@ -394,8 +414,7 @@ impl Git {
         let binding = FilesBinding::new(caller, "workspace-review", "1", workspace.to_owned())
             .expect("trusted canonical workspace");
         let mut bytes = 0;
-        let mut batch = Vec::new();
-        let mut batch_bytes = 0;
+        let mut batch = ImportBatch::default();
         for path in names {
             if stop.is_cancelled() {
                 capture.listed_complete = false;
@@ -448,22 +467,19 @@ impl Git {
             .await;
             let _ = files.release(&binding, &opened.token);
             match result {
-                Ok((data, mode)) => {
-                    batch_bytes += data.len();
-                    batch.push((path, data, mode));
-                    if batch.len() >= 64 || batch_bytes >= 4 * 1024 * 1024 {
-                        self.import(scratch, &mut capture, std::mem::take(&mut batch), stop)
-                            .await;
-                        batch_bytes = 0;
-                    }
-                }
+                Ok((data, mode)) => batch.push(path, &data, mode),
                 Err(reason) => {
                     capture.excluded.insert(path);
                     capture.omit(reason);
+                    continue;
                 }
             }
+            if batch.full() {
+                self.import(scratch, &mut capture, std::mem::take(&mut batch), stop)
+                    .await;
+            }
         }
-        if !batch.is_empty() {
+        if !batch.files.is_empty() {
             self.import(scratch, &mut capture, batch, stop).await;
         }
         Ok(capture)
@@ -472,24 +488,16 @@ impl Git {
         &self,
         scratch: &Scratch,
         capture: &mut Capture,
-        batch: Vec<(String, Vec<u8>, u32)>,
+        mut batch: ImportBatch,
         stop: &CancellationToken,
     ) {
-        use std::io::Write as _;
-        let mut input = Vec::new();
-        for (index, (_, data, _)) in batch.iter().enumerate() {
-            let mark = index + 1;
-            writeln!(input, "blob\nmark :{mark}\ndata {}", data.len()).expect("Vec write");
-            input.extend_from_slice(data);
-            writeln!(input, "\nget-mark :{mark}").expect("Vec write");
-        }
-        input.extend_from_slice(b"done\n");
+        batch.input.extend_from_slice(b"done\n");
         let result = self
             .run(
                 scratch.path(),
                 Some(scratch.path()),
                 &["fast-import", "--quiet", "--done"],
-                input,
+                batch.input,
                 stop,
             )
             .await
@@ -499,22 +507,23 @@ impl Git {
                     .filter(|line| !line.is_empty())
                     .map(object_id)
                     .collect::<Result<Vec<_>>>()?;
-                if ids.len() != batch.len() {
+                if ids.len() != batch.files.len() {
                     return Err(OmissionKind::Git);
                 }
                 Ok(ids)
             });
         match result {
             Ok(ids) => {
-                for ((path, _, mode), oid) in batch.into_iter().zip(ids) {
+                for ((path, mode), oid) in batch.files.into_iter().zip(ids) {
                     capture.files.insert(path, (oid, mode));
                 }
             }
             Err(reason) => {
-                for (path, _, _) in batch {
-                    capture.excluded.insert(path);
-                    capture.omit(reason);
-                }
+                let count = u32::try_from(batch.files.len()).expect("at most 64 files per import");
+                record_omission(&mut capture.omissions, reason, count);
+                capture
+                    .excluded
+                    .extend(batch.files.into_iter().map(|(path, _)| path));
             }
         }
     }
@@ -800,6 +809,70 @@ fn arguments(args: &[&str]) -> Vec<String> {
     .collect();
     arguments.extend(args.iter().map(|s| (*s).to_owned()));
     arguments
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn import_uses_byte_lengths_and_keeps_only_names_and_modes_with_the_marks() {
+        let mut batch = ImportBatch::default();
+        batch.push("path with spaces".into(), "界\n".as_bytes(), 0o100_755);
+        batch.push("empty".into(), b"", 0o100_644);
+        assert_eq!(
+            batch.input,
+            "blob\nmark :1\ndata 4\n界\n\nget-mark :1\nblob\nmark :2\ndata 0\n\nget-mark :2\n"
+                .as_bytes()
+        );
+        assert_eq!(
+            batch.files,
+            [
+                ("path with spaces".into(), 0o100_755),
+                ("empty".into(), 0o100_644)
+            ]
+        );
+        assert!(!batch.full());
+        for _ in 2..64 {
+            batch.push("tiny".into(), b"x", 0o100_644);
+        }
+        assert!(batch.full());
+        let mut large = ImportBatch::default();
+        large.push("large".into(), &vec![b'x'; FILE_BYTES], 0o100_644);
+        assert!(large.full());
+    }
+
+    #[test]
+    fn omission_counts_merge_in_kind_order_and_saturate() {
+        use OmissionKind::{Binary, Deadline, Git};
+        let mut rows = Vec::new();
+        for (kind, count) in [
+            (Git, 12),
+            (Deadline, 1),
+            (Binary, u32::MAX),
+            (Git, 52),
+            (Binary, 1),
+        ] {
+            record_omission(&mut rows, kind, count);
+        }
+        assert_eq!(
+            rows,
+            [
+                Omission {
+                    kind: Deadline,
+                    count: 1
+                },
+                Omission {
+                    kind: Binary,
+                    count: u32::MAX
+                },
+                Omission {
+                    kind: Git,
+                    count: 64
+                },
+            ]
+        );
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
