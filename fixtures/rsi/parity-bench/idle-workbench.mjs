@@ -1,7 +1,10 @@
 /** Open the first-use workbench with its workspace restored in the current browser context. */
 export async function openIdleWorkbench(page, url, native, firstVisit) {
   await page.goto(url, {waitUntil:'domcontentloaded'})
-    .catch(() => { throw Error('Shell navigation failed'); });
+    .catch(error => {
+      const reason = error.name === 'TimeoutError' ? 'timeout' : /net::ERR_[A-Z0-9_]+/.exec(error.message)?.[0] ?? 'request failed';
+      throw Error(`Shell navigation failed (${reason})`);
+    });
   if (!native) {
     if (firstVisit) await page.getByRole('button', {name:/^(Continue|继续)$/}).click();
     await page.getByRole('heading', {name:/^(Get started|开始使用|开始设置)$/}).waitFor();

@@ -89,8 +89,8 @@ try {
             views.push({ id, locale, language, viewport, density, theme, masks, dialogs, workspace });
           }
         } catch (error) {
-          await page.screenshot({ path: join(output, name + '-failure.png') });
-          throw Error(`${product} ${name}: ${error.message}`);
+          await page.screenshot({ path: join(output, name + '-failure.png'), timeout: 5000 }).catch(() => {});
+          throw Error(`${product} ${name} (Host: ${shell.child.exitCode ?? shell.child.signalCode ?? 'running'}): ${error.message}`);
         } finally {
           await context.close();
         }

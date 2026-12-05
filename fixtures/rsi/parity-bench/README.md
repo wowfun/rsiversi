@@ -7,7 +7,8 @@ checks the reference checkout revision and uses its built client plugin. Set
 Use `--output FILE` to keep the JSON measurements. A measured ratio below the
 plan target returns a failing exit status.
 Use `--reference PATH` for a native-filesystem build of the pinned checkout.
-With `--screenshots`, a readiness failure also captures the visible page.
+Shell navigation failures report the timeout or network error without the launch
+URL. With `--screenshots`, the visual runner also tries to capture the failing view.
 
 The runner owns the reference checkout location. The process launcher owns
 the external process's home override and launch announcement. Those two
