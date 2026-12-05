@@ -32,4 +32,6 @@ the native Host mailbox (`session/submit/7/mutation`) without per-turn IndexedDB
 transactions or frozen browser request copies. Queued and steered prompts are
 authoritative on the Host immediately upon acceptance, and binary file
 attachments stream directly over `POST /api/v2/media/publish-file`
-(`application/octet-stream`) without base64 JSON inflation.
+(`application/octet-stream`) without base64 JSON inflation. The composer accepts
+empty files and displays sub-kibibyte sizes in bytes. It publishes a portable leaf name bounded to 255 UTF-8 bytes and
+uses the Host's receipt for the exact uploaded byte count and content identity.

@@ -1110,7 +1110,8 @@ export function mountWorkbenchApp(
       chip.className = "rsi-chip";
       chip.dataset.fileId = att.id;
       const labelSpan = doc.createElement("span");
-      labelSpan.textContent = `${att.name} (${Math.max(1, Math.ceil(att.bytes / 1024))} KiB)`;
+      const size = att.bytes < 1024 ? `${att.bytes} B` : `${Math.ceil(att.bytes / 1024)} KiB`;
+      labelSpan.textContent = `${att.name} (${size})`;
       const rmBtn = doc.createElement("button");
       rmBtn.type = "button";
       rmBtn.className = "rsi-chip-remove";

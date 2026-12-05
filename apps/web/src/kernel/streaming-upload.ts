@@ -13,24 +13,20 @@ export interface PublishedFileRef {
 
 const utf8Encoder = new TextEncoder();
 
-function sanitizeLeafUploadName(rawName?: string): string {
-  const leaf = (rawName ?? "")
-    .split(/[\\/]/)
-    .pop()
-    ?.replace(/[\x00-\x1f\x7f]/g, "")
-    .trim();
-  if (!leaf || leaf === "." || leaf === "..") {
-    return "attachment.bin";
+function boundedLeafName(name: string): string {
+  // Each UTF-16 code unit needs at most three UTF-8 bytes.
+  if (name.length * 3 > 255) {
+    const {read} = utf8Encoder.encodeInto(name, new Uint8Array(255));
+    name = name.slice(0, read);
   }
-  if (utf8Encoder.encode(leaf).byteLength <= 255) {
-    return leaf;
-  }
-  let out = "";
-  for (const ch of leaf) {
-    if (utf8Encoder.encode(out + ch).byteLength > 255) break;
-    out += ch;
-  }
-  return out || "attachment.bin";
+  return name.replace(/[. ]+$/u, "");
+}
+
+function sanitizeLeafUploadName(rawName = ""): string {
+  const start = Math.max(rawName.lastIndexOf("/"), rawName.lastIndexOf("\\")) + 1;
+  const name = boundedLeafName(rawName.slice(start).replace(/[\x00-\x1f\x7f]/g, "").replace(/[<>:"|?*]/g, "_").trim());
+  if (/^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/iu.test(name)) return boundedLeafName("_" + name);
+  return name || "attachment.bin";
 }
 
 export async function publishFileAttachment(
@@ -41,9 +37,6 @@ export async function publishFileAttachment(
 ): Promise<PublishedFileRef> {
   if (!hostEpoch) {
     throw new Error("Missing host_epoch for /api/v2/media/publish-file");
-  }
-  if (file.size <= 0) {
-    throw new Error("Attachment must not be empty");
   }
   if (file.size > MAXIMUM_STREAMING_FILE_BYTES) {
     throw new Error(
@@ -70,16 +63,14 @@ export async function publishFileAttachment(
     signal,
   });
 
-  const text = await response.text();
   if (!response.ok) {
+    const text = await response.text();
     throw new Error(`Upload failed (${response.status}): ${text.slice(0, 256)}`);
   }
-  const parsed = JSON.parse(text) as Record<string, unknown>;
-  const id = String(parsed.id ?? "");
-  const name = String(parsed.name ?? uploadName);
-  const bytes = Number(parsed.bytes ?? file.size);
-  if (!id || !Number.isFinite(bytes) || bytes <= 0) {
+  const ref: Partial<PublishedFileRef> | null = await response.json();
+  if (typeof ref?.id !== "string" || !/^[0-9a-f]{64}$/.test(ref.id) ||
+      ref.name !== uploadName || ref.bytes !== file.size) {
     throw new Error("Invalid FileRef returned by /api/v2/media/publish-file");
   }
-  return { id, name, bytes };
+  return { id: ref.id, name: ref.name, bytes: ref.bytes };
 }
