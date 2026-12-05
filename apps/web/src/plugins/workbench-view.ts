@@ -134,6 +134,10 @@ export function mountWorkbenchApp(
   settingsModal.hidden = true;
 
   const inspectorSize = createInspectorDivider(shell, rightAside);
+  const syncInspectorWidth = () => {
+    const state = dock.store.getSnapshot();
+    if (state.rightOpen && !state.isCompactViewport) inspectorSize.sync(window.innerWidth, state.leftOpen);
+  };
   shell.append(drawerScrim, leftAside, mainArea, pluginArea, inspectorSize.divider, rightAside, settingsModal);
   root.replaceChildren(shell);
 
@@ -1837,6 +1841,8 @@ export function mountWorkbenchApp(
 
   const unsubDock = dock.store.subscribe(() => {
     const next = dock.store.getSnapshot();
+    if (next.rightOpen !== prevDock.rightOpen || next.leftOpen !== prevDock.leftOpen ||
+        next.isCompactViewport !== prevDock.isCompactViewport) syncInspectorWidth();
     if (
       next.leftOpen !== prevDock.leftOpen ||
       next.isCompactViewport !== prevDock.isCompactViewport
@@ -1982,8 +1988,9 @@ export function mountWorkbenchApp(
       },
     });
     const onResize = () => {
-      inspectorSize.sync(window.innerWidth);
+      const previous = dock.store.getSnapshot();
       dock.syncViewportWidth(window.innerWidth);
+      if (dock.store.getSnapshot() === previous) syncInspectorWidth();
     };
     const startComposition = () => { composing = true; };
     const endComposition = () => { composing = false; compositionEnded = true; };
@@ -2013,7 +2020,6 @@ export function mountWorkbenchApp(
     window.addEventListener("blur", reset, options);
     window.addEventListener("keydown", onKey, options);
     shortcuts.connect(listeners.signal);
-    inspectorSize.sync(window.innerWidth);
     window.addEventListener("resize", onResize, options);
     return () => listeners.abort();
   })();

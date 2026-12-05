@@ -1281,7 +1281,11 @@ window.__E2E__ = {
     const fileReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
       /\/files\/(image|document|tree)\//.test(c.path)).length);
     const firstReads = await fileReads();
+    const fileInspector = page.locator('#rsi-inspector');
+    assert.equal((await fileInspector.boundingBox()).width, 648);
+    assert.equal(await divider.getAttribute('aria-valuenow'), '648');
     await divider.press('End');
+    assert((await page.locator('.rsi-pane-main:visible').first().boundingBox()).width >= 400);
     await toggleFiles.click();
     assert.equal(await notes.getAttribute('aria-current'), 'true');
     assert.equal(await notes.evaluate(el => document.activeElement === el), true);
@@ -1296,7 +1300,7 @@ window.__E2E__ = {
     assert.equal(await toggleFiles.evaluate(el => document.activeElement === el), true);
     await divider.press('Home');
     await divider.press('ArrowLeft');
-    assert.equal(await divider.getAttribute('aria-valuenow'), '296');
+    assert.equal(await divider.getAttribute('aria-valuenow'), '316');
     await toggleFiles.click();
     assert.equal(await viewer.isVisible(), false);
     await notes.click();
@@ -1328,6 +1332,9 @@ window.__E2E__ = {
     assert.equal(await fileReads(), firstReads + 3);
     await closeFile.click();
     assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
+    await fileInspector.locator('.rsi-dock-header button').click();
+    await page.locator('button[data-dock-tab="files"]').click();
+    assert.equal((await fileInspector.boundingBox()).width, 500);
 
     // 4. R14 + R10 + R20: Settings dialog preserves secret & focus across live refreshes, traps Tab, saves existing provider losslessly, supports Forget, and closes on Escape!
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>

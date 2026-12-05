@@ -23,7 +23,12 @@ with full `title` tooltips, scrolling horizontally without page overflow at
 `390x844`, and falling back to `files` (or closing when auto-opened) on unmount.
 
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
-as a rail. Below 768 pixels it opens over the conversation as a drawer. User
+as a rail. Below 768 pixels it opens over the conversation as a drawer.
+The resizable inspector first opens at 45% of the frame width. It keeps its
+preferred pixel width across close and reopen in the same workbench. Resizing
+allows at least 300 pixels, caps the inspector at 70% of the frame and reserves
+400 pixels for the conversation when the inspector shares its row. The phone
+drawer uses its own responsive width. User
 messages use a right-aligned bubble. The conversation and composer share a
 centered reading column. The composer carries the keyboard focus ring. Its
 model button displays the current selection and opens the model, reasoning
