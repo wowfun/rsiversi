@@ -727,7 +727,26 @@ async fn required_native_backend_publishes_without_external_wrappers() {
         )
         .await
         .unwrap();
-    assert!(runtime.root().lookup_local::<SandboxContract>().is_some());
+    let sandbox = runtime.root().lookup_local::<SandboxContract>().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let source = sandbox
+        .confine_source_reader(rsi_sandbox::ProcessRequest {
+            mode: SandboxMode::ReadOnly,
+            stdio: rsi_sandbox::ProcessStdio::Pipes,
+            program: std::env::current_exe().unwrap(),
+            arguments: Vec::new(),
+            cwd: workspace.path().into(),
+            workspace: workspace.path().into(),
+        })
+        .await;
+    match source {
+        Ok(plan) => assert_eq!(plan.stamp.network, rsi_sandbox::SandboxNetwork::Isolated),
+        Err(error) => assert!(matches!(
+            error,
+            rsi_sandbox::SandboxError::Unsupported(SandboxMode::ReadOnly)
+        )),
+    }
+    drop(sandbox);
     assert!(fiber.dispose().await.is_clean());
 }
 
