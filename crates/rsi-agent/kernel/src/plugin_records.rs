@@ -4,10 +4,10 @@ use super::*;
 use rsi_agent_session_protocol::{
     AppendPluginRecordsRequest, DomainMutationSource, DomainRevision, DomainSnapshot,
     DomainStateCommit, DomainStateUpdate, MAXIMUM_DOMAIN_CONTROL_BYTES,
-    MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES, PLUGIN_RECORDS_DOMAIN, PluginRecord, PluginRecordSegment,
-    PluginRecordSegmentPage, PluginRecordSegmentRequest, PluginRecords, PluginRecordsAppendOutcome,
-    PluginRecordsView, decode_plugin_record_segment, encode_plugin_record_segment,
-    pack_plugin_record_segments,
+    MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES, PLUGIN_RECORD_SEGMENT_TARGET_BYTES,
+    PLUGIN_RECORDS_DOMAIN, PluginRecord, PluginRecordSegment, PluginRecordSegmentPage,
+    PluginRecordSegmentRequest, PluginRecords, PluginRecordsAppendOutcome, PluginRecordsView,
+    decode_plugin_record_segment, pack_plugin_record_segments,
 };
 use rsi_agent_store_protocol::{CasObjectRef, PreparedCasObject};
 
@@ -55,6 +55,19 @@ impl AgentKernel {
                     request.first
                 ))
             })?;
+        let records = self.read_plugin_segment(id, &segment).await?;
+        Ok(PluginRecordSegmentPage {
+            producer: request.producer,
+            segment,
+            records,
+        })
+    }
+
+    async fn read_plugin_segment(
+        &self,
+        id: &SessionId,
+        segment: &PluginRecordSegment,
+    ) -> TurnResult<Vec<PluginRecord>> {
         let byte_len_usize = usize::try_from(segment.byte_len)
             .map_err(|_| TurnError::Invalid("segment byte length overflow".into()))?;
         let object = CasObjectRef {
@@ -72,13 +85,7 @@ impl AgentKernel {
         )
         .await
         .map_err(turn_store_error)?;
-        let records =
-            decode_plugin_record_segment(&segment, bytes.as_ref()).map_err(TurnError::Invalid)?;
-        Ok(PluginRecordSegmentPage {
-            producer: request.producer,
-            segment,
-            records,
-        })
+        decode_plugin_record_segment(segment, bytes.as_ref()).map_err(TurnError::Invalid)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -284,100 +291,74 @@ impl AgentKernel {
         source_session: &SessionId,
         snapshot: &DomainSnapshot,
         through_fact_seq: u64,
-    ) -> TurnResult<(DomainSnapshot, Vec<PreparedCasObject>)> {
+    ) -> TurnResult<(Option<DomainSnapshot>, Vec<PreparedCasObject>)> {
         let mut records = PluginRecords::from_snapshot(snapshot)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        let mut retained_cas: Vec<PreparedCasObject> = Vec::new();
-        let mut trimmed_producers = BTreeMap::new();
-
-        for (producer, mut state) in std::mem::take(&mut records.producers) {
-            let mut kept_segments = Vec::new();
-            let mut truncated_any = false;
-            for seg in state.segments {
-                if seg.last_fact_anchor <= through_fact_seq {
-                    let lease = self
-                        .inner
+        let mut retained = Vec::new();
+        let mut trimmed = false;
+        for state in records.producers.values_mut() {
+            let whole = state
+                .segments
+                .partition_point(|seg| seg.last_fact_anchor <= through_fact_seq);
+            for seg in &state.segments[..whole] {
+                retained.push(
+                    self.inner
                         .store
                         .retain_cas(&CasObjectRef {
                             sha256: seg.sha256.clone(),
                             byte_len: seg.byte_len,
                         })
                         .await
-                        .map_err(turn_store_error)?;
-                    retained_cas.push(lease);
-                    kept_segments.push(seg);
-                } else if seg.first_fact_anchor <= through_fact_seq {
-                    truncated_any = true;
-                    let byte_len_usize = usize::try_from(seg.byte_len)
-                        .map_err(|_| TurnError::Invalid("segment byte length overflow".into()))?;
-                    let object = CasObjectRef {
-                        sha256: seg.sha256.clone(),
-                        byte_len: seg.byte_len,
-                    };
-                    let budget =
-                        rsi_api_protocol::ByteBudget::new(MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES)
-                            .expect("positive plugin-records byte budget");
-                    let (bytes, _permit, _lease) = store_reads::read(
-                        &self.inner,
-                        source_session,
-                        byte_len_usize.max(1),
-                        true,
-                        move |store, _| async move { store.read_cas(&object, budget.into()).await },
-                    )
+                        .map_err(turn_store_error)?,
+                );
+            }
+            let Some(boundary) = state.segments.get_mut(whole) else {
+                continue;
+            };
+            let partial = boundary.first_fact_anchor <= through_fact_seq;
+            if partial {
+                let decoded = self.read_plugin_segment(source_session, boundary).await?;
+                let count =
+                    decoded.partition_point(|record| record.fact_anchor <= through_fact_seq);
+                // The decoded endpoints straddle the cut. Each record already satisfies its own byte limit.
+                let prefix = &decoded[..count];
+                let bytes = serde_json::to_vec(prefix)
+                    .map_err(|error| TurnError::Invalid(error.to_string()))?;
+                if count > 1 && bytes.len() > PLUGIN_RECORD_SEGMENT_TARGET_BYTES {
+                    return Err(TurnError::Invalid(
+                        "multi-record plugin segment exceeds 256 KiB packing target".into(),
+                    ));
+                }
+                let object = self
+                    .inner
+                    .store
+                    .put_cas(Arc::from(bytes))
                     .await
                     .map_err(turn_store_error)?;
-                    let decoded = decode_plugin_record_segment(&seg, bytes.as_ref())
-                        .map_err(TurnError::Invalid)?;
-                    let prefix: Vec<PluginRecord> = decoded
-                        .into_iter()
-                        .filter(|r| r.fact_anchor <= through_fact_seq)
-                        .collect();
-                    if !prefix.is_empty() {
-                        let first_fa = prefix.first().expect("nonempty").fact_anchor;
-                        let last_fa = prefix.last().expect("nonempty").fact_anchor;
-                        let count = prefix.len() as u64;
-                        let (enc_bytes, sha256) =
-                            encode_plugin_record_segment(&prefix).map_err(TurnError::Invalid)?;
-                        let byte_len = enc_bytes.len() as u64;
-                        let cas_obj = self
-                            .inner
-                            .store
-                            .put_cas(Arc::from(enc_bytes))
-                            .await
-                            .map_err(turn_store_error)?;
-                        retained_cas.push(cas_obj);
-                        kept_segments.push(PluginRecordSegment {
-                            first: seg.first,
-                            count,
-                            first_fact_anchor: first_fa,
-                            last_fact_anchor: last_fa,
-                            sha256,
-                            byte_len,
-                        });
-                    }
-                } else {
-                    truncated_any = true;
-                }
+                boundary.count = count as u64;
+                boundary.last_fact_anchor = prefix[count - 1].fact_anchor;
+                boundary.sha256.clone_from(&object.sha256);
+                boundary.byte_len = object.byte_len;
+                retained.push(object);
             }
-            if truncated_any {
-                state.checkpoint = None;
-            }
-            state.segments = kept_segments;
-            if !state.segments.is_empty()
-                || !state.sessions.is_empty()
-                || state.checkpoint.is_some()
-            {
-                trimmed_producers.insert(producer, state);
-            }
+            state.segments.truncate(whole + usize::from(partial));
+            state.checkpoint = None;
+            trimmed = true;
         }
-
-        let filtered = PluginRecords {
-            producers: trimmed_producers,
+        let producers = records.producers.len();
+        records.producers.retain(|_, state| {
+            !state.segments.is_empty() || !state.sessions.is_empty() || state.checkpoint.is_some()
+        });
+        let replacement = if trimmed || producers != records.producers.len() {
+            Some(
+                records
+                    .to_snapshot()
+                    .map_err(|error| TurnError::Invalid(error.to_string()))?,
+            )
+        } else {
+            None
         };
-        let next_snapshot = filtered
-            .to_snapshot()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        Ok((next_snapshot, retained_cas))
+        Ok((replacement, retained))
     }
 }
 

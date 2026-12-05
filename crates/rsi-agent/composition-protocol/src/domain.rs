@@ -491,19 +491,9 @@ impl DomainCatalog {
             return Ok(());
         }
         if identity == &PluginRecords::domain_identity() {
-            let decoded = PluginRecords::from_snapshot(snapshot)
-                .map_err(|error| invalid(identity, &error.to_string()))?;
-            let mut references = ReferenceCollector::default();
-            decoded
-                .references(&mut references)
-                .map_err(|error| invalid(identity, &error))?;
-            if &references != snapshot.references() {
-                return Err(invalid(
-                    identity,
-                    "canonical references differ from built-in plugin-records definition",
-                ));
-            }
-            return Ok(());
+            return PluginRecords::from_snapshot(snapshot)
+                .map(drop)
+                .map_err(|error| invalid(identity, &error.to_string()));
         }
         Err(DomainError::Unsupported(identity.clone()))
     }

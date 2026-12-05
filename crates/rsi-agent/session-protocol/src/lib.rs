@@ -109,8 +109,7 @@ pub use plugin_records::{
     PLUGIN_RECORD_SEGMENT_TARGET_BYTES, PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION,
     PackedPluginRecordSegment, PluginRecord, PluginRecordSegment, PluginRecordSegmentPage,
     PluginRecordSegmentRequest, PluginRecords, PluginRecordsAppendOutcome, PluginRecordsView,
-    ProducerPluginRecords, decode_plugin_record_segment, encode_plugin_record_segment,
-    pack_plugin_record_segments,
+    ProducerPluginRecords, decode_plugin_record_segment, pack_plugin_record_segments,
 };
 mod projection;
 mod reference;

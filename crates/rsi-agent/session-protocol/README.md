@@ -217,6 +217,12 @@ All CAS segment digests and explicit `SessionId` edges project into
 running a Turn. Forking retains records with `fact_anchor <= fork_cut` offline
 without starting external plugin processes, while still accepting an online
 producer's `ForkTransform` replacement when registered.
+Record readers decode from the immutable domain value. The decoded producers
+must satisfy the segment limits and declare exactly the snapshot's CAS and
+Session reference edges.
+An offline fork retains complete segment objects through the cut and writes
+only the selected records of a segment spanning it. A shortened producer
+loses its checkpoint. Explicit Session edges survive the cut.
 
 `MAXIMUM_LIVE_TURNS` bounds concurrent nonterminal Turns in one Session. Kernel
 admission and durable timing projections share this cardinality limit.

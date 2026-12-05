@@ -722,7 +722,7 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
         })
         .await
         .unwrap();
-    let (_turn_2, _answer_2_seq) = run_simulated_turn(&stack.kernel, "exec-1", "Answer two").await;
+    let (turn_2, _) = run_simulated_turn(&stack.kernel, "exec-1", "Answer two").await;
     handle.wait_idle().await.unwrap();
 
     let cut_2 = stack.store.read_watermarks(&session_id).await.unwrap();
@@ -731,11 +731,18 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
             request_id: DomainRequestId::new("req-idle-2").unwrap(),
             producer: producer.clone(),
             expected_revision: Some(rev_1),
-            records: vec![PluginRecord {
-                fact_anchor: cut_2.durable_fact_seq,
-                kind: "hook/post-turn".into(),
-                payload: json!({"turn": 2}),
-            }],
+            records: vec![
+                PluginRecord {
+                    fact_anchor: cut_1.durable_fact_seq,
+                    kind: "hook/late".into(),
+                    payload: json!({"turn": 1}),
+                },
+                PluginRecord {
+                    fact_anchor: cut_2.durable_fact_seq,
+                    kind: "hook/post-turn".into(),
+                    payload: json!({"turn": 2}),
+                },
+            ],
             sessions: vec![],
             checkpoint: Some(DomainStateValue::new(json!({"cursor": 3})).unwrap()),
         })
@@ -762,7 +769,7 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
     let view = reopened.plugin_records().await.unwrap();
     let prod = &view.state.producers[&producer];
     assert_eq!(prod.segments.len(), 2);
-    assert_eq!(prod.record_count(), 3);
+    assert_eq!(prod.record_count(), 4);
     let seg_0 = reopened
         .read_plugin_record_segment(PluginRecordSegmentRequest {
             producer: producer.clone(),
@@ -772,6 +779,39 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
         .unwrap();
     assert_eq!(seg_0.records.len(), 2);
     assert_eq!(seg_0.records[0].kind, "action-cards/decision");
+
+    let source = stack.store.header(&session_id).await.unwrap();
+    let complete = rsi_agent_turn_protocol::TurnService::prepare_fork(
+        stack.kernel.as_ref(),
+        rsi_agent_turn_protocol::PrepareFork {
+            session_id: rsi_agent_session_protocol::SessionId::new("plugin-records-complete")
+                .unwrap(),
+            created_at_ms: source.created_at_ms() + 1,
+            agent_preset_id: source.agent_preset_id().clone(),
+            source,
+            point: ForkPoint::through(&turn_2),
+            turns: ForkTurnSelection::All,
+            cancellation: CancellationToken::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let records = complete
+        .baseline()
+        .commit()
+        .unwrap()
+        .updates()
+        .iter()
+        .find(|update| {
+            update.snapshot().identity().id() == rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN
+        })
+        .unwrap()
+        .snapshot();
+    assert_eq!(
+        rsi_agent_session_protocol::PluginRecords::from_snapshot(records).unwrap(),
+        view.state
+    );
+    drop(complete);
 
     // 4. Offline Fork through Turn 1 (zero external plugin ForkTransform / zero Node processes):
     // retains Turn 1 records (`fact_anchor <= turn_1_cut`) and drops Turn 2 record!
@@ -808,8 +848,19 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
     forked.wait_idle().await.unwrap();
     let fork_view = forked.plugin_records().await.unwrap();
     let fork_prod = &fork_view.state.producers[&producer];
-    assert_eq!(fork_prod.segments.len(), 1);
-    assert_eq!(fork_prod.record_count(), 2);
+    assert_eq!(fork_prod.segments.len(), 2);
+    assert_eq!(fork_prod.record_count(), 3);
+    assert_eq!(fork_prod.segments[0], prod.segments[0]);
+    let partial = forked
+        .read_plugin_record_segment(PluginRecordSegmentRequest {
+            producer: producer.clone(),
+            first: 2,
+        })
+        .await
+        .unwrap();
+    assert_eq!(partial.records.len(), 1);
+    assert_eq!(partial.records[0].kind, "hook/late");
+    assert_eq!(partial.records[0].fact_anchor, cut_1.durable_fact_seq);
     assert!(
         fork_prod.checkpoint.is_none(),
         "truncated fork must clear stale post-cut checkpoint"
@@ -855,8 +906,9 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
     let purge_fork = purged.unwrap().expect("purge fork succeeded");
     assert!(purge_fork.store.complete);
 
-    // Parent still holds reference_edges to both CAS segments, so 0 unreferenced CAS objects yet!
-    assert!(stack.client.preview_cas_gc(16).await.unwrap().is_empty());
+    let unreferenced = stack.client.preview_cas_gc(16).await.unwrap();
+    assert_eq!(unreferenced.len(), 1);
+    assert_eq!(unreferenced[0].object.sha256, partial.segment.sha256);
 
     let parent_header = stack.store.header(&session_id).await.unwrap();
     let parent_cut = stack.store.read_watermarks(&session_id).await.unwrap();
@@ -879,8 +931,8 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
     let unreferenced = stack.client.preview_cas_gc(16).await.unwrap();
     assert_eq!(
         unreferenced.len(),
-        2,
-        "both plugin-records CAS segments must become eligible for GC once parent and fork are purged"
+        3,
+        "both parent segments and the child's partial segment become eligible after purge"
     );
     for (idx, target) in unreferenced.into_iter().enumerate() {
         let gc = stack

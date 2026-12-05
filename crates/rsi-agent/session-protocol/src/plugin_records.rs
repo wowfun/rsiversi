@@ -70,33 +70,6 @@ impl PluginRecord {
     }
 }
 
-/// Encodes a non-empty contiguous batch of [`PluginRecord`] items as canonical CAS segment bytes
-/// and returns `(bytes, sha256_hex)`.
-pub fn encode_plugin_record_segment(
-    records: &[PluginRecord],
-) -> std::result::Result<(Vec<u8>, String), String> {
-    if records.is_empty() || records.len() as u64 > MAXIMUM_PLUGIN_SEGMENT_RECORDS {
-        return Err("plugin record segment count must be within 1..=4096".into());
-    }
-    let mut prev_anchor = 0_u64;
-    for (idx, record) in records.iter().enumerate() {
-        record.validate()?;
-        if idx > 0 && record.fact_anchor < prev_anchor {
-            return Err("plugin record fact_anchor must be non-decreasing".into());
-        }
-        prev_anchor = record.fact_anchor;
-    }
-    let bytes = serde_json::to_vec(records).map_err(|e| e.to_string())?;
-    if bytes.len() > MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES {
-        return Err("plugin record segment exceeds producer byte limit".into());
-    }
-    if bytes.len() > PLUGIN_RECORD_SEGMENT_TARGET_BYTES && records.len() != 1 {
-        return Err("multi-record plugin segment exceeds 256 KiB packing target".into());
-    }
-    let digest = hex::encode(Sha256::digest(&bytes));
-    Ok((bytes, digest))
-}
-
 /// Decodes and validates a CAS segment against its [`PluginRecordSegment`] descriptor.
 pub fn decode_plugin_record_segment(
     descriptor: &PluginRecordSegment,
@@ -292,16 +265,24 @@ impl PluginRecords {
         Ok(DomainSnapshot::new(Self::domain_identity(), state).with_references(references))
     }
 
-    /// Decodes and validates [`PluginRecords`] from a [`DomainSnapshot`].
+    /// Decodes the producers and verifies their bounds and declared reference edges.
     pub fn from_snapshot(snapshot: &DomainSnapshot) -> Result<Self> {
         if snapshot.identity() != &Self::domain_identity() {
             return Err(SessionError::Invalid(
                 "unexpected domain identity for plugin-records".into(),
             ));
         }
-        let decoded: Self = serde_json::from_value(snapshot.state().value().clone())
+        let decoded = Self::deserialize(snapshot.state().value())
             .map_err(|e| SessionError::Invalid(e.to_string()))?;
-        decoded.validate().map_err(SessionError::Invalid)?;
+        let mut references = ReferenceCollector::default();
+        decoded
+            .references(&mut references)
+            .map_err(SessionError::Invalid)?;
+        if &references != snapshot.references() {
+            return Err(SessionError::Invalid(
+                "canonical references differ from built-in plugin-records definition".into(),
+            ));
+        }
         Ok(decoded)
     }
 }
@@ -664,6 +645,11 @@ mod tests {
             );
         }
         state.validate().unwrap();
+
+        let snapshot = state.to_snapshot().unwrap();
+        assert_eq!(PluginRecords::from_snapshot(&snapshot).unwrap(), state);
+        let missing_edges = snapshot.with_references(ReferenceCollector::default());
+        assert!(PluginRecords::from_snapshot(&missing_edges).is_err());
 
         // 17th producer rejected
         let extra = PluginProducerId::new("producer-extra").unwrap();

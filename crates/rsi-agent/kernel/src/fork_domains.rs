@@ -186,22 +186,27 @@ impl AgentKernel {
                 }
                 proposals.extend(result);
             }
-            let mut inherited_domains = context.domains.to_vec();
+            let mut inherited_domains = context.domains;
             let mut retained_fork_cas = Vec::new();
             if !proposals.iter().any(|proposal| {
                 proposal.snapshot().identity().id()
                     == rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN
-            }) && let Some(slot) = inherited_domains.iter_mut().find(|snapshot| {
-                snapshot.identity().id() == rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN
+            }) && let Ok(index) = inherited_domains.binary_search_by(|snapshot| {
+                snapshot
+                    .identity()
+                    .id()
+                    .cmp(rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN)
             }) {
                 let (filtered_snapshot, cas_leases) = self
                     .filter_plugin_records_for_fork(
                         source.session_id(),
-                        slot,
+                        &inherited_domains[index],
                         boundary.resolved_terminal_seq,
                     )
                     .await?;
-                *slot = filtered_snapshot;
+                if let Some(filtered) = filtered_snapshot {
+                    Arc::make_mut(&mut inherited_domains)[index] = filtered;
+                }
                 retained_fork_cas = cas_leases;
             }
             baseline
