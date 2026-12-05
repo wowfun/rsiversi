@@ -340,6 +340,14 @@ export function mountWorkbenchApp(
   composerPluginOutlet.className = "rsi-composer-group";
   composerPluginOutlet.dataset.slot = "conversation.composer.toolbar";
   const composerMounts = new Map<RegisteredSlotContribution, {host: HTMLElement; dispose(): void}>();
+  const pluginTabs = new Map<string, RegisteredSlotContribution>();
+  const readPluginTabs = () => {
+    pluginTabs.clear();
+    for (const item of slots.contributionsFor("sidebar.right.tab")) {
+      const key = pluginDockKey(item.pluginId, item.id);
+      if (!pluginTabs.has(key)) pluginTabs.set(key, item);
+    }
+  };
   let composerSession = slots.activeSessionId;
   let renderingComposerSlots = false;
   interface MountedRightPluginState {
@@ -909,17 +917,6 @@ export function mountWorkbenchApp(
       }
     }
 
-    const orderedPluginDockContributions = (): RegisteredSlotContribution[] => {
-      const seenKeys = new Map<string, RegisteredSlotContribution>();
-      for (const item of slots.contributionsFor("sidebar.right.tab")) {
-        seenKeys.set(pluginDockKey(item.pluginId, item.id), item);
-      }
-      return [...seenKeys.values()].sort(
-        (a, b) =>
-          a.order - b.order || a.pluginId.localeCompare(b.pluginId) || a.id.localeCompare(b.id),
-      );
-    };
-
     for (const builtin of BUILTIN_RIGHT_DOCK_TABS) {
       const tab: RightDockTab = { kind: "builtin", tab: builtin };
       const btn = doc.createElement("button");
@@ -940,8 +937,7 @@ export function mountWorkbenchApp(
       dockToggles.appendChild(btn);
     }
 
-    for (const item of orderedPluginDockContributions()) {
-      const key = pluginDockKey(item.pluginId, item.id);
+    for (const [key, item] of pluginTabs) {
       const tab: RightDockTab = { kind: "plugin", key };
       const rawTitle = (item.title ?? item.id).trim() || item.id;
       const btn = doc.createElement("button");
@@ -1483,9 +1479,7 @@ export function mountWorkbenchApp(
 
     if (dockState.rightTab.kind === "plugin") {
       const pluginKey = dockState.rightTab.key;
-      const activePluginContribution = slots
-        .contributionsFor("sidebar.right.tab")
-        .find(c => pluginDockKey(c.pluginId, c.id) === pluginKey);
+      const activePluginContribution = pluginTabs.get(pluginKey);
       const rawTitle = (
         activePluginContribution?.title ??
         activePluginContribution?.id ??
@@ -1874,13 +1868,15 @@ export function mountWorkbenchApp(
   });
 
   const unsubComposerSlots = slots.subscribe("conversation.composer.toolbar", renderComposerPluginSlots);
+  readPluginTabs();
   const unsubInspectorSlots = slots.subscribe("sidebar.right.tab", () => {
-    const availablePluginKeys = new Set(
-      slots.contributionsFor("sidebar.right.tab").map(c => pluginDockKey(c.pluginId, c.id)),
-    );
-    dock.reconcilePluginTabs(availablePluginKeys);
-    renderTopbar();
-    renderRightDock();
+    readPluginTabs();
+    const previous = dock.store.getSnapshot();
+    dock.reconcilePluginTabs(pluginTabs);
+    if (previous === dock.store.getSnapshot()) {
+      renderTopbar();
+      renderRightDock();
+    }
   });
 
   const unsubBridge = bridge.bindLifecycle();

@@ -20,7 +20,9 @@ code-block rendering. Right-dock tabs treat built-in views (`files`, `review`,
 peer tabs (`{ kind: "builtin", tab } | { kind: "plugin", key }`) sorted after
 built-in tabs by `(order, pluginId, id)`, truncating labels at 24 characters
 with full `title` tooltips, and falling back to `files` (or closing when
-auto-opened) on unmount.
+auto-opened) on unmount. While plugin generations overlap, the first
+contribution in slot order for each plugin and tab ID supplies both the menu
+label and panel. Releasing that registration reveals the next one.
 
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
 as a rail. Below 768 pixels it opens over the conversation as a drawer.

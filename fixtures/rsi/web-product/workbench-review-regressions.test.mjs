@@ -1075,7 +1075,7 @@ window.__E2E__ = {
 
     const replacementTitle = locale === 'en' ? 'Review notes' : '审阅笔记';
     await page.evaluate(title => {
-      window.__E2E__.app.slots.forGeneration('ext.notes@1', 'ext.notes').register({
+      window.__E2E__.removeReplacement = window.__E2E__.app.slots.forGeneration('ext.notes@1', 'ext.notes').register({
         id: 'scratchpad', slot: 'sidebar.right.tab', order: 5, title,
         render(container) {
           const input = document.createElement('textarea');
@@ -1091,6 +1091,28 @@ window.__E2E__ = {
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `replacement-scratchpad-${locale}.png`)});
     }
+
+    await page.evaluate(() => {
+      window.__E2E__.removeNextGeneration = window.__E2E__.app.slots.forGeneration('ext.notes@2', 'ext.notes').register({
+        id: 'scratchpad', slot: 'sidebar.right.tab', order: 10, title: 'Next notes',
+        render(container) { container.textContent = 'Next notes body'; },
+      });
+    });
+    const tabChoice = page.locator('[data-dock-tab="plugin:ext.notes:scratchpad"]');
+    const panelTitle = page.locator('#rsi-inspector .rsi-dock-header strong');
+    await moreActions.click();
+    assert.equal(await tabChoice.count(), 1);
+    assert.equal(await tabChoice.textContent(), replacementTitle);
+    assert.equal(await panelTitle.textContent(), replacementTitle);
+    await page.keyboard.press('Escape');
+    assert.equal(await replacement.inputValue(), locale === 'en' ? 'Keep the new draft' : '保留新草稿');
+    await page.evaluate(() => window.__E2E__.removeReplacement());
+    await page.getByText('Next notes body', {exact:true}).waitFor();
+    await moreActions.click();
+    assert.equal(await tabChoice.textContent(), 'Next notes');
+    assert.equal(await panelTitle.textContent(), 'Next notes');
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.__E2E__.removeNextGeneration());
 
     await chooseConversationAction(page, '[data-dock-tab="tasks"]');
     const schedules = page.getByRole('region', {name:locale === 'en' ? 'Scheduled reminders' : '计划提醒'});

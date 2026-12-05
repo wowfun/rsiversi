@@ -94,7 +94,7 @@ export function createDockStore(initialViewportWidth = 1440) {
           leftOpen: s.isCompactViewport ? false : s.leftOpen,
         };
       }),
-    reconcilePluginTabs: (availableKeys: ReadonlySet<string>) =>
+    reconcilePluginTabs: (availableKeys: Pick<ReadonlySet<string>, "has">) =>
       store.setState(s => {
         if (s.rightTab.kind !== "plugin" || availableKeys.has(s.rightTab.key)) {
           return s;
