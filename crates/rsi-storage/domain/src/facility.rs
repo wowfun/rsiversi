@@ -1,13 +1,10 @@
 use crate::{
-    Domain, DomainFacility, DomainSpec, Schema, StorageError,
+    Domain, DomainFacility, DomainSpec, Schema, Snapshot, StorageError,
     queue::{self, Authority, Registry},
 };
 use async_trait::async_trait;
 use rsi_storage::{DomainRecordAccounting, RecordPolicy, StorageHub, UnitDescriptor};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Weak, atomic::Ordering},
-};
+use std::sync::{Arc, Weak, atomic::Ordering};
 
 #[derive(Debug)]
 pub(crate) struct Facility {
@@ -91,7 +88,7 @@ impl Facility {
         let opened = backend.open(authority.descriptor.clone()).await?;
         let stored = opened.snapshot;
         let mut size = DomainRecordAccounting::default();
-        let mut records = BTreeMap::new();
+        let mut snapshot = Snapshot::with_tables(authority.schema.tables.keys().cloned());
         let mut recoveries = stored.recoveries;
         for (address, value) in stored.records {
             let projected = size
@@ -121,7 +118,7 @@ impl Facility {
                 Err(error) => return Err(error),
             };
             size = projected;
-            records.insert(address, record);
+            snapshot.put(&address, record);
         }
         if self.registry.closed.load(Ordering::Acquire) {
             return Err(closed());
@@ -129,10 +126,9 @@ impl Facility {
         Ok(queue::loaded(
             backend,
             opened.unit,
-            records,
+            snapshot,
             size,
             recoveries,
-            authority.schema.tables.keys().cloned(),
         ))
     }
 

@@ -174,11 +174,8 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn from_records(
-        records: BTreeMap<Address, Record>,
-        tables: impl IntoIterator<Item = String>,
-    ) -> Self {
-        let mut snapshot = Self {
+    pub(crate) fn with_tables(tables: impl IntoIterator<Item = String>) -> Self {
+        Self {
             tables: Arc::new(
                 tables
                     .into_iter()
@@ -186,11 +183,7 @@ impl Snapshot {
                     .collect(),
             ),
             ..Self::default()
-        };
-        for (address, record) in records {
-            let _ = snapshot.put(&address, record);
         }
-        snapshot
     }
     pub(crate) fn put(&mut self, address: &Address, value: Record) -> Option<Record> {
         if address.is_global() {

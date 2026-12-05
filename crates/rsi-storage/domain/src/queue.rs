@@ -279,10 +279,9 @@ struct Published {
 pub(crate) fn loaded(
     backend: Arc<dyn KvBackend>,
     unit: Arc<dyn KvUnit>,
-    records: BTreeMap<Address, Record>,
+    snapshot: Snapshot,
     size: DomainRecordAccounting,
     recoveries: Vec<rsi_storage::Recovery>,
-    tables: impl IntoIterator<Item = String>,
 ) -> Loaded {
     Loaded {
         backend,
@@ -290,7 +289,7 @@ pub(crate) fn loaded(
         recoveries,
         runtime: tokio::runtime::Handle::current(),
         published: Mutex::new(Published {
-            snapshot: Snapshot::from_records(records, tables),
+            snapshot,
             size,
             events: None,
         }),

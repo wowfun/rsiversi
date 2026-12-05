@@ -491,6 +491,14 @@ async fn global_null_and_multi_table_batch_are_visible_together() {
             .unwrap(),
         None
     );
+    let loaded = reopened.snapshot().unwrap();
+    assert_eq!(loaded.len(), 3);
+    assert_eq!(*loaded.get::<u64>(&address("../中")).unwrap().unwrap(), 7);
+    let empty_key = Address::record("labels", "").unwrap();
+    assert_eq!(
+        loaded.get::<String>(&empty_key).unwrap().unwrap().as_str(),
+        "label"
+    );
     fixture.close().await;
 }
 
