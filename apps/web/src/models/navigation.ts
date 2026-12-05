@@ -42,8 +42,10 @@ export async function renameConversation(mux: MuxClient, target: RenameTarget, t
   return receipt.revision;
 }
 
-export function conversationTitle(title: string | null, blank?: boolean): string {
-  return title ?? t(blank ? "nav.sharedDraft" : "nav.untitled");
+export type DraftKind = "local" | "shared";
+
+export function conversationTitle(title: string | null, draftKind?: DraftKind): string {
+  return title ?? t(draftKind === "shared" ? "nav.sharedDraft" : draftKind === "local" ? "nav.draft" : "nav.untitled");
 }
 
 /** Pins have their own order and are omitted from the Host's ordinary pages. */

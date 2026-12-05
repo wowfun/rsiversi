@@ -6,7 +6,7 @@ import {
   randomHex,
   sha256Hex,
 } from "../kernel/mux-client.ts";
-import { readConversations, readRenameTarget, renameConversation, type RenameTarget } from "./navigation.ts";
+import { readConversations, readRenameTarget, renameConversation, type DraftKind, type RenameTarget } from "./navigation.ts";
 import { createStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
 import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
@@ -75,7 +75,7 @@ export interface SessionSummaryItem {
   sessionId: string;
   headerKey?: string;
   title: string | null;
-  blank?: boolean;
+  draftKind?: DraftKind;
   cwd: string;
   workspaceCoordinates?: WorkspaceCoordinates;
   workspaceId?: string;
@@ -83,7 +83,7 @@ export interface SessionSummaryItem {
   pinned?: boolean;
 }
 
-export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "blank">;
+export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "draftKind">;
 
 export function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinates | undefined): boolean {
   return !!coordinates && ws.path === coordinates.path && ws.locationKind === coordinates.location.kind &&
@@ -1197,7 +1197,7 @@ export class WorkbenchController {
         rows.set(entry.session, {
           sessionId: entry.session,
           title: entry.metadata.title,
-          blank: entry.blank,
+          draftKind: entry.blank ? "shared" : undefined,
           cwd: entry.working_directory ?? entry.path,
           workspaceCoordinates: {location:entry.location, path:entry.path},
           workspaceId: entry.workspace ?? undefined,
@@ -1219,7 +1219,7 @@ export class WorkbenchController {
 
   async renameTarget(session: string, signal: AbortSignal, reload = false): Promise<RenameTarget> {
     const row = this.store.getSnapshot().sessions.find(item => item.sessionId === session);
-    if (row?.blank) throw Error(t("rename.unavailable"));
+    if (row?.draftKind) throw Error(t("rename.unavailable"));
     if (!reload && row && this.#directoryRevision && !this.#recentRead) return {
       session, revision: this.#directoryRevision, metadata: {title: row.title, pinned: !!row.pinned, archived: false},
     };
@@ -1232,7 +1232,7 @@ export class WorkbenchController {
     this.#directoryRevision = refresh ? undefined : revision;
     this.store.setState(s => ({
       ...s, sessions: s.sessions.map(row => row.sessionId === target.session ? {...row, title} : row),
-      activeSummary: s.activeSessionId === target.session ? {sessionId: target.session, title, blank: false} : s.activeSummary,
+      activeSummary: s.activeSessionId === target.session ? {sessionId: target.session, title} : s.activeSummary,
     }));
     if (refresh) void this.refreshRecentSessions();
   }
@@ -1278,7 +1278,7 @@ export class WorkbenchController {
           history.requested_turns === fork.turns
         : origin == null;
       if (!matchesFork) throw Error("Session fork history mismatch");
-      const draftItem: SessionSummaryItem = {sessionId, title:null, blank:true, cwd, workspaceId:wsId, attention:false};
+      const draftItem: SessionSummaryItem = {sessionId, title:null, draftKind:"local", cwd, workspaceId:wsId, attention:false};
       this.#localDrafts.set(sessionId, draftItem);
       this.store.setState(s => ({
         ...s,
@@ -1286,7 +1286,6 @@ export class WorkbenchController {
       }));
       if (preset && opening.draft.preset === preset) opening.draft.preset = null;
       if (selection === this.#selectionSeq) await this.selectSession(sessionId, null, inherit);
-      await this.refreshRecentSessions();
       return sessionId;
     } catch (err) {
       this.store.setState(s => ({

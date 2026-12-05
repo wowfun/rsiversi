@@ -218,8 +218,10 @@ try {
       await prompt.focus();
       await page.keyboard.press('Control+Alt+t');
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
-      const session = await page.locator('.rsi-session-item[aria-current="page"]').getAttribute('data-session-id',{timeout:5000});
+      const selectedDraft = page.locator('.rsi-session-item[aria-current="page"]');
+      const session = await selectedDraft.getAttribute('data-session-id',{timeout:5000});
       assert(session);
+      assert.equal((await selectedDraft.innerText()).trim(),locale==='en'?'Draft':'草稿');
       await page.keyboard.press('Control+/');
       await resetAll.click();
       await page.screenshot({path:join(report,locale+'-confirm-restore.png')});

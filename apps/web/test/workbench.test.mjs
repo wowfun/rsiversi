@@ -954,7 +954,7 @@ test("creating a draft keeps the requested identity and the Header's directory",
   });
   const selections = [];
   controller.selectSession = async id => selections.push(id);
-  controller.refreshRecentSessions = async () => {};
+  controller.refreshRecentSessions = async () => assert.fail("creating an unpublished draft reread the directory");
   controller.refreshWorkspacePlugins = async () => {};
   controller.store.setState(s => ({...s,workspaces:["origin","elsewhere"].map(id => ({
     id,name:id,path:"/"+id,locationKind:"local",
@@ -987,6 +987,7 @@ test("creating a draft keeps the requested identity and the Header's directory",
   assert.equal(controller.store.getSnapshot().activeWorkspaceId,"elsewhere");
   const [row] = controller.store.getSnapshot().sessions;
   assert.equal(row.sessionId,created);
+  assert.equal(row.draftKind,"local");
   assert.equal(row.workspaceId,"origin");
   assert.equal(row.cwd,"/origin/nested");
 });

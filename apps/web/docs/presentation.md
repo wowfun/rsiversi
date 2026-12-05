@@ -141,9 +141,11 @@ The sidebar groups conversations by their registered workspace. A workspace
 name selects its latest conversation or unsent draft. Its disclosure opens
 the list without changing the conversation. An expanded workspace offers
 its unsent draft and five conversations, with more rows available on request.
-Saved titles appear in the sidebar and conversation search. An unnamed shared
-blank uses the localized shared draft label. Other unnamed conversations use
-the localized untitled label. The sidebar exposes the identity of unnamed
+Saved titles appear in the sidebar and conversation search. A newly created
+draft appears immediately in its creating workbench as Draft. A blank returned
+by the shared directory is labeled Shared draft. Creating a local draft keeps
+the loaded directory pages and pins. Other unnamed conversations use the
+localized untitled label. The sidebar exposes the identity of unnamed
 rows in their tooltip and accessible description.
 Opening a conversation reveals its row. Pins remain available after a reload
 and unregistered conversations remain accessible in their own group. Folding

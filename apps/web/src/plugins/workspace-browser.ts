@@ -81,7 +81,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (activeSessionId && !currentListed) append({
       sessionId:activeSessionId, headerKey:activeHeaderKey ?? undefined,
       workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace,
-      title:activeSummary?.title ?? null, blank:activeSummary?.blank, attention:false,
+      title:activeSummary?.title ?? null, draftKind:activeSummary?.draftKind, attention:false,
     });
     lastSelected = activeSessionId;
     root.replaceChildren();
@@ -158,7 +158,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           }
           const title = doc.createElement("span");
           title.className = "rsi-session-title";
-          title.textContent = conversationTitle(item.title, item.blank);
+          title.textContent = conversationTitle(item.title, item.draftKind);
           row.append(title);
           if (item.attention) {
             const badge = doc.createElement("span");

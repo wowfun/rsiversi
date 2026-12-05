@@ -80,8 +80,8 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   const titles = new Map<string, ConversationLabel>();
   function indexSessions(sessions: SessionSummaryItem[]) {
     return sessions.map(session => {
-      const {sessionId, title, blank, cwd} = session;
-      const label = conversationTitle(title, blank);
+      const {sessionId, title, draftKind, cwd} = session;
+      const label = conversationTitle(title, draftKind);
       titles.set(sessionId, session);
       return {item:{sessionId, title:label, cwd}, title:label.toLowerCase(), path:cwd.toLowerCase(), id:sessionId.toLowerCase()};
     });
@@ -150,8 +150,9 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
         if (request.signal.aborted || !dialog.open) return;
         const previousCount = found.length;
         for (const hit of matches.entries) {
-          const title = conversationTitle(hit.metadata.title, hit.blank);
-          titles.set(hit.session, {sessionId:hit.session, title:hit.metadata.title, blank:hit.blank});
+          const draftKind = hit.blank ? "shared" : undefined;
+          const title = conversationTitle(hit.metadata.title, draftKind);
+          titles.set(hit.session, {sessionId:hit.session, title:hit.metadata.title, draftKind});
           const position = positions.get(hit.session) ?? found.length;
           positions.set(hit.session, position);
           found[position] = {sessionId: hit.session, title, cwd: hit.working_directory ?? hit.path};
@@ -240,7 +241,7 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
         const row = doc.createElement("div");
         const identity = match.scope.conversation;
         const label = titles.get(identity.id);
-        const title = label ? conversationTitle(label.title, label.blank) : identity.id;
+        const title = label ? conversationTitle(label.title, label.draftKind) : identity.id;
         const open = button(title, () => identity.kind === "native" ? select(identity.id) : void readOriginal(match));
         open.title = match.label;
         const excerpt = doc.createElement("p");

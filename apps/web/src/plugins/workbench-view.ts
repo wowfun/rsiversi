@@ -153,7 +153,7 @@ export function mountWorkbenchApp(
   }
   function renameActiveSession() {
     const {activeSessionId} = controller.store.getSnapshot();
-    if (!activeSessionId || activeSummary()?.blank || !pluginArea.hidden) {
+    if (!activeSessionId || activeSummary()?.draftKind || !pluginArea.hidden) {
       controller.store.setState(s => ({...s, lastError: t("rename.unavailable")}));
       return;
     }
@@ -162,8 +162,8 @@ export function mountWorkbenchApp(
 
   function renderConversationTitle() {
     const summary = activeSummary();
-    const title = conversationTitle(summary?.title ?? null, summary?.blank);
-    if (summary?.blank) {
+    const title = conversationTitle(summary?.title ?? null, summary?.draftKind);
+    if (summary?.draftKind) {
       if (conversationHeading.firstChild === renameTitle || conversationHeading.textContent !== title) conversationHeading.textContent = title;
     } else {
       if (renameTitle.textContent !== title) renameTitle.textContent = title;
