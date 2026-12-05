@@ -738,8 +738,10 @@ export class WorkbenchController {
   #attachedWorkspace?: WorkspaceCoordinates;
   #reconciler = new LiveTurnReconciler();
   #toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
-  #sessionUnsubs: Array<() => void> = [];
-  #surfacesStreamOpen = false;
+  #stopInteractions?: () => void;
+  #stopModel?: () => void;
+  #stopObservation?: () => void;
+  #stopSurfaces?: () => void;
   #durableTurnRunning = false;
   #lastTerminalTurn?: string;
   #terminal: ActiveTerminalBinding | null = null;
@@ -1437,7 +1439,7 @@ export class WorkbenchController {
     const state = this.store.getSnapshot();
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     if (!inherit && sessionId === state.activeSessionId && (headerKey === null || headerKey === state.activeHeaderKey)
-      && this.mux.connected && this.#sessionUnsubs.length && !state.lastError) {
+      && this.mux.connected && this.#stopObservation) {
       if (typeof selection !== "string" && selection !== state.activeSummary) {
         this.store.setState(s => ({...s, activeSummary:selection}));
       }
@@ -1535,7 +1537,7 @@ export class WorkbenchController {
         readInteractionLists = true;
         void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
       };
-      const unsubInteractions = this.mux.subscribe<{
+      this.#stopInteractions = this.mux.subscribe<{
         body: {approvals: PendingApprovalItem[]; questions: PendingQuestionItem[]};
       }>(
         `/api/v2/${SESSION_API}/session/interactions/2/stream`, { target, input: null },
@@ -1550,7 +1552,7 @@ export class WorkbenchController {
           onEnd: resumeWithLists,
         },
       );
-      const unsubModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
+      this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
         `/api/v2/${SESSION_API}/session/model-observe/3/stream`,
         { target, input: null },
         {
@@ -1573,7 +1575,7 @@ export class WorkbenchController {
         },
       );
       let observedFactSeq = durableSeq;
-      const unsubObserve = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
+      this.#stopObservation = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
         `/api/v2/${SESSION_API}/session/observe/10/stream`,
         { target, input: { control_seq: 0, fact_seq: durableSeq } },
         {
@@ -1630,7 +1632,7 @@ export class WorkbenchController {
                 });
                 if (entry?.historicalSurface || signals.sawTurnTerminal) {
                   this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
-                  if (!this.#surfacesStreamOpen) {
+                  if (!this.#stopSurfaces) {
                     void this.refreshSessionSurfaces(sessionId, resolvedHeaderKey, seq);
                   }
                 }
@@ -1641,12 +1643,15 @@ export class WorkbenchController {
             }
           },
           onError: err => {
-            if (seq !== this.#selectionSeq || err.kind === "disconnected") return;
-            this.store.setState(s => ({ ...s, lastError: err.message }));
+            if (seq !== this.#selectionSeq) return;
+            this.#stopObservation = undefined;
+            if (err.kind !== "disconnected") this.store.setState(s => ({ ...s, lastError: err.message }));
+          },
+          onEnd: () => {
+            if (seq === this.#selectionSeq) this.#stopObservation = undefined;
           },
         },
       );
-      this.#sessionUnsubs.push(unsubInteractions, unsubModel, unsubObserve);
       this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
     } else {
       void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
@@ -1663,12 +1668,11 @@ export class WorkbenchController {
       seq !== this.#selectionSeq ||
       !headerKey ||
       !this.mux.connected ||
-      this.#surfacesStreamOpen
+      this.#stopSurfaces
     ) {
       return;
     }
-    this.#surfacesStreamOpen = true;
-    const unsubSurfaces = this.mux.subscribe<
+    this.#stopSurfaces = this.mux.subscribe<
       SessionSurfacesSnapshotWire | { body: SessionSurfacesSnapshotWire }
     >(
       `/api/v2/${SESSION_SURFACES_API}/session-surfaces/observe/1/stream`,
@@ -1684,18 +1688,17 @@ export class WorkbenchController {
         },
         onError: () => {
           if (seq !== this.#selectionSeq) return;
-          this.#surfacesStreamOpen = false;
+          this.#stopSurfaces = undefined;
           this.store.setState(s =>
             s.liveSurfaces.length === 0 ? s : { ...s, liveSurfaces: [] },
           );
         },
         onEnd: () => {
           if (seq !== this.#selectionSeq) return;
-          this.#surfacesStreamOpen = false;
+          this.#stopSurfaces = undefined;
         },
       },
     );
-    this.#sessionUnsubs.push(unsubSurfaces);
   }
 
   async #readHistoryPage(sessionId: string, headerKey: string | null, before: number | null) {
@@ -2776,11 +2779,11 @@ export class WorkbenchController {
 
   #disposeSessionStreams(): void {
     this.#reviewRead?.abort();
-    this.#surfacesStreamOpen = false;
-    for (const unsub of this.#sessionUnsubs) {
-      unsub();
-    }
-    this.#sessionUnsubs = [];
+    this.#stopInteractions?.();
+    this.#stopModel?.();
+    this.#stopObservation?.();
+    this.#stopSurfaces?.();
+    this.#stopInteractions = this.#stopModel = this.#stopObservation = this.#stopSurfaces = undefined;
   }
 
   dispose(): void {

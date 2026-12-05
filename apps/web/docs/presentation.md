@@ -127,7 +127,10 @@ recent conversations updates their directories and activity order.
 Choosing the already open, connected Session in the sidebar or title search
 keeps its transcript, live subscriptions and turn-specific composer settings.
 A failed attachment can be retried from the same row. Reconnection and draft
-promotion reattach to the Host.
+promotion reattach to the Host. The durable observation determines whether
+the Session is still attached. An error from a separate workbench action
+preserves the attachment and its composer settings. Dismissing an observation
+error leaves the Session available for a fresh attachment.
 
 The selected Session observes pending interactions. Its initial snapshot and
 subsequent changes supply the approval and question cards. An approval shows

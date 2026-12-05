@@ -1158,6 +1158,7 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
 
 test("selecting the attached conversation keeps its live streams and unsent model override", async () => {
   let histories = 0, subscriptions = 0, closes = 0;
+  let observer, surfaces;
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {},
     async call(path, req) {
@@ -1165,7 +1166,12 @@ test("selecting the attached conversation keeps its live streams and unsent mode
       if (++histories === 1) throw Error("History unavailable");
       return {target:req.target,body:{facts:[],durable_seq:0}};
     },
-    subscribe() { subscriptions++; return () => { closes++; }; },
+    subscribe(path, req, handlers) {
+      subscriptions++;
+      if (path.includes("/session/observe/")) observer = handlers;
+      if (path.includes("/session-surfaces/observe/")) surfaces = handlers;
+      return () => { closes++; };
+    },
   });
   await controller.selectSession("root", "header");
   assert.equal(controller.store.getSnapshot().lastError, "History unavailable");
@@ -1174,14 +1180,28 @@ test("selecting the attached conversation keeps its live streams and unsent mode
   assert(attached > 0);
   const override = {model:{deployment:"local", model:"fixture"}};
   controller.setTurnModelOverride(override);
+  assert.equal(await controller.forkLatestTurn(), null);
+  assert(controller.store.getSnapshot().lastError);
   await controller.selectSession({sessionId:"root", title:"Found in search"});
   assert.equal(controller.store.getSnapshot().turnModelOverride, override);
   assert.equal(controller.store.getSnapshot().activeSummary.title, "Found in search");
   assert.deepEqual([histories,subscriptions,closes], [2,attached,0]);
+  for (let seq = 1; seq <= 6; seq++) {
+    surfaces.onEnd();
+    observer.onItem({body:{kind:"fact", durable_fact_seq:seq, fact:{seq, body:{type:"turn_terminal",turn_id:"turn-"+seq}}}});
+  }
+  assert.equal(subscriptions,attached+6);
   await controller.selectSession("root", "updated-header");
   assert.equal(histories,3);
   assert.equal(closes,attached);
   assert.equal(controller.store.getSnapshot().activeHeaderKey,"updated-header");
+  observer.onError({kind:"api", message:"Observation unavailable"});
+  controller.clearError();
+  await controller.selectSession("root", "updated-header");
+  assert.equal(histories,4);
+  observer.onEnd();
+  await controller.selectSession("root", "updated-header");
+  assert.equal(histories,5);
 });
 
 test("human claims in one turn resolve only their own optimistic message", async () => {
