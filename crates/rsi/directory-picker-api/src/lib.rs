@@ -5,7 +5,7 @@
 use async_trait::async_trait;
 use rsi_api_protocol::{
     ApiClient, ApiClientContract, ApiError, OperationAccess, OperationClass, OperationEffect,
-    OperationId, OperationSpec, RequestEncoding, call_json,
+    OperationId, OperationSpec, RequestEncoding, call_json, measure_json,
 };
 pub use rsi_execution_protocol::ExecutionLocation;
 use rsi_meta::{
@@ -19,6 +19,8 @@ pub const MAXIMUM_REPLY: usize = 2 * 1024 * 1024;
 pub const MAXIMUM_ENTRIES: usize = 1000;
 /// Maximum UTF-8 path bytes.
 pub const MAXIMUM_PATH: usize = 16 * 1024;
+/// Maximum UTF-8 bytes in a selectable directory name.
+pub const MAXIMUM_NAME: usize = 255;
 /// Known domain failures, distinct from transport uncertainty.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -167,7 +169,7 @@ pub fn validate_path(path: &str) -> Result<()> {
 /// Validates exactly one creation name before mutation.
 pub fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
-        || name.len() > 255
+        || name.len() > MAXIMUM_NAME
         || matches!(name, "." | "..")
         || name.contains(['/', '\\', '\0'])
     {
@@ -179,12 +181,16 @@ pub fn validate_name(name: &str) -> Result<()> {
 /// Canonical reply components, excluding the Unix or Windows drive root.
 /// Callers must validate the absolute path before extracting components.
 pub fn path_components(path: &str) -> Vec<String> {
+    components(path).map(str::to_owned).collect()
+}
+fn components(path: &str) -> impl Iterator<Item = &str> {
     path.get(if path.starts_with('/') { 1 } else { 3 }..)
         .unwrap_or("")
         .split('/')
         .filter(|part| !part.is_empty())
-        .map(str::to_owned)
-        .collect()
+}
+fn is_child_path(path: &str, parent: &str, name: &str) -> bool {
+    path.rsplit_once('/') == Some((parent.trim_end_matches('/'), name))
 }
 fn validate_physical(path: &str) -> Result<()> {
     validate_path(path)?;
@@ -211,7 +217,7 @@ impl Listing {
         }
         if self.requested != request.path
             || self.entries.len() > MAXIMUM_ENTRIES
-            || self.breadcrumbs != path_components(&self.path)
+            || components(&self.path).ne(self.breadcrumbs.iter().map(String::as_str))
         {
             return Err(Failure::Invalid);
         }
@@ -219,7 +225,7 @@ impl Listing {
         for entry in &self.entries {
             // Unix filenames may include backslashes; only creation forbids them.
             if entry.name.is_empty()
-                || entry.name.len() > 255
+                || entry.name.len() > MAXIMUM_NAME
                 || entry.name.contains(['/', '\0'])
                 || matches!(entry.name.as_str(), "." | "..")
                 || entry.hidden != entry.name.starts_with('.')
@@ -228,21 +234,14 @@ impl Listing {
                 return Err(Failure::Invalid);
             }
             validate_physical(&entry.path)?;
-            if !entry.symlink
-                && entry.path != format!("{}/{}", self.path.trim_end_matches('/'), entry.name)
-            {
+            if !entry.symlink && !is_child_path(&entry.path, &self.path, &entry.name) {
                 return Err(Failure::Invalid);
             }
             previous = Some(&entry.name);
         }
-        if serde_json::to_vec(self)
-            .map_err(|_| Failure::Invalid)?
-            .len()
-            > MAXIMUM_REPLY
-        {
-            return Err(Failure::Invalid);
-        }
-        Ok(())
+        measure_json(self, MAXIMUM_REPLY)
+            .map(|_| ())
+            .map_err(|_| Failure::Invalid)
     }
 }
 /// Versioned picker operations.
@@ -412,7 +411,7 @@ impl Created {
             || self.name != request.name
             || validate_physical(&self.parent).is_err()
             || validate_physical(&self.path).is_err()
-            || self.path != format!("{}/{}", self.parent.trim_end_matches('/'), self.name)
+            || !is_child_path(&self.path, &self.parent, &self.name)
         {
             Err(Failure::OutcomeUnknown)
         } else {
@@ -543,6 +542,42 @@ mod tests {
         assert_eq!(validate_name(&"界".repeat(86)), Err(Failure::Invalid));
         assert_eq!(validate_name("My folder"), Ok(()));
         assert_eq!(validate_name(".hidden"), Ok(()));
+    }
+    #[test]
+    fn a_child_of_either_platform_root_must_have_one_matching_component() {
+        for root in ["/", "C:/"] {
+            let name = "项目";
+            let path = format!("{root}{name}");
+            assert!(is_child_path(&path, root, name));
+            assert!(!is_child_path(&format!("{root}nested/{name}"), root, name));
+            assert!(!is_child_path(&path, root, "other"));
+        }
+    }
+    #[test]
+    fn remote_window_accepts_the_last_encoded_byte() {
+        let mut value = listing();
+        let request = ListRequest {
+            path: value.requested.clone(),
+        };
+        let target = format!("/{}", "a".repeat(MAXIMUM_PATH - 1));
+        value.entries = (0..MAXIMUM_REPLY / MAXIMUM_PATH)
+            .map(|i| Entry {
+                name: format!("row-{i:04}"),
+                path: target.clone(),
+                hidden: false,
+                symlink: true,
+            })
+            .collect();
+        let excess = serde_json::to_vec(&value).unwrap().len() - MAXIMUM_REPLY;
+        value
+            .entries
+            .last_mut()
+            .unwrap()
+            .path
+            .truncate(MAXIMUM_PATH - excess);
+        assert_eq!(value.validate(&request), Ok(()));
+        value.entries.last_mut().unwrap().path.push('x');
+        assert_eq!(value.validate(&request), Err(Failure::Invalid));
     }
 }
 /// Nominal client capability.

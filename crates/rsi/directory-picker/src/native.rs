@@ -1,6 +1,7 @@
+use rsi_api_protocol::measure_json;
 use rsi_directory_picker_api::{
-    CreateRequest, Created, Entry, Failure, ListRequest, Listing, MAXIMUM_ENTRIES, MAXIMUM_REPLY,
-    Result, validate_name, validate_path,
+    CreateRequest, Created, Entry, Failure, ListRequest, Listing, MAXIMUM_ENTRIES, MAXIMUM_NAME,
+    MAXIMUM_REPLY, Result, validate_name, validate_path,
 };
 use rsi_files_native_fs::{
     Directory as Dir, create_directory_no_follow, open_absolute_directory_no_follow,
@@ -20,12 +21,12 @@ fn io(error: std::io::Error) -> Failure {
 }
 fn path_text(path: &Path) -> Result<String> {
     let value = path.to_str().ok_or(Failure::Invalid)?;
+    #[cfg(unix)]
+    let value = value.to_owned();
     #[cfg(windows)]
-    let normalized = value.replace('\\', "/");
-    #[cfg(windows)]
-    let value = normalized.as_str();
-    validate_path(value)?;
-    Ok(value.into())
+    let value = value.replace('\\', "/");
+    validate_path(&value)?;
+    Ok(value)
 }
 fn check(stop: &CancellationToken) -> Result<()> {
     if stop.is_cancelled() {
@@ -72,6 +73,20 @@ pub(super) fn desktop_directory(path: &str, stop: &CancellationToken) -> Result<
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+    #[test]
+    fn selected_names_must_fit_the_utf8_reply_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("界".repeat(86))).unwrap();
+        assert_eq!(
+            list(
+                ListRequest { path: None },
+                Some(root.path().into()),
+                CancellationToken::new()
+            )
+            .unwrap_err(),
+            Failure::Invalid
+        );
+    }
     #[test]
     fn trailing_separators_keep_the_same_directory_and_drive_root() {
         let root = tempfile::tempdir().unwrap();
@@ -199,24 +214,24 @@ pub(super) fn list(
     let path = path_text(&canonical)?;
     check(&stop)?;
     let directory = open_absolute_directory_no_follow(&canonical).map_err(io)?;
-    let home = home
-        .and_then(|path| physical(&path, &stop).ok())
-        .and_then(|path| path_text(&path).ok());
+    let home = match &home {
+        Some(home) if home.as_os_str() == requested.as_os_str() => Some(path.clone()),
+        Some(home) => physical(home, &stop)
+            .ok()
+            .and_then(|path| path_text(&path).ok()),
+        None => None,
+    };
     check(&stop)?;
     let mut listing = Listing {
         requested: request.path,
-        path: path.clone(),
         home,
         breadcrumbs: rsi_directory_picker_api::path_components(&path),
+        path,
         entries: Vec::new(),
         truncated: false,
         unrepresentable: false,
     };
-    let base = serde_json::to_vec(&listing)
-        .map_err(|_| Failure::Invalid)?
-        .len();
-    let mut entries = BTreeMap::<String, (Entry, usize)>::new();
-    let mut bytes = base;
+    let mut entries = BTreeMap::<String, (String, bool)>::new();
     check(&stop)?;
     for entry in directory.entries().map_err(io)? {
         check(&stop)?;
@@ -253,37 +268,42 @@ pub(super) fn list(
             listing.unrepresentable = true;
             continue;
         };
-        let row = Entry {
-            name: name.into(),
-            path: target,
-            hidden: name.starts_with('.'),
-            symlink: kind.is_symlink(),
-        };
-        let size = serde_json::to_vec(&row)
-            .map_err(|_| Failure::Invalid)?
-            .len()
-            + 1;
-        if let Some((_, old)) = entries.insert(name.into(), (row, size)) {
-            bytes -= old;
+        if entries.len() == MAXIMUM_ENTRIES
+            && entries
+                .last_key_value()
+                .is_some_and(|(last, _)| name > last.as_str())
+        {
+            listing.truncated = true;
+            continue;
         }
-        bytes += size;
-        while entries.len() > MAXIMUM_ENTRIES {
-            let (_, (_, size)) = entries.pop_last().ok_or(Failure::Invalid)?;
-            bytes -= size;
+        entries.insert(name.to_owned(), (target, kind.is_symlink()));
+        if entries.len() > MAXIMUM_ENTRIES {
+            entries.pop_last();
             listing.truncated = true;
         }
     }
     check(&stop)?;
     identity(&directory, &canonical)?;
-    while bytes > MAXIMUM_REPLY - 32 {
-        let (_, (_, size)) = entries.pop_last().ok_or(Failure::Invalid)?;
-        bytes -= size;
-        listing.truncated = true;
+    let mut bytes = measure_json(&listing, MAXIMUM_REPLY).map_err(|_| Failure::Invalid)?;
+    listing.entries.reserve_exact(entries.len());
+    for (name, (path, symlink)) in entries {
+        let row = Entry {
+            hidden: name.starts_with('.'),
+            name,
+            path,
+            symlink,
+        };
+        bytes += usize::from(!listing.entries.is_empty())
+            + measure_json(&row, MAXIMUM_REPLY).map_err(|_| Failure::Invalid)?;
+        if bytes > MAXIMUM_REPLY {
+            listing.truncated = true;
+            break;
+        }
+        if row.name.len() > MAXIMUM_NAME {
+            return Err(Failure::Invalid);
+        }
+        listing.entries.push(row);
     }
-    listing.entries = entries.into_values().map(|(entry, _)| entry).collect();
-    listing.validate(&ListRequest {
-        path: listing.requested.clone(),
-    })?;
     Ok(listing)
 }
 #[allow(clippy::needless_pass_by_value)] // Same task-owned cancellation lifetime as list.
@@ -417,7 +437,13 @@ mod tests {
         .unwrap();
         assert!(listing.truncated);
         assert!(listing.entries.len() < 700);
-        assert!(serde_json::to_vec(&listing).unwrap().len() <= MAXIMUM_REPLY);
+        let bytes = serde_json::to_vec(&listing).unwrap().len();
+        assert!(bytes <= MAXIMUM_REPLY);
+        let next = serde_json::to_vec(listing.entries.last().unwrap())
+            .unwrap()
+            .len()
+            + 1;
+        assert!(bytes + next > MAXIMUM_REPLY);
         assert_eq!(listing.entries.first().unwrap().name, "entry-0000");
     }
     #[test]

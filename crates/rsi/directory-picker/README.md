@@ -31,6 +31,10 @@ except the drive root. UNC, device paths and
 reparse entries are not selectable. Both platforms retain the same bounds, grant
 leases, cancellation and unknown-mutation-outcome rules.
 
+Enumeration applies the API's name window before measuring its encoded reply.
+When a listing opens the captured
+home itself, its home and current path use the same physical resolution.
+
 At most two actual Local filesystem tasks or target helper exchanges run. Each caller waits at most five
 seconds; dropping a caller or reaching its deadline stops scheduling new I/O.
 Uninterruptible syscalls retain the actual task slot and grant lease until they
