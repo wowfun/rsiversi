@@ -22,6 +22,8 @@ isolated temporary Service Host homes in Chromium.
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
   selective fork lineage (`atSeq` preserving `parentSessionId`), and a file
   upload that reaches the Host after the user switches to another conversation.
+  A refused or interrupted logout keeps the unsent draft visible. A successful
+  retry returns to the launcher and loses access to the protected workbench.
 - The opt-in `live.mjs` scenario registers an isolated workspace in the sidebar,
   configures the DeepSeek deployment in Settings and submits through the
   mounted composer. It waits for the saved default model and checks that live

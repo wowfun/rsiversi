@@ -31,6 +31,9 @@ accepts a device registration receipt via `POST /api/v2/login`. Local launch
 tickets are exchanged only on the HTTP loopback listener. A configured
 development HTTP listener without ticket bootstrap also accepts device receipts.
 
+Sign Out returns to the launcher after the listener confirms logout. A failed
+request leaves the workbench and its drafts open and lets the user retry.
+
 Inside `/document/`, the workbench connects directly to
 [Serve](../../serve/README.md) over native `/api/v2/*` HTTP operations and
 multiplexed binary WebSocket frames (`/api/v2/mux`). HTTP calls refresh

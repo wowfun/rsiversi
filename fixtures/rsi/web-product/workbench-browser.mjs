@@ -98,6 +98,33 @@ export async function disconnectBrowser(page) {
   assert(status === 200 || status === 204, `unexpected logout status ${status}`);
 }
 
+export async function verifySignOut(page, retryScreenshot) {
+  const path = '**/api/v2/logout';
+  const logout = page.locator('[data-action="logout"]');
+  const draft = page.locator('textarea[name="prompt"]');
+  const originalUrl = page.url();
+  await draft.fill('Keep this unsent draft after a failed sign-out.');
+  for (const failure of [route => route.fulfill({status:503}), route => route.abort()]) {
+    await page.route(path, failure);
+    try {
+      await logout.click();
+      await page.locator('.rsi-sidebar-footer [role="alert"]').waitFor({timeout:5000});
+      assert.equal(page.url(), originalUrl);
+      assert.equal(await draft.inputValue(), 'Keep this unsent draft after a failed sign-out.');
+      assert(await logout.isEnabled());
+    } finally {
+      await page.unroute(path, failure);
+    }
+  }
+  await page.screenshot({path:retryScreenshot});
+  const completed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v2/logout');
+  await logout.click();
+  assert((await completed).ok());
+  await page.waitForURL(url => url.pathname === '/');
+  const response = await page.request.head(new URL('/document/', originalUrl).href, {maxRedirects:0});
+  assert(!response.ok(), 'a signed-out browser must lose access to the workbench');
+}
+
 async function rawFetchJson(page, path, payload, extraHeaders = {}) {
   return page.evaluate(
     async ({ targetPath, requestPayload, headers }) => {

@@ -643,6 +643,32 @@ export function mountWorkbenchApp(
     connBadge.classList.toggle("is-online", connected);
     connBadge.title = t(connected ? "status.connected" : "status.reconnecting");
   }
+  const logoutBtn = doc.createElement("button");
+  logoutBtn.type = "button";
+  logoutBtn.className = "rsi-btn-ghost rsi-full";
+  logoutBtn.dataset.action = "logout";
+  const logoutStatus = doc.createElement("p");
+  logoutStatus.className = "rsi-muted-note";
+  logoutStatus.setAttribute("role", "alert");
+  logoutStatus.hidden = true;
+  logoutBtn.onclick = async () => {
+    logoutBtn.disabled = true;
+    logoutStatus.hidden = true;
+    try {
+      const deviceId = controller.mux.deviceId ??
+        (await controller.mux.bootstrapIdentity().catch(() => undefined))?.deviceId;
+      const headers: Record<string, string> = { "x-rsi-csrf": "1" };
+      if (deviceId) headers["x-rsi-expected-device"] = deviceId;
+      const response = await fetch("/api/v2/logout", {method:"POST", credentials:"same-origin", headers});
+      if (response.ok) {
+        location.replace("/");
+        return;
+      }
+    } catch { /* The listener may have received the request before the connection closed. */ }
+    logoutBtn.disabled = false;
+    logoutStatus.hidden = false;
+    if (doc.activeElement === doc.body) logoutBtn.focus();
+  };
   const renderSidebarFrame = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -731,35 +757,9 @@ export function mountWorkbenchApp(
 
     const footer = doc.createElement("div");
     footer.className = "rsi-sidebar-footer";
-    const logoutBtn = doc.createElement("button");
-    logoutBtn.type = "button";
-    logoutBtn.className = "rsi-btn-ghost rsi-full";
-    logoutBtn.dataset.action = "logout";
     logoutBtn.textContent = t("nav.disconnect");
-    logoutBtn.addEventListener("click", () => {
-      void (async () => {
-        let deviceId = controller.mux.deviceId;
-        if (!deviceId) {
-          try {
-            deviceId = (await controller.mux.bootstrapIdentity()).deviceId;
-          } catch {
-            // Proceed to best-effort logout.
-          }
-        }
-        const headers: Record<string, string> = { "x-rsi-csrf": "1" };
-        if (deviceId) {
-          headers["x-rsi-expected-device"] = deviceId;
-        }
-        await fetch("/api/v2/logout", {
-          method: "POST",
-          credentials: "same-origin",
-          headers,
-        }).catch(() => {});
-        location.replace("/");
-      })();
-    });
-
-    footer.append(settingsBtn, logoutBtn);
+    logoutStatus.textContent = t("nav.logoutFailed");
+    footer.append(settingsBtn, logoutBtn, logoutStatus);
     leftAside.append(brandBar, newBtn, pluginsBtn, schedulesBtn, workspaceActions, sessionContainer, footer);
     sidebarMark.show(true);
     sidebarName.show(true);

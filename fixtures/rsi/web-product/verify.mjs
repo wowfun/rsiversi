@@ -10,6 +10,7 @@ import { verifyConversationDrafts } from './conversation-drafts.mjs';
 import { startService, waitUntil } from './service.mjs';
 import {
   connectWithDeviceReceipt,
+  verifySignOut,
   launchBrowserOptions,
   registerWorkspace,
   waitForWorkbench,
@@ -168,9 +169,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.screenshot({ path: join(serviceReport, 'conversation-light.png') });
     await verifyConversationDrafts(page);
 
-    // Sign out via the mounted UI button!
-    await page.locator('button[data-action="logout"]').click();
-    await page.waitForURL(url => url.pathname === '/');
+    await verifySignOut(page, join(serviceReport, 'sign-out-retry.png'));
 
     assert.deepEqual(errors, []);
     await writeFile(join(serviceReport, 'exchanges.json'), JSON.stringify(exchanges, null, 2));
