@@ -11,10 +11,14 @@ pub struct ReadPath(Box<[u8]>);
 impl ReadPath {
     /// Accept a nonempty path without NUL; Unix bytes or Windows UTF-8.
     pub fn new(bytes: &[u8]) -> Result<Self> {
+        Self::validate(bytes)?;
+        Ok(Self(bytes.into()))
+    }
+    fn validate(bytes: &[u8]) -> Result<()> {
         if bytes.is_empty() || bytes.len() > MAXIMUM_FILE_PATH_BYTES || bytes.contains(&0) {
             return Err(FilesError::Invalid);
         }
-        Ok(Self(bytes.into()))
+        Ok(())
     }
     /// Exact native path bytes.
     pub fn as_bytes(&self) -> &[u8] {
@@ -33,12 +37,7 @@ impl<'de> Deserialize<'de> for ReadPath {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        if value.len() > MAXIMUM_FILE_PATH_BYTES * 2 {
-            return Err(serde::de::Error::custom(FilesError::Invalid));
-        }
-        let bytes = hex::decode(value).map_err(serde::de::Error::custom)?;
-        Self::new(&bytes).map_err(serde::de::Error::custom)
+        crate::decode_path(deserializer, Self::validate).map(Self)
     }
 }
 

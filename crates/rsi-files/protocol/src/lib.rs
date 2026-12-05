@@ -146,6 +146,10 @@ fn valid_component(bytes: &[u8]) -> bool {
 impl RelativePath {
     /// Validate exact path bytes. Empty selects the root directory.
     pub fn new(bytes: &[u8]) -> Result<Self> {
+        Self::validate(bytes)?;
+        Ok(Self(bytes.into()))
+    }
+    fn validate(bytes: &[u8]) -> Result<()> {
         if bytes.len() > MAXIMUM_FILE_PATH_BYTES
             || (!bytes.is_empty()
                 && bytes
@@ -154,7 +158,7 @@ impl RelativePath {
         {
             return Err(FilesError::Invalid);
         }
-        Ok(Self(bytes.into()))
+        Ok(())
     }
     /// Exact relative bytes, without lossy filename decoding.
     pub fn as_bytes(&self) -> &[u8] {
@@ -187,19 +191,41 @@ impl<'de> Deserialize<'de> for RelativePath {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        if value.len() > MAXIMUM_FILE_PATH_BYTES * 2 {
-            return Err(serde::de::Error::custom(FilesError::Invalid));
-        }
-        let bytes = hex::decode(value).map_err(serde::de::Error::custom)?;
-        Self::new(&bytes).map_err(serde::de::Error::custom)
+        decode_path(deserializer, Self::validate).map(Self)
     }
 }
 
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct WireHex<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
+fn decode_path<'de, D: serde::Deserializer<'de>>(
+    input: D,
+    validate: impl FnOnce(&[u8]) -> Result<()>,
+) -> std::result::Result<Box<[u8]>, D::Error> {
+    use serde::de::Error as _;
+    let WireHex(text) = WireHex::deserialize(input)?;
+    if text.len() > 2 * MAXIMUM_FILE_PATH_BYTES || !text.len().is_multiple_of(2) {
+        return Err(D::Error::custom(FilesError::Invalid));
+    }
+    let mut bytes = vec![0; text.len() / 2].into_boxed_slice();
+    hex::decode_to_slice(text.as_bytes(), &mut bytes).map_err(D::Error::custom)?;
+    validate(&bytes).map_err(D::Error::custom)?;
+    Ok(bytes)
+}
+
 /// Bounded correlation handle, not an authorization credential.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Deserialize)]
+#[serde(try_from = "String")]
 pub struct FileToken(Box<str>);
+impl Serialize for FileToken {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
 impl TryFrom<String> for FileToken {
     type Error = FilesError;
     fn try_from(value: String) -> Result<Self> {
@@ -258,17 +284,15 @@ pub struct FilePage {
 }
 
 mod page_bytes {
+    use super::WireHex;
     use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
-    use std::borrow::Cow;
 
     pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&hex::encode(bytes))
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Box<[u8]>, D::Error> {
-        #[derive(Deserialize)]
-        struct Hex<'a>(#[serde(borrow)] Cow<'a, str>);
-        let Hex(text) = Hex::deserialize(input)?;
+        let WireHex(text) = WireHex::deserialize(input)?;
         if text.len() > 2 * super::MAXIMUM_FILE_PAGE_BYTES || !text.len().is_multiple_of(2) {
             return Err(D::Error::custom("invalid file page byte length"));
         }
@@ -399,6 +423,41 @@ mod tests {
         assert!(RelativePath::new(&vec![b'a'; MAXIMUM_FILE_PATH_BYTES + 1]).is_err());
         assert!(serde_json::from_str::<RelativePath>("\"2e2e2f78\"").is_err());
         assert!(serde_json::from_str::<FileToken>("\"x\"").is_err());
+    }
+    #[test]
+    fn path_wire_decoding_preserves_bytes_and_path_specific_rules() {
+        for input in [r#""61Ff""#, r#""6\u0031Ff""#] {
+            let path: RelativePath = serde_json::from_slice(input.as_bytes()).unwrap();
+            let native: ReadPath = serde_json::from_reader(input.as_bytes()).unwrap();
+            assert_eq!(path.as_bytes(), b"a\xff");
+            assert_eq!(native.as_bytes(), path.as_bytes());
+            assert_eq!(serde_json::to_string(&path).unwrap(), r#""61ff""#);
+        }
+        let maximum = format!(r#""{}""#, "61".repeat(MAXIMUM_FILE_PATH_BYTES));
+        assert_eq!(
+            serde_json::from_str::<ReadPath>(&maximum)
+                .unwrap()
+                .as_bytes()
+                .len(),
+            MAXIMUM_FILE_PATH_BYTES
+        );
+        let oversized = format!(r#""{}""#, "61".repeat(MAXIMUM_FILE_PATH_BYTES + 1));
+        for invalid in [r#""6""#, r#""xz""#, r#""00""#, oversized.as_str()] {
+            assert!(serde_json::from_str::<RelativePath>(invalid).is_err());
+            assert!(serde_json::from_str::<ReadPath>(invalid).is_err());
+        }
+        for (input, relative, native) in [(r#""""#, true, false), (r#""2e2e""#, false, true)] {
+            assert_eq!(
+                serde_json::from_str::<RelativePath>(input).is_ok(),
+                relative
+            );
+            assert_eq!(serde_json::from_str::<ReadPath>(input).is_ok(), native);
+        }
+        let token = "0123456789abcdef".repeat(2);
+        assert_eq!(
+            serde_json::to_value(FileToken::try_from(token.clone()).unwrap()).unwrap(),
+            token
+        );
     }
     #[test]
     fn joined_path_validates_one_component_and_the_combined_length() {

@@ -22,13 +22,13 @@ impl SessionFilesClient {
         Self { api }
     }
     async fn call<
-        I: Input + Clone + PartialEq + Serialize + DeserializeOwned + Send + Sync,
+        I: Input + PartialEq + Serialize + DeserializeOwned + Send + Sync,
         O: DeserializeOwned,
     >(
         &self,
         operation: FilesOperation,
         target: SessionTarget,
-        input: I,
+        input: &I,
     ) -> Result<O> {
         target.validate().map_err(|_| FilesError::Invalid)?;
         input.validate()?;
@@ -36,7 +36,7 @@ impl SessionFilesClient {
         let reply =
             call_json::<_, Reply<I, O>, FilesError>(self.api.as_ref(), &operation.spec(), &request)
                 .await??;
-        if reply.request != request {
+        if reply.request.target != request.target || &reply.request.input != input {
             return Err(malformed());
         }
         Ok(reply.body)
@@ -114,17 +114,10 @@ impl SessionFiles for SessionFilesClient {
         path: RelativePath,
         kind: FileKind,
     ) -> Result<OpenedFile> {
-        let file: OpenedFile = self
-            .call(
-                FilesOperation::Open,
-                target,
-                wire::Open {
-                    path: path.clone(),
-                    kind,
-                },
-            )
-            .await?;
-        file.validate_for(&path, kind).map_err(|_| malformed())?;
+        let input = wire::Open { path, kind };
+        let file: OpenedFile = self.call(FilesOperation::Open, target, &input).await?;
+        file.validate_for(&input.path, kind)
+            .map_err(|_| malformed())?;
         Ok(file)
     }
     async fn read(
@@ -134,19 +127,13 @@ impl SessionFiles for SessionFilesClient {
         offset: u64,
         maximum: usize,
     ) -> Result<FilePage> {
-        let expected = file.clone();
-        let page: FilePage = self
-            .call(
-                FilesOperation::Read,
-                target,
-                wire::Read {
-                    file,
-                    offset,
-                    maximum,
-                },
-            )
-            .await?;
-        page.validate_for(&expected, offset, maximum)
+        let input = wire::Read {
+            file,
+            offset,
+            maximum,
+        };
+        let page: FilePage = self.call(FilesOperation::Read, target, &input).await?;
+        page.validate_for(&input.file, offset, maximum)
             .map_err(|_| malformed())?;
         Ok(page)
     }
@@ -157,24 +144,18 @@ impl SessionFiles for SessionFilesClient {
         offset: usize,
         maximum: usize,
     ) -> Result<DirectoryPage> {
-        let expected = file.clone();
-        let page: DirectoryPage = self
-            .call(
-                FilesOperation::List,
-                target,
-                wire::List {
-                    file,
-                    offset,
-                    maximum,
-                },
-            )
-            .await?;
-        page.validate_for(&expected, offset, maximum)
+        let input = wire::List {
+            file,
+            offset,
+            maximum,
+        };
+        let page: DirectoryPage = self.call(FilesOperation::List, target, &input).await?;
+        page.validate_for(&input.file, offset, maximum)
             .map_err(|_| malformed())?;
         Ok(page)
     }
     async fn release(&self, target: SessionTarget, token: FileToken) -> Result<()> {
-        self.call(FilesOperation::Release, target, wire::Release { token })
+        self.call(FilesOperation::Release, target, &wire::Release { token })
             .await
     }
     async fn tree(
@@ -182,9 +163,8 @@ impl SessionFiles for SessionFilesClient {
         target: SessionTarget,
         options: crate::TreeOptions,
     ) -> Result<crate::TreePage> {
-        let expected = options.clone();
-        let page: crate::TreePage = self.call(FilesOperation::Tree, target, options).await?;
-        page.validate_for(&expected).map_err(|_| malformed())?;
+        let page: crate::TreePage = self.call(FilesOperation::Tree, target, &options).await?;
+        page.validate_for(&options).map_err(|_| malformed())?;
         Ok(page)
     }
     async fn search(
@@ -192,9 +172,8 @@ impl SessionFiles for SessionFilesClient {
         target: SessionTarget,
         options: crate::SearchOptions,
     ) -> Result<crate::SearchPage> {
-        let expected = options.clone();
-        let page: crate::SearchPage = self.call(FilesOperation::Search, target, options).await?;
-        page.validate_for(&expected).map_err(|_| malformed())?;
+        let page: crate::SearchPage = self.call(FilesOperation::Search, target, &options).await?;
+        page.validate_for(&options).map_err(|_| malformed())?;
         Ok(page)
     }
     async fn complete_reference(
@@ -206,7 +185,7 @@ impl SessionFiles for SessionFilesClient {
             .call(
                 FilesOperation::CompleteReference,
                 target,
-                wire::CompleteReference { query },
+                &wire::CompleteReference { query },
             )
             .await?;
         page.validate().map_err(|_| malformed())?;

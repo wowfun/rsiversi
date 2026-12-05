@@ -17,6 +17,10 @@ Directory-page validation compares each child's exact parent bytes and lossy
 display name. Pages that fit the provider's conservative wire-size bound
 need no trial encoding. Other pages are checked against their exact encoded
 size. Appending a filename validates the new component and total length.
+Native and relative path inputs accept upper- or lowercase hex and emit
+lowercase hex. Each decoder checks the encoded length, fills the owned path
+buffer and validates it under that path type's rules. A file token encodes
+directly as its 32-character lowercase string.
 The retained-root API below remains the contract for scoped, paginated readers.
 
 This library owns read-only filesystem requests, exact byte pages, directory

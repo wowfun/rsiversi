@@ -73,6 +73,8 @@ continuation receives a freshly authorized binding and retains the finite Sessio
 lease through I/O. Tokens never retain draft activity. Files owns retained native
 handles and all page/snapshot/token/job limits; this adapter owns bounded wire
 and Header materialization scratch. Token operations echo their exact request.
+The client keeps one admitted input through the call for both the echo check
+and the operation-specific reply checks.
 An image reply carries its detected MIME type and one finite binary part. Clients
 check that echo, file kind/length, exact byte offsets, byte counts, directory
 ordering, descendant names and limits before publishing decoded values. The same

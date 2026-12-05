@@ -141,14 +141,21 @@ pub async fn malformed_open_binding_and_file_pages_never_escape_or_replay() {
     assert!(is_malformed(
         &client.read(target(), file(FileKind::File), 0, 2).await
     ));
-    assert_eq!(remote.calls.load(Ordering::SeqCst), 11);
+    remote.body(json!({"offset": 0, "total": 2, "bytes_hex": "0001"}));
+    *remote.request_override.lock().unwrap() = Some(
+        json!({"target": target(), "input": {"file": file(FileKind::File), "offset": 0, "maximum": 3}}),
+    );
+    assert!(is_malformed(
+        &client.read(target(), file(FileKind::File), 0, 2).await
+    ));
+    assert_eq!(remote.calls.load(Ordering::SeqCst), 12);
     assert!(
         client
             .read(target(), file(FileKind::File), u64::MAX, 2)
             .await
             .is_err()
     );
-    assert_eq!(remote.calls.load(Ordering::SeqCst), 11);
+    assert_eq!(remote.calls.load(Ordering::SeqCst), 12);
 }
 
 pub async fn directory_client_checks_parent_exact_names_order_and_forward_progress() {
