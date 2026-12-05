@@ -48,8 +48,22 @@ try {
       await page.screenshot({path:join(report,locale+'-shortcuts.png')});
       const filter = dialog.getByRole('searchbox', {name:locale==='en'?'Search shortcuts':'搜索快捷键'});
       assert(await filter.evaluate(el=>el===document.activeElement));
-      await filter.fill('ctrl+alt+k');
       const visibleCommands = dialog.locator('dt:visible');
+      await page.setViewportSize({width:390,height:900});
+      for (const [id,alias] of [['toggle-left',locale==='en'?'workspace sidebar':'工作区侧栏'],['toggle-right',locale==='en'?'inspector':'检查器']]) {
+        const keys = dialog.locator('[data-shortcut="'+id+'"]');
+        assert(await keys.evaluate(button => {
+          const key = button.getBoundingClientRect();
+          const pencil = button.parentElement.querySelector('.rsi-icon').getBoundingClientRect();
+          return pencil.top >= key.top && pencil.bottom <= key.bottom;
+        }),id+' pencil and keys share one line');
+        await filter.fill(alias);
+        assert.equal(await visibleCommands.count(),1);
+        assert(await keys.isVisible());
+        await filter.fill('');
+      }
+      await page.setViewportSize({width,height:900});
+      await filter.fill('ctrl+alt+k');
       assert.deepEqual(await visibleCommands.allTextContents(),[locale==='en'?'Search conversations':'搜索会话']);
       const label = await visibleCommands.boundingBox();
       const x = label.x + 2, y = label.y + label.height / 2;

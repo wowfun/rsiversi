@@ -139,7 +139,7 @@ export function toggleKeyboardShortcuts(
         binding.append(reset);
       }
       const entry = doc.createElement("div");
-      entry.dataset.search = (row.label + " " + row.keys.join("")).toLowerCase().replace(/[\s+]/g, "");
+      entry.dataset.search = (row.label + " " + row.alias + " " + row.keys.join("")).toLowerCase().replace(/[\s+]/g, "");
       entry.append(name, binding);
       list.append(entry);
     }

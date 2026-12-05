@@ -276,7 +276,8 @@ returns focus to its opener. The recorder retains its own input. The Appearance
 button exposes the current binding to assistive technology and in its tooltip.
 Clearing the binding removes both indicators. The reference's labels and key combinations
 come from the commands registered in the current workbench. The search field
-receives focus on open and filters those commands by label or displayed keys.
+receives focus on open and filters commands by label, displayed keys or alternate names.
+The left and right sidebar commands also match their workspace and inspector names.
 The filter lasts until the dialog closes. On Desktop, the primary modifier
 with N starts a new session, K searches conversations, O adds a workspace,
 comma opens settings, and B toggles the workspace sidebar. In a browser,

@@ -1900,6 +1900,7 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "toggle-left",
       label: () => t("shortcuts.left"),
+      alias: () => t("shortcuts.leftAlias"),
       combo: navigationModifier + "KeyB",
       allowInInput: true,
       handler: toggleNavigation,
@@ -1953,6 +1954,7 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "toggle-right",
       label: () => t("shortcuts.right"),
+      alias: () => t("shortcuts.rightAlias"),
       combo: bridge.isDesktop ? "Mod+Alt+KeyB" : "Mod+Shift+KeyB",
       allowInInput: true,
       handler: () => { if (pluginArea.hidden) toggleInspector(); },

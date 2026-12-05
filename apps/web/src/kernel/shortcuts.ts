@@ -1,6 +1,7 @@
 export interface ShortcutSpec {
   id: string;
   label: () => string;
+  alias?: () => string;
   combo: string;
   allowInInput?: boolean;
   target?: EventTarget;
@@ -122,7 +123,7 @@ export class ShortcutRegistry {
   *bindings() {
     for (const item of this.#items.values()) {
       const keys = keyLabels(item.binding, this.#apple);
-      yield {id: item.id, label: item.label(), keys, binding:item.binding, defaultBinding:item.combo};
+      yield {id: item.id, label: item.label(), alias: item.alias?.() ?? "", keys, binding:item.binding, defaultBinding:item.combo};
     }
   }
 
