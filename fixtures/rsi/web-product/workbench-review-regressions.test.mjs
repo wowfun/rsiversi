@@ -683,11 +683,19 @@ window.__E2E__ = {
       const {controller, wsA} = window.__E2E__;
       const previous = controller.store.getSnapshot();
       const sessions = Array.from({length:3000}, (_, index) => ({
-        workspaceId:wsA, sessionId:'directory-'+index, title:'Conversation '+index, attention:false,
+        workspaceId:wsA, sessionId:'directory-'+index, title:'Conversation '+index,
+        pinned:index === 2998, attention:index === 49 || index === 50,
       }));
       controller.store.setState(s => ({...s, sessions, activeWorkspaceId:wsA, activeSessionId:'directory-2999'}));
-      const row = document.querySelector('[data-session-id="directory-2999"]');
-      const directory = row.closest('nav');
+      const directory = document.querySelector('nav.rsi-session-scroll');
+      const group = directory.querySelector('[data-session-id="directory-2999"]').closest('[role="group"]');
+      const visible = () => [...group.querySelectorAll('[data-session-id]')].map(button => button.dataset.sessionId);
+      const firstPage = visible();
+      const more = group.querySelector('[data-action="more-in-workspace"]');
+      more?.click();
+      const secondPage = visible();
+      const pageFocus = document.activeElement?.dataset.sessionId;
+      const row = group.querySelector('[data-session-id="directory-2999"]');
       row.focus();
       const before = directory.scrollTop;
       const observer = new MutationObserver(() => {});
@@ -701,12 +709,19 @@ window.__E2E__ = {
         online:document.querySelector('.rsi-status-dot').classList.contains('is-online')};
       observer.disconnect();
       controller.store.setState(() => previous);
-      return {...result, expectedOnline:!previous.connected};
+      return {...result, expectedOnline:!previous.connected, firstPage, secondPage, pageFocus};
     });
-    console.info('workspace reconnect', JSON.stringify(reconnect));
+    console.info('workspace reconnect', JSON.stringify({rows:reconnect.rows, mutations:reconnect.mutations,
+      elapsed:reconnect.elapsed, sameFocus:reconnect.sameFocus, sameScroll:reconnect.sameScroll}));
     assert.equal(reconnect.mutations, 0);
     assert(reconnect.sameFocus && reconnect.sameScroll);
     assert.equal(reconnect.online, reconnect.expectedOnline);
+    const important = [49,2998,2999];
+    const rowIds = indices => indices.map(index => 'directory-'+index);
+    assert.equal(reconnect.firstPage.length, 8);
+    assert.deepEqual(reconnect.firstPage, rowIds([0,1,2,3,4,...important]));
+    assert.deepEqual(reconnect.secondPage, rowIds([0,1,2,3,4,5,6,7,8,9,...important]));
+    assert.equal(reconnect.pageFocus, 'directory-5');
     await left.locator('[data-action="toggle-navigation"]').click();
     assert.equal((await left.boundingBox()).width, 56);
     assert.equal(await left.locator('[data-action="new-session"]').getAttribute('aria-label'), locale === 'en' ? 'New Session' : '新建会话');

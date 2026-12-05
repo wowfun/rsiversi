@@ -6,7 +6,7 @@ import { icon } from "../primitives/icon.ts";
 interface Group {
   workspace?: WorkspaceItem;
   rows: SessionSummaryItem[];
-  minimum: number;
+  required: number[];
   hasPin: boolean;
   draw?: () => void;
 }
@@ -30,6 +30,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   // An absent group follows the current workspace and pins. Zero folds the group.
   const rowsShown = new Map<string, number>();
   let lastSelected: string | null = null;
+  let revealedSession: string | undefined;
   let reveal = (_session: string): HTMLElement | undefined => undefined;
 
   function button(action: string, label: string) {
@@ -46,7 +47,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     root.setAttribute("aria-label", t("nav.workspaceList"));
     const groups = new Map<string, Group>();
     for (const workspace of workspaces) {
-      groups.set(workspace.id, {workspace, rows:[], minimum:pageSize, hasPin:false});
+      groups.set(workspace.id, {workspace, rows:[], required:[], hasPin:false});
     }
     let paths: Map<string, WorkspaceItem[]> | undefined;
     let currentListed = false;
@@ -66,18 +67,18 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const key = id && groups.has(id) ? id : "";
       let group = groups.get(key);
       if (!group) {
-        group = {rows:[], minimum:pageSize, hasPin:false};
+        group = {rows:[], required:[], hasPin:false};
         groups.set(key, group);
       }
-      const index = group.rows.push(item);
+      const index = group.rows.length;
+      group.rows.push(item);
       if (item.pinned) group.hasPin = true;
       if (item.sessionId === activeSessionId) {
         currentListed = true;
         if (lastSelected !== item.sessionId) rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
-        group.minimum = Math.max(group.minimum, index);
-      } else if (item.pinned || (item.attention && index <= 50)) {
-        group.minimum = Math.max(group.minimum, index);
       }
+      if (index >= pageSize && (item.sessionId === activeSessionId || item.sessionId === revealedSession ||
+          item.pinned || (item.attention && index < 50))) group.required.push(index);
     }
     for (const item of sessions) append(item);
     if (activeSessionId && !currentListed && !activeSummary?.archived) append({
@@ -146,9 +147,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           draft.onclick = () => { navigate(); controller.selectWorkspace(key, "blank"); };
           addRow(draft);
         }
-        const count = Math.min(group.rows.length, Math.max(group.minimum, limit));
-        for (let i = 0; i < count; ++i) {
-          const item = group.rows[i]!;
+        function addSession(item: SessionSummaryItem) {
           const row = doc.createElement("button");
           row.type = "button";
           row.className = "rsi-session-item";
@@ -199,15 +198,23 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
             li.append(action);
           }
         }
-        if (count < group.rows.length) {
+        const count = Math.min(group.rows.length, limit);
+        for (let i = 0; i < count; ++i) addSession(group.rows[i]!);
+        let firstHidden = count;
+        for (const index of group.required) {
+          if (index < count) continue;
+          addSession(group.rows[index]!);
+          if (index === firstHidden) firstHidden++;
+        }
+        if (firstHidden < group.rows.length) {
           const more = button("more-in-workspace", t("history.moreTitles"));
           more.dataset.workspaceId = key;
           more.className = "rsi-workspace-more";
           more.setAttribute("aria-label", t("nav.moreInWorkspace", {workspace:name}));
           more.onclick = () => {
-            rowsShown.set(key, count + pageSize);
+            rowsShown.set(key, firstHidden + pageSize);
             draw();
-            section.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(group.rows[count]!.sessionId)}"]`)?.focus();
+            section.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(group.rows[firstHidden]!.sessionId)}"]`)?.focus();
           };
           addRow(more);
         }
@@ -221,12 +228,21 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       draw();
     }
     reveal = session => {
+      revealedSession = session;
+      const selector = `[data-session-id="${CSS.escape(session)}"]`;
+      const visible = root.querySelector<HTMLElement>(selector);
+      if (visible) return visible;
       for (const [key, group] of groups) {
         const index = group.rows.findIndex(item => item.sessionId === session);
         if (index < 0) continue;
-        rowsShown.set(key, Math.max(pageSize, index + 1, rowsShown.get(key) ?? 0));
+        rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
+        if (index >= pageSize) {
+          const at = group.required.findIndex(existing => existing >= index);
+          if (at < 0) group.required.push(index);
+          else if (group.required[at] !== index) group.required.splice(at, 0, index);
+        }
         group.draw?.();
-        return root.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(session)}"]`) ?? undefined;
+        return root.querySelector<HTMLElement>(selector) ?? undefined;
       }
     };
     if (recentError) {

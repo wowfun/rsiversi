@@ -141,6 +141,9 @@ The sidebar groups conversations by their registered workspace. A workspace
 name selects its latest conversation or unsent draft. Its disclosure opens
 the list without changing the conversation. An expanded workspace offers
 its unsent draft and five conversations, with more rows available on request.
+The selected conversation, pins, and conversations needing attention among
+the first fifty also appear in their directory order. Revealing one of these
+rows keeps the other pages folded until requested.
 Saved titles appear in the sidebar and conversation search. A newly created
 draft appears immediately in its creating workbench as Draft. A blank returned
 by the shared directory is labeled Shared draft. Creating a local draft keeps
