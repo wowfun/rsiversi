@@ -316,6 +316,12 @@ before reporting capacity failure. No response stores a lifetime
 set of effect identities. Tree aggregate currencies are capped at eight and
 checked overflow is an explicit read error, never a saturated reported total.
 
+Reads that need a draft snapshot capture it under the lock that reconciles
+external publication. Export captures its Header and publication state together.
+A matching publication keeps the existing Header. A conflicting publication
+expires the draft. Preset preparation and command callbacks release the lock
+while they run and reacquire the current state before applying their results.
+
 Attached handles share their immutable Header internally. Metrics and model
 availability polling do not copy the frozen pricing table; an owned Header is
 materialized only for the public Header response.

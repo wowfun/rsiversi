@@ -239,8 +239,7 @@ impl LocalSessionHandle {
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
         request.validate()?;
-        self.reconcile_fresh_read().await?;
-        let mut state = self.state.lock().await;
+        let mut state = self.reconciled_state().await?;
         let HandleState::Fresh(draft) = &mut *state else {
             return Err(SessionError::NotFound("unpublished draft".into()));
         };
@@ -255,8 +254,7 @@ impl LocalSessionHandle {
 
     pub(super) async fn read_draft_snapshot(&self) -> Result<SessionDraftView> {
         self.read_until_retired(async {
-            self.reconcile_fresh_read().await?;
-            let state = self.state.lock().await;
+            let state = self.reconciled_state().await?;
             draft_view(&state)
         })
         .await
@@ -272,8 +270,7 @@ impl LocalSessionHandle {
             revision: request.expected_revision,
         };
         let prepare = async {
-            self.reconcile_fresh_read().await?;
-            let state = self.state.lock().await;
+            let state = self.reconciled_state().await?;
             let HandleState::Fresh(draft) = &*state else {
                 return Err(SessionError::NotFound("unpublished draft".into()));
             };
@@ -288,8 +285,7 @@ impl LocalSessionHandle {
             let prepared = prepare
                 .await
                 .map_err(|error| SessionError::Invalid(error.to_string()))?;
-            self.reconcile_fresh_read().await?;
-            Ok((prepared, self.state.lock().await))
+            Ok((prepared, self.reconciled_state().await?))
         };
         let (prepared, mut state) = tokio::select! {
             biased;
@@ -324,13 +320,11 @@ impl LocalSessionHandle {
     }
     pub(super) async fn list_commands(&self) -> Result<SessionCommandsView> {
         self.read_until_retired(async {
-            self.reconcile_fresh_read().await?;
-            let state = self.state.lock().await;
+            let state = self.reconciled_state().await?;
             if let HandleState::Fresh(draft) = &*state {
                 return SessionCommandsView::new(draft.revision(), draft.command_descriptors())
                     .map_err(|error| protocol_error(&error));
             }
-            state.header()?;
             drop(state);
             self.commands
                 .list(
@@ -350,8 +344,7 @@ impl LocalSessionHandle {
         invocation: SessionCommandInvocation,
     ) -> CommandResult {
         let _activity = self.begin_activity()?;
-        self.reconcile_fresh_read().await?;
-        let state = self.state.lock().await;
+        let state = self.reconciled_state().await?;
         if let HandleState::Fresh(draft) = &*state {
             if let Some(receipt) = draft.command_receipt(&invocation.request_id) {
                 if receipt.invocation_sha256()
@@ -368,7 +361,6 @@ impl LocalSessionHandle {
             drop(state);
             return self.draft_commands.execute(self.clone(), invocation).await;
         }
-        state.header()?;
         drop(state);
         let request_id = invocation.request_id.clone();
         let session = self
@@ -398,12 +390,10 @@ impl LocalSessionHandle {
         request_id: &DomainRequestId,
     ) -> Result<Option<SessionCommandReceipt>> {
         self.read_until_retired(async {
-            self.reconcile_fresh_read().await?;
-            let state = self.state.lock().await;
+            let state = self.reconciled_state().await?;
             if let HandleState::Fresh(draft) = &*state {
                 return Ok(draft.command_receipt(request_id));
             }
-            state.header()?;
             drop(state);
             self.commands
                 .query(self.session_id(), request_id)
@@ -424,9 +414,8 @@ impl LocalSessionHandle {
         cancellation: CancellationToken,
     ) -> CommandResult {
         let _activity = self.begin_activity()?;
-        self.reconcile_fresh_read().await?;
         let prepared = {
-            let state = self.state.lock().await;
+            let state = self.reconciled_state().await?;
             let HandleState::Fresh(draft) = &*state else {
                 return Err(SessionError::NotFound("unpublished draft".into()));
             };
@@ -439,8 +428,7 @@ impl LocalSessionHandle {
             return Ok(receipt);
         };
         let mut mutation = prepared.execute(cancellation).await.map_err(draft_error)?;
-        self.reconcile_fresh_read().await?;
-        let mut state = self.state.lock().await;
+        let mut state = self.reconciled_state().await?;
         let HandleState::Fresh(draft) = &mut *state else {
             return Err(SessionError::NotFound("unpublished draft".into()));
         };

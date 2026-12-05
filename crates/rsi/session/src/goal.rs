@@ -59,8 +59,7 @@ impl LocalSessionHandle {
             biased;
             () = activity.0.retiring().cancelled() => Err(goal_error(SessionError::ShuttingDown)),
             result = async {
-                self.reconcile_fresh_read().await.map_err(goal_error)?;
-                let state = self.state.lock().await;
+                let state = self.reconciled_state().await.map_err(goal_error)?;
                 let header = state.header().map_err(goal_error)?.clone();
                 let (revision, domain) = if let HandleState::Fresh(draft) = &*state {
                     let snapshot = draft
@@ -119,12 +118,10 @@ impl LocalSessionHandle {
         armed: bool,
     ) -> GoalResult<ContinuationLease> {
         let _activity = self.begin_activity().map_err(goal_error)?;
-        self.reconcile_fresh_read().await.map_err(goal_error)?;
-        let state = self.state.lock().await;
+        let state = self.reconciled_state().await.map_err(goal_error)?;
         let session = if let HandleState::Fresh(draft) = &*state {
             SubmitSession::Fresh(draft.freeze())
         } else {
-            state.header().map_err(goal_error)?;
             SubmitSession::Resume(
                 self.turns
                     .prepare_resume(self.session_id())
@@ -229,8 +226,7 @@ impl GoalSession for LocalSessionHandle {
         input: ContinuationInput,
     ) -> GoalResult<MessageReceipt> {
         let _activity = self.begin_activity().map_err(goal_error)?;
-        self.reconcile_fresh_read().await.map_err(goal_error)?;
-        let header = self.header_snapshot().await.map_err(goal_error)?;
+        let header = self.reconciled_header().await.map_err(goal_error)?;
         let (selected, _) = self.current_model_selection().await.map_err(goal_error)?;
         self.validate_model_selection(&selected)
             .map_err(goal_error)?;

@@ -25,20 +25,17 @@ impl LocalSessionHandle {
             biased;
             () = cancellation.cancelled() => Err(SessionError::ShuttingDown),
             result = deadline.timeout(async {
-                        self.reconcile_fresh_read().await?;
                 let captured = {
-                    let state = self.state.lock().await;
-                    match &*state {
-                        HandleState::Fresh(draft) => {
-                            let CommandRevision::Draft { revision } = draft.revision() else { unreachable!("draft revision") };
-                            let context = SessionProjectionContext::new(
-                                Arc::clone(draft.header()), ProjectionCursor::Draft { revision },
-                                draft.baseline().initial_states().into_iter().map(|snapshot| DomainStateView { revision: DomainRevision::new(0), snapshot }).collect(),
-                            ).map_err(|error| SessionError::Invalid(error.to_string()))?;
-                            Some((SessionProjectionAdapter::new(draft.composition().clone()), context))
-                        }
-                        HandleState::Attached(_) => None,
-                        HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
+                    let state = self.reconciled_state().await?;
+                    if let HandleState::Fresh(draft) = &*state {
+                        let CommandRevision::Draft { revision } = draft.revision() else { unreachable!("draft revision") };
+                        let context = SessionProjectionContext::new(
+                            Arc::clone(draft.header()), ProjectionCursor::Draft { revision },
+                            draft.baseline().initial_states().into_iter().map(|snapshot| DomainStateView { revision: DomainRevision::new(0), snapshot }).collect(),
+                        ).map_err(|error| SessionError::Invalid(error.to_string()))?;
+                        Some((SessionProjectionAdapter::new(draft.composition().clone()), context))
+                    } else {
+                        None
                     }
                 };
                 let snapshot = if let Some((adapter, context)) = captured {

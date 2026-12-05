@@ -23,17 +23,12 @@ impl LocalSessionHandle {
             let _guard = stop.clone().drop_guard();
             let deadline = self.execution.deadline_after(Duration::from_secs(30));
             stop.run_until_cancelled(deadline.timeout(async {
-                self.reconcile_fresh_read().await?;
                 let captured = {
-                    let state = self.state.lock().await;
-                    match &*state {
-                        HandleState::Fresh(draft) => {
-                            Some((Arc::clone(draft.header()), draft.composition().clone()))
-                        }
-                        HandleState::Attached(_) => None,
-                        HandleState::Expired => {
-                            return Err(SessionError::NotFound("draft lease".into()));
-                        }
+                    let state = self.reconciled_state().await?;
+                    if let HandleState::Fresh(draft) = &*state {
+                        Some((Arc::clone(draft.header()), draft.composition().clone()))
+                    } else {
+                        None
                     }
                 };
                 let response = if let Some((header, pin)) = captured {

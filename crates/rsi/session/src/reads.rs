@@ -26,8 +26,7 @@ impl rsi_session_protocol::SessionReads for LocalSessionService {
         let admission = handle.admit()?;
         let activity = handle.begin_draft_activity()?;
         let lifecycle = handle.lifecycle.read()?;
-        handle.reconcile_fresh_read().await?;
-        let header = handle.header_snapshot().await?;
+        let header = handle.reconciled_header().await?;
         let matches = header.session_id() == session_id
             && match target {
                 SessionReadTarget::Bound(_) => true,

@@ -53,9 +53,8 @@ impl LocalSessionHandle {
             () = activity.0.retiring().cancelled() => Err(SessionError::ShuttingDown),
             result = async {
                 let _admission = self.admit()?;
-                self.reconcile_fresh_read().await?;
                 let (tool_state, generation, fresh_plan) = {
-                    let state = self.state.lock().await;
+                    let state = self.reconciled_state().await?;
                     match &*state {
                         HandleState::Fresh(draft) => (
                             tools(draft.composition().manifest()),

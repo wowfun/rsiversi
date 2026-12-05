@@ -642,7 +642,7 @@ async fn assert_fresh_evidence_avoids_fact_reads(handle: &dyn SessionHandle, sto
 #[tokio::test]
 async fn fresh_reads_reconcile_competing_publications_without_submitting() {
     for conflicting in [false, true] {
-        for first_read in ["header", "history", "attach"] {
+        for first_read in ["header", "history", "export", "attach"] {
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(MemoryStore::new());
             let preparation = Preparation::new(false);
@@ -691,6 +691,20 @@ async fn fresh_reads_reconcile_competing_publications_without_submitting() {
                         assert!(matches!(result, Err(SessionError::NotFound(_))));
                     } else {
                         assert_eq!(result.unwrap().facts.len(), 1);
+                    }
+                }
+                "export" => {
+                    use futures_util::StreamExt;
+                    use rsi_session_protocol::export::ExportEvent;
+                    let result = handle.export(Default::default()).await;
+                    if conflicting {
+                        assert!(matches!(result, Err(SessionError::NotFound(_))));
+                    } else {
+                        assert!(matches!(
+                            result.unwrap().next().await.unwrap().unwrap(),
+                            ExportEvent::Start { session_id, through_seq, .. }
+                                if &session_id == draft.session_id() && through_seq == "1"
+                        ));
                     }
                 }
                 "attach" => {

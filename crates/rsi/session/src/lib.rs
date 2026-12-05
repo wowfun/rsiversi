@@ -977,12 +977,11 @@ impl rsi_session_protocol::SessionIngress for LocalSessionService {
                 Err(SessionError::NotFound(_)) => continue,
                 Err(error) => return Err(error),
             };
-            match handle.reconcile_fresh_read().await {
-                Ok(false) => {}
-                Ok(true) | Err(SessionError::NotFound(_)) => continue,
+            let state = match handle.reconciled_state().await {
+                Ok(state) => state,
+                Err(SessionError::NotFound(_)) => continue,
                 Err(error) => return Err(error),
-            }
-            let state = handle.state.lock().await;
+            };
             if let HandleState::Fresh(draft) = &*state {
                 let header = draft.header();
                 rows.push(rsi_session_protocol::DeviceDraft {
@@ -1322,30 +1321,41 @@ impl LocalSessionHandle {
         Ok(())
     }
 
-    /// Serializes a fresh read with publication and returns whether Store history exists.
-    async fn reconcile_fresh_read(&self) -> Result<bool> {
+    /// Captures a live state under the same lock that reconciles external publication.
+    async fn reconciled_state(&self) -> Result<tokio::sync::MutexGuard<'_, HandleState>> {
         let mut state = self.state.lock().await;
-        match &*state {
-            HandleState::Attached(_) => return Ok(true),
+        let draft = match &*state {
+            HandleState::Attached(_) => return Ok(state),
             HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
-            HandleState::Fresh(_) => {}
-        }
+            HandleState::Fresh(draft) => draft,
+        };
         let durable = match self.store.header(self.session_id()).await {
             Ok(header) => header,
-            Err(StoreError::NotFound(_)) => return Ok(false),
+            Err(StoreError::NotFound(_)) => return Ok(state),
             Err(error) => return Err(map_store_error(error)),
         };
-        let matching = state
-            .header()
-            .is_ok_and(|header| header.as_ref() == &durable);
+        let matching = draft.header().as_ref() == &durable;
         self.finish_fresh(&mut state, matching).await?;
         if matching {
-            Ok(true)
+            Ok(state)
         } else {
             Err(SessionError::NotFound(
                 "draft Header conflicts with durable Session".into(),
             ))
         }
+    }
+
+    async fn reconcile_fresh_read(&self) -> Result<bool> {
+        Ok(matches!(
+            &*self.reconciled_state().await?,
+            HandleState::Attached(_)
+        ))
+    }
+
+    async fn reconciled_header(&self) -> Result<Arc<SessionHeader>> {
+        let state = self.reconciled_state().await?;
+        self.lifecycle.check()?;
+        state.header().cloned()
     }
 
     async fn prepare_workspace(
@@ -1558,8 +1568,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_agent_session_protocol::ReferenceTextPage> {
         self.read_until_retired(async {
             let _admission = self.admit()?;
-            self.reconcile_fresh_read().await?;
-            let header = self.header_snapshot().await?;
+            let header = self.reconciled_header().await?;
             self.reference_owner()?
                 .read_recorded((*header).clone(), request, self.projection_stopped.clone())
                 .await
@@ -1573,8 +1582,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_agent_session_protocol::FrozenReference> {
         let admission = self.admit_mutation()?;
         let activity = self.begin_activity()?;
-        self.reconcile_fresh_read().await?;
-        let header = self.header_snapshot().await?;
+        let header = self.reconciled_header().await?;
         let source_header = self.store.header(&source).await.map_err(map_store_error)?;
         let source_admission = access::admit_execution(
             self.resolver.as_ref(),
@@ -1631,8 +1639,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_agent_session_protocol::ReferenceTextPage> {
         self.read_until_retired(async {
             let _admission = self.admit()?;
-            self.reconcile_fresh_read().await?;
-            let header = self.header_snapshot().await?;
+            let header = self.reconciled_header().await?;
             self.reference_owner()?
                 .preview(
                     (*header).clone(),
@@ -1888,8 +1895,7 @@ impl SessionHandle for LocalSessionHandle {
         use rsi_session_protocol::SessionPresetView;
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
-        self.reconcile_fresh_read().await?;
-        let state = self.state.lock().await;
+        let state = self.reconciled_state().await?;
         let ordinary = |header: &SessionHeader| {
             header.history_origin().is_none()
                 && header.execution_owner().is_none()
@@ -1992,8 +1998,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<Option<rsi_agent_session_protocol::SavedMessageFeedback>> {
         let _operation = self.admit()?;
         self.read_until_retired(async {
-            self.reconcile_fresh_read().await?;
-            if matches!(&*self.state.lock().await, HandleState::Fresh(_)) {
+            if !self.reconcile_fresh_read().await? {
                 return Ok(None);
             }
             self.store
@@ -2010,8 +2015,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_agent_session_protocol::MessageFeedbackOutcome> {
         let _operation = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        self.reconcile_fresh_read().await?;
-        if matches!(&*self.state.lock().await, HandleState::Fresh(_)) {
+        if !self.reconcile_fresh_read().await? {
             return if change.value.is_none() {
                 Ok(rsi_agent_session_protocol::MessageFeedbackOutcome::Saved { current: None })
             } else {
@@ -2026,8 +2030,7 @@ impl SessionHandle for LocalSessionHandle {
     async fn plugin_records(&self) -> Result<rsi_agent_session_protocol::PluginRecordsView> {
         let _operation = self.admit()?;
         self.read_until_retired(async {
-            self.reconcile_fresh_read().await?;
-            if let HandleState::Fresh(draft) = &*self.state.lock().await {
+            if let HandleState::Fresh(draft) = &*self.reconciled_state().await? {
                 return draft
                     .baseline()
                     .plugin_records()
@@ -2046,13 +2049,9 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_agent_session_protocol::PluginRecordSegmentPage> {
         let _operation = self.admit()?;
         self.read_until_retired(async {
-            self.reconcile_fresh_read().await?;
-            let draft = match &*self.state.lock().await {
+            let draft = match &*self.reconciled_state().await? {
                 HandleState::Fresh(draft) => Some(draft.baseline().clone()),
-                state => {
-                    state.header()?;
-                    None
-                }
+                _ => None,
             };
             self.turns
                 .read_plugin_record_segment(self.session_id(), request, draft)
@@ -2070,9 +2069,8 @@ impl SessionHandle for LocalSessionHandle {
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         let _operation = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        self.reconcile_fresh_read().await?;
         {
-            let mut state = self.state.lock().await;
+            let mut state = self.reconciled_state().await?;
             if let HandleState::Fresh(draft) = &*state {
                 let _ = self
                     .commands
@@ -2080,8 +2078,6 @@ impl SessionHandle for LocalSessionHandle {
                     .await
                     .map_err(map_turn_error)?;
                 self.finish_fresh(&mut state, true).await?;
-            } else {
-                state.header()?;
             }
         }
         self.turns
@@ -2095,8 +2091,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<Option<rsi_agent_turn_protocol::CompactionOutcome>> {
         let _operation = self.admit()?;
         self.read_until_retired(async {
-            self.reconcile_fresh_read().await?;
-            if matches!(&*self.state.lock().await, HandleState::Fresh(_)) {
+            if !self.reconcile_fresh_read().await? {
                 return Ok(None);
             }
             let fact = self
@@ -2119,13 +2114,8 @@ impl SessionHandle for LocalSessionHandle {
         self.require_host_owner()?;
         let _operation = self.admit_mutation()?;
         let (_activity, _draft) = self.begin_activity()?;
-        self.reconcile_fresh_read().await?;
-        {
-            let state = self.state.lock().await;
-            if matches!(&*state, HandleState::Fresh(_)) {
-                return Ok(CompactionOutcome::NoChange);
-            }
-            state.header()?;
+        if !self.reconcile_fresh_read().await? {
+            return Ok(CompactionOutcome::NoChange);
         }
         match self
             .turns
@@ -2252,8 +2242,7 @@ impl SessionHandle for LocalSessionHandle {
     async fn header(&self) -> Result<Arc<SessionHeader>> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
-        self.reconcile_fresh_read().await?;
-        self.header_snapshot().await
+        self.reconciled_header().await
     }
 
     async fn submit(&self, request: SubmitInput) -> Result<MessageReceipt> {
@@ -2520,8 +2509,7 @@ impl SessionHandle for LocalSessionHandle {
         let _activity = self.begin_activity()?;
         if let CancelTarget::Session { .. } | CancelTarget::Inbox = &target {
             let keep_inbox = matches!(target, CancelTarget::Session { keep_inbox: true });
-            self.reconcile_fresh_read().await?;
-            let mut state = self.state.lock().await;
+            let mut state = self.reconciled_state().await?;
             if let HandleState::Fresh(draft) = &mut *state {
                 if let Some(reason) = &reason {
                     reason
@@ -2565,18 +2553,21 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_session_protocol::export::ExportStream> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
-        let published = self.reconcile_fresh_read().await?;
-        let header = self.header_snapshot().await?;
+        let session = {
+            let state = self.reconciled_state().await?;
+            self.lifecycle.check()?;
+            let header = Arc::clone(state.header()?);
+            if matches!(&*state, HandleState::Fresh(_)) {
+                rsi_session_export::ExportSession::Draft(header)
+            } else {
+                rsi_session_export::ExportSession::Published(header)
+            }
+        };
         let permit = self
             .export_workers
             .clone()
             .try_acquire_owned()
             .map_err(|_| SessionError::Capacity)?;
-        let session = if published {
-            rsi_session_export::ExportSession::Published(header)
-        } else {
-            rsi_session_export::ExportSession::Draft(header)
-        };
         let mut source = rsi_session_export::export(
             self.store.clone(),
             session,
