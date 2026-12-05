@@ -19,6 +19,7 @@ def main():
     workloads.add_argument("--session-storage", action="store_true", help="measure drafts and 45 durable turns")
     workloads.add_argument("--conversation-open", action="store_true", help="measure opening a saved 240-turn conversation")
     workloads.add_argument("--trajectory-switch", action="store_true", help="measure switching from Chat to Trajectory in a 240-turn conversation")
+    workloads.add_argument("--cold-workflow", action="store_true", help="measure cold launch through preview during a streamed turn")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--screenshots", type=Path, help="retain browser captures for the selected workload")
@@ -31,8 +32,10 @@ def main():
     ).strip()
     if revision != "841f76d3c51966375ebed9b25512ebce4ac02079":
         parser.error(f"unexpected reference revision {revision}")
-    if args.shell or args.session_storage or args.shell_visual or args.conversation_open or args.trajectory_switch:
-        if args.shell:
+    if args.shell or args.session_storage or args.shell_visual or args.conversation_open or args.trajectory_switch or args.cold_workflow:
+        if args.cold_workflow:
+            from cold_workflow import benchmark
+        elif args.shell:
             from process_family import benchmark
         elif args.shell_visual:
             from shell_visual import benchmark

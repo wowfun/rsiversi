@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { createConnection } from 'node:net';
+import { join } from 'node:path';
+import { startService } from '../web-product/service.mjs';
+import { launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { messagesProvider } from './messages-provider.mjs';
+import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
+
+const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
+const [product, home, reference, binary, assets, report] = process.argv.slice(2);
+const native = product === 'native';
+const seed = 'Storage corpus turn 42';
+const savedAnswer = 'The workspace keeps this conversation separate from the other pane.';
+const prompt = 'UI Goal hold for workspace preview';
+const file = 'workflow-preview.txt';
+const contents = 'Paired workflow preview text.\n';
+const times = {};
+let service, provider, shell, browser, page, session, workspace, started;
+let phase = 'preparation';
+
+async function openBrowser(ticket) {
+  browser = await chromium.launch(launchBrowserOptions());
+  page = await browser.newPage({ locale: 'en', viewport: {width:1440,height:900}, ignoreHTTPSErrors:true });
+  await page.goto(ticket, {waitUntil:'domcontentloaded'}).catch(e => { throw Error('Workbench navigation failed (' + e.name + ')'); });
+  if (native) {
+    await waitForWorkbench(page);
+  } else {
+    const consent = page.getByRole('button', {name:'Continue',exact:true});
+    const intro = page.getByRole('heading', {name:'Get started'});
+    await consent.or(intro).or(editor()).first().waitFor();
+    if (await consent.isVisible()) await consent.click();
+    await intro.or(editor()).first().waitFor();
+    if (await intro.isVisible()) await page.getByRole('button', {name:'Close',exact:true}).click();
+    await editor().waitFor();
+  }
+}
+
+function editor() { return page.locator(native ? 'textarea[name="prompt"]' : '[contenteditable="true"]').first(); }
+function stop() {
+  return native ? page.locator('[data-action="stop-turn"]') : page.getByRole('button',{name:'Stop generating',exact:true});
+}
+async function submit(text) {
+  await editor().fill(text);
+  const send = native ? page.locator('[data-action="send-prompt"]') : page.getByRole('button',{name:'Send message',exact:true});
+  if (!native && text === seed) {
+    // The first workspace can replace its blank editor while preparing the fixture.
+    try {
+      await send.click({timeout:3000});
+      return;
+    } catch (error) {
+      if (error.name !== 'TimeoutError' || (await editor().innerText()).trim() || provider.requests.length) throw error;
+      await editor().fill(text);
+    }
+  }
+  await send.click();
+}
+const mark = stage => { times[stage] = performance.now() - started; };
+const launchReference = () => launchShell({ product, home, reference,
+  environment: {DEEPSEEK_API_KEY:'isolated-fixture-secret', DEEPSEEK_BASE_URL:provider.origin} });
+
+async function verifyListenerStopped(ticket) {
+  const {hostname, port} = new URL(ticket);
+  const outcome = await new Promise(resolve => {
+    const socket = createConnection({host:hostname, port:Number(port)});
+    socket.once('error', error => resolve(error.code));
+    socket.once('connect', () => { socket.destroy(); resolve('listening'); });
+  });
+  assert.equal(outcome, 'ECONNREFUSED', 'the seed listener must close before the measured launch');
+}
+
+await mkdir(report,{recursive:true});
+try {
+  if (native) {
+    service = await startService({binary, assets, report, localWeb:true});
+    provider = service.provider;
+    workspace = service.workspace;
+    await openBrowser(service.launchUrl);
+    const target = await registerWorkspace(page,workspace);
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.locator('[data-action="select-workspace"][data-workspace-id="' + target.id + '"]').click();
+  } else {
+    workspace = await configureReferenceWorkspace(home);
+    provider = await messagesProvider(prompt);
+    shell = launchReference();
+    await openBrowser(await shell.ticket);
+    await page.locator('[data-row-key^="session:"][aria-selected="true"]').getByText('New Session',{exact:true}).waitFor();
+  }
+  await writeFile(join(workspace,file),contents,{flag:'wx'});
+  await submit(seed);
+  await page.getByText(savedAnswer,{exact:true}).last().waitFor();
+  await stop().waitFor({state:'hidden'});
+  const activeRow = page.locator(native ? '[data-session-id][aria-current="page"]' : '[data-row-key^="session:"][aria-selected="true"]');
+  const attribute = native ? 'data-session-id' : 'data-row-key';
+  session = await activeRow.getAttribute(attribute);
+  assert(session);
+  const seedRequests = provider.requests.length;
+  const promptOf = request => typeof request === 'string' ? request : request.prompt;
+  assert.equal(provider.requests.filter(request => promptOf(request) === seed).length, 1);
+  await browser.close();
+  browser = page = undefined;
+
+  phase = 'launch';
+  let ticket;
+  if (native) {
+    await service.restart(async () => {
+      assert.equal(service.run(['host','status']).stdout.trim(), 'stopped');
+      await verifyListenerStopped(service.launchUrl);
+      started = performance.now();
+    });
+    ticket = service.launchUrl;
+  } else {
+    await shell.close();
+    await verifyListenerStopped(await shell.ticket);
+    shell = launchReference();
+    started = shell.started;
+    ticket = await shell.ticket;
+  }
+  mark('launch_link');
+  phase = 'auth';
+  await openBrowser(ticket);
+  mark('authenticated_workbench');
+  const row = page.locator('['+attribute+'='+JSON.stringify(session)+']');
+  phase = 'open';
+  await row.click();
+  await page.getByText(savedAnswer,{exact:true}).last().waitFor();
+  mark('opened');
+  phase = 'search';
+  await editor().focus();
+  await page.keyboard.press('Control+Alt+k');
+  const search = native ? page.locator('dialog.rsi-history-search').getByRole('searchbox') : page.getByPlaceholder('Search session names');
+  await search.fill(seed);
+  const result = native ? page.locator('dialog.rsi-history-search [data-session-id='+JSON.stringify(session)+']')
+    : page.getByRole('treeitem').filter({hasText:seed});
+  await result.click();
+  await page.getByText(savedAnswer,{exact:true}).last().waitFor();
+  mark('searched');
+  phase = 'stream';
+  await submit(prompt);
+  await page.getByText('Waiting for fixture release.',{exact:true}).last().waitFor();
+  assert(await stop().isVisible(), 'preview must start during a running reply');
+  mark('streamed');
+  phase = 'preview';
+  if (native) {
+    await page.locator('[data-dock-tab="files"]').click();
+    await page.getByRole('button',{name:file,exact:true}).click();
+    const preview = page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre');
+    await preview.waitFor();
+    assert.equal(await preview.textContent(),contents);
+  } else {
+    await page.getByRole('button',{name:'Open right sidebar',exact:true}).click();
+    await page.getByText('Workspace files',{exact:true}).click();
+    await page.getByText(file,{exact:true}).first().click();
+    await page.getByText(contents.trim(),{exact:true}).last().waitFor();
+  }
+  mark('previewed');
+  phase = 'settle';
+  provider.release(prompt);
+  await page.getByText(/Fixture released the model stream\./).last().waitFor();
+  await stop().waitFor({state:'hidden'});
+  mark('settled');
+  if (process.argv.includes('--screenshots')) await page.screenshot({path:join(report,'preview.png')});
+  const requests = provider.requests.slice(seedRequests).map(promptOf);
+  assert.deepEqual(requests, [prompt], 'only the submitted turn should request a model during the measured workflow');
+  await writeFile(join(report,'result.json'),JSON.stringify({product,browser:browser.version(),times,seedRequests,requests:requests.length},null,2));
+} catch (error) {
+  if (page && !page.isClosed()) await page.screenshot({path:join(report,'failure.png'),timeout:5000}).catch(()=>{});
+  throw Error(product+' workflow failed during '+phase,{cause:error});
+} finally {
+  try { await browser?.close(); }
+  finally {
+    if (native) await service?.close();
+    else try { await shell?.close(); } finally { await provider?.close(); }
+  }
+}

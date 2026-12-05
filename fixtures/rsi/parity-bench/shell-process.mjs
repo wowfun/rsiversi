@@ -1,6 +1,13 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+
+export async function configureReferenceWorkspace(home) {
+  await writeFile(join(home, 'cordis.patch.yml'),
+    '- id: workspace-controller\n  config:\n    documentsDirectory: ' + JSON.stringify(join(home, 'Documents')) + '\n');
+  return join(home, 'Documents', 'deepseek-harness', 'default-workspace');
+}
 
 export function launchShell({ product, home, reference, binary, assets, environment = {} }) {
   const native = product === 'native';

@@ -91,3 +91,14 @@ selected and a seeded message visible and hit-testable in its records. Both
 products use the same viewport and sample points. Chat must show the last
 answer before each switch. The switch must make zero provider requests.
 The report retains the individual timings and compares medians against 10×.
+
+Use `--cold-workflow` with the same release inputs to measure cold product
+and browser launch, launch-link authentication, opening a saved conversation,
+finding it by title, the first visible reply fragment, previewing a workspace
+text file during that reply, and final settlement. Each sample starts from
+a stopped product and a fresh browser process. One seeded conversation and
+one preview file are prepared outside the timed interval in isolated homes.
+Both local providers hold the same reply open until the preview shows the
+expected file contents. The runner records elapsed milestones, alternates
+product order across three pairs and checks the ratio of median total times
+against 50. Operating-system file caches are shared across runs.

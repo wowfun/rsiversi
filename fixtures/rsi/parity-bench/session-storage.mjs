@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fixtureReply, startService } from '../web-product/service.mjs';
+import { startService } from '../web-product/service.mjs';
 import { connectWithDeviceReceipt, launchBrowserOptions, protocols, readSessionHistory,
   registerWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { messagesProvider } from './messages-provider.mjs';
 import { launchShell } from './shell-process.mjs';
 import { measureConversationOpen, measureTrajectorySwitch } from './conversation-open.mjs';
 import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
@@ -27,43 +26,6 @@ function sample(root, phase) {
   if (measureTiming) return;
   snapshots[phase] = JSON.parse(execFileSync(process.env.RSI_STORAGE_PYTHON,
     [sampler, product, root, phase], { encoding: 'utf8' }));
-}
-
-async function messagesProvider() {
-  const requests = [];
-  const server = createServer(async (request, response) => {
-    if (request.method !== 'POST' || !request.url.endsWith('/messages')) {
-      response.writeHead(404).end();
-      return;
-    }
-    try {
-      const chunks = [];
-      for await (const chunk of request) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const prompt = JSON.stringify(body.messages.at(-1)).match(/Storage corpus turn [0-9]+/)?.[0];
-      requests.push(prompt ?? 'auxiliary');
-      response.writeHead(200, { 'content-type': 'text/event-stream' });
-      const send = event => response.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
-      send({ type: 'message_start', message: { id: 'fixture-' + requests.length, type: 'message',
-        role: 'assistant', model: body.model, content: [], usage: { input_tokens: 3, output_tokens: 0 } } });
-      send({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-      send({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: fixtureReply(prompt ?? 'auxiliary') } });
-      send({ type: 'content_block_stop', index: 0 });
-      send({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 23 } });
-      send({ type: 'message_stop' });
-      response.end();
-    } catch {
-      if (!response.headersSent) response.writeHead(400);
-      response.end();
-    }
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return { requests, origin: 'http://127.0.0.1:' + server.address().port, async close() {
-    const closed = new Promise(resolve => server.close(resolve));
-    server.closeAllConnections();
-    await closed;
-  } };
 }
 
 async function privateDraft(editor, root) {
