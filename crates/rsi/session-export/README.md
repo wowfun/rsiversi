@@ -4,7 +4,9 @@ Session export reads one immutable Header, its accepted durable Fact watermark,
 and its exact inherited intervals. `All` follows the immutable ancestor selection;
 `Last(n)` and `None` stop that chain, matching Context. It never resumes execution,
 contacts a provider, refreshes tools or reads current workspace instructions.
-An unpublished draft exports its frozen Header and empty history without publishing it.
+An unpublished draft exports its frozen Header at local sequence zero. A fork
+also exports its selected ancestor intervals, up to their captured boundaries.
+Reading either kind of draft leaves it unpublished.
 Every section selection, including last-request/response diagnostics, is valid for
 a draft; absent provider calls produce explicit unavailable diagnostics.
 The Session owner authorizes access and admits at most two simultaneous exports; this library consumes the mechanical Store.

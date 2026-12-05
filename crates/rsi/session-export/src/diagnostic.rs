@@ -36,7 +36,7 @@ pub(super) async fn latest(cut: &Cut) -> Result<Option<Latest>> {
         let mut completed = None;
         while before > interval.after + 1 {
             let page = cut
-                .store()
+                .store
                 .read_facts_before(
                     &interval.id,
                     before,
@@ -188,7 +188,7 @@ fn capacity_unavailable() -> Diagnostic {
 }
 pub(super) async fn request(cut: &Cut, latest: &Latest) -> Result<Diagnostic> {
     let mut page = cut
-        .store()
+        .store
         .read_facts(
             &latest.id,
             latest.intent - 1,
@@ -219,7 +219,7 @@ pub(super) async fn request(cut: &Cut, latest: &Latest) -> Result<Diagnostic> {
     let Ok(mut credit) = cut.context_budget.reserve(initial) else {
         return Ok(capacity_unavailable());
     };
-    let evidence = resolve(&*cut.store(), &latest.id, evidence).await?;
+    let evidence = resolve(cut.store.as_ref(), &latest.id, evidence).await?;
     let mut result = json!({"raw":false,"reconstructed":true,"approximate":true,"session_id":latest.id,"intent_seq":latest.intent.to_string(),"effect_id":latest.effect,"snapshot":snapshot,
         "reconstructor":DefaultContextBuilder::default().identity(),"projection_limits":ContextLimits::default(),
         "warnings":["Reconstructed with the current default context builder; historical custom builders, context limits and provider transformations are not recorded. Default-context pruning and omission can differ from historical input. Recorded system/developer messages are placed before the reconstructed conversation; historical interleaving may differ.","Media are immutable references, not original provider payload bytes."],"evidence":evidence});
@@ -286,9 +286,9 @@ async fn reconstruct(
         ));
     }
     let header = if latest.id == *cut.header.session_id() {
-        cut.header.clone()
+        (*cut.header).clone()
     } else {
-        cut.store().header(&latest.id).await.map_err(store_error)?
+        cut.store.header(&latest.id).await.map_err(store_error)?
     };
     let builder = DefaultContextBuilder::default();
     let mut cursor = builder
@@ -315,7 +315,7 @@ async fn reconstruct(
                 .ingest(ContextPage::ForkSource(source_header))
                 .map_err(context_error)?;
             let mut source = facts(
-                cut.store(),
+                cut.store.clone(),
                 Interval {
                     id: origin.parent_session_id.clone(),
                     after: origin.resolved_after_seq,
@@ -333,7 +333,7 @@ async fn reconstruct(
             .map_err(context_error)?;
     }
     let mut source = facts(
-        cut.store(),
+        cut.store.clone(),
         Interval {
             id: latest.id.clone(),
             after: 0,

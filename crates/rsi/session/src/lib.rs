@@ -2569,23 +2569,19 @@ impl SessionHandle for LocalSessionHandle {
             .clone()
             .try_acquire_owned()
             .map_err(|_| SessionError::Capacity)?;
-        let mut source = if published {
-            rsi_session_export::export(
-                self.store.clone(),
-                (*header).clone(),
-                options,
-                self.projection_stopped.clone(),
-                self.context_budget.clone(),
-            )
-            .await?
+        let session = if published {
+            rsi_session_export::ExportSession::Published(header)
         } else {
-            rsi_session_export::empty(
-                (*header).clone(),
-                options,
-                self.projection_stopped.clone(),
-                self.context_budget.clone(),
-            )?
+            rsi_session_export::ExportSession::Draft(header)
         };
+        let mut source = rsi_session_export::export(
+            self.store.clone(),
+            session,
+            options,
+            self.projection_stopped.clone(),
+            self.context_budget.clone(),
+        )
+        .await?;
         Ok(self.guard_stream(async_stream::try_stream! {
             let _permit = permit;
             while let Some(item) = futures_util::StreamExt::next(&mut source).await { yield item?; }

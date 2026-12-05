@@ -34,80 +34,53 @@ struct Interval {
 }
 struct Cut {
     context_budget: rsi_agent_context::ContextBudget,
-    store: Option<Arc<dyn SessionStore>>,
-    header: SessionHeader,
+    store: Arc<dyn SessionStore>,
+    header: Arc<SessionHeader>,
     through: u64,
     intervals: Vec<Interval>,
     fork_sources: Vec<SessionHeader>,
     _leases: Vec<SessionValidationLease>,
 }
 
-impl Cut {
-    fn store(&self) -> Arc<dyn SessionStore> {
-        self.store
-            .as_ref()
-            .expect("only durable intervals read a Store")
-            .clone()
-    }
+/// Header and local publication state frozen by the authorizing Session owner.
+#[derive(Debug)]
+pub enum ExportSession {
+    /// Only the captured ancestors can supply Facts.
+    Draft(Arc<SessionHeader>),
+    /// The local Store must contain this exact Header.
+    Published(Arc<SessionHeader>),
 }
 
-/// Exports a frozen, unpublished draft without creating durable state.
+/// Captures the selected source intervals before producing a lazy artifact.
 ///
 /// # Errors
-/// Returns an error for invalid options or an unencodable Header.
-pub fn empty(
-    header: SessionHeader,
-    options: ExportOptions,
-    stopped: CancellationToken,
-    context_budget: rsi_agent_context::ContextBudget,
-) -> Result<ExportStream> {
-    options.validate()?;
-    stream(
-        Cut {
-            context_budget,
-            store: None,
-            header,
-            through: 0,
-            intervals: vec![],
-            fork_sources: vec![],
-            _leases: vec![],
-        },
-        options,
-        stopped,
-    )
-}
-
-/// Captures a durable cut before returning a lazy artifact stream.
-///
-/// # Errors
-/// Returns an error for invalid options, unavailable history, or a changed Header or fork binding.
+/// Rejects invalid options, an unavailable source or a changed Header or fork boundary.
 pub async fn export(
     store: Arc<dyn SessionStore>,
-    header: SessionHeader,
+    session: ExportSession,
     options: ExportOptions,
     stopped: CancellationToken,
     context_budget: rsi_agent_context::ContextBudget,
 ) -> Result<ExportStream> {
     options.validate()?;
-    let lease = store
-        .prepare_session(header.session_id())
-        .await
-        .map_err(store_error)?;
-    let actual = store
-        .header(header.session_id())
-        .await
-        .map_err(store_error)?;
-    if actual != header {
-        return Err(invalid("export Header changed"));
-    }
-    let watermarks = store
-        .read_watermarks(header.session_id())
-        .await
-        .map_err(store_error)?;
-    let through = watermarks.durable_fact_seq;
+    let (header, through, mut leases) = match session {
+        ExportSession::Draft(header) => (header, 0, vec![]),
+        ExportSession::Published(header) => {
+            let id = header.session_id();
+            let lease = store.prepare_session(id).await.map_err(store_error)?;
+            if store.header(id).await.map_err(store_error)? != *header {
+                return Err(invalid("export Header changed"));
+            }
+            let through = store
+                .read_watermarks(id)
+                .await
+                .map_err(store_error)?
+                .durable_fact_seq;
+            (header, through, vec![lease])
+        }
+    };
     let mut intervals = vec![];
     let mut fork_sources = vec![];
-    let mut leases = vec![lease];
     let inherited = rsi_agent_store_protocol::capture_inherited_intervals(store.as_ref(), &header)
         .await
         .map_err(|error| match error {
@@ -128,15 +101,17 @@ pub async fn export(
         fork_sources.push(row.source);
         leases.push(row.lease);
     }
-    intervals.push(Interval {
-        id: header.session_id().clone(),
-        after: 0,
-        through,
-    });
+    if through != 0 {
+        intervals.push(Interval {
+            id: header.session_id().clone(),
+            after: 0,
+            through,
+        });
+    }
     stream(
         Cut {
             context_budget,
-            store: Some(store),
+            store,
             header,
             through,
             intervals,
@@ -230,7 +205,7 @@ fn document(cut: Arc<Cut>, options: ExportOptions) -> TextStream {
             first_section = false;
             match section {
                 ExportInclude::Header => {
-                    let mut header = serde_json::to_value(&cut.header).map_err(encoding)?;
+                    let mut header = serde_json::to_value(cut.header.as_ref()).map_err(encoding)?;
                     if let Some(settings) = header.get_mut("settings").and_then(Value::as_object_mut) { settings.remove("system_prompt"); }
                     if let Some(object) = header.as_object_mut() { object.remove("spawn_role"); object.remove("delegation_policy"); }
                     let value = json!({"session": header,"options":options,"through_seq":cut.through.to_string()});
@@ -272,7 +247,7 @@ fn document(cut: Arc<Cut>, options: ExportOptions) -> TextStream {
                     } else { cut.intervals.clone() };
                     for interval in intervals {
                         let effect = (section == ExportInclude::LastProviderResponse).then(|| latest.as_ref().expect("selected attempt").effect.clone());
-                        let mut records = projection::records(cut.store(), interval, section, reasoning, effect);
+                        let mut records = projection::records(cut.store.clone(), interval, section, reasoning, effect);
                         let mut markdown = projection::Markdown::default();
                         while let Some(record) = records.next().await {
                             let record = record?;

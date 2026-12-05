@@ -178,7 +178,7 @@ fn options(include: &str, format: ExportFormat) -> ExportOptions {
 async fn collect(store: Arc<MemoryStore>, header: SessionHeader, options: ExportOptions) -> String {
     let source = export(
         store,
-        header,
+        ExportSession::Published(Arc::new(header)),
         options,
         CancellationToken::new(),
         rsi_agent_context::ContextBudget::default(),
@@ -335,7 +335,7 @@ async fn cut_is_fixed_before_lazy_consumption_and_partial_generation_does_not_re
     .await;
     let source = export(
         store.clone(),
-        header.clone(),
+        ExportSession::Published(Arc::new(header.clone())),
         options("m,lpr,last-provider-response", ExportFormat::Json),
         CancellationToken::new(),
         rsi_agent_context::ContextBudget::default(),
@@ -456,7 +456,7 @@ async fn complete_history_over_32_mib_is_read_lazily_in_bounded_pages() {
     store.take_fact_read_cursors();
     let mut source = export(
         store.clone(),
-        header.clone(),
+        ExportSession::Published(Arc::new(header.clone())),
         options("m", ExportFormat::Json),
         CancellationToken::new(),
         rsi_agent_context::ContextBudget::default(),
@@ -1454,7 +1454,7 @@ async fn diagnostic_export_uses_shared_admission_and_releases_on_stream_drop() {
     let held = budget.reserve(budget.maximum()).unwrap();
     let mut stream = export(
         store.clone(),
-        header.clone(),
+        ExportSession::Published(Arc::new(header.clone())),
         options("lpr", ExportFormat::Json),
         CancellationToken::new(),
         budget.clone(),
@@ -1479,7 +1479,7 @@ async fn diagnostic_export_uses_shared_admission_and_releases_on_stream_drop() {
     drop(held);
     let mut stream = export(
         store,
-        header,
+        ExportSession::Published(Arc::new(header)),
         options("lpr", ExportFormat::Json),
         CancellationToken::new(),
         budget.clone(),
@@ -1520,8 +1520,8 @@ async fn reconstruction_capacity_is_reported_after_initial_diagnostic_admission(
     let cut = Cut {
         fork_sources: vec![],
         context_budget: budget.clone(),
-        store: Some(store),
-        header: header.clone(),
+        store,
+        header: Arc::new(header.clone()),
         through: 3,
         intervals: vec![Interval {
             id: header.session_id().clone(),

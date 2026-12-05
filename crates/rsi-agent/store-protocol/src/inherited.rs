@@ -35,6 +35,9 @@ pub async fn capture_inherited_intervals(
     header: &SessionHeader,
 ) -> Result<Vec<InheritedInterval>, InheritedReadError> {
     let mut intervals = Vec::new();
+    if header.history_origin().is_none() {
+        return Ok(intervals);
+    }
     let mut source = header.clone();
     while let Some(origin) = source.history_origin() {
         if intervals.len() >= rsi_agent_session_protocol::MAXIMUM_FORK_HISTORY_DEPTH {

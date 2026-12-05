@@ -13,6 +13,7 @@ async fn unpublished_draft_supports_every_section_combination_in_both_formats() 
         ExportInclude::LastProviderRequest,
         ExportInclude::LastProviderResponse,
     ];
+    let store = Arc::new(MemoryStore::new());
     for mask in 1..64 {
         for format in [ExportFormat::Json, ExportFormat::Markdown] {
             let mut include = sections
@@ -25,12 +26,14 @@ async fn unpublished_draft_supports_every_section_combination_in_both_formats() 
             }
             let options = ExportOptions { format, include };
             let header = header();
-            let mut source = empty(
-                header.clone(),
+            let mut source = export(
+                store.clone(),
+                ExportSession::Draft(Arc::new(header.clone())),
                 options.clone(),
                 CancellationToken::new(),
                 rsi_agent_context::ContextBudget::default(),
             )
+            .await
             .unwrap();
             let start = source.next().await.unwrap().unwrap();
             assert!(
@@ -98,7 +101,7 @@ async fn cancellation_emits_one_error_then_eof_and_releases_pending_read_and_lea
     let stop = CancellationToken::new();
     let mut source = export(
         store.clone(),
-        header,
+        ExportSession::Published(Arc::new(header)),
         ExportOptions::default(),
         stop.clone(),
         rsi_agent_context::ContextBudget::default(),
@@ -132,12 +135,14 @@ async fn cancellation_emits_one_error_then_eof_and_releases_pending_read_and_lea
     assert_eq!(store.leases.load(Ordering::SeqCst), 0);
     let stop = CancellationToken::new();
     stop.cancel();
-    let mut draft = empty(
-        super::header(),
+    let mut draft = export(
+        store.clone(),
+        ExportSession::Draft(Arc::new(super::header())),
         ExportOptions::default(),
         stop,
         rsi_agent_context::ContextBudget::default(),
     )
+    .await
     .unwrap();
     assert!(matches!(draft.next().await, Some(Err(_))));
     assert!(draft.next().await.is_none());
@@ -158,10 +163,77 @@ async fn producer_rejects_changed_header_before_emitting_start() {
     .unwrap();
     store.take_fact_read_cursors();
     assert!(
-        matches!(export(store.clone(), changed, ExportOptions::default(), CancellationToken::new(), rsi_agent_context::ContextBudget::default()).await,
+        matches!(export(store.clone(), ExportSession::Published(Arc::new(changed)), ExportOptions::default(), CancellationToken::new(), rsi_agent_context::ContextBudget::default()).await,
         Err(SessionError::Invalid(message)) if message == "export Header changed")
     );
     assert!(store.take_fact_read_cursors().is_empty());
+}
+
+#[tokio::test]
+async fn unpublished_fork_exports_its_captured_prefix_without_creating_the_child() {
+    let store = Arc::new(MemoryStore::new());
+    let parent = header();
+    let point = ForkPoint::through(&turn());
+    let mut later = accepted("outside the fork");
+    if let SessionFactBody::TurnAccepted { turn_id, .. } = &mut later {
+        *turn_id = TurnId::new("later").unwrap();
+    }
+    append(
+        &store,
+        &parent,
+        0,
+        vec![
+            accepted("inside the fork"),
+            prepared(turn(), &[1]),
+            SessionFactBody::TurnTerminal {
+                turn_id: turn(),
+                outcome: TurnOutcome::Completed,
+                result: None,
+            },
+            later,
+        ],
+    )
+    .await;
+    let boundary = store
+        .resolve_fork_boundary(parent.session_id(), &point, ForkTurnSelection::All)
+        .await
+        .unwrap();
+    let child = parent
+        .forked_independent(
+            SessionId::new("unpublished").unwrap(),
+            2,
+            HistoryOrigin {
+                parent_session_id: parent.session_id().clone(),
+                parent_header_fingerprint: parent.fingerprint().unwrap(),
+                point,
+                resolved_after_seq: boundary.resolved_after_seq,
+                resolved_terminal_seq: boundary.resolved_terminal_seq,
+                terminal_prefix_sha256: boundary.terminal_prefix_sha256,
+                resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+                requested_turns: ForkTurnSelection::All,
+                effective_turns: boundary.effective_turns,
+            },
+        )
+        .unwrap();
+    let child_id = child.session_id().clone();
+    let stream = export(
+        store.clone(),
+        ExportSession::Draft(Arc::new(child)),
+        options("m", ExportFormat::Json),
+        CancellationToken::new(),
+        rsi_agent_context::ContextBudget::default(),
+    )
+    .await
+    .unwrap();
+    let mut bytes = Vec::new();
+    write_stream(stream, &mut bytes).await.unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("inside the fork"), "{text}");
+    assert!(!text.contains("outside the fork"));
+    assert!(matches!(
+        store.header(&child_id).await,
+        Err(StoreError::NotFound(_))
+    ));
 }
 
 #[tokio::test]
@@ -238,7 +310,7 @@ async fn producer_rejects_each_changed_inherited_binding_before_emitting_start()
             .unwrap();
         append(&store, &child, 0, vec![accepted("child")]).await;
         assert!(
-            matches!(export(store.clone(), child, ExportOptions::default(), CancellationToken::new(), rsi_agent_context::ContextBudget::default()).await,
+            matches!(export(store.clone(), ExportSession::Published(Arc::new(child)), ExportOptions::default(), CancellationToken::new(), rsi_agent_context::ContextBudget::default()).await,
             Err(SessionError::Invalid(message)) if message == "export inherited history binding changed"),
             "field {field}"
         );
