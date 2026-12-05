@@ -307,8 +307,10 @@ prefixes and releases its stream when the row or its group closes.
 
 Spreadsheet previews open CSV, TSV, XLSX and XLS files as read-only grids.
 The first row stays visible during scrolling. Selecting a cell shows its full
-value and allows copying it. Delimited fields retain their literal text.
-Workbook previews display saved values and can switch worksheets. The Files
+text or its stored formula. The grid displays and copies the saved value,
+including an empty string. A formula without a saved result displays and copies
+as written. Previews never evaluate formulas. Delimited fields retain their
+literal text. Workbook previews can switch worksheets. The Files
 inspector fetches the parser on its first spreadsheet and reuses those bytes
 until the inspector closes. Each preview releases its worker after decoding.
 XLSX worksheets, number formats and shared strings are located through their

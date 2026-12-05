@@ -3,8 +3,19 @@ import { SaxesParser } from "saxes";
 import { SSF, utils } from "xlsx/xlsx.mjs";
 
 const maxMarkup = 64 * 1024 * 1024;
-export const maxDisplayChars = 32 * 1024 * 1024;
+const maxDisplayChars = 32 * 1024 * 1024;
 const spreadsheetNamespace = /^https?:\/\/(?:schemas\.openxmlformats\.org\/spreadsheetml\/2006\/main|purl\.oclc\.org\/ooxml\/spreadsheetml\/main)$/;
+
+export function workbookCells() {
+  let chars = 0;
+  return (text, expression) => {
+    const formula = expression ? "=" + expression : "";
+    chars += (text?.length ?? 0) + formula.length;
+    if (chars > maxDisplayChars) throw new Error("large");
+    if (text === undefined) return formula;
+    return formula ? {text, formula} : text;
+  };
+}
 
 function archive(bytes) {
   const names = new Set();
@@ -87,8 +98,9 @@ function numberFormats(parts, path) {
 }
 
 function cellText(cell, shared, formats, date1904) {
-  const {type, value, formula} = cell;
-  if (value === "" && formula) return "=" + formula;
+  const {type} = cell;
+  const value = cell.value ?? "";
+  if (cell.formula && (cell.value === undefined || value === "" && type !== "str")) return undefined;
   if (type === "s") {
     const text = shared[Number(value)];
     if (text === undefined) throw new Error("invalid");
@@ -114,7 +126,8 @@ export function readOpenXml(bytes, maxCells) {
     if (kind === "sharedStrings") shared = strings(parts, path);
   }
   const sheets = [];
-  let area = 0, displayChars = 0;
+  let area = 0;
+  const previewCell = workbookCells();
   xml(parts, book.path, tag => {
     if (!spreadsheetNamespace.test(tag.uri)) return;
     const attrs = tag.attributes;
@@ -147,13 +160,13 @@ export function readOpenXml(bytes, maxCells) {
           const pos = attr.r ? utils.decode_cell(attr.r.value) : {r:row, c:column + 1};
           include(pos.r, pos.c);
           column = pos.c;
-          cell = {row:pos.r, type:attr.t?.value ?? "n", style:Number(attr.s?.value ?? 0), value:"", formula:""};
+          cell = {row:pos.r, type:attr.t?.value ?? "n", style:Number(attr.s?.value ?? 0), formula:""};
           break;
         }
         case "rPh": phonetic = true; break;
         case "f": field = "formula"; break;
-        case "v": field = "value"; break;
-        case "t": if (!phonetic && cell?.type === "inlineStr") field = "value"; break;
+        case "v": if (cell) { cell.value ??= ""; field = "value"; } break;
+        case "t": if (!phonetic && cell?.type === "inlineStr") { cell.value ??= ""; field = "value"; } break;
       }
     }, el => {
       if (!spreadsheetNamespace.test(el.uri)) return;
@@ -163,10 +176,8 @@ export function readOpenXml(bytes, maxCells) {
         case "sheetData": inData = false; break;
         case "c":
           if (cell) {
-            const text = cellText(cell, shared, formats, date1904);
-            displayChars += text.length;
-            if (displayChars > maxDisplayChars) throw new Error("large");
-            if (text) (sheet.rows[cell.row] ??= [])[column] = text;
+            const value = previewCell(cellText(cell, shared, formats, date1904), cell.formula);
+            if (value) (sheet.rows[cell.row] ??= [])[column] = value;
             cell = undefined;
           }
       }

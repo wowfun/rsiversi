@@ -30,7 +30,8 @@ test("Open XML resolves namespaced relationships, relocated parts and CDATA", ()
     '</p:Relationships>');
   const source = '<worksheet xmlns="' + main + '"><sheetData><row r="1">' +
     '<c r="A1" t="inlineStr"><is><r><t><![CDATA[值<&]]></t></r><rPh><t>excluded</t></rPh></is></c>' +
-    '<c r="B1" s="1"><v>3.5</v></c><c r="C1"><f>1+2</f><v>3</v></c><c r="D1"><f>SUM(B1:C1)</f></c>' +
+    '<c r="B1" s="1"><v>3.5</v></c><c r="C1"><f>1+2</f><v>57</v></c><c r="D1"><f>SUM(B1:C1)</f></c>' +
+    '<c r="E1" t="str"><f>""</f><v></v></c><c r="F1" t="b"><f>TRUE()</f><v>0</v></c>' +
     '</row></sheetData></worksheet>';
   const parts = {
     "[Content_Types].xml": strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'),
@@ -41,7 +42,8 @@ test("Open XML resolves namespaced relationships, relocated parts and CDATA", ()
     "data/grid.xml": Buffer.from(source, "utf16le"),
   };
   assert.deepEqual(decode("xlsx", zipSync(parts)).sheets,
-    [{name:"统计", rows:[["值<&","3.50","3","=SUM(B1:C1)"]], height:1, columns:4}]);
+    [{name:"统计", rows:[["值<&","3.50",{text:"57",formula:"=1+2"},"=SUM(B1:C1)",
+      {text:"",formula:'=""'},{text:"FALSE",formula:"=TRUE()"}]], height:1, columns:6}]);
   parts["data/grid.xml"] = strToU8(source.replace('r="D1"', 'r="D90000"'));
   assert.deepEqual(decode("xlsx", zipSync(parts)), {error:"large"});
 });
@@ -50,13 +52,16 @@ test("binary Excel preserves display formats and visible worksheet order", () =>
   const book = utils.book_new();
   const sheet = utils.aoa_to_sheet([["货号", "价格"], ["0007", 1.2]]);
   sheet.B2.z = "0.00";
+  sheet.B2.f = "1+2";
+  // BIFF8 writers take a length-prefixed token stream for 1+2.
+  sheet.B2.bf = [7, 0, 0x1e, 1, 0, 0x1e, 2, 0, 0x03];
   utils.book_append_sheet(book, sheet, "库存");
   utils.book_append_sheet(book, utils.aoa_to_sheet([["内部"]]), "Hidden");
   utils.book_set_sheet_visibility(book, "Hidden", 1);
   for (const format of ["xls","xlsx"]) {
     const bytes = write(book, {bookType:format, type:"buffer", bookSST:true});
     assert.deepEqual(decode(format, bytes).sheets,
-      [{name:"库存", rows:[["货号","价格"],["0007","1.20"]], height:2, columns:2}]);
+      [{name:"库存", rows:[["货号","价格"],["0007",{text:"1.20",formula:"=1+2"}]], height:2, columns:2}]);
   }
   assert.deepEqual(decode("xls", strToU8("Item,Amount")), {error:"invalid"});
 });

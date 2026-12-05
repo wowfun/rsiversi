@@ -15,9 +15,10 @@ assert(report, 'Set RSI_WEB_REPORT to a fresh evidence directory');
 
 async function writeSamples(workspace) {
   const book = utils.book_new();
-  const inventory = utils.aoa_to_sheet([['SKU', 'Stock', 'Value'], ['0007', 3.5, 7]]);
+  const inventory = utils.aoa_to_sheet([['SKU', 'Stock', 'Value'], ['0007', 3.5, 57]]);
   inventory.B2.z = '0.00';
-  inventory.C2.f = 'B2*2';
+  inventory.C2.f = '1+2';
+  inventory.C2.bf = [7, 0, 0x1e, 1, 0, 0x1e, 2, 0, 0x03]; // BIFF8 encoding of 1+2
   utils.book_append_sheet(book, inventory, 'Inventory');
   utils.book_append_sheet(book, utils.aoa_to_sheet([['批次', '月份'], ['A-001', '十二月']]), 'Summary');
   utils.book_append_sheet(book, utils.aoa_to_sheet([['Hidden']]), 'Internal');
@@ -95,7 +96,11 @@ async function exercise(engine, name, locale) {
       assert.equal(await grid.getAttribute('aria-label'), 'Inventory');
       const selector = frame.getByRole('combobox');
       assert.deepEqual(await selector.locator('option').allTextContents(), ['Inventory', 'Summary']);
-      assert.deepEqual(await frame.locator('[data-row="1"]').allTextContents(), ['0007', '3.50', '7']);
+      assert.deepEqual(await frame.locator('[data-row="1"]').allTextContents(), ['0007', '3.50', '57']);
+      await grid.getByRole('gridcell', {name:'57', exact:true}).click();
+      assert.equal(await frame.locator('output').innerText(), '=1+2');
+      assert.equal(await copySelection(grid), '57');
+      if (format === 'xlsx') await page.screenshot({path:join(directory,'formula.png')});
       await selector.selectOption({ label:'Summary' });
       await frame.getByRole('gridcell', {name:'十二月'}).waitFor();
       await close.click();
@@ -112,8 +117,8 @@ async function exercise(engine, name, locale) {
     await frame.locator('#selected-cell').filter({hasText:'1999'}).waitFor();
     const visibleCells = await grid.getByRole('gridcell').count();
     assert(visibleCells < 500);
-    assert.equal(await frame.locator('.frozen').evaluate(el =>
-      Math.round(el.getBoundingClientRect().top - el.closest('.grid').getBoundingClientRect().top)), 28);
+    assert.equal(await grid.evaluate(el =>
+      Math.round(el.querySelector('.frozen').getBoundingClientRect().top - el.getBoundingClientRect().top)), 28);
     await grid.press('Control+Home');
     await grid.press('ArrowDown');
     assert.equal(parserRequests, 1);

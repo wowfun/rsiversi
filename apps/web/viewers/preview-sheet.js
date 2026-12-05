@@ -1,6 +1,6 @@
 import Papa from "papaparse";
 import { read, utils } from "xlsx/xlsx.mjs";
-import { maxDisplayChars, readOpenXml } from "./openxml-sheet.js";
+import { readOpenXml, workbookCells } from "./openxml-sheet.js";
 
 const maxCells = 250_000;
 
@@ -29,7 +29,8 @@ function legacyWorkbook(bytes) {
   const ole = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((v, i) => bytes[i] === v);
   if (!ole && !(bytes[0] === 9 && [0, 2, 4, 8].includes(bytes[1]))) throw new Error("invalid");
   const book = read(bytes, { type: "array", dense: true, cellHTML: false, bookVBA: false });
-  let area = 0, displayChars = 0;
+  let area = 0;
+  const previewCell = workbookCells();
   const sheets = [];
   for (const [index, name] of book.SheetNames.entries()) {
     if (book.Workbook?.Sheets?.[index]?.Hidden) continue;
@@ -44,10 +45,8 @@ function legacyWorkbook(bytes) {
       const values = [];
       row.forEach((cell, c) => {
         if (!cell || cell.t === "z") return;
-        const text = cell.w ?? (cell.v == null && cell.f ? "=" + cell.f : utils.format_cell(cell));
-        displayChars += text.length;
-        if (displayChars > maxDisplayChars) throw new Error("large");
-        values[c] = text;
+        const text = cell.f && cell.v == null ? undefined : cell.w ?? utils.format_cell(cell);
+        values[c] = previewCell(text, cell.f);
       });
       rows[r] = values;
     });

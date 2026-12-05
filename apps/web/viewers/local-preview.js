@@ -36,6 +36,11 @@ function mountSheet(sheets, strings) {
   const rowHeight = 28, columnWidth = 112, gutter = 52;
   let sheet, row = 0, col = 0, anchorRow = 0, anchorCol = 0, scheduled = 0;
 
+  function gridText(r, c) {
+    const cell = sheet.rows[r]?.[c];
+    return cell?.text ?? cell ?? "";
+  }
+
   function draw() {
     scheduled = 0;
     const startCol = Math.max(0, Math.floor(grid.scrollLeft / columnWidth));
@@ -53,7 +58,7 @@ function mountSheet(sheets, strings) {
       index.setAttribute("role", header ? "columnheader" : "rowheader");
       line.append(index);
       for (let c = startCol; c < endCol; c++) {
-        const cell = node("span", "cell", header ? columnName(c) : sheet.rows[r]?.[c] ?? "");
+        const cell = node("span", "cell", header ? columnName(c) : gridText(r, c));
         cell.setAttribute("role", header ? "columnheader" : "gridcell");
         cell.setAttribute("aria-colindex", String(c + 2));
         cell.style.left = gutter + c * columnWidth + "px";
@@ -84,7 +89,8 @@ function mountSheet(sheets, strings) {
     col = Math.min(sheet.columns - 1, Math.max(0, c));
     if (!extend) { anchorRow = row; anchorCol = col; }
     address.textContent = columnName(col) + (row + 1);
-    value.textContent = sheet.rows[row]?.[col] ?? "";
+    const cell = sheet.rows[row]?.[col];
+    value.textContent = cell?.formula ?? cell ?? "";
     const left = col * columnWidth, top = (row + 1) * rowHeight;
     if (left < grid.scrollLeft) grid.scrollLeft = left;
     else if (left + columnWidth + gutter > grid.scrollLeft + grid.clientWidth) grid.scrollLeft = left + columnWidth + gutter - grid.clientWidth;
@@ -143,7 +149,7 @@ function mountSheet(sheets, strings) {
     for (let r = Math.min(row, anchorRow); r <= Math.max(row, anchorRow); r++) {
       const fields = [];
       for (let c = Math.min(col, anchorCol); c <= Math.max(col, anchorCol); c++) {
-        const text = sheet.rows[r]?.[c] ?? "";
+        const text = gridText(r, c);
         fields.push(range && /["\t\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text);
       }
       lines.push(fields.join("\t"));
