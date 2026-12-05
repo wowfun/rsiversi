@@ -219,7 +219,9 @@ from the tree to the preview. Closing the preview returns focus to the selected
 file. Closing the pane or switching sessions releases its reads and preview.
 
 The Tasks inspector reads scheduled reminders across accessible Sessions and
-workflow runs for the selected Session. Each list has its own continuation
+workflow runs for the selected Session. Selecting **Scheduled reminders** in
+the sidebar opens the inspector and focuses its close button, including before
+the first Session is created. Each list has its own continuation
 and retry action. An empty scan with a continuation offers the next page.
 Reminders show their delivery state and workflows show their recorded outcome
 or current phase. Closing the inspector or switching Sessions cancels the

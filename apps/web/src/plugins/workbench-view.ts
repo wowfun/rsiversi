@@ -659,16 +659,27 @@ export function mountWorkbenchApp(
     newBtn.append(icon(doc, "plus"));
     newBtn.addEventListener("click", startSession);
 
-    const pluginsBtn = doc.createElement("button");
-    pluginsBtn.type = "button";
-    pluginsBtn.className = "rsi-btn-ghost rsi-full";
-    pluginsBtn.dataset.action = "open-plugins";
-    pluginsBtn.title = t("nav.plugins");
-    pluginsBtn.setAttribute("aria-label", pluginsBtn.title);
+    function sidebarAction(action: string, name: WorkbenchIcon, label: string, run: () => void) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "rsi-btn-ghost rsi-full";
+      button.dataset.action = action;
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.append(icon(doc, name));
+      if (!rail) button.append(label);
+      button.addEventListener("click", run);
+      return button;
+    }
+    const pluginsBtn = sidebarAction("open-plugins", "plugins", t("nav.plugins"), openPlugins);
     if (!pluginArea.hidden) pluginsBtn.setAttribute("aria-current", "page");
-    pluginsBtn.append(icon(doc, "plugins"));
-    pluginsBtn.addEventListener("click", openPlugins);
-    const settingsBtn = doc.createElement("button");
+    const schedulesBtn = sidebarAction("open-schedules", "clock", t("tasks.schedules"), () => {
+      showConversation();
+      dock.selectRightTab({kind: "builtin", tab: "tasks"});
+      rightAside.querySelector<HTMLButtonElement>(".rsi-dock-header button")?.focus();
+    });
+    schedulesBtn.setAttribute("aria-controls", rightAside.id);
+    const settingsBtn = sidebarAction("open-settings", "settings", t("nav.settings"), openSettings);
     const searchBtn = doc.createElement("button");
     searchBtn.type = "button";
     searchBtn.className = "rsi-btn-ghost";
@@ -677,24 +688,15 @@ export function mountWorkbenchApp(
     searchBtn.setAttribute("aria-label", searchBtn.title);
     searchBtn.append(icon(doc, "search"));
     searchBtn.addEventListener("click", searchConversations);
-    settingsBtn.type = "button";
-    settingsBtn.className = "rsi-btn-ghost rsi-full";
-    settingsBtn.dataset.action = "open-settings";
-    settingsBtn.title = t("nav.settings");
-    settingsBtn.setAttribute("aria-label", t("nav.settings"));
-    settingsBtn.append(icon(doc, "settings"));
-    settingsBtn.addEventListener("click", openSettings);
     if (rail) {
       const expand = navigationToggle(false);
       expand.prepend(sidebarMark.element);
-      leftAside.append(expand, newBtn, pluginsBtn, searchBtn, settingsBtn);
+      leftAside.append(expand, newBtn, pluginsBtn, schedulesBtn, searchBtn, settingsBtn);
       sidebarName.show(false);
       sidebarMark.show(true);
       return;
     }
     newBtn.append(t("nav.newSession"));
-    pluginsBtn.append(t("nav.plugins"));
-    settingsBtn.append(t("nav.settings"));
 
     const brandBar = doc.createElement("div");
     brandBar.className = "rsi-brand-bar";
@@ -753,7 +755,7 @@ export function mountWorkbenchApp(
     });
 
     footer.append(settingsBtn, logoutBtn);
-    leftAside.append(brandBar, newBtn, pluginsBtn, workspaceActions, sessionContainer, footer);
+    leftAside.append(brandBar, newBtn, pluginsBtn, schedulesBtn, workspaceActions, sessionContainer, footer);
     sidebarMark.show(true);
     sidebarName.show(true);
   };

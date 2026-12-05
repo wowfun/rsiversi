@@ -682,12 +682,19 @@ window.__E2E__ = {
     await left.locator('[data-action="toggle-navigation"]').click();
     assert.equal((await left.boundingBox()).width, 56);
     assert.equal(await left.locator('[data-action="new-session"]').getAttribute('aria-label'), locale === 'en' ? 'New Session' : '新建会话');
+    const remindersLabel = locale === 'en' ? 'Scheduled reminders' : '计划提醒';
+    assert.equal(await left.getByRole('button', {name:remindersLabel}).getAttribute('aria-controls'), 'rsi-inspector');
     await page.setViewportSize({ width: 767, height: 844 });
     await left.waitFor({ state: 'hidden' });
     await page.locator('[data-action="toggle-navigation"]').click();
     await left.waitFor({ state: 'visible' });
-    await left.locator('[data-action="toggle-navigation"]').click();
+    await left.getByRole('button', {name:remindersLabel}).press('Enter');
     await left.waitFor({ state: 'hidden' });
+    await page.getByRole('region', {name:remindersLabel}).waitFor();
+    const closeTasks = page.locator('#rsi-inspector .rsi-dock-header button');
+    assert(await closeTasks.evaluate(button => button === document.activeElement));
+    await closeTasks.press('Enter');
+    await page.locator('#rsi-inspector').waitFor({state:'hidden'});
     await page.setViewportSize({ width: 390, height: 844 });
 
     const writes = await page.evaluate(async () => {
