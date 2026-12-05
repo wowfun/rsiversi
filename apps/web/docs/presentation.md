@@ -313,6 +313,8 @@ as written. Previews never evaluate formulas. Delimited fields retain their
 literal text. Workbook previews can switch worksheets. The Files
 inspector fetches the parser on its first spreadsheet and reuses those bytes
 until the inspector closes. Each preview releases its worker after decoding.
+Keyboard and pointer selection within the viewport preserve the visible cells.
+The grid exposes the active cell address and selected range to assistive technology.
 XLSX worksheets, number formats and shared strings are located through their
 package relationships. The grid shows cell data and keeps external references
 offline. A workbook may span up to 250,000 cells.

@@ -108,13 +108,27 @@ async function exercise(engine, name, locale) {
     await open('orders.csv');
     assert.equal(await grid.getAttribute('aria-rowcount'), '2003');
     assert.equal(await grid.getAttribute('aria-colcount'), '13');
+    await grid.getByRole('gridcell', {name:'Order', exact:true}).waitFor();
+    const cells = await grid.getByRole('gridcell').evaluateAll(nodes => {
+      window.initialCells = nodes;
+      return nodes.length;
+    });
     await grid.press('ArrowDown');
+    const detached = await grid.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      return window.initialCells.filter(cell => !cell.isConnected).length;
+    });
+    assert.equal(detached, 0, `moving to A2 detached ${detached} of ${cells} visible grid cells`);
+    assert.equal(await grid.getAttribute('aria-activedescendant'), 'A2');
     await grid.press('Shift+ArrowRight');
+    assert.equal(await grid.getAttribute('aria-activedescendant'), 'B2');
+    assert.deepEqual(await grid.getByRole('gridcell', {selected:true}).allTextContents(),
+      ['first "order"', 'line one\nline two']);
     assert.equal(await copySelection(grid), '"first ""order"""\t"line one\nline two"');
     await grid.press('ArrowRight');
     assert.equal(await frame.locator('output').innerText(), '0007');
     await grid.press('Control+End');
-    await frame.locator('#selected-cell').filter({hasText:'1999'}).waitFor();
+    await frame.locator('#L2002').filter({hasText:'1999'}).waitFor();
     const visibleCells = await grid.getByRole('gridcell').count();
     assert(visibleCells < 500);
     assert.equal(await grid.evaluate(el =>
@@ -128,7 +142,7 @@ async function exercise(engine, name, locale) {
     await chooseConversationAction(page, '[data-dock-tab="files"]');
     await open('orders.csv');
     await grid.press('End');
-    await frame.locator('#selected-cell[data-col="11"]').waitFor();
+    await frame.locator('#L1').waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     await page.screenshot({path:join(directory,'mobile.png')});
     await close.click();
@@ -150,6 +164,7 @@ async function exercise(engine, name, locale) {
     }
     await writeFile(join(directory,'result.json'), JSON.stringify({browser:browser.version(), locale,
       sha256:paired.sha256, parserRequests, startupParserRequests:0, visibleCells, totalCells:2002 * 12,
+      selection:{visibleCells:cells,detached},
       formats:['csv','tsv','xls','xlsx'], policy:policies[0], modelRequestsDuringPreview:0}, null, 2));
   } catch (error) {
     await recordTaskFailure(page, directory, {error:String(error), errors, policies, parserRequests,

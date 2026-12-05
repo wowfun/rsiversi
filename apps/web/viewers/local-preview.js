@@ -41,6 +41,28 @@ function mountSheet(sheets, strings) {
     return cell?.text ?? cell ?? "";
   }
 
+  function highlight(range) {
+    const previous = canvas.querySelector(".cell[id]");
+    previous?.removeAttribute("id");
+    const active = canvas.querySelector(`[data-row="${row}"][data-col="${col}"]`);
+    if (active) {
+      active.id = address.textContent;
+      grid.setAttribute("aria-activedescendant", active.id);
+    } else grid.removeAttribute("aria-activedescendant");
+    if (!range) {
+      previous?.removeAttribute("aria-selected");
+      active?.setAttribute("aria-selected", "true");
+      return;
+    }
+    const top = Math.min(row, anchorRow), bottom = Math.max(row, anchorRow);
+    const left = Math.min(col, anchorCol), right = Math.max(col, anchorCol);
+    for (const cell of canvas.querySelectorAll('[role="gridcell"]')) {
+      const r = Number(cell.dataset.row), c = Number(cell.dataset.col);
+      if (r >= top && r <= bottom && c >= left && c <= right) cell.setAttribute("aria-selected", "true");
+      else cell.removeAttribute("aria-selected");
+    }
+  }
+
   function draw() {
     scheduled = 0;
     const startCol = Math.max(0, Math.floor(grid.scrollLeft / columnWidth));
@@ -65,9 +87,6 @@ function mountSheet(sheets, strings) {
         if (!header) {
           cell.dataset.row = r;
           cell.dataset.col = c;
-          if (r >= Math.min(row, anchorRow) && r <= Math.max(row, anchorRow) &&
-              c >= Math.min(col, anchorCol) && c <= Math.max(col, anchorCol)) cell.setAttribute("aria-selected", "true");
-          if (r === row && c === col) { cell.classList.add("current"); cell.id = "selected-cell"; }
         }
         line.append(cell);
       }
@@ -77,14 +96,14 @@ function mountSheet(sheets, strings) {
     drawRow(0);
     for (let r = startRow; r < endRow; r++) drawRow(r);
     canvas.replaceChildren(visible);
-    if (document.getElementById("selected-cell")) grid.setAttribute("aria-activedescendant", "selected-cell");
-    else grid.removeAttribute("aria-activedescendant");
+    highlight(row !== anchorRow || col !== anchorCol);
   }
 
   function redraw() {
     if (!scheduled) scheduled = requestAnimationFrame(draw);
   }
   function select(r, c, extend) {
+    const hadRange = row !== anchorRow || col !== anchorCol;
     row = Math.min(sheet.height - 1, Math.max(0, r));
     col = Math.min(sheet.columns - 1, Math.max(0, c));
     if (!extend) { anchorRow = row; anchorCol = col; }
@@ -96,7 +115,7 @@ function mountSheet(sheets, strings) {
     else if (left + columnWidth + gutter > grid.scrollLeft + grid.clientWidth) grid.scrollLeft = left + columnWidth + gutter - grid.clientWidth;
     if (row && top < grid.scrollTop + 2 * rowHeight) grid.scrollTop = top - 2 * rowHeight;
     else if (top + rowHeight > grid.scrollTop + grid.clientHeight) grid.scrollTop = top + rowHeight - grid.clientHeight;
-    redraw();
+    if (!scheduled) highlight(extend || hadRange);
   }
   function display(index) {
     sheet = sheets[index];
@@ -106,6 +125,7 @@ function mountSheet(sheets, strings) {
     canvas.style.height = (sheet.height + 1) * rowHeight + "px";
     canvas.style.width = gutter + sheet.columns * columnWidth + "px";
     grid.scrollTo(0, 0);
+    redraw();
     select(0, 0, false);
   }
   if (sheets.length > 1) {
