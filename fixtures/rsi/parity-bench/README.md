@@ -57,6 +57,10 @@ with Ctrl+/ and compare it across the same matrix. The dialog capture includes
 the backdrop and all visible controls. Brand masks apply outside the two dialog
 bounds so a covered logo cannot mask differences in the controls.
 
+Use `--shell-visual sidebar-more` to unpin the scheduling panel and open More
+in each product. Phone captures include the open drawer. The comparison
+includes the entire popup and checks that it contains the hidden panel.
+
 Use `--session-storage --binary PATH --assets DIRECTORY` to measure 45
 submitted prompts in each product. Both browsers use the same prompt and
 reply text and local streaming providers. The report records requests,

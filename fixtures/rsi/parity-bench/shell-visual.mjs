@@ -64,10 +64,26 @@ try {
             });
             assert.ok(distinctGlyphs, 'Chinese glyphs look identical in the composer font. Install a Simplified Chinese font.');
           }
-          const dialog = page.getByRole('dialog', { name: /shortcuts|快捷键/i });
+          let overlay;
           if (surface === 'shortcuts') {
             await page.keyboard.press('Control+/');
-            await dialog.waitFor();
+            overlay = page.getByRole('dialog', { name: /shortcuts|快捷键/i });
+            await overlay.waitFor();
+          } else if (surface === 'sidebar-more') {
+            if (compact) {
+              const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
+                : page.getByRole('button', {name: locale === 'en' ? 'Open sidebar' : '打开侧边栏', exact:true});
+              await toggle.click();
+            }
+            const panel = native ? (locale === 'en' ? 'Scheduled reminders' : '计划提醒')
+              : (locale === 'en' ? 'Automation tasks' : '自动化任务');
+            const unpin = native ? page.locator('[data-action="pin-schedules"]')
+              : page.getByRole('button', {name: locale === 'en' ? 'Unpin ' + panel + ' from sidebar' : '从侧边栏取消固定' + panel, exact:true});
+            await unpin.click();
+            const more = page.getByRole('button', {name: locale === 'en' ? 'More' : '更多', exact:true});
+            await more.click();
+            overlay = native ? page.locator('.rsi-panel-choices:popover-open') : page.getByRole('menu');
+            await overlay.getByRole(native ? 'button' : 'menuitem', {name:panel, exact:true}).waitFor();
           }
           for (const theme of ['light', 'dark']) {
             await page.emulateMedia({ colorScheme: theme });
@@ -83,7 +99,7 @@ try {
               ? '[data-slot="sidebar.brand.mark"] img, .rsi-brand-bar > strong, [data-slot="conversation.hero.brand.mark"] img'
               : '[class*="brandMark"] svg, [class*="brandName"] svg, [class*="localBuildTitle"], [class*="fishHitbox"] svg');
             const masks = await pixelRects(brand);
-            const dialogs = surface === 'shortcuts' ? await pixelRects(dialog) : [];
+            const dialogs = overlay ? await pixelRects(overlay) : [];
             const id = `${name}-${theme}`;
             await page.screenshot({ path: join(output, id + '.png'), animations: 'disabled' });
             views.push({ id, locale, language, viewport, density, theme, masks, dialogs, workspace });
