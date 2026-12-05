@@ -39,6 +39,10 @@ The root list slot `shell.overlay` spans the workbench. Its contributions stay
 mounted across Session, panel and viewport changes. Only their rendered
 elements receive pointer input. Contributions own their dialog labels, focus
 and dismissal, and their disposers run when the generation or workbench closes.
+The single root slot `shell.bottom` displays the first ordered contribution in
+a full-width row below the panes. Its content determines the row height. An
+empty slot occupies no space. Changing Sessions or viewport size preserves the
+mounted control. An open compact drawer makes the row inert until it closes.
 Declarative cards keep their controls and focus through appearance changes.
 Their published Session revision or approved workspace content digest identifies
 the view and its action bindings. Color changes apply through the stylesheet.

@@ -1,18 +1,16 @@
 import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
 
-type BrandSlot = "sidebar.brand.name" | "sidebar.brand.mark" | "conversation.hero.brand.mark";
+type SingleRootSlot = "sidebar.brand.name" | "sidebar.brand.mark" | "conversation.hero.brand.mark" | "shell.bottom";
 
-/** Mounts the winning root contribution only while its brand outlet is shown. */
-export function brandSlot(
+/** Mounts the first ordered contribution while the root outlet is shown. */
+export function singleRootSlot(
   slots: SlotRegistry,
-  name: BrandSlot,
-  fallback: Node,
-  size?: number,
+  name: SingleRootSlot,
+  element: HTMLElement,
+  fallback?: Node,
+  props?: Record<string, unknown>,
 ) {
-  const doc = fallback.ownerDocument!;
-  const element = doc.createElement(name === "sidebar.brand.name" ? "strong" : "span");
   element.dataset.slot = name;
-  const props = size === undefined ? undefined : {size};
   let current: RegisteredSlotContribution | undefined;
   let unmount: (() => void) | undefined;
   let unsubscribe: (() => void) | undefined;
@@ -25,10 +23,11 @@ export function brandSlot(
     previous?.();
     if (current !== next || !unsubscribe) return;
     if (!next) {
-      element.replaceChildren(fallback);
+      element.replaceChildren();
+      if (fallback) element.append(fallback);
       return;
     }
-    const container = doc.createElement("span");
+    const container = element.ownerDocument.createElement("span");
     element.replaceChildren(container);
     const dispose = slots.mountContribution(next, container, name, props, "root");
     if (next === current) unmount = dispose;
@@ -39,7 +38,7 @@ export function brandSlot(
     show(visible: boolean) {
       if (visible === Boolean(unsubscribe)) return;
       if (visible) {
-        element.replaceChildren(fallback);
+        if (fallback) element.replaceChildren(fallback);
         unsubscribe = slots.subscribe(name, render);
         render();
       } else {

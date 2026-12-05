@@ -1976,11 +1976,19 @@ async function checkBrandSlots(context, origin, locale) {
     await checkSettingsSections(page, name);
     const sidebar = page.locator('.rsi-pane-left');
     assert.equal(await sidebar.locator('[data-slot="sidebar.brand.name"]').innerText(), 'RSIversi');
+    const bottom = page.locator('[data-slot="shell.bottom"]');
+    assert.equal(await bottom.evaluate(el => el.offsetHeight), 0);
     await page.evaluate(name => {
       const slots = window.__E2E__.app.slots;
       const registrar = slots.forGeneration('brand@1', 'notebook');
       const seen = new Map();
       window.__brandMounts = seen;
+      registrar.register({id:'bottom', slot:'shell.bottom', order:0, render(host, ctx) {
+        const button = document.createElement('button');
+        button.textContent = name;
+        host.append(button);
+        seen.set('bottom', ctx);
+      }});
       registrar.register({id:'editor', slot:'shell.overlay', order:0, render(host, ctx) {
         const input = document.createElement('input');
         input.hidden = true;
@@ -2008,6 +2016,11 @@ async function checkBrandSlots(context, origin, locale) {
       }
     }, name);
     assert.equal(await sidebar.locator('strong').innerText(), name);
+    const bottomButton = await bottom.getByRole('button', {name, exact:true}).elementHandle();
+    assert.deepEqual(await bottom.evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      return [bounds.width, bounds.bottom, bounds.height > 0, bounds.top === document.querySelector('main').getBoundingClientRect().bottom];
+    }), [1440, 900, true, true]);
     const footer = sidebar.locator('[data-slot="sidebar.footer.action"]');
     const footerButton = footer.getByRole('button', {name, exact:true});
     await footerButton.focus();
@@ -2055,6 +2068,11 @@ async function checkBrandSlots(context, origin, locale) {
     assert.equal(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.name').isActionValid()), false);
     await page.setViewportSize({width:390, height:844});
     await sidebar.waitFor({state:'hidden'});
+    assert(await bottomButton.evaluate(el => el.isConnected));
+    assert.deepEqual(await page.evaluate(() => {
+      const ctx = window.__brandMounts.get('bottom');
+      return [ctx.sessionId, ctx.isActionValid()];
+    }), [null, true]);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('footer').isActionValid()), false);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.mark').isActionValid()), false);
     assert.deepEqual(await overlayInput.evaluate(el => [el.isConnected, el.value]), [true, 'unsaved']);
@@ -2063,6 +2081,9 @@ async function checkBrandSlots(context, origin, locale) {
       return [ctx.sessionId, ctx.isActionValid()];
     }), [null, true]);
     await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('brand@1'));
+    assert.equal(await bottom.evaluate(el => el.offsetHeight), 0);
+    assert.equal(await bottomButton.evaluate(el => el.isConnected), false);
+    assert.equal(await page.evaluate(() => window.__brandMounts.get('bottom').isActionValid()), false);
     assert.equal(await overlayInput.evaluate(el => el.isConnected), false);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('overlay').isActionValid()), false);
     assert.equal(await hero.locator('img').getAttribute('src'), '/logo.svg');

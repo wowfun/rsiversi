@@ -16,6 +16,12 @@ const source = `export function activate({slots}) {
   const title = chinese ? '笔记本' : 'Notebook';
   const editTitle = chinese ? '编辑笔记' : 'Edit note';
   let openNote;
+  const bottom = slots.register({id:'edit-note', order:0, slot:'shell.bottom', render(host) {
+    const button = document.createElement('button');
+    button.textContent = editTitle;
+    button.onclick = () => openNote();
+    host.append(button);
+  }});
   const overlay = slots.register({id:'editor', order:0, slot:'shell.overlay', render(host) {
     const dialog = document.createElement('dialog');
     dialog.setAttribute('aria-label', editTitle);
@@ -58,7 +64,7 @@ const source = `export function activate({slots}) {
     button.onclick = () => { note.hidden = !note.hidden; button.setAttribute('aria-expanded', String(!note.hidden)); };
     host.append(button, note);
   }});
-  return () => { footer(); overlay(); settings(); };
+  return () => { footer(); overlay(); settings(); bottom(); };
 }`;
 
 let service, browser;
@@ -123,12 +129,28 @@ try {
     await page.screenshot({path:join(report, locale+'-overlay.png')});
     await editor.getByRole('button', {name:locale === 'en' ? 'Done' : '完成'}).click();
     await editor.waitFor({state:'hidden'});
+    const bottom = page.locator('[data-slot="shell.bottom"]');
+    const bottomEdit = bottom.getByRole('button', {name:editTitle});
+    const row = await bottom.boundingBox();
+    assert(row && row.x === 0 && row.width === 390 && row.y + row.height === 844);
+    await bottomEdit.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await note.inputValue(), draft);
+    await page.keyboard.press('Escape');
+    assert(await bottomEdit.evaluate(el => el === document.activeElement));
+    await page.locator('main:visible [data-action="toggle-navigation"]').click();
+    assert(await bottom.evaluate(el => el.inert));
+    await bottomEdit.evaluate(el => el.focus());
+    assert(!await bottomEdit.evaluate(el => el === document.activeElement));
+    await sidebar.locator('[data-action="toggle-navigation"]').click();
+    assert(!await bottom.evaluate(el => el.inert));
+    await page.screenshot({path:join(report,locale+'-bottom.png')});
     await page.setViewportSize({width:1000,height:800});
     await sidebar.locator('[data-action="toggle-navigation"]').click();
     const railLabel = await action.innerText();
     assert.equal(railLabel, locale === 'en' ? 'N' : '笔');
     assert.equal(await action.getAttribute('aria-expanded'), 'false');
-    results.push({locale, entry:entry.entry_url, draft, expandedLabel, railLabel, overlayDraft:draft});
+    results.push({locale, entry:entry.entry_url, draft, expandedLabel, railLabel, overlayDraft:draft, bottomRow:row});
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);

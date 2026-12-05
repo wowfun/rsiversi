@@ -65,11 +65,24 @@ body,
 .rsi-workbench {
   position: relative;
   display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 100vw;
   height: 100dvh;
   overflow: hidden;
 }
+
+.rsi-workbench-panes {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+[data-slot="shell.bottom"] {
+  min-height: 0;
+  overflow: auto;
+  background: var(--rsi-bg);
+}
+[data-slot="shell.bottom"] > span { display: contents; }
 
 [data-slot="shell.overlay"] {
   position: absolute;

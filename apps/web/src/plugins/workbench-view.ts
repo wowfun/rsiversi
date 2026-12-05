@@ -1,6 +1,6 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
-import { brandSlot } from "./brand-slot.ts";
+import { singleRootSlot } from "./single-root-slot.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { fileCompletion } from "./file-completion.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
@@ -143,8 +143,13 @@ export function mountWorkbenchApp(
   const overlayOutlet = doc.createElement("div");
   const showOverlay = slotList(overlayOutlet, slots, "shell.overlay",
     (item, host) => slots.mountContribution(item, host, `overlay:${item.pluginId}:${item.id}`, undefined, "root"));
-  shell.append(drawerScrim, leftAside, mainArea, pluginArea, inspectorSize.divider, rightAside, overlayOutlet, settingsModal);
+  const bottom = singleRootSlot(slots, "shell.bottom", doc.createElement("div"));
+  const panes = doc.createElement("div");
+  panes.className = "rsi-workbench-panes";
+  panes.append(leftAside, mainArea, pluginArea, inspectorSize.divider, rightAside);
+  shell.append(panes, bottom.element, drawerScrim, overlayOutlet, settingsModal);
   root.replaceChildren(shell);
+  bottom.show(true);
   showOverlay(true);
 
   const topbar = doc.createElement("header");
@@ -472,9 +477,9 @@ export function mountWorkbenchApp(
     image.height = height;
     return image;
   };
-  const heroMark = brandSlot(slots, "conversation.hero.brand.mark", logo(34, 25), 34);
-  const sidebarMark = brandSlot(slots, "sidebar.brand.mark", logo(24, 24), 24);
-  const sidebarName = brandSlot(slots, "sidebar.brand.name", doc.createTextNode(t("app.title")));
+  const heroMark = singleRootSlot(slots, "conversation.hero.brand.mark", doc.createElement("span"), logo(34, 25), {size:34});
+  const sidebarMark = singleRootSlot(slots, "sidebar.brand.mark", doc.createElement("span"), logo(24, 24), {size:24});
+  const sidebarName = singleRootSlot(slots, "sidebar.brand.name", doc.createElement("strong"), doc.createTextNode(t("app.title")));
   const heroTitle = doc.createElement("span");
   const headingText = doc.createElement("span");
   const previewLabel = doc.createElement("small");
@@ -588,7 +593,10 @@ export function mountWorkbenchApp(
   }
   const renderDrawerScrim = () => {
     const dockState = dock.store.getSnapshot();
-    drawerScrim.hidden = !(dockState.isCompactViewport && (dockState.leftOpen || (pluginArea.hidden && dockState.rightOpen)));
+    const open = dockState.isCompactViewport && (dockState.leftOpen || (pluginArea.hidden && dockState.rightOpen));
+    if (drawerScrim.hidden === !open) return;
+    drawerScrim.hidden = !open;
+    bottom.element.inert = open;
   };
 
   const toggleNavigation = () => {
@@ -2025,6 +2033,7 @@ export function mountWorkbenchApp(
       showComposerSlots(undefined);
       showFooterSlots(undefined);
       showOverlay(undefined);
+      bottom.show(false);
       sidebarMark.show(false);
       sidebarName.show(false);
       heroMark.show(false);
