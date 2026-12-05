@@ -330,6 +330,8 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
 test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never replays generation_retired or outcome_unknown", async () => {
   const origFetch = globalThis.fetch;
   const seenEpochs = [];
+  const bodies = [];
+  const encoded = new TextEncoder().encode('x{"text":"界"}x');
   let describeCount = 0;
   let mode = "epoch_stale_once";
   let callCount = 0;
@@ -345,6 +347,11 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
     }
     callCount += 1;
     seenEpochs.push(init?.headers?.["x-rsi-host-epoch"]);
+    bodies.push(init.body);
+    if (mode === "encoded_epoch_stale" && callCount === 1) {
+      encoded.fill(0);
+      return Response.json({ code: "epoch_stale" }, { status: 409 });
+    }
     if (mode === "epoch_stale_once" && callCount === 1) {
       return new Response(JSON.stringify({ code: "epoch_stale" }), {
         status: 409,
@@ -376,9 +383,17 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
       { provider: "deepseek", slot: "default", secret: "sk-test" },
     );
     assert.deepEqual(okRes, { ok: true });
+    assert.equal(bodies[0], JSON.stringify({ provider: "deepseek", slot: "default", secret: "sk-test" }));
+    assert.equal(bodies[1], bodies[0]);
     assert.deepEqual(seenEpochs, ["epoch-1", "epoch-2"], "epoch_stale must refresh epoch and retry once");
 
-    // Non-retryable 409 (`generation_retired`) MUST NOT retry!
+    mode = "encoded_epoch_stale";
+    callCount = 0;
+    bodies.length = 0;
+    await client.httpCall("/read", encoded.subarray(1, -1));
+    assert.equal(new TextDecoder().decode(bodies[0]), '{"text":"界"}');
+    assert.equal(bodies[1], bodies[0]);
+
     mode = "generation_retired";
     callCount = 0;
     await assert.rejects(

@@ -759,13 +759,11 @@ export class MuxClient {
     includeEpoch = true,
     isMutation = path.endsWith("/mutation"),
   ): Promise<Uint8Array> {
+    const body = payload instanceof Uint8Array ? new Uint8Array(payload) : JSON.stringify(payload);
     if (includeEpoch && !this.#hostEpoch) {
       await this.ensureHostEpoch(signal);
     }
-    const bodyBytes = encodeJsonPayload(payload);
     const sendOnce = async (): Promise<{ res: Response; rawBuf: Uint8Array; parsed: unknown }> => {
-      const bodyInit = new Uint8Array(bodyBytes.byteLength);
-      bodyInit.set(bodyBytes);
       const headers: Record<string, string> = {
         "content-type": "application/json",
         "x-rsi-csrf": "1",
@@ -780,7 +778,7 @@ export class MuxClient {
           method: "POST",
           credentials: "same-origin",
           headers,
-          body: bodyInit,
+          body,
           signal,
         });
       } catch (err) {

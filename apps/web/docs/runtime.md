@@ -44,6 +44,10 @@ replenishment until their asynchronous sinks finish each four-item batch.
 Receiving a terminal frame stops credit grants while previously received
 items finish in order.
 
+The HTTP transport supplies serialized JSON directly to Fetch. For a caller
+that supplies encoded bytes, it snapshots the selected byte range once so a
+pre-admission epoch retry sends the original request.
+
 Live model pages and settled prefixes share the [compact event format](../../../crates/rsi-agent/session-protocol/README.md).
 The renderer appends UTF-8 text, reasoning and tool arguments to their indexed
 blocks directly. Tag zero carries other events as JSON. The renderer accepts
