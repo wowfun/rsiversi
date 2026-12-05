@@ -42,6 +42,11 @@ Frozen catalogs enter aggregate validation in ascending server-ID order. The
 protocol owns the shared catalog rules; the live owner additionally checks the
 complete envelope size from immutable server lengths. Tests compare that count
 and acceptance with actual manifest encoding at the Domain byte boundary.
+
+Each discovery list admits up to 16 parsed result pages. Their combined compact
+JSON size includes metadata and cursors, even for empty lists. Each page must
+also meet the Domain JSON structure limits before its entries are consumed.
+
 HTTP requests disable automatic decompression even under Cargo feature unification;
 encoded responses are rejected before frame parsing. Server-request replies on the
 idle event stream have the same 30-second operation bound as ordinary exchanges.

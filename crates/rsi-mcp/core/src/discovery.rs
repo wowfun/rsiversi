@@ -4,6 +4,7 @@ use crate::{
     service::validate_frozen_servers,
     transport::Connection,
 };
+use rsi_agent_session_protocol::{DomainStateValue, MAXIMUM_DOMAIN_STATE_BYTES};
 use rsi_mcp_protocol::{
     FrozenTool, MAXIMUM_RESOURCES, MAXIMUM_TOOLS, McpTool, ServerConfig, ServerManifest,
     public_tool_name,
@@ -20,28 +21,20 @@ async fn list<T: DeserializeOwned>(
     let mut items = Vec::new();
     let mut cursor = None;
     let mut seen = BTreeSet::new();
-    let mut bytes = 0usize;
+    let mut remaining = MAXIMUM_DOMAIN_STATE_BYTES;
     for _ in 0..16 {
-        let mut response = connection
+        let response = connection
             .request(
                 method,
                 cursor.map_or_else(|| json!({}), |cursor| json!({"cursor":cursor})),
             )
             .await?;
-        // The complete discovery budget applies across pages, including metadata and cursors.
-        let encoded = rsi_agent_session_protocol::DomainStateValue::encode(&response)
-            .map_err(|_| McpError::Capacity)?;
-        bytes = bytes
-            .checked_add(encoded.encoded_len())
-            .ok_or(McpError::Capacity)?;
-        if bytes > rsi_agent_session_protocol::MAXIMUM_DOMAIN_STATE_BYTES {
-            return Err(McpError::Capacity);
-        }
-        let entries = response
-            .as_object_mut()
-            .and_then(|object| object.remove(field))
-            .ok_or(McpError::Protocol)?;
-        let Value::Array(entries) = entries else {
+        let size = DomainStateValue::validated_len(&response).map_err(|_| McpError::Capacity)?;
+        remaining = remaining.checked_sub(size).ok_or(McpError::Capacity)?;
+        let Value::Object(mut page) = response else {
+            return Err(McpError::Protocol);
+        };
+        let Some(Value::Array(entries)) = page.remove(field) else {
             return Err(McpError::Protocol);
         };
         if entries.len() > maximum.saturating_sub(items.len()) {
@@ -50,12 +43,12 @@ async fn list<T: DeserializeOwned>(
         for entry in entries {
             items.push(serde_json::from_value(entry).map_err(|_| McpError::Protocol)?);
         }
-        match response.get("nextCursor") {
+        match page.remove("nextCursor") {
             None => return Ok(items),
             Some(Value::String(next))
                 if !next.is_empty() && next.len() <= 4096 && seen.insert(next.clone()) =>
             {
-                cursor = Some(next.clone());
+                cursor = Some(next);
             }
             _ => return Err(McpError::Protocol),
         }

@@ -84,6 +84,36 @@ async fn templates_are_opt_in_frozen_and_expand_only_before_admitted_reads() {
 }
 
 #[tokio::test]
+async fn empty_discovery_pages_charge_all_metadata_and_reject_excessive_depth() {
+    let half_budget = rsi_agent_session_protocol::MAXIMUM_DOMAIN_STATE_BYTES / 2;
+    let deep = (0..70).fold(json!(null), |child, _| json!([child]));
+    for response in [
+        json!({"resourceTemplates": [], "_meta": "a".repeat(half_budget), "nextCursor": "again"}),
+        json!({"resourceTemplates": [], "_meta": deep}),
+    ] {
+        let fixture = HttpFixture::start(Mode {
+            templates: Some(response),
+            ..Mode::default()
+        })
+        .await;
+        let service = fixture.service(Arc::new(Credentials::default()));
+        let mut config = fixture.config();
+        config.servers[0].resource_templates = true;
+        service.configure(config).await.unwrap();
+        assert_eq!(
+            service
+                .refresh("fixture", None, CancellationToken::new())
+                .await
+                .unwrap_err(),
+            McpError::Capacity
+        );
+        assert!(service.status()[0].last_verified_sha256.is_none());
+        service.shutdown().await.unwrap();
+        fixture.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn only_method_not_found_means_unsupported_and_does_not_poison_connection() {
     for (templates, error, expected) in [
         (None, None, Some(TemplateCatalog::Unsupported)),

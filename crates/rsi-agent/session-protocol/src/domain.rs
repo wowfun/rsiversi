@@ -115,9 +115,18 @@ pub struct DomainStateValue {
 impl DomainStateValue {
     /// Validates JSON structure and canonical byte size at the durable boundary.
     pub fn new(value: serde_json::Value) -> Result<Self> {
-        rsi_ai_protocol::validate_json_structure(&value)
+        let encoded_len = Self::validated_len(&value)?;
+        Ok(Self {
+            value: std::sync::Arc::new(value),
+            encoded_len,
+        })
+    }
+
+    /// Returns the canonical byte length of a parsed value within the Domain structure and size limits.
+    pub fn validated_len(value: &serde_json::Value) -> Result<usize> {
+        rsi_ai_protocol::validate_json_structure(value)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let encoded_len = compact_json_len(&value)?;
+        let encoded_len = compact_json_len(value)?;
         if encoded_len > MAXIMUM_DOMAIN_STATE_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "domain state",
@@ -125,10 +134,7 @@ impl DomainStateValue {
                 actual: encoded_len,
             });
         }
-        Ok(Self {
-            value: std::sync::Arc::new(value),
-            encoded_len,
-        })
+        Ok(encoded_len)
     }
 
     /// Serializes typed linked state with a bounded output writer before allocating JSON.
