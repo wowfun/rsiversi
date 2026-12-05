@@ -163,7 +163,10 @@ from the client inventory. A review opened during attachment uses those
 coordinates when they arrive.
 When the workspace list arrives after attachment, only the attached Session's
 registered identity or original coordinates can select its workspace plugins.
-The active workspace's subscription delivers its initial plugin inventory and
+Only a registered Local workspace offers Rescan and observes its plugin
+directory. Switching to SSH or leaving the workspace closes that observation.
+The Workspace tab then directs the operator to select a Local workspace.
+The Local workspace's subscription delivers its initial plugin inventory and
 later changes. If observation is unavailable, the workbench reads the inventory
 once. Opening the plugin inventory or choosing Rescan checks the files on disk.
 A newer observed inventory supersedes an outstanding read for that workspace.

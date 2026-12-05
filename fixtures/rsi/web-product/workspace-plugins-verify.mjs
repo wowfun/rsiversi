@@ -5,7 +5,7 @@ import {chromium} from 'playwright';
 import {decodeMuxFrame, MuxFrameKind} from '../../../apps/web/src/kernel/mux-client.ts';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions, registerWorkspace} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to a new report directory');
@@ -57,11 +57,33 @@ try {
   await viewer.locator('[data-action="enable-workspace-plugin-release-notes"]').waitFor();
   await editor.locator('[data-action="enable-workspace-plugin-release-notes"]').waitFor();
   await viewer.screenshot({path:join(report,'disabled.png')});
+  const mutationReads = editorReads - before;
+  assert.equal(mutationReads, 0);
+
+  const draft = await rsiApi(editor, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',
+    {workspace_id:id, fresh:'retained-notes', agent_preset_id:null});
+  assert.equal(draft.status, 200, draft.rawText);
+  const removed = await rsiApi(editor, protocols.workspace, 'workspace', 'delete', 6, 'mutation', {id});
+  assert.equal(removed.status, 200, removed.rawText);
+  assert.equal(removed.body, true);
+  await editor.reload();
+  await waitForWorkbench(editor);
+  const other = editor.locator('[data-action="toggle-workspace"][data-workspace-id=""]');
+  if (await other.getAttribute('aria-expanded') === 'false') await other.click();
+  await editor.locator('[data-session-id="retained-notes"]').click();
+  await editor.locator('[data-session-id="retained-notes"][aria-current="page"]').waitFor();
+  await editor.locator('[data-action="open-plugins"]').click();
+  const priorReads = editorReads;
+  await editor.locator('[data-plugin-tab="workspace"]').click();
+  const workspace = editor.locator('[data-section="workspace-plugins"]');
+  await workspace.getByText('Select a local workspace to view its plugins.', {exact:true}).waitFor();
+  assert.equal(await workspace.locator('[data-action="rescan-workspace-plugins"]').count(), 0);
+  assert.equal(editorReads, priorReads);
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform, browser:browser.version(),
-    devices:2, observed:['approval_required','approved','disabled'], mutation_list_reads:editorReads - before,
+    devices:2, observed:['approval_required','approved','disabled'], mutation_list_reads:mutationReads,
+    unregistered_list_reads:editorReads - priorReads,
     provider_requests:0},null,2));
-  assert.equal(editorReads - before, 0);
 } finally {
   try { await browser?.close(); }
   finally { try { await service?.close(); } finally { await closePaired(); } }

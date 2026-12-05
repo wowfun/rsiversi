@@ -40,7 +40,8 @@ test("late registry pages bind a searched Session only to its attached execution
     const state = controller.store.getSnapshot();
     assert.equal(state.activeWorkspaceId, null);
     assert.equal(state.activeWorkspace, "/repo");
-    assert.deepEqual(scans, [remote.id]);
+    assert.equal(state.workspacePluginsSupported, false);
+    assert.deepEqual(scans, []);
     assert.deepEqual(attachmentReads, []);
   } finally { controller.dispose(); }
 });
@@ -77,19 +78,25 @@ test("a workspace listing preserves a registration and its draft made while the 
     assert.equal(state.draft, draft);
     assert.equal(state.draft.text, "review the remote build");
     assert.deepEqual(state.workspaces.map(ws => ws.id), [local.id, remote.id]);
-    assert.deepEqual(scans, [remote.id]);
+    assert.equal(state.workspacePluginsSupported, false);
+    await controller.refreshWorkspacePlugins();
+    assert.deepEqual(scans, []);
     assert.equal(listReads, 1);
   } finally { controller.dispose(); }
 });
 
 test("an unavailable plugin observer falls back once and reconnects to the selected workspace", async () => {
   const id = "a".repeat(64);
-  let status, observer, reads = 0, subscriptions = 0;
+  const remote = "b".repeat(64);
+  let status, observer, reads = 0, subscriptions = 0, closes = 0;
   const mux = {
     connected:false, close() {}, onStatusChange(handler) { status = handler; },
-    subscribe(_path, _request, handlers) { subscriptions++; observer = handlers; return () => {}; },
+    subscribe(_path, _request, handlers) { subscriptions++; observer = handlers; return () => { closes++; }; },
     async call(path) {
-      if (path.includes("/workspace/list/")) return {records:[{id, coordinates:{location:{kind:"local"}, path:"/repo"}}]};
+      if (path.includes("/workspace/list/")) return {records:[
+        {id, coordinates:{location:{kind:"local"}, path:"/repo"}},
+        {id:remote, coordinates:{location:{kind:"ssh",target:"build"}, path:"/repo"}},
+      ]};
       if (path.includes("/workspace-plugins/set-approval/")) return {};
       assert.ok(path.includes("/workspace-plugins/list/"));
       reads++;
@@ -114,6 +121,18 @@ test("an unavailable plugin observer falls back once and reconnects to the selec
     status(true);
     assert.equal(subscriptions, 2);
     assert.equal(reads, 3);
+    controller.selectWorkspace(null);
+    assert.equal(closes, 1);
+    controller.selectWorkspace(remote, "blank");
+    await controller.refreshWorkspacePlugins();
+    mux.connected = false;
+    status(false);
+    mux.connected = true;
+    status(true);
+    assert.equal(subscriptions, 2);
+    assert.equal(reads, 3);
+    controller.selectWorkspace(id, "blank");
+    assert.equal(subscriptions, 3);
   } finally { controller.dispose(); }
 });
 

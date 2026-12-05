@@ -8,7 +8,6 @@ import { HOST_PLUGIN_PAGE_SIZE, type HostPluginPage } from "../models/setup-stor
 function renderWorkspace(panel: HTMLElement, controller: WorkbenchController) {
   const doc = panel.ownerDocument;
   const wbSnap = controller.store.getSnapshot();
-  const setupSnap = controller.setup.store.getSnapshot();
   const wsCard = doc.createElement("div");
   wsCard.className = "rsi-plugin-list";
   wsCard.dataset.section = "workspace-plugins";
@@ -16,6 +15,16 @@ function renderWorkspace(panel: HTMLElement, controller: WorkbenchController) {
   wsHeader.className = "rsi-card-header";
   const wsHeading = doc.createElement("strong");
   wsHeading.textContent = t("settings.plugins.workspaceHeading");
+  wsHeader.append(wsHeading);
+  wsCard.append(wsHeader);
+  panel.append(wsCard);
+  if (!wbSnap.workspacePluginsSupported) {
+    const note = doc.createElement("p");
+    note.className = "rsi-muted-note";
+    note.textContent = t("settings.plugins.unsupportedLocation");
+    wsCard.append(note);
+    return;
+  }
   const rescanBtn = doc.createElement("button");
   rescanBtn.type = "button";
   rescanBtn.className = "rsi-btn";
@@ -24,20 +33,15 @@ function renderWorkspace(panel: HTMLElement, controller: WorkbenchController) {
   rescanBtn.addEventListener("click", () => {
     void controller.refreshWorkspacePlugins();
   });
-  wsHeader.append(wsHeading, rescanBtn);
-  wsCard.appendChild(wsHeader);
+  wsHeader.append(rescanBtn);
 
-  if (!wbSnap.workspacePluginsSupported) {
-    const note = doc.createElement("p");
-    note.className = "rsi-muted-note";
-    note.textContent = t("settings.plugins.unsupportedLocation");
-    wsCard.appendChild(note);
-  } else if (wbSnap.workspacePlugins.length === 0) {
+  if (wbSnap.workspacePlugins.length === 0) {
     const empty = doc.createElement("p");
     empty.className = "rsi-muted-note";
     empty.textContent = t("settings.plugins.empty");
     wsCard.appendChild(empty);
   } else {
+    const setupSnap = controller.setup.store.getSnapshot();
     for (const wp of wbSnap.workspacePlugins) {
       const row = doc.createElement("div");
       row.className = "rsi-card-header";
@@ -129,7 +133,6 @@ function renderWorkspace(panel: HTMLElement, controller: WorkbenchController) {
       }
     }
   }
-  panel.appendChild(wsCard);
 }
 
 const tabs = ["installed", "workspace", "profile"] as const;

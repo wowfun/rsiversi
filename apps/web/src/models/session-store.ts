@@ -68,6 +68,10 @@ export interface WorkspaceItem extends WorkspaceCoordinates {
   name: string;
 }
 
+function emptyWorkspacePlugins(workspace?: WorkspaceItem) {
+  return {workspacePluginsSupported: workspace?.location.kind === "local", workspacePlugins: [], mountedWorkspacePlugins: []};
+}
+
 export interface SessionSummaryItem {
   sessionId: string;
   headerKey?: string;
@@ -705,9 +709,7 @@ export class WorkbenchController {
     loadingEarlierHistory: false,
     liveEntries: [],
     liveSurfaces: [],
-    workspacePluginsSupported: true,
-    workspacePlugins: [],
-    mountedWorkspacePlugins: [],
+    ...emptyWorkspacePlugins(),
     composerPrefill: null,
     draft: new ComposerDraft(),
     approvals: [],
@@ -769,10 +771,8 @@ export class WorkbenchController {
         this.#wasDisconnected = true;
         this.#stopWorkspacePlugins();
       } else if (!prevConnected) {
-        const { activeSessionId, activeHeaderKey, activeWorkspaceId } = this.store.getSnapshot();
-        if (activeWorkspaceId) {
-          this.#watchWorkspacePlugins(activeWorkspaceId);
-        }
+        const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+        this.#watchWorkspacePlugins();
         if (this.#wasDisconnected && activeSessionId) {
           void this.#attachSession(activeSessionId, activeHeaderKey);
           if (this.#terminal?.sessionId === activeSessionId) this.#observeTerminal(this.#terminal);
@@ -915,9 +915,10 @@ export class WorkbenchController {
     }));
   }
 
-  #watchWorkspacePlugins(wsId: string | null): void {
+  #watchWorkspacePlugins(): void {
     this.#stopWorkspacePlugins();
-    if (!wsId) return;
+    const {activeWorkspaceId: wsId, workspacePluginsSupported} = this.store.getSnapshot();
+    if (!wsId || !workspacePluginsSupported) return;
     if (!this.mux.connected) {
       void this.refreshWorkspacePlugins(wsId);
       return;
@@ -944,7 +945,8 @@ export class WorkbenchController {
   }
 
   async refreshWorkspacePlugins(wsId = this.store.getSnapshot().activeWorkspaceId): Promise<void> {
-    if (!wsId || this.store.getSnapshot().activeWorkspaceId !== wsId) return;
+    const {activeWorkspaceId, workspacePluginsSupported} = this.store.getSnapshot();
+    if (!wsId || activeWorkspaceId !== wsId || !workspacePluginsSupported) return;
     this.#workspacePluginRead?.abort();
     const read = new AbortController();
     this.#workspacePluginRead = read;
@@ -1111,9 +1113,9 @@ export class WorkbenchController {
         activeWorkspaceId: selected.id,
         activeWorkspace: selected.path,
         draft: this.#selectComposer(`workspace:${selected.id}`),
-        ...(changed ? {workspacePluginsSupported: true, workspacePlugins: [], mountedWorkspacePlugins: []} : {}),
+        ...(changed ? emptyWorkspacePlugins(selected) : {}),
       }));
-      if (changed) this.#watchWorkspacePlugins(selected.id);
+      if (changed) this.#watchWorkspacePlugins();
     } catch (error) {
       this.store.setState(s => ({ ...s, lastError: error instanceof Error ? error.message : String(error) }));
     }
@@ -1151,7 +1153,7 @@ export class WorkbenchController {
     const workspace = {
       activeWorkspaceId: workspaceId,
       activeWorkspace: ws?.path ?? "",
-      ...(wsChanged ? { workspacePluginsSupported: true, workspacePlugins: [], mountedWorkspacePlugins: [] } : {}),
+      ...(wsChanged ? emptyWorkspacePlugins(ws) : {}),
     };
     const matching = ws && conversation === "recent" && snap.sessions.find(s =>
       s.workspaceId ? s.workspaceId === ws.id : sameWorkspace(ws, s.workspaceCoordinates),
@@ -1192,7 +1194,7 @@ export class WorkbenchController {
         questions: [],
       }));
     }
-    if (wsChanged && ws) this.#watchWorkspacePlugins(ws.id);
+    if (wsChanged) this.#watchWorkspacePlugins();
   }
 
   async searchConversations(query: string, after: object | null, signal: AbortSignal, archived = false) {
@@ -1433,9 +1435,9 @@ export class WorkbenchController {
       workspaces,
       activeWorkspaceId: targetWsId,
       activeWorkspace: targetWsPath,
-      ...(changed ? {workspacePluginsSupported: true, workspacePlugins: [], mountedWorkspacePlugins: []} : {}),
+      ...(changed ? emptyWorkspacePlugins(matchedWs) : {}),
     }));
-    if (changed) this.#watchWorkspacePlugins(targetWsId);
+    if (changed) this.#watchWorkspacePlugins();
   }
 
   selectSession(selection: string | ConversationLabel, headerKey: string | null = null, inherit?: ComposerDraft): Promise<void> {
