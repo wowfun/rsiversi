@@ -35,7 +35,10 @@ button and the same accessible keyboard shortcut.
 Plugins stays in the sidebar. Scheduled reminders can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
 hidden launcher restores its sidebar button and keyboard focus. Unpinning
-moves focus to More. The choice lasts for this workbench mount.
+moves focus to More. The choice lasts for this workbench mount. The menu
+opens on its first action. Up and Down wrap through visible actions, including
+pinning a hidden launcher. Home and End focus the first and last action.
+Escape returns focus to More.
 The More popup opens 4 pixels from its button and uses 288 pixels of width
 where the viewport allows. A divider groups hidden launchers above the
 plugin actions. Its translucent surface keeps the menu text legible over

@@ -82,8 +82,8 @@ try {
             await unpin.click();
             const more = page.getByRole('button', {name: locale === 'en' ? 'More' : '更多', exact:true});
             await more.click();
-            overlay = native ? page.locator('.rsi-panel-choices:popover-open') : page.getByRole('menu');
-            await overlay.getByRole(native ? 'button' : 'menuitem', {name:panel, exact:true}).waitFor();
+            overlay = page.getByRole('menu');
+            await overlay.getByRole('menuitem', {name:panel, exact:true}).waitFor();
           }
           for (const theme of ['light', 'dark']) {
             await page.emulateMedia({ colorScheme: theme });

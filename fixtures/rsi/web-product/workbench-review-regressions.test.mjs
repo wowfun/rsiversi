@@ -1902,6 +1902,18 @@ async function checkSidebarPanels(context, origin, locale) {
     await nav.click();
     await more.press('Enter');
     assert(await focused(schedule));
+    await schedule.press('End');
+    assert(await focused(action('draft-plugin')));
+    await action('draft-plugin').press('ArrowDown');
+    assert(await focused(schedule));
+    await schedule.press('ArrowUp');
+    assert(await focused(action('draft-plugin')));
+    await action('draft-plugin').press('Home');
+    await schedule.press('ArrowDown');
+    assert(await focused(pin));
+    const menu = page.getByRole('menu', {name:await more.getAttribute('aria-label')});
+    assert.equal(await menu.getByRole('menuitem').count(), 4);
+    await pin.press('Home');
     assert.equal(await pin.getAttribute('aria-label'), locale === 'en'
       ? 'Pin Scheduled reminders to sidebar' : '将「计划提醒」固定到侧栏');
     if (process.env.RSI_WEB_REPORT) {

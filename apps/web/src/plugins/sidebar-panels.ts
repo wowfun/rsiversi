@@ -8,7 +8,7 @@ export function sidebarPanels(doc: Document, openPlugins: () => void, openSchedu
   const choices = doc.createElement("div");
   choices.className = "rsi-panel-choices";
   choices.popover = "auto";
-  choices.setAttribute("role", "group");
+  choices.setAttribute("role", "menu");
 
   function action(id: string, glyph: WorkbenchIcon, run?: () => void) {
     const button = doc.createElement("button");
@@ -31,9 +31,12 @@ export function sidebarPanels(doc: Document, openPlugins: () => void, openSchedu
   const schedule = action("open-schedules", "clock", openSchedules);
   schedule.setAttribute("aria-controls", inspectorId);
   const more = action("more-panels", "more");
+  more.setAttribute("aria-haspopup", "menu");
   more.popoverTargetElement = choices;
   const browse = action("browse-plugins", "plugins", openPlugins);
   const create = action("draft-plugin", "plus", createPluginDraft);
+  browse.setAttribute("role", "menuitem");
+  create.setAttribute("role", "menuitem");
   const reminderRow = doc.createElement("div");
   reminderRow.className = "rsi-panel-row";
   const pin = doc.createElement("button");
@@ -44,6 +47,18 @@ export function sidebarPanels(doc: Document, openPlugins: () => void, openSchedu
   reminderRow.append(schedule, pin);
   choices.append(browse, create);
   root.append(plugins, reminderRow, more, choices);
+  choices.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const key = event.key;
+    if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End") return;
+    const items = Array.from(choices.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    const index = items.indexOf(doc.activeElement as HTMLButtonElement);
+    const next = key === "Home" ? 0 : key === "End" ? items.length - 1
+      : (index + (key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
+    event.preventDefault();
+    items[next]!.focus();
+  });
   if (!CSS.supports("position-area", "bottom")) {
     choices.addEventListener("beforetoggle", e => {
       if (e.newState === "open") {
@@ -56,6 +71,10 @@ export function sidebarPanels(doc: Document, openPlugins: () => void, openSchedu
 
   function labelPin() {
     const pinned = reminderRow.parentElement === root;
+    for (const button of [schedule, pin]) {
+      if (pinned) button.removeAttribute("role");
+      else button.setAttribute("role", "menuitem");
+    }
     const name = t(pinned ? "nav.unpinPanel" : "nav.pinPanel", {name: t("tasks.schedules")});
     pin.title = name;
     pin.setAttribute("aria-label", name);
