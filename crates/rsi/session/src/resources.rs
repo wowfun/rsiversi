@@ -27,10 +27,9 @@ impl LocalSessionHandle {
                 let captured = {
                     let state = self.state.lock().await;
                     match &*state {
-                        HandleState::Fresh(draft) => Some((
-                            Arc::clone(draft.header()),
-                            draft.composition().clone(),
-                        )),
+                        HandleState::Fresh(draft) => {
+                            Some((Arc::clone(draft.header()), draft.composition().clone()))
+                        }
                         HandleState::Attached(_) => None,
                         HandleState::Expired => {
                             return Err(SessionError::NotFound("draft lease".into()));

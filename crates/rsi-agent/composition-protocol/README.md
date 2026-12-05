@@ -493,8 +493,9 @@ reporting views create a fresh cache because they change catalog membership;
 Executor reserves options credit from this weight before copying definitions.
 ## Staged BeforeStep contributions
 
-Fork drafts retain their already transformed baseline and source retention until
-first publication or release. Selecting another preset validates every captured
+Fork drafts retain their already transformed baseline and its source owners until
+first publication or release. Adding a source owner to a prepared draft keeps
+the captured domain states in place. Selecting another preset validates every captured
 domain against that exact catalog and preserves its value and resource owners;
 missing or incompatible codecs reject selection atomically. Newly declared domains
 use their defaults. Preset selection never reruns the fork callback.

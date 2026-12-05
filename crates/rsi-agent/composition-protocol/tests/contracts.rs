@@ -272,6 +272,37 @@ async fn draft_creation_and_switch_both_use_exact_header_bound_selection() {
 }
 
 #[tokio::test]
+async fn retaining_a_fork_source_preserves_the_prepared_domain_values() {
+    use rsi_agent_composition_protocol::{DomainCatalog, DomainDefinition, DomainReferencePolicy};
+    use rsi_agent_session_protocol::DomainIdentity;
+
+    let domain = DomainDefinition::new(
+        DomainIdentity::new("plan", 1).unwrap(),
+        &false,
+        |_| Ok(()),
+        DomainReferencePolicy::None,
+    )
+    .unwrap();
+    let composition = Arc::new(FakeComposition {
+        failures: Mutex::default(),
+        domains: DomainCatalog::new([domain.registration()]).unwrap(),
+    });
+    let mut prepared = AgentSessionDraft::new(header("alpha"), composition)
+        .await
+        .unwrap()
+        .into_fresh();
+    let values = prepared.baseline().commit().unwrap().updates().as_ptr();
+    let owner = Arc::new(());
+    let retained = Arc::downgrade(&owner);
+    prepared.retain_source(owner);
+    let (_, _, baseline) = prepared.into_parts();
+    assert_eq!(baseline.commit().unwrap().updates().as_ptr(), values);
+    assert!(retained.upgrade().is_some());
+    drop(baseline);
+    assert!(retained.upgrade().is_none());
+}
+
+#[tokio::test]
 async fn failed_switch_preserves_the_exact_prior_draft_and_success_moves_one_pin() {
     let composition = Arc::new(FakeComposition {
         failures: Mutex::new(BTreeSet::from([AgentPresetId::new("broken").unwrap()])),

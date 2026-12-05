@@ -544,6 +544,10 @@ impl PreparedFreshSession {
     pub const fn baseline(&self) -> &DomainBaseline {
         &self.inner.baseline
     }
+    /// Keeps a source owner alive with the prepared baseline through publication or release.
+    pub fn retain_source<T: fmt::Debug + Send + Sync + 'static>(&mut self, source: Arc<T>) {
+        self.inner.baseline.retain(source);
+    }
     /// Returns command inputs retained by this exact unpublished payload.
     pub fn command_inputs(&self) -> &[PreparedCommandInput] {
         &self.inner.command_inputs

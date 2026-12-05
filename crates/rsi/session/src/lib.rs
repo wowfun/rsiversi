@@ -694,13 +694,9 @@ impl LocalSessionService {
             })
             .await;
         self.check_origin()?;
-        let prepared = prepared.map_err(map_turn_error)?;
+        let mut prepared = prepared.map_err(map_turn_error)?;
         let _admission = self.admit(prepared.header().coordinates().location())?;
-        let mut baseline = prepared.baseline().clone();
-        baseline.retain(Arc::new(source_lifetime));
-        let prepared = prepared
-            .with_baseline(baseline)
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
+        prepared.retain_source(Arc::new(source_lifetime));
         let draft = AgentSessionDraft::from_prepared(prepared, Arc::clone(&self.composition));
         self.handle_from_state(HandleState::Fresh(Box::new(draft)), Some(lease))
     }
