@@ -17,7 +17,7 @@ pub(super) fn trace_readers(
 static MEASUREMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static VM: AtomicU64 = AtomicU64::new(0);
 static COMPLETED_QUERIES: AtomicU64 = AtomicU64::new(0);
-static SUMMARY_QUERIES: AtomicU64 = AtomicU64::new(0);
+static ACTIVITY_STATEMENTS: AtomicU64 = AtomicU64::new(0);
 
 fn measured_work() -> u64 {
     let measured = VM.load(Ordering::Relaxed);
@@ -25,11 +25,9 @@ fn measured_work() -> u64 {
     measured
 }
 
-fn count_summary_reads(event: TraceEvent<'_>) {
-    if let TraceEvent::Profile(statement, _) = event
-        && (statement.sql().starts_with("SELECT") || statement.sql().starts_with("WITH"))
-    {
-        SUMMARY_QUERIES.fetch_add(1, Ordering::Relaxed);
+fn count_activity_statements(event: TraceEvent<'_>) {
+    if let TraceEvent::Profile(_, _) = event {
+        ACTIVITY_STATEMENTS.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -52,9 +50,9 @@ async fn activity_summaries_use_one_query_preserve_order_and_do_not_read_headers
     trace_readers(
         &store,
         TraceEventCodes::SQLITE_TRACE_PROFILE,
-        Some(count_summary_reads),
+        Some(count_activity_statements),
     );
-    SUMMARY_QUERIES.store(0, Ordering::Relaxed);
+    ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
     let rows = store.activity_summaries(&requested).await.unwrap();
     assert_eq!(rows.len(), requested.len());
     for (id, row) in requested.iter().zip(&rows) {
@@ -64,9 +62,9 @@ async fn activity_summaries_use_one_query_preserve_order_and_do_not_read_headers
             assert!(row.is_none());
         }
     }
-    let queries = SUMMARY_QUERIES.load(Ordering::Relaxed);
+    let queries = ACTIVITY_STATEMENTS.load(Ordering::Relaxed);
     eprintln!(
-        "activity summaries: {} identities, {queries} SELECT statements",
+        "activity summaries: {} identities, {queries} SQLite statements",
         requested.len()
     );
     assert_eq!(
@@ -74,20 +72,41 @@ async fn activity_summaries_use_one_query_preserve_order_and_do_not_read_headers
         "a bounded summary batch needs one metadata query"
     );
     store.test_catalog().readers.lock().unwrap().reverse();
-    SUMMARY_QUERIES.store(0, Ordering::Relaxed);
+    ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
     assert_eq!(store.activity_summaries(&requested).await.unwrap(), rows);
     assert_eq!(
-        SUMMARY_QUERIES.load(Ordering::Relaxed),
+        ACTIVITY_STATEMENTS.load(Ordering::Relaxed),
         1,
         "the other reader must also be traced"
     );
-    SUMMARY_QUERIES.store(0, Ordering::Relaxed);
+    ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
     assert!(store.activity_summaries(&[]).await.unwrap().is_empty());
     assert!(matches!(
         store.activity_summaries(&[a.clone(), a]).await,
         Err(StoreError::Invalid(_))
     ));
-    assert_eq!(SUMMARY_QUERIES.load(Ordering::Relaxed), 0);
+    assert_eq!(ACTIVITY_STATEMENTS.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn validated_activity_cuts_read_all_members_in_one_statement() {
+    let _measurement = MEASUREMENT.lock().await;
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let ids = [
+        seed_session(&store, "second").await,
+        seed_session(&store, "first").await,
+    ];
+    let expected = store.activity_cuts(&ids).await.unwrap();
+    assert!(expected.iter().all(Result::is_ok));
+    trace_readers(
+        &store,
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(count_activity_statements),
+    );
+    ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
+    assert_eq!(store.activity_cuts(&ids).await.unwrap(), expected);
+    assert_eq!(ACTIVITY_STATEMENTS.load(Ordering::Relaxed), 1);
 }
 
 fn count(event: TraceEvent<'_>) {

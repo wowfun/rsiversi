@@ -7,6 +7,26 @@ use rsi_agent_store_protocol::{
     ActivityScope, ExecutionLocations, MAXIMUM_ORDER_MEMBERS, StoreActivityCursor,
     StoreActivityPage, StoreActivityRow, StoreOrderSeed,
 };
+use std::fmt::Write;
+
+fn selected_activity_sql(count: usize, columns: &str) -> String {
+    const START: &str = "WITH requested(ordinal, id) AS (VALUES (0,?)";
+    const SELECT: &str = ") SELECT ";
+    const JOIN: &str = " FROM requested LEFT JOIN sessions ON sessions.session_id=requested.id
+        AND NOT EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=requested.id)
+        ORDER BY requested.ordinal";
+    let mut sql = String::with_capacity(
+        START.len() + count * ",(63,?)".len() + SELECT.len() + columns.len() + JOIN.len(),
+    );
+    sql.push_str(START);
+    for ordinal in 1..count {
+        write!(sql, ",({ordinal},?)").unwrap();
+    }
+    sql.push_str(SELECT);
+    sql.push_str(columns);
+    sql.push_str(JOIN);
+    sql
+}
 
 pub(super) fn coordinates_key(coordinates: &ExecutionCoordinates) -> Result<String> {
     encode_json("execution coordinates", coordinates)
@@ -49,36 +69,46 @@ impl SqliteStore {
                 let _ = entered.send(());
                 let _ = release.recv();
             }
-            let transaction = connection.transaction().map_err(sql_error)?;
-            let result = {
-                let values = (0..sessions.len()).map(|index| format!("({index},?{})", index + 1)).collect::<Vec<_>>().join(",");
-                let sql = format!("WITH requested(ordinal, id) AS (VALUES {values})
-                    SELECT sessions.durable_seq,
-                        EXISTS(SELECT 1 FROM open_turns WHERE open_turns.session_id=requested.id)
-                    FROM requested LEFT JOIN sessions ON sessions.session_id=requested.id
-                        AND NOT EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=requested.id)
-                    ORDER BY requested.ordinal");
-                let mut statement = transaction.prepare(&sql).map_err(sql_error)?;
-                let mut rows = statement.query(rusqlite::params_from_iter(sessions.iter().map(SessionId::as_str))).map_err(sql_error)?;
-                let mut result = Vec::with_capacity(sessions.len());
-                for (session, proof) in sessions.iter().zip(&proofs) {
-                    let row = rows.next().map_err(sql_error)?.ok_or_else(|| StoreError::Corrupt("missing activity cut slot".into()))?;
-                    let has_open_turn = row.get::<_, bool>(1).map_err(sql_error)?;
-                    result.push(match proof {
-                        Err(error) => Err(error.clone()),
-                        Ok(_) if matches!(row.get_ref(0).map_err(sql_error)?, rusqlite::types::ValueRef::Null) => Err(StoreError::NotFound(session.to_string())),
-                        Ok(_) => decode_u64("durable sequence", row.get(0).map_err(sql_error)?).map(|durable_fact_seq| rsi_agent_store_protocol::StoreActivityCut {
-                            session_id: session.clone(),
+            let sql = selected_activity_sql(
+                sessions.len(),
+                "sessions.durable_seq,
+                EXISTS(SELECT 1 FROM open_turns WHERE open_turns.session_id=requested.id)",
+            );
+            let mut statement = connection.prepare(&sql).map_err(sql_error)?;
+            let mut rows = statement
+                .query(rusqlite::params_from_iter(
+                    sessions.iter().map(SessionId::as_str),
+                ))
+                .map_err(sql_error)?;
+            let mut result = Vec::with_capacity(sessions.len());
+            for (session, proof) in sessions.into_iter().zip(&proofs) {
+                let row = rows
+                    .next()
+                    .map_err(sql_error)?
+                    .ok_or_else(|| StoreError::Corrupt("missing activity cut slot".into()))?;
+                let has_open_turn = row.get::<_, bool>(1).map_err(sql_error)?;
+                result.push(match proof {
+                    Err(error) => Err(error.clone()),
+                    Ok(_)
+                        if matches!(
+                            row.get_ref(0).map_err(sql_error)?,
+                            rusqlite::types::ValueRef::Null
+                        ) =>
+                    {
+                        Err(StoreError::NotFound(session.to_string()))
+                    }
+                    Ok(_) => decode_u64("durable sequence", row.get(0).map_err(sql_error)?).map(
+                        |durable_fact_seq| rsi_agent_store_protocol::StoreActivityCut {
+                            session_id: session,
                             durable_fact_seq,
                             has_open_turn,
-                        }),
-                    });
-                }
-                result
-            };
-            transaction.commit().map_err(sql_error)?;
+                        },
+                    ),
+                });
+            }
             Ok(result)
-        }).await
+        })
+        .await
     }
 
     pub(super) async fn activity_summaries(
@@ -94,30 +124,24 @@ impl SqliteStore {
         }
         let sessions = sessions.to_vec();
         self.with_reader(move |connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred).map_err(sql_error)?;
-            let result = {
-                let values = (0..sessions.len()).map(|index| format!("({index},?{})", index + 1)).collect::<Vec<_>>().join(",");
-                let sql = format!("WITH requested(ordinal, id) AS (VALUES {values})
-                    SELECT sessions.session_id, sessions.coordinates_key, sessions.created_at_ms, sessions.last_activity_ms, sessions.durable_seq, sessions.control_seq, sessions.directory_control_seq, sessions.working_directory, sessions.prompt_title
-                    FROM requested LEFT JOIN sessions ON sessions.session_id = requested.id AND NOT EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=requested.id) ORDER BY requested.ordinal");
-                let mut statement = transaction.prepare(&sql).map_err(sql_error)?;
-                let mut rows = statement.query(rusqlite::params_from_iter(sessions.iter().map(SessionId::as_str))).map_err(sql_error)?;
-                let mut result = Vec::with_capacity(sessions.len());
-                for session in &sessions {
-                    let raw = rows.next().map_err(sql_error)?.ok_or_else(|| StoreError::Corrupt("missing activity summary slot".into()))?;
-                    if matches!(raw.get_ref(0).map_err(sql_error)?, rusqlite::types::ValueRef::Null) {
-                        result.push(None);
-                        continue;
-                    }
-                    let row = activity_row(raw)?;
-                    if row.session_id != *session || row.created_at_ms == 0 || row.last_activity_ms < row.created_at_ms {
-                        return Err(StoreError::Corrupt("invalid activity summary".into()));
-                    }
-                    result.push(Some(row));
+            let sql = selected_activity_sql(sessions.len(), "sessions.session_id, sessions.coordinates_key,
+                sessions.created_at_ms, sessions.last_activity_ms, sessions.durable_seq, sessions.control_seq,
+                sessions.directory_control_seq, sessions.working_directory, sessions.prompt_title");
+            let mut statement = connection.prepare(&sql).map_err(sql_error)?;
+            let mut rows = statement.query(rusqlite::params_from_iter(sessions.iter().map(SessionId::as_str))).map_err(sql_error)?;
+            let mut result = Vec::with_capacity(sessions.len());
+            for session in &sessions {
+                let raw = rows.next().map_err(sql_error)?.ok_or_else(|| StoreError::Corrupt("missing activity summary slot".into()))?;
+                if matches!(raw.get_ref(0).map_err(sql_error)?, rusqlite::types::ValueRef::Null) {
+                    result.push(None);
+                    continue;
                 }
-                result
-            };
-            transaction.commit().map_err(sql_error)?;
+                let row = activity_row(raw)?;
+                if row.session_id != *session || row.created_at_ms == 0 || row.last_activity_ms < row.created_at_ms {
+                    return Err(StoreError::Corrupt("invalid activity summary".into()));
+                }
+                result.push(Some(row));
+            }
             Ok(result)
         }).await
     }

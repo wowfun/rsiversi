@@ -295,8 +295,10 @@ dedicated location/creation index. Multi-location activity, recent and complete-
 each index range before merging candidates, so sorting never consumes all matching
 history. Filtering a returned
 unrestricted page cannot provide the same budget or cursor contract.
-Exact activity summaries select all requested identities in one bounded query and
-snapshot, preserving request order and explicit absence without reading Headers.
+Exact activity summaries and validated activity cuts use one SQLite statement
+snapshot per identity batch. Summaries preserve request order and explicit
+absence without reading Headers. Cuts retain the validated Session proofs
+through the read.
 
 Forward Fact windows use indexed logical lengths to select up to 256 coordinates
 within the caller's byte budget. A Fact that exceeds the entire budget is
