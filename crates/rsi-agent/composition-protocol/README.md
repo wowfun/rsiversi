@@ -242,6 +242,8 @@ atomically replaces the draft header and pin. Consuming the draft produces
 owns the transfer of this value into resident session state and resolves cold
 resumes through `AgentComposition`.
 
+A fork admits inherited values and required transforms as one baseline. Aggregate capacity applies to the resulting commit. A rejected transform leaves the previous values and their resource owners intact.
+
 Draft owners can discard a bounded set of held command MessageIds under the same
 mutation lock as publication. Missing identities are an idempotent no-op; a real
 removal advances the draft revision once. Existing command receipts remain, so

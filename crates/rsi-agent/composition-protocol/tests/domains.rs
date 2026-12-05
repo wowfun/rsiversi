@@ -184,6 +184,67 @@ fn fork_transform_is_required_generation_bound_atomic_and_retained() {
     assert!(weak.upgrade().is_none());
 }
 
+#[test]
+fn fork_capacity_applies_to_the_transformed_baseline() {
+    use rsi_agent_composition_protocol::{DomainBaseline, DomainForkPolicy, DomainReferencePolicy};
+    let large = "x".repeat(200 * 1024);
+    let empty = String::new();
+    let definitions = (0..6)
+        .map(|index| {
+            let transform = index >= 4;
+            DomainDefinition::new(
+                DomainIdentity::new(format!("d{index}"), 1).unwrap(),
+                if transform { &large } else { &empty },
+                |_| Ok(()),
+                DomainReferencePolicy::None,
+            )
+            .unwrap()
+            .with_fork_policy(if transform {
+                DomainForkPolicy::Transform
+            } else {
+                DomainForkPolicy::Inherit
+            })
+        })
+        .collect::<Vec<_>>();
+    let catalog =
+        DomainCatalog::new(definitions.iter().map(DomainDefinition::registration)).unwrap();
+    let handles: Vec<_> = definitions
+        .iter()
+        .map(|d| catalog.bind(d).unwrap())
+        .collect();
+    let inherited = handles
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            h.propose(
+                DomainRevision::default(),
+                if i < 4 { &large } else { &empty },
+            )
+            .unwrap()
+            .snapshot()
+            .clone()
+        })
+        .collect::<Vec<_>>();
+    let proposals = |value: &String| {
+        handles[4..]
+            .iter()
+            .map(|h| h.propose(DomainRevision::default(), value).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mut baseline = DomainBaseline::new(catalog).unwrap();
+    let initial = baseline.digest().to_owned();
+    assert!(
+        baseline
+            .inherit_transformed(&inherited, &proposals(&large))
+            .is_err()
+    );
+    assert_eq!(baseline.digest(), initial);
+    baseline
+        .inherit_transformed(&inherited, &proposals(&empty))
+        .unwrap();
+    assert_eq!(baseline.initial_states(), inherited);
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {

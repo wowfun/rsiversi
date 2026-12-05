@@ -659,8 +659,18 @@ impl DomainBaseline {
         if proposals.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(DomainError::Capacity);
         }
-        let mut seen = std::collections::BTreeSet::new();
         let mut snapshots = self.snapshots();
+        self.overlay_proposals(&mut snapshots, proposals)?;
+        self.install_commit(baseline_commit(snapshots)?, proposals);
+        Ok(())
+    }
+
+    fn overlay_proposals<'a>(
+        &self,
+        snapshots: &mut [DomainSnapshot],
+        proposals: &'a [ValidatedDomainProposal],
+    ) -> Result<std::collections::BTreeSet<&'a str>> {
+        let mut seen = std::collections::BTreeSet::new();
         for proposal in proposals {
             self.catalog.validate_proposal(proposal)?;
             if proposal.expected_revision().get() != 0 {
@@ -675,7 +685,14 @@ impl DomainBaseline {
                 .map_err(|_| DomainError::WrongGeneration)?;
             snapshots[index] = proposal.snapshot().clone();
         }
-        let next = baseline_commit(snapshots)?;
+        Ok(seen)
+    }
+
+    fn install_commit(
+        &mut self,
+        next: Option<DomainStateCommit>,
+        proposals: &[ValidatedDomainProposal],
+    ) {
         for proposal in proposals {
             let id = proposal.snapshot().identity().id();
             if let Some(owner) = &proposal.retained {
@@ -688,7 +705,6 @@ impl DomainBaseline {
             (Some(next), Some(current)) => *current = next,
             (next, _) => self.commit = next.map(Arc::new),
         }
-        Ok(())
     }
 
     /// Overlays an exact historical set on this target catalog's defaults for a new fork.
@@ -713,62 +729,49 @@ impl DomainBaseline {
         if inherited.is_empty() && transformed.is_empty() {
             return Ok(());
         }
-        if inherited.len() > MAXIMUM_SESSION_DOMAINS {
+        if inherited.len() > MAXIMUM_SESSION_DOMAINS || transformed.len() > MAXIMUM_SESSION_DOMAINS
+        {
             return Err(DomainError::Capacity);
         }
-        let mut seen = std::collections::BTreeSet::new();
+        let mut inherited_ids = std::collections::BTreeSet::new();
+        let mut required = std::collections::BTreeSet::new();
         let mut snapshots = self.snapshots();
         for snapshot in inherited {
-            if !seen.insert(snapshot.identity().id()) {
-                return Err(DomainError::Duplicate(snapshot.identity().id().into()));
+            let id = snapshot.identity().id();
+            if !inherited_ids.insert(id) {
+                return Err(DomainError::Duplicate(id.into()));
             }
             self.catalog.validate_snapshot(snapshot)?;
-            match snapshots
-                .binary_search_by(|current| current.identity().id().cmp(snapshot.identity().id()))
-            {
-                Ok(index) => {
-                    if self
-                        .catalog
-                        .inner
-                        .definitions
-                        .get(snapshot.identity().id())
-                        .is_none_or(|def| def.codec.fork_policy() == DomainForkPolicy::Inherit)
-                    {
-                        snapshots[index] = snapshot.clone();
+            let policy = self
+                .catalog
+                .inner
+                .definitions
+                .get(id)
+                .map_or(DomainForkPolicy::Inherit, |def| def.codec.fork_policy());
+            match snapshots.binary_search_by(|current| current.identity().id().cmp(id)) {
+                Ok(index) => match policy {
+                    DomainForkPolicy::Inherit => snapshots[index] = snapshot.clone(),
+                    DomainForkPolicy::Transform => {
+                        required.insert(id);
                     }
-                }
-                Err(insert_at) if snapshot.identity() == &PluginRecords::domain_identity() => {
-                    snapshots.insert(insert_at, snapshot.clone());
+                    DomainForkPolicy::ResetToInitial => {}
+                },
+                Err(index)
+                    if id == PLUGIN_RECORDS_DOMAIN
+                        && snapshot.identity() == &PluginRecords::domain_identity() =>
+                {
+                    snapshots.insert(index, snapshot.clone());
                 }
                 Err(_) => return Err(DomainError::Unsupported(snapshot.identity().clone())),
             }
         }
-        let required: std::collections::BTreeSet<_> = inherited
-            .iter()
-            .filter(|snapshot| {
-                self.catalog
-                    .inner
-                    .definitions
-                    .get(snapshot.identity().id())
-                    .is_some_and(|def| def.codec.fork_policy() == DomainForkPolicy::Transform)
-            })
-            .map(|snapshot| snapshot.identity().id())
-            .collect();
-        let mut proposed_domains = std::collections::BTreeSet::new();
-        for proposal in transformed {
-            self.catalog.validate_proposal(proposal)?;
-            let id = proposal.snapshot().identity().id();
-            if !proposed_domains.insert(id) {
-                return Err(DomainError::Duplicate(id.into()));
-            }
-        }
-        if required.iter().any(|req| !proposed_domains.contains(req))
+        let proposed = self.overlay_proposals(&mut snapshots, transformed)?;
+        if !required.is_subset(&proposed)
             || transformed.iter().any(|proposal| {
-                let id = proposal.snapshot().identity().id();
-                let allowed_plugin_records = proposal.snapshot().identity()
-                    == &PluginRecords::domain_identity()
-                    && self.catalog.contains(PLUGIN_RECORDS_DOMAIN);
-                !(required.contains(id) || allowed_plugin_records)
+                let identity = proposal.snapshot().identity();
+                !required.contains(identity.id())
+                    && !(identity.id() == PLUGIN_RECORDS_DOMAIN
+                        && identity == &PluginRecords::domain_identity())
             })
         {
             return Err(DomainError::InvalidState {
@@ -777,21 +780,16 @@ impl DomainBaseline {
             });
         }
         let next = baseline_commit(snapshots)?;
-        let mut candidate = self.clone();
-        candidate.commit = next.map(Arc::new);
-        for snapshot in inherited {
-            if self
-                .catalog
-                .inner
-                .definitions
-                .get(snapshot.identity().id())
-                .is_none_or(|def| def.codec.fork_policy() == DomainForkPolicy::Inherit)
-            {
-                candidate.retained.remove(snapshot.identity().id());
-            }
-        }
-        candidate.apply_batch(transformed)?;
-        *self = candidate;
+        self.retained.retain(|id, _| {
+            !inherited_ids.contains(id.as_str())
+                || self
+                    .catalog
+                    .inner
+                    .definitions
+                    .get(id)
+                    .is_some_and(|def| def.codec.fork_policy() != DomainForkPolicy::Inherit)
+        });
+        self.install_commit(next, transformed);
         Ok(())
     }
 
