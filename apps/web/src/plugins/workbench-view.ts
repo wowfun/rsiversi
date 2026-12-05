@@ -1838,14 +1838,9 @@ export function mountWorkbenchApp(
     ) {
       renderLeftSidebar();
     }
-    if (
-      next.rightOpen !== prevDock.rightOpen ||
-      !rightDockTabEquals(next.rightTab, prevDock.rightTab) ||
-      next.isCompactViewport !== prevDock.isCompactViewport
-    ) {
-      renderTopbar();
-      renderRightDock();
-    }
+    const rightChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
+    if (rightChanged || next.isCompactViewport !== prevDock.isCompactViewport) renderTopbar();
+    if (rightChanged) renderRightDock();
     renderDrawerScrim();
     prevDock = next;
   });

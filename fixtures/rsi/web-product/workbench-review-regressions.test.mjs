@@ -1153,11 +1153,15 @@ window.__E2E__ = {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-narrow-${locale}.png`)});
     }
     await page.setViewportSize(viewport);
+    await page.waitForFunction(() => !window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    assert.equal(await linePage.inputValue(), "2", "widening the open inspector retains its diff page");
+    assert(await page.locator(".rsi-diff-pager button").last().evaluate(button => button === document.activeElement));
     await page.evaluate(async () => {
       window.__E2E__.largeReview = Array.from({length:180}, (_, i) =>
         "@@ -0,0 +" + (i+1) + " @@\n+fragment " + (i+1) + "\n").join("");
       await window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"});
     });
+    await diffRow.filter({hasText:/^\+fragment 1$/}).waitFor();
     await linePage.fill(await linePage.getAttribute("max"));
     await linePage.press("Enter");
     await diffRow.filter({hasText:/^\+fragment 180$/}).waitFor();
