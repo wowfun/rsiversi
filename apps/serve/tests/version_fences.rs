@@ -226,12 +226,7 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     let cache = temp.path().join("cch");
     let scratch = temp.path().join("tmp");
     for d in [&config, &data, &state, &cache, &scratch] {
-        std::fs::create_dir_all(d).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        rsi_files_native_fs::create_absolute_directory_no_follow(d).unwrap();
     }
     let paths = HostPaths::new(config, data, state, cache, scratch).unwrap();
     install_legacy_v4_web_package(&paths, temp.path());
@@ -783,12 +778,7 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
     let cache = temp.path().join("cch");
     let scratch = temp.path().join("tmp");
     for d in [&config, &data, &state, &cache, &scratch] {
-        std::fs::create_dir_all(d).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        rsi_files_native_fs::create_absolute_directory_no_follow(d).unwrap();
     }
     let paths = HostPaths::new(config, data.clone(), state.clone(), cache, scratch).unwrap();
     install_v4_web_and_plugin_packages(&paths, temp.path());
