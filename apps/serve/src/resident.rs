@@ -750,10 +750,7 @@ pub(super) fn linked(id: &str, factory: Arc<dyn PluginFactory>) -> ResolvedFacto
 struct ListenerFactory {
     upstream: Option<Arc<rsi_api_http::ApplicationRoutes>>,
     directory: Option<PathBuf>,
-    module_graph: Option<(
-        Arc<rsi_web_assets::WebModuleGraph>,
-        rsi_api_protocol::ProtocolDescriptor,
-    )>,
+    module_graph: Option<Arc<rsi_web_assets::WebModuleGraph>>,
     _package: Option<Arc<rsi_packages::PackageLease>>,
     tickets: Option<Arc<crate::tickets::Tickets>>,
     port: Option<u16>,

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use futures_util::Stream;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistration,
-    ApiResponseCapacity, CallOrigin, ProtocolDescriptor, Result, RetainedBytes,
+    ApiResponseCapacity, CallOrigin, Result, RetainedBytes,
 };
 use rsi_meta::Execution;
 use rsi_web_assets::{AssetError, BundleLease, ModuleGraphLease, WebAssetControl, WebModuleGraph};
@@ -50,7 +50,6 @@ struct ModuleObserver {
 #[derive(Debug)]
 struct ModuleGraphOwner {
     graph: Arc<WebModuleGraph>,
-    desktop_bridge: ProtocolDescriptor,
     observers: Mutex<BTreeMap<Key, Weak<ModuleObserver>>>,
     slots: Arc<Semaphore>,
 }
@@ -79,13 +78,12 @@ impl WebAssetsApi {
         registrar: &dyn ApiRegistrar,
         execution: Execution,
         assets: Arc<WebAssetControl>,
-        modules: Option<(Arc<WebModuleGraph>, ProtocolDescriptor)>,
+        modules: Option<Arc<WebModuleGraph>>,
     ) -> Result<Self> {
         let state = Arc::new(State {
             assets,
-            modules: modules.map(|(graph, desktop_bridge)| ModuleGraphOwner {
+            modules: modules.map(|graph| ModuleGraphOwner {
                 graph,
-                desktop_bridge,
                 observers: Mutex::default(),
                 slots: Arc::new(Semaphore::new(16)),
             }),
@@ -536,7 +534,7 @@ impl State {
                 || displayed_core
                     .as_deref()
                     .is_some_and(|core| core != gen_arc.core_sha256());
-            let manifest = gen_arc.boot_manifest(&owner.desktop_bridge);
+            let manifest = gen_arc.boot_manifest();
             let offer = ModuleGraphOffer {
                 revision: gen_arc.revision().to_owned(),
                 core_sha256: gen_arc.core_sha256().to_owned(),

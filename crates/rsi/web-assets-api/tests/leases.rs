@@ -63,16 +63,16 @@ impl Fixture {
             b"<!doctype html><html><head></head><body>v1</body></html>",
         )
         .unwrap();
-        let graph = Arc::new(WebModuleGraph::new());
+        let bridge = rsi_api_protocol::ProtocolDescriptor {
+            name: "rsi.desktop.bridge".into(),
+            version: 6,
+        };
+        let graph = Arc::new(WebModuleGraph::new(bridge).unwrap());
         graph
             .stage_workbench(WorkbenchSource::Directory(&doc_dir), None, &[], false)
             .unwrap()
             .publish(None)
             .unwrap();
-        let bridge = rsi_api_protocol::ProtocolDescriptor {
-            name: "rsi.desktop.bridge".into(),
-            version: 6,
-        };
         let runtime = Runtime::default();
         let plugin = runtime
             .root()
@@ -97,7 +97,7 @@ impl Fixture {
             &registry,
             runtime.execution().clone(),
             assets.clone(),
-            Some((graph.clone(), bridge)),
+            Some(graph.clone()),
         )
         .unwrap();
         Self {
@@ -388,6 +388,15 @@ async fn module_graph_observation_pins_displayed_rolls_back_failed_mounts_and_re
         .unwrap();
     let offer2 = next_module_offer(&mut stream).await;
     assert_eq!(offer2.revision, pub2.revision);
+    let document = fixture.graph.document_html().unwrap();
+    let html = std::str::from_utf8(document.bytes.as_bytes()).unwrap();
+    let (_, boot) = html
+        .split_once(r#"<script id="rsi-web-boot" type="application/json">"#)
+        .unwrap();
+    let (json, _) = boot.split_once("</script>").unwrap();
+    let embedded: rsi_web_assets::WebBootManifest = serde_json::from_str(json).unwrap();
+    assert_eq!(embedded.desktop_bridge.version, 6);
+    assert_eq!(embedded.desktop_bridge, offer2.manifest.desktop_bridge);
     assert!(offer2.reload_required);
     assert!(
         fixture.graph.has_retained_revision(&rev1),

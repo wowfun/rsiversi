@@ -25,8 +25,6 @@ const MAXIMUM_TRAVERSED_ENTRIES: usize = 8192;
 const MAXIMUM_DIRECTORY_DEPTH: usize = 32;
 const MAXIMUM_ENABLED_MODULES: usize = 512;
 const MAXIMUM_MODULE_STYLES: usize = 64;
-const DEFAULT_DESKTOP_BRIDGE_NAME: &str = "rsi.desktop.bridge";
-const DEFAULT_DESKTOP_BRIDGE_VERSION: u32 = 7;
 
 /// Maximum leased predecessor generations retained simultaneously alongside `current`.
 pub const MAX_RETIRING_GENERATIONS: usize = 2;
@@ -125,7 +123,8 @@ pub struct ModuleGraphGeneration {
     core: Arc<WorkbenchCore>,
     reload_required: bool,
     modules: EnabledModules,
-    rendered_html: Mutex<(ProtocolDescriptor, HttpAsset)>,
+    desktop_bridge: ProtocolDescriptor,
+    rendered_html: HttpAsset,
     retained_leases: Mutex<RetainedGraphLeases>,
     leases: AtomicUsize,
 }
@@ -157,22 +156,14 @@ impl ModuleGraphGeneration {
 
     /// Builds the deterministic `WebBootManifest` from this single immutable generation snapshot.
     #[must_use]
-    pub fn boot_manifest(&self, desktop_bridge: &ProtocolDescriptor) -> WebBootManifest {
+    pub fn boot_manifest(&self) -> WebBootManifest {
         build_boot_manifest_from_parts(
             &self.revision,
             &self.core.sha256,
             self.core.trusted_inline_styles,
-            desktop_bridge,
+            &self.desktop_bridge,
             &self.modules,
         )
-    }
-
-    fn cached_document(&self, bridge: &ProtocolDescriptor) -> Option<HttpAsset> {
-        let cached = self
-            .rendered_html
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (cached.0 == *bridge).then(|| cached.1.clone())
     }
 }
 
@@ -264,16 +255,11 @@ fn prune_unleased_retiring(retiring: &mut Vec<Weak<ModuleGraphGeneration>>) {
 /// `HostProfile`-governed `WebModuleGraph` sharing a `64 MiB` `ByteBudget` across `current`, up to 2 `retiring` generations, and `candidate`.
 #[derive(Debug)]
 pub struct WebModuleGraph {
+    desktop_bridge: ProtocolDescriptor,
     budget: ByteBudget,
     state: Mutex<GraphState>,
     changed: watch::Sender<Option<PublishedModuleGraph>>,
     lease_released: Arc<Notify>,
-}
-
-impl Default for WebModuleGraph {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 fn document_policy(trusted_inline_styles: bool) -> DocumentPolicy {
@@ -418,13 +404,6 @@ fn parse_workbench_tree(
         ));
     }
     Ok(out)
-}
-
-fn default_desktop_bridge() -> ProtocolDescriptor {
-    ProtocolDescriptor {
-        name: DEFAULT_DESKTOP_BRIDGE_NAME.into(),
-        version: DEFAULT_DESKTOP_BRIDGE_VERSION,
-    }
 }
 
 fn validate_dir_segment(seg: &str) -> AssetResult<()> {
@@ -875,20 +854,25 @@ fn compute_generation_revision(core_sha256: &str, modules: &EnabledModules) -> S
 
 impl WebModuleGraph {
     /// Creates an empty `WebModuleGraph` owning a dedicated `64 MiB` `ByteBudget`.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::with_budget(ByteBudget::default())
+    pub fn new(desktop_bridge: ProtocolDescriptor) -> AssetResult<Self> {
+        Self::with_budget(ByteBudget::default(), desktop_bridge)
     }
 
     /// Creates a `WebModuleGraph` sharing an existing `64 MiB` `ByteBudget` (e.g. with `WebAssetControl`).
-    #[must_use]
-    pub fn with_budget(budget: ByteBudget) -> Self {
-        Self {
+    pub fn with_budget(
+        budget: ByteBudget,
+        desktop_bridge: ProtocolDescriptor,
+    ) -> AssetResult<Self> {
+        desktop_bridge
+            .validate()
+            .map_err(|e| AssetError::Invalid(format!("invalid desktop bridge descriptor: {e}")))?;
+        Ok(Self {
+            desktop_bridge,
             budget,
             state: Mutex::new(GraphState::default()),
             changed: watch::channel(None).0,
             lease_released: Arc::new(Notify::new()),
-        }
+        })
     }
 
     /// Current retained bytes across `current`, `retiring`, `candidate`, and escaped responses.
@@ -973,7 +957,7 @@ impl WebModuleGraph {
         )
     }
 
-    /// Stages a validated candidate generation using the default `rsi.desktop.bridge` descriptor.
+    /// Stages the bounded boot manifest and retained UTF-8 document before publication.
     pub fn stage_workbench(
         self: &Arc<Self>,
         source: WorkbenchSource<'_>,
@@ -981,28 +965,6 @@ impl WebModuleGraph {
         enabled_specs: &[EnabledWebModuleSpec],
         trusted_inline_styles: bool,
     ) -> AssetResult<ModuleGraphCandidate> {
-        let default_bridge = default_desktop_bridge();
-        self.stage_workbench_with_bridge(
-            source,
-            store,
-            enabled_specs,
-            trusted_inline_styles,
-            &default_bridge,
-        )
-    }
-
-    /// Stages the bounded boot manifest and retained UTF-8 document before publication.
-    pub fn stage_workbench_with_bridge(
-        self: &Arc<Self>,
-        source: WorkbenchSource<'_>,
-        store: Option<&PackageStore>,
-        enabled_specs: &[EnabledWebModuleSpec],
-        trusted_inline_styles: bool,
-        desktop_bridge: &ProtocolDescriptor,
-    ) -> AssetResult<ModuleGraphCandidate> {
-        desktop_bridge
-            .validate()
-            .map_err(|e| AssetError::Invalid(format!("invalid desktop bridge descriptor: {e}")))?;
         let previous = {
             let guard = self
                 .state
@@ -1032,12 +994,11 @@ impl WebModuleGraph {
         )?;
         let revision = compute_generation_revision(&core.sha256, &modules);
 
-        let rendered_index = if let Some(cached) = previous
+        let rendered_index = if let Some(generation) = previous
             .as_ref()
             .filter(|generation| generation.revision == revision)
-            .and_then(|generation| generation.cached_document(desktop_bridge))
         {
-            cached
+            generation.rendered_html.clone()
         } else {
             let index_asset = core
                 .files
@@ -1047,7 +1008,7 @@ impl WebModuleGraph {
                 &revision,
                 &core.sha256,
                 trusted_inline_styles,
-                desktop_bridge,
+                &self.desktop_bridge,
                 &modules,
             );
             render_and_reserve_bootstrap_html(&self.budget, index_asset, &manifest)?
@@ -1067,7 +1028,8 @@ impl WebModuleGraph {
             core,
             reload_required: false,
             modules,
-            rendered_html: Mutex::new((desktop_bridge.clone(), rendered_index)),
+            desktop_bridge: self.desktop_bridge.clone(),
+            rendered_html: rendered_index,
             retained_leases: Mutex::new(RetainedGraphLeases {
                 _workbench_lease: workbench_lease,
                 _module_leases: module_leases,
@@ -1157,42 +1119,15 @@ impl WebModuleGraph {
         Ok((gen_arc, lease))
     }
 
-    /// Builds the deterministic JSON `WebBootManifest` for `current` (fresh documents always boot with `reload_required: false`).
-    pub fn boot_manifest(
-        &self,
-        desktop_bridge: &ProtocolDescriptor,
-    ) -> AssetResult<WebBootManifest> {
-        let current = self.current().ok_or(AssetError::Closed)?;
-        Ok(current.boot_manifest(desktop_bridge))
-    }
-
-    /// Renders `/document/` HTML with `<script id="rsi-web-boot" type="application/json">` injected safely,
-    /// capturing `(HTML, policy, core_sha256, manifest)` from a single generation snapshot and caching one `HttpAsset` per generation.
-    pub fn render_document_html(
-        &self,
-        desktop_bridge: &ProtocolDescriptor,
-    ) -> rsi_api_protocol::Result<HttpAsset> {
-        let current = self.current().ok_or(ApiError::Unavailable)?;
-        if let Some(asset) = current.cached_document(desktop_bridge) {
-            return Ok(asset);
-        }
-        let index_asset = current
-            .core
-            .files
-            .get("index.html")
-            .ok_or(ApiError::Unavailable)?;
-        let manifest = current.boot_manifest(desktop_bridge);
-        let asset = render_and_reserve_bootstrap_html(&self.budget, index_asset, &manifest)
-            .map_err(|err| match err {
-                AssetError::Capacity | AssetError::RetiringGenerationsFull => ApiError::Capacity,
-                other => ApiError::Backend(format!("render bootstrap HTML: {other}")),
-            })?;
-        *current
-            .rendered_html
+    /// Serves the document and policy already admitted together during staging.
+    pub fn document_html(&self) -> rsi_api_protocol::Result<HttpAsset> {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (desktop_bridge.clone(), asset.clone());
-        Ok(asset)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current
+            .as_ref()
+            .map(|generation| generation.rendered_html.clone())
+            .ok_or(ApiError::Unavailable)
     }
 
     /// Resolves workbench assets (`/document/<file>`) or digest-addressed module assets (`/document/modules/<module_digest>/<pkg>/<file>`).

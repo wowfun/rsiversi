@@ -7,7 +7,7 @@ use rsi_api_http::{
     ApplicationRoutes, ApplicationUpstream, ApplicationWebSocket, application_body_empty,
     http_asset_response,
 };
-use rsi_api_protocol::{ApiError, ProtocolDescriptor, Result};
+use rsi_api_protocol::{ApiError, Result};
 use rsi_host::HostPaths;
 use rsi_meta::Context;
 use rsi_packages::{PackageLease, PackageStore};
@@ -34,7 +34,6 @@ pub(crate) struct WorkbenchDocumentHandler {
     context: Context,
     paths: HostPaths,
     graph: Arc<WebModuleGraph>,
-    desktop_bridge: ProtocolDescriptor,
     trusted_inline_styles: bool,
     input: Mutex<RetainedWorkbenchInput>,
     staging_lock: tokio::sync::Mutex<()>,
@@ -119,8 +118,10 @@ impl WorkbenchDocumentHandler {
         let handler = Arc::new(Self {
             context: context.clone(),
             paths: paths.clone(),
-            graph: Arc::new(WebModuleGraph::new()),
-            desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
+            graph: Arc::new(
+                WebModuleGraph::new(rsi_desktop_bridge::protocol_descriptor())
+                    .map_err(|e| format!("initialize workbench module graph: {e}"))?,
+            ),
             trusted_inline_styles,
             input: Mutex::new(retained_input),
             staging_lock: tokio::sync::Mutex::new(()),
@@ -134,15 +135,11 @@ impl WorkbenchDocumentHandler {
                 return Err("initial workbench publication exceeded capacity".into());
             }
         }
-        handler
-            .graph
-            .render_document_html(&handler.desktop_bridge)
-            .map_err(|e| format!("render /document/ HTML: {e:?}"))?;
         Ok(Some(handler))
     }
 
-    pub(crate) fn graph_owner(&self) -> (Arc<WebModuleGraph>, ProtocolDescriptor) {
-        (Arc::clone(&self.graph), self.desktop_bridge.clone())
+    pub(crate) fn graph_owner(&self) -> Arc<WebModuleGraph> {
+        Arc::clone(&self.graph)
     }
 
     /// Re-stages and publishes the workbench and active `HostProfile` `web_module` exports,
@@ -155,9 +152,6 @@ impl WorkbenchDocumentHandler {
         match self.stage_and_publish(updated_lease).await? {
             PublishAttempt::Published(reload_required) => {
                 self.dirty_refresh.store(false, Ordering::Release);
-                self.graph
-                    .render_document_html(&self.desktop_bridge)
-                    .map_err(|e| format!("render /document/ HTML after refresh: {e:?}"))?;
                 Ok(reload_required)
             }
             PublishAttempt::DeferredRetiring => {
@@ -188,10 +182,7 @@ impl WorkbenchDocumentHandler {
                 let notified = notify.notified();
                 handler.dirty_refresh.store(false, Ordering::Release);
                 match handler.stage_and_publish(None).await {
-                    Ok(PublishAttempt::Published(_)) => {
-                        let _ = handler.graph.render_document_html(&handler.desktop_bridge);
-                        continue;
-                    }
+                    Ok(PublishAttempt::Published(_)) => continue,
                     Ok(PublishAttempt::DeferredRetiring) => {
                         handler.dirty_refresh.store(true, Ordering::Release);
                     }
@@ -249,7 +240,6 @@ impl WorkbenchDocumentHandler {
         let store_path = self.paths.data().join("packages");
         let enabled_specs = active_enabled_web_modules(&self.context);
         let graph = Arc::clone(&self.graph);
-        let desktop_bridge = self.desktop_bridge.clone();
         let trusted_inline_styles = self.trusted_inline_styles;
 
         tokio::task::spawn_blocking(move || {
@@ -282,12 +272,11 @@ impl WorkbenchDocumentHandler {
                 }
             };
 
-            let candidate = match graph.stage_workbench_with_bridge(
+            let candidate = match graph.stage_workbench(
                 source,
                 store.as_ref(),
                 &enabled_specs,
                 trusted_inline_styles,
-                &desktop_bridge,
             ) {
                 Ok(cand) => cand,
                 Err(AssetError::RetiringGenerationsFull) => {
@@ -449,7 +438,7 @@ impl ApplicationHandler for WorkbenchDocumentHandler {
 
         let origin = resolve_document_origin(&context, &parts.headers);
         let asset = if path == "/document/" || path == "/document/index.html" {
-            Some(self.graph.render_document_html(&self.desktop_bridge)?)
+            Some(self.graph.document_html()?)
         } else {
             self.graph.get_asset(path)?
         };

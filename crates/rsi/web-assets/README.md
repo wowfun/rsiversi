@@ -178,8 +178,10 @@ URLs after earlier graph generations retire. Staging encodes the validated
 boot manifest once within its 256 KiB limit and embeds those bytes in UTF-8
 `index.html`. The live offer adds two fixed-length digests and a boolean to
 that manifest. The wire owner's boundary test covers the maximum-sized offer.
-Staging reserves the rendered document before publication. Failures preserve
-the prior generation.
+The listener supplies its Desktop bridge descriptor when it constructs the
+graph. Staging reserves the rendered document before publication. Fresh HTML
+reads and module offers use that graph's bridge throughout its lifetime.
+Failures preserve the prior generation.
 
 All retained workbench and module bytes share the 64 MiB `ByteBudget` across
 `1 current + up to 2 leased retiring + 1 candidate` generation slots
@@ -187,7 +189,7 @@ All retained workbench and module bytes share the 64 MiB `ByteBudget` across
 and each enabled module's `Arc<PackageLease>` until a generation has no
 remaining `ModuleGraphLease`s. Identical refreshes transfer updated package
 leases without consuming a retiring slot or emitting duplicate change notices.
-Staging the same revision and Desktop bridge descriptor shares the rendered
+Staging the same revision shares the rendered
 document with the current generation and requires no extra document capacity.
 Publishing while 2 retiring generations remain leased returns
 `Err(AssetError::RetiringGenerationsFull)`, distinct from `Err(AssetError::Capacity)`

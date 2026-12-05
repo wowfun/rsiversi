@@ -157,10 +157,7 @@ mod tests {
 pub(super) async fn prepare(
     plan: &mut ActivationPlan,
     context: Context,
-    modules: Option<(
-        Arc<rsi_web_assets::WebModuleGraph>,
-        rsi_api_protocol::ProtocolDescriptor,
-    )>,
+    modules: Option<Arc<rsi_web_assets::WebModuleGraph>>,
 ) -> rsi_meta::Result<Context> {
     let factory = WebApiFactory {
         service: plan.local::<ApiDispatchContract>()?,
@@ -196,10 +193,7 @@ pub(super) struct WebApiFactory {
     pub service: Arc<dyn ApiDispatch>,
     pub description: Arc<rsi_api_protocol::ConnectionDescription>,
     pub assets: Arc<rsi_web_assets::WebAssetControl>,
-    pub modules: Option<(
-        Arc<rsi_web_assets::WebModuleGraph>,
-        rsi_api_protocol::ProtocolDescriptor,
-    )>,
+    pub modules: Option<Arc<rsi_web_assets::WebModuleGraph>>,
 }
 #[async_trait]
 impl PluginFactory for WebApiFactory {

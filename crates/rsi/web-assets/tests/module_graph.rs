@@ -137,13 +137,13 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         ("workbench.css", b":root { color-scheme: light dark; }\n"),
     ]);
 
-    let graph = Arc::new(WebModuleGraph::with_budget(
-        ByteBudget::new(1024 * 1024).unwrap(),
-    ));
     let bridge = ProtocolDescriptor {
         name: "rsi.desktop.bridge".into(),
         version: 7,
     };
+    let graph = Arc::new(
+        WebModuleGraph::with_budget(ByteBudget::new(1024 * 1024).unwrap(), bridge).unwrap(),
+    );
 
     // 1. Publish Gen 1 with ONLY `pkg.enabled` enabled in HostProfile.
     let spec_enabled = EnabledWebModuleSpec {
@@ -167,7 +167,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     assert!(!pub1.reload_required);
 
     // Installed-but-unenabled package has ZERO scripts in boot manifest and ZERO PackageLease pinned!
-    let boot1 = graph.boot_manifest(&bridge).unwrap();
+    let boot1 = graph.current().unwrap().boot_manifest();
     assert_eq!(boot1.modules.len(), 1);
     assert_eq!(boot1.modules[0].id, "pkg.enabled");
     assert_eq!(boot1.modules[0].abi, WebModuleAbi::RsiEsmV1);
@@ -179,9 +179,9 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     );
 
     // Verify rendered /document/ HTML embeds non-executing JSON boot tag, strict CSP, and O(1) cached retention.
-    let html_asset = graph.render_document_html(&bridge).unwrap();
+    let html_asset = graph.document_html().unwrap();
     let retained_after_first = graph.retained_bytes();
-    let html_asset_second = graph.render_document_html(&bridge).unwrap();
+    let html_asset_second = graph.document_html().unwrap();
     assert_eq!(
         graph.retained_bytes(),
         retained_after_first,
@@ -268,7 +268,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         !pub2.reload_required,
         "additive module activation must not require full page reload"
     );
-    let boot2 = graph.boot_manifest(&bridge).unwrap();
+    let boot2 = graph.current().unwrap().boot_manifest();
     assert_eq!(
         boot1.core_sha256, boot2.core_sha256,
         "core_sha256 must stay unchanged across module-only publications"
@@ -560,13 +560,13 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         .unwrap();
 
     let web_lease = Arc::new(store.acquire("web").unwrap());
-    let graph = Arc::new(WebModuleGraph::with_budget(
-        ByteBudget::new(1024 * 1024).unwrap(),
-    ));
     let bridge = ProtocolDescriptor {
         name: "rsi.desktop.bridge".into(),
         version: 7,
     };
+    let graph = Arc::new(
+        WebModuleGraph::with_budget(ByteBudget::new(1024 * 1024).unwrap(), bridge.clone()).unwrap(),
+    );
 
     let spec_ab = EnabledWebModuleSpec {
         package: "pkg.styles".into(),
@@ -641,7 +641,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         current_index.bytes.as_bytes(),
         previous_index.bytes.as_bytes()
     ));
-    let fresh_boot = graph.boot_manifest(&bridge).unwrap();
+    let fresh_boot = graph.current().unwrap().boot_manifest();
     assert!(
         !fresh_boot.reload_required,
         "freshly served HTML boot manifest must have reload_required = false to prevent infinite reload loops"
@@ -661,9 +661,9 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         b"export const ok = true;\n",
     )
     .unwrap();
-    let dir_graph = Arc::new(WebModuleGraph::with_budget(
-        ByteBudget::new(1024 * 1024).unwrap(),
-    ));
+    let dir_graph = Arc::new(
+        WebModuleGraph::with_budget(ByteBudget::new(1024 * 1024).unwrap(), bridge).unwrap(),
+    );
     let pub_dir = dir_graph
         .stage_workbench(WorkbenchSource::Directory(&open_dir), None, &[], false)
         .unwrap()
@@ -836,13 +836,13 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     );
 
     let web_lease = Arc::new(store.acquire("web").unwrap());
-    let graph = Arc::new(WebModuleGraph::with_budget(
-        ByteBudget::new(1024 * 1024).unwrap(),
-    ));
     let bridge = ProtocolDescriptor {
         name: "rsi.desktop.bridge".into(),
         version: 7,
     };
+    let graph = Arc::new(
+        WebModuleGraph::with_budget(ByteBudget::new(1024 * 1024).unwrap(), bridge.clone()).unwrap(),
+    );
     let spec_alpha = EnabledWebModuleSpec {
         package: "pkg.alpha".into(),
         export: "client".into(),
@@ -861,12 +861,11 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     };
 
     let pub1 = graph
-        .stage_workbench_with_bridge(
+        .stage_workbench(
             WorkbenchSource::LeasedPackage(&web_lease),
             Some(&store),
             &[spec_alpha.clone(), spec_beta_v1.clone()],
             false,
-            &bridge,
         )
         .unwrap()
         .publish(None)
@@ -878,7 +877,7 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
             .is_some(),
         "R1: LeasedPackage with ExportKind::WebAssets workbench must serve nested ES modules"
     );
-    let boot1 = graph.boot_manifest(&bridge).unwrap();
+    let boot1 = graph.current().unwrap().boot_manifest();
     let alpha_entry_url = boot1
         .modules
         .iter()
@@ -895,12 +894,11 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
         ..spec_beta_v1
     };
     let pub2 = graph
-        .stage_workbench_with_bridge(
+        .stage_workbench(
             WorkbenchSource::LeasedPackage(&web_lease),
             Some(&store),
             &[spec_alpha.clone(), spec_beta_v2.clone()],
             false,
-            &bridge,
         )
         .unwrap()
         .publish(Some(&pub1.revision))
@@ -922,12 +920,11 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     for _ in 0..4 {
         let used = graph.retained_bytes();
         let candidate = graph
-            .stage_workbench_with_bridge(
+            .stage_workbench(
                 WorkbenchSource::LeasedPackage(&web_lease),
                 Some(&store),
                 &[spec_alpha.clone(), spec_beta_v2.clone()],
                 false,
-                &bridge,
             )
             .unwrap();
         assert_eq!(
@@ -950,13 +947,7 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     std::fs::create_dir_all(&bad_utf8_dir).unwrap();
     std::fs::write(bad_utf8_dir.join("index.html"), [0xff, 0xfe, 0x00]).unwrap();
     assert!(matches!(
-        graph.stage_workbench_with_bridge(
-            WorkbenchSource::Directory(&bad_utf8_dir),
-            None,
-            &[],
-            false,
-            &bridge,
-        ),
+        graph.stage_workbench(WorkbenchSource::Directory(&bad_utf8_dir), None, &[], false,),
         Err(AssetError::Invalid(_))
     ));
     assert_eq!(
@@ -966,18 +957,13 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     );
 
     // R29: Oversized directory asset (> remaining budget) is rejected at pre-read reservation!
-    let tight_graph = Arc::new(WebModuleGraph::with_budget(ByteBudget::new(4096).unwrap()));
+    let tight_graph =
+        Arc::new(WebModuleGraph::with_budget(ByteBudget::new(4096).unwrap(), bridge).unwrap());
     let big_dir = temp.path().join("big-wb");
     std::fs::create_dir_all(&big_dir).unwrap();
     std::fs::write(big_dir.join("index.html"), vec![b'a'; 16 * 1024]).unwrap();
     assert!(matches!(
-        tight_graph.stage_workbench_with_bridge(
-            WorkbenchSource::Directory(&big_dir),
-            None,
-            &[],
-            false,
-            &bridge,
-        ),
+        tight_graph.stage_workbench(WorkbenchSource::Directory(&big_dir), None, &[], false,),
         Err(AssetError::Capacity)
     ));
 }
