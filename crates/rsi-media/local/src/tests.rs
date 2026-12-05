@@ -4,6 +4,26 @@ use super::*;
 use std::os::unix::fs::MetadataExt as _;
 
 #[test]
+fn reopening_private_objects_preserves_metadata_and_repairs_changed_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let objects = root.path().join("objects");
+    unix::Store::open(root.path()).unwrap();
+    let before = fs::metadata(&objects).unwrap();
+    unix::Store::open(root.path()).unwrap();
+    let after = fs::metadata(&objects).unwrap();
+    assert_eq!(
+        (before.ctime(), before.ctime_nsec()),
+        (after.ctime(), after.ctime_nsec())
+    );
+    for mode in [0o750, 0o2700] {
+        fs::set_permissions(&objects, fs::Permissions::from_mode(mode)).unwrap();
+        unix::Store::open(root.path()).unwrap();
+        assert_eq!(fs::metadata(&objects).unwrap().mode() & 0o7777, 0o700);
+    }
+}
+
+#[test]
 fn objects_symlink_is_rejected_without_changing_external_permissions() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     let temporary = tempfile::tempdir().unwrap();

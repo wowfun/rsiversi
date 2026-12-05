@@ -54,7 +54,9 @@ writes and syncs a private temporary file, closes its writable handle, atomicall
 into place without replacement and removes the temporary name. Unix also syncs
 the shard and its `objects` parent before acknowledging publication, including
 retries of an existing identity. Activation syncs the CAS directory ancestry so
-newly created roots also have durable namespace entries. Unix acquires that
+newly created roots also have durable namespace entries. Unix keeps the objects
+and shard directories at mode `0700`. Reopening an already private directory
+preserves its change time. Unix acquires that
 ancestry component by component without following links (only a trusted first
 root component may be a platform alias). It retains the `objects` handle; shard
 acquisition, private modes, staging, publication, cleanup and synchronization

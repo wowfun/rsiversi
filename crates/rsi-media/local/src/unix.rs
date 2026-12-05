@@ -6,6 +6,14 @@ use rsi_files_native_fs as native;
 use std::os::unix::fs::PermissionsExt as _;
 
 pub(super) fn make_private(directory: &native::Directory) -> Result<()> {
+    let mode = directory
+        .dir_metadata()
+        .map_err(io_error)?
+        .permissions()
+        .mode();
+    if mode & 0o7777 == 0o700 {
+        return Ok(());
+    }
     directory
         .try_clone()
         .map_err(io_error)?
