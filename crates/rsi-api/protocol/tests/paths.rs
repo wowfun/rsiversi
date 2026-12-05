@@ -23,3 +23,30 @@ fn all_call_shapes_have_one_canonical_transport_path() {
         }
     }
 }
+
+#[test]
+fn path_versions_accept_only_the_canonical_spelling_in_their_wire_width() {
+    let path = |protocol: &str, operation: &str| {
+        format!("/api/v2/owner/{protocol}/test/echo/{operation}/read")
+    };
+    let longest = path("4294967295", "65535");
+    assert_eq!(
+        OperationCall::from_path(&longest).unwrap().to_path(),
+        longest
+    );
+    for (protocol, operation) in [
+        ("+1", "1"),
+        ("1", "+1"),
+        ("0001", "1"),
+        ("1", "01"),
+        ("0", "1"),
+        ("1", "0"),
+        ("4294967296", "1"),
+        ("1", "65536"),
+        ("1 ", "1"),
+        ("1", "١"),
+        ("1", "2a"),
+    ] {
+        assert!(OperationCall::from_path(&path(protocol, operation)).is_err());
+    }
+}

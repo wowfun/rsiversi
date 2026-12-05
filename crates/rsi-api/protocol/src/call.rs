@@ -42,8 +42,7 @@ pub struct OperationKey {
 impl OperationKey {
     /// Validates a decoded key at its owning transport or configuration boundary.
     pub fn validate(&self) -> Result<()> {
-        self.protocol.validate()?;
-        OperationId::new(self.id.domain(), self.id.name(), self.id.version()).map(|_| ())
+        self.protocol.validate()
     }
 }
 
@@ -124,20 +123,12 @@ impl OperationCall {
         let mut parts = suffix.split('/');
         let protocol = ProtocolDescriptor {
             name: parts.next().ok_or_else(invalid)?.into(),
-            version: parts
-                .next()
-                .ok_or_else(invalid)?
-                .parse()
-                .map_err(|_| invalid())?,
+            version: parts.next().and_then(path_version).ok_or_else(invalid)?,
         };
         protocol.validate()?;
         let domain = parts.next().ok_or_else(invalid)?;
         let name = parts.next().ok_or_else(invalid)?;
-        let version = parts
-            .next()
-            .ok_or_else(invalid)?
-            .parse()
-            .map_err(|_| invalid())?;
+        let version = parts.next().and_then(path_version).ok_or_else(invalid)?;
         let shape = match parts.next() {
             Some("read") => CallShape::Read,
             Some("mutation") => CallShape::Mutation,
@@ -147,16 +138,19 @@ impl OperationCall {
         if parts.next().is_some() {
             return Err(invalid());
         }
-        let call = Self {
+        Ok(Self {
             key: OperationKey {
                 protocol,
                 id: OperationId::new(domain, name, version)?,
             },
             shape,
-        };
-        if call.to_path() != path {
-            return Err(invalid());
-        }
-        Ok(call)
+        })
+    }
+}
+
+fn path_version<T: std::str::FromStr>(segment: &str) -> Option<T> {
+    match segment.as_bytes().first()? {
+        b'1'..=b'9' => segment.parse().ok(),
+        _ => None,
     }
 }

@@ -13,9 +13,12 @@ available when business Data calls fill their lane. The full directory
 `OperationCall` owns the canonical URL codec:
 `/api/v2/{protocol}/{protocol_version}/{domain}/{operation}/{operation_version}/{shape}`.
 The shape is `read`, `mutation` or `stream`; identity segments follow their owning
-typed grammar. Decoding caps the entire path at 300 bytes, validates each identity,
-and requires exact re-encoding, rejecting alternate numeric spellings, escaping,
-extra segments and trailing slashes. HTTP and browser transports share this codec.
+typed grammar. Decoding caps the entire path at 300 bytes. Each version starts
+with an ASCII digit from 1 to 9 and fits its unsigned wire type. The decoder
+validates the six segments directly, rejecting alternate numeric spellings,
+escaping, extra segments and trailing slashes. An operation ID validates its
+names and version when constructed or deserialized. HTTP and browser transports
+share this codec.
 
 A completed ByteReceiver transfers its allocation between budgets by compacting
 unused capacity and acquiring the destination lease before releasing the source
