@@ -45,7 +45,8 @@ the accessible label and keyboard behavior of its control.
 The root list slot `sidebar.panellist.actions` adds ordered actions to the
 sidebar More menu after its built-in actions. It is mounted only while the
 menu is open. Each contribution renders a named, focusable `role="menuitem"`
-control. The menu provides arrow-key navigation. Owner props expose the
+control. The menu provides arrow-key navigation. When a plugin removes a
+focused action, focus moves to the first built-in menu action. Owner props expose the
 customizable panel `entries` (`id`, localized `label`, `pinned`) and
 `onOpen(id)`, `onPinnedChange(id, pinned)`, and `onDismiss()`. The scheduled
 reminders panel has ID `tasks`. Opening a panel preserves its pin state.

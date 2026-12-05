@@ -65,8 +65,13 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     },
     onDismiss() { choices.hidePopover(); },
   };
-  const showActions = slotList<true>(contributions, slots, "sidebar.panellist.actions", (item, host) =>
-    slots.mountContribution(item, host, `panel-action:${item.pluginId}:${item.id}`, actions, "root"));
+  const showActions = slotList<true>(contributions, slots, "sidebar.panellist.actions", (item, host) => {
+    const unmount = slots.mountContribution(item, host, `panel-action:${item.pluginId}:${item.id}`, actions, "root");
+    return () => {
+      if (host.contains(doc.activeElement)) (schedule.autofocus ? schedule : browse).focus();
+      unmount();
+    };
+  });
   choices.append(browse, create, contributions);
   root.append(plugins, reminderRow, more, choices);
   choices.addEventListener("keydown", event => {

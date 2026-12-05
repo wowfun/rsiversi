@@ -90,7 +90,14 @@ const source = `export function activate({slots}) {
     button.onclick = () => { context.props.onDismiss(); openNote(); };
     host.append(button);
   }});
-  return () => { releaseLauncher?.(); panelAction(); footer(); overlay(); settings(); bottom(); };
+  const dismissTip = slots.register({id:'notebook-tip', order:-1, slot:'sidebar.panellist.actions', render(host) {
+    const button = document.createElement('button');
+    button.setAttribute('role', 'menuitem');
+    button.textContent = chinese ? '关闭笔记提示' : 'Dismiss notebook tip';
+    button.onclick = () => dismissTip();
+    host.append(button);
+  }});
+  return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); bottom(); };
 }`;
 
 let service, browser;
@@ -165,6 +172,11 @@ try {
     const more = sidebar.locator('[data-action="more-panels"]');
     await more.press('Enter');
     const menu = page.getByRole('menu', {name:await more.getAttribute('aria-label')});
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await page.locator(':focus').textContent(), locale === 'en' ? 'Dismiss notebook tip' : '关闭笔记提示');
+    await page.keyboard.press('Enter');
+    assert(await menu.locator('[data-action="browse-plugins"]').evaluate(el => el === document.activeElement));
     await page.keyboard.press('End');
     const lastAction = menu.getByRole('menuitem', {name:editTitle, exact:true});
     assert.equal(await lastAction.count(), 1, 'the installed menu action must be present');

@@ -2091,9 +2091,13 @@ async function checkSidebarPanels(context, origin, locale) {
     assert(await schedule.isHidden());
     assert(await focused(more));
     await more.click();
+    await togglePin.focus();
     await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('panel-actions@1'));
     assert.equal(await togglePin.count(), 0);
-    await menu.getByRole('menuitem', {name:'Open reminders'}).click();
+    assert(await focused(schedule), 'unloading the focused plugin must keep keyboard navigation in the menu');
+    await page.keyboard.press('End');
+    assert(await focused(menu.getByRole('menuitem', {name:'Open reminders'})));
+    await page.keyboard.press('Enter');
     assert(await focused(page.locator('.rsi-dock-header button').first()));
     await page.evaluate(() => window.__panelAction.removePeer());
   } finally {
