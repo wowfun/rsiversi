@@ -44,13 +44,13 @@ It carries `read-summary` v1 and `recent` v11 summaries with the
 Header, activity time and Fact/control watermarks from each Store metadata snapshot.
 The fields are required; clients validate activity against Header creation under the
 [Session listing contract](../session-protocol/README.md).
-It admits `submit` v7 with non-waking `NextStep` input under
+It admits `submit` v8 with non-waking `NextStep` input under
 the [Session input contract](../session-protocol/README.md). It publishes accepted
 context without starting a Turn; ordinary message bounds and receipts apply.
 
 `wait-idle` v1 is a Session-bound read that waits for
 whole-driver quiescence without retaining inbox bodies or reserving future work.
-The `cancel` v4 mutation uses the original credential to admit exact and Session-wide
+The `cancel` v5 mutation uses the original credential to admit exact and Session-wide
 cancellation under the [Session control contract](../session-protocol/README.md). It supports Session-wide stop and inbox-only
 clear targets as defined by the Turn protocol. Each captures a new cut, so
 transport failure never triggers an automatic replay. Exact Turn/Message targets
@@ -128,10 +128,12 @@ of local history. The child-targeted `inherited-history` operation returns a
 bounded page of display messages and its earlier cursor. Each cursor addresses
 an interval selected by the child Header. Both forms use the caller's Session
 authority.
-Read-message and submit are v7; discard-draft-inputs is v2 and mutate-queue is v3.
+Submit v8, message-status v4 and cancel v5 accept a Session ID or an exact Header target.
+They use the caller's scoped Session service and echo the supplied address.
+An exact address additionally fences a changed Header. Read-message is v7;
+discard-draft-inputs is v2 and mutate-queue is v3.
 Direct submitted messages and their consumed Facts retain optional original
-application attribution under the Session protocol contract. Message-status is
-v3. Interactions, questions
+application attribution under the Session protocol contract. Interactions, questions
 and answer-question are v2 for typed closed reviews; older closed decoders are not
 compatible. Metrics is a read-only v1 operation returning a
 validated fixed watermark, progress and checked Session totals in at most 64 KiB.
@@ -164,8 +166,8 @@ publishes only the application-facing Session capability.
 dispatch/origin pair to one Session. It advertises only attach and handle
 operations, never creation or deployment-wide recent listings. It validates the
 closed Session target envelope before dispatch and rejects another Session ID;
-the ordinary handlers still validate the current Header fingerprint and every
-domain input. Local construction reuses the registry's input pools and invocation
+the ordinary handlers validate exact Header targets and admit each domain
+input. Local construction reuses the registry's input pools and invocation
 ownership. It never derives caller origin from JSON or a presentation identity.
 The grant preserves that handle's domain authority: approval answers may name
 the attached Session or a descendant in its current Agent tree. The Session

@@ -31,7 +31,7 @@ Keyboard dispatch uses the in-memory bindings. An unreadable,
 malformed, or oversized file (over 64 KiB) is preserved when an edit fails.
 
 Composer input lives in memory on the active document and submits directly to
-the native Host mailbox (`session/submit/7/mutation`) without per-turn IndexedDB
+the native Host mailbox (`session/submit/8/mutation`) without per-turn IndexedDB
 transactions or frozen browser request copies. Queued and steered prompts are
 authoritative on the Host immediately upon acceptance, and binary file
 attachments stream directly over `POST /api/v2/media/publish-file`

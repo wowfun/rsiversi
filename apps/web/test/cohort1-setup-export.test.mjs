@@ -464,7 +464,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     let sink = Promise.withResolvers();
     let streamEnded = false;
 
-    client.subscribe("/api/v2/rsi-session-api/49/session/export/2/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/50/session/export/2/stream", {}, {
       onItem: async item => {
         trace.push(`start:${item.seq}`);
         if (item.seq === 1 || item.seq === 5) await sink.promise;
@@ -654,7 +654,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
       if (path.includes("session/select-model/1")) {
         return { ok: true };
       }
-      if (path.includes("session/submit/7")) {
+      if (path.includes("session/submit/8")) {
         return { ok: true };
       }
       return {};
@@ -765,7 +765,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
 
   // Ordinary submitPrompt sends `model: null, reasoning_effort: null` (inheriting Session selection)
   await controller.submitPrompt("Hello inherited model");
-  const subInherited = calls.findLast(c => c.path.includes("session/submit/7"));
+  const subInherited = calls.findLast(c => c.path.includes("session/submit/8"));
   assert.equal(subInherited.payload.input.model, null);
   assert.equal(subInherited.payload.input.reasoning_effort, null);
 
@@ -775,7 +775,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
     reasoning_effort: "low",
   });
   await controller.submitPrompt("Hello overridden turn");
-  const subOverridden = calls.findLast(c => c.path.includes("session/submit/7"));
+  const subOverridden = calls.findLast(c => c.path.includes("session/submit/8"));
   assert.deepEqual(subOverridden.payload.input.model, {
     deployment: "deepseek",
     model: "m-001",
@@ -1165,10 +1165,10 @@ test("outcome_unknown status reconciliation treats { target, body: null } envelo
           current_model: {selection:{model:{deployment:"lab",model:"original"},reasoning_effort:null},availability:{status:"unavailable",reason:"offline"}},
         } };
       }
-      if (path.includes("session/select-model/1") || path.includes("session/submit/7")) {
+      if (path.includes("session/select-model/1") || path.includes("session/submit/8")) {
         throw new MuxCallError("outcome_unknown", "transport dropped after dispatch");
       }
-      if (path.includes("session/command-status/1") || path.includes("session/message-status/3")) {
+      if (path.includes("session/command-status/1") || path.includes("session/message-status/4")) {
         return { target: { session_id: "sess_r11", header_key: "hk_r11" }, body: null };
       }
       return {};

@@ -44,7 +44,7 @@ async function nativeCorpus(page) {
   const turnCalls = { submits: 0, attachment_reads: 0 };
   function observe(path) {
     if (!measuring) return;
-    if (path.endsWith('/session/submit/7/mutation')) turnCalls.submits++;
+    if (path.endsWith('/session/submit/8/mutation')) turnCalls.submits++;
     if (turnCalls.submits && path.endsWith('/session/attach/9/read')) turnCalls.attachment_reads++;
   }
   page.on('request', request => observe(new URL(request.url()).pathname));

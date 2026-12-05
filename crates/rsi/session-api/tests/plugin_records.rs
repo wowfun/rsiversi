@@ -436,6 +436,80 @@ async fn opening_history_returns_the_bound_page_and_rejects_unbound_or_stale_con
     stack.close().await;
 }
 
+#[tokio::test]
+async fn identified_submission_and_recovery_use_the_scoped_session_id_or_exact_header() {
+    use rsi_agent_session_protocol::SessionId;
+    use rsi_session_api::Operation;
+    use serde_json::Value;
+
+    let temp = tempfile::tempdir().unwrap();
+    let stack = Stack::open(&temp.path().join("store"), temp.path()).await;
+    let id = SessionId::new("first-prompt").unwrap();
+    let _draft = stack
+        .client
+        .create(CreateSession {
+            workspace_id: workspace_id(),
+            session_id: id.clone(),
+            agent_preset_id: None,
+            fork: None,
+        })
+        .await
+        .unwrap();
+    let call = async |operation: Operation, target: Value, input: &Value| {
+        rsi_api_protocol::call_json::<_, Value, Value>(
+            stack.transport.as_ref(),
+            &operation.spec(),
+            &json!({"target":target,"input":input}),
+        )
+        .await
+        .unwrap()
+    };
+    let message = json!("identified");
+    let request = json!({"message_id":message,"delivery":"next_step","content":[{"kind":"text","text":"context"}]});
+    let stale = json!({"session_id":id,"header_key":"0".repeat(64)});
+    assert_eq!(
+        call(Operation::Submit, stale.clone(), &request)
+            .await
+            .unwrap_err()["code"],
+        "not_found"
+    );
+    assert_eq!(
+        call(Operation::MessageStatus, json!(id), &message)
+            .await
+            .unwrap_err()["code"],
+        "not_found"
+    );
+    let accepted = call(Operation::Submit, json!(id), &request).await.unwrap();
+    assert_eq!(accepted["target"], json!(id));
+    assert_eq!(accepted["body"]["session_id"], json!(id));
+    assert_eq!(accepted["body"]["message_id"], message);
+    let status = call(Operation::MessageStatus, json!(id), &message)
+        .await
+        .unwrap();
+    assert_eq!(status["target"], json!(id));
+    assert_eq!(status["body"]["message_id"], message);
+    assert_eq!(
+        status["body"]["accepted_control_seq"],
+        accepted["body"]["accepted_control_seq"]
+    );
+    assert_eq!(
+        call(Operation::MessageStatus, stale.clone(), &message)
+            .await
+            .unwrap_err()["code"],
+        "not_found"
+    );
+    let stop = json!({"target":{"kind":"session","id":{"keep_inbox":false}},"reason":"user"});
+    assert_eq!(
+        call(Operation::Cancel, stale, &stop).await.unwrap_err()["code"],
+        "not_found"
+    );
+    assert_eq!(
+        call(Operation::Cancel, json!(id), &stop).await.unwrap()["target"],
+        json!(id)
+    );
+    stack.close().await;
+}
+
 async fn run_simulated_turn(
     kernel: &AgentKernel,
     executor_name: &str,

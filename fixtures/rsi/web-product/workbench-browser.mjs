@@ -359,9 +359,8 @@ export async function createWorkspaceSession(page, cwd, fork = null) {
 }
 
 export async function submitSessionPrompt(page, sessionId, text, delivery = 'steer') {
-  const { target } = await attachSession(page, sessionId);
-  const resp = await rsiApi(page, protocols.session, 'session', 'submit', 7, 'mutation', {
-    target,
+  const resp = await rsiApi(page, protocols.session, 'session', 'submit', 8, 'mutation', {
+    target:sessionId,
     input: {
       origin: 'user',
       delivery,
@@ -401,9 +400,8 @@ export async function isSessionSettled(page, sessionId) {
 }
 
 export async function cancelSession(page, sessionId, keepInbox = false) {
-  const { target } = await attachSession(page, sessionId);
-  return rsiApi(page, protocols.session, 'session', 'cancel', 4, 'mutation', {
-    target,
+  return rsiApi(page, protocols.session, 'session', 'cancel', 5, 'mutation', {
+    target:sessionId,
     input: {
       target: { kind: 'session', id: { keep_inbox: keepInbox } },
       reason: 'user',

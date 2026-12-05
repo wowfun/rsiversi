@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const HEADER_REPLY: usize = rsi_agent_session_protocol::MAXIMUM_SESSION_HEADER_BYTES;
 pub(crate) const ATTACH_NAME: &str = "attach";
+pub(crate) const SUBMIT_NAME: &str = "submit";
+pub(crate) const MESSAGE_STATUS_NAME: &str = "message-status";
+pub(crate) const CANCEL_NAME: &str = "cancel";
 pub(crate) const HISTORY_NAME: &str = "history";
 pub(crate) const CAPTURE_REFERENCE_NAME: &str = "reference-capture";
 pub(crate) const MODEL_REPLY: usize = 256 * 1024;
@@ -241,7 +244,7 @@ impl Operation {
                 64,
                 2 * 1024 * 1024,
             ),
-            Self::Submit => ("submit", Data, Mutation, 8 * 1024 * 1024, 16 * 1024),
+            Self::Submit => (SUBMIT_NAME, Data, Mutation, 8 * 1024 * 1024, 16 * 1024),
             Self::Commands => ("commands", Data, Read, 8192, 512 * 1024),
             Self::PrepareApplicationCommands => {
                 ("prepare-application-commands", Data, Mutation, 8192, 8192)
@@ -282,9 +285,9 @@ impl Operation {
             Self::Image => ("image", Data, Mutation, LARGE_REPLY, 16 * 1024),
             Self::MutateQueue => ("mutate-queue", Data, Mutation, 8 * 1024 * 1024, 8192),
             Self::QueueMutationStatus => ("queue-mutation-status", Control, Read, 8192, 8192),
-            Self::MessageStatus => ("message-status", Control, Read, 8192, 16 * 1024),
+            Self::MessageStatus => (MESSAGE_STATUS_NAME, Control, Read, 8192, 16 * 1024),
             Self::ReadMessage => ("read-message", Data, Read, 8192, OBSERVATION_REPLY),
-            Self::Cancel => ("cancel", Control, Mutation, 128 * 1024, 8192),
+            Self::Cancel => (CANCEL_NAME, Control, Mutation, 128 * 1024, 8192),
             Self::WaitIdle => ("wait-idle", Control, Read, 8192, 8192),
             Self::InheritedHistory => ("inherited-history", Data, Read, 8192, LARGE_REPLY),
             Self::History => (HISTORY_NAME, Data, Read, 8192, LARGE_REPLY),
@@ -370,15 +373,16 @@ impl Operation {
     #[allow(clippy::match_same_arms)]
     const fn version(self) -> u16 {
         match self {
-            Self::Cancel | Self::TerminalOutput => 4,
+            Self::Cancel => 5,
+            Self::TerminalOutput | Self::MessageStatus => 4,
             Self::Create => 12,
             Self::SurfaceObserve | Self::ModelObserve => 3,
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
             Self::History => 9,
-            Self::Submit | Self::ReadMessage => 7,
+            Self::Submit => 8,
+            Self::ReadMessage => 7,
             Self::ExecuteCommand
-            | Self::MessageStatus
             | Self::Terminal
             | Self::Jobs
             | Self::MutateQueue
@@ -460,13 +464,18 @@ pub(crate) struct History {
     pub before: Option<u64>,
     pub limit: usize,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
-pub(crate) enum HistoryAddress {
+pub(crate) enum SessionAddress {
     Latest(SessionId),
     Exact(Target),
 }
-pub(crate) type HistoryRequest = HandleRequest<History, HistoryAddress>;
+impl From<Target> for SessionAddress {
+    fn from(target: Target) -> Self {
+        Self::Exact(target)
+    }
+}
+pub(crate) type HistoryRequest = HandleRequest<History, SessionAddress>;
 #[derive(Serialize)]
 pub(crate) struct HistoryReply {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -699,7 +708,7 @@ mod setup_tests {
     #[test]
     fn session_stop_uses_the_extended_cancel_contract() {
         use rsi_agent_turn_protocol::CancelTarget;
-        assert_eq!(Operation::Cancel.spec().id.version(), 4);
+        assert_eq!(Operation::Cancel.spec().id.version(), 5);
         for operation in [
             Operation::Cancel,
             Operation::GoalControl,

@@ -238,12 +238,15 @@ Each conversation and each workspace's unsent conversation keeps its text
 and attachments in memory for the lifetime of the document. Switching away
 preserves the draft. A pending upload or submission still belongs to the
 conversation where it started. Its completion cannot select another session
-or insert files into the visible conversation. Creating a session binds its
-sidebar draft to the requested session and workspace. Its search path comes
+or insert files into the visible conversation. A failed first submission
+keeps its error and prompt in the originating workspace draft. Creating a
+session binds its sidebar draft to the requested session and workspace. Its search path comes
 from the returned Header even if the user has switched workspaces. A manual
 fork must match the requested source and Turn boundary before it can appear.
-Sending a first message carries
-the workspace draft into its new session. A published session keeps its
+Sending a first message carries the workspace draft into its new session.
+The composer submits to the newly created Session ID and opens history and
+subscriptions after acceptance. Stop can address the new session while its
+history is opening. A published session keeps its
 immutable Header binding across successful submissions. Draft promotion and
 uncertain submission outcomes reconcile with the Host. When a submission
 outcome is unknown, the composer queries the original message ID. A receipt
@@ -436,7 +439,7 @@ operations: credential writes wipe password inputs immediately before awaiting
 the Host. The panel keeps the latest three operation receipts in memory,
 newest first, separately from provider convergence diagnostics and the
 default model selection. The composer distinguishes persistent Session model
-selection (`session/select-model/1`) from single-Turn overrides (`session/submit/7`),
+selection (`session/select-model/1`) from single-Turn overrides (`session/submit/8`),
 populating reasoning-effort choices from `models/describe/1`.
 A model-selection reply updates the composer that requested it. Switching
 conversations preserves the new conversation's model, single-Turn override

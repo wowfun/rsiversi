@@ -754,7 +754,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::DraftSnapshot, 10),
         (Operation::SelectPreset, 10),
         (Operation::Inspect, 10),
-        (Operation::Submit, 7),
+        (Operation::Submit, 8),
         (Operation::Observe, 10),
         (Operation::History, 9),
         (Operation::InheritedHistory, 1),
@@ -763,7 +763,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::DiscardDraftInputs, 2),
         (Operation::MutateQueue, 3),
         (Operation::ModelObserve, 3),
-        (Operation::MessageStatus, 3),
+        (Operation::MessageStatus, 4),
     ];
     for (operation, version) in versions {
         let current = operation.spec();

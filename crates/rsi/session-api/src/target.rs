@@ -181,12 +181,15 @@ impl SessionTargetClient {
                     serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
                 request.session_id
             }
-            wire::HISTORY_NAME => {
-                let request: wire::HistoryRequest =
+            wire::HISTORY_NAME
+            | wire::SUBMIT_NAME
+            | wire::MESSAGE_STATUS_NAME
+            | wire::CANCEL_NAME => {
+                let request: wire::HandleRequest<serde::de::IgnoredAny, wire::SessionAddress> =
                     serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
                 match request.target {
-                    wire::HistoryAddress::Latest(session) => session,
-                    wire::HistoryAddress::Exact(target) => {
+                    wire::SessionAddress::Latest(session) => session,
+                    wire::SessionAddress::Exact(target) => {
                         target.validate().map_err(|_| invalid())?;
                         target.session_id
                     }

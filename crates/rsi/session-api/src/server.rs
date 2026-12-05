@@ -44,24 +44,26 @@ async fn attach_header(
         .map_err(|error| rsi_session_protocol::SessionError::Backend(error.to_string()))?;
     Ok((handle, header, key))
 }
-fn finite<I, O, F, Fut>(service: Arc<dyn SessionIngress>, call: F) -> Arc<dyn ApiHandler>
+fn finite<A, I, O, F, Fut>(service: Arc<dyn SessionIngress>, call: F) -> Arc<dyn ApiHandler>
 where
     I: DeserializeOwned + Send + 'static,
     O: Serialize + Send + 'static,
+    A: DeserializeOwned + Into<wire::SessionAddress> + Send + 'static,
     F: Fn(Arc<dyn SessionHandle>, I) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = rsi_session_protocol::Result<O>> + Send + 'static,
 {
-    json_handler(move |context, request: HandleRequest<I>| {
+    json_handler(move |context, request: HandleRequest<I, A>| {
         let service = service.scoped(context.origin);
         let call = call.clone();
         async move {
             let value = async {
-                let owner = handle(service.as_ref(), &request.target).await?;
+                let target = request.target.into();
+                let owner = match &target {
+                    wire::SessionAddress::Latest(id) => service.attach(id).await?,
+                    wire::SessionAddress::Exact(target) => handle(service.as_ref(), target).await?,
+                };
                 let body = call(owner, request.input).await?;
-                Ok(HandleReply {
-                    target: request.target,
-                    body,
-                })
+                Ok(HandleReply { target, body })
             }
             .await;
             domain(value)
@@ -219,7 +221,13 @@ fn register_root_operations(
 fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<dyn ApiHandler>)> {
     macro_rules! add {
         ($operation:ident, $call:expr) => {
-            (Operation::$operation, finite(service.clone(), $call))
+            add!($operation, Target, $call)
+        };
+        ($operation:ident, $address:ty, $call:expr) => {
+            (
+                Operation::$operation,
+                finite::<$address, _, _, _, _>(service.clone(), $call),
+            )
         };
     }
     vec![
@@ -426,9 +434,11 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
             CommandStatus,
             |owner, request_id: DomainRequestId| async move { owner.command_status(&request_id).await }
         ),
-        add!(Submit, |owner, request: SubmitInput| async move {
-            owner.submit(request).await
-        }),
+        add!(
+            Submit,
+            wire::SessionAddress,
+            |owner, request: SubmitInput| async move { owner.submit(request).await }
+        ),
         add!(Image, |owner, request: SubmitDirectImage| async move {
             owner.generate_image(request).await
         }),
@@ -447,9 +457,11 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
                 owner.queue_mutation_status(&operation).await
             }
         ),
-        add!(MessageStatus, |owner, message: MessageId| async move {
-            owner.message_status(&message).await
-        }),
+        add!(
+            MessageStatus,
+            wire::SessionAddress,
+            |owner, message: MessageId| async move { owner.message_status(&message).await }
+        ),
         add!(
             ReadMessage,
             |owner, request: wire::MessageRead| async move {
@@ -462,9 +474,13 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
                 })
             }
         ),
-        add!(Cancel, |owner, request: wire::Cancel| async move {
-            owner.cancel(request.target, request.reason).await
-        }),
+        add!(
+            Cancel,
+            wire::SessionAddress,
+            |owner, request: wire::Cancel| async move {
+                owner.cancel(request.target, request.reason).await
+            }
+        ),
         add!(
             WaitIdle,
             |owner, (): ()| async move { owner.wait_idle().await }
@@ -514,11 +530,11 @@ async fn read_history(
     request: wire::HistoryRequest,
 ) -> rsi_session_protocol::Result<wire::HistoryReply> {
     let (session, header, target, coordinates) = match request.target {
-        wire::HistoryAddress::Exact(target) => {
+        wire::SessionAddress::Exact(target) => {
             let (session, header) = bound_header(owner, &target).await?;
             (session, header, target, None)
         }
-        wire::HistoryAddress::Latest(session_id) => {
+        wire::SessionAddress::Latest(session_id) => {
             if request.input.before.is_some() {
                 return Err(rsi_session_protocol::SessionError::Invalid(
                     "history cursor requires a Session target".into(),

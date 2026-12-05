@@ -82,7 +82,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/49/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/50/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -122,7 +122,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const client = new MuxClient();
     await client.connect();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/49/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/50/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -606,6 +606,74 @@ test("confirmed submissions keep the observed durable header and reattach after 
   assert.equal(attachmentCount(), 1);
 });
 
+test("a new composer submits by ID before opening history and keeps its message visible until history arrives", async () => {
+  const calls = [];
+  const history = Promise.withResolvers();
+  const reading = Promise.withResolvers();
+  let id;
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    close() {},
+    callRaw(path) { calls.push(path); throw Error("Unexpected raw request"); },
+    async call(path, request) {
+      const op = path.split("/").at(-3);
+      calls.push(op);
+      if (op === "create") {
+        id = request.session_id;
+        return {creation:request, draft:{revision:0, header:{session_id:id, creation_cwd:"/ws"}}};
+      }
+      if (op === "submit") {
+        assert.equal(request.target, id);
+        return {target:id, body:{session_id:id, message_id:request.input.message_id}};
+      }
+      if (op === "history") {
+        assert.equal(request.target, id);
+        reading.resolve();
+        return history.promise;
+      }
+      if (op === "cancel") assert.equal(request.target, id);
+      return {body:null};
+    },
+  });
+  controller.store.setState(s => ({...s, activeWorkspaceId:"ws"}));
+  const draft = controller.store.getSnapshot().draft;
+  const sending = controller.submitPrompt("First message");
+  await reading.promise;
+  assert.deepEqual(calls, ["create", "submit", "history"]);
+  assert.equal(controller.store.getSnapshot().draft, draft);
+  assert.deepEqual(controller.store.getSnapshot().entries.map(row => row.text), ["First message"]);
+  await controller.cancelActiveTurn();
+  assert.equal(calls.at(-1), "cancel");
+  const echo = controller.store.getSnapshot().entries[0];
+  history.resolve({target:{session_id:id,header_key:"b".repeat(64)}, body:{durable_seq:0, facts:[]}});
+  assert.deepEqual(await sending, {});
+  assert.deepEqual(controller.store.getSnapshot().entries, [echo]);
+  controller.dispose();
+});
+
+test("a late create failure returns the first prompt and its error to the originating workspace", async () => {
+  const creation = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    call: async path => {
+      if (path.includes("/create/")) return creation.promise;
+      return {};
+    },
+  });
+  controller.refreshWorkspacePlugins = async () => {};
+  const workspaces = ["a","b"].map(id => ({id, name:id, path:"/"+id, location:{kind:"local"}}));
+  controller.store.setState(s => ({...s, workspaces}));
+  controller.selectWorkspace("a","blank");
+  const sending = controller.submitPrompt("For workspace A");
+  controller.selectWorkspace("b","blank");
+  creation.reject(Error("Workspace A unavailable"));
+  assert.deepEqual(await sending, {restoreText:"For workspace A"});
+  assert.equal(controller.store.getSnapshot().lastError, null);
+  controller.selectWorkspace("a","blank");
+  assert.equal(controller.store.getSnapshot().draft.text, "For workspace A");
+  assert.equal(controller.store.getSnapshot().lastError, "Workspace A unavailable");
+});
+
 test("a lost submit receipt recovers the accepted conversation in one history read", async () => {
   const key = "a".repeat(64);
   for (const kind of ["outcome_unknown", "domain"]) {
@@ -623,18 +691,20 @@ test("a lost submit receipt recovers the accepted conversation in one history re
         }
         if (path.includes("/message-status/")) {
           assert.equal(input, messageId);
+          assert.deepEqual(target, kind === "domain" ? {session_id:"session",header_key:key} : "session");
           return {target, body:{session_id:"session", message_id:messageId}};
         }
         if (path.includes("/history/")) {
           assert.equal(target, "session");
           return {target:{session_id:"session", header_key:key}, body:{
-            durable_seq:1, facts:[{seq:1, body:{type:"turn_accepted", text:"Accepted once"}}],
+            durable_seq:1, facts:[{seq:1, body:{type:"input_message_claimed",
+              source:{type:"human",message_id:messageId}, content:[{kind:"text",text:"Accepted once"}]}}],
           }};
         }
         return {body:null};
       },
     });
-    controller.store.setState(s => ({...s, activeSessionId:"session", activeHeaderKey:key}));
+    controller.store.setState(s => ({...s, activeSessionId:"session", activeHeaderKey:kind === "domain" ? key : null}));
     assert.deepEqual(await controller.submitPrompt("Accepted once"), {});
     assert.equal(calls.filter(path => path.includes("/attach/")).length, 0);
     assert.deepEqual(calls.filter(path => /\/(submit|message-status|history)\//.test(path))

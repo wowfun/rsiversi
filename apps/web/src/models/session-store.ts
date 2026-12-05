@@ -325,7 +325,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/49";
+export const SESSION_API = "rsi-session-api/50";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/8";
@@ -1320,18 +1320,23 @@ export class WorkbenchController {
       const draftItem: SessionSummaryItem = {sessionId, title:null, draftKind:"local", cwd,
         workspaceId:wsId, workspaceCoordinates:header.coordinates, attention:false};
       this.#localDrafts.set(sessionId, draftItem);
+      const draft = inherit && selection === this.#selectionSeq
+        ? this.#selectComposer(`session:${sessionId}`, inherit) : undefined;
+      if (draft) ++this.#selectionSeq;
+      if (preset && opening.draft.preset === preset) opening.draft.preset = null;
       this.store.setState(s => ({
         ...s,
         sessions: [draftItem, ...s.sessions.filter(i => i.sessionId !== sessionId)],
+        ...(draft && {activeSessionId:sessionId, activeSummary:draftItem, draft}),
       }));
-      if (preset && opening.draft.preset === preset) opening.draft.preset = null;
-      if (selection === this.#selectionSeq) await this.selectSession(sessionId, null, inherit);
+      if (!inherit && selection === this.#selectionSeq) await this.selectSession(sessionId);
       return sessionId;
     } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: sessionErrorMessage(err),
-      }));
+      const message = sessionErrorMessage(err);
+      if (inherit) inherit.error = message;
+      if (inherit ? this.store.getSnapshot().draft === inherit : selection === this.#selectionSeq) {
+        this.store.setState(s => ({...s, lastError:message}));
+      }
       return null;
     }
   }
@@ -1411,20 +1416,20 @@ export class WorkbenchController {
     if (changed) this.#watchWorkspacePlugins();
   }
 
-  selectSession(selection: string | ConversationLabel, headerKey: string | null = null, inherit?: ComposerDraft): Promise<void> {
+  selectSession(selection: string | ConversationLabel, headerKey: string | null = null): Promise<void> {
     const state = this.store.getSnapshot();
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
-    if (!inherit && sessionId === state.activeSessionId && (headerKey === null || headerKey === state.activeHeaderKey)
+    if (sessionId === state.activeSessionId && (headerKey === null || headerKey === state.activeHeaderKey)
       && this.mux.connected && this.#stopObservation) {
       if (typeof selection !== "string" && selection !== state.activeSummary) {
         this.store.setState(s => ({...s, activeSummary:selection}));
       }
       return Promise.resolve();
     }
-    return this.#attachSession(selection, headerKey, inherit);
+    return this.#attachSession(selection, headerKey);
   }
 
-  async #attachSession(selection: string | ConversationLabel, headerKey: string | null, inherit?: ComposerDraft): Promise<void> {
+  async #attachSession(selection: string | ConversationLabel, headerKey: string | null): Promise<void> {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
     this.#durableTurnRunning = false;
@@ -1443,7 +1448,9 @@ export class WorkbenchController {
 
     if (sessionId !== this.store.getSnapshot().activeSessionId) this.#attachedWorkspace = undefined;
     this.#syncWorkspaceForSession(sessionId);
-    const draft = this.#selectComposer(`session:${sessionId}`, inherit);
+    const draft = this.#selectComposer(`session:${sessionId}`);
+    const opening = this.store.getSnapshot();
+    const bindingPending = sessionId === opening.activeSessionId && !opening.activeHeaderKey && !headerKey;
 
     this.store.setState(s => ({
       ...s,
@@ -1454,13 +1461,13 @@ export class WorkbenchController {
         : selection,
       draft,
       lastError: draft.error,
-      activeSessionRunning: false,
+      activeSessionRunning: bindingPending && s.activeSessionRunning,
       activeHeaderKey: headerKey,
       sessionModelSelection: null,
       sessionModelUnavailableReason: null,
       sessionCommandRevision: null,
-      turnModelOverride: null,
-      entries: [],
+      turnModelOverride: bindingPending ? s.turnModelOverride : null,
+      entries: bindingPending ? s.entries : [],
       inheritedEntries: [], earlierHistoryBefore: null,
       loadingEarlierHistory: false,
       liveEntries: [],
@@ -1477,14 +1484,23 @@ export class WorkbenchController {
     try {
       page = await this.#readHistoryPage(sessionId, headerKey, null);
       if (seq !== this.#selectionSeq) return;
+      const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
       for (const fact of page.facts) {
         const sig = projectConversationFact(fact, reconciler, page.durableSeq, toolIntentsByEffect);
         if (sig.entry) entries.push(sig.entry);
+        if (pending?.length && sig.messageId) {
+          const index = pending.findIndex(row => row.id === `optimistic-${sig.messageId}`);
+          if (index >= 0) pending.splice(index, 1);
+        }
         if (sig.sawTurnAccepted) running = true;
         if (sig.sawTurnTerminal) {
           running = false;
           if (sig.turnId) this.#lastTerminalTurn = sig.turnId;
         }
+      }
+      if (pending?.length) {
+        entries.push(...pending);
+        running ||= this.store.getSnapshot().activeSessionRunning;
       }
     } catch (err) {
       if (seq === this.#selectionSeq) this.store.setState(s => ({
@@ -1899,12 +1915,6 @@ export class WorkbenchController {
       activeHeaderKey = current.activeHeaderKey;
     }
     const selected = () => this.store.getSnapshot().activeSessionId === activeSessionId;
-    if (!activeHeaderKey) {
-      activeHeaderKey = await this.resolveHeaderKey(activeSessionId);
-      if (activeHeaderKey && selected()) {
-        this.store.setState(s => ({ ...s, activeHeaderKey }));
-      }
-    }
 
     const retry = draft.retry;
     const sameMessage = retry && retry.text === text && retry.files.length === attachments.length &&
@@ -1941,12 +1951,12 @@ export class WorkbenchController {
 
     const target = activeHeaderKey
       ? { session_id: activeSessionId, header_key: activeHeaderKey }
-      : { session_id: activeSessionId };
+      : activeSessionId;
 
     const override = snap.turnModelOverride;
 
     try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/submit/7/mutation`, {
+      await this.mux.call(`/api/v2/${SESSION_API}/session/submit/8/mutation`, {
         target,
         input: {
           origin: "user",
@@ -1967,15 +1977,18 @@ export class WorkbenchController {
       if (override && this.store.getSnapshot().turnModelOverride === override) {
         this.store.setState(s => ({ ...s, turnModelOverride: null }));
       }
-      const updatedHeaderKey = snap.sessionCommandRevision?.kind === "durable"
-        ? activeHeaderKey
-        : await this.resolveHeaderKey(activeSessionId);
-      if (!selected()) return {};
-      if (updatedHeaderKey && updatedHeaderKey !== activeHeaderKey) {
-        await this.#attachSession(activeSessionId, updatedHeaderKey);
+      if (!activeHeaderKey) {
+        await this.#attachSession(activeSessionId, null);
       } else {
-        const effectiveKey = updatedHeaderKey ?? activeHeaderKey;
-        this.#ensureSurfacesSubscription(activeSessionId, effectiveKey, this.#selectionSeq);
+        const updatedHeaderKey = snap.sessionCommandRevision?.kind === "durable"
+          ? activeHeaderKey
+          : await this.resolveHeaderKey(activeSessionId);
+        if (!selected()) return {};
+        if (updatedHeaderKey && updatedHeaderKey !== activeHeaderKey) {
+          await this.#attachSession(activeSessionId, updatedHeaderKey);
+        } else {
+          this.#ensureSurfacesSubscription(activeSessionId, activeHeaderKey, this.#selectionSeq);
+        }
       }
       void this.refreshRecentSessions();
       return {};
@@ -1983,7 +1996,7 @@ export class WorkbenchController {
       if (err instanceof MuxCallError && (err.kind === "outcome_unknown" ||
         (err.kind === "domain" && (err.detail as {code?: string} | null)?.code === "message_outcome_unknown"))) {
         const status = await this.mux.call<{body: {session_id: string; message_id: string} | null}>(
-          `/api/v2/${SESSION_API}/session/message-status/3/read`, {target, input:messageId},
+          `/api/v2/${SESSION_API}/session/message-status/4/read`, {target, input:messageId},
         ).catch(() => null);
         if (status?.body?.message_id === messageId && status.body.session_id === activeSessionId) {
           draft.retry = null;
@@ -2004,6 +2017,7 @@ export class WorkbenchController {
           ...s, activeSessionRunning: false,
           entries: s.entries.filter(e => e.id !== optimisticId), lastError: draft.error,
         }));
+        if (!activeHeaderKey && this.mux.connected) await this.#attachSession(activeSessionId, null);
       }
       return { restoreText: text };
     }
@@ -2011,10 +2025,10 @@ export class WorkbenchController {
 
   async cancelActiveTurn(): Promise<void> {
     const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) return;
+    if (!activeSessionId) return;
     try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/cancel/4/mutation`, {
-        target: { session_id: activeSessionId, header_key: activeHeaderKey },
+      await this.mux.call(`/api/v2/${SESSION_API}/session/cancel/5/mutation`, {
+        target: activeHeaderKey ? {session_id:activeSessionId, header_key:activeHeaderKey} : activeSessionId,
         input: {
           target: { kind: "session", id: { keep_inbox: true } },
           reason: "user",
