@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
-import { startService } from '../web-product/service.mjs';
+import { startService, waitUntil } from '../web-product/service.mjs';
 import { chooseConversationAction, launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
@@ -37,22 +37,22 @@ async function openBrowser(ticket) {
   }
 }
 
-function editor() { return page.locator(native ? 'textarea[name="prompt"]' : '[contenteditable="true"]').first(); }
+function editor() { return page.locator(native ? 'textarea[name="prompt"]' : '[data-composer-input][contenteditable="true"]'); }
 function stop() {
   return native ? page.locator('[data-action="stop-turn"]') : page.getByRole('button',{name:'Stop generating',exact:true});
 }
 async function submit(text) {
-  await editor().fill(text);
+  const input = editor();
+  await input.fill(text);
   const send = native ? page.locator('[data-action="send-prompt"]') : page.getByRole('button',{name:'Send message',exact:true});
   if (!native && text === seed) {
-    // The first workspace can replace its blank editor while preparing the fixture.
-    try {
-      await send.click({timeout:3000});
-      return;
-    } catch (error) {
-      if (error.name !== 'TimeoutError' || (await editor().innerText()).trim() || provider.requests.length) throw error;
-      await editor().fill(text);
-    }
+    await waitUntil(async () => {
+      const draft = (await input.innerText()).trim();
+      if (draft === text) return send.isEnabled();
+      assert.equal(draft, '', 'reference changed the unsent seed');
+      await input.fill(text);
+      return false;
+    }, 'reference seed ready to send');
   }
   await send.click();
 }

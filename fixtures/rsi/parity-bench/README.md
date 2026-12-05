@@ -98,6 +98,9 @@ finding it by title, the first visible reply fragment, previewing a workspace
 text file during that reply, and final settlement. Each sample starts from
 a stopped product and a fresh browser process. One seeded conversation and
 one preview file are prepared outside the timed interval in isolated homes.
+Preparation fills the editable composer and sends the seed once. If the
+reference replaces its blank draft before Send becomes available, preparation
+restores the unsent text. The timed turn uses a single fill and send.
 Both local providers hold the same reply open until the preview shows the
 expected file contents. The runner records elapsed milestones, alternates
 product order across three pairs and checks the ratio of median total times
