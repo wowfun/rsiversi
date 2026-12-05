@@ -129,6 +129,9 @@ with nonempty visible text, no Tool calls, at most 32 KiB of text and a strictly
 smaller canonical view installs the summary. Reasoning is not summary content.
 Invalid or mismatched summaries are inert, including summaries whose transitive
 source is outside the exact fork selection. Raw Facts remain authoritative.
+Replay matches each selected range by its Session and Turn. Source list order
+does not affect eligibility. Every listed source must match its visible Fact
+interval and digest, including sources shared by several selections.
 
 Pressure uses the most recent finished Conversation's reported input tokens
 for the same ModelRef, at eighty percent of the input window remaining after

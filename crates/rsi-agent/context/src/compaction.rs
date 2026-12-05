@@ -1456,14 +1456,6 @@ impl ContextFold {
         if !selected {
             return false;
         }
-        if plan.selections.iter().any(|selection| {
-            !plan.sources.iter().any(|source| {
-                source.turn == selection.turn
-                    && state.sources.get(&selection_key(selection)) == Some(source)
-            })
-        }) {
-            return false;
-        }
         if plan.session != *self.header.session_id()
             && self
                 .header
@@ -1472,15 +1464,18 @@ impl ContextFold {
         {
             return false;
         }
-        let own_header = self.header.fingerprint().ok();
-        let header_matches = own_header.as_ref() == Some(&plan.header_fingerprint)
+        let header_matches = self
+            .header
+            .history_origin()
+            .is_some_and(|origin| origin.parent_header_fingerprint == plan.header_fingerprint)
             || self
                 .header
-                .history_origin()
-                .is_some_and(|origin| origin.parent_header_fingerprint == plan.header_fingerprint);
+                .fingerprint()
+                .is_ok_and(|digest| digest == plan.header_fingerprint);
         if !header_matches {
             return false;
         }
+        let mut source_turns = Vec::with_capacity(plan.sources.len());
         for source in &plan.sources {
             let visible = if &source.session == self.header.session_id() {
                 source.through_seq <= self.through_seq
@@ -1501,6 +1496,15 @@ impl ContextFold {
             {
                 return false;
             }
+            source_turns.push((&source.session, &source.turn));
+        }
+        source_turns.sort_unstable();
+        if plan.selections.iter().any(|selection| {
+            source_turns
+                .binary_search(&(&selection.session, &selection.turn))
+                .is_err()
+        }) {
+            return false;
         }
         self.semantic_messages_from(
             &projected,

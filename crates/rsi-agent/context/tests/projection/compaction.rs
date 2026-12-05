@@ -3252,15 +3252,40 @@ fn equal_turn_ids_keep_source_bindings_through_compaction_checkpoint_and_replay(
                 .any(|s| s.session == selection.session && s.turn == selection.turn)
         );
     }
-    let restored = child.restored(&child.checkpoint().unwrap()).unwrap();
+    let checkpoint = child.checkpoint().unwrap();
+    let restored = child.restored(&checkpoint).unwrap();
     assert_eq!(plan(&restored).plan, planned.plan);
+    let mut missing_parent = planned.plan.clone();
+    missing_parent
+        .sources
+        .retain(|s| s.session == *child_header.session_id());
+    let mut changed_digest = planned.plan.clone();
+    changed_digest.sources[0].facts_sha256[0] ^= 1;
+    for invalid in [missing_parent, changed_digest] {
+        let mut rejected = child.restored(&checkpoint).unwrap();
+        append(
+            &mut rejected,
+            &mut own.clone(),
+            model_bodies(
+                "shared",
+                "summary",
+                ModelPurpose::ContextCompaction(Box::new(invalid)),
+                "Both sources summarized.",
+                None,
+                FinishReason::Stop,
+            ),
+        );
+        assert!(!rejected.summary_installed(&EffectId::new("summary").unwrap()));
+    }
+    let mut reversed = planned.plan;
+    reversed.sources.reverse();
     append(
         &mut child,
         &mut own,
         model_bodies(
             "shared",
             "summary",
-            ModelPurpose::ContextCompaction(Box::new(planned.plan)),
+            ModelPurpose::ContextCompaction(Box::new(reversed)),
             "Both sources summarized.",
             None,
             FinishReason::Stop,
