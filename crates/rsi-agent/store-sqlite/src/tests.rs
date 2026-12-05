@@ -1,5 +1,18 @@
 use super::*;
 
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+#[cfg(any(unix, windows))]
+fn trace_readers(
+    store: &SqliteStore,
+    mask: TraceEventCodes,
+    trace: Option<fn(TraceEvent<'_>)>,
+) {
+    for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
+        connection.trace_v2(mask, trace).unwrap();
+    }
+}
+
 impl SqliteStore {
     fn test_catalog(&self) -> &DatabaseConnections {
         self.inner.database().expect("fixture catalog")
@@ -722,7 +735,7 @@ async fn online_validation_sql_work() {
             }
             drop(store);
             let store = SqliteStore::open(root.path()).unwrap();
-            selection_work::trace_readers(
+            trace_readers(
                 &store,
                 TraceEventCodes::SQLITE_TRACE_PROFILE,
                 Some(count),

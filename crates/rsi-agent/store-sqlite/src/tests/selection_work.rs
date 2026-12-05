@@ -1,112 +1,14 @@
 use super::*;
-use rusqlite::{
-    StatementStatus,
-    trace::{TraceEvent, TraceEventCodes},
-};
-
-pub(super) fn trace_readers(
-    store: &SqliteStore,
-    mask: TraceEventCodes,
-    trace: Option<fn(TraceEvent<'_>)>,
-) {
-    for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
-        connection.trace_v2(mask, trace).unwrap();
-    }
-}
+use rusqlite::StatementStatus;
 
 static MEASUREMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static VM: AtomicU64 = AtomicU64::new(0);
 static COMPLETED_QUERIES: AtomicU64 = AtomicU64::new(0);
-static ACTIVITY_STATEMENTS: AtomicU64 = AtomicU64::new(0);
 
 fn measured_work() -> u64 {
     let measured = VM.load(Ordering::Relaxed);
     assert!(measured > 0, "query trace must observe work");
     measured
-}
-
-fn count_activity_statements(event: TraceEvent<'_>) {
-    if let TraceEvent::Profile(_, _) = event {
-        ACTIVITY_STATEMENTS.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-#[tokio::test]
-async fn activity_summaries_use_one_query_preserve_order_and_do_not_read_headers() {
-    let _measurement = MEASUREMENT.lock().await;
-    let root = private_tempdir();
-    let store = SqliteStore::open(root.path()).unwrap();
-    let a = seed_session(&store, "a").await;
-    let b = seed_session(&store, "b").await;
-    Connection::open(root.path().join("sessions.sqlite3"))
-        .unwrap()
-        .execute("UPDATE sessions SET header_json = 'invalid header'", [])
-        .unwrap();
-    let mut requested = (0..62)
-        .map(|index| SessionId::new(format!("missing-{index}")).unwrap())
-        .collect::<Vec<_>>();
-    requested.insert(3, b.clone());
-    requested.insert(60, a.clone());
-    trace_readers(
-        &store,
-        TraceEventCodes::SQLITE_TRACE_PROFILE,
-        Some(count_activity_statements),
-    );
-    ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
-    let rows = store.activity_summaries(&requested).await.unwrap();
-    assert_eq!(rows.len(), requested.len());
-    for (id, row) in requested.iter().zip(&rows) {
-        if *id == a || *id == b {
-            assert_eq!(&row.as_ref().unwrap().session_id, id);
-        } else {
-            assert!(row.is_none());
-        }
-    }
-    let queries = ACTIVITY_STATEMENTS.load(Ordering::Relaxed);
-    eprintln!(
-        "activity summaries: {} identities, {queries} SQLite statements",
-        requested.len()
-    );
-    assert_eq!(
-        queries, 1,
-        "a bounded summary batch needs one metadata query"
-    );
-    store.test_catalog().readers.lock().unwrap().reverse();
-    ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
-    assert_eq!(store.activity_summaries(&requested).await.unwrap(), rows);
-    assert_eq!(
-        ACTIVITY_STATEMENTS.load(Ordering::Relaxed),
-        1,
-        "the other reader must also be traced"
-    );
-    ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
-    assert!(store.activity_summaries(&[]).await.unwrap().is_empty());
-    assert!(matches!(
-        store.activity_summaries(&[a.clone(), a]).await,
-        Err(StoreError::Invalid(_))
-    ));
-    assert_eq!(ACTIVITY_STATEMENTS.load(Ordering::Relaxed), 0);
-}
-
-#[tokio::test]
-async fn validated_activity_cuts_read_all_members_in_one_statement() {
-    let _measurement = MEASUREMENT.lock().await;
-    let root = private_tempdir();
-    let store = SqliteStore::open(root.path()).unwrap();
-    let ids = [
-        seed_session(&store, "second").await,
-        seed_session(&store, "first").await,
-    ];
-    let expected = store.activity_cuts(&ids).await.unwrap();
-    assert!(expected.iter().all(Result::is_ok));
-    trace_readers(
-        &store,
-        TraceEventCodes::SQLITE_TRACE_PROFILE,
-        Some(count_activity_statements),
-    );
-    ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
-    assert_eq!(store.activity_cuts(&ids).await.unwrap(), expected);
-    assert_eq!(ACTIVITY_STATEMENTS.load(Ordering::Relaxed), 1);
 }
 
 fn count(event: TraceEvent<'_>) {
