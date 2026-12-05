@@ -109,3 +109,11 @@ Both local providers hold the same reply open until the preview shows the
 expected file contents. The runner records elapsed milestones, alternates
 product order across three pairs and checks the ratio of median total times
 against 50. Operating-system file caches are shared across runs.
+
+Use `--browser-operations` with the same release inputs to count calls made
+in the top-level workbench document during that workflow. Each milestone
+reports its own interval. The first interval covers the final authenticated
+document from initialization. A launcher document replaced during navigation,
+workers, frames and Host processes are outside these counters. The report
+keeps individual platform API counts and records unavailable APIs as null.
+These instrumented runs have no elapsed-time acceptance result.

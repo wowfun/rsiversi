@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { startService, waitUntil } from '../web-product/service.mjs';
 import { chooseConversationAction, launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
+import { instrumentBrowserOperations } from './browser-operations.mjs';
 import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -17,12 +18,18 @@ const prompt = 'UI Goal hold for workspace preview';
 const file = 'workflow-preview.txt';
 const contents = 'Paired workflow preview text.\n';
 const times = {};
+const operations = process.argv.includes('--browser-operations') ? {} : null;
+let probe;
 let service, provider, shell, browser, page, session, workspace, started;
 let phase = 'preparation';
 
 async function openBrowser(ticket) {
   browser = await chromium.launch(launchBrowserOptions());
   page = await browser.newPage({ locale: 'en', viewport: {width:1440,height:900}, ignoreHTTPSErrors:true });
+  if (operations && phase === 'auth') {
+    await page.addInitScript(instrumentBrowserOperations);
+    probe = await page.context().newCDPSession(page);
+  }
   await page.goto(ticket, {waitUntil:'domcontentloaded'}).catch(e => { throw Error('Workbench navigation failed (' + e.name + ')'); });
   if (native) {
     await waitForWorkbench(page);
@@ -56,7 +63,17 @@ async function submit(text) {
   }
   await send.click();
 }
-const mark = stage => { times[stage] = performance.now() - started; };
+async function mark(stage) {
+  if (!operations) {
+    times[stage] = performance.now() - started;
+  } else if (probe) {
+    const {result, exceptionDetails} = await probe.send('Runtime.evaluate', {
+      expression: 'window.__rsiBenchmarkReadCalls()', returnByValue:true,
+    });
+    assert(!exceptionDetails && result.value, 'browser operation counters must be available');
+    operations[stage] = result.value;
+  }
+}
 const launchReference = () => launchShell({ product, home, reference,
   environment: {DEEPSEEK_API_KEY:'isolated-fixture-secret', DEEPSEEK_BASE_URL:provider.origin} });
 
@@ -118,15 +135,15 @@ try {
     started = shell.started;
     ticket = await shell.ticket;
   }
-  mark('launch_link');
+  await mark('launch_link');
   phase = 'auth';
   await openBrowser(ticket);
-  mark('authenticated_workbench');
+  await mark('authenticated_workbench');
   const row = page.locator('['+attribute+'='+JSON.stringify(session)+']');
   phase = 'open';
   await row.click();
   await page.getByText(savedAnswer,{exact:true}).last().waitFor();
-  mark('opened');
+  await mark('opened');
   phase = 'search';
   await editor().focus();
   await page.keyboard.press('Control+Alt+k');
@@ -136,12 +153,12 @@ try {
     : page.getByRole('treeitem').filter({hasText:seed});
   await result.click();
   await page.getByText(savedAnswer,{exact:true}).last().waitFor();
-  mark('searched');
+  await mark('searched');
   phase = 'stream';
   await submit(prompt);
   await page.getByText('Waiting for fixture release.',{exact:true}).last().waitFor();
   assert(await stop().isVisible(), 'preview must start during a running reply');
-  mark('streamed');
+  await mark('streamed');
   phase = 'preview';
   if (native) {
     await chooseConversationAction(page, '[data-dock-tab="files"]');
@@ -155,16 +172,18 @@ try {
     await page.getByText(file,{exact:true}).first().click();
     await page.getByText(contents.trim(),{exact:true}).last().waitFor();
   }
-  mark('previewed');
+  await mark('previewed');
   phase = 'settle';
   provider.release(prompt);
   await page.getByText(/Fixture released the model stream\./).last().waitFor();
   await stop().waitFor({state:'hidden'});
-  mark('settled');
+  await mark('settled');
   if (process.argv.includes('--screenshots')) await page.screenshot({path:join(report,'preview.png')});
   const requests = provider.requests.slice(seedRequests).map(promptOf);
   assert.deepEqual(requests, [prompt], 'only the submitted turn should request a model during the measured workflow');
-  await writeFile(join(report,'result.json'),JSON.stringify({product,browser:browser.version(),times,seedRequests,requests:requests.length},null,2));
+  await writeFile(join(report,'result.json'),JSON.stringify({
+    product,browser:browser.version(),...(operations ? {operations} : {times}),seedRequests,requests:requests.length,
+  },null,2));
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({path:join(report,'failure.png'),timeout:5000}).catch(()=>{});
   throw Error(product+' workflow failed during '+phase,{cause:error});

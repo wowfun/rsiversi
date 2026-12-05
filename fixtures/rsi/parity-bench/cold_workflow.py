@@ -9,7 +9,7 @@ import tempfile
 from process_family import prepare_home
 
 
-def benchmark(directory, reference, binary, assets, screenshots):
+def benchmark(directory, reference, binary, assets, screenshots, *, browser_operations=False):
     runs = {"native": [], "reference": []}
     with tempfile.TemporaryDirectory(prefix="rsi-cold-workflow-") as temporary:
         root = Path(temporary)
@@ -26,12 +26,16 @@ def benchmark(directory, reference, binary, assets, screenshots):
                         str(reference), str(binary), str(assets), str(report)]
                 if screenshots:
                     args.append("--screenshots")
+                if browser_operations:
+                    args.append("--browser-operations")
                 subprocess.run(args, check=True)
                 runs[product].append(json.loads((report / "result.json").read_text(encoding="utf-8")))
 
     versions = {run["browser"] for samples in runs.values() for run in samples}
     if len(versions) != 1:
         raise ValueError("Cold workflow used different browser versions")
+    if browser_operations:
+        return {"workload": "browser_operations", "platform": sys.platform, "runs": runs}
     medians = {product: median(run["times"]["settled"] for run in samples)
                for product, samples in runs.items()}
     ratio = medians["reference"] / medians["native"]

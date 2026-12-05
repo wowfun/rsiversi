@@ -20,6 +20,7 @@ def main():
     workloads.add_argument("--conversation-open", action="store_true", help="measure opening a saved 240-turn conversation")
     workloads.add_argument("--trajectory-switch", action="store_true", help="measure switching from Chat to Trajectory in a 240-turn conversation")
     workloads.add_argument("--cold-workflow", action="store_true", help="measure cold launch through preview during a streamed turn")
+    workloads.add_argument("--browser-operations", action="store_true", help="count browser API calls during the paired workflow")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--screenshots", type=Path, help="retain browser captures for the selected workload")
@@ -32,8 +33,8 @@ def main():
     ).strip()
     if revision != "841f76d3c51966375ebed9b25512ebce4ac02079":
         parser.error(f"unexpected reference revision {revision}")
-    if args.shell or args.session_storage or args.shell_visual or args.conversation_open or args.trajectory_switch or args.cold_workflow:
-        if args.cold_workflow:
+    if args.shell or args.session_storage or args.shell_visual or args.conversation_open or args.trajectory_switch or args.cold_workflow or args.browser_operations:
+        if args.cold_workflow or args.browser_operations:
             from cold_workflow import benchmark
         elif args.shell:
             from process_family import benchmark
@@ -44,6 +45,8 @@ def main():
         if not args.binary or not args.assets:
             parser.error("this workload requires --binary and --assets from the same checkout")
         options = {}
+        if args.browser_operations:
+            options["browser_operations"] = True
         if args.shell_visual:
             options["surface"] = args.shell_visual
         if args.conversation_open or args.trajectory_switch:
@@ -68,7 +71,7 @@ def main():
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report, encoding="utf-8")
     sys.stdout.write(report)
-    return 0 if result["passed"] else 1
+    return 0 if args.browser_operations or result["passed"] else 1
 
 
 if __name__ == "__main__":
