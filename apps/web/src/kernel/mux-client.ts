@@ -37,6 +37,9 @@ export interface DecodedMuxFrame {
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const emptyPayload = new Uint8Array(0);
+const creditBatch = Math.floor(MUX_STREAM_INITIAL_CREDITS / 2);
+const creditHeader = encodeJsonPayload({ credits: creditBatch });
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -181,8 +184,8 @@ export function randomHex(byteCount = 16): string {
 export function encodeMuxFrame(
   kind: MuxFrameKindByte,
   muxId: number,
-  jsonBytes: Uint8Array,
-  binaryBytes: Uint8Array = new Uint8Array(0),
+  jsonBytes: Uint8Array = emptyPayload,
+  binaryBytes: Uint8Array = emptyPayload,
 ): Uint8Array<ArrayBuffer> {
   if (!Number.isInteger(muxId) || muxId <= 0 || muxId > 0xffff_ffff) {
     throw new RangeError(`Invalid muxId: ${muxId}`);
@@ -458,16 +461,11 @@ export class MuxClient {
   #replenishStreamCredit(muxId: number, stream: ActiveStream): void {
     if (stream.closed) return;
     stream.deliveredSinceReplenish += 1;
-    if (stream.deliveredSinceReplenish >= Math.floor(MUX_STREAM_INITIAL_CREDITS / 2)) {
-      const credits = stream.deliveredSinceReplenish;
+    if (stream.deliveredSinceReplenish === creditBatch) {
       stream.deliveredSinceReplenish = 0;
-      this.#sendRaw(
-        encodeMuxFrame(
-          MuxFrameKind.GrantCredit,
-          muxId,
-          encodeJsonPayload({ credits }),
-        ),
-      );
+      if (this.#streams.get(muxId) === stream) {
+        this.#sendRaw(encodeMuxFrame(MuxFrameKind.GrantCredit, muxId, creditHeader));
+      }
     }
   }
 
@@ -475,7 +473,7 @@ export class MuxClient {
     if (stream.closed) return;
     stream.closed = true;
     if (this.#streams.delete(muxId)) {
-      this.#sendRaw(encodeMuxFrame(MuxFrameKind.CloseStream, muxId, new Uint8Array(0)));
+      this.#sendRaw(encodeMuxFrame(MuxFrameKind.CloseStream, muxId));
     }
     stream.handlers.onError?.(
       err instanceof MuxCallError
@@ -701,7 +699,7 @@ export class MuxClient {
       if (signal) {
         const abort = () => {
           this.#pending.delete(muxId);
-          this.#sendRaw(encodeMuxFrame(MuxFrameKind.AbortPending, muxId, new Uint8Array(0)));
+          this.#sendRaw(encodeMuxFrame(MuxFrameKind.AbortPending, muxId));
           reject(new MuxCallError("api", "Call aborted"));
         };
         signal.addEventListener("abort", abort, { once: true });
@@ -749,7 +747,7 @@ export class MuxClient {
     return () => {
       entry.closed = true;
       if (this.#streams.delete(muxId)) {
-        this.#sendRaw(encodeMuxFrame(MuxFrameKind.CloseStream, muxId, new Uint8Array(0)));
+        this.#sendRaw(encodeMuxFrame(MuxFrameKind.CloseStream, muxId));
       }
     };
   }

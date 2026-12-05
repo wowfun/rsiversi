@@ -446,18 +446,14 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     await client.connect();
 
     const trace = [];
-    const resolvers = [];
+    let sink = Promise.withResolvers();
     let streamEnded = false;
 
     client.subscribe("/api/v2/rsi-session-api/48/session/export/1/stream", {}, {
-      onItem: item => {
+      onItem: async item => {
         trace.push(`start:${item.seq}`);
-        return new Promise(resolve => {
-          resolvers.push(() => {
-            trace.push(`done:${item.seq}`);
-            resolve();
-          });
-        });
+        if (item.seq === 1 || item.seq === 5) await sink.promise;
+        trace.push(`done:${item.seq}`);
       },
       onEnd: () => {
         trace.push("end");
@@ -465,17 +461,12 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
       },
     });
 
-    // Push 4 StreamItem frames + StreamEnd synchronously while item 1 is still awaiting sink write!
-    for (let seq = 1; seq <= 4; seq += 1) {
-      const f = encodeMuxFrame(MuxFrameKind.StreamItem, 1, encodeJsonPayload({ seq }));
+    function deliver(kind, payload) {
       const ev = new Event("message");
-      Object.defineProperty(ev, "data", { value: f.buffer });
+      Object.defineProperty(ev, "data", { value: encodeMuxFrame(kind, 1, payload).buffer });
       serverSocket.dispatchEvent(ev);
     }
-    const endFrame = encodeMuxFrame(MuxFrameKind.StreamEnd, 1, new Uint8Array(0));
-    const endEv = new Event("message");
-    Object.defineProperty(endEv, "data", { value: endFrame.buffer });
-    serverSocket.dispatchEvent(endEv);
+    for (let seq = 1; seq <= 4; seq++) deliver(MuxFrameKind.StreamItem, encodeJsonPayload({ seq }));
 
     assert.deepEqual(trace, ["start:1"], "item 2 must not start before item 1 resolves");
     assert.equal(
@@ -485,26 +476,21 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     );
     assert.equal(streamEnded, false);
 
-    while (resolvers.length > 0) {
-      const next = resolvers.shift();
-      next();
-      await new Promise(r => setTimeout(r, 5));
-    }
+    sink.resolve();
+    await new Promise(setImmediate);
+    const creditFrames = () => sentFrames.filter(f => f.kind === MuxFrameKind.GrantCredit);
+    assert.equal(creditFrames().length, 1);
+    assert.deepEqual(decodeJsonPayload(creditFrames()[0].jsonBytes), { credits: 4 });
 
-    assert.deepEqual(trace, [
-      "start:1",
-      "done:1",
-      "start:2",
-      "done:2",
-      "start:3",
-      "done:3",
-      "start:4",
-      "done:4",
-      "end",
-    ]);
-    const creditFrames = sentFrames.filter(f => f.kind === MuxFrameKind.GrantCredit);
-    assert.equal(creditFrames.length, 1);
-    assert.deepEqual(decodeJsonPayload(creditFrames[0].jsonBytes), { credits: 4 });
+    sink = Promise.withResolvers();
+    for (let seq = 5; seq <= 8; seq++) deliver(MuxFrameKind.StreamItem, encodeJsonPayload({ seq }));
+    deliver(MuxFrameKind.StreamEnd, new Uint8Array(0));
+    assert.equal(streamEnded, false);
+    sink.resolve();
+    await new Promise(setImmediate);
+    const ordered = Array.from({length:8}, (_, i) => [`start:${i+1}`, `done:${i+1}`]).flat();
+    assert.deepEqual(trace, [...ordered, "end"]);
+    assert.equal(creditFrames().length, 1, "a retired stream cannot consume another credit grant");
     assert.equal(streamEnded, true);
     client.close();
   } finally {

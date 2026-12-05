@@ -40,7 +40,9 @@ multiplexed binary WebSocket frames (`/api/v2/mux`). HTTP calls refresh
 `x-rsi-host-epoch` and retry once only on pre-admission `409 epoch_stale`,
 surfacing `500 outcome_unknown` without replaying mutations. Binary `/api/v2/mux`
 subscriptions execute synchronous handlers inline and defer `GrantCredit`
-replenishment across asynchronous item promises for end-to-end backpressure.
+replenishment until their asynchronous sinks finish each four-item batch.
+Receiving a terminal frame stops credit grants while previously received
+items finish in order.
 
 Live model pages and settled prefixes share the [compact event format](../../../crates/rsi-agent/session-protocol/README.md).
 The renderer appends UTF-8 text, reasoning and tool arguments to their indexed
