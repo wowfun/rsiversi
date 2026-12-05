@@ -23,6 +23,13 @@ time to select the newest comparison. Pending captures are visible after their
 baseline is available. Its summaries reply has no continuation. The paged list
 remains ordered by opaque interval ID.
 
+Summary field limits keep a full 32-entry page within the wire limit. A diff
+page fits even when every text byte needs JSON escaping. Changed-file pages
+have variable-length names, including both names of a rename. The owner packs
+up to 64 rows with at most 240 KiB of compact row bodies. The reader accepts
+up to 256 KiB for the complete file reply. Only file pages whose path lengths
+could exceed the limit need an exact size measurement.
+
 Clients parse paged Unified Diff text with `StreamingDiffParser`, retaining only
 the expected byte cursor, active hunk coordinates and at most one incomplete line
 buffer capped at 256 KiB across 64 KiB pages. A single line exceeding 256 KiB

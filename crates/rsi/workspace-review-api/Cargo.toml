@@ -12,6 +12,8 @@ rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-conversation = { path = "../conversation" }
 rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }
 serde.workspace = true
+
+[dev-dependencies]
 serde_json.workspace = true
 [lints]
 workspace = true

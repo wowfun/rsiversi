@@ -5,7 +5,7 @@
 use rsi_agent_session_protocol::TurnId;
 use rsi_api_protocol::{
     ApiClient, ApiError, OperationAccess, OperationClass, OperationEffect, OperationId,
-    OperationSpec, RequestEncoding, Result, call_json,
+    OperationSpec, RequestEncoding, Result, call_json, measure_json,
 };
 pub use rsi_conversation::ConversationIdentity;
 use rsi_workspace_protocol::WorkspaceKey;
@@ -135,7 +135,6 @@ impl Summary {
                 .any(|pair| pair[0].kind >= pair[1].kind)
             || (self.phase == Phase::Complete && !self.omissions.is_empty())
             || (self.phase == Phase::Pending) != self.finished_ms.is_none()
-            || serde_json::to_vec(self).map_err(invalid)?.len() > 256 * 1024
         {
             return Err(invalid("invalid interval summary"));
         }
@@ -164,6 +163,34 @@ impl FileChange {
         }
         Ok(())
     }
+}
+
+const FILE_PAGE_ROWS: usize = 64;
+const FILE_PAGE_BODY_BYTES: usize = 240 * 1024;
+
+fn file_rows_fit(files: &[FileChange]) -> bool {
+    // A row has less than 128 bytes of keys, punctuation and u64 digits.
+    // JSON escapes one input byte into at most six output bytes.
+    let names: usize = files
+        .iter()
+        .map(|file| file.path.len() + file.previous_path.as_ref().map_or(0, String::len))
+        .sum();
+    files.len() * 128 + names * 6 <= FILE_PAGE_BODY_BYTES
+}
+
+/// Returns the next wire page of the owner's validated, sorted changed files.
+pub fn changed_file_page(files: &[FileChange]) -> Result<&[FileChange]> {
+    let page = &files[..files.len().min(FILE_PAGE_ROWS)];
+    if !file_rows_fit(page) {
+        let mut bytes = 0;
+        for (index, file) in page.iter().enumerate() {
+            bytes += measure_json(file, FILE_PAGE_BODY_BYTES)?;
+            if bytes > FILE_PAGE_BODY_BYTES {
+                return Ok(&page[..index]);
+            }
+        }
+    }
+    Ok(page)
 }
 /// Explicit finite read request.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -367,7 +394,7 @@ impl Client {
         Ok(reply)
     }
 }
-/// Validates owner or remote response before it enters a UI.
+/// Validates the reply to an admitted request before it enters a UI.
 pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
     match (request, reply) {
         (
@@ -410,18 +437,20 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
         ) => {
             if id != actual
                 || offset != first
-                || files.len() > 64
+                || files.len() > FILE_PAGE_ROWS
                 || offset
                     .checked_add(files.len())
                     .is_none_or(|end| end > 20_000)
                 || files.windows(2).any(|pair| pair[0].path >= pair[1].path)
                 || (*has_more && files.is_empty())
-                || serde_json::to_vec(reply).map_err(invalid)?.len() > 256 * 1024
             {
                 return Err(invalid("invalid changed-file page"));
             }
             for file in files {
                 file.validate()?;
+            }
+            if !file_rows_fit(files) {
+                measure_json(reply, 256 * 1024)?;
             }
         }
         (
@@ -454,9 +483,6 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
             if id == actual => {}
         _ => return Err(invalid("review reply variant mismatch")),
     }
-    if serde_json::to_vec(reply).map_err(invalid)?.len() > 1024 * 1024 {
-        return Err(invalid("review reply exceeds limit"));
-    }
     Ok(())
 }
 
@@ -474,6 +500,129 @@ mod tests {
             conversation: ConversationIdentity::Native(
                 rsi_agent_session_protocol::SessionId::new("source").unwrap(),
             ),
+        }
+    }
+    #[test]
+    fn summary_and_diff_field_limits_fit_the_reply_envelope() {
+        use OmissionKind as K;
+        let scope = Scope {
+            conversation: ConversationIdentity::Native(
+                rsi_agent_session_protocol::SessionId::new("s".repeat(256)).unwrap(),
+            ),
+            ..scope()
+        };
+        let max = u64::MAX.to_string();
+        let summary = Summary {
+            id: "a".repeat(32),
+            scope: scope.clone(),
+            turn: Some(TurnId::new("t".repeat(256)).unwrap()),
+            execution: max.clone(),
+            accepted_seq: max.clone(),
+            live_seq: max.clone(),
+            started_ms: max.clone(),
+            finished_ms: Some(max),
+            phase: Phase::Partial,
+            changed_files: 20_000,
+            added_lines: u64::MAX,
+            removed_lines: u64::MAX,
+            omissions: [
+                K::NonGit,
+                K::RecoveredWithoutBaseline,
+                K::Deadline,
+                K::Capacity,
+                K::Limit,
+                K::Unreadable,
+                K::Binary,
+                K::Git,
+                K::Unsettled,
+                K::MissingBaseline,
+            ]
+            .map(|kind| Omission {
+                kind,
+                count: u32::MAX,
+            })
+            .into(),
+        };
+        summary.validate().unwrap();
+        assert!(serde_json::to_vec(&summary).unwrap().len() < 2048);
+        let items = (0..32)
+            .map(|id| Summary {
+                id: format!("{id:032x}"),
+                ..summary.clone()
+            })
+            .collect();
+        let reply = Reply::Summaries {
+            items,
+            next: Some(format!("{:032x}", 31)),
+        };
+        validate_reply(
+            &Request::List {
+                scope: scope.clone(),
+                after: None,
+            },
+            &reply,
+        )
+        .unwrap();
+        assert!(serde_json::to_vec(&reply).unwrap().len() < 900 * 1024);
+
+        let path = "\u{1}".repeat(4096);
+        let request = Request::Diff {
+            scope,
+            id: summary.id.clone(),
+            path: path.clone(),
+            offset: 0,
+        };
+        let reply = Reply::Diff {
+            id: summary.id,
+            path,
+            offset: 0,
+            next_offset: 65536,
+            has_more: true,
+            text: "\u{1}".repeat(65536),
+        };
+        request.validate().unwrap();
+        validate_reply(&request, &reply).unwrap();
+        assert!(serde_json::to_vec(&reply).unwrap().len() < 1024 * 1024);
+    }
+
+    #[test]
+    fn file_pages_keep_long_plain_names_and_bound_json_escapes() {
+        let id = "b".repeat(32);
+        let request = Request::Files {
+            scope: scope(),
+            id: id.clone(),
+            offset: 0,
+        };
+        let reply = |files: &[FileChange]| Reply::Files {
+            id: id.clone(),
+            offset: 0,
+            files: files.to_vec(),
+            has_more: true,
+        };
+        for (char, count) in [('x', 900), ('\u{1}', 4000)] {
+            let suffix = char.to_string().repeat(count);
+            let files: Vec<_> = (0..65)
+                .map(|i| FileChange {
+                    path: format!("{i:02}{suffix}"),
+                    previous_path: Some(suffix.clone()),
+                    added: u64::MAX,
+                    removed: u64::MAX,
+                })
+                .collect();
+            let page = changed_file_page(&files).unwrap();
+            validate_reply(&request, &reply(page)).unwrap();
+            if char == 'x' {
+                assert_eq!(page.len(), 64);
+            } else {
+                let sum = |rows: &[FileChange]| {
+                    rows.iter()
+                        .map(|row| serde_json::to_vec(row).unwrap().len())
+                        .sum::<usize>()
+                };
+                assert!(sum(page) <= FILE_PAGE_BODY_BYTES);
+                assert!(sum(&files[..=page.len()]) > FILE_PAGE_BODY_BYTES);
+                assert!(validate_reply(&request, &reply(&files[..64])).is_err());
+            }
         }
     }
     #[test]

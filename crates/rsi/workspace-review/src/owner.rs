@@ -240,7 +240,9 @@ impl WorkspaceReview {
             }
             match request {
                 Request::Latest { scope } => return Ok(state.latest(&scope)),
-                Request::List { scope, after } => return state.summaries(&scope, after.as_deref()),
+                Request::List { scope, after } => {
+                    return Ok(state.summaries(&scope, after.as_deref()));
+                }
                 Request::Files { id, scope, offset } => {
                     let Some(changes) = state.changes(&scope, &id)? else {
                         return Ok(Reply::Expired { id });
@@ -324,9 +326,8 @@ impl State {
         }
     }
 
-    fn summaries(&self, scope: &Scope, after: Option<&str>) -> Result<Reply> {
+    fn summaries(&self, scope: &Scope, after: Option<&str>) -> Reply {
         let mut items = Vec::new();
-        let mut bytes = 0;
         let mut more = false;
         for (id, entry) in &self.entries {
             if entry.status == EntryStatus::Baseline
@@ -335,12 +336,10 @@ impl State {
             {
                 continue;
             }
-            let length = serde_json::to_vec(&entry.summary).map_err(invalid)?.len();
-            if items.len() >= 32 || bytes + length > 900 * 1024 {
+            if items.len() == 32 {
                 more = true;
                 break;
             }
-            bytes += length;
             items.push(entry.summary.clone());
         }
         let next = if more {
@@ -348,7 +347,7 @@ impl State {
         } else {
             None
         };
-        Ok(Reply::Summaries { items, next })
+        Reply::Summaries { items, next }
     }
 }
 
@@ -358,21 +357,12 @@ impl Changes {
         if offset > changed.len() {
             return Err(invalid("file cursor exceeds comparison"));
         }
-        let mut files = Vec::new();
-        let mut bytes = 0;
-        for file in changed.iter().skip(offset).take(64) {
-            let length = serde_json::to_vec(file).map_err(invalid)?.len();
-            if bytes + length > 240 * 1024 {
-                break;
-            }
-            bytes += length;
-            files.push(file.clone());
-        }
+        let files = rsi_workspace_review_api::changed_file_page(&changed[offset..])?;
         Ok(Reply::Files {
             id,
             offset,
             has_more: offset + files.len() < changed.len(),
-            files,
+            files: files.to_vec(),
         })
     }
 
