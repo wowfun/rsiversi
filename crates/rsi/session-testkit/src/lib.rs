@@ -73,7 +73,7 @@ pub async fn assert_session_contract(
     assert_eq!(header.session_id(), &session_id);
     assert_eq!(header.canonical_cwd(), canonical_cwd);
     let draft = handle.draft_snapshot().await.unwrap();
-    assert_eq!(draft.header, *header);
+    assert_eq!(draft.header, header);
     assert_eq!(draft.revision, 0);
     let mut projections = handle.observe_projections().await.unwrap();
     let initial_projection = projections.next().await.unwrap().unwrap();
@@ -106,7 +106,7 @@ pub async fn assert_session_contract(
         })
         .await
         .unwrap();
-    assert_eq!(selected.header, *header);
+    assert_eq!(selected.header, header);
     assert_eq!(selected.revision, 1);
     let reset_projection = execution
         .deadline_after(std::time::Duration::from_secs(10))
