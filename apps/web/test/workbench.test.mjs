@@ -1016,6 +1016,52 @@ test("opening history rejects an unrelated reply before mounting data or subscri
   }
 });
 
+test("forking the latest ended turn ignores unfinished attempts and stops on a session change", async () => {
+  const key = "a".repeat(64);
+  const terminal = (seq, id) => ({seq, body:{type:"turn_terminal",turn_id:id}});
+  const page = (session, facts, more) => ({target:{session_id:session,header_key:key},
+    body:{durable_seq:12,facts,has_more:more}});
+  const forks = [];
+  const olderReads = [];
+  let observe;
+  let older = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {},
+    subscribe(path, _, handlers) {
+      if (path.includes("/session/observe/")) observe = handlers.onItem;
+      return () => {};
+    },
+    async call(path, req) {
+      if (!path.includes("/session/history/")) return {entries:[]};
+      if (req.input.before === null) return page(req.target, req.target === "parent" ? [
+        {seq:10,type:"turn_accepted",text:"running",turn_id:"running"},
+        {seq:11,type:"model_attempt_settled",summary_text:"working",turn_id:"running"},
+      ] : [], req.target === "parent");
+      olderReads.push(req.input.before);
+      return older.promise;
+    },
+  });
+  controller.createSession = async (_, fork) => { forks.push(fork); return "child"; };
+  await controller.selectSession("parent");
+  const pending = controller.forkLatestTurn();
+  older.resolve(page("parent", [terminal(5,"first"),terminal(9,"latest")],false));
+  assert.equal(await pending,"child");
+  assert.deepEqual(forks[0],{source_session_id:"parent",point:{kind:"through_turn",turn_id:"latest"},turns:"all"});
+  observe({body:{kind:"fact",durable_fact_seq:13,fact:terminal(13,"running")}});
+  await controller.forkLatestTurn();
+  assert.equal(forks[1].point.turn_id,"running");
+  assert.deepEqual(olderReads,[10]);
+
+  older = Promise.withResolvers();
+  await controller.selectSession("parent");
+  const previous = controller.forkLatestTurn();
+  await controller.selectSession("empty");
+  older.resolve(page("parent",[terminal(9,"previous-session")],false));
+  assert.equal(await previous,null);
+  assert.equal(await controller.forkLatestTurn(),null);
+  assert.equal(forks.length,2);
+});
+
 test("human claims in one turn resolve only their own optimistic message", async () => {
   let publish;
   const controller = new WorkbenchController({

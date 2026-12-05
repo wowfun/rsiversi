@@ -264,6 +264,10 @@ primary modifier with Alt+G opens the rename dialog. The dialog selects the
 current title. Saving changes the selected conversation's title and preserves
 its pin and archive settings. A concurrent navigation edit leaves the draft
 available and requires a fresh view of the title before overwriting it.
+Fork session branches through the most recently ended Turn in the active
+conversation, including when a later Turn is still running. It uses the primary
+modifier with Shift+F in a browser and Alt+F on Desktop. Until a Turn ends,
+the workbench explains why a branch is unavailable.
 The primary modifier with slash opens the keyboard shortcut reference.
 Appearance settings opens the same dialog. Its labels and key combinations
 come from the commands registered in the current workbench. The search field

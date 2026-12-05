@@ -380,7 +380,7 @@ function projectConversationFact(
   reconciler: LiveTurnReconciler | null,
   durableHorizon: number,
   toolIntentsByEffect?: Map<string, { name: string; arguments: unknown }>,
-): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; messageId?: string; entry?: ConversationEntry } {
+): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; turnId?: string; messageId?: string; entry?: ConversationEntry } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
   const kind = String(factBody.type ?? "");
@@ -479,7 +479,7 @@ function projectConversationFact(
     sawTurnTerminal = true;
   }
 
-  return { sawTurnAccepted, sawTurnTerminal, kind, messageId, entry };
+  return { sawTurnAccepted, sawTurnTerminal, kind, turnId, messageId, entry };
 }
 
 export function stripTerminalAnsiChunk(
@@ -717,6 +717,7 @@ export class WorkbenchController {
   #sessionUnsubs: Array<() => void> = [];
   #surfacesStreamOpen = false;
   #durableTurnRunning = false;
+  #lastTerminalTurn?: string;
   #terminal: ActiveTerminalBinding | null = null;
   #composerKey: string | null = null;
   #inactiveComposers = new Map<string, ComposerDraft>();
@@ -1306,6 +1307,32 @@ export class WorkbenchController {
     });
   }
 
+  async forkLatestTurn(): Promise<string | null> {
+    const {activeSessionId, activeHeaderKey, earlierHistoryBefore} = this.store.getSnapshot();
+    const selection = this.#selectionSeq;
+    try {
+      if (activeSessionId) {
+        // A long running turn can fill the entire visible tail.
+        let before = earlierHistoryBefore;
+        while (!this.#lastTerminalTurn && before !== null) {
+          const page = await this.#readHistoryPage(activeSessionId, activeHeaderKey, before);
+          if (selection !== this.#selectionSeq) return null;
+          for (let i = page.facts.length - 1; !this.#lastTerminalTurn && i >= 0; i--) {
+            const record = page.facts[i]!;
+            const body = (record.body ?? record) as Record<string, unknown>;
+            if (body.type === "turn_terminal" && typeof body.turn_id === "string") this.#lastTerminalTurn = body.turn_id;
+          }
+          before = page.before;
+        }
+        if (this.#lastTerminalTurn) return this.forkThroughTurn(this.#lastTerminalTurn);
+      }
+      throw Error(t("fork.unavailable"));
+    } catch (error) {
+      if (selection === this.#selectionSeq) this.store.setState(s => ({...s, lastError:sessionErrorMessage(error)}));
+      return null;
+    }
+  }
+
   async resolveHeaderKey(sessionId: string): Promise<string | null> {
     try {
       const { jsonBytes } = await this.mux.callRaw(
@@ -1348,6 +1375,7 @@ export class WorkbenchController {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
     this.#durableTurnRunning = false;
+    this.#lastTerminalTurn = undefined;
     this.#disposeSessionStreams();
     const liveDecoder = new ModelLiveDecoder();
     const reconciler = new LiveTurnReconciler();
@@ -1399,7 +1427,10 @@ export class WorkbenchController {
         const sig = projectConversationFact(fact, reconciler, page.durableSeq, toolIntentsByEffect);
         if (sig.entry) entries.push(sig.entry);
         if (sig.sawTurnAccepted) running = true;
-        if (sig.sawTurnTerminal) running = false;
+        if (sig.sawTurnTerminal) {
+          running = false;
+          if (sig.turnId) this.#lastTerminalTurn = sig.turnId;
+        }
       }
     } catch (err) {
       if (seq === this.#selectionSeq) this.store.setState(s => ({
@@ -1499,6 +1530,7 @@ export class WorkbenchController {
               if (entry || signals.sawTurnTerminal || signals.sawTurnAccepted) {
                 if (signals.sawTurnTerminal) {
                   this.#durableTurnRunning = false;
+                  if (signals.turnId) this.#lastTerminalTurn = signals.turnId;
                 } else if (signals.sawTurnAccepted) {
                   this.#durableTurnRunning = true;
                 }
@@ -1604,7 +1636,8 @@ export class WorkbenchController {
     }
     const { facts, durable_seq, has_more } = reply.body;
     if (!Array.isArray(facts) || !Number.isSafeInteger(durable_seq) || durable_seq < 0 ||
-        (has_more && !Number.isSafeInteger(facts[0]?.seq))) {
+        (has_more && (!Number.isSafeInteger(facts[0]?.seq) || Number(facts[0]!.seq) <= 0 ||
+          (before !== null && Number(facts[0]!.seq) >= before)))) {
       throw new Error("Invalid session history page");
     }
     return { resolvedHeaderKey: reply.target.header_key, coordinates: reply.coordinates, facts,
@@ -1621,10 +1654,13 @@ export class WorkbenchController {
       if (selection !== this.#selectionSeq) return;
       const older: ConversationEntry[] = [];
       const intents = new Map<string, { name: string; arguments: unknown }>();
+      let olderTerminal: string | undefined;
       for (const fact of page.facts) {
-        const { entry } = projectConversationFact(fact, null, page.durableSeq, intents);
+        const { entry, sawTurnTerminal, turnId } = projectConversationFact(fact, null, page.durableSeq, intents);
         if (entry) older.push(entry);
+        if (sawTurnTerminal && turnId) olderTerminal = turnId;
       }
+      this.#lastTerminalTurn ??= olderTerminal;
       for (const [id, intent] of intents) this.#toolIntentsByEffect.set(id, intent);
       this.store.setState(s => {
         for (const entry of s.entries) {

@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {paired,closePaired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithDeviceReceipt,launchBrowserOptions} from './workbench-browser.mjs';
+import {attachSession,connectWithDeviceReceipt,launchBrowserOptions} from './workbench-browser.mjs';
 
 async function readFile(page) {
   return page.evaluate(async () => {
@@ -39,6 +39,7 @@ try {
       assert(await resetAll.isDisabled({timeout:3000}));
       const commands = await dialog.locator('dt').allTextContents();
       assert(commands.includes(locale === 'en' ? 'Search conversations' : '搜索会话'));
+      assert.deepEqual(await dialog.locator('[data-shortcut="fork-session"] kbd').allTextContents(),['Ctrl','Shift','F']);
       assert(await dialog.getByText('Ctrl',{exact:true}).first().isVisible());
       assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
       await page.screenshot({path:join(report,locale+'-shortcuts.png')});
@@ -232,6 +233,9 @@ try {
       assert(await filter.evaluate(el=>el===document.activeElement));
       await page.keyboard.press('Escape');
       if (width < 768) await page.keyboard.press('Escape');
+      await prompt.focus();
+      await page.keyboard.press('Control+Shift+f');
+      await page.getByRole('alert').filter({hasText:locale==='en'?'no completed turn':'没有已结束的轮次'}).waitFor();
       const originalTitle = 'Rename fixture ' + locale;
       await prompt.fill(originalTitle);
       await page.locator('[data-action="send-prompt"]').click();
@@ -275,14 +279,24 @@ try {
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
       await page.locator('[data-session-id="'+session+'"]').filter({hasText:finalTitle.trim()}).click();
       await titleButton.filter({hasText:finalTitle.trim()}).waitFor();
+      const parentTurn = await page.locator('[data-action="fork-turn"]').last().evaluate(el => el.closest('[data-turn-id]').dataset.turnId);
+      await prompt.focus();
+      await page.keyboard.press('Control+Shift+f');
+      await page.locator('#rsi-conversation-heading').filter({hasText:locale==='en'?/^Draft$/:/^草稿$/}).waitFor();
+      if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
+      const fork = await page.locator('.rsi-session-item[aria-current="page"]').getAttribute('data-session-id');
+      const {header} = await attachSession(page,fork);
+      assert.equal(header.fork_origin.history.parent_session_id,session);
+      assert.deepEqual(header.fork_origin.history.point,{kind:'through_turn',turn_id:parentTurn});
+      if (width < 768) await page.keyboard.press('Escape');
       await prompt.focus();
       await page.keyboard.press('Control+Alt+n');
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
       await page.waitForFunction(previous => {
         const active = document.querySelector('.rsi-session-item[aria-current="page"]');
         return active?.dataset.sessionId && active.dataset.sessionId !== previous;
-      },session);
-      results.push({locale,width,commands,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session,rename:{originalTitle,keptDraft:true,persisted:finalTitle.trim()}});
+      },fork);
+      results.push({locale,width,commands,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session,fork,parentTurn,rename:{originalTitle,keptDraft:true,persisted:finalTitle.trim()}});
     } finally {await context.close();}
   }
   const migration = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});

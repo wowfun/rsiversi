@@ -1887,6 +1887,13 @@ export function mountWorkbenchApp(
       handler: renameActiveSession,
     });
     shortcuts.register({
+      id: "fork-session",
+      label: () => t("fork.title"),
+      combo: bridge.isDesktop ? "Mod+Alt+KeyF" : "Mod+Shift+KeyF",
+      allowInInput: true,
+      handler: () => { void controller.forkLatestTurn(); },
+    });
+    shortcuts.register({
       id: "open-settings",
       label: () => t("shortcuts.settings"),
       combo: navigationModifier + "Comma",
