@@ -179,19 +179,22 @@ impl AgentPresetManager {
             sources: system_sources,
             diagnostic: std::sync::Mutex::new(None),
         });
-        let host = boot_settings_host(parent, paths, factory.clone()).await?;
-        let Some(catalog) = host.lookup_local::<plugin::CatalogContract>() else {
-            let diagnostic = factory
+        let (host, catalog) = boot_settings_host::<plugin::CatalogContract>(
+            parent,
+            paths,
+            "rsi-agent-preset-catalog",
+            CATALOG_FACTORY,
+            factory.clone(),
+        )
+        .await
+        .map_err(|error| {
+            factory
                 .diagnostic
                 .lock()
                 .expect("catalog diagnostic poisoned")
-                .take();
-            let _shutdown = host.shutdown().await;
-            return Err(diagnostic.map_or_else(
-                || RsiError::Boot("Agent-preset catalog plugin did not become active".into()),
-                host_boot,
-            ));
-        };
+                .take()
+                .map_or(error, host_boot)
+        })?;
         Ok(Self {
             catalog,
             host,
@@ -351,11 +354,13 @@ pub fn user_agent_preset_root(paths: &HostPaths) -> PathBuf {
     paths.config().join(USER_AGENT_PRESET_DIRECTORY)
 }
 
-async fn boot_settings_host(
+async fn boot_settings_host<C: rsi_meta::LocalContract>(
     parent: Option<&rsi_meta::Context>,
     paths: HostPaths,
-    factory: Arc<plugin::CatalogFactory>,
-) -> Result<ProfileOwner> {
+    entry: &str,
+    factory_name: &str,
+    factory: Arc<dyn rsi_meta::PluginFactory>,
+) -> Result<(ProfileOwner, Arc<C::Service>)> {
     let settings_path = paths.config().join("settings.json");
     let mut builder = HostBuilder::new(paths.clone());
     builder
@@ -381,15 +386,13 @@ async fn boot_settings_host(
             )
         })
         .map_err(host_boot)?;
-    builder
-        .register_local_contract::<plugin::CatalogContract>()
-        .map_err(host_boot)?;
+    builder.register_local_contract::<C>().map_err(host_boot)?;
     builder
         .register_linked(
-            CATALOG_FACTORY,
+            factory_name,
             env!("CARGO_PKG_VERSION"),
             UpdateMode::RestartRequired,
-            factory.clone(),
+            factory,
         )
         .map_err(host_boot)?;
     let host = builder.build().map_err(host_boot)?;
@@ -404,7 +407,7 @@ async fn boot_settings_host(
             SETTINGS_CORE_FACTORY,
             Value::Null,
         ),
-        ProfileEntry::new("rsi-agent-preset-catalog", CATALOG_FACTORY, Value::Null),
+        ProfileEntry::new(entry, factory_name, Value::Null),
     ]);
     let started = if let Some(parent) = parent {
         ProfileOwner::start_scoped(host, paths, parent, ProfileProgram::from_profile(profile)).await
@@ -413,15 +416,14 @@ async fn boot_settings_host(
             .await
             .map(ProfileOwner::Root)
             .map_err(host_boot)
-    };
-    started.map_err(|error| {
-        let diagnostic = factory
-            .diagnostic
-            .lock()
-            .expect("catalog diagnostic poisoned")
-            .take();
-        diagnostic.map_or_else(|| error, host_boot)
-    })
+    }?;
+    if let Some(service) = started.lookup_local::<C>() {
+        return Ok((started, service));
+    }
+    let _shutdown = started.shutdown().await;
+    Err(RsiError::Boot(format!(
+        "Agent-preset plugin {factory_name} did not become active"
+    )))
 }
 
 fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
@@ -461,6 +463,67 @@ pub struct AgentPresetDefaults {
     path: PathBuf,
 }
 
+/// Standalone operation on the default selection for future Agents.
+#[derive(Clone, Debug)]
+pub enum AgentPresetDefaultOperation {
+    /// Read the effective default.
+    Get,
+    /// Save an ID, including an ID whose preset is not installed yet.
+    Set(AgentPresetId),
+    /// Inherit the deployment default.
+    Clear,
+}
+
+impl AgentPresetDefaultOperation {
+    /// Applies this operation with the local Settings owner and releases its Profile.
+    ///
+    /// # Errors
+    /// Returns an error on Settings admission, read, write or cleanup failure.
+    pub async fn apply(self, paths: HostPaths) -> Result<AgentPresetId> {
+        let factory = ServicePresetSettingsFactory::new(paths.config().join("settings.json"));
+        let (host, defaults) = boot_settings_host::<AgentPresetDefaultsContract>(
+            None,
+            paths,
+            "rsi-agent-preset-selection",
+            ServicePresetSettingsFactory::NAME,
+            Arc::new(factory),
+        )
+        .await?;
+        let result = self.apply_to(&defaults).await;
+        let stopped = host.shutdown().await;
+        if !stopped.is_clean() {
+            let cleanup = format!(
+                "Agent-preset management shutdown reported {} cleanup failures",
+                stopped.report().total_failures()
+            );
+            return Err(RsiError::Boot(match result {
+                Ok(_) => cleanup,
+                Err(error) => format!("{error}\n{cleanup}"),
+            }));
+        }
+        result.map_err(|error| RsiError::Boot(error.to_string()))
+    }
+
+    async fn apply_to(
+        self,
+        defaults: &AgentPresetDefaults,
+    ) -> rsi_agent_presets::Result<AgentPresetId> {
+        match self {
+            Self::Set(id) => {
+                defaults.replace_default(Some(&id)).await?;
+                return Ok(id);
+            }
+            Self::Clear => defaults.replace_default(None).await?,
+            Self::Get => {
+                if let Some(id) = defaults.load().await? {
+                    return Ok(id);
+                }
+            }
+        }
+        Ok(AgentPresetId::new(DEFAULT_AGENT_PRESET_ID).expect("static preset"))
+    }
+}
+
 #[async_trait]
 impl AgentPresetDefaultStore for AgentPresetDefaults {
     async fn load(&self) -> rsi_agent_presets::Result<Option<AgentPresetId>> {
@@ -471,11 +534,7 @@ impl AgentPresetDefaultStore for AgentPresetDefaults {
     }
 
     async fn replace(&self, selected: Option<AgentPresetId>) -> rsi_agent_presets::Result<()> {
-        let selected = selected.filter(|id| id.as_str() != DEFAULT_AGENT_PRESET_ID);
-        self.set_choice(None, selected.as_ref())
-            .await
-            .map(|_| ())
-            .map_err(|error| self.error("replace", error))
+        self.replace_default(selected.as_ref()).await
     }
 }
 
@@ -488,6 +547,17 @@ impl rsi_meta::LocalContract for AgentPresetDefaultsContract {
 }
 
 impl AgentPresetDefaults {
+    async fn replace_default(
+        &self,
+        selected: Option<&AgentPresetId>,
+    ) -> rsi_agent_presets::Result<()> {
+        let selected = selected.filter(|id| id.as_str() != DEFAULT_AGENT_PRESET_ID);
+        self.set_choice(None, selected)
+            .await
+            .map(|_| ())
+            .map_err(|error| self.error("replace", error))
+    }
+
     /// Reads the explicit user choice, including a choice equal to the deployment default.
     ///
     /// # Errors

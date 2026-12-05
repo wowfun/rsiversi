@@ -419,6 +419,10 @@ retire unpublished inputs as well as attached Sessions. Shutdown attempts every
 owned Session even if an earlier close fails. Session claims weakly reference
 their connection owner; expired owners are pruned before admitting a new claim.
 
+Standalone default selection opens the same preset Settings field as the
+Service. Reading, selecting or clearing an ID needs no Agent compiler, preset
+catalog or materialized source. Discovery limits apply when opening a catalog.
+
 The preset catalog and its Settings namespace registration belong to an ordinary
 catalog plugin. AgentPresetManager observes that capability and owns its Profile
 lifetime; it does not register a second Settings owner outside the plugin graph.

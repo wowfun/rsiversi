@@ -183,7 +183,10 @@ async fn run_main() -> u8 {
     }
     if matches!(
         &parsed,
-        Parse::Profile(_) | Parse::AgentPreset(_) | Parse::AgentStore(_)
+        Parse::Profile(_)
+            | Parse::AgentPreset(_)
+            | Parse::AgentPresetDefault(_, _)
+            | Parse::AgentStore(_)
     ) && let Err(error) = launch::maintain()
     {
         return report_error(&error);
@@ -242,6 +245,10 @@ async fn run_command(parsed: Parse, default_application: bool) -> u8 {
             "Service Host daemon mode requires Linux process-generation fencing; named applications use embedded mode on this platform".into(),
         )),
         Parse::AgentPreset(command) => run_agent_preset(command).await,
+        Parse::AgentPresetDefault(operation, output) => match management::run_preset_default(operation, output).await {
+            Ok(()) => 0,
+            Err(error) => report_error(&error),
+        },
         Parse::AgentStore(command) => run_agent_store(command).await,
         #[cfg(unix)]
         Parse::Addon(command) => addon_cli::run(command).await,

@@ -11,6 +11,11 @@ admission, even when a preceding option lacks its value. Arguments after `--`
 remain literal. Unknown command paths remain errors with the owning command help. Custom Profile help explains
 invocation without loading the Profile. Internal protocol probes stay hidden.
 
+`agent-preset default get|set|clear` reads or updates the Settings selection
+without opening shipped preset files. A saved ID may name a future preset.
+`clear` reports the deployment default it reinstated.
+`agent-preset path` returns a usable directory for an installed preset.
+
 Recorded core installations use the
 [installation owner's transaction](../../crates/rsi/installation/README.md);
 legacy unrecorded executables retain the single-file transaction.

@@ -12,6 +12,74 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[test]
+fn default_commands_use_settings_without_opening_preset_assets() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("cache/agent-presets");
+    let run = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rsi"));
+        for home in ["config", "data", "state", "cache", "tmp"] {
+            command
+                .arg(format!("--{home}-home"))
+                .arg(root.path().join(home));
+        }
+        let output = command
+            .arg("agent-preset")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    assert_eq!(
+        run(&["default", "get", "--output", "json"])["id"],
+        "standard"
+    );
+    assert!(
+        !cache.exists(),
+        "reading the selection created shipped preset assets"
+    );
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(&cache, b"unavailable preset cache").unwrap();
+    let config = root.path().join("config");
+    let directory = rsi_files_native_fs::create_absolute_directory_no_follow(&config).unwrap();
+    let roots: Vec<_> = (0..30)
+        .map(|i| serde_json::json!({"path": root.path().join(i.to_string())}))
+        .collect();
+    let settings = config.join("settings.json");
+    let file = rsi_files_native_fs::create_relative_private_file_no_follow(
+        &directory,
+        std::path::Path::new("settings.json"),
+    )
+    .unwrap();
+    serde_json::to_writer(
+        file,
+        &serde_json::json!({"rsi.agent-presets": {"roots": roots}}),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&["default", "set", "future", "--output", "json"])["id"],
+        "future"
+    );
+    assert_eq!(run(&["default", "get", "--output", "json"])["id"], "future");
+    assert_eq!(
+        run(&["default", "clear", "--output", "json"])["id"],
+        "standard"
+    );
+    assert_eq!(std::fs::read(cache).unwrap(), b"unavailable preset cache");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+    assert_eq!(
+        saved["rsi.agent-presets"],
+        serde_json::json!({"roots": roots})
+    );
+}
+
 #[cfg(unix)]
 fn write_preset(root: &Path, id: &str, composition: &str) {
     let directory = root.join(id);

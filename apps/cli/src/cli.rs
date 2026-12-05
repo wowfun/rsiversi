@@ -109,6 +109,7 @@ pub(super) enum Parse {
     #[cfg(not(any(target_os = "linux", windows)))]
     HostUnsupported,
     AgentPreset(AgentPresetCommand),
+    AgentPresetDefault(rsi::AgentPresetDefaultOperation, ManagementOutput),
     AgentStore(AgentStoreCommand),
 }
 
@@ -195,9 +196,6 @@ pub(super) enum AgentPresetOperation {
         name: Option<String>,
     },
     Delete(AgentPresetId),
-    DefaultGet,
-    DefaultSet(AgentPresetId),
-    DefaultClear,
 }
 
 pub(super) fn parse_agent_store(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Parse> {
@@ -332,7 +330,7 @@ pub(super) fn parse_agent_preset(arguments: impl Iterator<Item = OsString>) -> r
                 output: parsed.output,
             }
         }
-        "default" => parse_default_command(remaining)?,
+        "default" => return parse_default_command(remaining),
         _ => {
             return Err(agent_preset_usage(format!(
                 "unknown agent-preset command `{command}`"
@@ -342,7 +340,7 @@ pub(super) fn parse_agent_preset(arguments: impl Iterator<Item = OsString>) -> r
     Ok(Parse::AgentPreset(parsed))
 }
 
-pub(super) fn parse_default_command(arguments: &[String]) -> rsi::Result<AgentPresetCommand> {
+fn parse_default_command(arguments: &[String]) -> rsi::Result<Parse> {
     let Some(command) = arguments.first().map(String::as_str) else {
         return Err(default_usage("missing agent-preset default command"));
     };
@@ -350,15 +348,15 @@ pub(super) fn parse_default_command(arguments: &[String]) -> rsi::Result<AgentPr
     let operation = match command {
         "get" => {
             require_default_positionals(command, &parsed.positionals, 0)?;
-            AgentPresetOperation::DefaultGet
+            rsi::AgentPresetDefaultOperation::Get
         }
         "set" => {
             require_default_positionals(command, &parsed.positionals, 1)?;
-            AgentPresetOperation::DefaultSet(preset_id(&parsed.positionals[0])?)
+            rsi::AgentPresetDefaultOperation::Set(preset_id(&parsed.positionals[0])?)
         }
         "clear" => {
             require_default_positionals(command, &parsed.positionals, 0)?;
-            AgentPresetOperation::DefaultClear
+            rsi::AgentPresetDefaultOperation::Clear
         }
         _ => {
             return Err(default_usage(format!(
@@ -366,10 +364,7 @@ pub(super) fn parse_default_command(arguments: &[String]) -> rsi::Result<AgentPr
             )));
         }
     };
-    Ok(AgentPresetCommand {
-        operation,
-        output: parsed.output,
-    })
+    Ok(Parse::AgentPresetDefault(operation, parsed.output))
 }
 
 #[derive(Debug)]

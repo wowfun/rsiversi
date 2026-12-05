@@ -40,17 +40,19 @@ pub(crate) struct ServicePresetSettingsFactory {
     selection: Arc<Selection>,
 }
 impl ServicePresetSettingsFactory {
-    pub(crate) fn new(path: PathBuf) -> (Self, Arc<dyn AgentPresetDefaultStore>) {
-        let selection = Arc::new(Selection {
-            path,
-            current: Mutex::new(None),
-        });
-        (
-            Self {
-                selection: selection.clone(),
-            },
-            selection,
-        )
+    pub(crate) const NAME: &str = "rsi.agent.preset-settings";
+
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self {
+            selection: Arc::new(Selection {
+                path,
+                current: Mutex::new(None),
+            }),
+        }
+    }
+
+    pub(crate) fn selection_store(&self) -> Arc<dyn AgentPresetDefaultStore> {
+        self.selection.clone()
     }
 }
 #[async_trait]
@@ -110,7 +112,8 @@ mod tests {
     #[tokio::test]
     async fn default_choice_preserves_user_layers_and_rejects_stale_edits() {
         let runtime = Runtime::default();
-        let (owner, catalog) = ServicePresetSettingsFactory::new(PathBuf::from("fixture"));
+        let owner = ServicePresetSettingsFactory::new(PathBuf::from("fixture"));
+        let catalog = owner.selection_store();
         let plugins: [(&str, Arc<dyn PluginFactory>); 3] = [
             (
                 "provider",

@@ -390,52 +390,45 @@ pub(super) fn write_profile_mutation<I: std::fmt::Display>(
 }
 
 pub(super) async fn run_agent_preset(command: AgentPresetCommand) -> u8 {
-    let paths = match standard_paths() {
-        Ok(paths) => paths,
+    let (composition, manager) = match open_management_presets().await {
+        Ok(owners) => owners,
         Err(error) => return report_error(&error),
     };
-    let system_root = match standard_agent_preset_root(&paths) {
-        Ok(root) => root,
-        Err(error) => return report_error(&RsiError::Boot(error.to_string())),
-    };
-    #[cfg(target_os = "linux")]
-    let coding = match super::standard_coding_tools() {
-        Ok(coding) => coding,
-        Err(error) => return report_error(&error),
-    };
-    #[cfg(not(target_os = "linux"))]
-    let coding = None;
-    let composition = match rsi::capture_standard_home().and_then(|home| {
-        StandardComposition::new(paths, BTreeMap::new(), coding, rsi_app_catalog::metadata())
-            .with_user_home(home)?
-            .with_documents_directory(rsi::capture_standard_documents()?)
-    }) {
-        Ok(composition) => composition,
-        Err(error) => return report_error(&error),
-    };
-    let manager = match AgentPresetManager::open_standard(&composition, system_root).await {
-        Ok(manager) => manager,
-        Err(error) => return report_error(&error),
-    };
-    let catalog = if matches!(
-        &command.operation,
-        AgentPresetOperation::List
-            | AgentPresetOperation::Show(_)
-            | AgentPresetOperation::Copy { .. }
-    ) {
-        manager.authoring_catalog(&composition)
-    } else {
-        Ok(manager.catalog().clone())
-    };
-    let result = match catalog {
-        Ok(catalog) => execute_agent_preset(&catalog, command).await,
-        Err(error) => Err(error),
-    };
-    let exit = match result {
+    let exit = match execute_agent_preset(&manager, &composition, command).await {
         Ok(()) => 0,
         Err(error) => report_error(&error),
     };
     shutdown_agent_preset_manager(manager, exit, 2, "management").await
+}
+
+pub(super) async fn run_preset_default(
+    operation: rsi::AgentPresetDefaultOperation,
+    output: ManagementOutput,
+) -> rsi::Result<()> {
+    use rsi::AgentPresetDefaultOperation::{Clear, Get, Set};
+    let action = match &operation {
+        Get => "get",
+        Set(_) => "set",
+        Clear => "clear",
+    };
+    let selected = operation.apply(standard_paths()?).await?;
+    write_default(output, action, &selected)
+}
+
+async fn open_management_presets() -> rsi::Result<(StandardComposition, AgentPresetManager)> {
+    let paths = standard_paths()?;
+    #[cfg(target_os = "linux")]
+    let coding = super::standard_coding_tools()?;
+    #[cfg(not(target_os = "linux"))]
+    let coding = None;
+    let composition =
+        StandardComposition::new(paths, BTreeMap::new(), coding, rsi_app_catalog::metadata())
+            .with_user_home(rsi::capture_standard_home()?)?
+            .with_documents_directory(rsi::capture_standard_documents()?)?;
+    let root = standard_agent_preset_root(composition.paths())
+        .map_err(|error| RsiError::Boot(error.to_string()))?;
+    let manager = AgentPresetManager::open_standard(&composition, root).await?;
+    Ok((composition, manager))
 }
 
 pub(super) async fn shutdown_agent_preset_manager(
@@ -457,10 +450,21 @@ pub(super) async fn shutdown_agent_preset_manager(
     exit
 }
 
-pub(super) async fn execute_agent_preset(
-    catalog: &rsi_agent_presets::AgentPresetCatalog,
+async fn execute_agent_preset(
+    manager: &AgentPresetManager,
+    composition: &StandardComposition,
     command: AgentPresetCommand,
 ) -> rsi::Result<()> {
+    let authoring;
+    let catalog = match &command.operation {
+        AgentPresetOperation::List
+        | AgentPresetOperation::Show(_)
+        | AgentPresetOperation::Copy { .. } => {
+            authoring = manager.authoring_catalog(composition)?;
+            &authoring
+        }
+        _ => manager.catalog(),
+    };
     match command.operation {
         AgentPresetOperation::List => list_agent_presets(catalog, command.output).await,
         AgentPresetOperation::Show(id) => show_agent_preset(catalog, command.output, id).await,
@@ -479,31 +483,6 @@ pub(super) async fn execute_agent_preset(
         AgentPresetOperation::Delete(id) => {
             catalog.delete(&id).await.map_err(preset_management_error)?;
             write_action(command.output, "deleted", &id)
-        }
-        AgentPresetOperation::DefaultGet => {
-            let id = catalog
-                .default_id()
-                .await
-                .map_err(preset_management_error)?;
-            write_default(command.output, "get", &id)
-        }
-        AgentPresetOperation::DefaultSet(id) => {
-            catalog
-                .set_default(&id)
-                .await
-                .map_err(preset_management_error)?;
-            write_default(command.output, "set", &id)
-        }
-        AgentPresetOperation::DefaultClear => {
-            catalog
-                .clear_default()
-                .await
-                .map_err(preset_management_error)?;
-            let id = catalog
-                .default_id()
-                .await
-                .map_err(preset_management_error)?;
-            write_default(command.output, "clear", &id)
         }
     }
 }

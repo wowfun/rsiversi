@@ -1345,12 +1345,12 @@ impl StandardComposition {
             admit_base_storage(&paths)?;
         }
         let agent_addons = self.agent_addons()?;
-        let (preset_settings, selection) = crate::agent_preset::ServicePresetSettingsFactory::new(
+        let preset_settings = crate::agent_preset::ServicePresetSettingsFactory::new(
             paths.config().join("settings.json"),
         );
         let presets = self
             .preset_catalog(materialize_assets, &agent_addons)?
-            .with_selection_store(selection);
+            .with_selection_store(preset_settings.selection_store());
         let preset_identity = presets.launch_identity();
         let scopes = ScopeRoot::new(ScopeRoot::MAXIMUM_ANCESTRY_DEPTH)
             .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?;
@@ -2495,7 +2495,7 @@ fn register_preset_settings(
 ) -> rsi_host::Result<()> {
     register(
         builder,
-        "rsi.agent.preset-settings",
+        crate::agent_preset::ServicePresetSettingsFactory::NAME,
         UpdateMode::RestartRequired,
         preset_settings,
     )?;
@@ -2503,7 +2503,7 @@ fn register_preset_settings(
         "rsi.standard.preset-settings",
         [ProfileEntry::new(
             "rsi-agent-preset-settings",
-            "rsi.agent.preset-settings",
+            crate::agent_preset::ServicePresetSettingsFactory::NAME,
             Value::Null,
         )],
     ))?;
