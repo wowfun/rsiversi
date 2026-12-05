@@ -59,16 +59,13 @@ function workspaceItem(record: WorkspaceRecord): WorkspaceItem {
   const { path, location } = record.coordinates;
   return {
     id: record.id, name: record.name ?? (path.split(/[\\/]/).filter(Boolean).pop() || path),
-    path, locationKind: location.kind, sshTarget: location.kind === "ssh" ? location.target : undefined,
+    path, location,
   };
 }
 
-export interface WorkspaceItem {
+export interface WorkspaceItem extends WorkspaceCoordinates {
   id: string;
   name: string;
-  path: string;
-  locationKind: "local" | "ssh";
-  sshTarget?: string;
 }
 
 export interface SessionSummaryItem {
@@ -87,8 +84,9 @@ export interface SessionSummaryItem {
 export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "draftKind" | "archived">;
 
 export function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinates | undefined): boolean {
-  return !!coordinates && ws.path === coordinates.path && ws.locationKind === coordinates.location.kind &&
-    (coordinates.location.kind === "local" || ws.sshTarget === coordinates.location.target);
+  return !!coordinates && ws.path === coordinates.path && (ws.location.kind === "local"
+    ? coordinates.location.kind === "local"
+    : coordinates.location.kind === "ssh" && ws.location.target === coordinates.location.target);
 }
 
 export type UiElementWire =
@@ -336,10 +334,8 @@ const REVIEW_API = "rsi-workspace-review-api/7";
 
 const utf8Encoder = new TextEncoder();
 
-export async function computeWorkspaceKey(ws: Pick<WorkspaceItem, "path" | "locationKind" | "sshTarget">): Promise<string> {
-  const coordinates = ws.locationKind === "ssh" && ws.sshTarget
-    ? `ssh\0${ws.sshTarget}\0${ws.path}` : ws.path;
-  return sha256Hex(utf8Encoder.encode(coordinates));
+export function computeWorkspaceKey({location, path}: WorkspaceCoordinates): Promise<string> {
+  return sha256Hex(utf8Encoder.encode(location.kind === "ssh" ? `ssh\0${location.target}\0${path}` : path));
 }
 
 function decodeSettledAttempt(attempt: unknown): { text: string; reasoning: string } {
@@ -1341,7 +1337,8 @@ export class WorkbenchController {
           history.requested_turns === fork.turns
         : origin == null;
       if (!matchesFork) throw Error("Session fork history mismatch");
-      const draftItem: SessionSummaryItem = {sessionId, title:null, draftKind:"local", cwd, workspaceId:wsId, attention:false};
+      const draftItem: SessionSummaryItem = {sessionId, title:null, draftKind:"local", cwd,
+        workspaceId:wsId, workspaceCoordinates:header.coordinates, attention:false};
       this.#localDrafts.set(sessionId, draftItem);
       this.store.setState(s => ({
         ...s,
@@ -1418,7 +1415,8 @@ export class WorkbenchController {
       ? workspaces.find(w => w.id === item.workspaceId)
       : workspaces.find(w => sameWorkspace(w, coords));
     const targetWsId = matchedWs?.id ?? null;
-    const targetWsPath = matchedWs?.path ?? coords?.path ?? "";
+    this.#attachedWorkspace = coords ?? matchedWs;
+    const targetWsPath = this.#attachedWorkspace?.path ?? "";
     const changed = targetWsId !== snap.activeWorkspaceId;
     if (!changed && targetWsPath === snap.activeWorkspace && workspaces === snap.workspaces) {
       return;
@@ -2163,6 +2161,8 @@ export class WorkbenchController {
       this.store.setState(s => ({...s, ...empty, reviewStatus:"ready"}));
       return;
     }
+    const workspace = this.#attachedWorkspace;
+    if (!workspace) return;
     const read = new AbortController();
     this.#reviewRead = read;
     const call = <T>(operation: string, args: object) => this.mux.call<T>(
@@ -2174,9 +2174,8 @@ export class WorkbenchController {
       let page = current;
       let files = snap.reviewFiles;
       if (!page || action.kind === "open") {
-        const workspace = snap.workspaces.find(w => w.id === snap.activeWorkspaceId);
-        const scope: ReviewScope = {
-          workspace: await computeWorkspaceKey(workspace ?? {path:snap.activeWorkspace, locationKind:"local"}),
+        const scope: ReviewScope = current?.scope ?? {
+          workspace: await computeWorkspaceKey(workspace),
           conversation:{kind:"native", id:activeSessionId},
         };
         const {items} = await call<{items: {id:string; phase:string}[]}>("latest", {scope});

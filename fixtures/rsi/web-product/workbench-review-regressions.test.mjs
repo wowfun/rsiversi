@@ -200,7 +200,6 @@ const mockMux = {
       return { body: { status: "saved", current: saved } };
     }
     if (path.includes("/workspace_review/")) {
-      rpcLog.push({path,req});
       if (req.operation === "latest") return {kind:"summaries",items:[{id:"interval-a",
         phase:window.__E2E__.reviewPending ? "pending" : "complete"}],next:null};
       if (req.operation === "files") return {kind:"files", offset:req.offset,
@@ -394,6 +393,11 @@ const mockMux = {
     }
     if (path.includes("session/history/9")) {
       const target = typeof req.target === "string" ? {session_id:req.target,header_key:"a".repeat(64)} : req.target;
+      if (target.session_id === "remote-review") {
+        await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
+        return {target, coordinates:{location:{kind:"ssh",target:"build"}, path:"/repo/a"},
+          body:{durable_seq:0, facts:[]}};
+      }
       if (target.session_id === "paged-fixture") {
         const start = req.input.before === null ? 33 : 1;
         if (req.input.before !== null && req.input.before !== 33) throw Error("Unexpected history cursor");
@@ -1302,6 +1306,19 @@ window.__E2E__ = {
     await page.locator(".rsi-diff-pager button").first().click();
     await diffRow.filter({hasText:/^\+fragment 97$/}).waitFor();
     assert(await page.evaluate(() => document.body.querySelectorAll("*").length < 500));
+
+    const expectedRemoteKey = createHash('sha256').update('ssh\0build\0/repo/a').digest('hex');
+    await page.evaluate(() => { void window.__E2E__.controller.selectSession('remote-review'); });
+    await page.waitForFunction(() => typeof window.__E2E__.releaseReviewHistory === 'function');
+    const remoteScopes = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.req?.operation === 'latest' && call.req.scope.conversation.id === 'remote-review')
+      .map(call => call.req.scope.workspace));
+    assert.deepEqual(await remoteScopes(), []);
+    await page.evaluate(() => window.__E2E__.releaseReviewHistory());
+    await diffRow.filter({hasText:'+++ one.txt'}).waitFor();
+    assert.deepEqual(await remoteScopes(), [expectedRemoteKey]);
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+    await diffRow.filter({hasText:'+++ one.txt'}).waitFor();
 
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');

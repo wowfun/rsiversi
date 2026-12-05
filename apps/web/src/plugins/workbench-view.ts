@@ -73,7 +73,7 @@ function fillWorkspaceOptions(select: HTMLSelectElement, workspaces: WorkspaceIt
     const option = select.ownerDocument.createElement("option");
     option.value = workspace.id;
     option.textContent = workspace.name;
-    option.title = workspace.sshTarget ? `${workspace.sshTarget}:${workspace.path}` : workspace.path;
+    option.title = workspace.location.kind === "ssh" ? `${workspace.location.target}:${workspace.path}` : workspace.path;
     option.selected = workspace.id === selected;
     select.append(option);
   }
@@ -1782,7 +1782,9 @@ export function mountWorkbenchApp(
     }
     const {rightOpen, rightTab} = dock.store.getSnapshot();
     const tab = rightOpen && rightTab.kind === "builtin" ? rightTab.tab : null;
-    if (sessionChanged && tab === "review" && next.activeSessionId) void controller.loadDiffReview();
+    if (tab === "review" && next.activeHeaderKey && (sessionChanged || next.activeHeaderKey !== prevModel.activeHeaderKey)) {
+      void controller.loadDiffReview();
+    }
     const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile || next.reviewHunks !== prevModel.reviewHunks;
     if (sessionChanged || next.activeHeaderKey !== prevModel.activeHeaderKey ||

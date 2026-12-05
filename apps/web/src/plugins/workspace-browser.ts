@@ -90,7 +90,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     root.replaceChildren();
     for (const [key, group] of groups) {
       const ws = group.workspace;
-      const name = ws ? (ws.sshTarget ? ws.name + " · " + ws.sshTarget : ws.name) : t("nav.otherSessions");
+      const target = ws?.location.kind === "ssh" ? ws.location.target : undefined;
+      const name = ws ? (target ? ws.name + " · " + target : ws.name) : t("nav.otherSessions");
       const section = doc.createElement("div");
       section.setAttribute("role", "group");
       section.className = "rsi-workspace-group";
@@ -110,7 +111,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         label.textContent = name;
         select.replaceChildren(icon(doc, "folder"), label);
         select.dataset.workspaceId = key;
-        select.title = ws.sshTarget ? ws.sshTarget + ":" + ws.path : ws.path;
+        select.title = target ? target + ":" + ws.path : ws.path;
         select.setAttribute("aria-description", select.title);
         if (key === activeWorkspaceId) select.setAttribute("aria-current", "true");
         select.onclick = () => {

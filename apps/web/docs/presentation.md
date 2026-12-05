@@ -154,7 +154,10 @@ and live turn. An older tool intent can name a result on the following page.
 Matching a conversation to the workspace selector uses its registered
 identity or its original directory on the same execution target. A working
 directory change affects the displayed path. Equal path strings on different
-machines identify different workspaces.
+machines identify different workspaces. Workspace review uses the Session's
+original execution target and path, including when its registration is absent
+from the client inventory. A review opened during attachment uses those
+coordinates when they arrive.
 When the workspace list arrives after attachment, only the attached Session's
 registered identity or original coordinates can select its workspace plugins.
 The active workspace's subscription delivers its initial plugin inventory and

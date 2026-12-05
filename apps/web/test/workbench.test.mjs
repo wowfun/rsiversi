@@ -319,7 +319,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   assert.equal(controller.store.getSnapshot().workspaces[0]?.name, "MainRepo");
   const wsKey = await computeWorkspaceKey(controller.store.getSnapshot().workspaces[0]);
   const sshCoordinates = new TextEncoder().encode("ssh\0remote\0/文件");
-  assert.equal(await computeWorkspaceKey({locationKind: "ssh", sshTarget: "remote", path: "/文件"}),
+  assert.equal(await computeWorkspaceKey({location: {kind:"ssh", target:"remote"}, path: "/文件"}),
     await crypto.subtle.digest("SHA-256", sshCoordinates).then(digest => Buffer.from(digest).toString("hex")));
   assert.equal(wsKey.length, 64);
 
@@ -428,6 +428,10 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
     },
     call: async (path, payload) => {
       calls.push({ path, payload });
+      if (path.includes("/session/history/")) return {
+        target:{session_id:payload.target, header_key:"a".repeat(64)}, body:{facts:[], durable_seq:0},
+        coordinates:{location:{kind:"local"}, path:"/work/repo"},
+      };
       if (path.includes("session/terminal/3/mutation") && payload.input.type === "create") {
         assert.deepEqual(payload.input.size, { columns: 80, rows: 24 });
         return {
@@ -462,19 +466,13 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   };
 
   const controller = new WorkbenchController(fakeMux);
-  controller.store.setState(s => ({
-    ...s,
-    activeWorkspaceId: "ws-1",
-    activeWorkspace: "/work/repo",
-    workspaces: [{ id: "ws-1", name: "Repo", path: "/work/repo", locationKind: "local" }],
-    activeSessionId: "sess_pty",
-    activeHeaderKey: "h".repeat(64),
-  }));
+  await controller.selectSession("sess_pty");
 
   const opened = await controller.openTerminal(80, 24);
   assert.equal(opened, true);
   assert.equal(controller.store.getSnapshot().terminalOutput, "isolated-pty-ok\n");
-  assert.equal(subRequests[0]?.payload.input.operation.stream_epoch, 2);
+  const subscription = subRequests.find(s => s.path.includes("terminal-output"));
+  assert.equal(subscription.payload.input.operation.stream_epoch, 2);
   await controller.sendTerminalCommand("echo ready\r\n");
   const sent = calls.find(call => call.path.includes("terminal-input")).payload.input.operation;
   assert.equal(new TextDecoder().decode(Uint8Array.from(sent.bytes)), "echo ready\r");
@@ -497,7 +495,6 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   assert.equal(step2.pending, "");
   assert.equal(step2.visible, "bash-5.3$ isolated-pty-ok · 界\n");
   assert.equal(subRequests.filter(s => s.path.includes("terminal-output")).length, 1);
-  const subscription = subRequests[0];
   const later = {target:subscription.payload.target, body:{terminal:{id:"term-live-1"}, attachment:"att-live-1",
     stream_epoch:2, reset:false, cursor:16, next_cursor:19}};
   subscription.handlers.onItem(later, new Uint8Array(), new TextEncoder().encode("界"));
@@ -963,8 +960,7 @@ test("late submissions and completions belong to the conversation that requested
 test("workspace selection distinguishes Host and SSH sessions with the same path", async () => {
   const locations = [{kind: "local"}, {kind: "ssh", target: "a"}, {kind: "ssh", target: "b"}];
   const workspaces = locations.map((location, index) => ({
-    id: "ws" + index, name: "workspace", path: "/same", locationKind: location.kind,
-    sshTarget: location.target,
+    id: "ws" + index, name: "workspace", path: "/same", location,
   }));
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
@@ -1014,7 +1010,7 @@ test("a preset-only workspace draft supplies exactly the requested Session creat
       return {entries:[], next:null};
     },
   });
-  const workspaces = ["a", "b"].map(id => ({id, name:id, path:"/" + id, locationKind:"local"}));
+  const workspaces = ["a", "b"].map(id => ({id, name:id, path:"/" + id, location:{kind:"local"}}));
   controller.store.setState(s => ({...s,workspaces}));
   controller.refreshWorkspacePlugins = async () => {};
   controller.selectSession = async () => {};
@@ -1049,7 +1045,7 @@ test("creating a draft keeps the requested identity and the Header's directory",
   controller.refreshRecentSessions = async () => assert.fail("creating an unpublished draft reread the directory");
   controller.refreshWorkspacePlugins = async () => {};
   controller.store.setState(s => ({...s,workspaces:["origin","elsewhere"].map(id => ({
-    id,name:id,path:"/"+id,locationKind:"local",
+    id,name:id,path:"/"+id,location:{kind:"local"},
   }))}));
   controller.selectWorkspace("origin","blank");
   const fork = {source_session_id:"parent",point:{kind:"through_turn",turn_id:"last"},turns:"all"};
@@ -1327,6 +1323,43 @@ test("New Session explains a missing default model", async () => {
   }
 });
 
+test("review scopes use the Session location before its workspace is listed", async () => {
+  const scopes = [];
+  const header = "a".repeat(64);
+  const coordinate = target => ({location:{kind:"ssh", target}, path:"/same"});
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    async call(path, request) {
+      if (path.includes("/workspace/list/")) return {
+        records:[{id:"local", coordinates:{location:{kind:"local"}, path:"/same"}}], next:null,
+      };
+      if (path.includes("/history/")) {
+        const byId = typeof request.target === "string";
+        return {target:byId ? {session_id:request.target, header_key:header} : request.target,
+          coordinates:byId ? coordinate("build") : undefined, body:{facts:[], durable_seq:0}};
+      }
+      if (path.includes("/workspace_review/latest/")) {
+        scopes.push(request.scope);
+        return {kind:"summaries", items:[]};
+      }
+      return {body:[]};
+    },
+  });
+  await controller.selectSession("attached");
+  await controller.refreshWorkspaces();
+  assert.equal(controller.store.getSnapshot().activeWorkspaceId, null);
+  await controller.loadDiffReview();
+  controller.store.setState(s => ({...s, sessions:[{
+    sessionId:"listed", title:null, cwd:"/moved", attention:false, workspaceCoordinates:coordinate("deploy"),
+  }]}));
+  await controller.selectSession("listed", header);
+  await controller.loadDiffReview();
+  assert.deepEqual(scopes, [["attached","build"], ["listed","deploy"]].map(([id, target]) => ({
+    conversation:{kind:"native", id},
+    workspace:createHash("sha256").update("ssh\0" + target + "\0/same").digest("hex"),
+  })));
+});
+
 test("review file paging keeps the chosen capture and pending reads return immediately", async () => {
   const calls = [];
   let pending = false;
@@ -1334,7 +1367,12 @@ test("review file paging keeps the chosen capture and pending reads return immed
   let resolveSlow;
   const mux = {
     onStatusChange: () => () => {},
-    call: async (_path, request) => {
+    call: async (path, request) => {
+      if (path.includes("/session/history/")) return {
+        target:{session_id:request.target, header_key:"a".repeat(64)}, body:{facts:[], durable_seq:0},
+        coordinates:{location:{kind:"local"}, path:"/workspace"},
+      };
+      if (!path.includes("/workspace_review/")) return {body:[]};
       calls.push([request.operation, request.id, request.offset, request.path]);
       if (request.operation === "latest") {
         return {kind:"summaries", items:[{id:interval,phase:pending ? "pending" : "complete"}], next:null};
@@ -1351,7 +1389,7 @@ test("review file paging keeps the chosen capture and pending reads return immed
     },
   };
   const controller = new WorkbenchController(mux);
-  controller.store.setState(s=>({...s,activeSessionId:"source",activeWorkspace:"/workspace"}));
+  await controller.selectSession("source");
   await controller.loadDiffReview();
   const slow = controller.loadDiffReview({kind:"select",path:"second"});
   await controller.loadDiffReview({kind:"page",direction:"next"});
