@@ -156,7 +156,9 @@ and unregistered conversations remain accessible in their own group. Folding
 and paging a group are local to the open document.
 
 Search conversations opens from the sidebar or its keyboard shortcut.
-Typing filters recent conversation titles and paths locally. After a
+An empty search shows the loaded directory in order. Typing filters recent
+conversation titles and paths locally. Saved title matches merge into that
+order by session identity when Navigation returns them. After a
 pause in typing, Navigation searches saved titles, identities and workspace
 paths, including available pins. Older matches load on request, even when the
 preceding scan returned no visible rows. When a title search observes a changed

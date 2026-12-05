@@ -722,6 +722,36 @@ window.__E2E__ = {
     assert.deepEqual(reconnect.firstPage, rowIds([0,1,2,3,4,...important]));
     assert.deepEqual(reconnect.secondPage, rowIds([0,1,2,3,4,5,6,7,8,9,...important]));
     assert.equal(reconnect.pageFocus, 'directory-5');
+    const searchWork = await page.evaluate(() => {
+      const {controller, wsA} = window.__E2E__;
+      const previous = controller.store.getSnapshot();
+      const sessions = Array.from({length:1000}, (_, i) => ({
+        sessionId:'search-corpus-'+i, title:'Search corpus '+i, workspaceId:wsA, cwd:'/work', attention:false,
+      }));
+      controller.store.setState(s => ({...s, sessions}));
+      const originalSet = Map.prototype.set;
+      let positions = 0;
+      Map.prototype.set = function(key, value) {
+        if (typeof value === 'number' && typeof key === 'string' && key.startsWith('search-corpus-')) positions++;
+        return originalSet.call(this, key, value);
+      };
+      try {
+        document.querySelector('[data-action="search-history"]').click();
+        const dialog = document.querySelector('.rsi-history-search');
+        const visible = () => dialog.querySelectorAll('[data-history="recent"] [data-session-id]').length;
+        const blank = visible();
+        const input = dialog.querySelector('[role="searchbox"]');
+        input.value = 'sco';
+        input.dispatchEvent(new InputEvent('input', {bubbles:true, isComposing:true}));
+        return {blank, composing:visible(), positions};
+      } finally {
+        Map.prototype.set = originalSet;
+        document.querySelector('.rsi-history-search')?.close();
+        controller.store.setState(() => previous);
+      }
+    });
+    console.info('local title search', JSON.stringify(searchWork));
+    assert.deepEqual(searchWork, {blank:32, composing:32, positions:0});
     await left.locator('[data-action="toggle-navigation"]').click();
     assert.equal((await left.boundingBox()).width, 56);
     assert.equal(await left.locator('[data-action="new-session"]').getAttribute('aria-label'), locale === 'en' ? 'New Session' : '新建会话');

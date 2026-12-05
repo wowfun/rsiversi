@@ -87,7 +87,8 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       const {sessionId, title, draftKind, cwd} = session;
       const label = conversationTitle(title, draftKind);
       titles.set(sessionId, session);
-      return {item:{sessionId, title:label, cwd}, title:label.toLowerCase(), path:cwd.toLowerCase(), id:sessionId.toLowerCase()};
+      return {sessionId, title:label, cwd,
+        foldedTitle:label.toLowerCase(), foldedPath:cwd.toLowerCase(), foldedId:sessionId.toLowerCase()};
     });
   }
   let sessions = controller.store.getSnapshot().sessions;
@@ -120,18 +121,19 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       sessions = currentSessions;
       index = indexSessions(sessions);
     }
-    const found: {sessionId: string; title: string; cwd: string}[] = [];
-    for (const {item, title, path, id} of archived.checked ? [] : index) {
-      if (!query || matchesTitle(title, query) || path.includes(query) || id.includes(query)) found.push(item);
-    }
-    const positions = new Map(found.map((item, i) => [item.sessionId, i]));
+    const found: {sessionId: string; title: string; cwd: string}[] = archived.checked ? [] : query
+      ? index.filter(row => matchesTitle(row.foldedTitle, query) || row.foldedPath.includes(query) || row.foldedId.includes(query))
+      : index;
+    let positions: Map<string, number> | undefined;
     let start = 0;
     let next: object | null = null;
     let canRestore = false;
     function page(focusRow?: string) {
       const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
       recent.replaceChildren();
-      for (const item of found.slice(start, start + 32)) {
+      const end = Math.min(start + 32, found.length);
+      for (let i = start; i < end; ++i) {
+        const item = found[i]!;
         const id = item.sessionId;
         const row = button(item.title, () => select(id));
         row.dataset.sessionId = id;
@@ -179,13 +181,19 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
         if (request.signal.aborted || !dialog.open) return;
         const previousCount = found.length;
         canRestore = matches.can_archive;
-        for (const hit of matches.entries) {
-          const draftKind = hit.blank ? "shared" : undefined;
-          const title = conversationTitle(hit.metadata.title, draftKind);
-          titles.set(hit.session, {sessionId:hit.session, title:hit.metadata.title, draftKind, archived: hit.metadata.archived});
-          const position = positions.get(hit.session) ?? found.length;
-          positions.set(hit.session, position);
-          found[position] = {sessionId: hit.session, title, cwd: hit.working_directory ?? hit.path};
+        if (matches.entries.length) {
+          if (!positions) {
+            positions = new Map();
+            for (let i = 0; i < found.length; ++i) positions.set(found[i]!.sessionId, i);
+          }
+          for (const hit of matches.entries) {
+            const draftKind = hit.blank ? "shared" : undefined;
+            const title = conversationTitle(hit.metadata.title, draftKind);
+            titles.set(hit.session, {sessionId:hit.session, title:hit.metadata.title, draftKind, archived: hit.metadata.archived});
+            const position = positions.get(hit.session) ?? found.length;
+            positions.set(hit.session, position);
+            found[position] = {sessionId: hit.session, title, cwd: hit.working_directory ?? hit.path};
+          }
         }
         next = matches.next;
         if (after && previousCount === start + 32 && found.length > previousCount) start += 32;
