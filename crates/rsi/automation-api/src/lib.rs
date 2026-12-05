@@ -113,15 +113,9 @@ impl Request {
 /// # Errors
 /// Rejects noncanonical decimal text or unsigned-integer overflow.
 pub fn decimal(value: &str) -> Result<u64> {
-    let n = value
-        .parse::<u64>()
-        .map_err(|_| ApiError::Invalid("invalid automation coordinate".into()))?;
-    if n.to_string() != value || n > i64::MAX as u64 {
-        return Err(ApiError::Invalid(
-            "noncanonical automation coordinate".into(),
-        ));
-    }
-    Ok(n)
+    rsi_api_protocol::parse_decimal_u64(value)
+        .filter(|&n| i64::try_from(n).is_ok())
+        .ok_or_else(|| ApiError::Invalid("invalid automation coordinate".into()))
 }
 pub fn operations() -> Vec<OperationSpec> {
     [
@@ -849,6 +843,8 @@ mod tests {
     }
     #[test]
     fn rejects_forged_coordinates_and_stalled_or_foreign_pages() {
+        assert_eq!(decimal("9223372036854775807").unwrap(), i64::MAX as u64);
+        assert!(decimal("9223372036854775808").is_err());
         let request = Request::List {
             after: "4".into(),
             watermark: Some("9".into()),

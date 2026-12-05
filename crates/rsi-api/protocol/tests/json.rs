@@ -142,3 +142,32 @@ async fn typed_client_marks_malformed_mutation_replies_unknown_but_local_encodin
         }
     }
 }
+
+#[test]
+fn exact_unsigned_decimal_coordinates_have_one_spelling() {
+    use rsi_api_protocol::parse_decimal_u64;
+
+    assert_eq!(parse_decimal_u64("0"), Some(0));
+    assert_eq!(
+        parse_decimal_u64("9007199254740993"),
+        Some(9_007_199_254_740_993)
+    );
+    assert_eq!(parse_decimal_u64("18446744073709551615"), Some(u64::MAX));
+    for invalid in [
+        "",
+        "00",
+        "01",
+        "+1",
+        "-0",
+        "1e2",
+        "1.0",
+        " 1",
+        "1 ",
+        "１",
+        "1+2",
+        "18446744073709551616",
+        "184467440737095516150",
+    ] {
+        assert_eq!(parse_decimal_u64(invalid), None, "{invalid:?}");
+    }
+}

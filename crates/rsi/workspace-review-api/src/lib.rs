@@ -292,11 +292,7 @@ fn invalid(e: impl std::fmt::Display) -> ApiError {
 }
 /// Validate canonical decimal coordinates without lossy JS numeric decoding.
 pub fn decimal(value: &str) -> Result<u64> {
-    let n = value.parse::<u64>().map_err(invalid)?;
-    if n.to_string() != value {
-        return Err(invalid("noncanonical review coordinate"));
-    }
-    Ok(n)
+    rsi_api_protocol::parse_decimal_u64(value).ok_or_else(|| invalid("invalid review coordinate"))
 }
 /// Validate fixed opaque identities.
 pub fn identity(value: &str) -> Result<()> {

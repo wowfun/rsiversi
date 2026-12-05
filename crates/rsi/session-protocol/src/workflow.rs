@@ -198,9 +198,7 @@ mod sequence {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
     fn parse<E: Error>(text: &str) -> std::result::Result<u64, E> {
-        text.parse::<u64>()
-            .ok()
-            .filter(|value| value.to_string() == text)
+        rsi_api_protocol::parse_decimal_u64(text)
             .ok_or_else(|| E::custom("invalid canonical workflow sequence"))
     }
     #[allow(

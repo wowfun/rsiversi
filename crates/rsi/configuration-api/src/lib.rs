@@ -94,12 +94,7 @@ impl GrantSnapshot {
     }
 }
 fn revision(text: &str) -> Result<u64> {
-    if text.len() > 20 {
-        return Err(ApiError::Invalid("invalid configuration revision".into()));
-    }
-    text.parse::<u64>()
-        .ok()
-        .filter(|value| value.to_string() == text)
+    rsi_api_protocol::parse_decimal_u64(text)
         .ok_or_else(|| ApiError::Invalid("invalid configuration revision".into()))
 }
 #[derive(Serialize, Deserialize)]

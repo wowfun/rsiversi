@@ -20,6 +20,11 @@ escaping, extra segments and trailing slashes. An operation ID validates its
 names and version when constructed or deserialized. HTTP and browser transports
 share this codec.
 
+Domains that carry exact unsigned 64-bit coordinates as JSON strings share
+`parse_decimal_u64`. Its grammar admits `0` or a leading ASCII digit from 1
+to 9 followed by ASCII digits, up to `18446744073709551615`. Each domain
+applies its own narrower range and reports its own input error.
+
 A completed ByteReceiver transfers its allocation between budgets by compacting
 unused capacity and acquiring the destination lease before releasing the source
 lease. Rejection releases the unfinished transfer. A separately bounded producer

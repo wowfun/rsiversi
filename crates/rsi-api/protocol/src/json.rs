@@ -6,6 +6,16 @@ use async_trait::async_trait;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{fmt, future::Future, marker::PhantomData, sync::Arc};
 
+/// Parses a canonical unsigned decimal string carried by a JSON API.
+#[must_use]
+pub fn parse_decimal_u64(text: &str) -> Option<u64> {
+    match text.as_bytes() {
+        b"0" => Some(0),
+        [b'1'..=b'9', ..] if text.len() <= 20 => text.parse().ok(),
+        _ => None,
+    }
+}
+
 /// Constructs a typed finite domain handler; the outer result carries API failures.
 /// Domain request DTOs own field strictness and semantic validation. Object DTOs
 /// must reject unknown fields (for Serde derives, use `deny_unknown_fields`);

@@ -276,9 +276,7 @@ pub enum PinOutcome {
 
 /// Canonical exact revision parser shared by the endpoint owner and client.
 pub fn revision(text: &str) -> Result<u64> {
-    text.parse::<u64>()
-        .ok()
-        .filter(|value| text.len() <= 20 && value.to_string() == text)
+    rsi_api_protocol::parse_decimal_u64(text)
         .ok_or_else(|| ApiError::Invalid("invalid navigation revision".into()))
 }
 /// Closed navigation wire operations.

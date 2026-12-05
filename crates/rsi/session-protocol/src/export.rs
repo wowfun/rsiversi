@@ -212,10 +212,7 @@ impl ExportVerifier {
     }
 }
 fn decimal(text: &str) -> Result<u64> {
-    text.parse::<u64>()
-        .ok()
-        .filter(|n| n.to_string() == text)
-        .ok_or_else(|| invalid("invalid export cursor"))
+    rsi_api_protocol::parse_decimal_u64(text).ok_or_else(|| invalid("invalid export cursor"))
 }
 fn digest(value: &str) -> bool {
     value.len() == 64

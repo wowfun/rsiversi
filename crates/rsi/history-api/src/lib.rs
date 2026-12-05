@@ -514,11 +514,7 @@ pub enum Reply {
 }
 /// Canonical source coordinate parser; no JS numeric rounding is accepted.
 pub fn decimal(text: &str) -> Result<u64> {
-    let n = text.parse::<u64>().map_err(invalid)?;
-    if n.to_string() != text {
-        return Err(invalid("noncanonical history coordinate"));
-    }
-    Ok(n)
+    rsi_api_protocol::parse_decimal_u64(text).ok_or_else(|| invalid("invalid history coordinate"))
 }
 fn invalid(e: impl std::fmt::Display) -> ApiError {
     ApiError::Invalid(e.to_string())
