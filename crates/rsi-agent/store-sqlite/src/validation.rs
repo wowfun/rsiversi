@@ -265,8 +265,7 @@ thread_local! {
 pub(super) fn header_projection() -> String {
     format!(
         "created_at_ms, durable_seq,
-         length(CAST(header_json AS BLOB)),
-         CASE WHEN length(CAST(header_json AS BLOB)) <= {MAXIMUM_SESSION_HEADER_BYTES}
+         CASE WHEN octet_length(header_json) <= {MAXIMUM_SESSION_HEADER_BYTES}
               THEN header_json END,
          control_seq, coordinates_key, last_activity_ms, directory_control_seq,
          working_directory, prompt_title"
@@ -279,7 +278,6 @@ pub(super) struct HeaderRow {
     working_directory: Option<String>,
     created_at_ms: i64,
     durable_seq: i64,
-    header_encoded_len: i64,
     header_json: Option<String>,
     control_seq: i64,
     coordinates_key: String,
@@ -293,22 +291,21 @@ pub(super) fn read_header_projection(
     Ok(HeaderRow {
         prompt_title: optional_text(
             row,
-            offset + 9,
+            offset + 8,
             rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES,
         )?,
-        directory_control_seq: row.get(offset + 7)?,
+        directory_control_seq: row.get(offset + 6)?,
         working_directory: optional_text(
             row,
-            offset + 8,
+            offset + 7,
             rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES,
         )?,
         created_at_ms: row.get(offset)?,
         durable_seq: row.get(offset + 1)?,
-        header_encoded_len: row.get(offset + 2)?,
-        header_json: row.get(offset + 3)?,
-        control_seq: row.get(offset + 4)?,
-        coordinates_key: bounded_text(row, offset + 5, 128 * 1024)?,
-        last_activity_ms: row.get(offset + 6)?,
+        header_json: optional_text(row, offset + 2, MAXIMUM_SESSION_HEADER_BYTES)?,
+        control_seq: row.get(offset + 3)?,
+        coordinates_key: bounded_text(row, offset + 4, 128 * 1024)?,
+        last_activity_ms: row.get(offset + 5)?,
     })
 }
 
@@ -367,7 +364,6 @@ pub(super) fn decode_header_projection(
         working_directory,
         created_at_ms,
         durable_seq,
-        header_encoded_len,
         header_json,
         control_seq,
         coordinates_key,
@@ -378,7 +374,7 @@ pub(super) fn decode_header_projection(
     let last_activity_ms = decode_u64("activity timestamp", last_activity_ms)?;
     let header: SessionHeader = super::cas::decode_projected_json(
         "session header",
-        (header_encoded_len, header_json),
+        header_json,
         MAXIMUM_SESSION_HEADER_BYTES,
     )?;
     if header.session_id() != session_id {
@@ -1397,8 +1393,8 @@ fn validate_canonical_fact_prefix(
 ) -> Result<u64> {
     session_log::verify_session_log_file(
         root,
+        connection,
         session_id,
-        &state.header_json,
         state.log_bytes,
         &state.index.segments,
     )?;

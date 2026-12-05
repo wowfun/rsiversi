@@ -2740,8 +2740,7 @@ impl SessionStore for SqliteStore {
                 .prepare_cached(
                     "SELECT ckpt_gen, ckpt_header_fingerprint, ckpt_through_seq,
                             ckpt_fact_prefix_sha256, ckpt_encoded_bytes, ckpt_uncompressed_bytes,
-                            CASE WHEN ckpt_through_seq IS NOT NULL THEN length(CAST(header_json AS BLOB)) END,
-                            CASE WHEN ckpt_through_seq IS NOT NULL AND length(CAST(header_json AS BLOB)) <= ?2
+                            CASE WHEN ckpt_through_seq IS NOT NULL AND octet_length(header_json) <= ?2
                                  THEN header_json END,
                             durable_seq
                      FROM sessions
@@ -2767,9 +2766,8 @@ impl SessionStore for SqliteStore {
                                 bounded_text(row, 3, 64)?,
                                 row.get::<_, u32>(4)?,
                                 row.get::<_, Option<u32>>(5)?,
-                                row.get::<_, i64>(6)?,
-                                row.get::<_, Option<String>>(7)?,
-                                row.get::<_, i64>(8)?,
+                                optional_text(row, 6, MAXIMUM_SESSION_HEADER_BYTES)?,
+                                row.get::<_, i64>(7)?,
                             )),
                         ))
                     },
@@ -2789,7 +2787,6 @@ impl SessionStore for SqliteStore {
                 fact_prefix_sha256,
                 encoded_len,
                 uncompressed_len,
-                header_encoded_len,
                 header_json,
                 durable_seq,
             )) = projection.1
@@ -2824,7 +2821,6 @@ impl SessionStore for SqliteStore {
                         header_fingerprint,
                         through_seq,
                         fact_prefix_sha256,
-                        header_encoded_len,
                         header_json,
                         durable_seq,
                     },
@@ -2855,12 +2851,11 @@ impl SessionStore for SqliteStore {
                 let transaction = sync
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
-                let (actual, fact_prefix_sha256, header_encoded_len, header_json, old_gen) =
+                let (actual, fact_prefix_sha256, header_json, old_gen) =
                     transaction
                         .query_row(
                             "SELECT durable_seq, fact_prefix_sha256,
-                                    length(CAST(header_json AS BLOB)),
-                                    CASE WHEN length(CAST(header_json AS BLOB)) <= ?2
+                                    CASE WHEN octet_length(header_json) <= ?2
                                          THEN header_json END,
                                     ckpt_gen
                              FROM sessions
@@ -2874,20 +2869,18 @@ impl SessionStore for SqliteStore {
                                 Ok((
                                     row.get::<_, i64>(0)?,
                                     bounded_text(row, 1, 64)?,
-                                    row.get::<_, i64>(2)?,
-                                    row.get::<_, Option<String>>(3)?,
-                                    row.get::<_, i64>(4)?,
+                                    optional_text(row, 2, MAXIMUM_SESSION_HEADER_BYTES)?,
+                                    row.get::<_, i64>(3)?,
                                 ))
                             },
                         )
                         .optional()
                         .map_err(sql_error)?
                         .ok_or_else(|| StoreError::NotFound(write.session_id.to_string()))
-                        .and_then(|(value, digest, header_len, header, ckpt_gen)| {
+                        .and_then(|(value, digest, header, ckpt_gen)| {
                             Ok((
                                 decode_u64("durable sequence", value)?,
                                 digest,
-                                header_len,
                                 header,
                                 decode_u64("checkpoint generation", ckpt_gen)?,
                             ))
@@ -2900,7 +2893,7 @@ impl SessionStore for SqliteStore {
                 }
                 let header: SessionHeader = decode_projected_json(
                     "session header",
-                    (header_encoded_len, header_json),
+                    header_json,
                     MAXIMUM_SESSION_HEADER_BYTES,
                 )?;
                 if write.checkpoint.header_fingerprint
@@ -3262,8 +3255,7 @@ pub(super) fn read_agent_subtree(
                  ELSE 0 END,
                session.last_settled_control_seq,
                EXISTS(SELECT 1 FROM active_programs WHERE session_id = subtree.session_id),
-               length(CAST(node.execution_owner_json AS BLOB)),
-               CASE WHEN length(CAST(node.execution_owner_json AS BLOB)) <= ?5 THEN node.execution_owner_json END,
+               CASE WHEN octet_length(node.execution_owner_json) <= ?5 THEN node.execution_owner_json END,
                session.inbox_paused
              FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id
              LEFT JOIN agent_nodes node ON node.session_id = subtree.session_id
@@ -3293,7 +3285,7 @@ pub(super) fn read_agent_subtree(
         }
         let status = StoreAgentSessionStatus {
             inbox_paused: row
-                .get::<_, Option<bool>>(13)
+                .get::<_, Option<bool>>(12)
                 .map_err(sql_error)?
                 .ok_or_else(|| {
                     StoreError::Corrupt("Agent subtree references a missing Session".into())
@@ -3328,15 +3320,12 @@ pub(super) fn read_agent_subtree(
         descendants.push(StoreAgentDescendantStatus {
             execution_owner: decode_projected_json(
                 "execution owner",
-                (
-                    row.get(11).map_err(sql_error)?,
-                    super::text::optional_borrowed_text(
-                        row,
-                        12,
-                        super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES,
-                    )
-                    .map_err(sql_error)?,
-                ),
+                super::text::optional_borrowed_text(
+                    row,
+                    11,
+                    super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES,
+                )
+                .map_err(sql_error)?,
                 super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES,
             )?,
             status,

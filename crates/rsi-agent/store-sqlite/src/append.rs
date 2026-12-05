@@ -223,9 +223,8 @@ fn admit_atomic_session_state(
     }
     match (existing, append.header.as_ref()) {
         (None, Some(header)) => {
-            let header_json = insert_session(transaction, header, references)?;
+            insert_session(transaction, header, references)?;
             Ok(SessionLogState {
-                header_json,
                 needs_prompt_title: true,
                 durable_seq: 0,
                 control_seq: 0,
@@ -494,11 +493,9 @@ pub(super) fn apply_atomic_sqlite_append(
     }
 
     let pending_write = session_log::append_records_to_state(
+        transaction,
         &append.session_id,
-        &state.header_json,
-        &mut state.log_bytes,
-        &mut state.index,
-        &mut state.tail_frame,
+        &mut state,
         all_records,
         false,
     )?;
@@ -1660,7 +1657,7 @@ pub(super) fn admit_append(
         });
     }
     match (existing, batch.header.as_ref()) {
-        (None, Some(header)) => insert_session(transaction, header, references).map(|_| ()),
+        (None, Some(header)) => insert_session(transaction, header, references),
         (None, None) => Err(StoreError::NotFound(batch.session_id.as_str().into())),
         (Some((fact, control)), header) => admit_existing_header(
             transaction,
@@ -1690,7 +1687,7 @@ pub(super) fn insert_session(
     transaction: &Transaction<'_>,
     header: &SessionHeader,
     references: &super::reference_index::Writer<'_>,
-) -> Result<String> {
+) -> Result<()> {
     let header_json = references.header(header)?;
     transaction
         .execute(
@@ -1708,7 +1705,7 @@ pub(super) fn insert_session(
         )
         .map_err(sql_error)?;
     let Some(origin) = header.fork_origin() else {
-        return Ok(header_json);
+        return Ok(());
     };
     let (parent, _) = read_session_header_row(transaction, origin.parent.session_id())?;
     rsi_agent_store_protocol::validate_agent_parent(header, &parent)?;
@@ -1751,7 +1748,7 @@ pub(super) fn insert_session(
         )
         .map_err(sql_error)?;
     if inserted == 1 {
-        return Ok(header_json);
+        return Ok(());
     }
     let path_exists: bool = transaction
         .query_row(
@@ -1912,11 +1909,9 @@ pub(super) fn append_facts(
     }
 
     let pending_write = session_log::append_records_to_state(
+        transaction,
         &batch.session_id,
-        &state.header_json,
-        &mut state.log_bytes,
-        &mut state.index,
-        &mut state.tail_frame,
+        &mut state,
         records,
         false,
     )?;

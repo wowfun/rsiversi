@@ -1037,8 +1037,8 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 )
                 .map_err(sql_error)?;
             if !pages_left {
-                let header_bytes = i64::try_from(state.header_json.len())
-                    .unwrap_or(MAXIMUM_BATCH_PAYLOAD)
+                let header = session_log::read_header_json(transaction, &id)?;
+                let header_bytes = i64::try_from(header.len()).unwrap_or(MAXIMUM_BATCH_PAYLOAD)
                     + edge_payload_bytes(transaction, &id_str, "header", 0)?;
                 if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&header_bytes) {
                     return Err(StoreError::Corrupt(
@@ -1048,11 +1048,8 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 if bytes + header_bytes > MAXIMUM_BATCH_PAYLOAD {
                     full = true;
                 } else {
-                    let expected = reference_index::verify_stored_header(
-                        transaction,
-                        &id,
-                        &state.header_json,
-                    )?;
+                    let expected =
+                        reference_index::verify_stored_header(transaction, &id, &header)?;
                     let extra: bool = transaction
                         .query_row(
                             "SELECT EXISTS(SELECT 1 FROM reference_edges WHERE session_id=?1 AND (stream!='header' OR seq!=0))",

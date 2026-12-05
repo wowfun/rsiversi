@@ -1108,7 +1108,6 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
 
 #[derive(Clone, Debug)]
 pub(super) struct SessionLogState {
-    pub header_json: String,
     pub needs_prompt_title: bool,
     pub durable_seq: u64,
     pub control_seq: u64,
@@ -1137,87 +1136,81 @@ fn load_session_log_state_inner(
     session_id: &SessionId,
     require_live: bool,
 ) -> Result<SessionLogState> {
-    let sql = if require_live {
-        "SELECT CASE WHEN length(CAST(header_json AS BLOB)) <= ?2 THEN header_json END,
-                durable_seq, control_seq,
-                CASE WHEN length(CAST(fact_prefix_sha256 AS BLOB)) <= 64 THEN fact_prefix_sha256 END,
-                log_bytes,
-                CASE WHEN octet_length(session_index) <= ?3 THEN session_index END,
-                tail_frame IS NOT NULL,
-                CASE WHEN tail_frame IS NOT NULL AND octet_length(tail_frame) <= ?4 THEN tail_frame END, prompt_title IS NULL
-         FROM sessions
-         WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)"
-    } else {
-        "SELECT CASE WHEN length(CAST(header_json AS BLOB)) <= ?2 THEN header_json END,
-                durable_seq, control_seq,
-                CASE WHEN length(CAST(fact_prefix_sha256 AS BLOB)) <= 64 THEN fact_prefix_sha256 END,
-                log_bytes,
-                CASE WHEN octet_length(session_index) <= ?3 THEN session_index END,
-                tail_frame IS NOT NULL,
-                CASE WHEN tail_frame IS NOT NULL AND octet_length(tail_frame) <= ?4 THEN tail_frame END, prompt_title IS NULL
-         FROM sessions
-         WHERE session_id = ?1"
-    };
-    let row = connection
-        .query_row(
-            sql,
-            params![
-                session_id.as_str(),
-                i64::try_from(rsi_agent_session_protocol::MAXIMUM_SESSION_HEADER_BYTES)
-                    .expect("header bound fits SQLite INTEGER"),
-                i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded index"),
-                i64::try_from(MAXIMUM_TAIL_FRAME_BLOB_BYTES).expect("bounded tail"),
-            ],
-            |row| {
-                let index = match row.get_ref(5)? {
-                    rusqlite::types::ValueRef::Blob(bytes) => Some(decode_session_index(bytes)),
-                    rusqlite::types::ValueRef::Null => None,
-                    _ => Some(Err(StoreError::Corrupt("session_index is not BLOB".into()))),
-                };
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, i64>(4)?,
-                    index,
-                    row.get::<_, bool>(6)?,
-                    row.get::<_, Option<Vec<u8>>>(7)?,
-                    row.get::<_, bool>(8)?,
-                ))
-            },
-        )
-        .optional()
+    const SQL: &str = "SELECT durable_seq, control_seq,
+            CASE WHEN octet_length(fact_prefix_sha256) <= 64 THEN fact_prefix_sha256 END,
+            log_bytes, CASE WHEN octet_length(session_index) <= ?2 THEN session_index END,
+            tail_frame IS NOT NULL,
+            CASE WHEN octet_length(tail_frame) <= ?3 THEN tail_frame END, prompt_title IS NULL
+        FROM sessions WHERE session_id = ?1";
+    static LIVE_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!("{SQL} AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = ?1)")
+    });
+    let mut statement = connection
+        .prepare_cached(if require_live { &LIVE_SQL } else { SQL })
+        .map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![
+            session_id.as_str(),
+            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded session index"),
+            i64::try_from(MAXIMUM_TAIL_FRAME_BLOB_BYTES).expect("bounded tail frame"),
+        ])
+        .map_err(sql_error)?;
+    let row = rows
+        .next()
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-    let header_json = row
-        .0
-        .ok_or_else(|| StoreError::Corrupt("session header exceeds byte bound".into()))?;
-    let durable_seq = decode_u64("durable sequence", row.1)?;
-    let control_seq = decode_u64("control sequence", row.2)?;
-    let fact_prefix_sha256 = row
-        .3
-        .ok_or_else(|| StoreError::Corrupt("Fact-prefix digest exceeds byte bound".into()))?;
-    let log_bytes = decode_u64("session log byte watermark", row.4)?;
-    let index = row
-        .5
-        .ok_or_else(|| StoreError::Corrupt("session_index exceeds byte bound".into()))??;
-    let has_tail = row.6;
-    let tail_frame = row.7;
-    if has_tail && tail_frame.is_none() {
+    let index = match row.get_ref(4).map_err(sql_error)? {
+        rusqlite::types::ValueRef::Blob(bytes) => decode_session_index(bytes)?,
+        rusqlite::types::ValueRef::Null => {
+            return Err(StoreError::Corrupt(
+                "session_index exceeds byte bound".into(),
+            ));
+        }
+        _ => return Err(StoreError::Corrupt("session_index is not BLOB".into())),
+    };
+    let tail_frame = row.get::<_, Option<Vec<u8>>>(6).map_err(sql_error)?;
+    if tail_frame.is_none() && row.get::<_, bool>(5).map_err(sql_error)? {
         return Err(StoreError::Corrupt("tail_frame exceeds byte bound".into()));
     }
     validate_tail_meta(&index.tail, tail_frame.as_deref())?;
     Ok(SessionLogState {
-        header_json,
-        needs_prompt_title: row.8,
-        durable_seq,
-        control_seq,
-        fact_prefix_sha256,
-        log_bytes,
+        durable_seq: decode_u64("durable sequence", row.get(0).map_err(sql_error)?)?,
+        control_seq: decode_u64("control sequence", row.get(1).map_err(sql_error)?)?,
+        fact_prefix_sha256: row
+            .get::<_, Option<String>>(2)
+            .map_err(sql_error)?
+            .ok_or_else(|| StoreError::Corrupt("Fact-prefix digest exceeds byte bound".into()))?,
+        log_bytes: decode_u64("session log byte watermark", row.get(3).map_err(sql_error)?)?,
+        needs_prompt_title: row.get(7).map_err(sql_error)?,
         index,
         tail_frame,
     })
+}
+
+pub(super) fn read_header_json(connection: &Connection, session_id: &SessionId) -> Result<String> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT CASE WHEN octet_length(header_json) <= ?2 THEN header_json END
+         FROM sessions WHERE session_id = ?1",
+        )
+        .map_err(sql_error)?;
+    statement
+        .query_row(
+            params![
+                session_id.as_str(),
+                i64::try_from(rsi_agent_session_protocol::MAXIMUM_SESSION_HEADER_BYTES)
+                    .expect("bounded session header")
+            ],
+            |row| {
+                super::optional_text(
+                    row,
+                    0,
+                    rsi_agent_session_protocol::MAXIMUM_SESSION_HEADER_BYTES,
+                )
+            },
+        )
+        .map_err(sql_error)?
+        .ok_or_else(|| StoreError::Corrupt("session header exceeds byte bound".into()))
 }
 
 #[derive(Clone, Copy)]
@@ -1285,11 +1278,13 @@ impl ChunkBuilder {
     }
 }
 
-pub(super) fn header_frame_raw(header_json: &str) -> Vec<u8> {
-    let mut raw = Vec::with_capacity(1 + header_json.len());
-    raw.extend_from_slice(header_json.as_bytes());
+pub(super) fn read_header_frame(
+    connection: &Connection,
+    session_id: &SessionId,
+) -> Result<Vec<u8>> {
+    let mut raw = read_header_json(connection, session_id)?.into_bytes();
     raw.push(b'\n');
-    raw
+    Ok(raw)
 }
 
 /// Pre-compressed sealed `.log.zst` frames ready to be durably written and synced to disk
@@ -1374,8 +1369,8 @@ impl PendingLogWrite {
 }
 
 fn prepare_sealed_chunks_in_memory(
+    connection: &Connection,
     session_id: &SessionId,
-    header_json: &str,
     log_bytes: &mut u64,
     segments: &mut Vec<LogSegmentMeta>,
     chunks: Vec<BuiltChunk>,
@@ -1386,7 +1381,7 @@ fn prepare_sealed_chunks_in_memory(
     let prev_log_bytes = *log_bytes;
     let mut frames = Vec::with_capacity(chunks.len() + usize::from(prev_log_bytes == 0));
     if *log_bytes == 0 {
-        let frame0 = compress_frame(&header_frame_raw(header_json))?;
+        let frame0 = compress_frame(&read_header_frame(connection, session_id)?)?;
         *log_bytes = frame0.len() as u64;
         frames.push(frame0);
     }
@@ -1421,14 +1416,18 @@ fn prepare_sealed_chunks_in_memory(
 /// Appends new canonical Fact/control records to a session's staged tail and prepares any sealed
 /// `.log.zst` frames in memory so SQLite/index bounds can be checked before touching disk.
 pub(super) fn append_records_to_state(
+    connection: &Connection,
     session_id: &SessionId,
-    header_json: &str,
-    log_bytes: &mut u64,
-    index: &mut SessionIndex,
-    tail_frame: &mut Option<Vec<u8>>,
+    state: &mut SessionLogState,
     records: Vec<RawLogRecord>,
     force_seal: bool,
 ) -> Result<Option<PendingLogWrite>> {
+    let SessionLogState {
+        index,
+        tail_frame,
+        log_bytes,
+        ..
+    } = state;
     let next_fact_seq = index.fact_count()? + 1;
     let next_control_seq = index.control_count()? + 1;
 
@@ -1545,8 +1544,8 @@ pub(super) fn append_records_to_state(
     };
 
     let pending_write = prepare_sealed_chunks_in_memory(
+        connection,
         session_id,
-        header_json,
         log_bytes,
         &mut index.segments,
         chunks,
@@ -1582,15 +1581,7 @@ fn seal_one_session_in_tx(
     if state.tail_frame.is_none() {
         return Ok(false);
     }
-    let pending_write = append_records_to_state(
-        session_id,
-        &state.header_json,
-        &mut state.log_bytes,
-        &mut state.index,
-        &mut state.tail_frame,
-        Vec::new(),
-        true,
-    )?;
+    let pending_write = append_records_to_state(tx, session_id, &mut state, Vec::new(), true)?;
     let encoded_index = super::session_index_pages::spill_and_encode_session_index(
         tx,
         session_id,
@@ -2426,8 +2417,8 @@ fn decode_streamed_fact_frame(
 /// read-only offline/cold audit (`all_segments` includes any merged `session_index_pages`).
 pub(super) fn verify_session_log_file(
     root: &Path,
+    connection: &Connection,
     session_id: &SessionId,
-    expected_header_json: &str,
     log_bytes: u64,
     all_segments: &[LogSegmentMeta],
 ) -> Result<()> {
@@ -2451,7 +2442,7 @@ pub(super) fn verify_session_log_file(
     let first_seg = all_segments
         .first()
         .ok_or_else(|| StoreError::Corrupt("positive log_bytes has no sealed segments".into()))?;
-    let expected_raw = header_frame_raw(expected_header_json);
+    let expected_raw = read_header_frame(connection, session_id)?;
     let frame0_len = usize::try_from(first_seg.byte_offset)
         .ok()
         .filter(|&len| len > 0 && len <= max_zstd_frame_bytes(expected_raw.len()))

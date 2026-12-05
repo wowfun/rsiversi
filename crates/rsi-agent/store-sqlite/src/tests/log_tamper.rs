@@ -3,8 +3,8 @@
 use super::*;
 use crate::session_log::{
     ControlEntryMeta, FactEntryMeta, LogSegmentMeta, SessionIndex, TailMeta, compress_frame,
-    decode_session_index, decompress_frame, encode_session_index, header_frame_raw,
-    load_any_session_log_state, session_log_path, session_shard_dir,
+    decode_session_index, decompress_frame, encode_session_index, load_any_session_log_state,
+    read_header_frame, session_log_path, session_shard_dir,
 };
 use std::io::{Seek as _, SeekFrom};
 
@@ -92,7 +92,7 @@ pub(super) fn rewrite_raw_records(
     crate::filesystem::prepare_owned_directory(&shard_dir, "Session shard directory").unwrap();
     let log_path = shard_dir.join(format!("{digest}.log.zst"));
     let mut out_bytes = Vec::new();
-    let frame0 = compress_frame(&header_frame_raw(&state.header_json)).unwrap();
+    let frame0 = compress_frame(&read_header_frame(connection, session_id).unwrap()).unwrap();
     out_bytes.extend_from_slice(&frame0);
 
     let first_ctrl_seq = controls.first().map_or(1, |c| c.seq);
@@ -196,7 +196,7 @@ pub(super) fn append_raw_control(
         .open(&log_path)
         .unwrap();
     if state.log_bytes == 0 {
-        let frame0 = compress_frame(&header_frame_raw(&state.header_json)).unwrap();
+        let frame0 = compress_frame(&read_header_frame(connection, session_id).unwrap()).unwrap();
         file.set_len(0).unwrap();
         file.seek(SeekFrom::Start(0)).unwrap();
         file.write_all(&frame0).unwrap();

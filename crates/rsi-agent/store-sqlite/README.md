@@ -55,8 +55,11 @@ WAL SQLite catalog (`sessions.sqlite3`, using `PRAGMA synchronous = NORMAL`
 during live steps with explicit tail-seal and `PRAGMA wal_checkpoint(TRUNCATE)`
 barriers on close and maintenance). Frame 0 of each Session log stores the
 immutable `SessionHeader` as one JSON line. Each subsequent frame contains
-newline-terminated compact JSON records. A Fact carries `k` ("f"), `s`
-(sequence), `ms` (timestamp) and `d` (the typed body). A control carries
+newline-terminated compact JSON records. Event range reads and ordinary
+appends project the log state without loading the immutable Header. The
+writer fetches its stored bytes when it needs to emit Frame 0, and offline
+verification compares that frame with the exact catalog bytes. A Fact carries
+`k` ("f"), `s` (sequence), `ms` (timestamp) and `d` (the typed body). A control carries
 `k` ("c"), `s`, `fs` (its Fact watermark), `ms` and `d`. Writers use this key
 order so readers can locate records while skipping unselected bodies. A
 referenced claim stores its acceptance sequence in its body. The Fact index
@@ -78,8 +81,10 @@ recent mailbox metadata, Domain versions and frame-offset directories live in a
 bounded compressed `session_index` blob on `sessions` (`16 MiB` raw / `2 MiB`
 compressed symmetric admission), spilling immutable historical prefixes above
 `128 KiB` raw into `session_index_pages` so conversation length is not bounded
-by a single row. Page and frame admission validate physical extents before
-allocating buffers, and metadata batches read validated catalog scalars without
+by a single row. Header and execution-owner JSON projections check the stored
+byte length in SQLite before returning the text for decoding. Page and frame
+admission validate physical extents before allocating buffers, and metadata
+batches read validated catalog scalars without
 opening dormant Session logs. Purge and checkpoint replacement record retired
 external files in `pending_file_reclamations` under a synced catalog barrier and
 drain reader snapshot epochs before idempotent physical removal.

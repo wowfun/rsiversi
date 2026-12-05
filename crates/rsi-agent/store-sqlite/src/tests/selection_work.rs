@@ -2,24 +2,24 @@ use super::*;
 use rusqlite::StatementStatus;
 
 static MEASUREMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static VM: AtomicU64 = AtomicU64::new(0);
+static VM: AtomicI64 = AtomicI64::new(0);
 static COMPLETED_QUERIES: AtomicU64 = AtomicU64::new(0);
 
-fn measured_work() -> u64 {
+fn measured_work() -> i64 {
     let measured = VM.load(Ordering::Relaxed);
     assert!(measured > 0, "query trace must observe work");
     measured
 }
 
 fn count(event: TraceEvent<'_>) {
-    if let TraceEvent::Profile(statement, _) = event {
-        VM.fetch_add(
-            u64::try_from(statement.get_status(StatementStatus::VmStep)).unwrap(),
-            Ordering::Relaxed,
-        );
-        if statement.sql().contains("terminal_seq IS NOT NULL") {
-            COMPLETED_QUERIES.fetch_add(1, Ordering::Relaxed);
-        }
+    VM.fetch_add(
+        sqlite_work_delta(&event, StatementStatus::VmStep),
+        Ordering::Relaxed,
+    );
+    if let TraceEvent::Profile(statement, _) = event
+        && statement.sql().contains("terminal_seq IS NOT NULL")
+    {
+        COMPLETED_QUERIES.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -88,9 +88,9 @@ async fn warm_fork_selection_work_does_not_grow_with_unselected_history() {
             .unwrap()
             .as_mut()
             .expect("idle validation reader")
-            .trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count))
+            .trace_v2(STATEMENT_WORK, Some(count))
             .unwrap();
-        trace_readers(&store, TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count));
+        trace_readers(&store, STATEMENT_WORK, Some(count));
         let mut samples = Vec::new();
         for selection in [
             ForkTurnSelection::None,
@@ -198,7 +198,7 @@ async fn waiting_selection_work_and_pagination_ignore_unrelated_activations() {
         for index in 0..unrelated {
             activation(&store, &format!("a-{index:04}"), false).await;
         }
-        trace_readers(&store, TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count));
+        trace_readers(&store, STATEMENT_WORK, Some(count));
 
         let mut samples = Vec::new();
         let after = SessionId::new("a-0007").unwrap();
@@ -679,7 +679,7 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
             eprintln!(
                 "ready roots first statistics={statistics} duplicates={duplicates} plan={first_plan}"
             );
-            trace_readers(&store, TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count));
+            trace_readers(&store, STATEMENT_WORK, Some(count));
             VM.store(0, Ordering::Relaxed);
             let first = store.list_ready_roots(None, 1).await.unwrap();
             work.push(measured_work());

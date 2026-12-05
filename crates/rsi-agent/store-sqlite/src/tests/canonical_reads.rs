@@ -2,6 +2,67 @@ use super::log_tamper::{load_raw_records, rewrite_raw_records};
 use super::*;
 use rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES;
 
+#[test]
+fn frame_zero_bounds_the_header_after_sqlite_text_conversion() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "PRAGMA encoding='UTF-16le'; CREATE TABLE sessions(session_id TEXT, header_json TEXT)",
+    )
+    .unwrap();
+    let id = SessionId::new("utf16").unwrap();
+    let header = "界".repeat(MAXIMUM_SESSION_HEADER_BYTES / 3 + 1);
+    db.execute(
+        "INSERT INTO sessions VALUES (?1, ?2)",
+        params![id.as_str(), header],
+    )
+    .unwrap();
+    assert!(matches!(
+        session_log::read_header_frame(&db, &id),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
+async fn history_pages_read_the_header_only_when_requested() {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+    static HEADER_QUERIES: AtomicU64 = AtomicU64::new(0);
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "history-header").await;
+    trace_readers(
+        &store,
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(|event| {
+            if let TraceEvent::Stmt(_, sql) = event
+                && sql.contains("header_json")
+            {
+                HEADER_QUERIES.fetch_add(1, Ordering::Relaxed);
+            }
+        }),
+    );
+    assert_eq!(store.header(&id).await.unwrap().session_id(), &id);
+    assert_eq!(HEADER_QUERIES.swap(0, Ordering::Relaxed), 1);
+    let bytes = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    assert_eq!(
+        store
+            .read_fact_window(&id, 0, 1, bytes)
+            .await
+            .unwrap()
+            .through_seq,
+        1
+    );
+    assert!(
+        store
+            .read_controls(&id, 0, 1, MAXIMUM_STORE_CONTROL_PAGE_BYTES)
+            .await
+            .unwrap()
+            .records
+            .is_empty()
+    );
+    assert_eq!(HEADER_QUERIES.load(Ordering::Relaxed), 0);
+}
+
 async fn damaged_store(
     tamper: impl FnOnce(&Path, &Connection, &SessionId),
 ) -> (tempfile::TempDir, SqliteStore, SessionId) {

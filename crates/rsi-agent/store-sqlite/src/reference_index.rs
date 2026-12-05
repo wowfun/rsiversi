@@ -322,7 +322,8 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
         )?;
         let state = session_log::load_any_session_log_state(connection, &id)?;
         let mut cache = super::session_index_pages::PagedIndexCache::default();
-        edges += verify_stored_header(connection, &id, &state.header_json)?;
+        let header = session_log::read_header_json(connection, &id)?;
+        edges += verify_stored_header(connection, &id, &header)?;
         visit_remaining(purged_fact, state.durable_seq, |seqs| {
             for fact in
                 session_log::read_facts_admitted(root, connection, &id, &state, &mut cache, seqs)?

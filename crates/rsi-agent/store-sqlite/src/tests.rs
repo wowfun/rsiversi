@@ -1,13 +1,61 @@
 use super::*;
 
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
+use std::sync::atomic::AtomicI64;
+
+const STATEMENT_WORK: TraceEventCodes =
+    TraceEventCodes::SQLITE_TRACE_STMT.union(TraceEventCodes::SQLITE_TRACE_PROFILE);
+
+// SQLite keeps status counters across executions of the same prepared statement.
+fn sqlite_work_delta(event: &TraceEvent<'_>, counter: rusqlite::StatementStatus) -> i64 {
+    match event {
+        TraceEvent::Stmt(statement, _) => -i64::from(statement.get_status(counter)),
+        TraceEvent::Profile(statement, _) => i64::from(statement.get_status(counter)),
+        _ => 0,
+    }
+}
+
+#[test]
+fn sql_work_trace_counts_each_execution_of_a_cached_scan() {
+    use rusqlite::StatementStatus;
+    static STEPS: AtomicI64 = AtomicI64::new(0);
+    static SCANS: AtomicI64 = AtomicI64::new(0);
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE sample(n); INSERT INTO sample VALUES (1), (2), (3);")
+        .unwrap();
+    let scan = |db: &Connection| {
+        db.prepare_cached("SELECT SUM(n) FROM sample")
+            .unwrap()
+            .query_row([], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(scan(&db), 6);
+    fn count(event: TraceEvent<'_>) {
+        STEPS.fetch_add(
+            sqlite_work_delta(&event, StatementStatus::VmStep),
+            Ordering::Relaxed,
+        );
+        SCANS.fetch_add(
+            sqlite_work_delta(&event, StatementStatus::FullscanStep),
+            Ordering::Relaxed,
+        );
+    }
+    db.trace_v2(STATEMENT_WORK, Some(count)).unwrap();
+    let mut samples = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(scan(&db), 6);
+        samples.push((
+            STEPS.swap(0, Ordering::Relaxed),
+            SCANS.swap(0, Ordering::Relaxed),
+        ));
+    }
+    assert!(samples[0].0 > 0);
+    assert_eq!(samples[0].1, 2);
+    assert_eq!(samples[0], samples[1]);
+}
 
 #[cfg(any(unix, windows))]
-fn trace_readers(
-    store: &SqliteStore,
-    mask: TraceEventCodes,
-    trace: Option<fn(TraceEvent<'_>)>,
-) {
+fn trace_readers(store: &SqliteStore, mask: TraceEventCodes, trace: Option<fn(TraceEvent<'_>)>) {
     for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
         connection.trace_v2(mask, trace).unwrap();
     }
@@ -706,23 +754,18 @@ async fn factory_retains_only_safe_startup_facts_for_its_owner() {
 #[cfg(unix)]
 async fn online_validation_sql_work() {
     use rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES;
-    use rusqlite::{
-        StatementStatus,
-        trace::{TraceEvent, TraceEventCodes},
-    };
-    static VM: AtomicU64 = AtomicU64::new(0);
-    static SCANS: AtomicU64 = AtomicU64::new(0);
+    use rusqlite::StatementStatus;
+    static VM: AtomicI64 = AtomicI64::new(0);
+    static SCANS: AtomicI64 = AtomicI64::new(0);
     fn count(event: TraceEvent<'_>) {
-        if let TraceEvent::Profile(statement, _) = event {
-            VM.fetch_add(
-                u64::try_from(statement.get_status(StatementStatus::VmStep)).unwrap(),
-                Ordering::Relaxed,
-            );
-            SCANS.fetch_add(
-                u64::try_from(statement.get_status(StatementStatus::FullscanStep)).unwrap(),
-                Ordering::Relaxed,
-            );
-        }
+        VM.fetch_add(
+            sqlite_work_delta(&event, StatementStatus::VmStep),
+            Ordering::Relaxed,
+        );
+        SCANS.fetch_add(
+            sqlite_work_delta(&event, StatementStatus::FullscanStep),
+            Ordering::Relaxed,
+        );
     }
     for (facts, controls) in [(1, 0), (1000, 0), (1000, 1000)] {
         for size in [256, 257, 512] {
@@ -735,18 +778,14 @@ async fn online_validation_sql_work() {
             }
             drop(store);
             let store = SqliteStore::open(root.path()).unwrap();
-            trace_readers(
-                &store,
-                TraceEventCodes::SQLITE_TRACE_PROFILE,
-                Some(count),
-            );
+            trace_readers(&store, STATEMENT_WORK, Some(count));
             store
                 .inner
                 .validation_reader()
                 .unwrap()
                 .as_mut()
                 .expect("idle validation reader")
-                .trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count))
+                .trace_v2(STATEMENT_WORK, Some(count))
                 .unwrap();
             for cycle in 0..3 {
                 VM.store(0, Ordering::Relaxed);
@@ -4019,7 +4058,7 @@ async fn cas_process_crash_reopens_without_admitting_unconfirmed_metadata() {
 async fn atomic_append_reads_retirement_and_session_head_once() {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     thread_local! {
-        static READS: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
+        static READS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
     }
     fn trace(event: TraceEvent<'_>) {
         if let TraceEvent::Stmt(statement, _) = event {
@@ -4028,6 +4067,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
                 let mut reads = READS.get();
                 reads[0] += usize::from(sql.contains("FROM session_tombstones"));
                 reads[1] += usize::from(sql.contains("FROM sessions"));
+                reads[2] += usize::from(sql.contains("header_json"));
                 READS.set(reads);
             }
         }
@@ -4045,7 +4085,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        READS.set([0; 2]);
+        READS.set([0; 3]);
         let mut journal = crate::session_log::LogRollbackJournal::new(root.path());
         let result = apply_atomic_sqlite_append(
             root.path(),
@@ -4066,7 +4106,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
         transaction.commit().unwrap();
         journal.commit();
     }
-    assert_eq!(reads, [[1, 1], [1, 1]]);
+    assert_eq!(reads, [[1, 1, 0], [1, 1, 0]]);
 }
 
 #[tokio::test]

@@ -381,7 +381,6 @@ pub(super) struct ContextCheckpointProjection {
     pub(super) header_fingerprint: String,
     pub(super) through_seq: i64,
     pub(super) fact_prefix_sha256: String,
-    pub(super) header_encoded_len: i64,
     pub(super) header_json: Option<String>,
     pub(super) durable_seq: i64,
 }
@@ -394,7 +393,6 @@ pub(super) fn decode_context_checkpoint(
         header_fingerprint,
         through_seq,
         fact_prefix_sha256,
-        header_encoded_len,
         header_json,
         durable_seq,
     } = projection;
@@ -407,11 +405,8 @@ pub(super) fn decode_context_checkpoint(
     checkpoint
         .validate()
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    let header: SessionHeader = decode_projected_json(
-        "session header",
-        (header_encoded_len, header_json),
-        MAXIMUM_SESSION_HEADER_BYTES,
-    )?;
+    let header: SessionHeader =
+        decode_projected_json("session header", header_json, MAXIMUM_SESSION_HEADER_BYTES)?;
     let expected_fingerprint = header.fingerprint().map_err(|error| {
         StoreError::Corrupt(format!("stored session header is invalid: {error}"))
     })?;
@@ -461,29 +456,15 @@ pub(super) fn decode_json<T: serde::de::DeserializeOwned>(label: &str, json: &st
 
 pub(super) fn decode_projected_json<T: serde::de::DeserializeOwned>(
     label: &str,
-    (encoded_len, json): (i64, Option<impl AsRef<str>>),
+    json: Option<impl AsRef<str>>,
     maximum_bytes: usize,
 ) -> Result<T> {
     super::cold_validation::check()?;
     #[cfg(feature = "test-support")]
     let _decode = super::test_support::DecodeProbe::start();
-    let encoded_len = usize::try_from(encoded_len)
-        .map_err(|_| StoreError::Corrupt(format!("{label} has a negative byte length")))?;
-    if encoded_len > maximum_bytes {
-        return Err(StoreError::Corrupt(format!(
-            "{label} exceeds {maximum_bytes} encoded bytes"
-        )));
-    }
     let json = json.ok_or_else(|| {
-        StoreError::Corrupt(format!(
-            "{label} is absent from its bounded SQLite projection"
-        ))
+        StoreError::Corrupt(format!("{label} exceeds {maximum_bytes} encoded bytes"))
     })?;
-    if json.as_ref().len() != encoded_len {
-        return Err(StoreError::Corrupt(format!(
-            "{label} byte length disagrees with its SQLite projection"
-        )));
-    }
     decode_json(label, json.as_ref())
 }
 
