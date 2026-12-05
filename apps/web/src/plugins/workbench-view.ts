@@ -845,7 +845,8 @@ export function mountWorkbenchApp(
     }
 
     const dockToggles = doc.createElement("div");
-    dockToggles.className = "rsi-dock-triggers";
+    dockToggles.className = "rsi-inspector-choices";
+    dockToggles.popover = "auto";
 
     if (state.activeSessionId) {
       for (const fmt of ["markdown", "json"] as const) {
@@ -855,7 +856,7 @@ export function mountWorkbenchApp(
         expBtn.dataset.action = `export-${fmt}`;
         expBtn.textContent = `${t("view.export")} (${fmt === "markdown" ? "MD" : "JSON"})`;
         expBtn.addEventListener("click", () => {
-          if (dockToggles.popover) dockToggles.hidePopover();
+          dockToggles.hidePopover();
           void (async () => {
             if (!bridge.isDesktop) {
               const win = doc.defaultView as
@@ -959,21 +960,16 @@ export function mountWorkbenchApp(
       dockToggles.appendChild(btn);
     }
 
-    if (!state.activeSessionId || dockState.isCompactViewport) {
-      const tools = doc.createElement("button");
-      tools.type = "button";
-      tools.className = "rsi-btn-ghost rsi-tools-trigger";
-      tools.dataset.action = state.activeSessionId ? "conversation-actions" : "workspace-tools";
-      tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
-      tools.setAttribute("aria-label", tools.title);
-      tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
-      dockToggles.classList.add("rsi-inspector-choices");
-      dockToggles.popover = "auto";
-      dockToggles.firstElementChild?.setAttribute("autofocus", "");
-      tools.popoverTargetElement = dockToggles;
-      topbar.append(tools);
-    }
-    topbar.append(dockToggles);
+    const tools = doc.createElement("button");
+    tools.type = "button";
+    tools.className = "rsi-btn-ghost rsi-tools-trigger";
+    tools.dataset.action = state.activeSessionId ? "conversation-actions" : "workspace-tools";
+    tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
+    tools.setAttribute("aria-label", tools.title);
+    tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
+    dockToggles.firstElementChild?.setAttribute("autofocus", "");
+    tools.popoverTargetElement = dockToggles;
+    topbar.append(tools, dockToggles);
   };
 
   const renderComposerLabels = () => {

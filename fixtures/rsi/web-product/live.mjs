@@ -1,5 +1,5 @@
 import {closePaired} from './paired-env.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+import { chooseConversationAction, connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 // Explicit opt-in only: no key is read by the deterministic suite.
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
@@ -229,7 +229,7 @@ try {
   await page.screenshot({path:join(report,'live-trajectory.png'),fullPage:true});
   // Seed the spreadsheet with bytes actually read back from the live tool.
   await writeFile(join(service.workspace,'milestone.csv'), 'File,Result\nmilestone.txt,' + bytes.toString().trimEnd());
-  await page.locator('[data-dock-tab="files"]').click();
+  await chooseConversationAction(page, '[data-dock-tab="files"]');
   const fileButton = page.getByRole('button', {name:'milestone.txt',exact:true});
   await fileButton.click({timeout:10000});
   const preview = page.locator('.rsi-file-preview');
@@ -255,15 +255,15 @@ try {
   assert.equal(spreadsheetCell, 'rsi-live-ok');
   await page.screenshot({path:join(report,'live-sheet.png'),fullPage:true});
   await preview.getByRole('button', {name:'Close file preview'}).click();
-  await page.locator('[data-dock-tab="files"]').click();
-  await page.locator('[data-dock-tab="tasks"]').click();
+  await chooseConversationAction(page, '[data-dock-tab="files"]');
+  await chooseConversationAction(page, '[data-dock-tab="tasks"]');
   await page.getByRole('region', {name:'Scheduled reminders'}).getByText('No scheduled reminders').waitFor();
   await page.getByRole('region', {name:'Conversation workflows'}).getByText('No workflow runs in this conversation').waitFor();
   const jobs = page.locator('[data-section="background-jobs"]:not([aria-busy])');
   await jobs.waitFor({state:'attached'});
   assert.equal(await jobs.isHidden(), true, 'The Host acknowledged an empty background job roster');
   await page.screenshot({path:join(report,'live-task-catalog.png')});
-  await page.locator('[data-dock-tab="tasks"]').click();
+  await chooseConversationAction(page, '[data-dock-tab="tasks"]');
   await page.locator('[data-action="search-history"]').click();
   const search = page.locator('dialog.rsi-history-search');
   const query = search.getByRole('searchbox');

@@ -19,8 +19,8 @@ code-block rendering. Right-dock tabs treat built-in views (`files`, `review`,
 `terminal`, `tasks`) and `sidebar.right.tab` plugin contributions as isolated
 peer tabs (`{ kind: "builtin", tab } | { kind: "plugin", key }`) sorted after
 built-in tabs by `(order, pluginId, id)`, truncating labels at 24 characters
-with full `title` tooltips, scrolling horizontally without page overflow at
-`390x844`, and falling back to `files` (or closing when auto-opened) on unmount.
+with full `title` tooltips, and falling back to `files` (or closing when
+auto-opened) on unmount.
 
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
 as a rail. Below 768 pixels it opens over the conversation as a drawer.
@@ -57,8 +57,8 @@ navigation row when unnamed. The heading stays visible with the sidebar
 closed and follows renames without moving keyboard focus. Selecting a saved
 search result outside the loaded directory page supplies the title for both
 the heading and the current sidebar row.
-On narrow screens, Chat and Trajectory remain directly accessible. A More
-conversation actions button opens the export formats and available inspector
+Chat and Trajectory remain directly accessible at every conversation width.
+More conversation actions groups the export formats and available inspector
 tabs, including plugin tabs. Escape returns focus to the button. Opening
 an inspector moves focus inside it and closing it returns focus to the button.
 At 390 pixels the idle composer keeps attachment,

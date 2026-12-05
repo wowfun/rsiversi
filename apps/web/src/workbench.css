@@ -446,26 +446,6 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   font-weight: 600;
   line-height: 2;
 }
-.rsi-conversation-identity ~ .rsi-dock-triggers {
-  justify-self: end;
-}
-
-.rsi-dock-triggers {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-  max-width: 100%;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
-.rsi-dock-triggers > button {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
 .rsi-topbar:has([data-action="workspace-tools"]) {
   min-height: 40px;
   padding-block: 4px;
@@ -487,6 +467,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-inspector-choices:popover-open {
   inset: 48px 12px auto auto;
   margin: 0;
+  display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 2px;

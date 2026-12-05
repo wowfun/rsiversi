@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions, registerWorkspace, waitForWorkbench} from './workbench-browser.mjs';
+import { chooseConversationAction, connectWithDeviceReceipt, launchBrowserOptions, registerWorkspace, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to a new report directory');
@@ -20,7 +20,7 @@ try {
   await waitForWorkbench(page);
   await page.locator('textarea[name="prompt"]').fill('Please observe background job.');
   await page.locator('[data-action="send-prompt"]').click();
-  await page.locator('[data-dock-tab="tasks"]').click();
+  await chooseConversationAction(page, '[data-dock-tab="tasks"]');
   const jobs = page.getByRole('region', {name:'Background jobs'});
   await jobs.getByText('Running', {exact:true}).waitFor();
   await jobs.getByRole('button', {name:/job-ready/}).click();

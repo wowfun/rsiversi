@@ -21,6 +21,11 @@ export const protocols = Object.freeze({
 
 const hostEpochs = new WeakMap();
 
+export async function chooseConversationAction(page, selector) {
+  await page.locator('[data-action="conversation-actions"]').click();
+  await page.locator('.rsi-topbar :popover-open').locator(selector).click();
+}
+
 export function launchBrowserOptions(extra = {}) {
   const executablePath = process.env.RSI_PLAYWRIGHT_EXECUTABLE_PATH;
   return {

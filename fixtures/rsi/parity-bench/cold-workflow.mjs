@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { startService } from '../web-product/service.mjs';
-import { launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { chooseConversationAction, launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
 
@@ -144,7 +144,7 @@ try {
   mark('streamed');
   phase = 'preview';
   if (native) {
-    await page.locator('[data-dock-tab="files"]').click();
+    await chooseConversationAction(page, '[data-dock-tab="files"]');
     await page.getByRole('button',{name:file,exact:true}).click();
     const preview = page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre');
     await preview.waitFor();

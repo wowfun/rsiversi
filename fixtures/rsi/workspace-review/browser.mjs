@@ -6,6 +6,7 @@ import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { startService, boundedRun } from '../web-product/service.mjs';
 import {
+  chooseConversationAction,
   connectWithDeviceReceipt,
   launchBrowserOptions,
   readWorkspaceReviewDiff,
@@ -90,7 +91,7 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     const review = await readWorkspaceReviewDiff(page, workspace.workspaceKey, sessionId, 'card.txt');
     assert.match(review.diff?.text ?? '', /after · 界/);
 
-    await page.locator('button[data-dock-tab="review"]').click();
+    await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     await page.locator('.rsi-diff-add').filter({hasText: 'after · 界'}).waitFor();
     assert.equal(service.provider.requests.length, modelRequests);
 

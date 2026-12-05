@@ -6,6 +6,7 @@ import { chromium, firefox } from 'playwright';
 import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
 import { startService, waitUntil } from './service.mjs';
 import {
+  chooseConversationAction,
   connectWithDeviceReceipt,
   disconnectBrowser,
   isSessionSettled,
@@ -80,7 +81,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await waitForWorkbench(page);
     await page.locator(`[data-session-id="${sessionId}"]`).click();
 
-    await page.locator('button[data-dock-tab="terminal"]').click();
+    await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     const closeTerminal = page.locator('button[data-action="close-terminal"]');
     const errorBanner = page.locator('.rsi-error-banner:visible');
     await errorBanner.getByText('persist this Session before opening a terminal', {exact:true}).waitFor();

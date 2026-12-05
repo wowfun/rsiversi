@@ -110,7 +110,7 @@ try {
   assert.ok(Math.min(...focusRing.clearance) >= 0, JSON.stringify(focusRing));
   await oldest.press('Enter');
   await page.locator('[data-session-id="conversation-00"][aria-current="page"]').waitFor();
-  await page.locator('[data-dock-tab="tasks"]').waitFor();
+  await page.locator('[data-action="conversation-actions"]').waitFor();
   await waitUntil(() => discovery.snapshots > 0, 'initial workspace plugin inventory', 5000);
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report,'result.json'), JSON.stringify({browser:browser.version(),platform:process.platform,

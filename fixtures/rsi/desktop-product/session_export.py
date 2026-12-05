@@ -98,10 +98,12 @@ def verify(click, until, report, submitted_text):
     keys = NativeKeys()
     destination = (report / 'native-export.md').resolve()
     try:
+        click('[data-action="conversation-actions"]')
         click('[data-action="export-markdown"]')
         until(keys.chooser)
         keys.chord('Escape')
         until(lambda: keys.chooser() is None)
+        click('[data-action="conversation-actions"]')
         click('[data-action="export-markdown"]')
         until(keys.chooser)
         keys.chord('Control_L', 'l')

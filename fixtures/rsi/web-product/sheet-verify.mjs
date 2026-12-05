@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { connectWithDeviceReceipt, isSessionSettled, launchBrowserOptions, protocols,
+import { chooseConversationAction, connectWithDeviceReceipt, isSessionSettled, launchBrowserOptions, protocols,
   registerWorkspace, rsiApi, waitForWorkbench } from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 
@@ -79,7 +79,7 @@ async function exercise(engine, name, locale) {
     await page.locator('[data-action="send-prompt"]').click();
     await page.locator('.rsi-entry-assistant').filter({hasText:prompt}).waitFor();
     await waitUntil(() => isSessionSettled(page, sessionId), 'published Files session');
-    await page.locator('[data-dock-tab="files"]').click();
+    await chooseConversationAction(page, '[data-dock-tab="files"]');
     await page.getByRole('separator').last().press('End');
     assert.equal(parserRequests, 0);
     const panel = page.locator('.rsi-file-preview'), frame = panel.frameLocator('iframe');
@@ -120,7 +120,7 @@ async function exercise(engine, name, locale) {
     await page.screenshot({path:join(directory,'desktop.png')});
     await page.setViewportSize({width:390,height:844});
     await page.locator('#rsi-inspector').waitFor({state:'hidden'});
-    await page.locator('[data-dock-tab="files"]').click();
+    await chooseConversationAction(page, '[data-dock-tab="files"]');
     await open('orders.csv');
     await grid.press('End');
     await frame.locator('#selected-cell[data-col="11"]').waitFor();

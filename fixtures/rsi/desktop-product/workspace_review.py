@@ -11,6 +11,7 @@ def reply(body):
 def verify(script, click, until, screenshot, workspace, report):
     until(lambda: (workspace / 'card.txt').read_text(encoding='utf-8') == 'after · 界\n', 45)
     until(lambda: script("return !!document.querySelector('[data-action=fork-turn]')"), 45)
+    click('[data-action="conversation-actions"]')
     click('[data-dock-tab="review"]')
 
     result = until(lambda: script("""

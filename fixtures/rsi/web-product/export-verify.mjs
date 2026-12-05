@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { startService, waitUntil } from './service.mjs';
 import {
+  chooseConversationAction,
   attachSession,
   connectWithDeviceReceipt,
   disconnectBrowser,
@@ -43,13 +44,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const ws = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator('select[aria-label="Workspace"]').selectOption(ws.id);
-
-    await page.locator('button[data-action="new-session"]').click();
-    const activeItem = page.locator('.rsi-session-item.is-active');
-    await activeItem.waitFor({ state: 'visible' });
-    const sessionId = await activeItem.getAttribute('data-session-id');
-    assert(sessionId, 'expected active session id');
+    await page.locator('[data-action="select-blank-workspace"]').selectOption(ws.id);
 
     await page.locator('textarea[name="prompt"]').fill('Export fixture turn');
     await page.locator('button[data-action="send-prompt"]').click();
@@ -57,10 +52,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       const txt = await page.locator('.rsi-entry-assistant').first().textContent().catch(() => '');
       return service.provider.requests.length >= 1 && txt.includes('Export fixture turn');
     }, 'export turn DOM completion');
+    const sessionId = await page.locator('[data-session-id][aria-current="page"]').getAttribute('data-session-id');
+    assert(sessionId, 'expected the submitted conversation to be active');
 
     // Trigger both Markdown and JSON exports via the mounted Topbar controls and verify saved download bytes + SHA-256!
     const mdDownloadPromise = page.waitForEvent('download');
-    await page.locator('button[data-action="export-markdown"]').click();
+    await chooseConversationAction(page, 'button[data-action="export-markdown"]');
     const mdDownload = await mdDownloadPromise;
     const mdPath = join(directory, mdDownload.suggestedFilename());
     await mdDownload.saveAs(mdPath);
@@ -69,7 +66,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert(mdBytes.toString('utf8').includes('Export fixture turn'), 'expected prompt text in downloaded Markdown export');
 
     const jsonDownloadPromise = page.waitForEvent('download');
-    await page.locator('button[data-action="export-json"]').click();
+    await chooseConversationAction(page, 'button[data-action="export-json"]');
     const jsonDownload = await jsonDownloadPromise;
     const jsonPath = join(directory, jsonDownload.suggestedFilename());
     await jsonDownload.saveAs(jsonPath);

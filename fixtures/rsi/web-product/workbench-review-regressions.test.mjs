@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
-import { launchBrowserOptions } from './workbench-browser.mjs';
+import { chooseConversationAction, launchBrowserOptions } from './workbench-browser.mjs';
 
 const fixtureDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(fixtureDir, '../../..');
@@ -1008,7 +1008,7 @@ window.__E2E__ = {
     assert.equal(secondGradRpc.req.overwrite, true);
 
     // 3. R13: Right-dock plugin preserves exact DOM node, typed value, selection cursor, and focus across unrelated dock state updates!
-    await page.locator('button[data-dock-tab="plugin:ext.notes:scratchpad"]').click();
+    await chooseConversationAction(page, 'button[data-dock-tab="plugin:ext.notes:scratchpad"]');
     const dockInput = page.locator('#rsi-e2e-dock-input');
     await dockInput.waitFor({ state: 'visible' });
     await dockInput.focus();
@@ -1092,7 +1092,7 @@ window.__E2E__ = {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `replacement-scratchpad-${locale}.png`)});
     }
 
-    await page.locator('[data-dock-tab="tasks"]').click();
+    await chooseConversationAction(page, '[data-dock-tab="tasks"]');
     const schedules = page.getByRole('region', {name:locale === 'en' ? 'Scheduled reminders' : '计划提醒'});
     const workflows = page.getByRole('region', {name:locale === 'en' ? 'Conversation workflows' : '会话工作流'});
     await workflows.getByText('Workflow history is unavailable').waitFor();
@@ -1159,7 +1159,7 @@ window.__E2E__ = {
     await jobs.getByText('Saved notes').waitFor();
 
     await page.evaluate(() => { window.__E2E__.reviewPending = true; });
-    await page.locator('button[data-dock-tab="review"]').click();
+    await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     const refreshReview = page.locator('[data-review-control="refresh"]');
     await refreshReview.waitFor();
     await page.evaluate(() => { window.__E2E__.reviewPending = false; });
@@ -1243,7 +1243,7 @@ window.__E2E__ = {
     assert(await page.evaluate(() => document.body.querySelectorAll("*").length < 500));
 
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
-    await page.locator('button[data-dock-tab="terminal"]').click();
+    await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].some(s =>
       s.path.endsWith('/session/surface-observe/3/stream'))), false);
     const command = page.locator('input[name="terminal-command"]');
@@ -1262,7 +1262,7 @@ window.__E2E__ = {
     assert.deepEqual(terminalDraft, {
       focused:true, value:'echo unfinished', selection:[3,8], output:'actual terminal output\n',
     });
-    await page.locator('button[data-dock-tab="files"]').click();
+    await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     const afterSwitchStats = await page.evaluate(() => window.__E2E__.getDockStats());
     assert.equal(afterSwitchStats.dockDisposeCount, 1);
     await page.locator('.rsi-file-list summary').filter({ hasText: 'docs' }).click();
@@ -1285,7 +1285,13 @@ window.__E2E__ = {
     assert.equal((await fileInspector.boundingBox()).width, 648);
     assert.equal(await divider.getAttribute('aria-valuenow'), '648');
     await divider.press('End');
-    assert((await page.locator('.rsi-pane-main:visible').first().boundingBox()).width >= 400);
+    const center = await page.locator('.rsi-pane-main:visible').first().boundingBox();
+    const actions = await moreActions.boundingBox();
+    assert(center.width >= 400 && actions.x >= center.x && actions.x + actions.width <= center.x + center.width);
+    await moreActions.press('Enter');
+    assert(await page.locator('[data-dock-tab="tasks"]').isVisible());
+    await page.keyboard.press('Escape');
+    assert(await moreActions.evaluate(button => button === document.activeElement));
     await toggleFiles.click();
     assert.equal(await notes.getAttribute('aria-current'), 'true');
     assert.equal(await notes.evaluate(el => document.activeElement === el), true);
@@ -1333,7 +1339,7 @@ window.__E2E__ = {
     await closeFile.click();
     assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
     await fileInspector.locator('.rsi-dock-header button').click();
-    await page.locator('button[data-dock-tab="files"]').click();
+    await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     assert.equal((await fileInspector.boundingBox()).width, 500);
 
     // 4. R14 + R10 + R20: Settings dialog preserves secret & focus across live refreshes, traps Tab, saves existing provider losslessly, supports Forget, and closes on Escape!
@@ -1520,7 +1526,7 @@ window.__E2E__ = {
         }),
       });
     });
-    await page.locator('button[data-action="export-json"]').click();
+    await chooseConversationAction(page, 'button[data-action="export-json"]');
     await page.waitForFunction(() => window.__exportCapture.closed === true);
     const validExportCapture = await page.evaluate(() => window.__exportCapture);
     assert.equal(validExportCapture.bytes, 33 * 1024 * 1024);
@@ -1531,7 +1537,7 @@ window.__E2E__ = {
       window.__exportCapture = { bytes: 0, closed: false, aborted: false };
       window.__E2E__.setExportMode('corrupt_sha');
     });
-    await page.locator('button[data-action="export-markdown"]').click();
+    await chooseConversationAction(page, 'button[data-action="export-markdown"]');
     await page.waitForFunction(() => window.__exportCapture.aborted === true);
     const corruptCapture = await page.evaluate(() => window.__exportCapture);
     assert.equal(corruptCapture.closed, false, 'corrupted digest must abort writable without closing');
