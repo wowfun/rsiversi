@@ -503,8 +503,9 @@ batch/instruction weights and maximum-width source sequences.
 Instruction replacement refreshes only the current Turn and earlier Turns whose
 protected instruction coordinates changed; it does not reserialize unrelated
 Tool batches. Installed summaries rebuild bounded metadata. Six
-encoded Turn identity weights cover owned index keys, while semantic fragments
-and batches use measured canonical weights. Accumulated assembler text and
+encoded Turn identity weights cover owned index keys. A qualified key's weight
+is the two validated ASCII identifier lengths plus its fixed JSON framing.
+Semantic fragments and batches use measured canonical weights. Accumulated assembler text and
 unchanged metadata are never reserialized for each delta.
 
 Fact ingestion carries an explicit accounting impact: changed Turns, global usage,

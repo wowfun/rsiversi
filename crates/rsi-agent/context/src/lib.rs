@@ -440,9 +440,7 @@ impl ContextFold {
     fn turn_metadata_weight(&self, turn: &ProjectedTurn) -> Result<usize> {
         #[cfg(test)]
         self.metadata_recounts.set(self.metadata_recounts.get() + 1);
-        let identity = budget::weight(&turn.id)?
-            .checked_mul(6)
-            .ok_or(ContextError::Capacity)?;
+        let identity = 6 * turn.id.encoded_len();
         let semantic = self.semantic().turn_weight(&turn.id)?;
         budget::weight(&(turn.terminal, usize::MAX, &turn.context_input_times))?
             .checked_add(turn.batches.weight()?)
