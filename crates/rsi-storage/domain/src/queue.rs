@@ -95,7 +95,6 @@ impl Authority {
         self.loaded().backend.ensure_available()
     }
     pub(crate) fn snapshot(&self) -> Result<Snapshot> {
-        self.ensure_available()?;
         let state = self
             .loaded()
             .published
@@ -106,13 +105,7 @@ impl Authority {
     }
     pub(crate) fn ensure_writable(&self) -> Result<()> {
         self.ensure_available()?;
-        if self
-            .loaded()
-            .sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_none()
-        {
+        if self.loaded().admission.is_closed() {
             Err(StorageError::Closed)
         } else {
             Ok(())
@@ -121,21 +114,17 @@ impl Authority {
     pub(crate) fn snapshot_and_subscribe(
         &self,
     ) -> Result<(Snapshot, broadcast::Receiver<ChangeEvent>)> {
-        self.ensure_available()?;
-        let state = self
+        let mut state = self
             .loaded()
             .published
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.ensure_available()?;
-        Ok((
-            state.snapshot.clone(),
-            state
-                .events
-                .as_ref()
-                .expect("open domain event stream")
-                .subscribe(),
-        ))
+        let receiver = state
+            .events
+            .get_or_insert_with(|| broadcast::Sender::new(EVENT_CAPACITY))
+            .subscribe();
+        Ok((state.snapshot.clone(), receiver))
     }
     pub(crate) async fn admit(&self) -> Result<OwnedSemaphorePermit> {
         self.ensure_writable()?;
@@ -151,24 +140,41 @@ impl Authority {
         operation: Operation,
         admission: OwnedSemaphorePermit,
     ) -> Result<Acknowledgement> {
-        self.ensure_available()?;
         let (answer, receive) = oneshot::channel();
-        {
-            let sender = self
+        let job = Job {
+            owner: Arc::clone(self),
+            operation,
+            answer,
+            admission,
+        };
+        let (receiver, sent) = {
+            let mut writer = self
                 .loaded()
-                .sender
+                .writer
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let sender = sender.as_ref().ok_or(StorageError::Closed)?;
             self.ensure_available()?;
-            sender
-                .send(Job {
-                    owner: Arc::clone(self),
-                    operation,
-                    answer,
-                    admission,
-                })
-                .map_err(|_| StorageError::RecoveryRequired)?;
+            let receiver = if matches!(*writer, Writer::Idle) {
+                // Each accepted job holds one of the two admission permits.
+                let (sender, receiver) = mpsc::unbounded_channel();
+                *writer = Writer::Running(sender);
+                Some(receiver)
+            } else {
+                None
+            };
+            let Writer::Running(sender) = &*writer else {
+                return Err(StorageError::Closed);
+            };
+            (receiver, sender.send(job))
+        };
+        sent.map_err(|_| StorageError::RecoveryRequired)?;
+        if let Some(receiver) = receiver {
+            // The guard also fences an unpolled task when its runtime shuts down.
+            let lifetime = WorkerLifetime {
+                owner: Arc::downgrade(self),
+                normal: false,
+            };
+            self.loaded().runtime.spawn(run(receiver, lifetime));
         }
         receive
             .await
@@ -176,14 +182,39 @@ impl Authority {
     }
     pub(crate) fn begin_close(&self) {
         self.loaded().admission.close();
-        self.loaded()
-            .sender
+        let mut writer = self
+            .loaded()
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = std::mem::replace(&mut *writer, Writer::Closed);
+        drop(writer);
+        match previous {
+            Writer::Idle => self.finish(true),
+            Writer::Closed if self.loaded().finished.load(Ordering::Acquire) => self.release_name(),
+            _ => {}
+        }
+    }
+    fn finish(&self, normal: bool) {
+        let loaded = self.loaded();
+        let unit = loaded
+            .unit
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if self.loaded().finished.load(Ordering::Acquire) {
+        drop(unit);
+        if normal {
             self.release_name();
         }
+        {
+            let mut state = loaded
+                .published
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            drop(state.events.take());
+            loaded.finished.store(true, Ordering::Release);
+        }
+        loaded.completed.notify_waiters();
     }
     pub(crate) async fn drained(&self) {
         loop {
@@ -219,14 +250,20 @@ impl Drop for Authority {
 }
 
 #[derive(Debug)]
+enum Writer {
+    Idle,
+    Running(mpsc::UnboundedSender<Job>),
+    Closed,
+}
+
+#[derive(Debug)]
 pub(crate) struct Loaded {
     pub(crate) backend: Arc<dyn KvBackend>,
     unit: Mutex<Option<Arc<dyn KvUnit>>>,
     pub(crate) recoveries: Vec<rsi_storage::Recovery>,
     runtime: tokio::runtime::Handle,
     published: Mutex<Published>,
-    sender: Mutex<Option<mpsc::UnboundedSender<Job>>>,
-    receiver: Mutex<Option<mpsc::UnboundedReceiver<Job>>>,
+    writer: Mutex<Writer>,
     finished: AtomicBool,
     completed: Notify,
     admission: Arc<Semaphore>,
@@ -247,10 +284,6 @@ pub(crate) fn loaded(
     recoveries: Vec<rsi_storage::Recovery>,
     tables: impl IntoIterator<Item = String>,
 ) -> Loaded {
-    // Every queued or executing job owns one admission permit. The channel
-    // never retains more than WRITE_CAPACITY jobs, including cancelled callers.
-    let (sender, receiver) = mpsc::unbounded_channel();
-    let (events, _) = broadcast::channel(EVENT_CAPACITY);
     Loaded {
         backend,
         unit: Mutex::new(Some(unit)),
@@ -259,30 +292,12 @@ pub(crate) fn loaded(
         published: Mutex::new(Published {
             snapshot: Snapshot::from_records(records, tables),
             size,
-            events: Some(events),
+            events: None,
         }),
-        sender: Mutex::new(Some(sender)),
-        receiver: Mutex::new(Some(receiver)),
+        writer: Mutex::new(Writer::Idle),
         finished: AtomicBool::new(false),
         completed: Notify::new(),
         admission: Arc::new(Semaphore::new(WRITE_CAPACITY)),
-    }
-}
-
-pub(crate) fn start(owner: &Arc<Authority>) {
-    let receiver = owner
-        .loaded()
-        .receiver
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    if let Some(receiver) = receiver {
-        // Guard exists before spawn, including when an unpolled worker is dropped.
-        let lifetime = WorkerLifetime {
-            owner: Arc::downgrade(owner),
-            normal: false,
-        };
-        owner.loaded().runtime.spawn(run(receiver, lifetime));
     }
 }
 
@@ -297,26 +312,7 @@ impl Drop for WorkerLifetime {
                 owner.recovery_required.store(true, Ordering::Release);
             }
             owner.begin_close();
-            let unit = owner
-                .loaded()
-                .unit
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            drop(unit);
-            if self.normal {
-                owner.release_name();
-            }
-            {
-                let mut state = owner
-                    .loaded()
-                    .published
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                drop(state.events.take());
-                owner.loaded().finished.store(true, Ordering::Release);
-            }
-            owner.loaded().completed.notify_waiters();
+            owner.finish(self.normal);
         }
     }
 }
@@ -413,21 +409,18 @@ async fn commit(owner: &Authority, operation: Operation) -> Result<Acknowledgeme
     }
     state.snapshot.revision = revision;
     state.size = projected;
-    for change in changes {
-        let event = ChangeEvent {
-            revision,
-            address: change.address,
-            operation: if change.value.is_some() {
-                ChangeOperation::Put
-            } else {
-                ChangeOperation::Delete
-            },
-        };
-        let _ = state
-            .events
-            .as_ref()
-            .expect("running worker event stream")
-            .send(event);
+    if let Some(events) = &state.events {
+        for change in changes {
+            let _ = events.send(ChangeEvent {
+                revision,
+                address: change.address,
+                operation: if change.value.is_some() {
+                    ChangeOperation::Put
+                } else {
+                    ChangeOperation::Delete
+                },
+            });
+        }
     }
     drop(state);
     // A business type may implement Drop; destroy replaced values without a

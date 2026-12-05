@@ -64,12 +64,10 @@ impl DomainFacility for Facility {
             .loaded
             .get_or_try_init(|| self.load(&authority))
             .await?;
-        queue::start(&authority);
         if self.registry.closed.load(Ordering::Acquire) {
             authority.begin_close();
             return Err(closed());
         }
-        authority.ensure_available()?;
         authority.ensure_writable()?;
         Ok(Domain { authority })
     }
@@ -150,7 +148,6 @@ impl Facility {
         };
         for owner in &owners {
             if owner.loaded.get().is_some() {
-                queue::start(owner);
                 owner.begin_close();
             }
         }

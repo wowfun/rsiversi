@@ -90,6 +90,31 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn reading_and_closing_a_domain_only_starts_a_worker_if_a_write_is_submitted() {
+    let fixture = Fixture::new().await;
+    let runtime = tokio::runtime::Handle::current().metrics();
+    let before = runtime.num_alive_tasks();
+    let domain = fixture.facility.open(spec(), schema()).await.unwrap();
+    let (snapshot, mut events) = domain.snapshot_and_subscribe().unwrap();
+    assert_eq!(snapshot.revision(), 0);
+    assert_eq!(runtime.num_alive_tasks(), before, "read-only domain");
+    drop(domain.close());
+    assert!(matches!(
+        events.recv().await,
+        Err(tokio::sync::broadcast::error::RecvError::Closed)
+    ));
+
+    let reopened = fixture.facility.open(spec(), schema()).await.unwrap();
+    let table = reopened.table::<Value>("rows").unwrap();
+    table.put("a", json!(1)).await.unwrap();
+    table.put("b", json!(2)).await.unwrap();
+    assert_eq!(runtime.num_alive_tasks(), before + 1, "one shared writer");
+    assert_eq!(reopened.snapshot().unwrap().revision(), 2);
+    reopened.close().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn batch_capacity_preserves_full_replacement_and_bounds_missing_deletions() {
     let fixture = Fixture::new().await;
     let domain = fixture
@@ -375,7 +400,9 @@ async fn snapshots_share_values_and_lagged_subscribers_resnapshot_without_a_gap(
         &stable.entries().next().unwrap().1,
         &table.get("one").unwrap().unwrap()
     ));
-    let (_, mut old_events) = domain.snapshot_and_subscribe().unwrap();
+    let (initial, mut old_events) = domain.snapshot_and_subscribe().unwrap();
+    assert_eq!(initial.revision(), 1);
+    assert!(matches!(old_events.try_recv(), Err(TryRecvError::Empty)));
     for n in 1..=260 {
         table.put("one", json!(n)).await.unwrap();
     }

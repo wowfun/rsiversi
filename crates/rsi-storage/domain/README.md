@@ -17,8 +17,10 @@ Release old snapshots when their stable view is no longer needed.
 Domain record/byte admission precedes
 business deserialization; rejected oversized records never invoke their codec.
 
-Each domain has one worker and admits at most two writes at once: one executing
-and one queued. Further callers wait in FIFO order before single-value encoding
+The first submitted write starts the domain's single writer. Opening, reading,
+subscribing and closing a domain with no writes require no writer task or job
+channel. The domain admits at most two writes at once, one executing and one
+queued. Further callers wait in FIFO order before single-value encoding
 or delete-many preparation. A caller owns any batch it assembled before admission.
 Cancellation while waiting submits nothing; close wakes those waiters with `Closed`.
 Accepted writes retain domain
@@ -51,8 +53,9 @@ codec type for an occupied name rejects. The registry holds weak authorities;
 accepted jobs retain authority, without retaining historical names forever.
 A loaded backend generation never changes in place.
 
-Subscriptions belong to an open authority, not a cross-process bus. The bounded
-broadcast stream contains only revision, operation and address, never values.
+The first subscriber opens a bounded broadcast stream for its authority.
+Its snapshot includes earlier commits, and its stream starts with the next
+commit. Events contain only the revision, operation and address.
 Publication and enqueueing events share the snapshot lock; event delivery never
 calls subscribers under that lock or waits for a subscriber. Revisions increase
 in commit order. Snapshot-and-subscribe is atomic. Lagging receivers must
