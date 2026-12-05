@@ -131,17 +131,14 @@ pub enum ExportEvent {
     Complete {
         /// Total UTF-8 bytes in canonical decimal.
         bytes: String,
-        /// SHA-256 of concatenated chunks.
-        sha256: String,
     },
 }
-/// Checks the complete stream while retaining only its hash and counters.
+/// Checks the source, framing and total UTF-8 length.
 #[derive(Debug, Default)]
 pub struct ExportVerifier {
     started: bool,
     complete: bool,
     offset: u64,
-    hash: Sha256,
 }
 impl ExportVerifier {
     /// Validates one event, optionally enforcing the initiating handle and options.
@@ -189,14 +186,10 @@ impl ExportVerifier {
                     .offset
                     .checked_add(text.len() as u64)
                     .ok_or_else(|| invalid("export length overflow"))?;
-                self.hash.update(text.as_bytes());
             }
-            ExportEvent::Complete { bytes, sha256 } => {
-                if !self.started
-                    || decimal(bytes)? != self.offset
-                    || *sha256 != hex::encode(self.hash.clone().finalize())
-                {
-                    return Err(invalid("export completion length or digest mismatch"));
+            ExportEvent::Complete { bytes } => {
+                if !self.started || decimal(bytes)? != self.offset {
+                    return Err(invalid("export completion length mismatch"));
                 }
                 self.complete = true;
             }
@@ -303,7 +296,7 @@ mod tests {
         }
     }
     #[test]
-    fn framing_rejects_gaps_oversize_corruption_and_truncation() {
+    fn framing_rejects_gaps_oversize_chunks_wrong_lengths_and_truncation() {
         for invalid in [
             start(),
             ExportEvent::Chunk {
@@ -322,10 +315,7 @@ mod tests {
                 offset: "0".into(),
                 text: "x".repeat(CHUNK_BYTES + 1),
             },
-            ExportEvent::Complete {
-                bytes: "0".into(),
-                sha256: "a".repeat(64),
-            },
+            ExportEvent::Complete { bytes: "1".into() },
         ] {
             let mut verifier = ExportVerifier::default();
             verifier.accept(&start(), None).unwrap();
@@ -345,13 +335,7 @@ mod tests {
             .unwrap();
         assert!(verifier.finish().is_err());
         verifier
-            .accept(
-                &ExportEvent::Complete {
-                    bytes: "4".into(),
-                    sha256: hex::encode(Sha256::digest("🦀".as_bytes())),
-                },
-                None,
-            )
+            .accept(&ExportEvent::Complete { bytes: "4".into() }, None)
             .unwrap();
         assert_eq!(verifier.finish().unwrap(), 4);
         assert!(verifier.accept(&start(), None).is_err());

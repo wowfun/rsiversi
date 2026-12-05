@@ -18,7 +18,6 @@ use rsi_session_protocol::{
     },
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{pin::Pin, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
@@ -135,7 +134,6 @@ fn stream(cut: Cut, options: ExportOptions, stopped: CancellationToken) -> Resul
     let source = async_stream::try_stream! {
         yield start;
         let mut source = document(cut, options);
-        let mut hash = Sha256::new();
         let mut offset = 0u64;
         while let Some(text) = source.next().await {
             let text = text?;
@@ -145,13 +143,12 @@ fn stream(cut: Cut, options: ExportOptions, stopped: CancellationToken) -> Resul
                 while !remaining.is_char_boundary(end) { end -= 1; }
                 let chunk = &remaining[..end];
                 let event = ExportEvent::Chunk { offset: offset.to_string(), text: chunk.into() };
-                hash.update(chunk.as_bytes());
                 offset = offset.checked_add(end as u64).ok_or_else(|| invalid("export length overflow"))?;
                 yield event;
                 remaining = &remaining[end..];
             }
         }
-        yield ExportEvent::Complete { bytes: offset.to_string(), sha256: hex::encode(hash.finalize()) };
+        yield ExportEvent::Complete { bytes: offset.to_string() };
     };
     let mut source = Box::pin(source);
     Ok(Box::pin(async_stream::try_stream! {

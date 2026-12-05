@@ -363,7 +363,7 @@ fn verified_host() -> rsi_host::Host {
 async fn receiptless_localized_launcher_retains_its_bridge_descriptor() {
     let root = tempfile::tempdir().unwrap();
     let html = format!(
-        r#"<title>{}</title><meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/7">{}"#,
+        r#"<title>{}</title><meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/8">{}"#,
         "文".repeat(100),
         "界".repeat(100)
     );
@@ -377,7 +377,7 @@ async fn receiptless_localized_launcher_retains_its_bridge_descriptor() {
         .await
         .unwrap();
     let control = running.lookup_local::<WebAssetControlContract>().unwrap();
-    assert_eq!(control.desktop_bridge().unwrap().unwrap().version, 7);
+    assert_eq!(control.desktop_bridge().unwrap().unwrap().version, 8);
     assert!(running.shutdown().await.is_clean());
 }
 

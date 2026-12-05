@@ -42,12 +42,6 @@ async function checkWorkbench(locale) {
   const logoSvgBytes = await readFile(join(webRoot, 'public/logo.svg'));
   await writeOwnedWorkbenchToDirectory(buildDir);
 
-  const oneMiBChunk = 'x'.repeat(1024 * 1024);
-  const sha33Hasher = createHash('sha256');
-  const chunkBuf = Buffer.from(oneMiBChunk, 'utf8');
-  for (let i = 0; i < 33; i += 1) sha33Hasher.update(chunkBuf);
-  const valid33MiBDigest = sha33Hasher.digest('hex');
-
   const harnessJs = Buffer.from(
     `import { MuxCallError } from "/document/assets/kernel/mux-client.js";
 import { SlotRegistry } from "/document/assets/kernel/slots.js";
@@ -57,7 +51,6 @@ import { mountWorkbenchApp } from "/document/assets/plugins/workbench-view.js";
 const wsA = "1".repeat(64);
 const wsB = "2".repeat(64);
 const shaV1 = "a".repeat(64);
-const valid33Digest = ${JSON.stringify(valid33MiBDigest)};
 
 const rpcLog = [];
 const streams = new Map();
@@ -429,12 +422,12 @@ const mockMux = {
       queueMicrotask(() => handlers.onEnd?.());
       return () => {};
     }
-    if (path.includes("session/export/1/stream")) {
+    if (path.includes("session/export/2/stream")) {
       queueMicrotask(async () => {
         try {
           const oneMiB = "x".repeat(1024 * 1024);
           if (exportMode === "valid_33mib") {
-            await handlers.onItem({ type: "start", format: "json", filename: "sess_a_33m.json" });
+            await handlers.onItem({ type: "start", session_id: req.target.session_id, header_sha256: req.target.header_key, format: "json", filename: "sess_a_33m.json" });
             for (let i = 0; i < 33; i += 1) {
               await handlers.onItem({
                 type: "chunk",
@@ -445,13 +438,12 @@ const mockMux = {
             await handlers.onItem({
               type: "complete",
               bytes: String(33 * 1024 * 1024),
-              sha256: valid33Digest,
             });
             await handlers.onEnd?.();
           } else {
-            await handlers.onItem({ type: "start", format: "markdown", filename: "corrupt.md" });
+            await handlers.onItem({ type: "start", session_id: req.target.session_id, header_sha256: req.target.header_key, format: "markdown", filename: "corrupt.md" });
             await handlers.onItem({ type: "chunk", offset: "0", text: "# Corrupted\\n" });
-            await handlers.onItem({ type: "complete", bytes: "12", sha256: "0".repeat(64) });
+            await handlers.onItem({ type: "complete", bytes: "13" });
             await handlers.onEnd?.();
           }
         } catch (err) {
@@ -1665,12 +1657,12 @@ window.__E2E__ = {
 
     await page.evaluate(() => {
       window.__exportCapture = { bytes: 0, closed: false, aborted: false };
-      window.__E2E__.setExportMode('corrupt_sha');
+      window.__E2E__.setExportMode('wrong_length');
     });
     await chooseConversationAction(page, 'button[data-action="export-markdown"]');
     await page.waitForFunction(() => window.__exportCapture.aborted === true);
     const corruptCapture = await page.evaluate(() => window.__exportCapture);
-    assert.equal(corruptCapture.closed, false, 'corrupted digest must abort writable without closing');
+    assert.equal(corruptCapture.closed, false, 'incorrect total length must abort writable without closing');
     assert.equal(await page.locator('.rsi-error-banner').isVisible(), true);
 
     // 7. R19 + R7: Live `workspace-plugins/observe/1/stream` revocation & cross-workspace session click!

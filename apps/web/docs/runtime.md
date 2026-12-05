@@ -14,7 +14,7 @@ into `document/` (and packaged as the `workbench` `web_assets` export in
 require `wasm-bindgen`. The package manifest declares the exact Host wire
 versions addressed by the launcher and shipped workbench. Installed products
 check these versions during package admission. The launcher embeds the
-[Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v7 descriptor
+[Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v8 descriptor
 from its owning wire declaration.
 
 The workbench bundles the Montserrat font license and third-party notices.
@@ -60,14 +60,14 @@ listener, including when the caller keeps its signal for subsequent reads.
 Desktop lifecycle and clipboard operations use the top-document bridge injected
 by the carrier.
 
-Session exports (`session/export/1`) verify contiguous byte offsets, total byte
-length, and incremental SHA-256 digests before closing the sink or releasing a
-download: Browser exports stream through `showSaveFilePicker`
-(`FileSystemWritableFileStream`) when available or trigger a verified `<= 32 MiB`
-`Blob` download, aborting the sink on any framing, offset, length, or digest
-mismatch without retaining transcript text in document state, while the
+Session exports (`session/export/2`) check the source, contiguous UTF-8 byte
+offsets, final length and EOF before closing the sink or releasing a download.
+Browser exports stream through `showSaveFilePicker`
+(`FileSystemWritableFileStream`) when available or trigger a `<= 32 MiB`
+`Blob` download. A framing, offset or length error aborts the sink. The workbench
+keeps transcript text out of document state. The
 [Desktop adapter](../../desktop/README.md) forwards frames through
-`rsi.desktop.bridge` v7 (`export_open`, `export_write`, `export_finish`,
+`rsi.desktop.bridge` v8 (`export_open`, `export_write`, `export_finish`,
 `export_cancel` scoped to each request's acquired token) and coordinates
 native close attempts. The document acknowledges an attempt after its close
 hooks settle. A failing hook vetoes that attempt and leaves the window open

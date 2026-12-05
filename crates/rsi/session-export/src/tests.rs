@@ -788,7 +788,6 @@ fn framed(text: &str) -> Vec<Result<ExportEvent>> {
         }),
         Ok(ExportEvent::Complete {
             bytes: text.len().to_string(),
-            sha256: hex::encode(Sha256::digest(text.as_bytes())),
         }),
     ]
 }
@@ -1050,16 +1049,25 @@ async fn native_sink_replaces_atomically_and_preserves_old_file_on_failures_and_
     .unwrap();
     let mut truncated = framed("truncated");
     truncated.pop();
-    assert!(
-        write_file(
-            Box::pin(futures_util::stream::iter(truncated)),
-            &path,
-            CancellationToken::new()
-        )
-        .await
-        .is_err()
-    );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+    let mut wrong_offset = framed("new");
+    wrong_offset[1] = Ok(ExportEvent::Chunk {
+        offset: "1".into(),
+        text: "new".into(),
+    });
+    let mut wrong_length = framed("new");
+    wrong_length[2] = Ok(ExportEvent::Complete { bytes: "4".into() });
+    for invalid in [truncated, wrong_offset, wrong_length] {
+        assert!(
+            write_file(
+                Box::pin(futures_util::stream::iter(invalid)),
+                &path,
+                CancellationToken::new()
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+    }
     let entered = Arc::new(tokio::sync::Notify::new());
     let ready = entered.clone();
     let source = Box::pin(async_stream::stream! {
@@ -1080,14 +1088,19 @@ async fn native_sink_replaces_atomically_and_preserves_old_file_on_failures_and_
         std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
         1
     );
+    let mut replacement = framed("replacement");
+    replacement[1] = Ok(ExportEvent::Chunk {
+        offset: "0".into(),
+        text: "substituted".into(),
+    });
     write_file(
-        Box::pin(futures_util::stream::iter(framed("replacement"))),
+        Box::pin(futures_util::stream::iter(replacement)),
         &path,
         CancellationToken::new(),
     )
     .await
     .unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "replacement");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "substituted");
     // Rename failure also releases the temporary file.
     assert!(
         write_file(

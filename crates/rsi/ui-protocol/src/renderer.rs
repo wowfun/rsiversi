@@ -183,7 +183,7 @@ pub struct WebBootManifest {
     pub reload_required: bool,
     /// Active root document inline-style policy.
     pub trusted_inline_styles: bool,
-    /// Required Desktop native bridge descriptor (`rsi.desktop.bridge` v7).
+    /// Required Desktop native bridge descriptor (`rsi.desktop.bridge` v8).
     pub desktop_bridge: rsi_api_protocol::ProtocolDescriptor,
     /// Ordered enabled `web_module` entries.
     pub modules: Vec<WebBootModuleEntry>,

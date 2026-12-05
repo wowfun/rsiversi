@@ -2,7 +2,6 @@ import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   MuxCallError,
   MuxClient,
-  StreamingSha256,
   randomHex,
   sha256Hex,
 } from "../kernel/mux-client.ts";
@@ -270,7 +269,6 @@ export interface ExportResultSnapshot {
   format: "markdown" | "json";
   filename: string;
   bytes: number;
-  sha256: string;
 }
 
 export type CommandRevisionWire =
@@ -328,7 +326,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/48";
+export const SESSION_API = "rsi-session-api/49";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/8";
@@ -599,17 +597,6 @@ export function stripTerminalAnsiChunk(
   }
 
   return { visible: out, pending: "" };
-}
-
-function parseExportCounter(raw: unknown): bigint | null {
-  if (typeof raw === "number") {
-    if (!Number.isSafeInteger(raw) || raw < 0) return null;
-    return BigInt(raw);
-  }
-  if (typeof raw === "string" && /^(?:0|[1-9]\d*)$/.test(raw)) {
-    return BigInt(raw);
-  }
-  return null;
 }
 
 function isSafeExportFilename(filename: string): boolean {
@@ -2547,52 +2534,37 @@ export class WorkbenchController {
       await this.mux.connect();
     }
     const target = { session_id: activeSessionId, header_key: headerKey };
+    function checkSource(event: Record<string, unknown>) {
+      if (event.session_id !== activeSessionId || event.header_sha256 !== headerKey) {
+        throw new Error("Export source does not match request");
+      }
+    }
     const bridge = this.#bridge;
 
     if (bridge?.isDesktop) {
       let acquiredToken: string | null = null;
-      let filename = `${activeSessionId}.${format === "json" ? "json" : "md"}`;
-      let expectedSha = "";
-      let sawComplete = false;
 
       try {
         const snapshot = await new Promise<ExportResultSnapshot>((resolve, reject) => {
           this.mux.subscribe<Record<string, unknown>>(
-            `/api/v2/${SESSION_API}/session/export/1/stream`,
+            `/api/v2/${SESSION_API}/session/export/2/stream`,
             { target, input: { format, include: ["header", "messages"] } },
             {
               onItem: async frame => {
                 const ev = (frame?.body ?? frame) as Record<string, unknown>;
-                if (sawComplete) {
-                  throw new Error("Export item follows completion");
-                }
-                if (ev.type === "start") {
-                  if (acquiredToken !== null) {
-                    throw new Error("Duplicate export start event");
-                  }
-                  if (typeof ev.filename === "string" && ev.filename) {
-                    if (!isSafeExportFilename(ev.filename)) {
-                      throw new Error("Invalid export filename");
-                    }
-                    filename = ev.filename;
-                  }
+                if (acquiredToken === null) {
+                  if (ev.type !== "start") throw new Error("Export stream did not begin with start metadata");
+                  checkSource(ev);
                   const opened = await bridge.exportOpen(ev);
                   acquiredToken = opened.token;
                   this.#activeDesktopExportToken = acquiredToken;
                   return;
                 }
-                if (!acquiredToken) {
-                  throw new Error("Export stream did not begin with start metadata");
-                }
-                if (ev.type === "complete") {
-                  sawComplete = true;
-                  expectedSha = typeof ev.sha256 === "string" ? ev.sha256 : "";
-                }
                 await bridge.exportWrite(acquiredToken, ev);
               },
               onError: reject,
               onEnd: async () => {
-                if (!acquiredToken || !sawComplete) {
+                if (!acquiredToken) {
                   throw new Error("Incomplete Desktop export stream framing");
                 }
                 const finishToken = acquiredToken;
@@ -2603,9 +2575,8 @@ export class WorkbenchController {
                 const finished = await bridge.exportFinish(finishToken);
                 resolve({
                   format,
-                  filename: finished.filename || filename,
+                  filename: finished.filename,
                   bytes: finished.bytes,
-                  sha256: expectedSha,
                 });
               },
             },
@@ -2632,18 +2603,16 @@ export class WorkbenchController {
 
     const writable = options?.writable;
     const chunks: Uint8Array[] = [];
-    const sha256Hasher = new StreamingSha256();
     let sawStart = false;
     let sawComplete = false;
     let writableClosed = false;
     let filename = `${activeSessionId}.${format === "json" ? "json" : "md"}`;
     let totalBytesBig = 0n;
-    let serverSha256 = "";
 
     try {
       await new Promise<void>((resolve, reject) => {
         this.mux.subscribe<Record<string, unknown>>(
-          `/api/v2/${SESSION_API}/session/export/1/stream`,
+          `/api/v2/${SESSION_API}/session/export/2/stream`,
           { target, input: { format, include: ["header", "messages"] } },
           {
             onItem: async frame => {
@@ -2655,22 +2624,11 @@ export class WorkbenchController {
                 if (sawStart) {
                   throw new Error("Unexpected export start event");
                 }
-                if (typeof ev.session_id === "string" && ev.session_id !== activeSessionId) {
-                  throw new Error("Export start session_id does not match request");
+                checkSource(ev);
+                if (typeof ev.filename !== "string" || !isSafeExportFilename(ev.filename)) {
+                  throw new Error("Invalid export filename");
                 }
-                if (
-                  typeof ev.header_sha256 === "string" &&
-                  /^[0-9a-f]{64}$/.test(headerKey) &&
-                  ev.header_sha256 !== headerKey
-                ) {
-                  throw new Error("Export start header_sha256 does not match request");
-                }
-                if (typeof ev.filename === "string" && ev.filename) {
-                  if (!isSafeExportFilename(ev.filename)) {
-                    throw new Error("Invalid export filename");
-                  }
-                  filename = ev.filename;
-                }
+                filename = ev.filename;
                 sawStart = true;
                 return;
               }
@@ -2681,19 +2639,17 @@ export class WorkbenchController {
                 if (typeof ev.text !== "string" || ev.text.length === 0) {
                   throw new Error("Malformed export chunk text");
                 }
-                const chunkOffset = parseExportCounter(ev.offset);
-                if (chunkOffset === null || chunkOffset !== totalBytesBig) {
+                if (ev.offset !== String(totalBytesBig)) {
                   throw new Error("Invalid export chunk offset");
                 }
                 const chunkBytes = utf8Encoder.encode(ev.text);
                 const nextBytesBig = totalBytesBig + BigInt(chunkBytes.byteLength);
-                if (!writable && nextBytesBig > BigInt(MAXIMUM_BROWSER_EXPORT_BYTES)) {
+                if (!writable && nextBytesBig > MAXIMUM_BROWSER_EXPORT_BYTES) {
                   throw new Error(
                     "Browser export exceeds 32 MiB memory limit; use Desktop or CLI for larger exports",
                   );
                 }
                 totalBytesBig = nextBytesBig;
-                sha256Hasher.update(chunkBytes);
                 if (writable) {
                   await writable.write(chunkBytes);
                 } else {
@@ -2702,20 +2658,10 @@ export class WorkbenchController {
                 return;
               }
               if (ev.type === "complete") {
-                const declaredBytes = parseExportCounter(ev.bytes);
-                const declaredSha =
-                  typeof ev.sha256 === "string" ? ev.sha256.toLowerCase() : "";
-                const computedSha = sha256Hasher.digestHex();
-                if (
-                  declaredBytes === null ||
-                  declaredBytes !== totalBytesBig ||
-                  !/^[0-9a-f]{64}$/.test(declaredSha) ||
-                  computedSha !== declaredSha
-                ) {
-                  throw new Error("Export completion length or digest mismatch");
+                if (ev.bytes !== String(totalBytesBig)) {
+                  throw new Error("Export completion length mismatch");
                 }
                 sawComplete = true;
-                serverSha256 = computedSha;
                 return;
               }
               throw new Error(`Unknown export event type: ${String(ev.type)}`);
@@ -2766,7 +2712,6 @@ export class WorkbenchController {
         format,
         filename,
         bytes: Number(totalBytesBig),
-        sha256: serverSha256,
       };
       this.store.setState(s => ({ ...s, lastExport: snapshot }));
       return snapshot;

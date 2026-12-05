@@ -139,7 +139,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
 
     let bridge = ProtocolDescriptor {
         name: "rsi.desktop.bridge".into(),
-        version: 7,
+        version: 8,
     };
     let graph = Arc::new(
         WebModuleGraph::with_budget(ByteBudget::new(1024 * 1024).unwrap(), bridge).unwrap(),
@@ -204,7 +204,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     assert!(!json_body.contains('<'));
     assert_eq!(parsed_boot.modules[0].config, spec_enabled.config);
     assert_eq!(parsed_boot.revision, pub1.revision);
-    assert_eq!(parsed_boot.desktop_bridge.version, 7);
+    assert_eq!(parsed_boot.desktop_bridge.version, 8);
     let csp = html_asset
         .policy
         .content_security_policy("http://127.0.0.1:8787")
@@ -562,7 +562,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
     let web_lease = Arc::new(store.acquire("web").unwrap());
     let bridge = ProtocolDescriptor {
         name: "rsi.desktop.bridge".into(),
-        version: 7,
+        version: 8,
     };
     let graph = Arc::new(
         WebModuleGraph::with_budget(ByteBudget::new(1024 * 1024).unwrap(), bridge.clone()).unwrap(),
@@ -838,7 +838,7 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     let web_lease = Arc::new(store.acquire("web").unwrap());
     let bridge = ProtocolDescriptor {
         name: "rsi.desktop.bridge".into(),
-        version: 7,
+        version: 8,
     };
     let graph = Arc::new(
         WebModuleGraph::with_budget(ByteBudget::new(1024 * 1024).unwrap(), bridge.clone()).unwrap(),

@@ -43,7 +43,7 @@ isolated temporary Service Host homes in Chromium.
   - `workspace-plugins-verify.mjs` opens a declarative plugin in two independently registered browsers. Approving and disabling it in one browser must update the other's open inventory.
 - `settings-module-verify.mjs` installs a portable Web module into an isolated Host. In both locales it opens the module's Settings page, activates its sidebar action by keyboard and edits a root dialog across a viewport change. The module also opens the editor from the bottom row, verifies that the compact drawer isolates that row from keyboard input and replaces the Settings launcher in the rail and expanded sidebar.
   - `provider-edit-verify.mjs` opens one provider in two registered browsers, commits one editor's change, refreshes the other editor and verifies that its old draft cannot overwrite the committed configuration.
-  - `export-verify.mjs`: Authenticated `session/export/1/stream` conversation export downloads.
+  - `export-verify.mjs`: Authenticated `session/export/2/stream` conversation export downloads.
   - `automation-verify.mjs` & `ssh-targets.mjs`: Local operator grants, SSH `sshd` + helper lifecycle, and revocation enforcement.
 - Workflow verification reads the selected conversation through `session/list-workflows`.
   It checks the completed run again after a Host restart, then checks the cancelled

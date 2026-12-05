@@ -49,9 +49,12 @@ Response output is reconstructed from normalized durable events, not raw HTTP.
 Neither diagnostic contains credentials or claims exact provider wire replay.
 
 Export retains bounded Store pages and emits at most 64 KiB UTF-8 per chunk,
-under consumer backpressure. Start fixes source identity and options; completion
-reports total bytes and SHA-256. Missing completion, wrong offsets, changed
-identity, oversized chunks and digest mismatch are failures. The stream has no
+under consumer backpressure. Start fixes source identity and options. Complete
+reports the total UTF-8 byte length. Consumers require contiguous chunks, the
+matching final length and EOF immediately after Complete. These checks detect
+gaps and truncation. Equal-length content substitution is undetectable at this
+layer. Missing completion, changed identity and oversized chunks are failures.
+The stream has no
 whole-artifact byte limit. Cancellation yields one error then EOF, releasing the
 producer, pending reads and validation leases; it never emits a successful completion.
 The native sink writes a unique temporary file beside the destination, creates

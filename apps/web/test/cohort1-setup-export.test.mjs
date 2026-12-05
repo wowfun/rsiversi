@@ -289,7 +289,7 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
       revision: "r1",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 7 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 8 },
       modules: [
         {
           id: "dyn-plugin",
@@ -315,7 +315,7 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
       revision: "r2",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 7 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 8 },
       modules: [],
     },
     () => {
@@ -464,7 +464,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     let sink = Promise.withResolvers();
     let streamEnded = false;
 
-    client.subscribe("/api/v2/rsi-session-api/48/session/export/1/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/49/session/export/2/stream", {}, {
       onItem: async item => {
         trace.push(`start:${item.seq}`);
         if (item.seq === 1 || item.seq === 5) await sink.promise;
@@ -802,7 +802,7 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
     }),
     call: async () => ({}),
     subscribe: (path, _payload, handlers) => {
-      if (path.includes("session/export/1/stream")) {
+      if (path.includes("session/export/2/stream")) {
         void (async () => {
           try {
             for (const f of exportFrames) {
@@ -834,13 +834,12 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   const part2 = "Assistant: 你好，验证流式 SHA-256! 🎯\n";
   const b1 = Buffer.from(part1, "utf8");
   const b2 = Buffer.from(part2, "utf8");
-  const validDigest = createHash("sha256").update(Buffer.concat([b1, b2])).digest("hex");
 
   exportFrames = [
-    { type: "start", format: "markdown", filename: "sess_exp.md" },
-    { type: "chunk", offset: 0, text: part1 },
-    { type: "chunk", offset: b1.length, text: part2 },
-    { type: "complete", bytes: b1.length + b2.length, sha256: validDigest },
+    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "markdown", filename: "sess_exp.md" },
+    { type: "chunk", offset: "0", text: part1 },
+    { type: "chunk", offset: String(b1.length), text: part2 },
+    { type: "complete", bytes: String(b1.length + b2.length) },
   ];
 
   let downloaded = null;
@@ -852,7 +851,6 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   assert.ok(receipt);
   assert.equal(receipt.filename, "sess_exp.md");
   assert.equal(receipt.bytes, b1.length + b2.length);
-  assert.equal(receipt.sha256, validDigest);
   assert.equal("text" in controller.store.getSnapshot().lastExport, false, "transcript text must not be retained in store");
   assert.equal(downloaded.filename, "sess_exp.md");
   assert.equal(await downloaded.blob.text(), part1 + part2);
@@ -861,8 +859,8 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   let writableAborted = false;
   let writableClosed = false;
   exportFrames = [
-    { type: "start", format: "markdown", filename: "truncated.md" },
-    { type: "chunk", offset: 0, text: part1 },
+    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "markdown", filename: "truncated.md" },
+    { type: "chunk", offset: "0", text: part1 },
   ];
   const incompleteRes = await controller.exportActiveSession("markdown", {
     writable: {
@@ -883,10 +881,10 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   // 3. Upfront >32 MiB Browser Blob cap rejects before OOM!
   const oneMiB = "x".repeat(1024 * 1024);
   exportFrames = [
-    { type: "start", format: "json", filename: "huge.json" },
+    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "huge.json" },
     ...Array.from({ length: 33 }, (_, idx) => ({
       type: "chunk",
-      offset: idx * 1024 * 1024,
+      offset: String(idx * 1024 * 1024),
       text: oneMiB,
     })),
   ];
@@ -906,12 +904,13 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   globalThis.window = {
     __RSI_DESKTOP_INVOKE__: async rawPayload => {
       const parsed = JSON.parse(rawPayload);
-      assert.deepEqual(parsed.protocol, { name: "rsi.desktop.bridge", version: 7 });
+      assert.deepEqual(parsed.protocol, { name: "rsi.desktop.bridge", version: 8 });
       bridgeCalls.push(parsed.operation);
       if (parsed.operation.kind === "export_open") {
         return { token: validToken };
       }
       if (parsed.operation.kind === "export_finish") {
+        if (bridgeCalls.at(-2)?.event?.type !== "complete") throw new Error("Incomplete native export");
         return { filename: "sess_exp.json", bytes: String(b1.length + b2.length) };
       }
       return null;
@@ -925,36 +924,39 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
     assert.equal(desktopBridge.isDesktop, true);
     controller.attachDesktopBridge(desktopBridge);
 
+    exportFrames = [{type:"start",session_id:"other",header_sha256:"hk_exp",filename:"other.json"}];
+    assert.equal(await controller.exportActiveSession("json"), null);
+    assert.equal(bridgeCalls.length, 0);
+
     exportFrames = [
-      { type: "start", format: "json", filename: "sess_exp.json" },
-      { type: "chunk", offset: 0, text: part1 },
-      { type: "chunk", offset: b1.length, text: part2 },
-      { type: "complete", bytes: b1.length + b2.length, sha256: validDigest },
+      { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "sess_exp.json" },
+      { type: "chunk", offset: "0", text: part1 },
+      { type: "chunk", offset: String(b1.length), text: part2 },
+      { type: "complete", bytes: String(b1.length + b2.length) },
     ];
     const desktopRes = await controller.exportActiveSession("json");
     assert.deepEqual(desktopRes, {
       format: "json",
       filename: "sess_exp.json",
       bytes: b1.length + b2.length,
-      sha256: validDigest,
     });
     assert.deepEqual(
       bridgeCalls.map(op => op.kind),
       ["export_open", "export_write", "export_write", "export_write", "export_finish"],
     );
 
-    // Mid-stream failure calls `export_cancel` with the exact 64-hex token!
+    // EOF is delivered to the native reservation even when the stream is truncated.
     bridgeCalls.length = 0;
     exportFrames = [
-      { type: "start", format: "json", filename: "broken.json" },
-      { type: "chunk", offset: 0, text: "partial" },
+      { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "broken.json" },
+      { type: "chunk", offset: "0", text: "partial" },
     ];
-    // Missing `complete` frame triggers Incomplete Desktop export framing -> `export_cancel`!
+    // The native sink rejects EOF before completion and releases the reservation.
     const failedDesktop = await controller.exportActiveSession("json");
     assert.equal(failedDesktop, null);
     assert.deepEqual(
       bridgeCalls.map(op => op.kind),
-      ["export_open", "export_write", "export_cancel"],
+      ["export_open", "export_write", "export_finish"],
     );
     assert.equal(bridgeCalls[2].token, validToken);
 
@@ -982,10 +984,10 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
       return null;
     };
     exportFrames = [
-      { type: "start", format: "json", filename: "sess_exp.json" },
+      { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "sess_exp.json" },
       { type: "chunk", offset: "0", text: part1 },
       { type: "chunk", offset: String(b1.length), text: part2 },
-      { type: "complete", bytes: String(b1.length + b2.length), sha256: validDigest },
+      { type: "complete", bytes: String(b1.length + b2.length) },
     ];
     const pFirst = controller.exportActiveSession("json");
     await new Promise(r => setTimeout(r, 10));
@@ -998,12 +1000,12 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
     );
     releaseFirstStream();
     const resFirst = await pFirst;
-    assert.equal(resFirst?.sha256, validDigest);
+    assert.equal(resFirst?.bytes, b1.length + b2.length);
   } finally {
     globalThis.window = origWindow;
   }
 
-  // 5. Browser export offset/SHA-256 verification + >32 MiB streaming writable (`R9`)!
+  // 5. Browser export framing + >32 MiB streaming writable (`R9`)!
   const nonDesktopController = new WorkbenchController(fakeMux);
   nonDesktopController.store.setState(s => ({
     ...s,
@@ -1011,33 +1013,33 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
     activeHeaderKey: "hk_exp",
   }));
 
-  // Tampered SHA-256 aborts writable without closing!
-  let badShaAborted = false;
-  let badShaClosed = false;
+  // Incorrect completion length aborts writable without closing!
+  let badLengthAborted = false;
+  let badLengthClosed = false;
   exportFrames = [
-    { type: "start", format: "markdown", filename: "tampered.md" },
+    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "markdown", filename: "tampered.md" },
     { type: "chunk", offset: "0", text: part1 },
-    { type: "complete", bytes: String(b1.length), sha256: "0".repeat(64) },
+    { type: "complete", bytes: String(b1.length + 1) },
   ];
-  const badShaRes = await nonDesktopController.exportActiveSession("markdown", {
+  const badLengthRes = await nonDesktopController.exportActiveSession("markdown", {
     writable: {
       write: async () => {},
       close: async () => {
-        badShaClosed = true;
+        badLengthClosed = true;
       },
       abort: async () => {
-        badShaAborted = true;
+        badLengthAborted = true;
       },
     },
   });
-  assert.equal(badShaRes, null);
-  assert.equal(badShaAborted, true);
-  assert.equal(badShaClosed, false);
+  assert.equal(badLengthRes, null);
+  assert.equal(badLengthAborted, true);
+  assert.equal(badLengthClosed, false);
 
   // Non-contiguous chunk offset aborts writable without closing!
   let badOffAborted = false;
   exportFrames = [
-    { type: "start", format: "markdown", filename: "gap.md" },
+    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "markdown", filename: "gap.md" },
     { type: "chunk", offset: "5", text: part1 },
   ];
   const badOffRes = await nonDesktopController.exportActiveSession("markdown", {
@@ -1054,13 +1056,9 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
   assert.equal(badOffRes, null);
   assert.equal(badOffAborted, true);
 
-  // >32 MiB (33 MiB) streaming export WITH `writable` succeeds using incremental `StreamingSha256`!
-  const chunkBuf = Buffer.from(oneMiB, "utf8");
-  const bigHasher = createHash("sha256");
-  for (let i = 0; i < 33; i += 1) bigHasher.update(chunkBuf);
-  const expected33Digest = bigHasher.digest("hex");
+  // File-backed exports can exceed the Blob limit.
   exportFrames = [
-    { type: "start", format: "json", filename: "streamed33.json" },
+    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "streamed33.json" },
     ...Array.from({ length: 33 }, (_, idx) => ({
       type: "chunk",
       offset: String(idx * 1024 * 1024),
@@ -1069,7 +1067,6 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
     {
       type: "complete",
       bytes: String(33 * 1024 * 1024),
-      sha256: expected33Digest,
     },
   ];
   let streamedBytes = 0;
@@ -1091,7 +1088,6 @@ test("WorkbenchController.exportActiveSession streams verified Browser exports, 
     format: "json",
     filename: "streamed33.json",
     bytes: 33 * 1024 * 1024,
-    sha256: expected33Digest,
   });
   assert.equal(streamedBytes, 33 * 1024 * 1024);
   assert.equal(streamedClosed, true);

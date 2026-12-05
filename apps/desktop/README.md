@@ -55,7 +55,7 @@ Dialog and clipboard plugins grant no document-accessible plugin commands.
 Native export consumes bounded export chunks from the workbench bridge. Rust owns
 the save dialog and destination; JavaScript never supplies an output path.
 The shared [atomic sink](../../crates/rsi/session-export/README.md) verifies
-offsets, byte count, SHA-256 and stream completion before replacement. Only one
+offsets, byte count and stream completion before replacement. Only one
 export is active; cancellation discards its temporary file. An admitted commit
 is awaited even if its JavaScript waiter disappears. The platform chooser has no
 portable dismissal operation, so ordinary export cancellation retains its slot

@@ -1,6 +1,5 @@
 import { closePaired, paired } from './paired-env.mjs';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
@@ -55,7 +54,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const sessionId = await page.locator('[data-session-id][aria-current="page"]').getAttribute('data-session-id');
     assert(sessionId, 'expected the submitted conversation to be active');
 
-    // Trigger both Markdown and JSON exports via the mounted Topbar controls and verify saved download bytes + SHA-256!
+    // Trigger both Markdown and JSON exports via the mounted Topbar controls and compare the downloaded bytes.
     const mdDownloadPromise = page.waitForEvent('download');
     await chooseConversationAction(page, 'button[data-action="export-markdown"]');
     const mdDownload = await mdDownloadPromise;
@@ -74,9 +73,9 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert(jsonBytes.length > 0, 'expected non-empty downloaded JSON export');
     assert.equal(await page.locator('.rsi-error-banner:not([hidden])').count(), 0, 'export UI must complete without errors');
 
-    // Byte-level mux stream conformance oracle (`start` -> `chunk*` -> `complete` + SHA-256) compared against actual downloaded file!
+    // Compare the raw JSON export stream with the file saved by the browser.
     const { target } = await attachSession(page, sessionId);
-    const frames = await rsiStream(page, protocols.session, 'session', 'export', 1, {
+    const frames = await rsiStream(page, protocols.session, 'session', 'export', 2, {
       target,
       input: { format: 'json', include: ['header', 'messages'] },
     });
@@ -84,12 +83,8 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert.equal(events[0]?.type, 'start');
     assert.equal(events.at(-1)?.type, 'complete');
     const fullText = events.slice(1, -1).map(e => e.text).join('');
-    assert.equal(createHash('sha256').update(fullText, 'utf8').digest('hex'), events.at(-1).sha256);
-    assert.equal(
-      createHash('sha256').update(jsonBytes).digest('hex'),
-      events.at(-1).sha256,
-      'downloaded JSON file SHA-256 must match exact Session export digest',
-    );
+    assert.deepEqual(events.at(-1), {type:'complete', bytes:String(jsonBytes.length)});
+    assert.deepEqual(jsonBytes, Buffer.from(fullText, 'utf8'));
     const parsedJson = JSON.parse(jsonBytes.toString('utf8'));
     assert(Array.isArray(parsedJson.messages) && parsedJson.messages.length > 0, 'expected exported JSON messages');
 

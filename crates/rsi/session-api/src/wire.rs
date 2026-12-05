@@ -395,7 +395,8 @@ impl Operation {
             | Self::Questions
             | Self::AnswerQuestion
             | Self::DiscardDraftInputs
-            | Self::Compact => 2,
+            | Self::Compact
+            | Self::Export => 2,
             Self::Attach => 9,
             _ => 1,
         }
