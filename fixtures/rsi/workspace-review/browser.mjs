@@ -4,10 +4,9 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { startService, boundedRun, waitUntil } from '../web-product/service.mjs';
+import { startService, boundedRun } from '../web-product/service.mjs';
 import {
   connectWithDeviceReceipt,
-  isSessionSettled,
   launchBrowserOptions,
   readWorkspaceReviewDiff,
   registerWorkspace,
@@ -35,12 +34,16 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     assets,
     report,
     deepseekKey: key,
+    networkProxy: liveFile ? process.env.RSI_LIVE_PROXY : undefined,
     configure: async ({ config, workspace }) => {
       if (liveFile) {
         await writeFile(join(config, 'settings.json'), JSON.stringify({ 'rsi.agent': { default_model: { deployment: 'live', model }, default_reasoning_effort: 'off' } }));
         await writeFile(join(config, 'host-profiles/fixture/host.profile.toml'), profile);
       }
-      const git = (...args) => boundedRun('/usr/bin/git', args, { cwd: workspace });
+      const git = (...args) => boundedRun('git', args, {
+        cwd: workspace,
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(config, 'fixture.gitconfig') },
+      });
       git('init', '--quiet');
       await writeFile(join(workspace, 'card.txt'), 'committed\n');
       git('add', '.');
@@ -49,10 +52,10 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     },
   });
 
-  const browser = await engine.launch(launchBrowserOptions());
-  let context, page;
+  let browser, context, page;
   const errors = [];
   try {
+    browser = await engine.launch(engine === chromium ? launchBrowserOptions() : { headless: true });
     context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 980 } });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
@@ -62,40 +65,41 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     const workspace = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator('select[aria-label="Workspace"]').selectOption(workspace.id);
 
-    await page.locator('button[data-action="new-session"]').click();
-    const activeItem = page.locator('.rsi-session-item.is-active');
-    await activeItem.waitFor({ state: 'visible' });
-    const sessionId = await activeItem.getAttribute('data-session-id');
-    assert(sessionId);
-
+    const windows = process.platform === 'win32';
+    const tool = windows ? 'pwsh' : 'apply_patch';
     const promptText = liveFile
-      ? 'This is a workspace review integration test. Use apply_patch exactly once to replace the only line before in card.txt with after · 界 followed by a newline. Do not use any other tool and do not create other files. Then reply REVIEW_LIVE_DONE.'
-      : 'Please record an inline patch';
+      ? `In this temporary workspace, use ${tool} once to edit only card.txt. Write exactly the text between the backticks: \`after · 界\`. Keep both spaces and the middle dot (U+00B7). End the file with one LF, UTF-8 without BOM. Then reply REVIEW_LIVE_DONE.`
+      : windows ? 'Please record a PowerShell file edit' : 'Please record an inline patch';
     await page.locator('textarea[name="prompt"]').fill(promptText);
     await page.locator('button[data-action="send-prompt"]').click();
 
-    await waitUntil(
-      async () =>
-        (await readFile(join(service.workspace, 'card.txt'), 'utf8').catch(() => '')) === 'after · 界\n' &&
-        (await isSessionSettled(page, sessionId)),
-      'native patch settlement',
-      liveFile ? 180_000 : 30_000,
-    );
+    if (liveFile) {
+      await page.locator('.rsi-entry-assistant').filter({hasText: 'REVIEW_LIVE_DONE'}).first().waitFor({timeout: 180_000});
+    } else {
+      await page.locator('[data-action="fork-turn"]').first().waitFor();
+    }
+    await page.locator('[data-action="stop-turn"]').waitFor({state: 'hidden', timeout: liveFile ? 180_000 : 30_000});
+    const sessionId = await page.locator('[data-session-id][aria-current="page"]').getAttribute('data-session-id');
+    assert(sessionId);
+    assert.equal(await readFile(join(service.workspace, 'card.txt'), 'utf8'), 'after · 界\n');
+    const modelRequests = service.provider.requests.length;
+    if (liveFile) assert.equal(modelRequests, 0);
+    else assert(modelRequests > 0);
 
     const review = await readWorkspaceReviewDiff(page, workspace.workspaceKey, sessionId, 'card.txt');
     assert.match(review.diff?.text ?? '', /after · 界/);
 
-    // Open the Diff Review dock in the mounted workbench UI and verify `.rsi-diff-hunk` renders `after · 界`!
     await page.locator('button[data-dock-tab="review"]').click();
-    await waitUntil(async () => {
-      const hunkText = await page.locator('.rsi-diff-hunk').first().textContent().catch(() => '');
-      return hunkText.includes('after · 界');
-    }, 'mounted Diff Review hunk rendering');
+    await page.locator('.rsi-diff-add').filter({hasText: 'after · 界'}).waitFor();
+    assert.equal(service.provider.requests.length, modelRequests);
 
     await page.screenshot({ path: join(report, 'diff.png') });
-    await page.setViewportSize({ width: 430, height: 900 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('#rsi-inspector').waitFor({state:'hidden'});
+    await page.locator('[data-action="conversation-actions"]').click();
+    await page.locator('button[data-dock-tab="review"]').click();
+    await page.locator('.rsi-diff-add').filter({hasText:'after · 界'}).waitFor();
     await page.screenshot({ path: join(report, 'diff-narrow.png') });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     assert.deepEqual(errors, []);
@@ -104,8 +108,11 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
       version: browser.version(),
       status: 'passed',
       model: model ?? null,
+      tool,
       mock_provider_requests: service.provider.requests.length,
       dirty_baseline: true,
+      session: sessionId,
+      interval: review.summary.id,
       diff: review.diff?.text ?? '',
     });
   } catch (error) {
@@ -113,7 +120,7 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     throw error;
   } finally {
     await context?.close().catch(() => {});
-    await browser.close();
+    await browser?.close();
     await service.close();
   }
 }

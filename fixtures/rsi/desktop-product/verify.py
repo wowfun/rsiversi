@@ -250,7 +250,7 @@ def call(method, path, body=None):
         connection.close()
 
 
-def until(read, timeout=30):
+def until(read, timeout=30, interval=0.025):
     end = time.monotonic() + timeout
     while True:
         value = read()
@@ -258,7 +258,7 @@ def until(read, timeout=30):
             return value
         if time.monotonic() >= end:
             raise TimeoutError('WebDriver condition deadline')
-        time.sleep(0.025)
+        time.sleep(interval)
 
 
 session = None
@@ -492,6 +492,11 @@ try:
     if args.export:
         from session_export import verify as verify_export
         verify_export(click, until, args.report, submitted_text)
+
+    if args.workspace_review:
+        phase = 'workspace-review'
+        from workspace_review import verify as verify_workspace_review
+        verify_workspace_review(script, click, until, screenshot, workspace, args.report)
 
     if args.save_failure:
         script(

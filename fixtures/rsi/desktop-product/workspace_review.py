@@ -8,19 +8,20 @@ def reply(body):
     if last < 0 or 'REVIEW_PATCH' not in str(messages[last].get('content')) or any(m.get('role')=='tool' for m in messages[last+1:]): return None
     return {'tool_calls':[{'index':0,'id':'desktop-review-patch','type':'function','function':{'name':'apply_patch','arguments':json.dumps({'patch':'*** Begin Patch\n*** Update File: card.txt\n@@\n-before\n+after · 界\n*** End Patch\n'})}}]}
 
-def verify(script, button, fill, until, screenshot, workspace, report):
-    fill('textarea[aria-label="Main message"]','REVIEW_PATCH'); button('Send')
-    until(lambda: (workspace / 'card.txt').read_text() == 'after · 界\n')
-    until(lambda: script('return document.querySelector(".pane-status")?.textContent==="Completed"'))
-    button('Workspace changes'); button('Review workspace changes')
-    def ready():
-        if script('return [...document.querySelectorAll(".resource-content")].some(e=>e.textContent.includes("Complete · 1 files"))'): return True
-        button('Review workspace changes'); return False
-    until(ready); screenshot('review-summary.png')
-    # An earlier text-only Turn is also durable; select the interval with one changed file.
-    script('''const field=[...document.querySelectorAll(".resource-content .ui-field")].find(e=>e.textContent.includes("Complete · 1 files"));let e=field.nextElementSibling;while(e&&e.tagName!=="BUTTON")e=e.nextElementSibling;if(!e)throw Error("interval action missing");e.click();return true''')
-    button('Open file diff')
-    diff = until(lambda: script('return document.querySelector(".resource-content pre")?.textContent'))
-    assert '-before\n' in diff and '+after · 界' in diff and 'committed' not in diff, diff
-    screenshot('review-diff.png'); button('Close details')
-    (report / 'workspace-review.json').write_text(json.dumps({'status':'passed','native_bridge':True,'dirty_baseline':True,'diff':diff},ensure_ascii=False,indent=2))
+def verify(script, click, until, screenshot, workspace, report):
+    until(lambda: (workspace / 'card.txt').read_text(encoding='utf-8') == 'after · 界\n', 45)
+    until(lambda: script("return !!document.querySelector('[data-action=fork-turn]')"), 45)
+    click('[data-dock-tab="review"]')
+
+    result = until(lambda: script("""
+        const file = document.querySelector('[data-review-control="file"]')?.value;
+        const removed = document.querySelector('.rsi-diff-del')?.textContent;
+        const added = document.querySelector('.rsi-diff-add')?.textContent;
+        if (file && removed && added) return {file, removed, added};
+        document.querySelector('[data-review-control="refresh"]')?.click();
+        return null;
+    """), interval=1)
+    assert result == {'file': 'card.txt', 'removed': '-before', 'added': '+after · 界'}, result
+    screenshot('review-diff.png')
+    (report / 'workspace-review.json').write_text(
+        json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')

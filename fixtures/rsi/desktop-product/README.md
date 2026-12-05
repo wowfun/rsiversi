@@ -225,9 +225,9 @@ fixtures; this scenario establishes the desktop recorded-contract presentation.
 `--history` exercises lexical search, original reread and Chinese fragment freezing
 through the actual native bridge, then reopens the captured draft reference.
 
-`--workspace-review` adds a real native patch in a dirty Git workspace and opens
-its interval summary, changed file and diff through the actual GUI bridge. It
-records `workspace-review.json` and screenshots and requires system Git.
+`--workspace-review` applies a native patch in a dirty Git workspace, opens the
+Review pane in WebKitGTK and verifies the selected file and its removed and added
+lines. It records `workspace-review.json` and a screenshot and requires system Git.
 
 `--language /absolute/rust-analyzer` additionally queries and opens a definition
 through Service extensions and the native bridge, then reads hover. The fixed
