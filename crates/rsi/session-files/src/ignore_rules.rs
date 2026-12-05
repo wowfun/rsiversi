@@ -33,7 +33,7 @@ pub(crate) const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
 enum GlobToken {
     Literal {
         bytes: [u8; 4],
-        len: u8,
+        len: usize,
     },
     AnyNonSlash,
     CharClass {
@@ -299,12 +299,9 @@ fn compile_glob(pat: &[u8]) -> Vec<GlobToken> {
 
 fn push_literal_unit(tokens: &mut Vec<GlobToken>, slice: &[u8]) {
     let mut bytes = [0u8; 4];
-    let len = slice.len().min(4);
-    bytes[..len].copy_from_slice(&slice[..len]);
-    tokens.push(GlobToken::Literal {
-        bytes,
-        len: len as u8,
-    });
+    let len = slice.len();
+    bytes[..len].copy_from_slice(slice);
+    tokens.push(GlobToken::Literal { bytes, len });
 }
 
 fn parse_char_class(class_pat: &[u8]) -> Option<(GlobToken, usize)> {
@@ -400,7 +397,17 @@ fn epsilon_close(states: &mut StateSet, tokens: &[GlobToken], at_segment_start: 
     }
 }
 
-fn glob_match_tokens(tokens: &[GlobToken], text: &[u8]) -> bool {
+fn glob_match_tokens(mut tokens: &[GlobToken], mut text: &[u8]) -> bool {
+    while let Some((GlobToken::Literal { bytes, len }, remaining)) = tokens.split_last() {
+        let Some(prefix) = text.strip_suffix(&bytes[..*len]) else {
+            return false;
+        };
+        text = prefix;
+        tokens = remaining;
+    }
+    if tokens.is_empty() {
+        return text.is_empty();
+    }
     let mut current = StateSet::empty();
     current.set(0);
     epsilon_close(&mut current, tokens, true);
@@ -418,7 +425,7 @@ fn glob_match_tokens(tokens: &[GlobToken], text: &[u8]) -> bool {
             }
             match token {
                 GlobToken::Literal { bytes, len } => {
-                    if unit == &bytes[..usize::from(*len)] {
+                    if unit == &bytes[..*len] {
                         next.set(idx + 1);
                     }
                 }
@@ -506,6 +513,26 @@ mod tests {
         assert!(stack.is_ignored("docs/file.tmp", false));
         assert!(stack.is_ignored("nested/key.secret", false));
         assert!(!stack.is_ignored("key.secret", false));
+    }
+
+    #[test]
+    fn literal_endings_preserve_character_and_directory_boundaries() {
+        for (pattern, path, matches) in [
+            ("docs/**/指南.md", "docs/指南.md", true),
+            ("docs/**/指南.md", "docs/old/指南.md", true),
+            ("docs/**/指南.md", "docs/old指南.md", false),
+            ("?.md", "界.md", true),
+            ("?.md", "世界.md", false),
+            ("[ab].txt", "/.txt", false),
+            (r"file\*.txt", "file*.txt", true),
+            ("LICENSE", "OTHER-LICENSE", false),
+        ] {
+            assert_eq!(
+                glob_match_tokens(&compile_glob(pattern.as_bytes()), path.as_bytes()),
+                matches,
+                "{pattern} {path}"
+            );
+        }
     }
 
     #[test]

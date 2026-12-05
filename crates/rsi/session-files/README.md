@@ -115,3 +115,5 @@ same Session read lease and fresh `ExecutionLease` check:
 Search and reference indexing walk pending directories breadth first. A search
 started inside the workspace inherits the rules from its ancestors. Each visited
 directory applies its own ignore files once, with the last applicable rule winning.
+Glob matching compares literal endings directly. Wildcards match the remaining
+prefix under the same slash, Unicode and anchoring rules.
