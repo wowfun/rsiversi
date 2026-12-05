@@ -16,6 +16,7 @@ const source = `export function activate({slots}) {
   const title = chinese ? '笔记本' : 'Notebook';
   const editTitle = chinese ? '编辑笔记' : 'Edit note';
   let openNote;
+  let releaseLauncher;
   const bottom = slots.register({id:'edit-note', order:0, slot:'shell.bottom', render(host) {
     const button = document.createElement('button');
     button.textContent = editTitle;
@@ -47,7 +48,19 @@ const source = `export function activate({slots}) {
     const button = document.createElement('button');
     button.textContent = 'OK';
     button.onclick = context.props.close;
-    host.append(label, button);
+    const useLauncher = document.createElement('button');
+    useLauncher.textContent = chinese ? '使用笔记入口' : 'Use notebook launcher';
+    useLauncher.onclick = () => {
+      releaseLauncher ??= slots.register({id:'preferences', order:0, slot:'sidebar.settings', render(el, ctx) {
+        const launcher = document.createElement('button');
+        launcher.textContent = ctx.props.wide ? editTitle : (chinese ? '笔' : 'N');
+        launcher.setAttribute('aria-label', editTitle);
+        launcher.onclick = () => openNote();
+        el.append(launcher);
+      }});
+      context.props.close();
+    };
+    host.append(label, button, useLauncher);
   }});
   const footer = slots.register({id:'notebook', order:0, slot:'sidebar.footer.action', render(host, context) {
     const button = document.createElement('button');
@@ -64,7 +77,7 @@ const source = `export function activate({slots}) {
     button.onclick = () => { note.hidden = !note.hidden; button.setAttribute('aria-expanded', String(!note.hidden)); };
     host.append(button, note);
   }});
-  return () => { footer(); overlay(); settings(); bottom(); };
+  return () => { releaseLauncher?.(); footer(); overlay(); settings(); bottom(); };
 }`;
 
 let service, browser;
@@ -101,7 +114,7 @@ try {
     await input.fill(locale === 'en' ? 'Release notes' : '发布笔记');
     await page.screenshot({path:join(report,locale+'.png')});
     const draft = await input.inputValue();
-    await panel.getByRole('button', {name:'OK'}).click();
+    await panel.getByRole('button', {name:'OK', exact:true}).click();
     assert(await dialog.isHidden());
     assert(await page.locator('[data-action="open-settings"]').evaluate(el => el === document.activeElement));
     const sidebar = page.locator('.rsi-pane-left');
@@ -150,7 +163,21 @@ try {
     const railLabel = await action.innerText();
     assert.equal(railLabel, locale === 'en' ? 'N' : '笔');
     assert.equal(await action.getAttribute('aria-expanded'), 'false');
-    results.push({locale, entry:entry.entry_url, draft, expandedLabel, railLabel, overlayDraft:draft, bottomRow:row});
+    await sidebar.locator('[data-action="open-settings"]').click();
+    await dialog.getByRole('tab', {name:title}).click();
+    await panel.getByRole('button', {name:locale === 'en' ? 'Use notebook launcher' : '使用笔记入口'}).click();
+    const launcher = sidebar.locator('[data-slot="sidebar.settings"]').getByRole('button', {name:editTitle});
+    const railLauncher = await launcher.innerText();
+    assert.equal(railLauncher, railLabel);
+    await sidebar.locator('[data-action="toggle-navigation"]').click();
+    assert.equal(await launcher.innerText(), editTitle);
+    await launcher.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await note.inputValue(), draft);
+    await page.keyboard.press('Escape');
+    assert(await launcher.evaluate(el => el === document.activeElement));
+    await page.screenshot({path:join(report,locale+'-settings-launcher.png')});
+    results.push({locale, entry:entry.entry_url, draft, expandedLabel, railLabel, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);

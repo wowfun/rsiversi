@@ -354,6 +354,16 @@ export function mountWorkbenchApp(
   const footerOutlet = doc.createElement("div");
   const showFooterSlots = slotList<boolean>(footerOutlet, slots, "sidebar.footer.action",
     (item, host, wide) => slots.mountContribution(item, host, `footer:${item.pluginId}:${item.id}`, {wide}, "root"));
+  const settingsBtn = doc.createElement("button");
+  settingsBtn.type = "button";
+  settingsBtn.className = "rsi-btn-ghost rsi-full";
+  settingsBtn.dataset.action = "open-settings";
+  settingsBtn.onclick = openSettings;
+  const settingsLabel = doc.createTextNode("");
+  settingsBtn.append(icon(doc, "settings"), settingsLabel);
+  const expandedSettings = {wide: true};
+  const railSettings = {wide: false};
+  const settingsSlot = singleRootSlot(slots, "sidebar.settings", doc.createElement("div"), settingsBtn, expandedSettings);
   const pluginTabs = new Map<string, RegisteredSlotContribution>();
   const readPluginTabs = () => {
     pluginTabs.clear();
@@ -686,6 +696,7 @@ export function mountWorkbenchApp(
     renderDrawerScrim();
     if (leftAside.hidden) {
       showFooterSlots(undefined);
+      settingsSlot.show(false);
       sidebarMark.show(false);
       sidebarName.show(false);
       return;
@@ -698,15 +709,9 @@ export function mountWorkbenchApp(
 
     if (pluginArea.hidden) panels.plugins.removeAttribute("aria-current");
     else panels.plugins.setAttribute("aria-current", "page");
-    const settingsBtn = doc.createElement("button");
-    settingsBtn.type = "button";
-    settingsBtn.className = "rsi-btn-ghost rsi-full";
-    settingsBtn.dataset.action = "open-settings";
     settingsBtn.title = t("nav.settings");
     settingsBtn.setAttribute("aria-label", settingsBtn.title);
-    settingsBtn.append(icon(doc, "settings"));
-    if (!rail) settingsBtn.append(settingsBtn.title);
-    settingsBtn.onclick = openSettings;
+    settingsLabel.data = rail ? "" : settingsBtn.title;
     const searchBtn = doc.createElement("button");
     searchBtn.type = "button";
     searchBtn.className = "rsi-btn-ghost";
@@ -717,11 +722,12 @@ export function mountWorkbenchApp(
     searchBtn.addEventListener("click", searchConversations);
     const footer = doc.createElement("div");
     footer.className = "rsi-sidebar-footer";
-    footer.append(footerOutlet, settingsBtn);
+    footer.append(footerOutlet, settingsSlot.element);
     if (rail) {
       const expand = navigationToggle(false);
       expand.prepend(sidebarMark.element);
       leftAside.append(expand, newBtn, panels.root, searchBtn, footer);
+      settingsSlot.show(true, railSettings);
       showFooterSlots(false);
       sidebarName.show(false);
       sidebarMark.show(true);
@@ -756,6 +762,7 @@ export function mountWorkbenchApp(
     logoutStatus.textContent = t("nav.logoutFailed");
     footer.append(logoutBtn, logoutStatus);
     leftAside.append(brandBar, newBtn, panels.root, workspaceActions, sessionContainer, footer);
+    settingsSlot.show(true);
     showFooterSlots(true);
     sidebarMark.show(true);
     sidebarName.show(true);
@@ -2032,6 +2039,7 @@ export function mountWorkbenchApp(
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);
       showFooterSlots(undefined);
+      settingsSlot.show(false);
       showOverlay(undefined);
       bottom.show(false);
       sidebarMark.show(false);

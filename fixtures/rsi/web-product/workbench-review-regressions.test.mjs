@@ -1550,7 +1550,7 @@ window.__E2E__ = {
       c.path.includes('settings/set_fields/1')).req.fields.default_model), {deployment:'lab/vendor',model:'chat:v1'});
 
     await page.keyboard.press('Escape');
-    assert.equal(await page.locator('.rsi-model-menu').isVisible(), false);
+    assert.equal(await page.locator('select[data-action="select-model"]').isVisible(), false);
 
     const catalog = await page.evaluate(() => window.__E2E__.controller.setup.store.getSnapshot().configuredModels);
     await page.evaluate(() => {
@@ -1983,6 +1983,14 @@ async function checkBrandSlots(context, origin, locale) {
       const registrar = slots.forGeneration('brand@1', 'notebook');
       const seen = new Map();
       window.__brandMounts = seen;
+      registrar.register({id:'preferences', slot:'sidebar.settings', order:0, render(host, ctx) {
+        if (!host.isConnected || ctx.sessionId !== null) throw Error('Settings launcher must mount in the visible root');
+        const button = document.createElement('button');
+        button.textContent = ctx.props.wide ? name : 'N';
+        button.setAttribute('aria-label', name);
+        host.append(button);
+        seen.set('settings', ctx);
+      }});
       registrar.register({id:'bottom', slot:'shell.bottom', order:0, render(host, ctx) {
         const button = document.createElement('button');
         button.textContent = name;
@@ -2016,6 +2024,15 @@ async function checkBrandSlots(context, origin, locale) {
       }
     }, name);
     assert.equal(await sidebar.locator('strong').innerText(), name);
+    const launcher = sidebar.locator('[data-slot="sidebar.settings"]').getByRole('button', {name, exact:true});
+    const wideLauncher = await launcher.elementHandle();
+    assert.equal(await launcher.innerText(), name);
+    assert.equal(await sidebar.locator('[data-action="open-settings"]').count(), 0);
+    await page.keyboard.press('Control+Alt+Comma');
+    const settings = page.getByRole('dialog');
+    await settings.waitFor();
+    await page.keyboard.press('Escape');
+    await settings.waitFor({state:'hidden'});
     const bottomButton = await bottom.getByRole('button', {name, exact:true}).elementHandle();
     assert.deepEqual(await bottom.evaluate(el => {
       const bounds = el.getBoundingClientRect();
@@ -2054,6 +2071,7 @@ async function checkBrandSlots(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
     const hero = page.locator('[data-slot="conversation.hero.brand.mark"]');
     assert.equal(await hero.innerText(), 'N');
+    assert(await wideLauncher.evaluate(el => el.isConnected));
     assert(await wideFooterButton.evaluate(el => el.isConnected));
     assert(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.mark').isActionValid()));
     if (process.env.RSI_WEB_REPORT) {
@@ -2062,6 +2080,8 @@ async function checkBrandSlots(context, origin, locale) {
     await sidebar.locator('[data-action="toggle-navigation"]').click();
     await page.mouse.move(500, 300);
     assert.equal(await footerButton.innerText(), 'N');
+    assert.equal(await launcher.innerText(), 'N');
+    assert(!await wideLauncher.evaluate(el => el.isConnected));
     assert.equal(await wideFooterButton.evaluate(el => el.isConnected), false);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('footer').props.wide), false);
     assert(await mark.evaluate(el => el.isConnected && Boolean(el.closest('button'))));
@@ -2074,6 +2094,7 @@ async function checkBrandSlots(context, origin, locale) {
       return [ctx.sessionId, ctx.isActionValid()];
     }), [null, true]);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('footer').isActionValid()), false);
+    assert.equal(await page.evaluate(() => window.__brandMounts.get('settings').isActionValid()), false);
     assert.equal(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.mark').isActionValid()), false);
     assert.deepEqual(await overlayInput.evaluate(el => [el.isConnected, el.value]), [true, 'unsaved']);
     assert.deepEqual(await page.evaluate(() => {
@@ -2088,6 +2109,12 @@ async function checkBrandSlots(context, origin, locale) {
     assert.equal(await page.evaluate(() => window.__brandMounts.get('overlay').isActionValid()), false);
     assert.equal(await hero.locator('img').getAttribute('src'), '/logo.svg');
     assert.equal(await page.evaluate(() => window.__brandMounts.get('conversation.hero.brand.mark').isActionValid()), false);
+    await page.locator('main:visible [data-action="toggle-navigation"]').click();
+    const fallback = sidebar.locator('[data-action="open-settings"]');
+    await fallback.click();
+    await settings.waitFor();
+    await page.keyboard.press('Escape');
+    assert(await fallback.evaluate(el => el === document.activeElement));
   } finally { await page.close(); }
 }
 
@@ -2265,8 +2292,9 @@ https://operator:${password}@example.invalid  `;
 
 async function checkAnswerActions(page, locale) {
   const source = '**Answer** with [a link](https://example.invalid/)';
+  await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
   await page.evaluate(source => window.__E2E__.controller.store.setState(state => ({
-    ...state, activeSessionId: 'sess_a', activeHeaderKey: 'header-a', entries: [
+    ...state, entries: [
       { id: 'answer-one', role: 'assistant', text: 'Earlier reply', factSeq: 2 },
       { id: 'question-two', role: 'user', text: 'Follow-up' },
       { id: 'answer-two', role: 'assistant', text: source, turnId: 'turn-two', factSeq: 5 },
@@ -2326,9 +2354,10 @@ async function checkAnswerActions(page, locale) {
   assert.deepEqual(await page.evaluate(() => window.__E2E__.feedback), {version:9, value:{rating:'positive', note:'Keep this draft'}});
   await last.getByRole('button', {name:locale === 'en' ? 'Needs Work' : '需改进'}).click();
   await dialog.getByRole('textbox').fill('Private draft');
-  await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({...state, activeSessionId: 'sess_b'})));
+  await page.evaluate(() => window.__E2E__.controller.selectSession('sess_b'));
   await dialog.waitFor({state:'detached'});
   assert.equal(await page.evaluate(() => window.__E2E__.feedback.value.note), 'Keep this draft');
+  await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
   await page.locator('textarea[name="prompt"]').focus();
 }
 

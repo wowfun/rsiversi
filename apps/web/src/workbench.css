@@ -133,6 +133,7 @@ body,
 
 .is-rail .rsi-sidebar-footer { align-items: center; padding: 0; border: 0; }
 [data-slot="sidebar.footer.action"]:not([hidden]) { display: grid; gap: 6px; }
+[data-slot="sidebar.settings"], [data-slot="sidebar.settings"] > span { display: contents; }
 .rsi-pane-left button:has(.rsi-icon) {
   display: inline-flex;
   align-items: center;

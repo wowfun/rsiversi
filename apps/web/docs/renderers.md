@@ -29,6 +29,12 @@ Each slot exposes an ordered snapshot and notifies its subscribers when its
 entries change. Moving a contribution publishes both slot snapshots before
 notifying either outlet. A composer contribution keeps its mounted controls,
 draft and focus while peers change within the same Session.
+The single root slot `sidebar.settings` shows the first ordered settings
+launcher below the footer actions. It receives `{wide}` and remounts when the
+sidebar switches between expanded and rail width. Closing the compact drawer
+releases the launcher. The built-in Settings button returns when the last
+contribution leaves. The Settings keyboard command remains available.
+
 The root list slot `sidebar.footer.action` shows plugin actions above Settings.
 Contributions receive `wide: true` in the expanded sidebar or mobile drawer
 and `wide: false` in the rail. Switching between rail and expanded layouts
