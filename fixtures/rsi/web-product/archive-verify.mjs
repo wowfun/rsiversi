@@ -76,7 +76,7 @@ try {
       await archive.waitFor({state:'detached'});
       assert(await query(true));
       await input.focus();
-      await page.keyboard.press('Control+k');
+      await page.keyboard.press('Control+Alt+k');
       const search = page.locator('dialog.rsi-history-search');
       await search.getByRole('checkbox').check();
       const result = search.locator('.rsi-archive-result').filter({hasText:title});

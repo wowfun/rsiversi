@@ -151,8 +151,8 @@ Opening a conversation reveals its row. Pins remain available after a reload
 and unregistered conversations remain accessible in their own group. Folding
 and paging a group are local to the open document.
 
-Search conversations opens from the sidebar or the platform's primary shortcut
-with K. Typing filters recent conversation titles and paths locally. After a
+Search conversations opens from the sidebar or its keyboard shortcut.
+Typing filters recent conversation titles and paths locally. After a
 pause in typing, Navigation searches saved titles, identities and workspace
 paths, including available pins. Older matches load on request, even when the
 preceding scan returned no visible rows. When a title search observes a changed
@@ -278,8 +278,10 @@ Clearing the binding removes both indicators. The reference's labels and key com
 come from the commands registered in the current workbench. The search field
 receives focus on open and filters those commands by label or displayed keys.
 The filter lasts until the dialog closes. On Desktop, the primary modifier
-with N starts a new session, O adds a workspace, and comma opens settings.
-In a browser, hold Alt as well. These commands work from the composer and
+with N starts a new session, K searches conversations, O adds a workspace,
+comma opens settings, and B toggles the workspace sidebar. In a browser,
+hold Alt as well. The inspector toggles with the primary modifier and Alt+B
+on Desktop or Shift+B in a browser. These commands work from the composer and
 when the sidebar is collapsed. If New Session requires a
 default model, the workbench directs the user to model settings.
 Choose anywhere on an editable command row to record a replacement or remove

@@ -614,6 +614,10 @@ export function mountWorkbenchApp(
     drawerScrim.hidden = !(dockState.isCompactViewport && (dockState.leftOpen || (pluginArea.hidden && dockState.rightOpen)));
   };
 
+  const toggleNavigation = () => {
+    dock.toggleLeft();
+    shell.querySelector<HTMLButtonElement>('[data-action="toggle-navigation"]:not([hidden])')?.focus();
+  };
   const navigationToggle = (expanded: boolean) => {
     const button = doc.createElement("button");
     button.type = "button";
@@ -624,10 +628,7 @@ export function mountWorkbenchApp(
     button.setAttribute("aria-label", t("nav.toggle"));
     button.title = t("nav.toggle");
     button.append(icon(doc, "sidebar"));
-    button.addEventListener("click", () => {
-      dock.toggleLeft();
-      shell.querySelector<HTMLButtonElement>('[data-action="toggle-navigation"]:not([hidden])')?.focus();
-    });
+    button.addEventListener("click", toggleNavigation);
     return button;
   };
 
@@ -1899,13 +1900,14 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "toggle-left",
       label: () => t("shortcuts.left"),
-      combo: "Mod+KeyB",
-      handler: () => dock.toggleLeft(),
+      combo: navigationModifier + "KeyB",
+      allowInInput: true,
+      handler: toggleNavigation,
     });
     shortcuts.register({
       id: "search-history",
       label: () => t("history.title"),
-      combo: "Mod+KeyK",
+      combo: navigationModifier + "KeyK",
       allowInInput: true,
       handler: searchConversations,
     });
@@ -1951,8 +1953,9 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "toggle-right",
       label: () => t("shortcuts.right"),
-      combo: "Mod+KeyJ",
-      handler: () => { if (pluginArea.hidden) dock.toggleRight(); },
+      combo: bridge.isDesktop ? "Mod+Alt+KeyB" : "Mod+Shift+KeyB",
+      allowInInput: true,
+      handler: () => { if (pluginArea.hidden) toggleInspector(); },
     });
     shortcuts.register({
       id: "send-prompt",

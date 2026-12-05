@@ -39,13 +39,16 @@ try {
       assert(await resetAll.isDisabled({timeout:3000}));
       const commands = await dialog.locator('dt').allTextContents();
       assert(commands.includes(locale === 'en' ? 'Search conversations' : '搜索会话'));
+      for (const [id,keys] of [['search-history',['Ctrl','Alt','K']],['toggle-left',['Ctrl','Alt','B']],['toggle-right',['Ctrl','Shift','B']]]) {
+        assert.deepEqual(await dialog.locator(`[data-shortcut="${id}"] kbd`).allTextContents(),keys,id);
+      }
       assert.deepEqual(await dialog.locator('[data-shortcut="fork-session"] kbd').allTextContents(),['Ctrl','Shift','F']);
       assert(await dialog.getByText('Ctrl',{exact:true}).first().isVisible());
       assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
       await page.screenshot({path:join(report,locale+'-shortcuts.png')});
       const filter = dialog.getByRole('searchbox', {name:locale==='en'?'Search shortcuts':'搜索快捷键'});
       assert(await filter.evaluate(el=>el===document.activeElement));
-      await filter.fill('ctrl+k');
+      await filter.fill('ctrl+alt+k');
       const visibleCommands = dialog.locator('dt:visible');
       assert.deepEqual(await visibleCommands.allTextContents(),[locale==='en'?'Search conversations':'搜索会话']);
       const label = await visibleCommands.boundingBox();
@@ -67,6 +70,19 @@ try {
       await page.keyboard.press('Escape');
       await dialog.waitFor({state:'detached'});
       assert(await prompt.evaluate(el=>el===document.activeElement));
+      const sidebar = page.locator('#rsi-navigation');
+      const collapsed = () => sidebar.evaluate(el => el.hidden || el.classList.contains('is-rail'));
+      const initiallyCollapsed = await collapsed();
+      await page.keyboard.press('Control+Alt+b');
+      assert.equal(await collapsed(),!initiallyCollapsed);
+      await page.keyboard.press('Control+Alt+b');
+      assert.equal(await collapsed(),initiallyCollapsed);
+      await prompt.focus();
+      await page.keyboard.press('Control+Shift+b');
+      await page.locator('#rsi-inspector').waitFor();
+      await page.keyboard.press('Control+Shift+b');
+      await page.locator('#rsi-inspector').waitFor({state:'hidden'});
+      await prompt.focus();
       await page.keyboard.press('Control+Alt+o');
       const picker = page.locator('dialog.rsi-workspace-picker[open]');
       await picker.locator('input[name="directory"]').waitFor();
@@ -119,7 +135,7 @@ try {
       });
       assert.equal(await search.getAttribute('aria-pressed'),'true');
       assert.equal(await stored(),null);
-      await page.keyboard.press('Control+b');
+      await page.keyboard.press('Control+Alt+b');
       await dialog.getByRole('status').filter({hasText:locale==='en'?'Another command':'其他命令'}).waitFor();
       assert.equal(await stored(),null);
       const peer = await context.newPage();
@@ -154,14 +170,14 @@ try {
       await page.screenshot({path:join(report,locale+'-unassigned.png')});
       await peer.reload();
       await peer.locator('textarea[name="prompt"]').focus();
-      for (const key of ['Control+Alt+y','Control+k']) {
+      for (const key of ['Control+Alt+y','Control+Alt+k']) {
         await peer.keyboard.press(key);
         assert.equal(await peer.locator('dialog.rsi-history-search[open]').count(),0);
       }
       await peer.keyboard.press('Control+/');
       await peerDialog.locator('[data-shortcut="search-history"]').filter({hasText:unassigned}).waitFor();
       await peerDialog.locator('[data-shortcut="toggle-left"]').click();
-      await peer.keyboard.press('Control+k');
+      await peer.keyboard.press('Control+Alt+k');
       const peerReset = peerDialog.locator('[data-reset-shortcut="toggle-left"]');
       await peerReset.waitFor();
       await dialog.locator('[data-reset-shortcut="search-history"]').click();
@@ -174,7 +190,7 @@ try {
       await dialog.locator('[data-reset-shortcut="search-history"]').waitFor({state:'detached'});
       assert.equal(await stored(),null);
       await peer.locator('textarea[name="prompt"]').focus();
-      await peer.keyboard.press('Control+k');
+      await peer.keyboard.press('Control+Alt+k');
       await peer.locator('dialog.rsi-history-search[open]').waitFor();
       await peer.keyboard.press('Escape');
       await peer.locator('textarea[name="prompt"]').focus();
@@ -326,7 +342,7 @@ try {
         const active = document.querySelector('.rsi-session-item[aria-current="page"]');
         return active?.dataset.sessionId && active.dataset.sessionId !== previous;
       },fork);
-      results.push({locale,width,commands,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session,fork,parentTurn,rename:{originalTitle,keptDraft:true,persisted:finalTitle.trim()}});
+      results.push({locale,width,commands,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+Alt+K',statuses,winners,navigation,session,fork,parentTurn,rename:{originalTitle,keptDraft:true,persisted:finalTitle.trim()}});
     } finally {await context.close();}
   }
   const migration = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});

@@ -659,7 +659,7 @@ window.__E2E__ = {
               await shot.emulateMedia({ colorScheme });
               await shot.evaluate(() => document.fonts.ready);
               await shot.screenshot({ path: join(process.env.RSI_WEB_REPORT, `shell-${locale}-${width}-${scale}x-${colorScheme}.png`) });
-              await shot.keyboard.press('Control+k');
+              await shot.keyboard.press('Control+Alt+k');
               const search = shot.locator('dialog.rsi-history-search');
               const input = search.getByRole('searchbox');
               await input.fill('example');
@@ -1559,7 +1559,7 @@ window.__E2E__ = {
     assert.equal(await page.locator('[data-action="select-workspace"][aria-current]').getAttribute('data-workspace-id'), 'ws_extra');
     assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
       button === button.ownerDocument.activeElement), true);
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('Control+Alt+k');
     const search = page.locator('dialog.rsi-history-search');
     const query = search.getByRole('searchbox');
     await query.fill('EXTRA_B_1');
@@ -1610,14 +1610,14 @@ window.__E2E__ = {
 
     const sessionOpener = page.locator('.rsi-session-item[data-session-id="sess_b"]');
     await sessionOpener.focus();
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('Control+Alt+k');
     await query.waitFor();
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,sessions:[...s.sessions]})));
     await query.press('Escape');
     await search.waitFor({state:'detached'});
     assert.equal(await sessionOpener.evaluate(button => button === document.activeElement), true);
 
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('Control+Alt+k');
     await query.fill('older');
     await search.locator('[data-action="more-conversations"]').click();
     const olderRow = page.locator('.rsi-session-item[data-session-id="old-id"]');
