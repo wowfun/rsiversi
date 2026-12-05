@@ -830,6 +830,20 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
         })
         .await
         .unwrap();
+    let draft_view = forked.plugin_records().await.unwrap();
+    assert_eq!(draft_view.durable_fact_seq, 0);
+    assert_eq!(draft_view.state.producers[&producer].record_count(), 3);
+    let draft_segment = forked
+        .read_plugin_record_segment(PluginRecordSegmentRequest {
+            producer: producer.clone(),
+            first: 2,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        stack.store.header(&fork_id).await,
+        Err(rsi_agent_store_protocol::StoreError::NotFound(_))
+    ));
     // Publish forked draft by running a settled Turn so no pending mailbox message blocks purge.
     forked
         .submit(SubmitInput {
@@ -848,6 +862,8 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
     forked.wait_idle().await.unwrap();
     let fork_view = forked.plugin_records().await.unwrap();
     let fork_prod = &fork_view.state.producers[&producer];
+    assert_eq!(draft_view.revision, fork_view.revision);
+    assert_eq!(draft_view.state, fork_view.state);
     assert_eq!(fork_prod.segments.len(), 2);
     assert_eq!(fork_prod.record_count(), 3);
     assert_eq!(fork_prod.segments[0], prod.segments[0]);
@@ -859,6 +875,7 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
         .await
         .unwrap();
     assert_eq!(partial.records.len(), 1);
+    assert_eq!(draft_segment, partial);
     assert_eq!(partial.records[0].kind, "hook/late");
     assert_eq!(partial.records[0].fact_anchor, cut_1.durable_fact_seq);
     assert!(

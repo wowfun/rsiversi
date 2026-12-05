@@ -338,8 +338,10 @@ impl TurnService for AgentKernel {
         &self,
         id: &SessionId,
         request: rsi_agent_session_protocol::PluginRecordSegmentRequest,
+        draft: Option<rsi_agent_composition_protocol::DomainBaseline>,
     ) -> TurnResult<rsi_agent_session_protocol::PluginRecordSegmentPage> {
-        self.read_plugin_record_segment_page(id, request).await
+        self.read_plugin_record_segment_page(id, request, draft)
+            .await
     }
 
     async fn append_plugin_records(

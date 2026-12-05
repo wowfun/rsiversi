@@ -92,6 +92,10 @@ An authority for a started Tool exposes its durable effect and exact
 retained-result identity together. This lets an external executor correlate
 a read-only outcome lookup with the admitted call.
 
+Plugin record segment reads resolve the requested producer and starting offset in
+the selected Session. A draft supplies its frozen domain baseline and retains its
+CAS references during the read. Published reads use the durable Session lease.
+
 `prepare_fork` captures an independent unpublished draft at the supplied
 `ForkPoint`, before an accepted source Turn or through a terminal source Turn.
 Before excludes the selected Turn without waiting for it; neither point copies

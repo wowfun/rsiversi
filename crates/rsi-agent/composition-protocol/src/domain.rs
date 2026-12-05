@@ -816,6 +816,23 @@ impl DomainBaseline {
             .find(|snapshot| snapshot.identity().id() == domain)
     }
 
+    /// Reads the plugin index at the revision its first publication will establish.
+    pub fn plugin_records(
+        &self,
+    ) -> rsi_agent_session_protocol::Result<rsi_agent_session_protocol::PluginRecordsView> {
+        let snapshot = self.initial_state(PLUGIN_RECORDS_DOMAIN);
+        Ok(rsi_agent_session_protocol::PluginRecordsView {
+            revision: rsi_agent_session_protocol::DomainRevision::new(u64::from(
+                snapshot.is_some(),
+            )),
+            durable_fact_seq: 0,
+            state: snapshot
+                .map(PluginRecords::from_snapshot)
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+
     /// Returns actual bounded initial states, whose domain predecessors are all zero.
     pub fn initial_states(&self) -> Vec<DomainSnapshot> {
         self.snapshots()

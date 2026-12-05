@@ -40,7 +40,11 @@ location. Revoking the creating device cancels preparation. The draft captures a
 domain baseline without publishing a Session. Creation retries keep that exact
 draft cut. Its first input publishes an independent root with historical provenance;
 the source's active execution, child controls and completion notices are not
-inherited. Expiry or discard releases unpublished CAS retention. Draft preset
+inherited. Plugin record reads use the child's selected descriptors and retained
+CAS objects before its first input. The view reports the prepared domain's first
+revision and a zero local Fact watermark. An absent domain has revision zero.
+Reading its records leaves the draft unpublished.
+Expiry or discard releases unpublished CAS retention. Draft preset
 changes must revalidate the captured domain baseline against the selected catalog.
 
 Purge response waits have a 60-second deadline and report the original operation

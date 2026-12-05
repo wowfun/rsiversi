@@ -1,13 +1,13 @@
 //! Kernel-serialized `rsi.plugin-records` CAS reads, idle/active appends, and offline fork filtering.
 
 use super::*;
+use rsi_agent_composition_protocol::DomainBaseline;
 use rsi_agent_session_protocol::{
     AppendPluginRecordsRequest, DomainMutationSource, DomainRevision, DomainSnapshot,
     DomainStateCommit, DomainStateUpdate, MAXIMUM_DOMAIN_CONTROL_BYTES,
-    MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES, PLUGIN_RECORD_SEGMENT_TARGET_BYTES,
-    PLUGIN_RECORDS_DOMAIN, PluginRecord, PluginRecordSegment, PluginRecordSegmentPage,
-    PluginRecordSegmentRequest, PluginRecords, PluginRecordsAppendOutcome, PluginRecordsView,
-    decode_plugin_record_segment, pack_plugin_record_segments,
+    PLUGIN_RECORD_SEGMENT_TARGET_BYTES, PLUGIN_RECORDS_DOMAIN, PluginRecord, PluginRecordSegment,
+    PluginRecordSegmentPage, PluginRecordSegmentRequest, PluginRecords, PluginRecordsAppendOutcome,
+    PluginRecordsView, decode_plugin_record_segment, pack_plugin_record_segments,
 };
 use rsi_agent_store_protocol::{CasObjectRef, PreparedCasObject};
 
@@ -38,24 +38,30 @@ impl AgentKernel {
         &self,
         id: &SessionId,
         request: PluginRecordSegmentRequest,
+        draft: Option<DomainBaseline>,
     ) -> TurnResult<PluginRecordSegmentPage> {
-        let view = self.read_plugin_records_view(id).await?;
-        let producer_state =
-            view.state.producers.get(&request.producer).ok_or_else(|| {
-                TurnError::SessionNotFound(format!("producer {}", request.producer))
-            })?;
+        let mut view = match &draft {
+            Some(baseline) => baseline
+                .plugin_records()
+                .map_err(|error| TurnError::Invalid(error.to_string()))?,
+            None => self.read_plugin_records_view(id).await?,
+        };
+        let producer_state = view
+            .state
+            .producers
+            .remove(&request.producer)
+            .ok_or_else(|| TurnError::SessionNotFound(format!("producer {}", request.producer)))?;
         let segment = producer_state
             .segments
-            .iter()
+            .into_iter()
             .find(|seg| seg.first == request.first)
-            .cloned()
             .ok_or_else(|| {
                 TurnError::Invalid(format!(
                     "plugin-records segment at offset {} does not exist",
                     request.first
                 ))
             })?;
-        let records = self.read_plugin_segment(id, &segment).await?;
+        let records = self.read_plugin_segment(id, &segment, draft).await?;
         Ok(PluginRecordSegmentPage {
             producer: request.producer,
             segment,
@@ -67,6 +73,7 @@ impl AgentKernel {
         &self,
         id: &SessionId,
         segment: &PluginRecordSegment,
+        draft: Option<DomainBaseline>,
     ) -> TurnResult<Vec<PluginRecord>> {
         let byte_len_usize = usize::try_from(segment.byte_len)
             .map_err(|_| TurnError::Invalid("segment byte length overflow".into()))?;
@@ -74,17 +81,32 @@ impl AgentKernel {
             sha256: segment.sha256.clone(),
             byte_len: segment.byte_len,
         };
-        let budget = rsi_api_protocol::ByteBudget::new(MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES)
-            .expect("positive plugin-records byte budget");
-        let (bytes, _permit, _lease) = store_reads::read(
-            &self.inner,
-            id,
-            byte_len_usize.max(1),
-            true,
-            move |store, _| async move { store.read_cas(&object, budget.into()).await },
-        )
-        .await
-        .map_err(turn_store_error)?;
+        let lease = if draft.is_none() {
+            Some(
+                self.inner
+                    .store
+                    .prepare_session(id)
+                    .await
+                    .map_err(turn_store_error)?,
+            )
+        } else {
+            None
+        };
+        let permit = observation::acquire_store_read_bytes(&self.inner, byte_len_usize.max(1))
+            .await
+            .map_err(turn_store_error)?;
+        let admission = rsi_api_protocol::ByteAdmission::new(move |_| {
+            rsi_api_protocol::ByteReservation::from_retention(
+                byte_len_usize,
+                (permit, lease, draft),
+            )
+        });
+        let bytes = self
+            .inner
+            .store
+            .read_cas(&object, admission)
+            .await
+            .map_err(turn_store_error)?;
         decode_plugin_record_segment(segment, bytes.as_ref()).map_err(TurnError::Invalid)
     }
 
@@ -317,7 +339,9 @@ impl AgentKernel {
             };
             let partial = boundary.first_fact_anchor <= through_fact_seq;
             if partial {
-                let decoded = self.read_plugin_segment(source_session, boundary).await?;
+                let decoded = self
+                    .read_plugin_segment(source_session, boundary, None)
+                    .await?;
                 let count =
                     decoded.partition_point(|record| record.fact_anchor <= through_fact_seq);
                 // The decoded endpoints straddle the cut. Each record already satisfies its own byte limit.

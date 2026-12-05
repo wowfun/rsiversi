@@ -955,6 +955,7 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
         &self,
         _session: &SessionId,
         _request: rsi_agent_session_protocol::PluginRecordSegmentRequest,
+        _draft: Option<rsi_agent_composition_protocol::DomainBaseline>,
     ) -> Result<rsi_agent_session_protocol::PluginRecordSegmentPage> {
         Err(TurnError::ExecutionUnavailable)
     }

@@ -501,7 +501,8 @@ impl AppendPluginRecordsRequest {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginRecordsView {
-    /// Current `rsi.plugin-records` revision (`0` when no records have been committed yet).
+    /// Current domain revision, or its first publication revision for a prepared
+    /// draft. Zero denotes an absent domain.
     pub revision: DomainRevision,
     /// Durable Fact sequence of the Session at this read cut.
     pub durable_fact_seq: u64,

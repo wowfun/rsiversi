@@ -2027,12 +2027,11 @@ impl SessionHandle for LocalSessionHandle {
         let _operation = self.admit()?;
         self.read_until_retired(async {
             self.reconcile_fresh_read().await?;
-            if matches!(&*self.state.lock().await, HandleState::Fresh(_)) {
-                return Ok(rsi_agent_session_protocol::PluginRecordsView {
-                    revision: rsi_agent_session_protocol::DomainRevision::new(0),
-                    durable_fact_seq: 0,
-                    state: rsi_agent_session_protocol::PluginRecords::default(),
-                });
+            if let HandleState::Fresh(draft) = &*self.state.lock().await {
+                return draft
+                    .baseline()
+                    .plugin_records()
+                    .map_err(|error| SessionError::Invalid(error.to_string()));
             }
             self.turns
                 .plugin_records(self.session_id())
@@ -2048,11 +2047,15 @@ impl SessionHandle for LocalSessionHandle {
         let _operation = self.admit()?;
         self.read_until_retired(async {
             self.reconcile_fresh_read().await?;
-            if matches!(&*self.state.lock().await, HandleState::Fresh(_)) {
-                return Err(SessionError::NotFound("plugin-records producer".into()));
-            }
+            let draft = match &*self.state.lock().await {
+                HandleState::Fresh(draft) => Some(draft.baseline().clone()),
+                state => {
+                    state.header()?;
+                    None
+                }
+            };
             self.turns
-                .read_plugin_record_segment(self.session_id(), request)
+                .read_plugin_record_segment(self.session_id(), request, draft)
                 .await
                 .map_err(map_turn_error)
         })
