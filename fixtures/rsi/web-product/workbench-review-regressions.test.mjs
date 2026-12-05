@@ -998,6 +998,28 @@ window.__E2E__ = {
       '3',
     );
 
+    const appearance = await page.evaluate(async () => {
+      const { setThemePreference, themeStore } = await import('/document/assets/kernel/theme.js');
+      const previous = themeStore.getSnapshot().preference;
+      const card = document.querySelector('[data-surface-id="mobile_card"]');
+      const control = card.querySelector('[data-action="graduate-surface"]');
+      control.focus();
+      let payloadEncodes = 0;
+      const stringify = JSON.stringify;
+      JSON.stringify = function (value, ...args) {
+        if (value?.kind === 'declarative' && value.view?.title === 'Card v3') payloadEncodes++;
+        return stringify.call(this, value, ...args);
+      };
+      try {
+        setThemePreference(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+        return { retained: card.isConnected, focused: document.activeElement === control, payloadEncodes };
+      } finally {
+        JSON.stringify = stringify;
+        setThemePreference(previous);
+      }
+    });
+    assert.deepEqual(appearance, { retained: true, focused: true, payloadEncodes: 0 });
+
     // Switch to desktop viewport 1440x900 for multi-pane checks
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.evaluate(() => window.__E2E__.app.dock.syncViewportWidth(1440));

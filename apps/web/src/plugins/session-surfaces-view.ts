@@ -259,7 +259,7 @@ function surfaceIdentitySignature(
   if (payload.kind === "sandbox_esm") {
     return `${scopePrefix}|${surfaceId}|${slot}|${locale}|grad=${canGraduate ? 1 : 0}|sandbox_esm|${payload.title}|${capabilitiesSignature(payload.capabilities)}|${payload.module_js}`;
   }
-  return `${scopePrefix}|${surfaceId}|${revisionOrHash}|${slot}|${locale}|grad=${canGraduate ? 1 : 0}|${JSON.stringify(payload)}`;
+  return `${scopePrefix}|${surfaceId}|${revisionOrHash}|${slot}|${locale}|grad=${canGraduate ? 1 : 0}`;
 }
 
 interface BuiltSurfaceCard {
@@ -294,7 +294,7 @@ export function createSessionSurfacesCoordinator(deps: {
   const draftFieldsByRevision = new Map<string, Map<string, string>>();
   const mountedStripCards = new Map<
     string,
-    { card: BuiltSurfaceCard; idSig: string; fullSig: string }
+    { card: BuiltSurfaceCard; idSig: string; frameUpdate: string }
   >();
   const activeSessionDockCards = new Map<string, BuiltSurfaceCard>();
   const activeWorkspaceDockCards = new Map<string, BuiltSurfaceCard>();
@@ -854,10 +854,10 @@ export function createSessionSurfacesCoordinator(deps: {
           locale,
           desc.canGraduate,
         );
-        const fullSig = `${idSig}|tok=${desc.dismissToken}|theme=${theme}|${JSON.stringify(desc.payload)}`;
+        const frameUpdate = desc.payload.kind === "sandbox_esm" ? `${desc.dismissToken}|${theme}` : "";
         const existing = mountedStripCards.get(desc.mountKey);
         let el: HTMLElement;
-        if (existing && existing.fullSig === fullSig) {
+        if (existing && existing.idSig === idSig && existing.frameUpdate === frameUpdate) {
           el = existing.card.el;
         } else if (
           existing &&
@@ -874,7 +874,7 @@ export function createSessionSurfacesCoordinator(deps: {
           existing.card.setDisplayedRevision(desc.revisionNum);
           existing.card.el.dataset.surfaceRevision = String(desc.dismissToken);
           existing.card.revBadge.textContent = desc.badgeText;
-          existing.fullSig = fullSig;
+          existing.frameUpdate = frameUpdate;
           el = existing.card.el;
         } else {
           const built = buildCard(desc);
@@ -886,7 +886,7 @@ export function createSessionSurfacesCoordinator(deps: {
               cursor = built.el;
             }
           }
-          mountedStripCards.set(desc.mountKey, { card: built, idSig, fullSig });
+          mountedStripCards.set(desc.mountKey, { card: built, idSig, frameUpdate });
           el = built.el;
         }
         if (el !== cursor) {

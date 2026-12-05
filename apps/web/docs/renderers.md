@@ -29,6 +29,9 @@ Each slot exposes an ordered snapshot and notifies its subscribers when its
 entries change. Moving a contribution publishes both slot snapshots before
 notifying either outlet. A composer contribution keeps its mounted controls,
 draft and focus while peers change within the same Session.
+Declarative cards keep their controls and focus through appearance changes.
+Their published Session revision or approved workspace content digest identifies
+the view and its action bindings. Color changes apply through the stylesheet.
 Reconnecting observers send their `displayed_revision` and
 `displayed_core_sha256`; unretained stale revisions or `core_sha256` transitions
 (`trusted_inline_styles` or core workbench changes) trigger a clean reload.
