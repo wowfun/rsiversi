@@ -22,3 +22,6 @@ the expected byte cursor, active hunk coordinates and at most one incomplete lin
 buffer capped at 256 KiB across 64 KiB pages. A single line exceeding 256 KiB
 without a newline transitions the hunk to `LineTooLong` truncation without
 growing the buffer further, resuming normal line framing after the next newline.
+Inside the ranges declared by a hunk, the first character identifies an
+addition, deletion or context line even when its remaining text resembles a
+file header. A missing-newline marker consumes no line on either side.

@@ -35,7 +35,7 @@ test("owned workbench compiles deterministically into open ES modules", async ()
 
 test("StreamingDiffParser handles cross-64KiB hunk assembly, truncates >256KiB lines, and advances hunk line cursors", () => {
   const parser = new StreamingDiffParser();
-  const header = "@@ -10,2 +10,3 @@ fn demo()\n";
+  const header = "@@ -10,2 +10,4 @@ fn demo()\n";
   const normal = " unchanged\n-old\n+new1\n";
   const giant = `+${"Z".repeat(MAXIMUM_DIFF_LINE_BYTES + 4096)}\n+after_giant\n`;
   const combined = Buffer.from(header + normal + giant, "utf8");
@@ -52,6 +52,33 @@ test("StreamingDiffParser handles cross-64KiB hunk assembly, truncates >256KiB l
   const afterGiant = hunks[0].lines.find(l => l.kind === "add" && l.text === "after_giant");
   assert.ok(afterGiant);
   assert.equal(afterGiant.newLine, 13, "subsequent '+' line must advance to hunk line 13");
+});
+
+test("diffs keep header-like body lines and exclude the next file's metadata", () => {
+  const parser = new StreamingDiffParser();
+  parser.pushChunk("@@ -4 +9 @@\n--- removed\n+++ added\n\\ No newline at end of file\n");
+  parser.pushChunk("--- a/next\n+++ b/next\n@@ -0,0 +1 @@\n+last");
+  const [first, second] = parser.finish();
+  assert.deepEqual(first.lines.map(line => [line.text, line.oldLine, line.newLine]), [
+    ["-- removed", 4, null], ["++ added", null, 9], ["\\ No newline at end of file", null, null],
+  ]);
+  assert.deepEqual(second.lines.map(line => [line.text, line.newLine]), [["last", 1]]);
+});
+
+test("text and binary diff pages agree at the UTF-8 line limit", () => {
+  const prefix = "+" + "界".repeat(Math.floor((MAXIMUM_DIFF_LINE_BYTES - 1) / 3));
+  const parts = ["@@ -0,0 +1,3 @@\r\n", prefix.slice(0, 35000), prefix.slice(35000),
+    "\n", prefix + "🌿", "\nafter metadata\n"];
+  const parse = binary => {
+    const parser = new StreamingDiffParser();
+    for (const part of parts) parser.pushChunk(binary ? Buffer.from(part) : part);
+    return parser.finish();
+  };
+  const hunks = parse(false);
+  assert.deepEqual(hunks, parse(true));
+  assert.equal(hunks[0].lines[0].text, prefix.slice(1));
+  assert.equal(hunks[0].lines[1].truncated, true);
+  assert.equal(hunks[0].lines[1].newLine, 2);
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {

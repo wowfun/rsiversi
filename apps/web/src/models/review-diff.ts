@@ -37,7 +37,30 @@ export class StreamingDiffParser {
   #newCursor = 0;
 
   pushChunk(chunk: string | Uint8Array): void {
-    const bytes = typeof chunk === "string" ? utf8Encoder.encode(chunk) : chunk;
+    if (typeof chunk !== "string") {
+      this.#pushBytes(chunk);
+      return;
+    }
+    let start = 0;
+    for (let end = chunk.indexOf("\n"); end >= 0; end = chunk.indexOf("\n", start)) {
+      if (this.#discardingOversizedLine) {
+        this.#discardingOversizedLine = false;
+      } else if (!this.#carry.length && (end - start) * 3 <= MAXIMUM_DIFF_LINE_BYTES) {
+        // A UTF-16 code unit encodes to at most three bytes. A complete line that
+        // fits even at that width already has the text the review pane needs.
+        const last = end > start && chunk[end - 1] === "\r" ? end - 1 : end;
+        this.#processLine(chunk.slice(start, last));
+      } else {
+        this.#pushBytes(utf8Encoder.encode(chunk.slice(start, end + 1)));
+      }
+      start = end + 1;
+    }
+    if (start < chunk.length && !this.#discardingOversizedLine) {
+      this.#pushBytes(utf8Encoder.encode(chunk.slice(start)));
+    }
+  }
+
+  #pushBytes(bytes: Uint8Array): void {
     let offset = 0;
 
     while (offset < bytes.byteLength) {
@@ -117,38 +140,15 @@ export class StreamingDiffParser {
   }
 
   #emitTruncatedLine(prefixBytes: Uint8Array): void {
-    const preview = utf8Decoder.decode(prefixBytes);
-    let oldLine: number | null = null;
-    let newLine: number | null = null;
-    if (!this.#currentHunk) {
-      this.#currentHunk = {
-        header: "@@ truncated @@",
-        oldStart: 1,
-        oldLines: 1,
-        newStart: 1,
-        newLines: 1,
-        lines: [],
-        truncation: "line_too_long",
-      };
-      this.#hunks.push(this.#currentHunk);
-    } else {
-      this.#currentHunk.truncation = "line_too_long";
-      const firstByte = prefixBytes[0];
-      if (firstByte === 0x2b) {
-        newLine = this.#newCursor++;
-      } else if (firstByte === 0x2d) {
-        oldLine = this.#oldCursor++;
-      } else if (firstByte === 0x20) {
-        oldLine = this.#oldCursor++;
-        newLine = this.#newCursor++;
-      }
+    const preview = new TextDecoder().decode(prefixBytes, {stream:true});
+    if (this.#currentHunk) {
+      this.#appendBody(preview, true);
+      return;
     }
-    this.#currentHunk.lines.push({
-      kind: "meta",
-      text: `${preview}… [>256 KiB truncated]`,
-      oldLine,
-      newLine,
-      truncated: true,
+    this.#hunks.push({
+      header: "@@ truncated @@", oldStart: 1, oldLines: 1, newStart: 1, newLines: 1,
+      truncation: "line_too_long",
+      lines: [{kind:"meta", text:preview + "…", oldLine:null, newLine:null, truncated:true}],
     });
   }
 
@@ -159,6 +159,10 @@ export class StreamingDiffParser {
       const oldLines = headerMatch[2] !== undefined ? Number(headerMatch[2]) : 1;
       const newStart = Number(headerMatch[3]);
       const newLines = headerMatch[4] !== undefined ? Number(headerMatch[4]) : 1;
+      if (!Number.isSafeInteger(oldStart + oldLines) || !Number.isSafeInteger(newStart + newLines)) {
+        this.#currentHunk = null;
+        return;
+      }
       this.#oldCursor = oldStart;
       this.#newCursor = newStart;
       this.#currentHunk = {
@@ -174,39 +178,38 @@ export class StreamingDiffParser {
       return;
     }
 
-    if (!this.#currentHunk) return;
-    if (line.startsWith("+")) {
-      this.#currentHunk.lines.push({
-        kind: "add",
-        text: line.slice(1),
-        oldLine: null,
-        newLine: this.#newCursor++,
-        truncated: false,
-      });
-    } else if (line.startsWith("-")) {
-      this.#currentHunk.lines.push({
-        kind: "del",
-        text: line.slice(1),
-        oldLine: this.#oldCursor++,
-        newLine: null,
-        truncated: false,
-      });
-    } else if (line.startsWith(" ")) {
-      this.#currentHunk.lines.push({
-        kind: "context",
-        text: line.slice(1),
-        oldLine: this.#oldCursor++,
-        newLine: this.#newCursor++,
-        truncated: false,
-      });
-    } else if (line.startsWith("\\")) {
-      this.#currentHunk.lines.push({
-        kind: "meta",
-        text: line,
-        oldLine: null,
-        newLine: null,
-        truncated: false,
-      });
+    this.#appendBody(line, false);
+  }
+
+  #appendBody(line: string, truncated: boolean): void {
+    const hunk = this.#currentHunk;
+    if (!hunk) return;
+    const prefix = line[0];
+    let kind: DiffLineKind;
+    let oldLine: number | null = null;
+    let newLine: number | null = null;
+    const hasOld = this.#oldCursor < hunk.oldStart + hunk.oldLines;
+    const hasNew = this.#newCursor < hunk.newStart + hunk.newLines;
+    if (prefix === "+" && hasNew) {
+      kind = "add";
+      newLine = this.#newCursor++;
+    } else if (prefix === "-" && hasOld) {
+      kind = "del";
+      oldLine = this.#oldCursor++;
+    } else if (prefix === " " && hasOld && hasNew) {
+      kind = "context";
+      oldLine = this.#oldCursor++;
+      newLine = this.#newCursor++;
+    } else if (prefix === "\\") {
+      kind = "meta";
+    } else {
+      this.#currentHunk = null;
+      return;
     }
+    if (truncated) hunk.truncation = "line_too_long";
+    hunk.lines.push({kind: truncated ? "meta" : kind,
+      text: truncated ? line + "…" : kind === "meta" ? line : line.slice(1),
+      oldLine, newLine, truncated,
+    });
   }
 }

@@ -88,8 +88,23 @@ pub enum DiffStreamEvent {
 
 #[derive(Clone, Copy, Debug)]
 struct ActiveHunk {
-    next_old: u64,
-    next_new: u64,
+    old: HunkSide,
+    new: HunkSide,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HunkSide {
+    next: u64,
+    remaining: u64,
+}
+
+impl HunkSide {
+    fn take(&mut self) -> u64 {
+        let number = self.next;
+        self.remaining -= 1;
+        self.next = number.saturating_add(1);
+        number
+    }
 }
 
 /// Stateful cross-page Unified Diff parser retaining at most [`MAXIMUM_DIFF_LINE_BYTES`].
@@ -178,7 +193,7 @@ impl StreamingDiffParser {
             self.pending_line.push_str(segment);
             return;
         }
-        let prefix_end = floor_utf8_boundary(segment, available);
+        let prefix_end = segment.floor_char_boundary(available);
         self.pending_line.push_str(&segment[..prefix_end]);
         let total = (self.pending_line.len() - prefix_end) as u64 + segment.len() as u64;
         self.oversized_observed_bytes = Some(total);
@@ -199,104 +214,56 @@ impl StreamingDiffParser {
             && let Some(header) = parse_hunk_header(&raw)
         {
             self.active_hunk = Some(ActiveHunk {
-                next_old: header.old_start,
-                next_new: header.new_start,
+                old: HunkSide {
+                    next: header.old_start,
+                    remaining: header.old_lines,
+                },
+                new: HunkSide {
+                    next: header.new_start,
+                    remaining: header.new_lines,
+                },
             });
             out.push(DiffStreamEvent::HunkStart { header });
             return;
         }
 
-        if truncation.is_none()
-            && (raw.starts_with("diff --git ")
-                || raw.starts_with("index ")
-                || raw.starts_with("--- ")
-                || raw.starts_with("+++ ")
-                || raw.starts_with("old mode ")
-                || raw.starts_with("new mode ")
-                || raw.starts_with("new file mode ")
-                || raw.starts_with("deleted file mode ")
-                || raw.starts_with("similarity index ")
-                || raw.starts_with("rename from ")
-                || raw.starts_with("rename to ")
-                || self.active_hunk.is_none())
-        {
-            if raw.starts_with("diff --git ") {
-                self.active_hunk = None;
-            }
+        let coordinates =
+            self.active_hunk
+                .as_mut()
+                .and_then(|hunk| match raw.as_bytes().first()? {
+                    b'+' if hunk.new.remaining > 0 => {
+                        Some((DiffLineKind::Addition, None, Some(hunk.new.take())))
+                    }
+                    b'-' if hunk.old.remaining > 0 => {
+                        Some((DiffLineKind::Deletion, Some(hunk.old.take()), None))
+                    }
+                    b' ' if hunk.old.remaining > 0 && hunk.new.remaining > 0 => Some((
+                        DiffLineKind::Context,
+                        Some(hunk.old.take()),
+                        Some(hunk.new.take()),
+                    )),
+                    b'\\' => Some((DiffLineKind::NoNewlineMeta, None, None)),
+                    _ => None,
+                });
+        let Some((kind, old_line, new_line)) = coordinates else {
+            self.active_hunk = None;
             out.push(DiffStreamEvent::Header { line: raw });
             return;
+        };
+        if kind != DiffLineKind::NoNewlineMeta {
+            raw.remove(0);
         }
-
-        let Some(hunk) = &mut self.active_hunk else {
-            out.push(DiffStreamEvent::Header { line: raw });
-            return;
-        };
-
-        let first = raw.as_bytes().first().copied();
-        let (kind, old_line, new_line, content) = match first {
-            Some(b'+') => {
-                let line_no = hunk.next_new;
-                hunk.next_new = hunk.next_new.saturating_add(1);
-                (
-                    DiffLineKind::Addition,
-                    None,
-                    Some(line_no),
-                    raw[1..].to_owned(),
-                )
-            }
-            Some(b'-') => {
-                let line_no = hunk.next_old;
-                hunk.next_old = hunk.next_old.saturating_add(1);
-                (
-                    DiffLineKind::Deletion,
-                    Some(line_no),
-                    None,
-                    raw[1..].to_owned(),
-                )
-            }
-            Some(b'\\') => (DiffLineKind::NoNewlineMeta, None, None, raw),
-            Some(b' ') => {
-                let old_no = hunk.next_old;
-                let new_no = hunk.next_new;
-                hunk.next_old = hunk.next_old.saturating_add(1);
-                hunk.next_new = hunk.next_new.saturating_add(1);
-                (
-                    DiffLineKind::Context,
-                    Some(old_no),
-                    Some(new_no),
-                    raw[1..].to_owned(),
-                )
-            }
-            _ => {
-                let old_no = hunk.next_old;
-                let new_no = hunk.next_new;
-                hunk.next_old = hunk.next_old.saturating_add(1);
-                hunk.next_new = hunk.next_new.saturating_add(1);
-                (DiffLineKind::Context, Some(old_no), Some(new_no), raw)
-            }
-        };
 
         out.push(DiffStreamEvent::Line {
             line: DiffLine {
                 kind,
                 old_line,
                 new_line,
-                content,
+                content: raw,
                 truncation,
             },
         });
     }
-}
-
-fn floor_utf8_boundary(text: &str, max_bytes: usize) -> usize {
-    if max_bytes >= text.len() {
-        return text.len();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    end
 }
 
 fn parse_hunk_header(line: &str) -> Option<HunkHeader> {
@@ -328,18 +295,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_unified_hunks_split_across_64kib_pages() {
+    fn parses_unified_hunks_split_inside_the_header() {
         let patch = concat!(
             "diff --git a/src/main.rs b/src/main.rs\n",
             "--- a/src/main.rs\n",
             "+++ b/src/main.rs\n",
-            "@@ -10,3 +10,4 @@ fn main()\n",
+            "@@ -10,2 +10,3 @@ fn main()\n",
             " let x = 1;\n",
             "-let y = 2;\n",
             "+let y = 3;\n",
             "+let z = 4;\n",
         );
-        let split = 52; // Right in the middle of the hunk header!
+        let split = patch.find(" +10,3").unwrap();
         let mut parser = StreamingDiffParser::new();
         let first = parser.feed_page(0, split, true, &patch[..split]).unwrap();
         assert_eq!(first.len(), 3);
@@ -351,9 +318,9 @@ mod tests {
             &second[0],
             DiffStreamEvent::HunkStart { header }
                 if header.old_start == 10
-                    && header.old_lines == 3
+                    && header.old_lines == 2
                     && header.new_start == 10
-                    && header.new_lines == 4
+                    && header.new_lines == 3
                     && header.section == "fn main()"
         ));
         assert!(matches!(
@@ -372,6 +339,35 @@ mod tests {
                     && line.new_line == Some(11)
                     && line.content == "let y = 3;"
         ));
+    }
+
+    #[test]
+    fn header_like_body_lines_and_the_next_file_keep_their_roles() {
+        let patch = concat!(
+            "@@ -4 +9 @@\r\n--- removed\r\n+++ added\r\n",
+            "\\ No newline at end of file\r\n",
+            "--- a/next\n+++ b/next\n@@ -0,0 +1 @@\n+last"
+        );
+        for split in 1..patch.len() {
+            let mut parser = StreamingDiffParser::new();
+            let mut events = parser.feed_page(0, split, true, &patch[..split]).unwrap();
+            events.extend(
+                parser
+                    .feed_page(split, patch.len(), false, &patch[split..])
+                    .unwrap(),
+            );
+            assert!(matches!(&events[1], DiffStreamEvent::Line {line}
+                if line.kind == DiffLineKind::Deletion && line.old_line == Some(4) && line.content == "-- removed"));
+            assert!(matches!(&events[2], DiffStreamEvent::Line {line}
+                if line.kind == DiffLineKind::Addition && line.new_line == Some(9) && line.content == "++ added"));
+            assert!(matches!(&events[3], DiffStreamEvent::Line {line}
+                if line.kind == DiffLineKind::NoNewlineMeta && line.old_line.is_none() && line.new_line.is_none()));
+            assert!(matches!(&events[4], DiffStreamEvent::Header {line} if line == "--- a/next"));
+            assert!(matches!(&events[5], DiffStreamEvent::Header {line} if line == "+++ b/next"));
+            assert!(
+                matches!(&events[7], DiffStreamEvent::Line {line} if line.new_line == Some(1) && line.content == "last")
+            );
+        }
     }
 
     #[test]
