@@ -188,9 +188,20 @@ export class ShortcutRegistry {
   }
 
   connect(signal: AbortSignal) {
-    const refresh = async () => {
+    const refresh = async (opening = false) => {
       try {
-        await navigator.locks.request(FILE, async () => this.#apply(await this.#snapshot()));
+        if (opening && !readLegacy(this.#items.values()).length) {
+          const previous = this.#overrides;
+          const dir = await navigator.storage.getDirectory();
+          const values = await readOverrides(dir);
+          // A local edit or peer refresh may have published while the file was open.
+          if (signal.aborted || previous !== this.#overrides) return;
+          this.#dir = dir;
+          if (!values) return;
+          this.#apply(values);
+        } else {
+          await navigator.locks.request(FILE, async () => this.#apply(await this.#snapshot()));
+        }
         this.onBindingsChanged?.();
       } catch { /* Keep the last usable bindings if storage is unavailable. */ }
       finally { this.#ready = true; }
@@ -198,11 +209,11 @@ export class ShortcutRegistry {
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel(FILE);
       this.#channel = channel;
-      channel.onmessage = refresh;
+      channel.onmessage = () => void refresh();
       signal.addEventListener("abort", () => { this.#channel = undefined; channel.close(); }, {once:true});
     }
     window.addEventListener("pageshow", event => { if (event.persisted) void refresh(); }, {signal});
-    void refresh();
+    void refresh(true);
   }
 
   get overrides(): Readonly<Overrides> { return this.#overrides; }

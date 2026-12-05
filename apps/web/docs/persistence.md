@@ -18,7 +18,10 @@ workbench creates no shortcut file. Existing per-command preferences migrate
 on first load, with their old keys removed after the file commits. If multiple
 legacy customizations claim one chord, the first registered command keeps it.
 
-An editor acquires the origin's shortcut Web Lock, reads the current file,
+Opening a workbench without legacy keys reads the committed file directly.
+If an edit or a peer refresh completes during this first read, its bindings
+stay selected. Legacy migration and edits acquire the origin's shortcut Web Lock.
+An editor reads the current file,
 checks the expected and conflicting bindings, and closes its write before
 releasing the lock. Other workbenches on the origin receive a broadcast and
 reload the file. Restoring all defaults compares the current file with the

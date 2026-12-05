@@ -14,12 +14,58 @@ async function readFile(page) {
   });
 }
 
+async function verifyOpeningRead(browser, service) {
+  const context = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});
+  try {
+    const writer = await context.newPage();
+    await connectWithDeviceReceipt(writer, service.origin, service.register('shortcut opening read'));
+    await writer.locator('textarea[name="prompt"]').press('Control+/');
+    const binding = writer.locator('[data-shortcut="new-session"]');
+    await binding.click();
+    await writer.keyboard.press('Control+Alt+x');
+    await binding.locator('kbd').filter({hasText:'X'}).waitFor();
+
+    const reader = await context.newPage();
+    await reader.addInitScript(() => {
+      const request = LockManager.prototype.request;
+      window.shortcutLocks = 0;
+      LockManager.prototype.request = function(name,...args) {
+        if (name === 'rsi-shortcuts.json') window.shortcutLocks++;
+        return request.call(this,name,...args);
+      };
+      const text = File.prototype.text;
+      File.prototype.text = async function() {
+        const snapshot = await text.call(this);
+        if (this.name === 'rsi-shortcuts.json' && !window.releaseShortcutRead) {
+          await new Promise(resolve => { window.releaseShortcutRead = resolve; });
+        }
+        return snapshot;
+      };
+    });
+    await reader.goto(service.origin+'/document/');
+    await reader.waitForFunction(() => !!window.releaseShortcutRead);
+    const openingLocks = await reader.evaluate(() => window.shortcutLocks);
+    assert.equal(openingLocks, 0, 'an initial file read blocked other windows on the shortcut lock');
+    await binding.click();
+    await writer.keyboard.press('Control+Alt+y');
+    await binding.locator('kbd').filter({hasText:'Y'}).waitFor();
+    await reader.locator('[data-action="new-session"][aria-keyshortcuts="Control+Alt+Y"]').waitFor({state:'attached'});
+    await reader.evaluate(() => window.releaseShortcutRead());
+    await reader.locator('textarea[name="prompt"]').press('Control+/');
+    await reader.locator('[data-shortcut="new-session"] kbd').filter({hasText:'Y'}).waitFor();
+    const committed = (await readFile(writer))['new-session'];
+    assert.equal(committed,'Mod+Alt+KeyY');
+    return {openingLocks, committed};
+  } finally { await context.close(); }
+}
+
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report,{recursive:true});
 let service,browser;
 try {
   service = await startService({binary:paired.binary,assets:paired.assets,report});
   browser = await chromium.launch(launchBrowserOptions());
+  const openingRead = await verifyOpeningRead(browser, service);
   const results = [];
   for (const [locale,width] of [['en',1440],['zh-CN',390]]) {
     const context = await browser.newContext({locale,viewport:{width,height:900},hasTouch:width < 768,ignoreHTTPSErrors:true});
@@ -432,7 +478,7 @@ try {
       return (await (await dir.getFileHandle('rsi-shortcuts.json')).getFile()).text();
     }),'{');
   } finally {await migration.close();}
-  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,results},null,2));
+  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,openingRead,results},null,2));
 } finally {
   try {await browser?.close();} finally {try {await service?.close();} finally {await closePaired();}}
 }
