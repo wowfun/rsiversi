@@ -1459,7 +1459,7 @@ window.__E2E__ = {
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
       /providers\/read|provider-credentials\/status|configuration\/plugins/.test(path))), []);
     await page.locator('button[data-action="open-settings"]').click();
-    await page.locator('.rsi-modal[role="dialog"]').waitFor({ state: 'visible' });
+    await page.locator('dialog.rsi-modal[open]').waitFor({ state: 'visible' });
 
     // Edit existing `deepseek-prod` deployment (`R10`)
     await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
@@ -1468,7 +1468,7 @@ window.__E2E__ = {
     assert.equal(await secretField.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Escape', isComposing: true, bubbles: true, cancelable: true,
     }))), true);
-    assert.equal(await page.locator('.rsi-modal[role="dialog"]').isVisible(), true);
+    assert.equal(await page.locator('dialog.rsi-modal[open]').isVisible(), true);
     assert.equal(await secretField.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true,
     }))), true);
@@ -1481,14 +1481,14 @@ window.__E2E__ = {
     assert(await secretField.evaluate(el => el === document.activeElement));
     assert.equal(await secretField.inputValue(), 'sk-live-unwiped');
     await page.evaluate(() => {
-      window.__savedDialog = document.querySelector('.rsi-modal[role="dialog"]');
+      window.__savedDialog = document.querySelector('dialog.rsi-modal[open]');
       // Trigger live store refresh while user is typing in `#rsi-prov-secret`!
       window.__E2E__.controller.setup.store.setState(s => ({ ...s, lastDiagnostic: null }));
       window.__E2E__.controller.store.setState(s => ({ ...s, sessions: [...s.sessions] }));
     });
     const settingsPreserved = await page.evaluate(() => {
       const sec = document.getElementById('rsi-prov-secret');
-      const dlg = document.querySelector('.rsi-modal[role="dialog"]');
+      const dlg = document.querySelector('dialog.rsi-modal[open]');
       return {
         sameDialog: dlg === window.__savedDialog,
         activeIsSecret: document.activeElement === sec,
@@ -1542,19 +1542,19 @@ window.__E2E__ = {
     // Tab wrap trap + Escape close (`R14`)
     await page.evaluate(() => {
       const focusables = Array.from(
-        document.querySelectorAll('.rsi-modal[role="dialog"] button:not([disabled])'),
+        document.querySelectorAll('dialog.rsi-modal[open] button:not([disabled])'),
       );
       focusables.at(-1)?.focus();
     });
     await page.keyboard.press('Tab');
     const wrappedToFirst = await page.evaluate(() => {
-      const dlg = document.querySelector('.rsi-modal[role="dialog"]');
+      const dlg = document.querySelector('dialog.rsi-modal[open]');
       return dlg?.contains(document.activeElement) && document.activeElement?.getAttribute('data-action') === 'close-settings';
     });
     assert.equal(wrappedToFirst, true, 'Tab on last focusable element inside modal must wrap to first control');
 
     await page.keyboard.press('Escape');
-    assert.equal(await page.locator('.rsi-modal-backdrop').isHidden(), true, 'Escape must close Settings modal');
+    assert.equal(await page.locator('dialog.rsi-modal[open]').isHidden(), true, 'Escape must close Settings modal');
     const restoredOpener = await page.evaluate(
       () => document.activeElement?.getAttribute('data-action') === 'open-settings',
     );
@@ -1617,7 +1617,7 @@ window.__E2E__ = {
     assert.equal(await menu.getByRole('combobox').count(), 0);
     await page.evaluate(() => window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:true})));
     await menu.getByRole('button', {name:locale === 'en' ? 'Set up model' : '配置模型'}).click();
-    assert.equal(await page.locator('.rsi-modal-backdrop').isVisible(), true);
+    assert.equal(await page.locator('dialog.rsi-modal[open]').isVisible(), true);
     await page.keyboard.press('Escape');
     await trigger.evaluate(button => { if (document.activeElement !== button) throw Error('model picker lost focus'); });
     await page.evaluate(rows => window.__E2E__.controller.setup.store.setState(s => ({...s, configuredModels:rows})), catalog);

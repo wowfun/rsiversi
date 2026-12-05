@@ -27,8 +27,8 @@ label and panel. Releasing that registration reveals the next one.
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
 as a rail. Below 768 pixels it opens over the conversation as a drawer.
 The navigation drawer keeps the expanded width where possible and leaves
-at least 48 pixels for dismissing it from the backdrop. Drawers and the
-shortcut dialog use the same theme-dependent dimming.
+at least 48 pixels for dismissing it from the backdrop. Drawers, Settings
+and the shortcut dialog use the same theme-dependent dimming.
 New Session centers its icon and label in the expanded sidebar. Hover or
 keyboard focus shows its current shortcut. The rail keeps the named icon
 button and the same accessible keyboard shortcut.
@@ -391,6 +391,10 @@ An open removal confirmation expires when the provider revision changes.
 Changing or cancelling an editor discards its unsubmitted key.
 Unedited provider fields keep their values, including model identifiers
 that match JavaScript object property names.
+While Settings is open, the background workbench cannot take focus. Opening
+Keyboard shortcuts from Settings gives the foreground dialog focus and
+closing it restores the active Settings control. Tab and Shift+Tab wrap
+between visible controls, including a collapsed disclosure's summary.
 Settings lists root `settings.section` contributions after the built-in tabs.
 A section owns its visible panel and receives a close action for that mount.
 Background updates and changes to other sections preserve its form and focus.

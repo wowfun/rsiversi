@@ -101,10 +101,10 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     // Settings modal focus entry, Tab wrap, and Escape restoration.
     const openSettingsBtn = page.locator('button[data-action="open-settings"]');
     await openSettingsBtn.click();
-    await page.locator('[role="dialog"]').waitFor({ state: 'visible' });
+    await page.getByRole('dialog').waitFor();
     assert(await page.locator('[data-action="close-settings"]').evaluate(button => button === document.activeElement));
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => document.querySelector('.rsi-modal-backdrop')?.hasAttribute('hidden'));
+    await page.getByRole('dialog').waitFor({state:'hidden'});
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('data-action')),
       'open-settings',

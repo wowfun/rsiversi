@@ -46,11 +46,10 @@ interface ProviderEditorDraft {
 }
 
 export interface SettingsDialogController {
-  open(tab?: SettingsTabId, autoFocus?: boolean): void;
+  open(): void;
   close(): void;
   handleKeyDown(event: KeyboardEvent): void;
   rerender(tab?: SettingsTabId): void;
-  readonly isOpen: boolean;
 }
 
 function makeField(doc: Document, id: string, labelText: string, control: HTMLElement): HTMLElement {
@@ -122,13 +121,13 @@ function providerDraft(entry: ManagedProviderWire, openedAt: string, existing = 
 
 export function createSettingsDialogController(
   doc: Document,
-  backdropEl: HTMLElement,
+  shell: HTMLElement,
   controller: WorkbenchController,
   slots: SlotRegistry,
   shortcutButton: HTMLButtonElement,
   onAfterClose?: () => void,
 ): SettingsDialogController {
-  let openState = false;
+  let view: ReturnType<typeof createView> | undefined;
   type Tab = SettingsTabId | RegisteredSlotContribution;
   let activeTab: Tab = "models";
   function refreshTab(tab: Tab) {
@@ -138,11 +137,6 @@ export function createSettingsDialogController(
   let draft: ProviderEditorDraft | null = null;
   let pendingDelete: {name: string; revision: string} | null = null;
   let localValidationError: string | null = null;
-  let dialogEl: HTMLElement | null = null;
-  let headingEl: HTMLElement | null = null;
-  let topCloseBtnEl: HTMLButtonElement | null = null;
-  let tabsBarEl: HTMLElement | null = null;
-  let panelEl: HTMLElement | null = null;
   let mountedSection: RegisteredSlotContribution | undefined;
   let unmountSection: (() => void) | undefined;
   let unsubscribeSections: (() => void) | undefined;
@@ -151,8 +145,9 @@ export function createSettingsDialogController(
   let navSelected: Tab | undefined;
 
   const close = () => {
-    if (!openState) return;
-    openState = false;
+    if (!view) return;
+    const {dialogEl} = view;
+    view = undefined;
     unsubscribeSections?.();
     unsubscribeSections = undefined;
     mountedSection = undefined;
@@ -164,13 +159,8 @@ export function createSettingsDialogController(
     if (draft) draft.secret = "";
     pendingDelete = null;
     localValidationError = null;
-    dialogEl = null;
-    headingEl = null;
-    topCloseBtnEl = null;
-    tabsBarEl = null;
-    panelEl = null;
-    backdropEl.hidden = true;
-    backdropEl.replaceChildren();
+    dialogEl.close();
+    dialogEl.remove();
     onAfterClose?.();
   };
 
@@ -923,7 +913,7 @@ export function createSettingsDialogController(
           if ("error" in built) {
             localValidationError = built.error;
             rerender();
-            panelEl?.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
+            view?.panelEl.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
             return;
           }
           const key = d.secret;
@@ -935,7 +925,7 @@ export function createSettingsDialogController(
           secretInput.value = "";
           const saved = await controller.setup.saveProviderDeployment(built.definition, d.openedAt, d.editingExistingName);
           if (!saved) {
-            if (draft === d) panelEl?.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
+            if (draft === d) view?.panelEl.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
             return;
           }
           d.openedAt = saved.desired_revision;
@@ -1014,19 +1004,52 @@ export function createSettingsDialogController(
     );
   };
 
-  const rerender = (autoFocus = false, navigationOnly = false) => {
-    if (!openState) return;
-    backdropEl.hidden = false;
+  function createView() {
+    const dialogEl = doc.createElement("dialog");
+    dialogEl.className = "rsi-modal";
+    dialogEl.setAttribute("aria-labelledby", "rsi-settings-title");
+    const modalHeader = doc.createElement("div");
+    modalHeader.className = "rsi-modal-header";
+    const headingEl = doc.createElement("h2");
+    headingEl.id = "rsi-settings-title";
 
-    // R14: Preserve the live dialog shell, Tab trap, and active control focus/selection
-    // across async background refreshes instead of tearing down the modal DOM.
+    const topCloseBtnEl = doc.createElement("button");
+    topCloseBtnEl.type = "button";
+    topCloseBtnEl.autofocus = true;
+    topCloseBtnEl.className = "rsi-btn";
+    topCloseBtnEl.dataset.action = "close-settings";
+    topCloseBtnEl.addEventListener("click", close);
+    modalHeader.append(headingEl, topCloseBtnEl);
+
+    const tabsBarEl = tabList(doc);
+    tabsBarEl.className = "rsi-settings-tabs";
+    tabsBarEl.setAttribute("aria-labelledby", headingEl.id);
+
+    const panelEl = doc.createElement("div");
+    panelEl.className = "rsi-settings-panel";
+    panelEl.setAttribute("role", "tabpanel");
+    panelEl.id = "rsi-settings-panel";
+
+    dialogEl.append(modalHeader, tabsBarEl, panelEl);
+    shell.append(dialogEl);
+    // The workbench handles Escape after the IME finishes with the key.
+    dialogEl.addEventListener("cancel", event => event.preventDefault());
+    dialogEl.addEventListener("close", () => {
+      if (view?.dialogEl === dialogEl) close();
+    }, {once:true});
+    return {dialogEl, headingEl, topCloseBtnEl, tabsBarEl, panelEl};
+  }
+
+  const rerender = (navigationOnly = false) => {
+    if (!view) return;
+    const {dialogEl, headingEl, topCloseBtnEl, tabsBarEl, panelEl} = view;
     let priorFocusId = "";
     let priorFocusAction = "";
     let priorFocusTab = "";
     let priorHadFocusInDialog = false;
     let priorSelStart: number | null = null;
     let priorSelEnd: number | null = null;
-    if (dialogEl && doc.activeElement && typeof dialogEl.contains === "function" && dialogEl.contains(doc.activeElement)) {
+    if (doc.activeElement && dialogEl.contains(doc.activeElement)) {
       priorHadFocusInDialog = true;
       const active = doc.activeElement as HTMLElement & {
         selectionStart?: number | null;
@@ -1044,39 +1067,6 @@ export function createSettingsDialogController(
     if (typeof previousTab !== "string" && sections !== navSections && !sections.includes(previousTab)) {
       activeTab = sections.find(s => s.pluginId === previousTab.pluginId && s.id === previousTab.id) ?? "models";
     }
-    if (!dialogEl || !headingEl || !topCloseBtnEl || !tabsBarEl || !panelEl) {
-      backdropEl.replaceChildren();
-      dialogEl = doc.createElement("div");
-      dialogEl.className = "rsi-modal";
-      dialogEl.setAttribute("role", "dialog");
-      dialogEl.setAttribute("aria-modal", "true");
-      dialogEl.setAttribute("aria-labelledby", "rsi-settings-title");
-
-      const modalHeader = doc.createElement("div");
-      modalHeader.className = "rsi-modal-header";
-      headingEl = doc.createElement("h2");
-      headingEl.id = "rsi-settings-title";
-
-      topCloseBtnEl = doc.createElement("button");
-      topCloseBtnEl.type = "button";
-      topCloseBtnEl.className = "rsi-btn";
-      topCloseBtnEl.dataset.action = "close-settings";
-      topCloseBtnEl.addEventListener("click", close);
-      modalHeader.append(headingEl, topCloseBtnEl);
-
-      tabsBarEl = tabList(doc);
-      tabsBarEl.className = "rsi-settings-tabs";
-      tabsBarEl.setAttribute("aria-labelledby", headingEl.id);
-
-      panelEl = doc.createElement("div");
-      panelEl.className = "rsi-settings-panel";
-      panelEl.setAttribute("role", "tabpanel");
-      panelEl.id = "rsi-settings-panel";
-
-      dialogEl.append(modalHeader, tabsBarEl, panelEl);
-      backdropEl.appendChild(dialogEl);
-    }
-
     headingEl.textContent = t("settings.title");
     topCloseBtnEl.textContent = t("settings.close");
 
@@ -1088,10 +1078,10 @@ export function createSettingsDialogController(
         tabBtn.type = "button";
         tabBtn.setAttribute("role", "tab");
         tabBtn.setAttribute("aria-selected", String(activeTab === id));
-        tabBtn.setAttribute("aria-controls", panelEl!.id);
+        tabBtn.setAttribute("aria-controls", panelEl.id);
         tabBtn.tabIndex = activeTab === id ? 0 : -1;
-        tabBtn.id = "rsi-settings-tab-" + tabsBarEl!.childElementCount;
-        if (activeTab === id) panelEl!.setAttribute("aria-labelledby", tabBtn.id);
+        tabBtn.id = "rsi-settings-tab-" + tabsBarEl.childElementCount;
+        if (activeTab === id) panelEl.setAttribute("aria-labelledby", tabBtn.id);
         tabBtn.dataset.settingsTab = typeof id === "string" ? id : id.id;
         tabBtn.className = activeTab === id ? "rsi-seg-btn is-active" : "rsi-seg-btn";
         tabBtn.textContent = title;
@@ -1102,7 +1092,7 @@ export function createSettingsDialogController(
           rerender();
           refreshTab(id);
         });
-        tabsBarEl!.appendChild(tabBtn);
+        tabsBarEl.appendChild(tabBtn);
       };
       appendTab("models", t("settings.tab.models"));
       appendTab("appearance", t("settings.tab.appearance"));
@@ -1118,7 +1108,7 @@ export function createSettingsDialogController(
       unmountSection = undefined;
       mountedSection = typeof selected === "string" ? undefined : selected;
       dispose?.();
-      if (!panelEl || activeTab !== selected) return;
+      if (panelEl !== view?.panelEl || activeTab !== selected) return;
       panelEl.replaceChildren();
       if (selected === "models") renderModelsTab(panelEl);
       else if (selected === "appearance") renderAppearanceTab(panelEl);
@@ -1126,25 +1116,19 @@ export function createSettingsDialogController(
         const host = doc.createElement("div");
         panelEl.append(host);
         const release = slots.mountContribution(selected, host, `settings:${selected.pluginId}:${selected.id}`, {
-          close: () => { if (mountedSection === selected && host.parentElement === panelEl && openState) close(); },
+          close: () => { if (mountedSection === selected && host.parentElement === view?.panelEl) close(); },
         }, "root");
-        if (openState && host.parentElement === panelEl) unmountSection = release;
+        if (view?.panelEl === panelEl && host.parentElement === panelEl) unmountSection = release;
         else { release(); return; }
       }
     }
 
     if (previousTab !== activeTab) refreshTab(activeTab);
-    if (!dialogEl || !topCloseBtnEl) return;
-    if (autoFocus) {
-      const firstFocusable = dialogEl.querySelector<HTMLElement>(
-        "select:not([disabled]), input:not([disabled]), button:not([disabled])",
-      );
-      firstFocusable?.focus();
-    } else if (priorHadFocusInDialog && typeof dialogEl.querySelector === "function") {
+    if (view?.dialogEl === dialogEl && priorHadFocusInDialog) {
       if (dialogEl.contains(doc.activeElement)) return;
       let target: HTMLElement | null = null;
       if (priorFocusTab || typeof previousTab !== "string") {
-        target = tabsBarEl?.querySelector<HTMLElement>('[aria-selected="true"]') ?? null;
+        target = tabsBarEl.querySelector<HTMLElement>('[aria-selected="true"]') ?? null;
       } else if (priorFocusId) {
         target = dialogEl.querySelector<HTMLElement>(`#${CSS.escape(priorFocusId)}:not([disabled])`);
       }
@@ -1175,16 +1159,15 @@ export function createSettingsDialogController(
   };
 
   return {
-    get isOpen() {
-      return openState;
-    },
-    open(tab = "models", autoFocus = true) {
-      unsubscribeSections ??= slots.subscribe("settings.section", () => rerender(false, true));
-      openState = true;
-      activeTab = tab;
+    open() {
+      const current = view ??= createView();
+      unsubscribeSections ??= slots.subscribe("settings.section", () => rerender(true));
+      activeTab = "models";
       localValidationError = null;
-      refreshTab(tab);
-      rerender(autoFocus);
+      rerender();
+      if (current.dialogEl.open) current.topCloseBtnEl.focus();
+      else current.dialogEl.showModal();
+      refreshTab(activeTab);
     },
     close,
     handleKeyDown(ev) {
@@ -1193,19 +1176,21 @@ export function createSettingsDialogController(
         close();
         return;
       }
-      if (ev.key !== "Tab" || !dialogEl) return;
-      const focusables = dialogEl.querySelectorAll<HTMLElement>(
-        ':is(button, select, input, textarea, a[href], [tabindex]):not(:disabled, [tabindex="-1"], [hidden], [type="hidden"])',
+      if (!view || ev.key !== "Tab" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const {dialogEl, topCloseBtnEl} = view;
+      // Close is the first tab stop. Backward traversal from any other item stays inside.
+      if (ev.shiftKey !== (doc.activeElement === topCloseBtnEl)) return;
+      const controls = dialogEl.querySelectorAll<HTMLElement>(
+        ':is(button, select, input, textarea, a[href], summary:first-of-type, [tabindex], [contenteditable="true"]):not(:disabled, [tabindex="-1"], [type="hidden"], [inert], [inert] *)',
       );
-      if (focusables.length === 0) return;
-      const first = focusables[0]!;
-      const last = focusables[focusables.length - 1]!;
-      if (ev.shiftKey && doc.activeElement === first) {
-        ev.preventDefault();
-        last.focus();
-      } else if (!ev.shiftKey && doc.activeElement === last) {
-        ev.preventDefault();
-        first.focus();
+      for (let i = controls.length - 1; i >= 0; i--) {
+        const last = controls[i]!;
+        if (!last.checkVisibility({visibilityProperty:true})) continue;
+        if (ev.shiftKey || doc.activeElement === last) {
+          ev.preventDefault();
+          (ev.shiftKey ? last : topCloseBtnEl).focus();
+        }
+        break;
       }
     },
     rerender(tab) { if (!tab || tab === activeTab) rerender(); },

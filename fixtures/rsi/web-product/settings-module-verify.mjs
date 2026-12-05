@@ -60,7 +60,13 @@ const source = `export function activate({slots}) {
       }});
       context.props.close();
     };
-    host.append(label, button, useLauncher);
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = chinese ? '笔记详情' : 'Note details';
+    const description = document.createElement('input');
+    description.setAttribute('aria-label', chinese ? '描述' : 'Description');
+    details.append(summary, description);
+    host.append(label, button, useLauncher, details);
   }});
   const footer = slots.register({id:'notebook', order:0, slot:'sidebar.footer.action', render(host, context) {
     const button = document.createElement('button');
@@ -99,7 +105,8 @@ try {
   browser = await chromium.launch(launchBrowserOptions());
   const results = [];
   for (const locale of ['en', 'zh-CN']) {
-    const context = await browser.newContext({locale, ignoreHTTPSErrors:true, viewport:{width:1000,height:800}});
+    const colorScheme = locale === 'en' ? 'light' : 'dark';
+    const context = await browser.newContext({locale, colorScheme, ignoreHTTPSErrors:true, viewport:{width:1000,height:800}});
     const page = await context.newPage();
     await connectWithDeviceReceipt(page, service.origin, service.register(locale + ' notebook verification'));
     const entry = await page.evaluate(name => window.__RSI_WEB_BOOT__.modules.find(m => m.id === name), name);
@@ -107,11 +114,27 @@ try {
     assert.equal(entry.abi, 'rsi-esm-v1');
     await page.locator('[data-action="open-settings"]').click();
     const dialog = page.getByRole('dialog');
+    const backdrop = await dialog.evaluate(el => getComputedStyle(el,'::backdrop').backgroundColor);
+    assert.equal(backdrop, colorScheme === 'light' ? 'rgba(0, 0, 0, 0.24)' : 'rgba(0, 0, 0, 0.5)');
     const title = locale === 'en' ? 'Notebook' : '笔记本';
     await dialog.getByRole('tab', {name:title}).click();
     const panel = dialog.getByRole('tabpanel', {name:title});
     const input = panel.getByRole('textbox', {name:title});
     await input.fill(locale === 'en' ? 'Release notes' : '发布笔记');
+    await page.locator('textarea[name="prompt"]').evaluate(el => el.focus());
+    assert(await input.evaluate(el => el === document.activeElement), 'the composer took focus from the Settings editor');
+    await input.dispatchEvent('compositionstart');
+    await page.keyboard.press('Escape');
+    assert(await dialog.isVisible(), 'Escape dismissed Settings during composition');
+    await input.dispatchEvent('compositionend');
+    await page.keyboard.press('Shift');
+    const close = dialog.locator('[data-action="close-settings"]');
+    const summary = panel.locator('summary');
+    await summary.press('Tab');
+    assert(await close.evaluate(el => el === document.activeElement), 'Tab left Settings from a collapsed disclosure');
+    await close.press('Shift+Tab');
+    assert(await summary.evaluate(el => el === document.activeElement));
+    await input.focus();
     await page.screenshot({path:join(report,locale+'.png')});
     const draft = await input.inputValue();
     await panel.getByRole('button', {name:'OK', exact:true}).click();
@@ -177,7 +200,7 @@ try {
     await page.keyboard.press('Escape');
     assert(await launcher.evaluate(el => el === document.activeElement));
     await page.screenshot({path:join(report,locale+'-settings-launcher.png')});
-    results.push({locale, entry:entry.entry_url, draft, expandedLabel, railLabel, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
+    results.push({locale, colorScheme, backdrop, entry:entry.entry_url, draft, expandedLabel, railLabel, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);

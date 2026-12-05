@@ -131,10 +131,6 @@ export function mountWorkbenchApp(
   rightAside.className = "rsi-pane-right";
   rightAside.setAttribute("aria-label", "Workspace Inspector");
 
-  const settingsModal = doc.createElement("div");
-  settingsModal.className = "rsi-modal-backdrop";
-  settingsModal.hidden = true;
-
   const inspectorSize = createInspectorDivider(shell, rightAside);
   const syncInspectorWidth = () => {
     const state = dock.store.getSnapshot();
@@ -147,7 +143,7 @@ export function mountWorkbenchApp(
   const panes = doc.createElement("div");
   panes.className = "rsi-workbench-panes";
   panes.append(leftAside, mainArea, pluginArea, inspectorSize.divider, rightAside);
-  shell.append(panes, bottom.element, drawerScrim, overlayOutlet, settingsModal);
+  shell.append(panes, bottom.element, drawerScrim, overlayOutlet);
   root.replaceChildren(shell);
   bottom.show(true);
   showOverlay(true);
@@ -540,7 +536,7 @@ export function mountWorkbenchApp(
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
   shortcutButton.onclick = toggleShortcuts;
-  const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, slots, shortcutButton, () => {
+  const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, shortcutButton, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
     else if (pluginArea.hidden) promptInput.focus();
@@ -550,12 +546,12 @@ export function mountWorkbenchApp(
   modelButton.addEventListener("click", () => {
     if (modelButton.popoverTargetElement) return;
     settingsOpener = "configure-models";
-    settingsDialog.open("models", true);
+    settingsDialog.open();
   });
   configureModelBtn.addEventListener("click", () => {
     modelMenu.hidePopover();
     settingsOpener = "model-options";
-    settingsDialog.open("models", true);
+    settingsDialog.open();
   });
 
   function showConversation(focus = false) {
@@ -591,7 +587,7 @@ export function mountWorkbenchApp(
   }
   function openSettings() {
     settingsOpener = "open-settings";
-    settingsDialog.open("models", true);
+    settingsDialog.open();
   }
   function addWorkspaceDirectory() {
     openWorkspacePicker(shell, controller);
@@ -1856,7 +1852,7 @@ export function mountWorkbenchApp(
     sessionSurfacesView.sync();
     renderInteractions(true);
     renderRightDock();
-    if (settingsDialog.isOpen) settingsDialog.rerender();
+    settingsDialog.rerender();
   });
 
   const unsubTheme = themeStore.subscribe(() => {
@@ -1993,13 +1989,13 @@ export function mountWorkbenchApp(
       if (modelMenu.matches(":popover-open") || target?.closest(":popover-open")) return;
       const dialog = target?.closest("dialog[open]");
       if (dialog) {
-        if (dialog.closest(".rsi-shortcuts")) shortcuts.handleKeyDown(ev, "keyboard-shortcuts");
+        if (dialog.matches(".rsi-modal")) {
+          if (!shortcuts.handleKeyDown(ev, "keyboard-shortcuts")) settingsDialog.handleKeyDown(ev);
+        } else if (dialog.closest(".rsi-shortcuts")) shortcuts.handleKeyDown(ev, "keyboard-shortcuts");
         return;
       }
       if (suggestions.keyDown(ev)) return;
-      if (settingsDialog.isOpen) {
-        if (!shortcuts.handleKeyDown(ev, "keyboard-shortcuts")) settingsDialog.handleKeyDown(ev);
-      } else shortcuts.handleKeyDown(ev);
+      shortcuts.handleKeyDown(ev);
     };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
