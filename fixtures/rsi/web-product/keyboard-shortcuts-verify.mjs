@@ -66,8 +66,13 @@ try {
       await page.keyboard.press('Escape');
       await dialog.waitFor({state:'detached'});
       assert(await prompt.evaluate(el=>el===document.activeElement));
-      if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
-      await page.locator('[data-action="open-settings"]').click();
+      await page.keyboard.press('Control+Alt+o');
+      const picker = page.locator('dialog.rsi-workspace-picker[open]');
+      await picker.locator('input[name="directory"]').waitFor();
+      await page.keyboard.press('Escape');
+      await picker.waitFor({state:'detached'});
+      await prompt.focus();
+      await page.keyboard.press('Control+Alt+,');
       await page.locator('[data-settings-tab="appearance"]').click();
       const opener = page.getByRole('button',{name:title,exact:true});
       await opener.click();
@@ -192,10 +197,10 @@ try {
       await dialog.locator('[data-shortcut="search-history"] kbd').filter({hasText:'K'}).waitFor();
       assert.equal(await page.evaluate(() => localStorage.getItem('rsi.shortcut.search-history')),null);
       assert.deepEqual(await readFile(page),overrides);
-      const navigation = [['open-settings','s'],['add-workspace','a'],['new-session','n']];
-      for (const [id, key] of navigation) {
+      const navigation = [['open-settings',',','s'],['add-workspace','O','a'],['new-session','N','t']];
+      for (const [id, defaultKey, key] of navigation) {
         const row = dialog.locator('[data-shortcut="'+id+'"]');
-        assert.equal(await row.textContent({timeout:3000}),unassigned);
+        assert.deepEqual(await row.locator('kbd').allTextContents(),['Ctrl','Alt',defaultKey]);
         await row.click();
         await page.keyboard.press('Control+Alt+'+key);
         await dialog.locator('[data-reset-shortcut="'+id+'"]').waitFor();
@@ -207,12 +212,11 @@ try {
       await page.keyboard.press('Escape');
       await prompt.focus();
       await page.keyboard.press('Control+Alt+a');
-      const picker = page.locator('dialog.rsi-workspace-picker[open]');
       await picker.locator('input[name="directory"]').fill(service.workspace);
       await picker.locator('button[type="submit"]').click();
       await picker.waitFor({state:'detached'});
       await prompt.focus();
-      await page.keyboard.press('Control+Alt+n');
+      await page.keyboard.press('Control+Alt+t');
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
       const session = await page.locator('.rsi-session-item[aria-current="page"]').getAttribute('data-session-id',{timeout:5000});
       assert(session);
@@ -267,7 +271,15 @@ try {
       await titleButton.filter({hasText:finalTitle.trim()}).waitFor();
       await page.reload();
       if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
-      await page.locator('[data-session-id="'+session+'"]').filter({hasText:finalTitle.trim()}).waitFor();
+      await page.locator('[data-session-id="'+session+'"]').filter({hasText:finalTitle.trim()}).click();
+      await titleButton.filter({hasText:finalTitle.trim()}).waitFor();
+      await prompt.focus();
+      await page.keyboard.press('Control+Alt+n');
+      if (width < 768) await page.locator('[data-action="toggle-navigation"]:visible').click();
+      await page.waitForFunction(previous => {
+        const active = document.querySelector('.rsi-session-item[aria-current="page"]');
+        return active?.dataset.sessionId && active.dataset.sessionId !== previous;
+      },session);
       results.push({locale,width,commands,labelInput:width < 768?'touch':'mouse',custom:'Control+Alt+Y',unassignedAfterReload:true,restored:'Control+K',statuses,winners,navigation,session,rename:{originalTitle,keptDraft:true,persisted:finalTitle.trim()}});
     } finally {await context.close();}
   }

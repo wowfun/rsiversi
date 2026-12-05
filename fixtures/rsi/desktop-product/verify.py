@@ -410,13 +410,20 @@ try:
     assert all(item['status'] in (401, 404) for item in admission), admission
     (args.report / 'retired-routes.json').write_text(json.dumps(admission, indent=2))
 
+    phase = 'settings-shortcut'
+    click('textarea[name="prompt"]')
+    chord('\ue009', ',')
+    element('[data-settings-tab="models"]')
+    chord('\ue00c')
     phase = 'workspace-registration'
-    click('[data-action="add-workspace"]')
+    click('textarea[name="prompt"]')
+    chord('\ue009', 'o')
     enter('.rsi-workspace-picker input[name="directory"]', str(workspace.resolve()))
     click('.rsi-workspace-picker button[type="submit"]')
     until(lambda: script("return !document.querySelector('.rsi-workspace-picker')"))
     phase = 'session-creation'
-    click('[data-action="new-session"]')
+    click('textarea[name="prompt"]')
+    chord('\ue009', 'n')
     session_id = until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId"))
 
     live_result = None

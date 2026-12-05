@@ -1844,6 +1844,7 @@ export function mountWorkbenchApp(
 
   const unsubKey = (() => {
     if (typeof window === "undefined") return () => {};
+    const navigationModifier = bridge.isDesktop ? "Mod+" : "Mod+Alt+";
     shortcuts.register({
       id: "keyboard-shortcuts",
       label: () => t("shortcuts.open"),
@@ -1854,7 +1855,7 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "new-session",
       label: () => t("nav.newSession"),
-      combo: "",
+      combo: navigationModifier + "KeyN",
       allowInInput: true,
       handler: startSession,
     });
@@ -1874,7 +1875,7 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "add-workspace",
       label: () => t("workspace.add"),
-      combo: "",
+      combo: navigationModifier + "KeyO",
       allowInInput: true,
       handler: addWorkspaceDirectory,
     });
@@ -1888,7 +1889,7 @@ export function mountWorkbenchApp(
     shortcuts.register({
       id: "open-settings",
       label: () => t("shortcuts.settings"),
-      combo: "",
+      combo: navigationModifier + "Comma",
       allowInInput: true,
       handler: openSettings,
     });
