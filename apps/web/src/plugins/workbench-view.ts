@@ -637,6 +637,12 @@ export function mountWorkbenchApp(
     showConversation();
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
   }, archive);
+  const connBadge = doc.createElement("span");
+  connBadge.className = "rsi-status-dot";
+  function showConnection(connected: boolean) {
+    connBadge.classList.toggle("is-online", connected);
+    connBadge.title = t(connected ? "status.connected" : "status.reconnecting");
+  }
   const renderSidebarFrame = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -701,9 +707,7 @@ export function mountWorkbenchApp(
 
     const brandBar = doc.createElement("div");
     brandBar.className = "rsi-brand-bar";
-    const connBadge = doc.createElement("span");
-    connBadge.className = state.connected ? "rsi-status-dot is-online" : "rsi-status-dot";
-    connBadge.title = state.connected ? t("status.connected") : t("status.reconnecting");
+    showConnection(state.connected);
     brandBar.append(sidebarMark.element, sidebarName.element, connBadge);
 
     brandBar.append(navigationToggle(true));
@@ -1734,8 +1738,8 @@ export function mountWorkbenchApp(
       slots.setActiveSession(next.activeSessionId);
       renderComposerPluginSlots();
     }
-    if (next.connected !== prevModel.connected) renderLeftSidebar();
-    else if (
+    if (next.connected !== prevModel.connected) showConnection(next.connected);
+    if (
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.sessions !== prevModel.sessions ||

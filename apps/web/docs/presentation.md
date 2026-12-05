@@ -147,7 +147,8 @@ by the shared directory is labeled Shared draft. Creating a local draft keeps
 the loaded directory pages and pins. Other unnamed conversations use the
 localized untitled label. The sidebar exposes the identity of unnamed
 rows in their tooltip and accessible description.
-Opening a conversation reveals its row. Pins remain available after a reload
+Connection changes update the status indicator in place and preserve focus
+and scroll in the workspace list. Opening a conversation reveals its row. Pins remain available after a reload
 and unregistered conversations remain accessible in their own group. Folding
 and paging a group are local to the open document.
 

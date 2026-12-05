@@ -679,6 +679,34 @@ window.__E2E__ = {
     const left = page.locator('.rsi-pane-left');
     await left.waitFor({ state: 'visible' });
     assert.equal((await left.boundingBox()).width, 280);
+    const reconnect = await page.evaluate(() => {
+      const {controller, wsA} = window.__E2E__;
+      const previous = controller.store.getSnapshot();
+      const sessions = Array.from({length:3000}, (_, index) => ({
+        workspaceId:wsA, sessionId:'directory-'+index, title:'Conversation '+index, attention:false,
+      }));
+      controller.store.setState(s => ({...s, sessions, activeWorkspaceId:wsA, activeSessionId:'directory-2999'}));
+      const row = document.querySelector('[data-session-id="directory-2999"]');
+      const directory = row.closest('nav');
+      row.focus();
+      const before = directory.scrollTop;
+      const observer = new MutationObserver(() => {});
+      observer.observe(directory, {childList:true,subtree:true});
+      const start = performance.now();
+      controller.store.setState(s => ({...s, connected:!previous.connected}));
+      const elapsed = performance.now() - start;
+      const result = {rows:directory.querySelectorAll('[data-session-id]').length,
+        mutations:observer.takeRecords().length, elapsed,
+        sameFocus:document.activeElement === row, sameScroll:directory.scrollTop === before,
+        online:document.querySelector('.rsi-status-dot').classList.contains('is-online')};
+      observer.disconnect();
+      controller.store.setState(() => previous);
+      return {...result, expectedOnline:!previous.connected};
+    });
+    console.info('workspace reconnect', JSON.stringify(reconnect));
+    assert.equal(reconnect.mutations, 0);
+    assert(reconnect.sameFocus && reconnect.sameScroll);
+    assert.equal(reconnect.online, reconnect.expectedOnline);
     await left.locator('[data-action="toggle-navigation"]').click();
     assert.equal((await left.boundingBox()).width, 56);
     assert.equal(await left.locator('[data-action="new-session"]').getAttribute('aria-label'), locale === 'en' ? 'New Session' : '新建会话');
