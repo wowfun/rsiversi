@@ -268,8 +268,11 @@ Fork session branches through the most recently ended Turn in the active
 conversation, including when a later Turn is still running. It uses the primary
 modifier with Shift+F in a browser and Alt+F on Desktop. Until a Turn ends,
 the workbench explains why a branch is unavailable.
-The primary modifier with slash opens the keyboard shortcut reference.
-Appearance settings opens the same dialog. Its labels and key combinations
+The primary modifier with slash opens the keyboard shortcut reference, including
+from Settings. The effective shortcut closes the topmost shortcut dialog and
+returns focus to its opener. The recorder retains its own input. The Appearance
+button exposes the current binding to assistive technology and in its tooltip.
+Clearing the binding removes both indicators. The reference's labels and key combinations
 come from the commands registered in the current workbench. The search field
 receives focus on open and filters those commands by label or displayed keys.
 The filter lasts until the dialog closes. On Desktop, the primary modifier

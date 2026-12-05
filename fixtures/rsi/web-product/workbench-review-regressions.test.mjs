@@ -1166,6 +1166,13 @@ window.__E2E__ = {
       key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true,
     }))), true);
     await secretField.fill('sk-live-unwiped');
+    await secretField.press('Control+/');
+    const shortcuts = page.locator('dialog.rsi-shortcuts[open]');
+    await shortcuts.waitFor();
+    await shortcuts.getByRole('searchbox').press('Control+/');
+    await shortcuts.waitFor({state:'detached'});
+    assert(await secretField.evaluate(el => el === document.activeElement));
+    assert.equal(await secretField.inputValue(), 'sk-live-unwiped');
     await page.evaluate(() => {
       window.__savedDialog = document.querySelector('.rsi-modal[role="dialog"]');
       // Trigger live store refresh while user is typing in `#rsi-prov-secret`!

@@ -76,14 +76,36 @@ try {
       await page.keyboard.press('Control+Alt+,');
       await page.locator('[data-settings-tab="appearance"]').click();
       const opener = page.getByRole('button',{name:title,exact:true});
+      assert.equal(await opener.getAttribute('aria-keyshortcuts'),'Control+/');
+      await opener.focus();
+      await page.keyboard.press('Control+/');
+      await dialog.waitFor();
+      await page.keyboard.press('Control+/');
+      await dialog.waitFor({state:'detached'});
+      assert(await opener.evaluate(el=>el===document.activeElement));
       await opener.click();
       await dialog.getByRole('button',{name:locale==='en'?'Close':'关闭',exact:true}).click();
       await dialog.waitFor({state:'detached'});
       assert(await opener.evaluate(el=>el===document.activeElement));
       await opener.click();
+      const referenceBinding = dialog.locator('[data-shortcut="keyboard-shortcuts"]');
+      assert.equal(await readFile(page),null);
+      await referenceBinding.click();
+      await page.keyboard.press('Control+Alt+h');
+      await page.waitForFunction(() => document.querySelector('[aria-keyshortcuts="Control+Alt+H"]'));
+      await page.keyboard.press('Control+Alt+h');
+      await dialog.waitFor({state:'detached'});
+      await page.keyboard.press('Control+Alt+h');
+      await referenceBinding.click();
+      await referenceBinding.press('Tab');
+      await dialog.getByRole('button',{name:locale==='en'?'Remove shortcut':'移除快捷键',exact:true}).click();
+      await page.waitForFunction(() => !document.querySelector('[aria-keyshortcuts="Control+Alt+H"]'));
+      assert.equal(await page.locator('#rsi-edit-shortcuts').getAttribute('title'),null);
+      await dialog.locator('[data-reset-shortcut="keyboard-shortcuts"]').click();
+      await page.waitForFunction(() => document.querySelector('[aria-keyshortcuts="Control+/"]'));
       const search = dialog.locator('[data-shortcut="search-history"]');
       const stored = async () => (await readFile(page))?.['search-history'] ?? null;
-      assert.equal(await readFile(page),null);
+      assert.deepEqual(await readFile(page),{});
       assert.equal(await stored(),null);
       await search.click();
       await search.evaluate(button => {
@@ -198,7 +220,7 @@ try {
       await dialog.locator('[data-shortcut="search-history"] kbd').filter({hasText:'K'}).waitFor();
       assert.equal(await page.evaluate(() => localStorage.getItem('rsi.shortcut.search-history')),null);
       assert.deepEqual(await readFile(page),overrides);
-      const navigation = [['open-settings',',','s'],['add-workspace','O','a'],['new-session','N','t']];
+      const navigation = [['open-settings',',','s'],['add-workspace','O','u'],['new-session','N','t']];
       for (const [id, defaultKey, key] of navigation) {
         const row = dialog.locator('[data-shortcut="'+id+'"]');
         assert.deepEqual(await row.locator('kbd').allTextContents(),['Ctrl','Alt',defaultKey]);
@@ -212,7 +234,7 @@ try {
       await page.locator('[data-settings-tab="models"]:visible').waitFor();
       await page.keyboard.press('Escape');
       await prompt.focus();
-      await page.keyboard.press('Control+Alt+a');
+      await page.keyboard.press('Control+Alt+u');
       await picker.locator('input[name="directory"]').fill(service.workspace);
       await picker.locator('button[type="submit"]').click();
       await picker.waitFor({state:'detached'});

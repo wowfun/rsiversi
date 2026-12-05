@@ -2,10 +2,14 @@ import { t } from "../kernel/i18n.ts";
 import type { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import { icon } from "../primitives/icon.ts";
 
-export function openKeyboardShortcuts(
+export function toggleKeyboardShortcuts(
   root: HTMLElement, shortcuts: ShortcutRegistry, isCompositionKey: (event: KeyboardEvent) => boolean,
 ): void {
-  if (root.querySelector("dialog.rsi-shortcuts[open]")) return;
+  const current = root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]");
+  if (current) {
+    (current.querySelector<HTMLDialogElement>("dialog[open]") ?? current).requestClose();
+    return;
+  }
   const doc = root.ownerDocument;
   const dialog = doc.createElement("dialog");
   dialog.className = "rsi-shortcuts";
@@ -18,7 +22,7 @@ export function openKeyboardShortcuts(
   close.type = "button";
   close.setAttribute("aria-label", t("settings.close"));
   close.textContent = "×";
-  close.addEventListener("click", () => dialog.close());
+  close.addEventListener("click", () => dialog.requestClose());
   header.append(title, close);
   const searchBar = doc.createElement("div");
   searchBar.className = "rsi-shortcut-search";
@@ -47,6 +51,15 @@ export function openKeyboardShortcuts(
   footer.append(resetAll, customCount);
   let recording: {id: string; expected: string} | undefined;
   let saving = false;
+  dialog.addEventListener("cancel", event => {
+    if (saving || recording) event.preventDefault();
+    if (recording && !saving) {
+      const id = recording.id;
+      recording = undefined;
+      status.textContent = "";
+      render(id);
+    }
+  });
 
   function filter() {
     const query = search.value.toLowerCase().replace(/[\s+]/g, "");

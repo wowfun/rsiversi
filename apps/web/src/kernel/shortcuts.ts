@@ -4,6 +4,7 @@ export interface ShortcutSpec {
   combo: string;
   allowInInput?: boolean;
   target?: EventTarget;
+  button?: HTMLButtonElement;
   handler: (event: KeyboardEvent) => void;
 }
 
@@ -69,7 +70,13 @@ function readLegacy(items: Iterable<Item>): [Item, string][] {
   return entries;
 }
 
-function bind(item: Item, binding: string) {
+function keyLabels(binding: string, apple: boolean) {
+  return binding ? binding.split("+").map(key =>
+    key === "Mod" ? (apple ? "⌘" : "Ctrl") : KEY_NAMES[key] ?? key.replace(/^(?:Key|Digit)/, ""),
+  ) : [];
+}
+
+function bind(item: Item, binding: string, apple: boolean) {
   if (binding === item.binding) return;
   item.binding = binding;
   const parts = item.binding.split("+");
@@ -77,6 +84,17 @@ function bind(item: Item, binding: string) {
   item.mod = parts.includes("Mod");
   item.alt = parts.includes("Alt");
   item.shift = parts.includes("Shift");
+  if (item.button) {
+    if (binding) {
+      const keys = keyLabels(binding, apple);
+      item.button.title = keys.join(" + ");
+      if (item.mod) keys[0] = apple ? "Meta" : "Control";
+      item.button.setAttribute("aria-keyshortcuts", keys.join("+"));
+    } else {
+      item.button.removeAttribute("title");
+      item.button.removeAttribute("aria-keyshortcuts");
+    }
+  }
 }
 
 export class ShortcutRegistry {
@@ -92,7 +110,7 @@ export class ShortcutRegistry {
     const item: Item = { ...spec, binding: "", code: null, mod:false, alt:false, shift:false };
     this.#items.set(spec.id, item);
     if (spec.id in this.#overrides) this.#apply(this.#overrides);
-    else bind(item, this.#effective(item, this.#overrides));
+    else bind(item, this.#effective(item, this.#overrides), this.#apple);
     return () => {
       if (this.#items.get(spec.id) === item) {
         this.#items.delete(spec.id);
@@ -103,9 +121,7 @@ export class ShortcutRegistry {
 
   *bindings() {
     for (const item of this.#items.values()) {
-      const keys = item.binding ? item.binding.split("+").map(key =>
-        key === "Mod" ? (this.#apple ? "⌘" : "Ctrl") : KEY_NAMES[key] ?? key.replace(/^(?:Key|Digit)/,""),
-      ) : [];
+      const keys = keyLabels(item.binding, this.#apple);
       yield {id: item.id, label: item.label(), keys, binding:item.binding, defaultBinding:item.combo};
     }
   }
@@ -132,7 +148,7 @@ export class ShortcutRegistry {
 
   #apply(values: Overrides) {
     this.#overrides = values;
-    for (const item of this.#items.values()) bind(item, this.#effective(item, values));
+    for (const item of this.#items.values()) bind(item, this.#effective(item, values), this.#apple);
   }
 
   // Called under the origin lock. The committed file wins even when it is {}.
@@ -229,7 +245,7 @@ export class ShortcutRegistry {
     });
   }
 
-  handleKeyDown = (event: KeyboardEvent): boolean => {
+  handleKeyDown = (event: KeyboardEvent, onlyCommand?: string): boolean => {
     if (!this.#ready) return false;
     const target = event.target as HTMLElement | null;
     const inEditable = Boolean(
@@ -245,6 +261,7 @@ export class ShortcutRegistry {
       : event.key === "/" ? "Slash" : event.key);
 
     for (const spec of this.#items.values()) {
+      if (onlyCommand && spec.id !== onlyCommand) continue;
       if (spec.target && spec.target !== target) continue;
       if (inEditable && !spec.allowInInput && !spec.target) continue;
       if (

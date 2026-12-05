@@ -39,7 +39,7 @@ import {
 } from "../models/session-store.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
-import { openKeyboardShortcuts } from "./keyboard-shortcuts.ts";
+import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown } from "./markdown.ts";
 import { openMessageFeedback } from "./message-feedback.ts";
 import {
@@ -545,8 +545,13 @@ export function mountWorkbenchApp(
   let compositionEnded = false;
   const isCompositionKey = (event: KeyboardEvent) =>
     composing || compositionEnded || event.isComposing || event.keyCode === 229;
-  const showShortcuts = () => openKeyboardShortcuts(shell, shortcuts, isCompositionKey);
-  const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, slots, showShortcuts, () => {
+  const toggleShortcuts = () => toggleKeyboardShortcuts(shell, shortcuts, isCompositionKey);
+  const shortcutButton = doc.createElement("button");
+  shortcutButton.id = "rsi-edit-shortcuts";
+  shortcutButton.type = "button";
+  shortcutButton.className = "rsi-btn";
+  shortcutButton.onclick = toggleShortcuts;
+  const settingsDialog = createSettingsDialogController(doc, settingsModal, controller, slots, shortcutButton, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
     else if (pluginArea.hidden) promptInput.focus();
@@ -1873,7 +1878,8 @@ export function mountWorkbenchApp(
       label: () => t("shortcuts.open"),
       combo: "Mod+Slash",
       allowInInput: true,
-      handler: showShortcuts,
+      button: shortcutButton,
+      handler: toggleShortcuts,
     });
     shortcuts.register({
       id: "new-session",
@@ -1970,10 +1976,17 @@ export function mountWorkbenchApp(
       const guarded = isCompositionKey(ev);
       release();
       if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
-      if (modelMenu.matches(":popover-open") || (ev.target instanceof Element && ev.target.closest("dialog[open], :popover-open"))) return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (modelMenu.matches(":popover-open") || target?.closest(":popover-open")) return;
+      const dialog = target?.closest("dialog[open]");
+      if (dialog) {
+        if (dialog.closest(".rsi-shortcuts")) shortcuts.handleKeyDown(ev, "keyboard-shortcuts");
+        return;
+      }
       if (suggestions.keyDown(ev)) return;
-      if (settingsDialog.isOpen) settingsDialog.handleKeyDown(ev);
-      else shortcuts.handleKeyDown(ev);
+      if (settingsDialog.isOpen) {
+        if (!shortcuts.handleKeyDown(ev, "keyboard-shortcuts")) settingsDialog.handleKeyDown(ev);
+      } else shortcuts.handleKeyDown(ev);
     };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };

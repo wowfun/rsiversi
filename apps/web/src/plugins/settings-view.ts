@@ -125,7 +125,7 @@ export function createSettingsDialogController(
   backdropEl: HTMLElement,
   controller: WorkbenchController,
   slots: SlotRegistry,
-  openShortcuts: () => void,
+  shortcutButton: HTMLButtonElement,
   onAfterClose?: () => void,
 ): SettingsDialogController {
   let openState = false;
@@ -1006,15 +1006,11 @@ export function createSettingsDialogController(
       setThemePreference(themeSelect.value as ThemePreference);
     });
 
-    const keyboard = doc.createElement("button");
-    keyboard.type = "button";
-    keyboard.className = "rsi-btn";
-    keyboard.textContent = t("shortcuts.title");
-    keyboard.addEventListener("click", openShortcuts);
+    shortcutButton.textContent = t("shortcuts.title");
     panel.append(
       makeField(doc, "rsi-setting-lang", t("settings.language"), langSelect),
       makeField(doc, "rsi-setting-theme", t("settings.theme"), themeSelect),
-      keyboard,
+      shortcutButton,
     );
   };
 
