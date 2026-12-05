@@ -17,6 +17,12 @@ strings, not JavaScript numbers. A requested comparison whose scratch has been r
 appears in the list while its captured changes are available, with any known omissions.
 Reads confer no execution, rollback, staging or restore authority.
 
+The `workspace_review/latest` read returns zero or one summary for the authorized
+scope, using the source acceptance sequence, execution coordinate and start
+time to select the newest comparison. Pending captures are visible after their
+baseline is available. Its summaries reply has no continuation. The paged list
+remains ordered by opaque interval ID.
+
 Clients parse paged Unified Diff text with `StreamingDiffParser`, retaining only
 the expected byte cursor, active hunk coordinates and at most one incomplete line
 buffer capped at 256 KiB across 64 KiB pages. A single line exceeding 256 KiB

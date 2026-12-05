@@ -409,14 +409,13 @@ export async function readWorkspaceReviewDiff(page, workspaceKey, sessionId, rel
   };
   let latest = null;
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const listed = await rsiApi(page, protocols.review, 'workspace_review', 'list', 1, 'read', {
-      operation: 'list',
+    const listed = await rsiApi(page, protocols.review, 'workspace_review', 'latest', 1, 'read', {
+      operation: 'latest',
       scope,
-      after: null,
     });
-    assert.equal(listed.status, 200, `workspace_review/list failed: ${listed.rawText}`);
+    assert.equal(listed.status, 200, `workspace_review/latest failed: ${listed.rawText}`);
     const items = listed.body?.items ?? [];
-    const candidate = items.at(-1);
+    const candidate = items[0];
     if (candidate && candidate.phase !== 'pending') {
       latest = candidate;
       break;

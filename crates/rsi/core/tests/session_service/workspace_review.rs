@@ -117,9 +117,8 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     socket.read_exact(&mut ready).await.unwrap();
     assert_eq!(&ready, b"ready");
     let Reply::Summaries { items, .. } = client
-        .call(Request::List {
+        .call(Request::Latest {
             scope: scope.clone(),
-            after: None,
         })
         .await
         .unwrap()
@@ -151,9 +150,8 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     let summary = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let Reply::Summaries { items, .. } = client
-                .call(Request::List {
+                .call(Request::Latest {
                     scope: scope.clone(),
-                    after: None,
                 })
                 .await
                 .unwrap()

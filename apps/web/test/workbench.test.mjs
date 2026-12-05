@@ -399,7 +399,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   assert.equal(await editor.change(conflict.current, null), null);
 });
 
-test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Output and Result<Reply, Never> workspace review envelopes", async () => {
+test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Output and workspace review replies", async () => {
   const calls = [];
   const subRequests = [];
   const fakeMux = {
@@ -447,21 +447,15 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
           },
         };
       }
-      if (path.includes("workspace_review/list")) {
-        return { Ok: { kind: "summaries", items: [{ id: "b".repeat(32), phase: "settled" }] } };
+      if (path.includes("workspace_review/latest")) {
+        return {kind:"summaries", items:[{id:"b".repeat(32),phase:"complete"}], next:null};
       }
       if (path.includes("workspace_review/files")) {
-        return { Ok: { kind: "files", files: [{ path: "card.txt", added: 1, removed: 1 }] } };
+        return {kind:"files",files:[{path:"card.txt", added:1, removed:1}], has_more:false};
       }
       if (path.includes("workspace_review/diff")) {
-        return {
-          Ok: {
-            kind: "diff",
-            text: "@@ -1,1 +1,1 @@\n-before\n+after · 界\n",
-            has_more: false,
-            next_offset: 34,
-          },
-        };
+        const text = "@@ -1,1 +1,1 @@\n-before\n+after · 界\n";
+        return {kind:"diff", text, has_more:false, next_offset:Buffer.byteLength(text)};
       }
       return {};
     },
@@ -485,7 +479,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   const sent = calls.find(call => call.path.includes("terminal-input")).payload.input.operation;
   assert.equal(new TextDecoder().decode(Uint8Array.from(sent.bytes)), "echo ready\r");
 
-  await controller.loadDiffReview("card.txt");
+  await controller.loadDiffReview({kind: "open", path: "card.txt"});
   const snap = controller.store.getSnapshot();
   assert.equal(snap.reviewFiles.length, 1);
   assert.equal(snap.reviewFiles[0]?.path, "card.txt");
@@ -1281,4 +1275,51 @@ test("New Session explains a missing default model", async () => {
   } finally {
     controller.dispose();
   }
+});
+
+test("review file paging keeps the chosen capture and pending reads return immediately", async () => {
+  const calls = [];
+  let pending = false;
+  let interval = "interval";
+  let resolveSlow;
+  const mux = {
+    onStatusChange: () => () => {},
+    call: async (_path, request) => {
+      calls.push([request.operation, request.id, request.offset, request.path]);
+      if (request.operation === "latest") {
+        return {kind:"summaries", items:[{id:interval,phase:pending ? "pending" : "complete"}], next:null};
+      }
+      if (request.operation === "files") {
+        return {kind:"files", files:(request.offset ? ["third"] : ["first","second"]).map(path=>({path,added:1,removed:0})),
+          has_more:request.offset === 0};
+      }
+      if (request.operation === "diff") {
+        if (request.path === "second") return new Promise(resolve => {resolveSlow = resolve;});
+        return {kind:"diff",text:"@@ -0,0 +1 @@\n+"+request.path+"\n",has_more:false};
+      }
+      throw Error("unexpected "+request.operation);
+    },
+  };
+  const controller = new WorkbenchController(mux);
+  controller.store.setState(s=>({...s,activeSessionId:"source",activeWorkspace:"/workspace"}));
+  await controller.loadDiffReview();
+  const slow = controller.loadDiffReview({kind:"select",path:"second"});
+  await controller.loadDiffReview({kind:"page",direction:"next"});
+  resolveSlow({kind:"diff",text:"@@ -0,0 +1 @@\n+stale\n",has_more:false});
+  await slow;
+  const current = controller.store.getSnapshot();
+  assert.equal(current.reviewFile,"third");
+  assert.equal(current.reviewHunks[0].lines[0].text,"third");
+  await controller.loadDiffReview({kind:"page",direction:"previous"});
+  assert.deepEqual(controller.store.getSnapshot().reviewFiles.map(file=>file.path),["first","second"]);
+  assert.deepEqual(calls.map(([op])=>op),["latest","files","diff","diff","files","diff","files","diff"]);
+  assert(calls.filter(([op])=>op!=="latest").every(([,id])=>id==="interval"));
+  interval = "newer";
+  await controller.loadDiffReview({kind:"open",path:"first"});
+  assert.deepEqual(calls.slice(-3).map(([op,id])=>[op,id]),[["latest",undefined],["files","newer"],["diff","newer"]]);
+  pending = true;
+  await controller.loadDiffReview();
+  assert.equal(controller.store.getSnapshot().reviewStatus,"pending");
+  assert.equal(controller.store.getSnapshot().reviewFiles.length,0);
+  assert.equal(calls.length,12);
 });

@@ -169,6 +169,11 @@ impl FileChange {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    /// The most recently accepted visible comparison for this exact scope.
+    Latest {
+        /// Current source.
+        scope: Scope,
+    },
     /// Page available comparisons by interval ID.
     List {
         /// Current source.
@@ -201,14 +206,16 @@ impl Request {
     /// Borrows the exact authorization scope.
     pub fn scope(&self) -> &Scope {
         match self {
-            Self::List { scope, .. } | Self::Files { scope, .. } | Self::Diff { scope, .. } => {
-                scope
-            }
+            Self::Latest { scope }
+            | Self::List { scope, .. }
+            | Self::Files { scope, .. }
+            | Self::Diff { scope, .. } => scope,
         }
     }
     /// Checks all externally supplied bounds before work.
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::Latest { .. } => {}
             Self::List { after, .. } => {
                 if let Some(id) = after {
                     identity(id)?;
@@ -238,6 +245,7 @@ impl Request {
     /// Exact advertised operation.
     pub fn spec(&self) -> OperationSpec {
         spec(match self {
+            Self::Latest { .. } => "latest",
             Self::List { .. } => "list",
             Self::Files { .. } => "files",
             Self::Diff { .. } => "diff",
@@ -333,7 +341,7 @@ fn spec(name: &str) -> OperationSpec {
 }
 /// Exact operations negotiated by product clients.
 pub fn operations() -> Vec<OperationSpec> {
-    ["list", "files", "diff"].map(spec).into()
+    ["latest", "list", "files", "diff"].map(spec).into()
 }
 #[derive(Serialize, Deserialize)]
 enum Never {}
@@ -362,11 +370,21 @@ impl Client {
 /// Validates owner or remote response before it enters a UI.
 pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
     match (request, reply) {
-        (Request::List { scope, after }, Reply::Summaries { items, next }) => {
+        (
+            Request::Latest { scope } | Request::List { scope, .. },
+            Reply::Summaries { items, next },
+        ) => {
             if items.len() > 32 {
                 return Err(invalid("too many interval summaries"));
             }
-            let mut previous = after.as_deref();
+            let mut previous = if let Request::List { after, .. } = request {
+                after.as_deref()
+            } else {
+                if items.len() > 1 || next.is_some() {
+                    return Err(invalid("latest comparison must be a single finite result"));
+                }
+                None
+            };
             for item in items {
                 item.validate()?;
                 if &item.scope != scope || previous.is_some_and(|p| p >= item.id.as_str()) {
@@ -513,6 +531,27 @@ mod tests {
                 offset: 0
             }
             .validate()
+            .is_err()
+        );
+        let latest = Request::Latest { scope: scope() };
+        assert!(
+            validate_reply(
+                &latest,
+                &Reply::Summaries {
+                    items: vec![],
+                    next: None
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_reply(
+                &latest,
+                &Reply::Summaries {
+                    items: vec![],
+                    next: Some("a".repeat(32))
+                }
+            )
             .is_err()
         );
         assert!(decimal("01").is_err());

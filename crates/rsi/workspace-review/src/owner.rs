@@ -38,6 +38,9 @@ fn now() -> String {
         .min(u128::from(u64::MAX))
         .to_string()
 }
+fn decimal_order(value: &str) -> (usize, &str) {
+    (value.len(), value)
+}
 #[derive(Debug)]
 struct Changes {
     scratch: Scratch,
@@ -214,7 +217,7 @@ impl WorkspaceReview {
                     .as_ref()
                     .is_some_and(|changes| Arc::strong_count(changes) == 1)
             })
-            .min_by_key(|(_, entry)| (entry.summary.started_ms.len(), &entry.summary.started_ms))
+            .min_by_key(|(_, entry)| decimal_order(&entry.summary.started_ms))
             .map(|(id, _)| id.clone())?;
         let entry = state.entries.remove(&id)?;
         Arc::into_inner(entry.runtime?).map(|changes| changes.scratch)
@@ -236,6 +239,7 @@ impl WorkspaceReview {
                 return Err(ApiError::ShuttingDown);
             }
             match request {
+                Request::Latest { scope } => return Ok(state.latest(&scope)),
                 Request::List { scope, after } => return state.summaries(&scope, after.as_deref()),
                 Request::Files { id, scope, offset } => {
                     let Some(changes) = state.changes(&scope, &id)? else {
@@ -297,6 +301,26 @@ impl State {
             Some(entry) if entry.status != EntryStatus::Finished => Err(ApiError::Unavailable),
             Some(entry) => Ok(entry.runtime.as_ref()),
             None => Ok(None),
+        }
+    }
+
+    fn latest(&self, scope: &Scope) -> Reply {
+        let latest = self
+            .entries
+            .values()
+            .filter(|entry| entry.status != EntryStatus::Baseline && &entry.summary.scope == scope)
+            .map(|entry| &entry.summary)
+            .max_by_key(|summary| {
+                // The owner constructs these exact decimal coordinates from integers.
+                (
+                    decimal_order(&summary.accepted_seq),
+                    decimal_order(&summary.execution),
+                    decimal_order(&summary.started_ms),
+                )
+            });
+        Reply::Summaries {
+            items: latest.cloned().into_iter().collect(),
+            next: None,
         }
     }
 
@@ -598,3 +622,67 @@ impl ExecutionInterval for Interval {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "owner_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn latest_uses_source_order_within_the_visible_scope() {
+    use rsi_agent_session_protocol::{SessionId, TurnId};
+    use rsi_workspace_protocol::WorkspaceKey;
+    let scope = Scope {
+        workspace: WorkspaceKey::parse("a".repeat(64)).unwrap(),
+        conversation: ConversationIdentity::Native(SessionId::new("review").unwrap()),
+    };
+    let mut entries = BTreeMap::new();
+    for (id, accepted, execution, status) in [
+        ("f", "9", "12", EntryStatus::Finished),
+        ("c", "10", "2", EntryStatus::Finished),
+        ("a", "10", "10", EntryStatus::Recording),
+        ("d", "11", "1", EntryStatus::Baseline),
+        ("e", "12", "1", EntryStatus::Finished),
+    ] {
+        let mut source = scope.clone();
+        if id == "e" {
+            source.conversation = ConversationIdentity::Native(SessionId::new("other").unwrap());
+        }
+        let summary = Summary {
+            id: id.repeat(32),
+            scope: source,
+            turn: Some(TurnId::new("turn").unwrap()),
+            execution: execution.into(),
+            accepted_seq: accepted.into(),
+            live_seq: accepted.into(),
+            started_ms: "10".into(),
+            finished_ms: (status == EntryStatus::Finished).then(|| "11".into()),
+            phase: if status == EntryStatus::Finished {
+                Phase::Complete
+            } else {
+                Phase::Pending
+            },
+            changed_files: 0,
+            added_lines: 0,
+            removed_lines: 0,
+            omissions: vec![],
+        };
+        entries.insert(
+            summary.id.clone(),
+            Entry {
+                summary,
+                status,
+                runtime: None,
+            },
+        );
+    }
+    let reply = State {
+        closed: false,
+        entries,
+    }
+    .latest(&scope);
+    rsi_workspace_review_api::validate_reply(&Request::Latest { scope }, &reply).unwrap();
+    let Reply::Summaries { items, next } = reply else {
+        panic!("expected latest summary")
+    };
+    assert!(next.is_none());
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "a".repeat(32));
+    assert_eq!(items[0].phase, Phase::Pending);
+}

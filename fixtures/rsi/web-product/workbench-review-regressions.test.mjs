@@ -199,6 +199,14 @@ const mockMux = {
       window.__E2E__.feedback = saved;
       return { body: { status: "saved", current: saved } };
     }
+    if (path.includes("/workspace_review/")) {
+      rpcLog.push({path,req});
+      if (req.operation === "latest") return {kind:"summaries",items:[{id:"interval-a",
+        phase:window.__E2E__.reviewPending ? "pending" : "complete"}],next:null};
+      if (req.operation === "files") return {kind:"files", offset:req.offset,
+        files:(req.offset ? ["three.txt"] : ["one.txt","two.txt"]).map(path=>({path,added:1,removed:1})), has_more:!req.offset};
+      if (req.operation === "diff") return {kind:"diff",text:"@@ -4 +9 @@\\n--- removed\\n+++ "+req.path+"\\n",has_more:false};
+    }
     if (path.endsWith("/files/tree/1/read")) {
       const entries = req.input.path === "" ? [{ name: "docs", path: "646f6373", kind: "directory" }] :
         req.input.offset ? [{ name: "icon.svg", path: "646f63732f69636f6e2e737667", kind: "file" }] :
@@ -1060,6 +1068,28 @@ window.__E2E__ = {
     await jobs.getByRole('button', {name:locale === 'en' ? 'Retry' : '重试'}).click();
     await emitJobs([savedJob]);
     await jobs.getByText('Saved notes').waitFor();
+
+    await page.evaluate(() => { window.__E2E__.reviewPending = true; });
+    await page.locator('button[data-dock-tab="review"]').click();
+    const refreshReview = page.locator('[data-review-control="refresh"]');
+    await refreshReview.waitFor();
+    await page.evaluate(() => { window.__E2E__.reviewPending = false; });
+    await refreshReview.click();
+    const reviewFile = page.getByRole('combobox', {name: locale === 'en' ? 'Changed file' : '变更文件'});
+    await reviewFile.waitFor();
+    assert(await reviewFile.evaluate(el=>el===document.activeElement));
+    await reviewFile.selectOption("two.txt");
+    await page.locator('.rsi-diff-add').filter({hasText:"+++ two.txt"}).waitFor();
+    await page.locator('[data-review-control="next"]').click();
+    await page.locator('.rsi-diff-add').filter({hasText:"+++ three.txt"}).waitFor();
+    assert(await reviewFile.evaluate(el=>el===document.activeElement));
+    assert.deepEqual(await reviewFile.locator("option").allTextContents(),["three.txt (+1 -1)"]);
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-page-${locale}.png`)});
+    }
+    await page.locator('[data-review-control="previous"]').click();
+    await page.locator('.rsi-diff-add').filter({hasText:"+++ one.txt"}).waitFor();
+    assert.equal(await reviewFile.locator("option").count(),2);
 
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await page.locator('button[data-dock-tab="terminal"]').click();

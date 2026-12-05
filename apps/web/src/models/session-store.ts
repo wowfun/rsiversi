@@ -244,9 +244,20 @@ export interface PendingQuestionItem {
 type QuestionAnswer = {answers: string[]; review?: never} |
   {answers: []; review: {binding: string; choice_id: string; feedback: string | null}};
 
+type ReviewScope = { workspace: string; conversation: {kind: "native"; id: string} };
+type ReviewAction = {kind: "open"; path?: string} | {kind: "select"; path: string} |
+  {kind: "page"; direction: "next" | "previous"};
+interface ReviewPage {
+  scope: ReviewScope;
+  id: string;
+  offset: number;
+  previous: number[];
+  next: number | null;
+}
+
 export interface ReviewChangedFile {
   path: string;
-  previousPath?: string;
+  previous_path?: string | null;
   added: number;
   removed: number;
 }
@@ -304,7 +315,8 @@ export interface WorkbenchModelState {
   draft: ComposerDraft;
   approvals: PendingApprovalItem[];
   questions: PendingQuestionItem[];
-  reviewStatus: "idle" | "ready" | "expired";
+  reviewStatus: "idle" | "ready" | "pending" | "expired";
+  reviewPage?: ReviewPage;
   reviewFiles: ReviewChangedFile[];
   reviewFile: string | null;
   reviewHunks: ParsedDiffHunk[];
@@ -320,7 +332,7 @@ export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/8";
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
-const REVIEW_API = "rsi-workspace-review-api/6";
+const REVIEW_API = "rsi-workspace-review-api/7";
 
 const utf8Encoder = new TextEncoder();
 
@@ -719,6 +731,7 @@ export class WorkbenchController {
   #workspacePluginWatch?: { stop?: () => void };
   #prefillSeq = 0;
   #recentRead?: AbortController;
+  #reviewRead?: AbortController;
   #directoryRevision?: string | null;
   #localDrafts = new Map<string, SessionSummaryItem>();
   #workspaceRead?: Promise<void>;
@@ -1155,6 +1168,7 @@ export class WorkbenchController {
         ...s,
         ...workspace,
         activeSessionId: null,
+        reviewStatus: "idle", reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
         activeSummary: undefined,
         terminalOpen: false,
         terminalOutput: "",
@@ -1443,6 +1457,7 @@ export class WorkbenchController {
     this.store.setState(s => ({
       ...s,
       activeSessionId: sessionId,
+      reviewStatus: "idle", reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
       activeSummary: typeof selection === "string"
         ? s.sessions.find(row => row.sessionId === sessionId) ?? (s.activeSessionId === sessionId ? s.activeSummary : undefined)
         : selection,
@@ -2125,160 +2140,74 @@ export class WorkbenchController {
     }
   }
 
-  async loadDiffReview(filePath?: string): Promise<void> {
+  async loadDiffReview(action: ReviewAction = {kind: "open"}): Promise<void> {
+    this.#reviewRead?.abort();
     const snap = this.store.getSnapshot();
-    const { activeSessionId, activeWorkspaceId, workspaces, activeWorkspace } = snap;
+    const {activeSessionId, reviewPage: current} = snap;
+    const empty = {reviewPage:undefined, reviewFile:null, reviewFiles:[], reviewHunks:[]};
     if (!activeSessionId) {
-      this.store.setState(s => ({
-        ...s,
-        reviewStatus: "ready",
-        reviewFiles: [],
-        reviewFile: filePath ?? null,
-        reviewHunks: [],
-      }));
+      this.store.setState(s => ({...s, ...empty, reviewStatus:"ready"}));
       return;
     }
+    const read = new AbortController();
+    this.#reviewRead = read;
+    const call = <T>(operation: string, args: object) => this.mux.call<T>(
+      `/api/v2/${REVIEW_API}/workspace_review/${operation}/1/read`, {operation, ...args}, read.signal);
+    const status = (reviewStatus: "ready" | "pending" | "expired") => {
+      if (!read.signal.aborted) this.store.setState(s => ({...s, ...empty, reviewStatus}));
+    };
     try {
-      const wsItem = workspaces.find(w => w.id === activeWorkspaceId) ?? {
-        path: activeWorkspace,
-        locationKind: "local" as const,
-      };
-      const workspaceKey = await computeWorkspaceKey(wsItem);
-      const scope = {
-        workspace: workspaceKey,
-        conversation: { kind: "native", id: activeSessionId },
-      };
-
-      let latest: { id: string; phase?: string } | undefined;
-      for (let attempt = 0; attempt < 8; attempt += 1) {
-        const listRaw = await this.mux.call<unknown>(
-          `/api/v2/${REVIEW_API}/workspace_review/list/1/read`,
-          {
-            operation: "list",
-            scope,
-            after: null,
-          },
-        );
-        const listRes = (((listRaw as { Ok?: unknown })?.Ok ?? listRaw) ?? {}) as {
-          kind?: string;
-          items?: Array<{ id: string; phase?: string }>;
+      let page = current;
+      let files = snap.reviewFiles;
+      if (!page || action.kind === "open") {
+        const workspace = snap.workspaces.find(w => w.id === snap.activeWorkspaceId);
+        const scope: ReviewScope = {
+          workspace: await computeWorkspaceKey(workspace ?? {path:snap.activeWorkspace, locationKind:"local"}),
+          conversation:{kind:"native", id:activeSessionId},
         };
-        const items = listRes?.items ?? [];
-        const candidate = items.at(-1);
-        if (!candidate) {
-          latest = undefined;
-          break;
-        }
-        latest = candidate;
-        if (candidate.phase !== "pending") {
-          break;
-        }
-        await new Promise(r => setTimeout(r, 75));
-      }
-      if (!latest?.id) {
-        this.store.setState(s => ({
-          ...s,
-          reviewStatus: "ready",
-          reviewFiles: [],
-          reviewFile: filePath ?? null,
-          reviewHunks: [],
-        }));
-        return;
-      }
-
-      const filesRaw = await this.mux.call<unknown>(
-        `/api/v2/${REVIEW_API}/workspace_review/files/1/read`,
-        {
-          operation: "files",
-          scope,
-          id: latest.id,
-          offset: 0,
-        },
-      );
-      const filesRes = (((filesRaw as { Ok?: unknown })?.Ok ?? filesRaw) ?? {}) as {
-        kind?: string;
-        files?: Array<{ path: string; previous_path?: string | null; added?: number; removed?: number }>;
-      };
-      if (filesRes?.kind === "expired") {
-        this.store.setState(s => ({
-          ...s,
-          reviewStatus: "expired",
-          reviewFiles: [],
-          reviewFile: filePath ?? null,
-          reviewHunks: [],
-        }));
-        return;
-      }
-      const reviewFiles: ReviewChangedFile[] = (filesRes?.files ?? []).map(f => ({
-        path: f.path,
-        previousPath: f.previous_path ?? undefined,
-        added: Number(f.added ?? 0),
-        removed: Number(f.removed ?? 0),
-      }));
-      const targetPath = filePath ?? snap.reviewFile ?? reviewFiles[0]?.path ?? null;
-      if (!targetPath) {
-        this.store.setState(s => ({
-          ...s,
-          reviewStatus: "ready",
-          reviewFiles,
-          reviewFile: null,
-          reviewHunks: [],
-        }));
-        return;
-      }
-
-      const parser = new StreamingDiffParser();
-      let offset = 0;
-      const maxPages = 64;
-      for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
-        const diffRaw = await this.mux.call<unknown>(
-          `/api/v2/${REVIEW_API}/workspace_review/diff/1/read`,
-          {
-            operation: "diff",
-            scope,
-            id: latest.id,
-            path: targetPath,
-            offset,
-          },
-        );
-        const diffRes = (((diffRaw as { Ok?: unknown })?.Ok ?? diffRaw) ?? {}) as {
-          kind?: string;
-          expired?: boolean;
-          text?: string;
-          has_more?: boolean;
-          next_offset?: number;
-        };
-        if (diffRes?.kind === "expired" || diffRes?.expired) {
-          this.store.setState(s => ({
-            ...s,
-            reviewStatus: "expired",
-            reviewFiles,
-            reviewFile: targetPath,
-            reviewHunks: [],
-          }));
+        const {items} = await call<{items: {id:string; phase:string}[]}>("latest", {scope});
+        const latest = items[0];
+        if (!latest || latest.phase === "pending") {
+          status(latest ? "pending" : "ready");
           return;
         }
-        if (typeof diffRes?.text === "string" && diffRes.text.length > 0) {
-          parser.pushChunk(diffRes.text);
-        }
-        if (!diffRes?.has_more || typeof diffRes.next_offset !== "number" || diffRes.next_offset <= offset) {
-          break;
-        }
-        offset = diffRes.next_offset;
+        page = {scope, id:latest.id, offset:0, previous:[], next:null};
+      } else if (action.kind === "page") {
+        const {direction} = action;
+        const offset = direction === "next" ? page.next : page.previous.at(-1);
+        if (offset == null) return;
+        const previous = direction === "next" ? [...page.previous, page.offset] : page.previous.slice(0,-1);
+        page = {...page, offset, previous, next:null};
       }
-
-      this.store.setState(s => ({
-        ...s,
-        reviewStatus: "ready",
-        reviewFiles,
-        reviewFile: targetPath,
-        reviewHunks: parser.finish(),
-      }));
-    } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
+      if (page !== current) {
+        const list = await call<{kind:"expired"} | {kind:"files"; has_more:boolean; files:ReviewChangedFile[]}>(
+          "files", {scope:page.scope, id:page.id, offset:page.offset});
+        if (list.kind === "expired") { status("expired"); return; }
+        files = list.files;
+        if (list.has_more && !files.length) throw Error("Invalid review file cursor");
+        page.next = list.has_more ? page.offset + files.length : null;
+      }
+      const requestedPath = action.kind === "page" ? undefined : action.path;
+      const target = requestedPath ?? files[0]?.path ?? null;
+      const parser = new StreamingDiffParser();
+      if (target) {
+        let offset = 0;
+        for (;;) {
+          const diff = await call<{kind:"expired"} | {kind:"diff"; text:string; has_more:boolean; next_offset:number}>(
+            "diff", {scope:page.scope, id:page.id, path:target, offset});
+          if (diff.kind === "expired") { status("expired"); return; }
+          parser.pushChunk(diff.text);
+          if (!diff.has_more) break;
+          if (!Number.isSafeInteger(diff.next_offset) || diff.next_offset <= offset || diff.next_offset > 4 * 1024 * 1024) {
+            throw Error("Invalid review diff cursor");
+          }
+          offset = diff.next_offset;
+        }
+      }
+      if (!read.signal.aborted) this.store.setState(s => ({...s, reviewStatus:"ready", reviewPage:page,
+        reviewFiles:files, reviewFile:target, reviewHunks:parser.finish()}));
+    } catch (error) {
+      if (!read.signal.aborted) this.store.setState(s => ({...s, lastError:sessionErrorMessage(error)}));
     }
   }
 
@@ -2833,6 +2762,7 @@ export class WorkbenchController {
   }
 
   #disposeSessionStreams(): void {
+    this.#reviewRead?.abort();
     this.#surfacesStreamOpen = false;
     for (const unsub of this.#sessionUnsubs) {
       unsub();

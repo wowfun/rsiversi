@@ -70,3 +70,11 @@ available in history search, where an authorized operator can restore them.
 A published conversation's sidebar row supports pinning and unpinning by mouse,
 keyboard or touch. A pinned row keeps its pin control visible. The navigation
 owner supplies the pin order and preserves both custom and first-prompt titles.
+
+The Review pane opens the most recently accepted comparison in the active
+conversation. A pending capture shows its status until the user refreshes.
+The changed-file picker and its page controls retain the selected comparison.
+Opening a file from a session action resolves the current comparison, including
+when that file also appeared in an earlier one.
+When the focused page control disappears, focus returns to the picker.
+An empty comparison describes the captured changes in that interval.

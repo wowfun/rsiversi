@@ -1558,6 +1558,8 @@ export function mountWorkbenchApp(
     }
 
     unmountRightPlugin();
+    const focusedReview = rightAside.contains(doc.activeElement)
+      ? (doc.activeElement as HTMLElement | null)?.dataset.reviewControl : undefined;
     rightAside.replaceChildren();
 
     const header = doc.createElement("div");
@@ -1588,32 +1590,58 @@ export function mountWorkbenchApp(
       }
     } else if (activeBuiltinTab === "review") {
       if (state.reviewFiles.length > 0) {
+        const controls = doc.createElement("div");
+        controls.className = "rsi-review-files";
         const fileSelect = doc.createElement("select");
-        fileSelect.className = "rsi-select rsi-full";
-        fileSelect.setAttribute("aria-label", t("dock.review"));
+        fileSelect.className = "rsi-select";
+        fileSelect.setAttribute("aria-label", t("review.changedFile"));
+        fileSelect.dataset.reviewControl = "file";
         for (const rf of state.reviewFiles) {
           const opt = doc.createElement("option");
           opt.value = rf.path;
           opt.textContent = `${rf.path} (+${rf.added} -${rf.removed})`;
-          opt.selected = rf.path === state.reviewFile;
           fileSelect.appendChild(opt);
+        }
+        if (state.reviewFile) {
+          fileSelect.value = state.reviewFile;
+          if (fileSelect.selectedIndex === -1) {
+            fileSelect.add(new Option(state.reviewFile, state.reviewFile, true, true));
+          }
         }
         fileSelect.addEventListener("change", () => {
           if (fileSelect.value) {
-            void controller.loadDiffReview(fileSelect.value);
+            void controller.loadDiffReview({kind: "select", path: fileSelect.value});
           }
         });
-        content.appendChild(fileSelect);
+        controls.append(fileSelect);
+        for (const direction of ["previous", "next"] as const) {
+          const page = state.reviewPage;
+          if (!page || (direction === "previous" ? !page.previous.length : page.next === null)) continue;
+          const more = doc.createElement("button");
+          more.type = "button";
+          more.dataset.reviewControl = direction;
+          more.className = "rsi-btn";
+          more.textContent = t(direction === "previous" ? "review.previousFiles" : "review.nextFiles");
+          more.onclick = () => void controller.loadDiffReview({kind: "page", direction});
+          controls.append(more);
+        }
+        content.append(controls);
       }
 
-      if (state.reviewStatus === "expired") {
+      if (state.reviewStatus === "expired" || state.reviewStatus === "pending") {
         const alert = doc.createElement("p");
         alert.setAttribute("role", "status");
-        alert.textContent = t("review.expired");
-        content.appendChild(alert);
+        alert.textContent = t(state.reviewStatus === "pending" ? "review.pending" : "review.expired");
+        const refresh = doc.createElement("button");
+        refresh.type = "button";
+        refresh.className = "rsi-btn";
+        refresh.dataset.reviewControl = "refresh";
+        refresh.textContent = t("tasks.refresh");
+        refresh.onclick = () => void controller.loadDiffReview();
+        content.append(alert, refresh);
       } else if (state.reviewHunks.length === 0) {
         const empty = doc.createElement("p");
-        empty.textContent = t("review.empty");
+        empty.textContent = t(state.reviewPage ? "review.empty" : "review.none");
         content.appendChild(empty);
       } else {
         for (const hunk of state.reviewHunks) {
@@ -1693,6 +1721,11 @@ export function mountWorkbenchApp(
     }
 
     rightAside.append(header, content);
+    if (focusedReview && activeBuiltinTab === "review") {
+      const control = content.querySelector<HTMLElement>(`[data-review-control="${CSS.escape(focusedReview)}"]`)
+        ?? content.querySelector<HTMLElement>("[data-review-control]");
+      control?.focus({preventScroll:true});
+    }
   };
 
   let prevModel = controller.store.getSnapshot();
@@ -1780,6 +1813,7 @@ export function mountWorkbenchApp(
     }
     const {rightOpen, rightTab} = dock.store.getSnapshot();
     const tab = rightOpen && rightTab.kind === "builtin" ? rightTab.tab : null;
+    if (sessionChanged && tab === "review" && next.activeSessionId) void controller.loadDiffReview();
     const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile || next.reviewHunks !== prevModel.reviewHunks;
     if (sessionChanged || next.activeHeaderKey !== prevModel.activeHeaderKey ||

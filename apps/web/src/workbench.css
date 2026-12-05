@@ -1180,6 +1180,15 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   background: var(--rsi-add-bg);
 }
 
+.rsi-review-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block-end: 8px;
+}
+.rsi-review-files select { flex: 1 1 9rem; min-inline-size: 0; max-inline-size: 100%; }
+
 .rsi-diff-del {
   background: var(--rsi-del-bg);
 }

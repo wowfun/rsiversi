@@ -70,7 +70,7 @@ export async function executeSurfaceAction(
       return;
     }
     deps.dock.selectRightTab({ kind: "builtin", tab: "review" });
-    await deps.controller.loadDiffReview(spec.path);
+    await deps.controller.loadDiffReview({kind: "open", path: spec.path});
     return;
   }
   if (spec.kind === "copy_text") {
@@ -520,7 +520,7 @@ export function createSessionSurfacesCoordinator(deps: {
               throw new Error("workspace_mismatch");
             }
             dock.selectRightTab({ kind: "builtin", tab: "review" });
-            await controller.loadDiffReview(path);
+            await controller.loadDiffReview({kind: "open", path});
           },
           copyText: async text => {
             if (!opts.isScopeStillActive()) return;
