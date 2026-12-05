@@ -775,7 +775,7 @@ export class WorkbenchController {
           this.#watchWorkspacePlugins(activeWorkspaceId);
         }
         if (this.#wasDisconnected && activeSessionId) {
-          void this.selectSession(activeSessionId, activeHeaderKey);
+          void this.#attachSession(activeSessionId, activeHeaderKey);
           if (this.#terminal?.sessionId === activeSessionId) this.#observeTerminal(this.#terminal);
         }
         this.#wasDisconnected = false;
@@ -1433,7 +1433,20 @@ export class WorkbenchController {
     if (changed) this.#watchWorkspacePlugins(targetWsId);
   }
 
-  async selectSession(selection: string | ConversationLabel, headerKey: string | null = null, inherit?: ComposerDraft): Promise<void> {
+  selectSession(selection: string | ConversationLabel, headerKey: string | null = null, inherit?: ComposerDraft): Promise<void> {
+    const state = this.store.getSnapshot();
+    const sessionId = typeof selection === "string" ? selection : selection.sessionId;
+    if (!inherit && sessionId === state.activeSessionId && (headerKey === null || headerKey === state.activeHeaderKey)
+      && this.mux.connected && this.#sessionUnsubs.length && !state.lastError) {
+      if (typeof selection !== "string" && selection !== state.activeSummary) {
+        this.store.setState(s => ({...s, activeSummary:selection}));
+      }
+      return Promise.resolve();
+    }
+    return this.#attachSession(selection, headerKey, inherit);
+  }
+
+  async #attachSession(selection: string | ConversationLabel, headerKey: string | null, inherit?: ComposerDraft): Promise<void> {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
     this.#durableTurnRunning = false;
@@ -1980,7 +1993,7 @@ export class WorkbenchController {
         : await this.resolveHeaderKey(activeSessionId);
       if (!selected()) return {};
       if (updatedHeaderKey && updatedHeaderKey !== activeHeaderKey) {
-        await this.selectSession(activeSessionId, updatedHeaderKey);
+        await this.#attachSession(activeSessionId, updatedHeaderKey);
       } else {
         const effectiveKey = updatedHeaderKey ?? activeHeaderKey;
         this.#ensureSurfacesSubscription(activeSessionId, effectiveKey, this.#selectionSeq);
@@ -2004,7 +2017,7 @@ export class WorkbenchController {
             if (!selected()) return {};
             const updatedHeaderKey = await this.resolveHeaderKey(activeSessionId);
             if (updatedHeaderKey && selected()) {
-              await this.selectSession(activeSessionId, updatedHeaderKey);
+              await this.#attachSession(activeSessionId, updatedHeaderKey);
             }
             return {};
           }

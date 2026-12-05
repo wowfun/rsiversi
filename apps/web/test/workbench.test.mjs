@@ -1145,13 +1145,43 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   assert.deepEqual(olderReads,[10]);
 
   older = Promise.withResolvers();
+  await controller.selectSession("empty");
   await controller.selectSession("parent");
   const previous = controller.forkLatestTurn();
+  assert.deepEqual(olderReads,[10,10]);
   await controller.selectSession("empty");
   older.resolve(page("parent",[terminal(9,"previous-session")],false));
   assert.equal(await previous,null);
   assert.equal(await controller.forkLatestTurn(),null);
   assert.equal(forks.length,2);
+});
+
+test("selecting the attached conversation keeps its live streams and unsent model override", async () => {
+  let histories = 0, subscriptions = 0, closes = 0;
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {},
+    async call(path, req) {
+      if (!path.includes("/session/history/")) return {body:[]};
+      if (++histories === 1) throw Error("History unavailable");
+      return {target:req.target,body:{facts:[],durable_seq:0}};
+    },
+    subscribe() { subscriptions++; return () => { closes++; }; },
+  });
+  await controller.selectSession("root", "header");
+  assert.equal(controller.store.getSnapshot().lastError, "History unavailable");
+  await controller.selectSession("root", "header");
+  const attached = subscriptions;
+  assert(attached > 0);
+  const override = {model:{deployment:"local", model:"fixture"}};
+  controller.setTurnModelOverride(override);
+  await controller.selectSession({sessionId:"root", title:"Found in search"});
+  assert.equal(controller.store.getSnapshot().turnModelOverride, override);
+  assert.equal(controller.store.getSnapshot().activeSummary.title, "Found in search");
+  assert.deepEqual([histories,subscriptions,closes], [2,attached,0]);
+  await controller.selectSession("root", "updated-header");
+  assert.equal(histories,3);
+  assert.equal(closes,attached);
+  assert.equal(controller.store.getSnapshot().activeHeaderKey,"updated-header");
 });
 
 test("human claims in one turn resolve only their own optimistic message", async () => {

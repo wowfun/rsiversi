@@ -124,6 +124,11 @@ the operator's draft available for review. Switching sessions closes the
 dialog and keeps late replies scoped to their original answer.
 The selected Session's observation controls the Stop button. Refreshing
 recent conversations updates their directories and activity order.
+Choosing the already open, connected Session in the sidebar or title search
+keeps its transcript, live subscriptions and turn-specific composer settings.
+A failed attachment can be retried from the same row. Reconnection and draft
+promotion reattach to the Host.
+
 The selected Session observes pending interactions. Its initial snapshot and
 subsequent changes supply the approval and question cards. An approval shows
 the requested action and reason. Where the Host supplies a prepared review,
