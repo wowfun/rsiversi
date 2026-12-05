@@ -100,6 +100,9 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
       if (goingBack) history.pop();
       else if (current && current !== listing.path) history.push(current);
       current = path.value = listing.path;
+      if (directories.contains(doc.activeElement) || (!history.length && doc.activeElement === back)) {
+        path.focus({preventScroll:true});
+      }
       back.hidden = !history.length;
       directories.replaceChildren();
       for (const entry of listing.entries) {

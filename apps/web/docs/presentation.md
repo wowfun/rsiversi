@@ -207,9 +207,12 @@ Opening a native match selects its session. External matches reread the selected
 original through History. Closing the dialog restores focus to its opener.
 
 The Add workspace button sits beside the workspace selector and accepts a
-directory on the Host or a named SSH target. Browse
-reads the directory picker only on request. A manual path remains available
-when browsing is unavailable. Registration selects the returned workspace.
+directory on the Host or a named SSH target. Browse reads the directory
+picker on request and displays the returned physical directory and its
+selectable children. When navigation removes the focused directory or Back
+button, focus moves to the displayed path. A failed read keeps that path
+available for manual entry.
+Registration selects the returned workspace.
 The blank conversation offers a workspace selector beside the composer.
 Selecting a registered workspace opens its unsent draft, even when it has
 recent sessions. The selector can also open the directory picker. With no

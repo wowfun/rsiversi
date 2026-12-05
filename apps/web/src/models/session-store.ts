@@ -1122,13 +1122,11 @@ export class WorkbenchController {
     }
   }
 
-  async browseWorkspace(location: WorkspaceLocation, path: string | null): Promise<DirectoryListing> {
-    const result = await this.mux.call<{ Ok: DirectoryListing } | { Err: string }>(
+  browseWorkspace(location: WorkspaceLocation, path: string | null): Promise<DirectoryListing> {
+    return this.mux.call<DirectoryListing>(
       "/api/v2/rsi-directory-picker-api/5/directory-picker/list/2/read",
       { location, request: { path } },
     );
-    if ("Err" in result) throw new Error(result.Err);
-    return result.Ok;
   }
 
   async registerWorkspace(location: WorkspaceLocation, path: string): Promise<string> {

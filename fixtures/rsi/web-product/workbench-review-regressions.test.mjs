@@ -267,8 +267,9 @@ const mockMux = {
     };
     if (path.endsWith("/history/read/2/read")) return { kind: "original", text: "Source-owned original", has_more: false };
     if (path.endsWith("/directory-picker/list/2/read")) {
-      if (req.location.kind === "local") return { Err: "unsupported" };
-      return { Ok: { path: req.request.path ?? "/srv", entries: req.request.path ? [] : [{name:"demo", path:"/srv/demo"}] } };
+      if (req.location.kind === "local") throw new MuxCallError("domain", "unsupported");
+      return { path: req.request.path ?? "/srv", entries: req.request.path ? [] : [{name:"demo", path:"/srv/demo"}],
+        truncated: false, unrepresentable: false };
     }
     if (path.endsWith("/workspace/register/6/mutation")) {
       return { id: "ws_extra", coordinates: { location: req.location, path: req.path } };
