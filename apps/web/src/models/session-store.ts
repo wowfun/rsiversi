@@ -26,6 +26,21 @@ import {
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
 type WorkspaceCoordinates = { path: string; location: WorkspaceLocation };
+type ConversationFork = {
+  source_session_id: string;
+  point: {kind: "through_turn"; turn_id: string};
+  turns: "all";
+};
+type CreatedConversation = {
+  creation: {workspace_id: string; session_id: string};
+  draft: {revision: number; header: {
+    session_id: string; coordinates: WorkspaceCoordinates; creation_cwd?: string;
+    agent_preset_id: string; execution_owner?: unknown;
+    fork_origin: {kind: string; history?: {
+      parent_session_id: string; point: ConversationFork["point"]; requested_turns: string;
+    }} | null;
+  }};
+};
 
 interface WorkspaceRecord {
   id: string;
@@ -1224,7 +1239,7 @@ export class WorkbenchController {
 
   async createSession(
     workspaceIdOverride?: string,
-    fork?: Record<string, unknown> | null,
+    fork?: ConversationFork | null,
     inherit?: ComposerDraft,
   ): Promise<string | null> {
     const selection = this.#selectionSeq;
@@ -1240,51 +1255,39 @@ export class WorkbenchController {
       this.store.setState(s => ({ ...s, lastError: "No registered workspace available" }));
       return null;
     }
-    const freshSessionId = `sess_${randomHex(16)}`;
+    const sessionId = `sess_${randomHex(16)}`;
     try {
-      const payload: Record<string, unknown> = {
+      const reply = await this.mux.call<CreatedConversation>(`/api/v2/${SESSION_API}/session/create/12/mutation`, {
         workspace_id: wsId,
-        session_id: freshSessionId,
+        session_id: sessionId,
         agent_preset_id: preset?.id ?? null,
         ...(fork ? { fork } : {}),
-      };
-      const res = await this.mux.call<Record<string, unknown>>(
-        `/api/v2/${SESSION_API}/session/create/12/mutation`,
-        payload,
-      );
-      const draft = (res?.draft ?? {}) as Record<string, unknown>;
-      const draftHeader = (draft.header ?? res?.header ?? {}) as Record<string, unknown>;
-      const sessionId = String(
-        res?.session_id ??
-          draftHeader.session_id ??
-          (res?.creation as Record<string, unknown>)?.session_id ??
-          freshSessionId,
-      );
-      const headerKey: string | null =
-        typeof (res?.target as Record<string, unknown>)?.header_key === "string"
-          ? String((res.target as Record<string, unknown>).header_key)
-          : null;
-      if (sessionId) {
-        const snap = this.store.getSnapshot();
-        const draftItem: SessionSummaryItem = {
-          sessionId,
-          headerKey: headerKey ?? undefined,
-          title: null,
-          blank: true,
-          cwd: snap.activeWorkspace || "/",
-          workspaceId: wsId,
-          attention: false,
-        };
-        this.#localDrafts.set(sessionId, draftItem);
-        this.store.setState(s => ({
-          ...s,
-          sessions: [draftItem, ...s.sessions.filter(i => i.sessionId !== sessionId)],
-        }));
-        if (preset && opening.draft.preset === preset) opening.draft.preset = null;
-        if (selection === this.#selectionSeq) await this.selectSession(sessionId, headerKey, inherit);
-        await this.refreshRecentSessions();
+      });
+      const header = reply?.draft?.header;
+      const cwd = header?.creation_cwd ?? header?.coordinates?.path;
+      if (reply?.creation?.workspace_id !== wsId || reply.creation.session_id !== sessionId ||
+          header?.session_id !== sessionId || typeof cwd !== "string" || !cwd || header.execution_owner != null ||
+          (preset && reply.draft.revision === 0 && header.agent_preset_id !== preset.id)) {
+        throw Error("Session creation target mismatch");
       }
-      return sessionId || null;
+      const origin = header.fork_origin;
+      const history = origin?.history;
+      const matchesFork = fork
+        ? origin?.kind === "independent" && history?.parent_session_id === fork.source_session_id &&
+          history.point?.kind === fork.point.kind && history.point.turn_id === fork.point.turn_id &&
+          history.requested_turns === fork.turns
+        : origin == null;
+      if (!matchesFork) throw Error("Session fork history mismatch");
+      const draftItem: SessionSummaryItem = {sessionId, title:null, blank:true, cwd, workspaceId:wsId, attention:false};
+      this.#localDrafts.set(sessionId, draftItem);
+      this.store.setState(s => ({
+        ...s,
+        sessions: [draftItem, ...s.sessions.filter(i => i.sessionId !== sessionId)],
+      }));
+      if (preset && opening.draft.preset === preset) opening.draft.preset = null;
+      if (selection === this.#selectionSeq) await this.selectSession(sessionId, null, inherit);
+      await this.refreshRecentSessions();
+      return sessionId;
     } catch (err) {
       this.store.setState(s => ({
         ...s,

@@ -911,7 +911,13 @@ test("a preset-only workspace draft supplies exactly the requested Session creat
       if (path.includes("/session/create/")) {
         creates.push(req);
         if (!accept) throw Error("Preset unavailable");
-        return {session_id:req.session_id};
+        return {creation:req, draft:{revision:0,header:{
+          session_id:req.session_id, coordinates:{path:"/"+req.workspace_id},
+          agent_preset_id:req.agent_preset_id ?? "default",
+          fork_origin:req.fork ? {kind:"independent",history:{
+            parent_session_id:req.fork.source_session_id, point:req.fork.point, requested_turns:req.fork.turns,
+          }} : null,
+        }}};
       }
       return {entries:[], next:null};
     },
@@ -931,10 +937,58 @@ test("a preset-only workspace draft supplies exactly the requested Session creat
   assert.equal(draft.preset.id, "notes");
   accept = true;
   await controller.createSession("b");
-  await controller.createSession("a", {source_session_id:"source"});
+  await controller.createSession("a", {source_session_id:"source",point:{kind:"through_turn",turn_id:"turn"},turns:"all"});
   await controller.createSession();
   assert.deepEqual(creates.map(req => req.agent_preset_id), ["notes", null, null, "notes"]);
   assert.equal(draft.preset, null);
+});
+
+test("creating a draft keeps the requested identity and the Header's directory", async () => {
+  let reply;
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    async call(path, request) {
+      assert.match(path,/session\/create\//);
+      return reply(request);
+    },
+  });
+  const selections = [];
+  controller.selectSession = async id => selections.push(id);
+  controller.refreshRecentSessions = async () => {};
+  controller.refreshWorkspacePlugins = async () => {};
+  controller.store.setState(s => ({...s,workspaces:["origin","elsewhere"].map(id => ({
+    id,name:id,path:"/"+id,locationKind:"local",
+  }))}));
+  controller.selectWorkspace("origin","blank");
+  const fork = {source_session_id:"parent",point:{kind:"through_turn",turn_id:"last"},turns:"all"};
+  function result(request) {
+    return {creation:request,draft:{revision:0,header:{
+      session_id:request.session_id, coordinates:{path:"/origin"},creation_cwd:"/origin/nested",
+      fork_origin:{kind:"independent",history:{parent_session_id:"parent",point:fork.point,requested_turns:"all"}},
+    }}};
+  }
+  for (const mutate of [
+    response => { response.draft.header.session_id = "unrelated"; },
+    response => { response.creation = {...response.creation,workspace_id:"elsewhere"}; },
+    response => { response.draft.header.fork_origin.history.point = {kind:"before_turn",turn_id:"last"}; },
+    response => { response.draft.header.fork_origin.history.parent_session_id = "different"; },
+  ]) {
+    reply = request => { const response = result(request); mutate(response); return response; };
+    assert.equal(await controller.createSession("origin",fork),null);
+    assert.deepEqual(controller.store.getSnapshot().sessions,[]);
+    assert.deepEqual(selections,[]);
+  }
+  reply = request => {
+    controller.selectWorkspace("elsewhere","blank");
+    return result(request);
+  };
+  const created = await controller.createSession("origin",fork);
+  assert.deepEqual(selections,[]);
+  assert.equal(controller.store.getSnapshot().activeWorkspaceId,"elsewhere");
+  const [row] = controller.store.getSnapshot().sessions;
+  assert.equal(row.sessionId,created);
+  assert.equal(row.workspaceId,"origin");
+  assert.equal(row.cwd,"/origin/nested");
 });
 
 test("opening history rejects an unrelated reply before mounting data or subscribing", async () => {

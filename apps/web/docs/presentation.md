@@ -180,7 +180,11 @@ Each conversation and each workspace's unsent conversation keeps its text
 and attachments in memory for the lifetime of the document. Switching away
 preserves the draft. A pending upload or submission still belongs to the
 conversation where it started. Its completion cannot select another session
-or insert files into the visible conversation. Sending a first message carries
+or insert files into the visible conversation. Creating a session binds its
+sidebar draft to the requested session and workspace. Its search path comes
+from the returned Header even if the user has switched workspaces. A manual
+fork must match the requested source and Turn boundary before it can appear.
+Sending a first message carries
 the workspace draft into its new session. A published session keeps its
 immutable Header binding across successful submissions. Draft promotion and
 uncertain submission outcomes reconcile with the Host.
