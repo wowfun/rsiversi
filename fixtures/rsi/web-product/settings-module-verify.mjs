@@ -83,7 +83,14 @@ const source = `export function activate({slots}) {
     button.onclick = () => { note.hidden = !note.hidden; button.setAttribute('aria-expanded', String(!note.hidden)); };
     host.append(button, note);
   }});
-  return () => { releaseLauncher?.(); footer(); overlay(); settings(); bottom(); };
+  const panelAction = slots.register({id:'edit-from-menu', order:0, slot:'sidebar.panellist.actions', render(host, context) {
+    const button = document.createElement('button');
+    button.setAttribute('role', 'menuitem');
+    button.textContent = editTitle;
+    button.onclick = () => { context.props.onDismiss(); openNote(); };
+    host.append(button);
+  }});
+  return () => { releaseLauncher?.(); panelAction(); footer(); overlay(); settings(); bottom(); };
 }`;
 
 let service, browser;
@@ -155,6 +162,21 @@ try {
     await page.screenshot({path:join(report, locale+'-footer.png')});
     const editTitle = locale === 'en' ? 'Edit note' : '编辑笔记';
     const editor = page.getByRole('dialog', {name:editTitle});
+    const more = sidebar.locator('[data-action="more-panels"]');
+    await more.press('Enter');
+    const menu = page.getByRole('menu', {name:await more.getAttribute('aria-label')});
+    await page.keyboard.press('End');
+    const lastAction = menu.getByRole('menuitem', {name:editTitle, exact:true});
+    assert.equal(await lastAction.count(), 1, 'the installed menu action must be present');
+    assert(await lastAction.evaluate(el => el === document.activeElement));
+    await page.screenshot({path:join(report, locale+'-panel-action.png')});
+    await page.keyboard.press('Enter');
+    await editor.waitFor();
+    assert(await menu.isHidden());
+    assert.equal(await lastAction.count(), 0);
+    await page.keyboard.press('Escape');
+    await editor.waitFor({state:'hidden'});
+    assert(await more.evaluate(el => el === document.activeElement), 'closing the editor returns to its menu launcher');
     const edit = sidebar.getByRole('button', {name:editTitle});
     assert.equal(await page.locator('[data-slot="shell.overlay"] dialog').count(), 1);
     await edit.focus();
@@ -205,7 +227,7 @@ try {
     await page.keyboard.press('Escape');
     assert(await launcher.evaluate(el => el === document.activeElement));
     await page.screenshot({path:join(report,locale+'-settings-launcher.png')});
-    results.push({locale, colorScheme, backdrop, entry:entry.entry_url, draft, expandedLabel, railLabel, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
+    results.push({locale, colorScheme, backdrop, entry:entry.entry_url, draft, expandedLabel, railLabel, menuAction:editTitle, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);

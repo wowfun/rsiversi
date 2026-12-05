@@ -41,6 +41,15 @@ and `wide: false` in the rail. Switching between rail and expanded layouts
 remounts the actions with the new props. Closing the drawer unmounts them.
 Changing Sessions leaves visible root actions mounted. Each contribution owns
 the accessible label and keyboard behavior of its control.
+
+The root list slot `sidebar.panellist.actions` adds ordered actions to the
+sidebar More menu after its built-in actions. It is mounted only while the
+menu is open. Each contribution renders a named, focusable `role="menuitem"`
+control. The menu provides arrow-key navigation. Owner props expose the
+customizable panel `entries` (`id`, localized `label`, `pinned`) and
+`onOpen(id)`, `onPinnedChange(id, pinned)`, and `onDismiss()`. The scheduled
+reminders panel has ID `tasks`. Opening a panel preserves its pin state.
+
 The root list slot `shell.overlay` spans the workbench. Its contributions stay
 mounted across Session, panel and viewport changes. Only their rendered
 elements receive pointer input. Contributions own their dialog labels, focus

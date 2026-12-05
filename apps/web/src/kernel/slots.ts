@@ -4,6 +4,7 @@ export type SlotName =
   | "sidebar.brand.mark"
   | "sidebar.brand.name"
   | "sidebar.footer.action"
+  | "sidebar.panellist.actions"
   | "sidebar.settings"
   | "conversation.hero.brand.mark"
   | "conversation.turn.renderer"

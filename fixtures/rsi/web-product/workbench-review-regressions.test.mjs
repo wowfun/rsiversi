@@ -2037,6 +2037,65 @@ async function checkSidebarPanels(context, origin, locale) {
     await page.waitForFunction(() => Boolean(window.__E2E__));
     await nav.click();
     assert(await schedule.isVisible());
+    const pinName = locale === 'en' ? 'Move reminders' : '移动提醒';
+    await page.evaluate(pinName => {
+      const slots = window.__E2E__.app.slots;
+      const registrar = slots.forGeneration('panel-actions@1', 'notebook');
+      const probe = window.__panelAction = {mounts:0, cleanups:0};
+      registrar.register({id:'toggle-pin', slot:'sidebar.panellist.actions', order:10, render(host, ctx) {
+        probe.mounts++;
+        probe.ctx = ctx;
+        const button = document.createElement('button');
+        button.setAttribute('role', 'menuitem');
+        button.textContent = pinName;
+        button.onclick = () => {
+          const [entry] = ctx.props.entries;
+          ctx.props.onDismiss();
+          ctx.props.onPinnedChange(entry.id, !entry.pinned);
+        };
+        host.append(button);
+        return () => { probe.cleanups++; };
+      }});
+    }, pinName);
+    assert.equal(await page.evaluate(() => window.__panelAction.mounts), 0);
+    await more.click();
+    const togglePin = menu.getByRole('menuitem', {name:pinName});
+    await page.keyboard.press('End');
+    assert(await focused(togglePin));
+    assert.deepEqual(await page.evaluate(() => {
+      const {ctx} = window.__panelAction;
+      const {id, label, pinned} = ctx.props.entries[0];
+      return [ctx.sessionId, id, label, pinned, ctx.isActionValid()];
+    }), [null, 'tasks', await schedule.getAttribute('aria-label'), true, true]);
+    await page.evaluate(() => {
+      const probe = window.__panelAction;
+      probe.removePeer = window.__E2E__.app.slots.register({pluginId:'peer', id:'open', order:0,
+        slot:'sidebar.panellist.actions', render(host, ctx) {
+          const button = document.createElement('button');
+          button.setAttribute('role', 'menuitem');
+          button.textContent = 'Open reminders';
+          button.onclick = () => ctx.props.onOpen('tasks');
+          host.append(button);
+        },
+      });
+    });
+    assert(await focused(togglePin), 'adding an earlier menu action kept the focused item mounted');
+    await page.keyboard.press('Escape');
+    assert(await focused(more));
+    assert.deepEqual(await page.evaluate(() => {
+      const {ctx, mounts, cleanups} = window.__panelAction;
+      return [ctx.isActionValid(), mounts, cleanups];
+    }), [false, 1, 1]);
+    await more.click();
+    await togglePin.click();
+    assert(await schedule.isHidden());
+    assert(await focused(more));
+    await more.click();
+    await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('panel-actions@1'));
+    assert.equal(await togglePin.count(), 0);
+    await menu.getByRole('menuitem', {name:'Open reminders'}).click();
+    assert(await focused(page.locator('.rsi-dock-header button').first()));
+    await page.evaluate(() => window.__panelAction.removePeer());
   } finally {
     await page.close();
   }

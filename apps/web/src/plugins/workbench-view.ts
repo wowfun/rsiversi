@@ -630,7 +630,7 @@ export function mountWorkbenchApp(
     showConversation();
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
   }, archive, () => Boolean(pluginArea.hidden));
-  const panels = sidebarPanels(doc, openPlugins, () => {
+  const panels = sidebarPanels(doc, slots, openPlugins, () => {
     showConversation();
     dock.selectRightTab({kind: "builtin", tab: "tasks"});
     rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
@@ -690,6 +690,7 @@ export function mountWorkbenchApp(
     const rail = !dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.hidden = dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.classList.toggle("is-rail", rail);
+    panels.unmountActions();
     leftAside.replaceChildren();
     renderDrawerScrim();
     if (leftAside.hidden) {
@@ -2015,6 +2016,7 @@ export function mountWorkbenchApp(
       showFooterSlots(undefined);
       settingsSlot.show(false);
       showOverlay(undefined);
+      panels.unmountActions();
       bottom.show(false);
       sidebarMark.show(false);
       sidebarName.show(false);

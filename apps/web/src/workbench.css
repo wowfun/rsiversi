@@ -593,6 +593,8 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   .rsi-pane-left .rsi-panel-choices button { min-height: 34px; }
 }
 .rsi-panel-choices .rsi-panel-row { position: relative; margin-bottom: 6.5px; }
+[data-slot="sidebar.panellist.actions"]:not([hidden]),
+[data-slot="sidebar.panellist.actions"] > span { display: contents; }
 .rsi-panel-choices .rsi-panel-row::after {
   content: "";
   position: absolute;
