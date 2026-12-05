@@ -259,7 +259,10 @@ The Files pane opens the attached workspace and reads directories one page at
 a time. For a Local workspace it asks the Host whether the caller can use its
 file manager. An eligible caller can reveal the tree's root directory there.
 One gesture requests one handoff. An uncertain result asks the operator to
-check the file manager. Directories expand in place. Opening a file displays its original text
+check the file manager. Directories expand in place. **Show more files** keeps
+keyboard focus while the page loads. If the control still has focus when the
+page arrives, the first newly listed entry receives it. The focus outline stays
+inside the row at the edge of the scrolling tree. Opening a file displays its original text
 or image through the Session Files binary read, including files with no Git
 changes. A sandboxed local frame renders the selected content. A preview can
 show the same directory tree alongside it. The tree retains its expansion and

@@ -223,6 +223,9 @@ const mockMux = {
       }
     }
     if (path.endsWith("/files/tree/1/read")) {
+      if (req.input.offset && window.__E2E__.holdFilePage) {
+        await new Promise(resolve => { window.__E2E__.finishFilePage = resolve; });
+      }
       const entries = req.input.path === "" ? [{ name: "docs", path: "646f6373", kind: "directory" }] :
         req.input.offset ? [{ name: "icon.svg", path: "646f63732f69636f6e2e737667", kind: "file" }] :
         [{ name: "notes.txt", path: "646f63732f6e6f7465732e747874", kind: "file" }];
@@ -1424,7 +1427,22 @@ window.__E2E__ = {
     assert.equal(await fileReads(), firstReads);
     await closeFile.click();
     assert.equal(await notes.evaluate(el => document.activeElement === el), true);
-    await page.getByRole('button', {name: locale === 'en' ? 'Show more files' : '显示更多文件'}).click();
+    const moreFiles = page.getByRole('button', {name: locale === 'en' ? 'Show more files' : '显示更多文件'});
+    await page.evaluate(() => { window.__E2E__.holdFilePage = true; });
+    await moreFiles.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => typeof window.__E2E__.finishFilePage === 'function');
+    assert(await moreFiles.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      c.path.endsWith('/files/tree/1/read') && c.req.input.offset).length), 1);
+    await page.evaluate(() => {
+      window.__E2E__.holdFilePage = false;
+      window.__E2E__.finishFilePage();
+    });
+    const iconFile = page.getByRole('button', { name: 'icon.svg', exact: true });
+    await iconFile.waitFor();
+    assert(await iconFile.evaluate(el => el === document.activeElement));
     await notes.click();
     await divider.press('End');
     const handle = await divider.boundingBox();
@@ -1438,7 +1456,6 @@ window.__E2E__ = {
     const overViewer = await viewer.boundingBox();
     const overTree = await navigator.boundingBox();
     assert(overViewer && overTree && overViewer.x < overTree.x && overViewer.x + overViewer.width > overTree.x);
-    const iconFile = page.getByRole('button', { name: 'icon.svg', exact: true });
     await iconFile.click();
     await frame.locator('img').waitFor();
     assert.equal(await frame.locator('img').evaluate(async img => { await img.decode(); return img.naturalWidth; }), 4);

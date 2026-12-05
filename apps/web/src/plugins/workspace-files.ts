@@ -81,7 +81,12 @@ export function mountWorkspaceFiles(
     selected = undefined;
   });
 
-  async function open(entry: TreeEntry, opener: HTMLButtonElement) {
+  tree.addEventListener("click", event => {
+    const file = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[value]") : null;
+    if (file) void open(file);
+  });
+
+  async function open(opener: HTMLButtonElement) {
     const replacing = Boolean(selected);
     // Where the navigator covers the preview, selecting a row reveals the file.
     if (!replacing || !viewer.getClientRects().length) {
@@ -97,18 +102,19 @@ export function mountWorkspaceFiles(
     const request = new AbortController();
     read = request;
     viewer.hidden = false;
-    heading.textContent = entry.name;
-    heading.title = entry.name;
+    const name = opener.textContent;
+    heading.textContent = name;
+    heading.title = name;
     const status = doc.createElement("p");
     status.setAttribute("role", "status");
     status.textContent = t("files.loading");
     viewer.replaceChildren(status);
     try {
-      const sheet = /\.(csv|tsv|xls|xlsx)$/i.exec(entry.name)?.[1]?.toLowerCase();
+      const sheet = /\.(csv|tsv|xls|xlsx)$/i.exec(name)?.[1]?.toLowerCase();
       let endpoint = "document/2";
       if (sheet) endpoint = "workspace-body/1";
-      else if (/\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(entry.name)) endpoint = "image/2";
-      const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: entry.path }, request.signal);
+      else if (/\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name)) endpoint = "image/2";
+      const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: opener.value }, request.signal);
       let reply;
       if (sheet && !sheetParser) {
         const parser = fetch("/document/assets/preview-sheet.js", { signal: request.signal }).then(response => {
@@ -123,11 +129,11 @@ export function mountWorkspaceFiles(
       const { jsonBytes, binaryBytes } = reply;
       const mime: string = JSON.parse(new TextDecoder().decode(jsonBytes));
       const frame = doc.createElement("iframe");
-      frame.title = entry.name;
+      frame.title = name;
       frame.setAttribute("sandbox", "allow-scripts");
       frame.addEventListener("load", () => {
         frame.contentWindow?.postMessage({
-          name: entry.name, mime, bytes: binaryBytes, theme: doc.documentElement.dataset.theme,
+          name, mime, bytes: binaryBytes, theme: doc.documentElement.dataset.theme,
             locale: localeStore.getSnapshot(), sheet, parser: sheet ? sheetParser : undefined,
         }, "*", [binaryBytes.buffer as ArrayBuffer]);
       }, { once: true });
@@ -147,11 +153,12 @@ export function mountWorkspaceFiles(
     const status = doc.createElement("p");
     status.setAttribute("role", "status");
     const more = button(t("files.more"));
+    more.hidden = true;
     container.append(list, status, more);
     let offset = 0;
     async function load() {
-      more.disabled = true;
-      more.hidden = true;
+      if (more.hasAttribute("aria-disabled")) return;
+      more.setAttribute("aria-disabled", "true");
       status.textContent = t("files.loading");
       try {
         const { body } = await mux.call<{ body: TreePage }>(
@@ -174,10 +181,14 @@ export function mountWorkspaceFiles(
             row.append(details);
           } else {
             const file = button(entry.name);
-            file.addEventListener("click", () => void open(entry, file));
+            file.value = entry.path;
             row.append(file);
           }
           list.append(row);
+        }
+        if (doc.activeElement === more) {
+          const row = list.children[offset] ?? list.lastElementChild;
+          (row?.querySelector<HTMLElement>("button, summary") ?? container.querySelector("summary") ?? closeInspector).focus();
         }
         offset += body.entries.length;
         more.hidden = offset >= body.total || !body.entries.length;
@@ -189,7 +200,7 @@ export function mountWorkspaceFiles(
         more.textContent = t("files.retry");
         more.hidden = false;
       } finally {
-        more.disabled = false;
+        more.removeAttribute("aria-disabled");
       }
     }
     more.addEventListener("click", () => void load());

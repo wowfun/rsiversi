@@ -373,6 +373,7 @@ body,
   cursor: pointer;
 }
 .rsi-file-list details > ul { margin-inline-start: 14px; border-inline-start: 1px solid var(--rsi-border); }
+.rsi-file-list :is(button, summary):focus-visible { outline-offset: -2px; }
 .rsi-dock-body p:empty { display: none; }
 .rsi-dock-body:has(> .rsi-file-preview) { min-height: 0; overflow: hidden; }
 .rsi-file-preview { display: flex; flex-direction: column; height: 100%; container-type: inline-size; }
