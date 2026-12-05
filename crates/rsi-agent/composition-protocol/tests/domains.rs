@@ -24,6 +24,10 @@ fn frozen_baselines_retain_complete_resource_owners_until_replacement_is_admitte
     let mut baseline = DomainBaseline::new(catalog).unwrap();
     baseline.apply(&proposal).unwrap();
     let frozen = baseline.clone();
+    assert!(std::ptr::eq(
+        frozen.commit().unwrap(),
+        baseline.commit().unwrap()
+    ));
     drop(proposal);
     assert!(weak.upgrade().is_some());
     let invalid = handle.propose(DomainRevision::new(1), &false).unwrap();
@@ -37,6 +41,14 @@ fn frozen_baselines_retain_complete_resource_owners_until_replacement_is_admitte
     baseline
         .apply(&handle.propose(DomainRevision::default(), &false).unwrap())
         .unwrap();
+    assert_eq!(
+        frozen.initial_state("retained").unwrap().state().value(),
+        &true
+    );
+    assert_eq!(
+        baseline.initial_state("retained").unwrap().state().value(),
+        &false
+    );
     assert!(
         weak.upgrade().is_some(),
         "frozen first-submit still owns the old snapshot"

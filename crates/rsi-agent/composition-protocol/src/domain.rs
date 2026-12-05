@@ -580,7 +580,7 @@ impl Default for DomainCatalog {
 #[derive(Clone, Debug)]
 pub struct DomainBaseline {
     catalog: DomainCatalog,
-    commit: Option<DomainStateCommit>,
+    commit: Option<Arc<DomainStateCommit>>,
     retained: BTreeMap<String, Arc<dyn DomainRetention>>,
     sources: Vec<Arc<dyn DomainRetention>>,
 }
@@ -598,7 +598,7 @@ impl DomainBaseline {
     /// # Errors
     /// Rejects a baseline that cannot satisfy the canonical complete-request bounds.
     pub fn new(catalog: DomainCatalog) -> Result<Self> {
-        let commit = baseline_commit(catalog.baseline().to_vec())?;
+        let commit = baseline_commit(catalog.baseline().to_vec())?.map(Arc::new);
         Ok(Self {
             catalog,
             commit,
@@ -629,7 +629,7 @@ impl DomainBaseline {
             }
         }
         catalog.validate_complete_states(states.values().copied())?;
-        let commit = baseline_commit(states.into_values().cloned().collect())?;
+        let commit = baseline_commit(states.into_values().cloned().collect())?.map(Arc::new);
         Ok(Self {
             catalog,
             commit,
@@ -684,7 +684,10 @@ impl DomainBaseline {
                 self.retained.remove(id);
             }
         }
-        self.commit = next;
+        match (next, self.commit.as_mut().and_then(Arc::get_mut)) {
+            (Some(next), Some(current)) => *current = next,
+            (next, _) => self.commit = next.map(Arc::new),
+        }
         Ok(())
     }
 
@@ -775,7 +778,7 @@ impl DomainBaseline {
         }
         let next = baseline_commit(snapshots)?;
         let mut candidate = self.clone();
-        candidate.commit = next;
+        candidate.commit = next.map(Arc::new);
         for snapshot in inherited {
             if self
                 .catalog
@@ -793,13 +796,13 @@ impl DomainBaseline {
     }
 
     /// Returns the canonical initial-state request, or none for the empty set.
-    pub const fn commit(&self) -> Option<&DomainStateCommit> {
-        self.commit.as_ref()
+    pub fn commit(&self) -> Option<&DomainStateCommit> {
+        self.commit.as_deref()
     }
 
     /// Returns the baseline content identity; sixty-four zeroes denote the empty set.
     pub fn digest(&self) -> &str {
-        self.commit.as_ref().map_or(
+        self.commit().map_or(
             "0000000000000000000000000000000000000000000000000000000000000000",
             DomainStateCommit::request_sha256,
         )

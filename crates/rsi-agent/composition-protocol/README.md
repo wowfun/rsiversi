@@ -256,8 +256,9 @@ the Header, pin and complete baseline together. Its digest distinguishes frozen
 initial states during first-submission retries. A lease-owning Session adapter
 may freeze an admission while retaining the draft for failed-submission retries;
 it serializes freezing, initial-state changes and first publication under one
-draft mutation admission. Freezing preserves the complete baseline and exact
-generation. An initial-state batch is validated as a whole and either replaces
+draft mutation admission. A frozen admission shares the immutable domain commit
+with the draft and keeps its generation and resources alive. A later edit leaves
+the frozen values intact. An initial-state batch is validated as a whole and either replaces
 all requested domains or leaves the draft intact. An empty update or fork overlay
 preserves the frozen domain commit and its owners. The initial publication includes
 the selected digest even for an empty Domain set. A draft command receipt hashes
