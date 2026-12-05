@@ -47,6 +47,11 @@ async fn a_paired_creator_can_choose_the_initial_preset_but_only_the_host_can_ch
     submit_text(guest.clone(), "accepted", "queued")
         .await
         .unwrap();
+    assert!(Arc::ptr_eq(
+        &guest.header().await.unwrap(),
+        &selected.header
+    ));
+    assert_eq!(fixture.store.header(&id).await.unwrap(), *selected.header);
     let cut = fixture.store.read_watermarks(&id).await.unwrap();
     assert_eq!(cut.durable_fact_seq, 0);
     assert!(matches!(

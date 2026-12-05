@@ -245,8 +245,9 @@ and accepted message identities remain available for receipt lookup and
 lineage after a change of composition.
 Submission defers execution dependencies
 until the selected operation requires them; fresh publication serializes the
-one transition from draft to durable attachment. Each fresh publication freezes
-that retained payload, including its baseline digest, under the same admission.
+one transition from draft to durable attachment. Input preparation uses the Header
+of the draft being frozen. Publication freezes its retained payload, including
+its baseline digest, under the same admission.
 With Navigation mounted, opening a new workspace conversation saves its Header
 and enrolls it in the chosen registration during Host-owned preparation. An
 exact-ID private draft enrolls when published. A manual fork inherits

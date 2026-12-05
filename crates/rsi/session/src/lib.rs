@@ -2269,7 +2269,6 @@ impl SessionHandle for LocalSessionHandle {
                 "non-waking input cannot select new-Turn options".into(),
             ));
         }
-        let header = self.header_snapshot().await?;
         if request.reasoning_effort.is_some() && request.model.is_none() {
             return Err(SessionError::Invalid(
                 "effort override requires an explicit model".into(),
@@ -2312,10 +2311,8 @@ impl SessionHandle for LocalSessionHandle {
             }
             return result;
         }
-        if !matches!(*state, HandleState::Fresh(_)) {
-            return Err(SessionError::NotFound("draft lease".into()));
-        }
-        let (message, execution, _publications) = self.prepare_message(request, &header).await?;
+        let header = state.header()?;
+        let (message, execution, _publications) = self.prepare_message(request, header).await?;
         // Directory recovery may have published the otherwise blank child during preparation.
         if header.is_redirected() {
             self.reconcile_fresh_submission(&mut state, false).await?;
