@@ -141,7 +141,7 @@ pub(super) struct Markdown {
     partial: bool,
 }
 impl Markdown {
-    pub(super) fn record(&mut self, record: &Value) -> Result<String> {
+    pub(super) fn record(&mut self, mut record: Value) -> Result<String> {
         let role = record["role"].as_str().unwrap_or("evidence");
         let heading = || {
             format!(
@@ -194,11 +194,30 @@ impl Markdown {
         }
         let mut out = format!("\n{}", heading());
         self.block = None;
-        if let Some(text) = record["text"].as_str() {
+        if role == "user" && (record["text"].is_string() || record["source"]["type"] == "human") {
+            let fields = record.as_object_mut().expect("projected user row");
+            if let Some(Value::String(text)) = fields.remove("text") {
+                quote_input(&mut out, &text);
+            }
+            if let Some(Value::Array(parts)) = fields.remove("content") {
+                for part in parts {
+                    if part["type"] == "text"
+                        && let Some(text) = part["text"].as_str()
+                    {
+                        quote_input(&mut out, text);
+                    } else {
+                        out.push_str(&render_value(&part, false)?);
+                    }
+                }
+            }
+            out.push_str("<details><summary>Source</summary>\n\n");
+            out.push_str(&render_value(&record, false)?);
+            out.push_str("</details>\n\n");
+        } else if let Some(text) = record["text"].as_str() {
             out.push_str(text);
             out.push_str("\n\n");
         } else {
-            out.push_str(&render_value(record, false)?);
+            out.push_str(&render_value(&record, false)?);
         }
         Ok(out)
     }
@@ -209,4 +228,16 @@ impl Markdown {
             "\n"
         }
     }
+}
+
+fn quote_input(out: &mut String, text: &str) {
+    for line in text.split('\n') {
+        out.push('>');
+        if !line.is_empty() {
+            out.push(' ');
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out.push('\n');
 }

@@ -26,6 +26,8 @@ order selected for entry. Each user row identifies that Fact and its zero-based
 `input_index`. An unchanged or replaced input also retains its original
 `claim` coordinate. Authored content has a `content_offset` within the
 preparation Fact. Repeated entries and empty user messages are preserved.
+Markdown quotes human input text in message order. Attachments and the source
+coordinates stay with the same row. JSON retains the structured content blocks.
 Unentered claims, rejected input and developer guidance produce no user rows.
 The exporter retains at most one page of recent claim bodies and rereads an
 older referenced Fact within the same immutable interval and Turn. It keeps

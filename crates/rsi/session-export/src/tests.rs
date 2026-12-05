@@ -10,6 +10,27 @@ use rsi_session_protocol::Result;
 mod seams;
 
 #[test]
+fn markdown_quotes_human_text_in_order_and_preserves_attachment_and_source() {
+    let row = json!({
+        "role":"user","source":{"type":"human","message_id":"message-7"},
+        "session_id":"source","seq":"7","input_index":1,"claim":{"fact_seq":3,"ordinal":0},
+        "content":[{"type":"text","text":"first \"line\"\n\nsecond"},
+            {"type":"file","file":{"name":"résumé.txt"}},{"type":"text","text":"last part"}]
+    });
+    let markdown = projection::Markdown::default().record(row).unwrap();
+    let (quoted, following) = markdown.split_once("résumé.txt").unwrap();
+    assert!(quoted.contains("> first \"line\"\n>\n> second\n"));
+    assert!(following.contains("> last part\n"));
+    assert!(following.contains("message-7") && following.contains("\"input_index\": 1"));
+    assert!(following.contains("\"fact_seq\": 3") && following.contains("\"ordinal\": 0"));
+    assert_eq!(markdown.matches("first").count(), 1);
+    let empty = projection::Markdown::default()
+        .record(json!({"role":"user","text":"","seq":"2","input_index":0}))
+        .unwrap();
+    assert!(empty.contains("\n>\n\n") && empty.contains("\"input_index\": 0"));
+}
+
+#[test]
 fn diagnostic_render_credit_covers_backtick_fences_and_selected_format() {
     let value = json!({"text":"`".repeat(64 * 1024)});
     let pretty = serde_json::to_string_pretty(&value).unwrap();
@@ -1229,7 +1250,7 @@ fn program_tool_exports_preserve_exact_origin_and_internal_evidence() {
     );
     assert_eq!(record["arguments"]["path"], "evidence.txt");
     assert_eq!(record["program_role"], "callable");
-    let markdown = projection::Markdown::default().record(&record).unwrap();
+    let markdown = projection::Markdown::default().record(record).unwrap();
     assert!(markdown.contains("coordinator") && markdown.contains("evidence.txt"));
     let restored: SessionFact =
         serde_json::from_value(serde_json::to_value(&fact).unwrap()).unwrap();
@@ -1444,7 +1465,9 @@ async fn workflow_completion_notice_is_visible_in_transcript_and_markdown() {
     let document: Value = serde_json::from_str(&text).unwrap();
     let record = &document["messages"][0];
     assert_eq!(record["source"], serde_json::to_value(source).unwrap());
-    let markdown = projection::Markdown::default().record(record).unwrap();
+    let markdown = projection::Markdown::default()
+        .record(record.clone())
+        .unwrap();
     assert!(markdown.contains("Workflow completed") && markdown.contains("workflow"));
 }
 

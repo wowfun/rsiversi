@@ -250,7 +250,7 @@ fn document(cut: Arc<Cut>, options: ExportOptions) -> TextStream {
                             let record = record?;
                             if json_format && !first { yield ",\n".into(); }
                             first = false;
-                            yield if json_format { serde_json::to_string(&record).map_err(encoding)? } else { markdown.record(&record)? };
+                            yield if json_format { serde_json::to_string(&record).map_err(encoding)? } else { markdown.record(record)? };
                         }
                         if !json_format { yield markdown.finish().into(); }
                     }
