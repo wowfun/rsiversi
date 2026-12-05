@@ -618,6 +618,47 @@ fn a_child_summary_consumes_parent_usage_until_new_conversation_usage_arrives() 
 }
 
 #[test]
+fn only_retained_provider_failures_contribute_partial_text() {
+    use rsi_ai_protocol::{AiError, DispatchStatus, ErrorKind, ErrorPhase};
+
+    let mut state = cursor();
+    let mut history = Vec::new();
+    append(&mut state, &mut history, vec![accepted("current", "task")]);
+    for (text, retain) in [("retry-fragment", false), ("last-fragment", true)] {
+        let mut bodies = model_bodies(
+            "current",
+            text,
+            ModelPurpose::Conversation,
+            text,
+            None,
+            FinishReason::Stop,
+        );
+        let Some(SessionFactBody::ModelAttemptSettled { attempt, .. }) = bodies.last_mut() else {
+            panic!("expected settlement")
+        };
+        let mut events = attempt.events().collect::<Result<Vec<_>, _>>().unwrap();
+        events.last_mut().unwrap().1 = LanguageEvent::Failed {
+            error: AiError::new(
+                ErrorKind::Server,
+                ErrorPhase::Stream,
+                DispatchStatus::Dispatched,
+                "connection lost",
+            )
+            .unwrap(),
+            replay: None,
+        };
+        *attempt =
+            rsi_agent_session_protocol::ModelAttemptLog::from_events(events, retain).unwrap();
+        append(&mut state, &mut history, bodies);
+    }
+    let projected = wire(&mut state);
+    assert!(projected.contains("last-fragment"));
+    assert!(!projected.contains("retry-fragment"));
+    assert_eq!(projected.matches("Interrupted model attempt").count(), 1);
+    assert!(state.checkpoint().is_ok());
+}
+
+#[test]
 fn replay_rejects_a_model_event_with_a_purpose_differing_from_its_intent() {
     let mut bodies = vec![accepted("current", "task")];
     bodies.extend(model_bodies(

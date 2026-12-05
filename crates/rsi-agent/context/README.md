@@ -92,7 +92,10 @@ Ordinary contributed inputs retain their existing history semantics.
 The bounded guidance participates in context accounting, compaction requests and
 checkpoints, so recovery cannot retain an exited Plan's old instructions.
 
-Language history is projected from atomic `ModelAttemptSettled` evidence.
+The fold retains each pending model intent's binding until settlement. It
+matches the owning Turn and purpose once. The fold skips assembly for
+ineligible summaries and provider failures whose partial output will be
+discarded. It assembles other complete attempts within their settlement Fact.
 Final failed, cancelled and max-token attempts contribute their safe text and
 reasoning with an explicit interruption marker; incomplete calls never enter
 Tool authority or replay state. Intermediate retry failures remain diagnostic.
@@ -166,7 +169,7 @@ parallel sibling may still settle when an earlier sibling has no outcome; after
 termination its missing predecessor receives the ordinary unknown-outcome view.
 Message capacity rejection cannot register a batch or settle a call without its
 message. An error after Fact workspace admission invalidates the cursor for
-further use: mutable projection, semantic state and assemblers are dropped,
+further use: mutable projection, semantic state and pending intents are dropped,
 temporary credit is released, and only the immutable Header remains charged.
 Sequence and prefix-digest metadata retain the last successful prefix for diagnostics.
 During replay the child Session and its Turn compaction source consume the
@@ -361,8 +364,8 @@ current cursor intact and permits rebuilding from canonical Facts.
 
 The default provider encodes an exact Fact prefix as a versioned JSON projection.
 It measures the borrowed projection to reserve its encoded size, then serializes
-directly into that allocation. A claim-filtered sequence hole or active
-assembler prevents checkpointing. The projection retains entered nonterminal
+directly into that allocation. A claim-filtered sequence hole or pending
+model intent prevents checkpointing. The projection retains entered nonterminal
 turns and their lifecycle state. Restore checks the schema, header, limits and
 semantic positions, then reconstructs message accounting. The Store separately
 records the Fact-prefix identity used by the executor. A well-formed edit to
@@ -435,9 +438,9 @@ Profile patch can replace `rsi-context-budget` configuration with a positive
 second simultaneous pool.
 
 Admission precedes retained-state growth and deep projection copies. Semantic
-state, immutable headers, schemas and request options use canonical encoded
-weight; assembler content uses an incrementally maintained conservative encoded
-weight. Buffer credit follows retained allocation capacity through clone, slice,
+state, immutable headers, pending model bindings, schemas and request options
+use canonical encoded weight. Fact workspace admission covers temporary model
+assembly during settlement. Buffer credit follows retained allocation capacity through clone, slice,
 prepared-call and Store worker ownership. `ModelContext` exposes its messages by
 immutable borrow: projected storage cannot be moved out separately from its
 credit. A caller making an explicit deep copy admits that copy independently.
@@ -496,22 +499,20 @@ operations. A smaller per-Session quota would reject additional legal workloads;
 it cannot establish an allocation bound for the current encoded-weight policy.
 
 Accounting reuses the immutable Fact's construction-proven encoded length and
-caches immutable Header, assembler bindings and per-Turn metadata.
+caches immutable Header, pending model bindings and per-Turn metadata.
 Restoring a semantic checkpoint validates its builder binding and recomputes all
 retained message and Turn accounting; it skips the per-Fact ingestion admissions. A newly enabled semantic state
 is accounted before the cursor is returned.
 Ordinary ingestion refreshes only the changed Turn. Batch metadata caches each
 encoded entry and remeasures only batches mutably accessed since the last charge;
 adding a batch does not rescan prior batches. Restore and compaction rebuild that
-derived cache from their complete replacement. Streaming deltas reuse unchanged
-batch/instruction weights and maximum-width source sequences.
+derived cache from their complete replacement.
 Instruction replacement refreshes only the current Turn and earlier Turns whose
 protected instruction coordinates changed; it does not reserialize unrelated
 Tool batches. Installed summaries rebuild bounded metadata. Six
 encoded Turn identity weights cover owned index keys. A qualified key's weight
 is the two validated ASCII identifier lengths plus its fixed JSON framing.
-Semantic fragments and batches use measured canonical weights. Accumulated assembler text and
-unchanged metadata are never reserialized for each delta.
+Semantic fragments and batches use measured canonical weights.
 
 Fact ingestion carries an explicit accounting impact: changed Turns, global usage,
 or a complete replacement after a summary is actually installed. Conversation

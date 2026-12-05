@@ -965,9 +965,9 @@ mod tests {
             reason: FinishReason::ToolCalls,
             replay: None,
         });
-        fold.assemblers.insert(
+        fold.pending_models.insert(
             effect.clone(),
-            crate::ActiveAssembler {
+            crate::PendingModel {
                 binding_bytes: crate::budget::weight(&(
                     &effect,
                     rsi_agent_session_protocol::ModelPurpose::Conversation,
@@ -979,7 +979,6 @@ mod tests {
                 model: ModelRef::new("test", "model").unwrap(),
                 eligible_summary: false,
                 purpose: rsi_agent_session_protocol::ModelPurpose::Conversation,
-                assembler: rsi_ai_protocol::LanguageAssembler::new(),
             },
         );
         let body = SessionFactBody::ModelAttemptSettled {
@@ -996,7 +995,6 @@ mod tests {
             fold.apply_body(&rsi_agent_session_protocol::SessionFact::new(1, 1, body).unwrap()),
             Err(ContextError::TooLarge)
         );
-        assert!(!fold.checkpointable_prefix);
         let turn = fold.turn_mut(&turn).unwrap();
         assert!(turn.batches.is_empty());
         validate(&turn.batches, &turn.messages).unwrap();

@@ -182,9 +182,6 @@ fn language_stream_assembles_interleaved_reasoning_text_and_tool_arguments() {
 
     for event in events {
         assembler.push(&event).expect("valid event");
-        assert!(
-            assembler.retained_encoded_weight() >= serde_json::to_vec(&assembler).unwrap().len()
-        );
     }
 
     assert_eq!(
@@ -355,9 +352,6 @@ fn provider_failure_is_terminal_and_exposes_validated_partial_output() {
         },
     ] {
         assembler.push(&event).expect("valid event");
-        assert!(
-            assembler.retained_encoded_weight() >= serde_json::to_vec(&assembler).unwrap().len()
-        );
     }
 
     let LanguageAssemblyError::Provider { error, partial } =
@@ -403,8 +397,8 @@ fn assembler_after_failure_error() -> rsi_ai_protocol::StreamError {
 }
 
 #[test]
-#[ignore = "report-only streamed assembler accounting cost; no timing threshold"]
-fn report_streamed_assembler_accounting() {
+#[ignore = "report-only streamed text assembly cost; no timing threshold"]
+fn report_streamed_assembler() {
     for count in [512, 2048, 8192] {
         let mut assembler = LanguageAssembler::new();
         assembler
@@ -420,8 +414,8 @@ fn report_streamed_assembler_accounting() {
         let started = std::time::Instant::now();
         for _ in 0..count {
             assembler.push(&event).unwrap();
-            std::hint::black_box(assembler.retained_encoded_weight());
         }
+        std::hint::black_box(&assembler);
         eprintln!(
             "assembler events={count} retained_bytes={} elapsed_us={}",
             count * 128,
@@ -431,7 +425,7 @@ fn report_streamed_assembler_accounting() {
 }
 
 #[test]
-fn assembler_weight_covers_escaped_strings_metadata_and_replay() {
+fn assembler_preserves_escaped_text_metadata_and_replay() {
     let mut assembler = LanguageAssembler::new();
     for event in [
         LanguageEvent::ContentStarted {
@@ -470,15 +464,21 @@ fn assembler_weight_covers_escaped_strings_metadata_and_replay() {
         },
     ] {
         assembler.push(&event).unwrap();
-        assert!(
-            assembler.retained_encoded_weight() >= serde_json::to_vec(&assembler).unwrap().len()
-        );
     }
-    assert!(assembler.finish().is_ok());
+    let output = assembler.finish().unwrap();
+    assert_eq!(
+        output.content,
+        [ContentBlock::Text {
+            text: "\u{0000}\n\"\\中文".repeat(1024)
+        }]
+    );
+    assert_eq!(output.warnings[0].message, "\n\"\\".repeat(256));
+    assert_eq!(output.sources[0].title, Some("中文".repeat(256)));
+    assert_eq!(output.replay.unwrap().value()["data"], "\"\\".repeat(1024));
 }
 
 #[test]
-fn assembler_weight_covers_maximum_metadata_arrays_and_counter_widths() {
+fn assembler_preserves_maximum_metadata_counts_and_usage() {
     let mut assembler = LanguageAssembler::new();
     for index in 0..rsi_ai_protocol::MAX_SOURCES {
         assembler
@@ -501,16 +501,22 @@ fn assembler_weight_covers_maximum_metadata_arrays_and_counter_widths() {
             })
             .unwrap();
     }
+    let usage = TokenUsage::new(u64::MAX, 0, Some(u64::MAX), None, Some(0)).unwrap();
+    assembler.push(&LanguageEvent::Usage { usage }).unwrap();
     assembler
-        .push(&LanguageEvent::Usage {
-            usage: TokenUsage::new(u64::MAX, 0, Some(u64::MAX), None, Some(0)).unwrap(),
+        .push(&LanguageEvent::Finished {
+            reason: FinishReason::Cancelled,
+            replay: None,
         })
         .unwrap();
-    assert!(assembler.retained_encoded_weight() >= serde_json::to_vec(&assembler).unwrap().len());
+    let output = assembler.finish().unwrap();
+    assert_eq!(output.sources.len(), rsi_ai_protocol::MAX_SOURCES);
+    assert_eq!(output.warnings.len(), rsi_ai_protocol::MAX_WARNINGS);
+    assert_eq!(output.usage, Some(usage));
 }
 
 #[test]
-fn maximum_escaped_provider_failure_is_included_in_retained_weight() {
+fn assembler_preserves_maximum_escaped_provider_failure() {
     let mut assembler = LanguageAssembler::new();
     let summary = "\"".repeat(rsi_ai_protocol::MAX_ERROR_SUMMARY_BYTES);
     assembler
@@ -525,7 +531,6 @@ fn maximum_escaped_provider_failure_is_included_in_retained_weight() {
             replay: None,
         })
         .unwrap();
-    assert!(assembler.retained_encoded_weight() >= serde_json::to_vec(&assembler).unwrap().len());
     let LanguageAssemblyError::Provider { error, .. } = assembler.finish().unwrap_err() else {
         panic!("provider failure expected")
     };

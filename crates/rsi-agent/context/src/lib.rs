@@ -162,7 +162,7 @@ struct ContextFold {
     turns: VecDeque<ProjectedTurn>,
     base_ordinal: usize,
     turn_index: BTreeMap<TurnKey, usize>,
-    assemblers: BTreeMap<EffectId, ActiveAssembler>,
+    pending_models: BTreeMap<EffectId, PendingModel>,
     retained_messages: usize,
     retained_message_bytes: usize,
     ingesting_source: Option<rsi_agent_session_protocol::SessionId>,
@@ -186,13 +186,12 @@ struct ProjectedTurn {
 }
 
 #[derive(Debug)]
-struct ActiveAssembler {
+struct PendingModel {
     binding_bytes: usize,
     purpose: rsi_agent_session_protocol::ModelPurpose,
     eligible_summary: bool,
     model: rsi_ai_protocol::ModelRef,
     turn_id: Option<TurnId>,
-    assembler: LanguageAssembler,
 }
 
 #[derive(Debug, Deserialize)]
@@ -367,7 +366,7 @@ impl ContextFold {
             turns: VecDeque::new(),
             base_ordinal: 0,
             turn_index: BTreeMap::new(),
-            assemblers: BTreeMap::new(),
+            pending_models: BTreeMap::new(),
             retained_messages: 0,
             retained_message_bytes: 0,
             ingesting_source: None,
@@ -403,10 +402,9 @@ impl ContextFold {
             .and_then(|n| n.checked_add(self.step_prompt_bytes))
             .and_then(|n| n.checked_add(self.retained_message_bytes))
             .ok_or(ContextError::Capacity)?;
-        for assembler in self.assemblers.values() {
+        for pending in self.pending_models.values() {
             size = size
-                .checked_add(assembler.binding_bytes)
-                .and_then(|n| n.checked_add(assembler.assembler.retained_encoded_weight()))
+                .checked_add(pending.binding_bytes)
                 .ok_or(ContextError::Capacity)?;
         }
         Ok(size)
@@ -562,7 +560,7 @@ impl ContextFold {
             self.checkpointable_prefix = false;
             self.turns.clear();
             self.turn_index.clear();
-            self.assemblers.clear();
+            self.pending_models.clear();
             self.semantic = None;
             self.seed_source = None;
             self.system_message = None;
@@ -607,13 +605,13 @@ impl ContextFold {
         hex::encode(self.fact_prefix_digest)
     }
 
-    /// Encodes a versioned checkpoint for an exact prefix without an active assembler.
+    /// Encodes a versioned checkpoint for an exact prefix without a pending model intent.
     pub fn checkpoint_bytes(&self) -> Result<rsi_api_protocol::RetainedBytes> {
         self.ensure_usable()?;
         let retention_limits = self.retention_limits;
-        if self.through_seq == 0 || !self.checkpointable_prefix || !self.assemblers.is_empty() {
+        if self.through_seq == 0 || !self.checkpointable_prefix || !self.pending_models.is_empty() {
             return Err(ContextError::Invalid(
-                "checkpoint requires a nonempty exact prefix without an active assembler".into(),
+                "checkpoint requires a nonempty exact prefix without a pending model intent".into(),
             ));
         }
         let header_fingerprint = self
@@ -942,7 +940,7 @@ impl ContextFold {
                 "fork seed must cover the complete inherited interval through parent Fact {terminal_seq}"
             )));
         }
-        if !self.assemblers.is_empty() || self.turns.iter().any(|turn| !turn.terminal) {
+        if !self.pending_models.is_empty() || self.turns.iter().any(|turn| !turn.terminal) {
             return Err(ContextError::Invalid(
                 "fork seed must contain only balanced completed turns".into(),
             ));
@@ -1073,16 +1071,6 @@ impl ContextFold {
     }
 
     fn apply_body(&mut self, fact: &SessionFact) -> Result<()> {
-        let result = self.apply_body_inner(fact);
-        if result.is_err() {
-            // A failed assembler or ingestion may have consumed transient state.
-            // It must never be cached as the preceding exact Fact prefix.
-            self.checkpointable_prefix = false;
-        }
-        result
-    }
-
-    fn apply_body_inner(&mut self, fact: &SessionFact) -> Result<()> {
         let body = fact.body();
         let seq = fact.seq();
         if matches!(
@@ -1092,7 +1080,8 @@ impl ContextFold {
                 | SessionFactBody::ImageRequested { .. }
         ) {
             // Prompt admission can proceed only after an idle command has released its claim.
-            self.assemblers.retain(|_, active| active.turn_id.is_some());
+            self.pending_models
+                .retain(|_, active| active.turn_id.is_some());
         }
         match body {
             SessionFactBody::StepPrepared {
@@ -1169,7 +1158,7 @@ impl ContextFold {
                 // A terminal Turn cannot emit more events. Unfinished effects
                 // remain visible as raw Facts but cannot poison the next cursor
                 // boundary or install an uncompleted internal summary.
-                self.assemblers
+                self.pending_models
                     .retain(|_, active| active.turn_id.as_ref() != Some(turn_id));
             }
             SessionFactBody::PluginContextCompacted {
@@ -1229,16 +1218,15 @@ impl ContextFold {
             self.sync_pruning_latch_at_durable_boundary(&model)?;
         }
         if self
-            .assemblers
+            .pending_models
             .insert(
                 effect_id.clone(),
-                ActiveAssembler {
+                PendingModel {
                     binding_bytes: budget::weight(&(effect_id, &purpose, &model, turn_id))?,
                     purpose,
                     eligible_summary,
                     model,
                     turn_id: turn_id.cloned(),
-                    assembler: LanguageAssembler::new(),
                 },
             )
             .is_some()
@@ -1258,7 +1246,8 @@ impl ContextFold {
     ) -> Result<()> {
         match event {
             rsi_agent_session_protocol::ManualCompactionEvent::Prepared(prepared) => {
-                self.assemblers.retain(|_, active| active.turn_id.is_some());
+                self.pending_models
+                    .retain(|_, active| active.turn_id.is_some());
                 self.start_model(
                     None,
                     effect_id,
@@ -1291,63 +1280,33 @@ impl ContextFold {
         seq: u64,
         attempt: &rsi_agent_session_protocol::ModelAttemptLog,
     ) -> Result<()> {
-        for item in attempt.events() {
-            let (_, event) = item.map_err(|error| ContextError::Invalid(error.to_string()))?;
-            self.apply_model_event(
-                turn_id,
-                effect_id,
-                &event,
-                purpose,
-                seq,
-                attempt.retain_context(),
-            )?;
-        }
-        Ok(())
-    }
-
-    fn apply_model_event(
-        &mut self,
-        turn_id: Option<&TurnId>,
-        effect_id: &EffectId,
-        event: &rsi_ai_protocol::LanguageEvent,
-        purpose: rsi_agent_session_protocol::ModelEventPurpose,
-        seq: u64,
-        retain_partial: bool,
-    ) -> Result<()> {
-        let terminal = matches!(
-            event,
-            rsi_ai_protocol::LanguageEvent::Finished { .. }
-                | rsi_ai_protocol::LanguageEvent::Failed { .. }
-        );
-        let active = self
-            .assemblers
-            .get_mut(effect_id)
-            .ok_or_else(|| ContextError::Invalid("model event has no matching intent".into()))?;
+        let active = self.pending_models.remove(effect_id).ok_or_else(|| {
+            ContextError::Invalid("model settlement has no matching intent".into())
+        })?;
         if active.turn_id.as_ref() != turn_id || active.purpose.event_purpose() != purpose {
             return Err(ContextError::Invalid(
-                "model event changed its owning turn".into(),
+                "model settlement changed its owning turn or purpose".into(),
             ));
         }
-        active
-            .assembler
-            .push(event)
-            .map_err(|error| ContextError::Invalid(error.to_string()))?;
-        if !terminal {
+        let conversation = purpose == rsi_agent_session_protocol::ModelEventPurpose::Conversation;
+        let partial_owner = turn_id.filter(|_| conversation && attempt.retain_context());
+        if (!conversation && !active.eligible_summary)
+            || (partial_owner.is_none()
+                && matches!(
+                    attempt.terminal(),
+                    rsi_ai_protocol::LanguageEvent::Failed { .. }
+                ))
+        {
             return Ok(());
         }
-
-        let active = self
-            .assemblers
-            .remove(effect_id)
-            .expect("assembler was observed above");
-        let partial_owner = turn_id.filter(|_| {
-            retain_partial
-                && matches!(
-                    active.purpose,
-                    rsi_agent_session_protocol::ModelPurpose::Conversation
-                )
-        });
-        match active.assembler.finish() {
+        let mut assembler = LanguageAssembler::new();
+        for item in attempt.events() {
+            let (_, event) = item.map_err(|error| ContextError::Invalid(error.to_string()))?;
+            assembler
+                .push(&event)
+                .map_err(|error| ContextError::Invalid(error.to_string()))?;
+        }
+        match assembler.finish() {
             Ok(output) => {
                 if output.finish_reason == rsi_ai_protocol::FinishReason::Cancelled {
                     self.observe_conversation_usage(
@@ -1362,19 +1321,8 @@ impl ContextFold {
                     return Ok(());
                 }
 
-                let internal = matches!(
-                    active.purpose,
-                    rsi_agent_session_protocol::ModelPurpose::ContextCompaction(_)
-                );
-                self.finish_semantic(
-                    effect_id,
-                    &active.purpose,
-                    active.eligible_summary,
-                    active.model,
-                    seq,
-                    &output,
-                )?;
-                if internal {
+                self.finish_semantic(effect_id, &active.purpose, active.model, seq, &output)?;
+                if !conversation {
                     return Ok(());
                 }
                 let turn_id = turn_id.expect("conversation model effects are turn-owned");
@@ -2162,6 +2110,7 @@ mod checkpoint_encoding_tests {
         let mut fold = settlement_history();
         let turn_id = TurnId::new("history-127").unwrap();
         let effect_id = EffectId::new("conversation").unwrap();
+        let before_intent = fold.retained_weight().unwrap();
         accounting_fact(
             &mut fold,
             SessionFactBody::ModelIntent {
@@ -2188,6 +2137,10 @@ mod checkpoint_encoding_tests {
                     request_sha256: "a".repeat(64),
                 },
             },
+        );
+        assert_eq!(
+            fold.retained_weight().unwrap() - before_intent,
+            fold.pending_models[&effect_id].binding_bytes
         );
         fold.metadata_recounts.set(0);
         accounting_fact(

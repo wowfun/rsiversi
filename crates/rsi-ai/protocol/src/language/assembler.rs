@@ -3,7 +3,7 @@ use serde::Serialize;
 use super::{
     AiError, ContentBlock, ContentDelta, ContentStart, FinishReason, LanguageAssemblyError,
     LanguageEvent, LanguageOutput, LanguagePartialOutput, LanguageStreamValidator,
-    ProviderExtension, Source, StreamError, TokenUsage, ToolCall, Warning, validation,
+    ProviderExtension, Source, StreamError, TokenUsage, ToolCall, Warning,
 };
 
 /// Collects output after applying the shared stream grammar.
@@ -14,8 +14,6 @@ pub struct LanguageAssembler {
     #[serde(skip)]
     grammar: LanguageStreamValidator,
     content: Vec<ContentBlock>,
-    #[serde(skip)]
-    encoded_payload_bytes: usize,
     usage: Option<TokenUsage>,
     replay: Option<ProviderExtension>,
     failure: Option<AiError>,
@@ -24,21 +22,11 @@ pub struct LanguageAssembler {
 }
 
 impl LanguageAssembler {
-    /// Conservative encoded weight maintained at ingestion without rescanning
-    /// accumulated strings. Fixed overhead bounds field names and counters.
-    pub fn retained_encoded_weight(&self) -> usize {
-        1024 + self.encoded_payload_bytes
-            + self.content.len() * 256
-            + self.sources.len()
-            + self.warnings.len()
-    }
-
     #[must_use]
     pub const fn new() -> Self {
         Self {
             grammar: LanguageStreamValidator::new(),
             content: Vec::new(),
-            encoded_payload_bytes: 0,
             usage: None,
             replay: None,
             failure: None,
@@ -60,15 +48,12 @@ impl LanguageAssembler {
                     ContentStart::Reasoning => ContentBlock::Reasoning {
                         text: String::new(),
                     },
-                    ContentStart::ToolCall { id, name, kind } => {
-                        self.count_encoded(&(id, name))?;
-                        ContentBlock::ToolCall(ToolCall {
-                            id: id.clone(),
-                            name: name.clone(),
-                            arguments: String::new(),
-                            kind: *kind,
-                        })
-                    }
+                    ContentStart::ToolCall { id, name, kind } => ContentBlock::ToolCall(ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: String::new(),
+                        kind: *kind,
+                    }),
                 };
                 self.content.push(block);
             }
@@ -76,7 +61,6 @@ impl LanguageAssembler {
                 let (ContentDelta::Text(value)
                 | ContentDelta::Reasoning(value)
                 | ContentDelta::ToolArguments(value)) = delta;
-                self.count_encoded(value)?;
                 // The grammar established this index and its matching content kind.
                 match &mut self.content
                     [usize::try_from(*index).expect("validated index fits usize")]
@@ -88,21 +72,11 @@ impl LanguageAssembler {
                 }
             }
             LanguageEvent::ContentFinished { .. } => {}
-            LanguageEvent::Source { source } => {
-                self.count_encoded(source)?;
-                self.sources.push(source.clone());
-            }
-            LanguageEvent::Warning { warning } => {
-                self.count_encoded(warning)?;
-                self.warnings.push(warning.clone());
-            }
+            LanguageEvent::Source { source } => self.sources.push(source.clone()),
+            LanguageEvent::Warning { warning } => self.warnings.push(warning.clone()),
             LanguageEvent::Usage { usage } => self.usage = Some(*usage),
-            LanguageEvent::Finished { replay, .. } => {
-                self.count_encoded(replay)?;
-                self.replay.clone_from(replay);
-            }
+            LanguageEvent::Finished { replay, .. } => self.replay.clone_from(replay),
             LanguageEvent::Failed { error, replay } => {
-                self.count_encoded(&(replay, error))?;
                 self.failure = Some(error.clone());
                 self.replay.clone_from(replay);
             }
@@ -149,15 +123,5 @@ impl LanguageAssembler {
             warnings: self.warnings,
             sources: self.sources,
         })
-    }
-
-    fn count_encoded<T: Serialize>(&mut self, value: &T) -> Result<(), StreamError> {
-        let bytes = validation::encoded_len(value)
-            .map_err(|error| StreamError::invalid("stream.encoding", error))?;
-        self.encoded_payload_bytes = self
-            .encoded_payload_bytes
-            .checked_add(bytes)
-            .ok_or_else(|| StreamError::invalid("stream.encoding", "encoded weight overflow"))?;
-        Ok(())
     }
 }

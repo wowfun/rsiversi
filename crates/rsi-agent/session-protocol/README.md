@@ -227,7 +227,7 @@ loses its checkpoint. Explicit Session edges survive the cut.
 `MAXIMUM_LIVE_TURNS` bounds concurrent nonterminal Turns in one Session. Kernel
 admission and durable timing projections share this cardinality limit.
 
-Live prefix transport appends canonical base64 pages at an exact raw byte offset.
+Live prefix transport appends binary pages at an exact raw byte offset.
 `ModelPrefixDecoder` retains immutable compact blocks and a grammar cursor, validating
 only newly appended events. Each revision ends at an event boundary and declares
 the complete event count; gaps, rewrites, malformed events and overflow fail closed.

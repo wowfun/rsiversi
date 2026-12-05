@@ -761,18 +761,18 @@ impl ContextFold {
         let mut credit = self
             .projection_credit(options.encoded_weight())
             .map_err(Failure::Compaction)?;
-        let has_region_assembler = self
-            .assemblers
+        let has_region_intent = self
+            .pending_models
             .values()
             .any(|active| active.purpose.is_region());
-        if !has_region_assembler && !self.assemblers.is_empty() {
+        if !has_region_intent && !self.pending_models.is_empty() {
             return Err(Failure::Compaction(invalid(
                 "cannot compact an unfinished interaction",
             )));
         }
         let limits =
             crate::emission_limits(self.retention_limits, &options).map_err(Failure::Request)?;
-        let pre_byte_compaction = !has_region_assembler
+        let pre_byte_compaction = !has_region_intent
             && ((crate::RawContextPressure {
                 messages: self.retained_messages,
                 bytes: self.retained_message_bytes,
@@ -910,13 +910,13 @@ impl ContextFold {
         let state = self.semantic();
         if force.is_none()
             && self
-                .assemblers
+                .pending_models
                 .values()
                 .any(|active| active.purpose.is_region())
         {
             return Ok(None);
         }
-        let unfinished = self.assemblers.values().any(|active| match &force {
+        let unfinished = self.pending_models.values().any(|active| match &force {
             Some(CompactionTrigger::Region { .. }) => {
                 !matches!(active.purpose, ModelPurpose::Conversation)
             }
@@ -1556,7 +1556,6 @@ impl ContextFold {
         &mut self,
         effect: &EffectId,
         purpose: &ModelPurpose,
-        eligible: bool,
         model: ModelRef,
         seq: u64,
         output: &LanguageOutput,
@@ -1564,10 +1563,6 @@ impl ContextFold {
         let ModelPurpose::ContextCompaction(plan) = purpose else {
             return self.observe_conversation_usage(purpose, model, seq, output.usage);
         };
-        // Inert summaries still consume their real provider events, never ordinary content.
-        if !eligible {
-            return Ok(());
-        }
         let Ok(text) = validate_summary_output(plan, output) else {
             return Ok(());
         };
