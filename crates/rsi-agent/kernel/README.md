@@ -133,7 +133,9 @@ authority even if it occurs in a provider response or the full sealed catalog.
 Projection captures admit at most 16 callers, each with a 30-second deadline
 including generation selection. Pending captures share a domain read and pure
 producer execution only for the same Session, Header, resident generation pin
-(or the same cold selection) and requested durable watermarks. Cold captures
+(or the same cold selection) and requested durable watermarks. The Kernel
+compares the selected immutable Headers directly. The published snapshot
+retains its canonical Header digest. Cold captures
 restore their committed generation from that shared Domain read. Resident captures
 also compare its selection identity: if a newer generation committed before resident
 installation was acknowledged, the read uses the code belonging to its durable cut.

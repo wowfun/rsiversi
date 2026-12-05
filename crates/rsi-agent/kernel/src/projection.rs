@@ -11,8 +11,7 @@ pub(super) const MAXIMUM_CAPTURES: usize = 16;
 type Capture = BoxFuture<'static, TurnResult<SessionProjectionSnapshot>>;
 pub(super) struct Flight {
     identity: Arc<()>,
-    session: SessionId,
-    header: String,
+    header: Arc<SessionHeader>,
     pin: Option<AgentCompositionPin>,
     fact_seq: u64,
     control_seq: u64,
@@ -192,9 +191,6 @@ impl AgentKernel {
         deadline: tokio::time::Instant,
     ) -> TurnResult<SessionProjectionSnapshot> {
         let (header, pin) = self.projection_selection(session).await?;
-        let fingerprint = header
-            .fingerprint()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let demand = self
             .inner
             .store
@@ -210,15 +206,15 @@ impl AgentKernel {
             let existing = entries
                 .iter()
                 .find(|entry| {
-                    entry.session == *session
-                        && entry.header == fingerprint
+                    entry.fact_seq == demand.durable_fact_seq
+                        && entry.control_seq == demand.durable_control_seq
+                        && entry.header.session_id() == session
                         && match (&entry.pin, &pin) {
                             (Some(left), Some(right)) => left.same_generation(right),
                             (None, None) => true,
                             _ => false,
                         }
-                        && entry.fact_seq == demand.durable_fact_seq
-                        && entry.control_seq == demand.durable_control_seq
+                        && entry.header == header
                 })
                 .and_then(|entry| entry.capture.upgrade());
             if let Some(capture) = existing {
@@ -236,7 +232,7 @@ impl AgentKernel {
                     identity: identity.clone(),
                 };
                 let kernel = self.clone();
-                let session_id = session.clone();
+                let capture_header = Arc::clone(&header);
                 let capture_pin = pin.clone();
                 let cancellation = self.inner.submission_admission.closed.child_token();
                 let cancel = cancellation.clone().drop_guard();
@@ -245,7 +241,7 @@ impl AgentKernel {
                     let result = tokio::select! {
                         biased;
                         () = cancellation.cancelled() => Err(TurnError::ShuttingDown),
-                        result = tokio::time::timeout_at(deadline, kernel.capture_projection(&session_id, header, capture_pin, demand.durable_fact_seq, demand.durable_control_seq, cancellation.clone())) => result.map_err(|_| capture_timeout()).and_then(std::convert::identity),
+                        result = tokio::time::timeout_at(deadline, kernel.capture_projection(capture_header, capture_pin, demand.durable_fact_seq, demand.durable_control_seq, cancellation.clone())) => result.map_err(|_| capture_timeout()).and_then(std::convert::identity),
                     };
                     // Remove before publishing Ready; outstanding waiters may retain Shared output.
                     drop(cleanup);
@@ -253,8 +249,7 @@ impl AgentKernel {
                 }.boxed().shared();
                 entries.push(Flight {
                     identity,
-                    session: session.clone(),
-                    header: fingerprint,
+                    header,
                     pin,
                     fact_seq: demand.durable_fact_seq,
                     control_seq: demand.durable_control_seq,
@@ -320,13 +315,13 @@ impl AgentKernel {
 
     async fn capture_projection(
         &self,
-        session_id: &SessionId,
         header: Arc<SessionHeader>,
         pin: Option<AgentCompositionPin>,
         minimum_fact_seq: u64,
         minimum_control_seq: u64,
         cancellation: CancellationToken,
     ) -> TurnResult<SessionProjectionSnapshot> {
+        let session_id = header.session_id();
         let page = observation::read_domain_states_bounded(&self.inner, session_id, None)
             .await
             .map_err(turn_store_error)?;

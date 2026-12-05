@@ -540,8 +540,10 @@ async fn pending_capture_capacity_and_drop_shutdown_release_callback_ownership()
     assert!(!fixture.projection.tokens.lock().unwrap()[0].is_cancelled());
     fixture.projection.release.add_permits(1);
     let mut first = None;
+    let header_digest = header(fixture.session_id.as_str()).fingerprint().unwrap();
     for task in tasks {
         let snapshot = task.await.unwrap().unwrap();
+        assert_eq!(snapshot.header_sha256(), header_digest);
         if let Some(first) = &first {
             assert_eq!(&snapshot, first);
         }
