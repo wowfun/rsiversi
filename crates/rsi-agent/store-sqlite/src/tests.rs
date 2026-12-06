@@ -3743,6 +3743,61 @@ async fn write_test_checkpoint(store: &SqliteStore, id: &SessionId, bytes: &[u8]
 
 #[tokio::test]
 #[cfg(any(unix, windows))]
+async fn live_index_reads_and_checkpoint_writes_use_the_session_row_for_retirement() {
+    use rsi_agent_session_protocol::{ModelEventPurpose, QueueSlotId};
+    static PROBES: AtomicI64 = AtomicI64::new(0);
+    fn record(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement
+                .sql()
+                .starts_with("SELECT EXISTS(SELECT 1 FROM session_tombstones")
+        {
+            PROBES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "indexed-live-reads").await;
+    store.validate_session(&id).await.unwrap();
+    trace_readers(&store, TraceEventCodes::SQLITE_TRACE_STMT, Some(record));
+    assert_eq!(
+        store
+            .previous_model_intent(&id, 1, ModelEventPurpose::Conversation)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .program_run_for_creator(&id, &TurnId::new("t").unwrap())
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        store
+            .read_queue_slot(&id, &QueueSlotId::new("slot").unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.queue_mutation_count(&id).await.unwrap(), 0);
+    trace_readers(&store, TraceEventCodes::empty(), None);
+    store
+        .test_catalog()
+        .writer
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(record))
+        .unwrap();
+    write_test_checkpoint(&store, &id, b"snapshot").await;
+    assert_eq!(PROBES.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+#[cfg(any(unix, windows))]
 async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

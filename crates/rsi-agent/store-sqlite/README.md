@@ -248,6 +248,9 @@ All Session data reads enforce availability in their data snapshot. Cached
 validation proofs establish canonical integrity, not continued availability;
 ordinary warm reads do not dispatch a separate retirement query. Standalone
 validation and preparation still check availability before returning a lease.
+Indexed model-intent, creator, queue-slot and queue-count reads select the live
+Session row directly. Checkpoint publication checks that row in its writer
+transaction before creating the checkpoint file.
 GC authenticates the durable object generation and absence of references before
 unlinking its no-follow regular-file entry. Damaged bytes do not prevent disposal
 of an unreferenced object; file type, namespace and unlink failures remain errors.

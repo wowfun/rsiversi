@@ -202,7 +202,6 @@ impl SessionStore for SqliteStore {
         let id = session_id.clone();
         self.with_reader(move |connection| {
             let tx = connection.transaction().map_err(sql_error)?;
-            reference_index::available(&tx, &id)?;
             let state = session_log::load_live_session_log_state(&tx, &id)?;
             let upper = before.saturating_sub(1).min(state.durable_seq);
             if upper == 0 {
@@ -342,7 +341,6 @@ impl SessionStore for SqliteStore {
         let (session, turn) = (session.clone(), turn.clone());
         self.with_reader(move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
-            reference_index::available(&transaction, &session)?;
             let state = session_log::load_live_session_log_state(&transaction, &session)?;
             find_program_for_creator(&transaction, &session, &state.index, &turn)
         })
@@ -723,7 +721,6 @@ impl SessionStore for SqliteStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            reference_index::available(&transaction, &session)?;
             let state = session_log::load_live_session_log_state(&transaction, &session)?;
             let pending_hit: Option<(String, u64)> = transaction
                 .query_row(
@@ -796,7 +793,6 @@ impl SessionStore for SqliteStore {
         let session = session.clone();
         self.with_reader(move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
-            reference_index::available(&transaction, &session)?;
             let state = session_log::load_live_session_log_state(&transaction, &session)?;
             Ok(super::queue::count(&state.index))
         })
@@ -2823,7 +2819,6 @@ impl SessionStore for SqliteStore {
         let owner = Arc::clone(&self.inner);
         let pending_reclaim = self
             .with_writer(move |connection| {
-                reference_index::available(connection, &write.session_id)?;
                 let mut sync = filesystem::SynchronousFullGuard::enter(connection)?;
                 let transaction = sync
                     .transaction_with_behavior(TransactionBehavior::Immediate)
