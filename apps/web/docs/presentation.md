@@ -390,7 +390,9 @@ editable field. A dialog opened over Settings handles its own shortcuts.
 The primary modifier with slash opens the keyboard shortcut reference, including
 from Settings. The effective shortcut closes the topmost shortcut dialog and
 returns focus to its opener. The recorder retains its own input. The shortcut
-button in General exposes the current binding to assistive technology and in its tooltip.
+row in General identifies the shortcut editor and links its description to
+the Edit shortcuts button. The button exposes the current binding to assistive
+technology and in its tooltip. Dismissing the editor returns focus to the button.
 Clearing the binding removes both indicators. The reference's labels and key combinations
 come from the commands registered in the current workbench. The search field
 receives focus on open and filters commands by label, displayed keys or alternate names.

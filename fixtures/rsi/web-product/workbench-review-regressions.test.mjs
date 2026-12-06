@@ -2457,7 +2457,18 @@ async function checkSettingsSections(page, name) {
   }
   await page.setViewportSize(viewport);
   const interaction = dialog.locator('[data-slot="settings.general.group.interaction.item"]');
-  assert.equal(await interaction.locator('#rsi-edit-shortcuts').count(), 1);
+  const editShortcuts = interaction.getByRole('button', {
+    name:name === 'Notebook' ? 'Edit shortcuts' : '编辑快捷键', exact:true,
+  });
+  assert.equal(await editShortcuts.count(), 1);
+  const description = await editShortcuts.getAttribute('aria-describedby');
+  assert.equal(await interaction.locator('#' + description).textContent(),
+    name === 'Notebook' ? 'Find commands and customize their keyboard shortcuts.' : '查找命令并自定义快捷键。');
+  await editShortcuts.focus();
+  await editShortcuts.press('Enter');
+  await page.locator('dialog.rsi-shortcuts[open]').waitFor();
+  await page.keyboard.press('Escape');
+  assert(await editShortcuts.evaluate(el => el === document.activeElement));
   const optionalGroups = ['display','notifications','data','updates'];
   const names = name === 'Notebook'
     ? ['Chat experience','Notifications','Data management','Version and updates']

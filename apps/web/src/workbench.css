@@ -1548,7 +1548,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-theme-choices label:has(:checked) { border-color: light-dark(#61666b, #979da6); background: var(--rsi-settings-selected); }
 .rsi-theme-choices label:has(:focus-visible) { outline: 2px solid var(--rsi-accent); outline-offset: 2px; }
 .rsi-theme-choices input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
-#rsi-edit-shortcuts { margin-block: 12px; }
+.rsi-shortcut-setting {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 60px; padding-block: 16px; line-height: 22px;
+}
+.rsi-shortcut-setting p { margin: 4px 0 0; color: var(--rsi-text-muted); font-size: 12px; line-height: 18px; }
+#rsi-edit-shortcuts { flex: none; min-height: 36px; padding-inline: 14px; }
 
 @media (max-width: 767px) {
   .rsi-modal[open] {

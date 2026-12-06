@@ -151,9 +151,10 @@ try {
       await prompt.focus();
       await page.keyboard.press('Control+Alt+,');
       await page.getByRole('tabpanel', {name:locale === 'en' ? 'General' : '通用设置'}).waitFor();
-      const opener = page.getByRole('button',{name:title,exact:true});
+      const opener = page.getByRole('button',{name:locale==='en'?'Edit shortcuts':'编辑快捷键',exact:true});
       assert.equal(await opener.getAttribute('aria-keyshortcuts'),'Control+/');
       await opener.focus();
+      await page.screenshot({path:join(report,locale+'-shortcut-setting.png')});
       await page.keyboard.press('Control+/');
       await dialog.waitFor();
       await page.keyboard.press('Control+/');

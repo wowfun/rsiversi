@@ -52,8 +52,16 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:appearanceRow}),
     builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:fontSizeRow}),
     builtins.register({slot:"settings.general.group.interaction.item", id:"shortcuts", order:20, render(host) {
-      shortcuts.textContent = t("shortcuts.title");
-      host.append(shortcuts);
+      const doc = host.ownerDocument;
+      host.className = "rsi-shortcut-setting";
+      const text = doc.createElement("div");
+      const description = doc.createElement("p");
+      description.id = "rsi-shortcuts-description";
+      description.textContent = t("shortcuts.description");
+      text.append(t("shortcuts.title"), description);
+      shortcuts.textContent = t("shortcuts.edit");
+      shortcuts.setAttribute("aria-describedby", description.id);
+      host.append(text, shortcuts);
     }}),
   ];
   const version = shortcuts.ownerDocument.documentElement.dataset.rsiVersion;
