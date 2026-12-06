@@ -797,23 +797,26 @@ fn open_writable_private_file(
     #[cfg(unix)]
     {
         let rel = Path::new(name);
-        let mut created_new = false;
-        if create {
+        let created = if create {
             match rsi_files_native_fs::create_relative_private_file_no_follow(directory, rel) {
-                Ok(file) => {
-                    drop(file);
-                    created_new = true;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Ok(file) => Some(file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
                 Err(error) => return Err(io_error(error)),
             }
-        }
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(false)
-            .open(&full)
-            .map_err(io_error)?;
+        } else {
+            None
+        };
+        let (file, created_new) = match created {
+            Some(file) => (file, true),
+            None => (
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&full)
+                    .map_err(io_error)?,
+                false,
+            ),
+        };
         filesystem::validate_open_file(&full, &file, "Session durable file")?;
         Ok((file, created_new))
     }

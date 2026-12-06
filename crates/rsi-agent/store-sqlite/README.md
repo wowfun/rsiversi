@@ -76,8 +76,12 @@ an LZ77 window across repeated protocol keys while isolating large records into
 dedicated frames. Sealed log extensions and newly created checkpoints sync file
 data and newly created shard directory entries before their byte offsets or
 checkpoint generations commit in SQLite; aborted transactions and exclusive
-reopen reconcile any uncommitted log suffix from `sessions/staging`. Active
-cross-Session scheduling tables (`open_turns`, `pending_messages`,
+reopen reconcile any uncommitted log suffix from `sessions/staging`.
+Unix log and checkpoint creation writes through the exclusively created file
+descriptor. Store checks of an open file and its named regular entry compare
+their device and inode on Unix.
+
+Active cross-Session scheduling tables (`open_turns`, `pending_messages`,
 `active_activations`, `active_programs`, `domain_heads`,
 `agent_nodes`) hold only live operational rows. Per-Session active boundaries,
 recent mailbox metadata, Domain versions and frame-offset directories live in a

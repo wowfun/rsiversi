@@ -402,18 +402,23 @@ pub(super) fn private_file(path: &Path, create: bool) -> std::io::Result<File> {
 pub(super) fn validate_open_file(path: &Path, file: &File, label: &str) -> Result<()> {
     let path_metadata = fs::symlink_metadata(path).map_err(io_error)?;
     let file_metadata = file.metadata().map_err(io_error)?;
-    if path_metadata.file_type().is_symlink()
-        || !path_metadata.file_type().is_file()
-        || !file_metadata.file_type().is_file()
-    {
+    if !path_metadata.is_file() || !file_metadata.is_file() {
         return Err(StoreError::Corrupt(format!(
             "{label} is not a regular file"
         )));
     }
-    let opened =
-        same_file::Handle::from_file(file.try_clone().map_err(io_error)?).map_err(io_error)?;
-    let current = same_file::Handle::from_path(path).map_err(io_error)?;
-    if opened != current {
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt as _;
+        path_metadata.dev() == file_metadata.dev() && path_metadata.ino() == file_metadata.ino()
+    };
+    #[cfg(not(unix))]
+    let same = {
+        let opened =
+            same_file::Handle::from_file(file.try_clone().map_err(io_error)?).map_err(io_error)?;
+        opened == same_file::Handle::from_path(path).map_err(io_error)?
+    };
+    if !same {
         return Err(StoreError::Corrupt(format!(
             "{label} changed while opening"
         )));

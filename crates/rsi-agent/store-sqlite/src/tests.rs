@@ -3,6 +3,28 @@ use super::*;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::sync::atomic::AtomicI64;
 
+#[cfg(unix)]
+#[test]
+fn opened_store_leaf_must_still_name_the_same_regular_file() {
+    let root = tempfile::tempdir().unwrap();
+    let leaf = root.path().join("leaf");
+    let old = root.path().join("old");
+    let handle = std::fs::File::create(&leaf).unwrap();
+    filesystem::validate_open_file(&leaf, &handle, "fixture").unwrap();
+    std::fs::rename(&leaf, &old).unwrap();
+    std::fs::File::create(&leaf).unwrap();
+    assert!(matches!(
+        filesystem::validate_open_file(&leaf, &handle, "fixture"),
+        Err(StoreError::Corrupt(_))
+    ));
+    std::fs::remove_file(&leaf).unwrap();
+    std::os::unix::fs::symlink(&old, &leaf).unwrap();
+    assert!(matches!(
+        filesystem::validate_open_file(&leaf, &handle, "fixture"),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
 const STATEMENT_WORK: TraceEventCodes =
     TraceEventCodes::SQLITE_TRACE_STMT.union(TraceEventCodes::SQLITE_TRACE_PROFILE);
 
