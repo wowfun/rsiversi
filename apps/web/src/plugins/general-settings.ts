@@ -3,6 +3,8 @@ import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
 import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, setFontFamily, setFontSize, setThemePreference, themeStore, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
+import type { WorkbenchController } from "../models/session-store.ts";
+import type { ComposerKeys } from "../models/composer-preferences.ts";
 
 function mountList(container: HTMLElement, slots: SlotRegistry, name: SlotName) {
   const show = slotList<true>(container, slots, name, (item, host) =>
@@ -22,7 +24,7 @@ export function renderGeneralSettings(panel: HTMLElement, slots: SlotRegistry) {
   return mountList(groups, slots, "settings.general.group");
 }
 
-export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButtonElement) {
+export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButtonElement, controller: WorkbenchController) {
   const builtins = slots.forGeneration("rsi.settings.general", "rsi.settings.general");
   function group(id: string, order: number, label: string, items: SlotName) {
     return builtins.register({slot:"settings.general.group", id, order, render(host) {
@@ -51,6 +53,8 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
     builtins.register({slot:"settings.general.item", id:"language", order:0, render:languageRow}),
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:appearanceRow}),
     builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:fontSizeRow}),
+    composerSetting("submit_key", ["enter", "mod_enter"], 0),
+    composerSetting("busy_submit", ["queue", "steer"], 10),
     builtins.register({slot:"settings.general.group.interaction.item", id:"shortcuts", order:20, render(host) {
       const doc = host.ownerDocument;
       host.className = "rsi-shortcut-setting";
@@ -64,6 +68,41 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
       host.append(text, shortcuts);
     }}),
   ];
+  function composerSetting<K extends keyof ComposerKeys>(key: K, values: ComposerKeys[K][], order: number) {
+    return builtins.register({slot:"settings.general.group.interaction.item", id:key, order, render(host) {
+      const doc = host.ownerDocument;
+      const field = doc.createElement("div");
+      field.className = "rsi-field";
+      const label = doc.createElement("label");
+      const select = doc.createElement("select");
+      select.className = "rsi-select";
+      label.htmlFor = select.id = "rsi-setting-" + key;
+      label.textContent = t("settings." + key);
+      for (const value of values) {
+        const option = doc.createElement("option");
+        option.value = value;
+        option.textContent = t("settings." + value);
+        select.append(option);
+      }
+      field.append(label, select);
+      host.append(field);
+      const sync = () => {
+        const {web, version} = controller.composer.store.getSnapshot();
+        host.hidden = version === null;
+        select.value = web[key];
+        select.disabled = !controller.setup.store.getSnapshot().allowed;
+      };
+      select.onchange = async () => {
+        const value = values[select.selectedIndex];
+        if (value !== undefined) await controller.composer.save(key, value);
+        sync();
+      };
+      sync();
+      const preference = controller.composer.store.subscribe(sync);
+      const access = controller.setup.store.subscribe(sync);
+      return () => { preference(); access(); };
+    }});
+  }
   const version = shortcuts.ownerDocument.documentElement.dataset.rsiVersion;
   if (version) registrations.push(builtins.register({
     slot:"settings.general.group.updates.item", id:"current-version", order:101, render(host) {

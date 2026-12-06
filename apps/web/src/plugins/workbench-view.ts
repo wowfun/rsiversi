@@ -43,6 +43,7 @@ import {
   type WorkspaceItem,
 } from "../models/session-store.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
+import { submitDelivery } from "../models/composer-preferences.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
@@ -417,7 +418,12 @@ export function mountWorkbenchApp(
   sendBtn.append(icon(doc, "arrow-up"));
   sendBtn.dataset.action = "send-prompt";
 
-  rightComposerActions.append(modelButton, modelMenu, stopBtn, sendBtn);
+  const alternateSend = doc.createElement("button");
+  alternateSend.type = "submit";
+  alternateSend.className = "rsi-btn";
+  alternateSend.dataset.action = "alternate-send";
+  alternateSend.hidden = true;
+  rightComposerActions.append(modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
   composerControls.append(leftComposerActions, rightComposerActions);
   composerForm.append(attachmentStrip, autocompleteBox, promptInput, composerControls);
   const conversationBody = doc.createElement("div");
@@ -438,7 +444,9 @@ export function mountWorkbenchApp(
   });
 
   const updateSendButton = () => {
-    sendBtn.disabled = !/\S/.test(promptInput.value) && controller.store.getSnapshot().draft.media.getSnapshot().files.length === 0;
+    const state = controller.store.getSnapshot();
+    sendBtn.disabled = !/\S/.test(promptInput.value) && state.draft.media.getSnapshot().files.length === 0;
+    alternateSend.hidden = !state.activeSessionRunning || sendBtn.disabled;
   };
   let recalledSeq: number | undefined;
   let replacingPrompt = false;
@@ -497,14 +505,17 @@ export function mountWorkbenchApp(
   }
   composerForm.addEventListener("submit", ev => {
     ev.preventDefault();
+    if (sendBtn.disabled) return;
     const toSend = promptInput.value;
     const state = controller.store.getSnapshot();
-    if (!state.activeSessionId && !state.activeWorkspaceId && !sendBtn.disabled) {
+    if (!state.activeSessionId && !state.activeWorkspaceId) {
       openWorkspacePicker(shell, controller, "blank");
       return;
     }
     setDraft("");
-    void controller.submitPrompt(toSend).then(outcome => {
+    const delivery = submitDelivery(controller.composer.store.getSnapshot().web,
+      state.activeSessionRunning, ev.submitter === alternateSend);
+    void controller.submitPrompt(toSend, delivery).then(outcome => {
       if (outcome.restoreText && controller.store.getSnapshot().draft === state.draft && !promptInput.value) {
         setDraft(state.draft.text);
       }
@@ -578,7 +589,7 @@ export function mountWorkbenchApp(
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
   shortcutButton.onclick = toggleShortcuts;
-  const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton);
+  const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, controller);
   let removePresetSettings: (() => void) | undefined;
   function syncPresetSettings() {
     if (controller.setup.store.getSnapshot().allowed) {
@@ -988,6 +999,20 @@ export function mountWorkbenchApp(
     topbar.append(tools, dockToggles);
   };
 
+  const renderSubmission = () => {
+    const busy = controller.store.getSnapshot().activeSessionRunning;
+    const web = controller.composer.store.getSnapshot().web;
+    const primary = submitDelivery(web, busy, false);
+    sendBtn.title = busy ? t(primary === "steer" ? "settings.steer" : "settings.queue") : t("composer.send");
+    sendBtn.setAttribute("aria-label", sendBtn.title);
+    alternateSend.textContent = t(primary === "steer" ? "composer.queue" : "composer.steer");
+    alternateSend.title = t(primary === "steer" ? "settings.queue" : "settings.steer");
+    alternateSend.setAttribute("aria-label", alternateSend.title);
+    promptInput.enterKeyHint = web.submit_key === "enter" ? "send" : "enter";
+    stopBtn.hidden = !busy;
+    updateSendButton();
+  };
+  const unsubComposer = controller.composer.store.subscribe(renderSubmission);
   const renderComposerLabels = () => {
     const state = controller.store.getSnapshot();
     autocompleteBox.setAttribute("aria-label", t("composer.fileSuggestions"));
@@ -995,9 +1020,7 @@ export function mountWorkbenchApp(
     promptInput.setAttribute("aria-label", t("composer.input"));
     sandboxSelect.setAttribute("aria-label", t("composer.permissions"));
     stopBtn.textContent = t("composer.cancel");
-    stopBtn.hidden = !state.activeSessionRunning;
-    sendBtn.title = t("composer.send");
-    sendBtn.setAttribute("aria-label", sendBtn.title);
+    renderSubmission();
 
     sandboxSelect.replaceChildren();
     for (const [val, key] of Object.entries(sandboxLabels)) {
@@ -1805,7 +1828,7 @@ export function mountWorkbenchApp(
       if (next.activeSessionId && (next.sessions !== prevModel.sessions || next.activeSummary !== prevModel.activeSummary)) renderConversationTitle();
       if (next.viewMode !== prevModel.viewMode) selectViewTab();
     }
-    if (next.activeSessionRunning !== prevModel.activeSessionRunning) stopBtn.hidden = !next.activeSessionRunning;
+    if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
     if (next.sandboxMode !== prevModel.sandboxMode) sandboxSelect.value = next.sandboxMode;
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
@@ -2051,7 +2074,12 @@ export function mountWorkbenchApp(
       label: () => t("shortcuts.send"),
       combo: "Mod+Enter",
       target: promptInput,
-      handler: () => composerForm.requestSubmit(),
+      handler: event => {
+        const accelerated = shortcuts.recorded(event) === "Mod+Enter" &&
+          controller.composer.store.getSnapshot().web.submit_key === "enter" &&
+          controller.store.getSnapshot().activeSessionRunning;
+        composerForm.requestSubmit(accelerated ? alternateSend : sendBtn);
+      },
     });
     shortcuts.register({
       id: "close-modal",
@@ -2093,6 +2121,12 @@ export function mountWorkbenchApp(
         return;
       }
       if (shortcuts.handleKeyDown(ev)) return;
+      if (target === promptInput && ev.key === "Enter" && !ev.shiftKey && !ev.altKey && !ev.ctrlKey &&
+          !ev.metaKey && controller.composer.store.getSnapshot().web.submit_key === "enter") {
+        ev.preventDefault();
+        composerForm.requestSubmit(sendBtn);
+        return;
+      }
       if (target === promptInput && ev.code === "KeyZ") {
         const chord = shortcuts.recorded(ev);
         if ((chord === "Mod+KeyZ" || chord === "Mod+Shift+KeyZ") &&
@@ -2137,6 +2171,7 @@ export function mountWorkbenchApp(
       removePluginSettingsLink();
       removePresetSettings?.();
       removeGeneralSettings();
+      unsubComposer();
       pluginWorkspace?.dispose();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();

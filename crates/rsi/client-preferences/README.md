@@ -8,9 +8,10 @@ An ordinary Settings contribution owns the closed `rsi.client` namespace with
 Host registers `rsi.client.preferences`; persistence uses Settings version CAS.
 Missing registration uses defaults; malformed values and read failures remain
 errors. TUI input behavior is fixed by its [owner](../../../apps/terminal/README.md).
-GUI saves apply immediately after Settings version CAS succeeds. Other GUI clients
-refresh serially every two seconds, cancel reads on close and preserve their last
-valid snapshot with a visible diagnostic after a read failure. Presentation-only
+Composer saves from one workbench run in edit order. Each uses the latest accepted
+snapshot of the registration where the user made the edit. Connected workbenches
+observe the registered namespace, release the subscription on disconnect and
+preserve their last valid preferences with a visible diagnostic on failure. Presentation-only
 panel layout belongs to the document's separate device store, not this namespace.
 Web always supports Ctrl/Command+Enter and Shift+Enter, and suppresses submission
 during composition. Questions and forms retain their own input semantics.

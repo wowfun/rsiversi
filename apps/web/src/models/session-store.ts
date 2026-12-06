@@ -16,6 +16,7 @@ import {
   type ModelLivePage,
 } from "./model-live.ts";
 import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
+import { composerPreferences, type Delivery } from "./composer-preferences.ts";
 import {
   SetupController,
   type AgentPresetRow,
@@ -616,9 +617,13 @@ function sessionErrorMessage(error: unknown): string {
 }
 
 interface UncertainSubmission {
-  messageId: string;
   text: string;
   files: PublishedFileRef[];
+  override: ModelSelectionWire | null;
+  input: {
+    origin: "user"; delivery: Delivery; message_id: string; content: Array<Record<string, unknown>>;
+    model: ModelSelectionWire["model"] | null; reasoning_effort: string | null; sandbox: SandboxMode | null;
+  };
 }
 
 class ComposerDraft {
@@ -639,6 +644,7 @@ class ComposerDraft {
 export class WorkbenchController {
   readonly mux: MuxClient;
   readonly setup: SetupController;
+  readonly composer: ReturnType<typeof composerPreferences>;
   readonly store = createStore<WorkbenchModelState>({
     connected: false,
     workspaces: [],
@@ -712,26 +718,31 @@ export class WorkbenchController {
   constructor(mux: MuxClient = new MuxClient()) {
     this.mux = mux;
     this.setup = new SetupController(mux);
-    this.mux.onStatusChange(connected => {
-      const prevConnected = this.store.getSnapshot().connected;
-      this.store.setState(s => ({
-        ...s,
-        connected,
-        liveSurfaces: connected ? s.liveSurfaces : [],
-      }));
-      if (!connected) {
-        this.#wasDisconnected = true;
-        this.#stopWorkspacePlugins();
-      } else if (!prevConnected) {
-        const { activeSessionId } = this.store.getSnapshot();
-        this.#watchWorkspacePlugins();
-        if (this.#wasDisconnected && activeSessionId) {
-          void this.#attachSession(activeSessionId);
-          if (this.#terminal?.sessionId === activeSessionId) this.#observeTerminal(this.#terminal);
-        }
-        this.#wasDisconnected = false;
+    this.composer = composerPreferences(mux, lastError => this.store.setState(s => ({...s, lastError})));
+    this.mux.onStatusChange(connected => this.#connectionChanged(connected));
+  }
+
+  #connectionChanged(connected: boolean): void {
+    const prevConnected = this.store.getSnapshot().connected;
+    this.store.setState(s => ({
+      ...s,
+      connected,
+      liveSurfaces: connected ? s.liveSurfaces : [],
+    }));
+    if (!connected) {
+      this.composer.disconnect();
+      this.#wasDisconnected = true;
+      this.#stopWorkspacePlugins();
+    } else if (!prevConnected) {
+      this.composer.connect();
+      const { activeSessionId } = this.store.getSnapshot();
+      this.#watchWorkspacePlugins();
+      if (this.#wasDisconnected && activeSessionId) {
+        void this.#attachSession(activeSessionId);
+        if (this.#terminal?.sessionId === activeSessionId) this.#observeTerminal(this.#terminal);
       }
-    });
+      this.#wasDisconnected = false;
+    }
   }
 
   attachDesktopBridge(bridge: DesktopBridgeClient): void {
@@ -1006,6 +1017,7 @@ export class WorkbenchController {
   async initialize(): Promise<void> {
     try {
       await this.mux.connect();
+      if (this.mux.connected && !this.store.getSnapshot().connected) this.#connectionChanged(true);
     } catch {
       // HTTP fallback remains operational while WebSocket reconnects.
     }
@@ -1868,7 +1880,7 @@ export class WorkbenchController {
     }));
   }
 
-  async submitPrompt(text: string): Promise<{ restoreText?: string }> {
+  async submitPrompt(text: string, delivery: Delivery = "next_turn"): Promise<{ restoreText?: string }> {
     const hasText = /\S/.test(text);
     const snap = this.store.getSnapshot();
     const draft = snap.draft;
@@ -1878,7 +1890,7 @@ export class WorkbenchController {
     draft.submitting++;
     if (attachments.length) draft.media.setState(s => ({...s, files: []}));
     try {
-      const outcome = await this.#submitDraft(snap, text, hasText, attachments);
+      const outcome = await this.#submitDraft(snap, text, hasText, attachments, delivery);
       if (outcome.restoreText && !draft.text) draft.text = outcome.restoreText;
       return outcome;
     } finally {
@@ -1891,6 +1903,7 @@ export class WorkbenchController {
     text: string,
     hasText: boolean,
     attachments: PublishedFileRef[],
+    delivery: Delivery,
   ): Promise<{ restoreText?: string }> {
     const draft = snap.draft;
     let { activeSessionId, historyLoaded } = snap;
@@ -1908,23 +1921,22 @@ export class WorkbenchController {
     const retry = draft.retry;
     const sameMessage = retry && retry.text === text && retry.files.length === attachments.length &&
       retry.files.every((file, i) => file.id === attachments[i]!.id);
-    const messageId = sameMessage ? retry.messageId : `msg_${randomHex(16)}`;
-
-    const contentBlocks: Array<Record<string, unknown>> = [];
-    if (hasText) {
-      contentBlocks.push({ kind: "text", text });
-    }
-    for (const att of attachments) {
-      contentBlocks.push({
-        kind: "file",
-        file: {
-          id: att.id,
-          name: att.name,
-          bytes: att.bytes,
-        },
-      });
+    const override = sameMessage ? retry.override : snap.turnModelOverride;
+    let input: UncertainSubmission["input"];
+    if (sameMessage) {
+      input = retry.input;
+    } else {
+      const content: Array<Record<string, unknown>> = [];
+      if (hasText) content.push({kind:"text", text});
+      for (const {id, name, bytes} of attachments) content.push({kind:"file", file:{id, name, bytes}});
+      input = {
+        origin: "user", delivery, message_id: `msg_${randomHex(16)}`, content,
+        model: override?.model ?? null, reasoning_effort: override?.reasoning_effort ?? null,
+        sandbox: snap.sandboxMode || null,
+      };
     }
 
+    const messageId = input.message_id;
     const optimisticId = `optimistic-${messageId}`;
     if (selected()) {
       this.#durableTurnRunning = true;
@@ -1938,34 +1950,23 @@ export class WorkbenchController {
       }));
     }
 
-    const override = snap.turnModelOverride;
-
+    const accepted = async (reload: boolean) => {
+      draft.retry = null;
+      draft.error = null;
+      if (selected()) {
+        if (override && this.store.getSnapshot().turnModelOverride === override) this.setTurnModelOverride(null);
+        if (reload) await this.#attachSession(activeSessionId);
+        else this.#ensureSurfacesSubscription(activeSessionId, this.#selectionSeq);
+      }
+      void this.refreshRecentSessions();
+      return {};
+    };
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/submit/8/mutation`, {
         target: activeSessionId,
-        input: {
-          origin: "user",
-          delivery: "steer",
-          message_id: messageId,
-          content: contentBlocks,
-          model: override ? override.model : null,
-          reasoning_effort: override ? override.reasoning_effort : null,
-          sandbox: snap.sandboxMode || null,
-        },
+        input,
       });
-      draft.retry = null;
-      draft.error = null;
-      if (!selected()) {
-        void this.refreshRecentSessions();
-        return {};
-      }
-      if (override && this.store.getSnapshot().turnModelOverride === override) {
-        this.store.setState(s => ({ ...s, turnModelOverride: null }));
-      }
-      if (!historyLoaded) await this.#attachSession(activeSessionId);
-      else this.#ensureSurfacesSubscription(activeSessionId, this.#selectionSeq);
-      void this.refreshRecentSessions();
-      return {};
+      return accepted(!historyLoaded);
     } catch (err) {
       if (err instanceof MuxCallError && (err.kind === "outcome_unknown" ||
         (err.kind === "domain" && (err.detail as {code?: string} | null)?.code === "message_outcome_unknown"))) {
@@ -1973,12 +1974,9 @@ export class WorkbenchController {
           `/api/v2/${SESSION_API}/session/message-status/4/read`, {target:activeSessionId, input:messageId},
         ).catch(() => null);
         if (status?.body?.message_id === messageId && status.body.session_id === activeSessionId) {
-          draft.retry = null;
-          draft.error = null;
-          if (selected()) await this.#attachSession(activeSessionId);
-          return {};
+          return accepted(true);
         }
-        draft.retry = {messageId, text, files:attachments};
+        draft.retry = {text, files:attachments, override, input};
       } else {
         draft.retry = null;
       }
@@ -2634,6 +2632,7 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    this.composer.disconnect();
     this.#terminal?.stopObserving?.();
     this.#terminal = null;
     const token = this.#activeDesktopExportToken;

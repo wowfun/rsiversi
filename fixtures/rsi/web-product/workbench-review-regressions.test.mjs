@@ -54,6 +54,8 @@ const shaV1 = "a".repeat(64);
 
 const rpcLog = [];
 const streams = new Map();
+let composerSettings = {scope_id:"c".repeat(32), revision:0,
+  value:{web:{submit_key:"enter", busy_submit:"queue"}}};
 let graduateCollision = true;
 let exportMode = "valid_33mib";
 
@@ -392,6 +394,10 @@ const mockMux = {
       };
     }
     if (path.includes("settings/set_fields/1")) {
+      if (req.namespace === "rsi.client") {
+        composerSettings = {...composerSettings, revision:composerSettings.revision + 1, value:req.fields};
+        return composerSettings;
+      }
       return { scope_id: "f".repeat(32), revision: 4, value: req.fields };
     }
     if (path.includes("session/model-selection/1")) {
@@ -469,6 +475,7 @@ const mockMux = {
         ? \`surf:\${req.session_id}\`
         : \`\${path}:\${JSON.stringify(req)}\`;
     streams.set(key, { path, req, handlers });
+    if (path.includes("settings/observe/")) queueMicrotask(() => handlers.onItem(composerSettings));
     if (path.includes("workspace-plugins/observe")) queueMicrotask(() => handlers.onItem(workspaceInventory(req.workspace_id)));
     return () => streams.delete(key);
   },
@@ -619,6 +626,7 @@ window.__E2E__ = {
     await checkToolApproval(page, locale);
     await checkClosedReview(page, locale);
     await checkPromptRecall(page);
+    await checkComposerSubmission(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
     await checkCodeBlockLayout(page);
@@ -2587,6 +2595,72 @@ async function checkSettingsSections(page, name) {
   assert(await opener.evaluate(el => document.activeElement === el));
   assert.equal(await page.evaluate(() => window.__settingsProbe.cleanups), 3);
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('notebook@1'));
+}
+
+async function checkComposerSubmission(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => window.__E2E__?.controller.composer.store.getSnapshot().version);
+    const input = page.locator('textarea[name=prompt]');
+    const alternate = page.locator('[data-action=alternate-send]');
+    const primary = page.locator('[data-action=send-prompt]');
+    const submissions = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/session/submit/'))
+      .map(c => [c.req.input.content[0].text, c.req.input.delivery]));
+    await input.fill('first line');
+    await input.press('End');
+    await input.press('Shift+Enter');
+    assert.equal(await input.inputValue(), 'first line\n');
+    await input.dispatchEvent('keydown', {key:'Enter', isComposing:true});
+    await input.dispatchEvent('keydown', {key:'Enter', keyCode:229});
+    assert.deepEqual(await submissions(), []);
+    await input.fill('idle');
+    await input.press('Enter');
+    assert.deepEqual(await submissions(), [['idle','next_turn']]);
+    await input.fill('busy');
+    assert(await alternate.isVisible());
+    if (process.env.RSI_WEB_REPORT) {
+      await mkdir(process.env.RSI_WEB_REPORT, {recursive:true});
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'busy-composer-' + locale + '.png')});
+    }
+    assert(await alternate.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+        document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+    }));
+    await primary.click();
+    await input.fill('touch');
+    await alternate.click();
+    await input.fill('accelerated');
+    await input.press('ControlOrMeta+Enter');
+    assert.deepEqual(await submissions(), [
+      ['idle','next_turn'], ['busy','next_turn'], ['touch','steer'], ['accelerated','steer'],
+    ]);
+    await page.locator('[data-action=toggle-navigation]:visible').click();
+    await page.locator('[data-action=open-settings]').click();
+    const key = page.locator('#rsi-setting-submit_key');
+    const delivery = page.locator('#rsi-setting-busy_submit');
+    await key.selectOption('mod_enter');
+    await delivery.selectOption('steer');
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.req?.namespace === 'rsi.client')
+      .map(c => [c.req.expected.revision,c.req.fields.web])), [
+      [0,{submit_key:'mod_enter',busy_submit:'queue'}], [1,{submit_key:'mod_enter',busy_submit:'steer'}],
+    ]);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await page.locator('.rsi-drawer-scrim:visible').waitFor({state:'hidden'});
+    await input.fill('changed');
+    await input.press('End');
+    await input.press('Enter');
+    assert.equal(await input.inputValue(), 'changed\n');
+    await input.press('ControlOrMeta+Enter');
+    assert.deepEqual((await submissions()).at(-1), ['changed\n','steer']);
+    await input.fill('touch again');
+    await alternate.click();
+    assert.deepEqual((await submissions()).at(-1), ['touch again','next_turn']);
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkPromptRecall(page) {

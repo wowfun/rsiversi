@@ -15,6 +15,7 @@ import {
   encodeMuxFrame,
 } from "../src/kernel/mux-client.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
+import { composerPreferences } from "../src/models/composer-preferences.ts";
 import { MAXIMUM_DIFF_LINE_BYTES, StreamingDiffParser } from "../src/models/review-diff.ts";
 import {
   WorkbenchController,
@@ -22,6 +23,86 @@ import {
   stripTerminalAnsiChunk,
 } from "../src/models/session-store.ts";
 import { sanitizeLinkHref } from "../src/plugins/markdown.ts";
+
+test("rapid composer preference edits use the preceding accepted revision", async () => {
+  let observer;
+  const writes = [];
+  const first = Promise.withResolvers();
+  const prefs = composerPreferences({
+    connected:true,
+    subscribe(_path, _request, handlers) { observer = handlers; return () => {}; },
+    async call(_path, request) {
+      writes.push(request);
+      if (writes.length === 1) await first.promise;
+      return {scope_id:"ui",revision:request.expected.revision + 1,value:request.fields};
+    },
+  }, assert.fail);
+  prefs.connect();
+  observer.onItem({scope_id:"ui", revision:1,value:{web:{submit_key:"enter",busy_submit:"queue"}}});
+  const keys = prefs.save("submit_key", "mod_enter");
+  const delivery = prefs.save("busy_submit", "steer");
+  first.resolve();
+  await Promise.all([keys, delivery]);
+  assert.deepEqual(writes.map(w => [w.expected.revision, w.fields.web]), [
+    [1,{submit_key:"mod_enter",busy_submit:"queue"}], [2,{submit_key:"mod_enter",busy_submit:"steer"}],
+  ]);
+  assert.deepEqual(prefs.store.getSnapshot().web, {submit_key:"mod_enter",busy_submit:"steer"});
+});
+
+test("profile changes update composer preferences and an old save cannot replace a newer registration", async () => {
+  const subscriptions = [];
+  const writes = [];
+  const errors = [];
+  let closed = 0;
+  const mux = {
+    connected:true,
+    subscribe(path, request, handlers) {
+      assert.match(path, /settings\/observe\/1\/stream$/);
+      assert.deepEqual(request, {namespace:"rsi.client"});
+      subscriptions.push(handlers);
+      return () => closed++;
+    },
+    async call(path, request) {
+      assert.match(path, /settings\/set_fields\/1\/mutation$/);
+      const {promise, resolve, reject} = Promise.withResolvers();
+      writes.push({request, resolve, reject});
+      return promise;
+    },
+  };
+  const prefs = composerPreferences(mux, error => errors.push(error));
+  const state = prefs.store.getSnapshot;
+  const defaults = {submit_key:"enter", busy_submit:"queue"};
+  const accepted = (scope_id, revision, web) => ({scope_id, revision, value:{web}});
+  prefs.connect();
+  assert.deepEqual(state(), {version:null, web:defaults});
+  subscriptions[0].onItem(accepted("first", 3, defaults));
+  const saving = prefs.save("busy_submit", "steer");
+  await Promise.resolve();
+  const changed = {...defaults, busy_submit:"steer"};
+  assert.deepEqual(writes[0].request, {namespace:"rsi.client", expected:{scope_id:"first", revision:3}, fields:{web:changed}});
+  const peer = {...changed, submit_key:"mod_enter"};
+  subscriptions[0].onItem(accepted("first", 5, peer));
+  writes[0].resolve(accepted("first", 4, changed));
+  await saving;
+  assert.deepEqual(state().web, peer);
+  const lateSave = prefs.save("submit_key", "enter");
+  await Promise.resolve();
+  subscriptions[0].onError(new MuxCallError("domain", "retired", {code:"stale_registration"}));
+  assert.equal(subscriptions.length, 2);
+  subscriptions[1].onItem(accepted("second", 0, defaults));
+  writes[1].resolve(accepted("first", 6, changed));
+  await lateSave;
+  assert.deepEqual(state(), {version:{scope_id:"second",revision:0}, web:defaults});
+  const lost = prefs.save("submit_key", "mod_enter");
+  await Promise.resolve();
+  writes[2].reject(new MuxCallError("outcome_unknown", "lost receipt"));
+  await lost;
+  assert.deepEqual(errors, ["lost receipt"]);
+  subscriptions[2].onError(new MuxCallError("domain", "absent", {code:"unknown_namespace"}));
+  assert.deepEqual(state(), {version:null, web:defaults});
+  assert.equal(closed, 3);
+  assert.equal(writes.length, 3);
+});
 
 test("appearance preferences preserve existing sizes and store only overrides", async () => {
   const saved = { preference: "system", fontSize: 18, codeFontSize: 12, terminalFontSize: 25 };
@@ -399,10 +480,11 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   assert.equal(controller.store.getSnapshot().questions.length, 0);
 
   // 4. FileRef attachment + outcome_unknown idempotent messageId reuse!
-  controller.store.setState(s => ({...s, sandboxMode: "workspace-write"}));
+  const override = {model:{deployment:"fixture",model:"first"},reasoning_effort:"high"};
+  controller.store.setState(s => ({...s, sandboxMode: "workspace-write", turnModelOverride:override}));
   controller.store.getSnapshot().draft.media.setState({files: [{ id: "file_123", name: "spec.md", bytes: 512 }], uploading: 0});
   submitOutcomeMode = "unknown";
-  const sub1 = await controller.submitPrompt("  Review attached spec\n");
+  const sub1 = await controller.submitPrompt("  Review attached spec\n", "steer");
   assert.equal(sub1.restoreText, "  Review attached spec\n");
   assert.equal(controller.store.getSnapshot().draft.media.getSnapshot().files.length, 1, "attachment restored on uncertain failure");
   const firstSubmitCall = calls.findLast(c => c.path.includes("session/submit"));
@@ -413,14 +495,14 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   assert.equal(firstSubmitCall.payload.input.sandbox, "workspace-write");
 
   submitOutcomeMode = "ok";
+  const next = {model:{deployment:"fixture",model:"second"},reasoning_effort:null};
+  controller.store.setState(s => ({...s, sandboxMode:"read-only", turnModelOverride:next}));
   const sub2 = await controller.submitPrompt("  Review attached spec\n");
   assert.equal(sub2.restoreText, undefined);
   const secondSubmitCall = calls.findLast(c => c.path.includes("session/submit"));
-  assert.equal(
-    secondSubmitCall.payload.input.message_id,
-    firstSubmitCall.payload.input.message_id,
-    "retry after outcome_unknown must reuse identical message_id",
-  );
+  assert.deepEqual(secondSubmitCall.payload.input, firstSubmitCall.payload.input);
+  assert.equal(secondSubmitCall.payload.input.delivery, "steer");
+  assert.equal(controller.store.getSnapshot().turnModelOverride, next);
 
   // 5. MessageFeedback conflict reconciles rating and version from server `current`!
   feedbackOutcomeMode = "conflict";
