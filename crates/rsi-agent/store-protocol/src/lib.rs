@@ -871,8 +871,6 @@ impl StoreReadyMessage {
 /// One bounded page for a single Agent-tree root.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreReadyMessagePage {
-    /// Exclusive cursor supplied by the caller.
-    pub after: Option<StoreReadyMessageCursor>,
     /// Strictly ordered unclaimed waking messages.
     pub messages: Vec<StoreReadyMessage>,
     /// Whether another message exists for this root.
@@ -1485,8 +1483,8 @@ impl StoreAgentSubtreeSnapshot {
 }
 
 impl StoreReadyMessagePage {
-    /// Revalidates ordering, count, and cursor semantics.
-    pub fn validate(&self) -> Result<()> {
+    /// Checks the page against the exclusive cursor supplied by the caller.
+    pub fn validate(&self, after: Option<&StoreReadyMessageCursor>) -> Result<()> {
         if self.messages.len() > MAXIMUM_SESSIONS_PER_READ
             || (self.messages.is_empty() && self.has_more)
         {
@@ -1494,20 +1492,14 @@ impl StoreReadyMessagePage {
                 "ready-message page has invalid bounds".into(),
             ));
         }
-        let mut previous = self.after.clone();
+        let mut previous = after.map(|key| (key.timestamp_ms, &key.session_id, key.control_seq));
         for message in &self.messages {
-            let current = message.cursor();
-            if previous.as_ref().is_some_and(|previous| {
-                (
-                    current.timestamp_ms,
-                    &current.session_id,
-                    current.control_seq,
-                ) <= (
-                    previous.timestamp_ms,
-                    &previous.session_id,
-                    previous.control_seq,
-                )
-            }) {
+            let current = (
+                message.timestamp_ms,
+                &message.session_id,
+                message.control_seq,
+            );
+            if previous.is_some_and(|key| current <= key) {
                 return Err(StoreError::Corrupt(
                     "ready-message page is not strictly ordered".into(),
                 ));
@@ -3096,6 +3088,33 @@ pub fn store_fact_model_coordinate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ready_page_must_advance_the_requested_cursor_and_each_returned_row() {
+        use super::{StoreReadyMessage, StoreReadyMessagePage};
+        use rsi_agent_session_protocol::{
+            AgentMessageSourceKind, MessageId, MessageTarget, SessionId,
+        };
+
+        let message = StoreReadyMessage {
+            session_id: SessionId::new("child-b").unwrap(),
+            message_id: MessageId::new("notice").unwrap(),
+            source_kind: AgentMessageSourceKind::Completion,
+            timestamp_ms: 9,
+            control_seq: 3,
+            target: MessageTarget::NextTurn,
+        };
+        let mut after = message.cursor();
+        let mut page = StoreReadyMessagePage {
+            messages: vec![message],
+            has_more: false,
+        };
+        assert!(page.validate(Some(&after)).is_err());
+        after.session_id = SessionId::new("child-a").unwrap();
+        page.validate(Some(&after)).unwrap();
+        page.messages.push(page.messages[0].clone());
+        assert!(page.validate(None).is_err());
+    }
+
     #[test]
     #[expect(
         clippy::too_many_lines,

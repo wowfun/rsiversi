@@ -798,7 +798,7 @@ impl AgentKernel {
                 .list_ready_messages(root_session_id, after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
                 .await
                 .map_err(turn_store_error)?;
-            ready.validate().map_err(turn_store_error)?;
+            ready.validate(after.as_ref()).map_err(turn_store_error)?;
             for message in &ready.messages {
                 if cancellation.is_cancelled() {
                     return Ok(false);

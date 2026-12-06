@@ -1660,44 +1660,37 @@ impl SessionStore for MemoryStore {
         after: Option<&StoreReadyMessageCursor>,
         limit: usize,
     ) -> Result<StoreReadyMessagePage> {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+
         validate_session_read_limit(limit)?;
         let state = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut all = state
-            .ready_messages
-            .iter()
-            .filter(|((root, _, id, _), _)| {
-                root == root_session_id && !state.sessions[id].inbox_paused
-            })
-            .map(|(_, message)| message.clone())
-            .filter(|message| {
-                after.is_none_or(|after| {
-                    (
-                        message.timestamp_ms,
-                        &message.session_id,
-                        message.control_seq,
-                    ) > (after.timestamp_ms, &after.session_id, after.control_seq)
-                })
-            })
-            .collect::<Vec<_>>();
-        all.sort_by(|left, right| {
-            (left.timestamp_ms, &left.session_id, left.control_seq).cmp(&(
-                right.timestamp_ms,
-                &right.session_id,
-                right.control_seq,
-            ))
-        });
-        let has_more = all.len() > limit;
-        all.truncate(limit);
-        let page = StoreReadyMessagePage {
-            after: after.cloned(),
-            messages: all,
-            has_more,
+        // Durable control timestamps start at one.
+        let start = match after {
+            None => Included((root_session_id.clone(), 0, root_session_id.clone(), 0)),
+            Some(cursor) => Excluded((
+                root_session_id.clone(),
+                cursor.timestamp_ms,
+                cursor.session_id.clone(),
+                cursor.control_seq,
+            )),
         };
-        page.validate()?;
-        Ok(page)
+        let mut ready = state
+            .ready_messages
+            .range((start, Unbounded))
+            .take_while(|((root, ..), _)| root == root_session_id)
+            .filter(|((_, _, id, _), _)| !state.sessions[id].inbox_paused);
+        let messages = ready
+            .by_ref()
+            .take(limit)
+            .map(|(_, message)| message.clone())
+            .collect();
+        Ok(StoreReadyMessagePage {
+            messages,
+            has_more: ready.next().is_some(),
+        })
     }
 
     async fn read_inbox_control_state(

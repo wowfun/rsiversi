@@ -402,7 +402,10 @@ and Fact/control tails. Command admission uses these identities and counts even
 when the pending bodies span multiple payload pages. Payload inspection reads pending messages,
 optionally with one exact message status. Claim metadata selection separately
 reports whether any ordinary next-Turn input is pending, so continuation
-priority needs no unrelated message bodies. Every read uses one Store snapshot:
+priority needs no unrelated message bodies. A ready page contains only waking
+next-Turn messages. The scheduler checks their ordering against the exclusive
+cursor it supplied. The page carries only the messages and continuation flag.
+Every read uses one Store snapshot:
 it never materializes the valid 64-message worst case at once, returns the Fact
 and control tails observed by that snapshot, and lets callers reserve its fixed
 page bound before I/O. Message admission

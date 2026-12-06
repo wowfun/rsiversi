@@ -1864,13 +1864,7 @@ impl SessionStore for SqliteStore {
             }
             let has_more = messages.len() > limit;
             messages.truncate(limit);
-            let page = StoreReadyMessagePage {
-                after,
-                messages,
-                has_more,
-            };
-            page.validate()?;
-            Ok(page)
+            Ok(StoreReadyMessagePage { messages, has_more })
         })
         .await
     }
