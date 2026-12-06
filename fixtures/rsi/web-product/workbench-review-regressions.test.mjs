@@ -2406,7 +2406,7 @@ async function checkSettingsSections(page, name) {
   const cards = dialog.locator('.rsi-preset-roster li');
   assert.equal(await cards.count(), 3);
   assert.match(await cards.last().innerText(), /Invalid preset source/);
-  const reader = page.locator('.rsi-preset-document');
+  const reader = page.locator('.rsi-preset-document[open]');
   const broken = cards.last().getByRole('button');
   await broken.click();
   assert.equal(await reader.locator('pre').textContent(), 'invalid = [<b>');
@@ -2415,6 +2415,7 @@ async function checkSettingsSections(page, name) {
   assert(await broken.evaluate(el => el === document.activeElement));
   const inspect = cards.nth(1).getByRole('button');
   await inspect.press('Enter');
+  assert(await page.getByRole('dialog', {name:'Notebook · TOML',exact:true}).isVisible());
   assert.equal(await reader.locator('pre').textContent(), '# notebook <b>literal text</b>');
   assert.equal(await reader.locator('pre b').count(), 0);
   await page.keyboard.press('Escape');

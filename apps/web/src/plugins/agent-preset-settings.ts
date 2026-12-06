@@ -24,9 +24,8 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         reader = dialog;
         dialog.className = "rsi-preset-document";
         const title = doc.createElement("h2");
-        title.id = "rsi-preset-document-title";
         title.textContent = name + " · TOML";
-        dialog.setAttribute("aria-labelledby", title.id);
+        dialog.setAttribute("aria-label", title.textContent);
         const close = doc.createElement("button");
         close.type = "button";
         close.autofocus = true;
