@@ -167,6 +167,14 @@ struct NamespaceState {
 }
 
 impl NamespaceState {
+    fn snapshot(&self) -> SettingsSnapshot {
+        SettingsSnapshot {
+            scope_id: self.scope_id.clone(),
+            revision: self.revision,
+            value: self.resolved.clone(),
+        }
+    }
+
     fn wake_readers(&self) {
         if let Some(changes) = &self.changes {
             let _ = changes.send(());
@@ -264,8 +272,28 @@ impl SettingsAccess for Service {
     }
     async fn read(&self, namespace: &str) -> Result<SettingsSnapshot> {
         validate_namespace(namespace)?;
-        reconcile_pending(&self.state, self.provider.as_ref(), namespace).await?;
-        self.scope(namespace)?.get()
+        let snapshot = || {
+            let inner = self
+                .state
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            require_reconciled(&inner, namespace)?;
+            inner
+                .namespaces
+                .get(namespace)
+                .filter(|entry| !entry.retiring)
+                .map(NamespaceState::snapshot)
+                .ok_or_else(|| SettingsError::UnknownNamespace(namespace.into()))
+        };
+        match snapshot() {
+            Err(SettingsError::RecoveryRequired(_)) => {
+                let _write = self.state.write_lock.lock().await;
+                reconcile(&self.state, self.provider.as_ref(), namespace).await?;
+                snapshot()
+            }
+            result => result,
+        }
     }
     async fn replace(
         &self,
@@ -613,11 +641,7 @@ impl SettingsScope for Scope {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = active_entry(&inner, &self.namespace, self.registration)?;
-        Ok(SettingsSnapshot {
-            scope_id: entry.scope_id.clone(),
-            revision: entry.revision,
-            value: entry.resolved.clone(),
-        })
+        Ok(entry.snapshot())
     }
 
     async fn replace(&self, expected_revision: u64, value: Value) -> Result<SettingsSnapshot> {
@@ -844,11 +868,7 @@ fn publish_settings_commit(
                         .expect("write admission checked revision capacity");
                     entry.resolved = resolve(&entry.defaults, &entry.base, committed.as_ref());
                     entry.wake_readers();
-                    Ok(SettingsSnapshot {
-                        scope_id: entry.scope_id.clone(),
-                        revision: entry.revision,
-                        value: entry.resolved.clone(),
-                    })
+                    Ok(entry.snapshot())
                 } else {
                     Err(SettingsError::Conflict {
                         expected: expected_revision,

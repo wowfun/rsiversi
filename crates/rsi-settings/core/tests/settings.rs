@@ -499,6 +499,10 @@ async fn client_projection_fences_recreated_namespaces_even_when_the_revision_re
         })
     ));
     drop(first.lease);
+    assert!(matches!(
+        access.read("client").await,
+        Err(SettingsError::UnknownNamespace(_))
+    ));
     let second = registry.register(client_spec()).unwrap();
     let replacement = access.read("client").await.unwrap();
     assert_eq!(replacement.revision, 0);

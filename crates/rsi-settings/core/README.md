@@ -8,6 +8,9 @@ Registration runs the namespace validator outside the registry mutex, then
 rechecks namespace availability and its raw snapshot before publication. A raw
 value changed by a concurrent namespace generation returns `StaleRegistration`.
 Revision exhaustion is rejected before durable write admission.
+An asynchronous namespace read takes its registered identity, revision and
+resolved value together from the registry. Only a pending publication needs
+write ownership and a provider read.
 
 Validation and definite prepublication failures leave the value and revision
 unchanged. An uncertain publication returns `OutcomeUnknown` and marks only its
