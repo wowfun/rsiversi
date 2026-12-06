@@ -707,14 +707,13 @@ impl Navigation {
         }
         metadata.validate()?;
         let expected = revision(expected)?;
-        let permit = self
-            .writer
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
         self.run_mutation(move |owner| {
             Box::pin(async move {
-                let _permit = permit;
+                let _writer = owner
+                    .writer
+                    .acquire()
+                    .await
+                    .map_err(|_| ApiError::ShuttingDown)?;
                 let document = owner.document();
                 if document.revision != expected {
                     return Err(ApiError::Invalid(
@@ -763,6 +762,55 @@ impl Navigation {
             })
         })
     }
+    fn rename(
+        self: &Arc<Self>,
+        origin: CallOrigin,
+        request: rsi_navigation_api::RenameRequest,
+    ) -> Result<BoxFuture<'static, Result<rsi_navigation_api::RenameOutcome>>> {
+        use rsi_navigation_api::RenameOutcome;
+        rsi_navigation_api::validate_title(&request.title)?;
+        self.run_mutation(move |owner| {
+            Box::pin(async move {
+                let _writer = owner
+                    .writer
+                    .acquire()
+                    .await
+                    .map_err(|_| ApiError::ShuttingDown)?;
+                let summary = visible_summary(owner.store.session_summary(&request.session).await)?
+                    .ok_or_else(|| ApiError::Invalid("Session is not available".into()))?;
+                let _admission = owner.admit_metadata(&summary.header, &origin)?;
+                if summary
+                    .header
+                    .is_before_first_turn(summary.durable_fact_seq)
+                {
+                    return Err(ApiError::Invalid(
+                        "Session has no conversation title yet".into(),
+                    ));
+                }
+                let metadata = {
+                    let doc = owner.document();
+                    let previous = doc.records.get(&request.session);
+                    let current = previous
+                        .and_then(|m| m.title.as_deref())
+                        .or(summary.prompt_title.as_deref());
+                    if current == Some(request.title.as_str()) {
+                        return Ok(RenameOutcome::Applied);
+                    }
+                    if current != request.expected_title.as_deref() {
+                        return Ok(RenameOutcome::Conflict);
+                    }
+                    SessionMetadata {
+                        title: Some(request.title),
+                        pinned: previous.is_some_and(|m| m.pinned),
+                        archived: previous.is_some_and(|m| m.archived),
+                    }
+                };
+                owner.write_metadata(&request.session, &metadata).await?;
+                Ok(RenameOutcome::Applied)
+            })
+        })
+    }
+
     /// Applies one pin intent under the same writer as metadata replacement.
     pub fn set_pin(
         self: &Arc<Self>,
@@ -802,51 +850,6 @@ impl Navigation {
                     owner.write_metadata(&session, &metadata).await?;
                 }
                 Ok(PinOutcome::Applied)
-            })
-        })
-    }
-
-    /// Persists a single Session's title while preserving archive and pin state.
-    pub fn set_title(
-        self: &Arc<Self>,
-        origin: CallOrigin,
-        session: SessionId,
-        title: Option<String>,
-    ) -> Result<BoxFuture<'static, Result<SessionMetadata>>> {
-        let probe = SessionMetadata {
-            title: title.clone(),
-            archived: false,
-            pinned: false,
-        };
-        probe.validate()?;
-        let normalized_title = title.and_then(|raw| {
-            let trimmed = raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        });
-        self.run_mutation(move |owner| {
-            Box::pin(async move {
-                let _permit = owner
-                    .writer
-                    .acquire()
-                    .await
-                    .map_err(|_| ApiError::ShuttingDown)?;
-                let Some(header) = owner.metadata_header(&session).await? else {
-                    return Err(ApiError::Invalid("Session is not available".into()));
-                };
-                let _admission = owner.admit_metadata(&header, &origin)?;
-                let document = owner.document();
-                let mut metadata = document
-                    .records
-                    .get(&session)
-                    .map(|row| row.metadata.clone())
-                    .unwrap_or_default();
-                if metadata.title != normalized_title {
-                    metadata.title = normalized_title;
-                    metadata.validate()?;
-                    drop(document);
-                    owner.write_metadata(&session, &metadata).await?;
-                }
-                Ok(metadata)
             })
         })
     }

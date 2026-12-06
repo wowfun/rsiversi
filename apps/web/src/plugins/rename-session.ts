@@ -48,7 +48,7 @@ export function openRenameSession(root: HTMLElement, controller: WorkbenchContro
       const current = await controller.renameTarget(session, read.signal, fresh);
       if (!dialog.open) return;
       target = current;
-      input.value = target.metadata.title ?? "";
+      input.value = target.title ?? "";
       notice.textContent = "";
       update();
       input.focus();
@@ -60,7 +60,7 @@ export function openRenameSession(root: HTMLElement, controller: WorkbenchContro
   save.onclick = async () => {
     if (save.disabled || !target) return;
     const title = input.value.trim();
-    if (title === target.metadata.title) { dialog.close(); return; }
+    if (title === target.title) { dialog.close(); return; }
     if (title.length > 256 || new TextEncoder().encode(title).length > 256 || /\p{Cc}/u.test(title)) {
       notice.textContent = t("rename.invalid");
       input.focus();

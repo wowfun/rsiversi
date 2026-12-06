@@ -83,6 +83,19 @@ pub(super) fn register(
         }),
     )?;
     let archive_owner = owner.clone();
+    let rename_owner = owner.clone();
+    let rename = registrar.register(
+        NavigationOperation::Rename.spec(),
+        json_handler(move |context, request: rsi_navigation_api::RenameRequest| {
+            let owner = rename_owner.clone();
+            async move {
+                owner
+                    .rename(context.origin, request)?
+                    .await
+                    .map(Ok::<_, Never>)
+            }
+        }),
+    )?;
     let pin_owner = owner.clone();
     let pin = registrar.register(
         NavigationOperation::Pin.spec(),
@@ -124,5 +137,7 @@ pub(super) fn register(
             }
         }),
     )?;
-    Ok(vec![query, pinned, seed, summaries, replace, archive, pin])
+    Ok(vec![
+        query, pinned, seed, summaries, replace, rename, archive, pin,
+    ])
 }

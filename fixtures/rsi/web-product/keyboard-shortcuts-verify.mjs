@@ -391,7 +391,7 @@ try {
       await concurrent.keyboard.press('Enter');
       await concurrent.locator('#rsi-conversation-heading button').filter({hasText:'Peer '+locale}).waitFor();
       await field.press('Enter');
-      await rename.getByRole('alert').filter({hasText:/./}).waitFor();
+      await rename.getByRole('alert').filter({hasText:locale==='en'?'title changed in another window':'其他窗口已修改名称'}).waitFor();
       assert.equal(await field.inputValue(),'Draft '+locale);
       await rename.getByRole('button',{name:locale==='en'?'Reload current title':'重新载入当前名称'}).click();
       await page.waitForFunction(value => document.querySelector('.rsi-rename-session input')?.value===value,'Peer '+locale);

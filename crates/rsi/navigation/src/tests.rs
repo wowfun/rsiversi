@@ -740,11 +740,21 @@ async fn directory_search_uses_first_prompt_until_a_manual_title_is_set() {
         .unwrap()
         .await
         .unwrap();
-    owner
-        .set_title(CallOrigin::Local, id.clone(), Some("Manual label".into()))
-        .unwrap()
-        .await
-        .unwrap();
+    assert_eq!(
+        owner
+            .rename(
+                CallOrigin::Local,
+                rsi_navigation_api::RenameRequest {
+                    session: id.clone(),
+                    expected_title: row.metadata.title.clone(),
+                    title: "Manual label".into(),
+                },
+            )
+            .unwrap()
+            .await
+            .unwrap(),
+        rsi_navigation_api::RenameOutcome::Applied
+    );
     let manual = search("Manual label").await.unwrap();
     assert_eq!(manual.entries[0].session, id);
     owner
@@ -770,7 +780,12 @@ async fn directory_search_uses_first_prompt_until_a_manual_title_is_set() {
             .any(|row| row.session == id)
     );
     owner
-        .set_title(CallOrigin::Local, id.clone(), None)
+        .replace(
+            CallOrigin::Local,
+            id.clone(),
+            &owner.document().revision.to_string(),
+            SessionMetadata::default(),
+        )
         .unwrap()
         .await
         .unwrap();
@@ -1316,6 +1331,98 @@ async fn measure_near_capacity_metadata_writes() {
         .unwrap()
         .write_all(&serde_json::to_vec_pretty(&reports).unwrap())
         .unwrap();
+    owner.close().await;
+}
+
+#[tokio::test]
+async fn racing_titles_wait_for_the_writer_and_only_one_commits() {
+    let owner = owner().await;
+    let id = SessionId::new("row-001").unwrap();
+    let writer = owner.writer.acquire().await.unwrap();
+    let rename = |title: &str| {
+        owner
+            .replace(
+                CallOrigin::Local,
+                id.clone(),
+                "0",
+                SessionMetadata {
+                    title: Some(title.into()),
+                    ..Default::default()
+                },
+            )
+            .expect("a busy writer must accept an admitted edit")
+    };
+    let first = rename("First");
+    let second = rename("Second");
+    drop(writer);
+    let results = tokio::join!(first, second);
+    let (receipt, error) = match results {
+        (Ok(receipt), Err(error)) | (Err(error), Ok(receipt)) => (receipt, error),
+        other => panic!("expected one commit and one conflict, got {other:?}"),
+    };
+    assert!(matches!(error, ApiError::Invalid(message) if message.contains("revision conflict")));
+    assert_eq!(receipt.revision, "1");
+    assert_eq!(owner.document().records[&id].title, receipt.metadata.title);
+    owner.close().await;
+}
+
+#[tokio::test]
+async fn rename_compares_only_the_visible_title_and_preserves_pin_and_archive() {
+    use rsi_navigation_api::{RenameOutcome, RenameRequest};
+    let owner = owner().await;
+    let id = SessionId::new("row-001").unwrap();
+    let displayed = owner.store.session_summary(&id).await.unwrap().prompt_title;
+    let rename = |expected: Option<&str>, title: &str| {
+        owner
+            .rename(
+                CallOrigin::Local,
+                RenameRequest {
+                    session: id.clone(),
+                    expected_title: expected.map(str::to_owned),
+                    title: title.into(),
+                },
+            )
+            .unwrap()
+    };
+    owner
+        .set_pin(CallOrigin::Local, id.clone(), true)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(
+        rename(displayed.as_deref(), "Pinned title").await.unwrap(),
+        RenameOutcome::Applied
+    );
+    assert!(owner.document().records[&id].pinned);
+    let revision = owner.document().revision;
+    assert_eq!(
+        rename(displayed.as_deref(), "Overwritten").await.unwrap(),
+        RenameOutcome::Conflict
+    );
+    assert_eq!(
+        rename(displayed.as_deref(), "Pinned title").await.unwrap(),
+        RenameOutcome::Applied
+    );
+    assert_eq!(owner.document().revision, revision);
+    finish_fixture_turn(&owner, &id).await;
+    owner
+        .archive_intent(CallOrigin::Local, id.clone(), ArchiveIntent::Archive)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(
+        rename(Some("Pinned title"), "Archived title")
+            .await
+            .unwrap(),
+        RenameOutcome::Applied
+    );
+    let document = owner.document();
+    assert!(document.records[&id].archived);
+    assert!(!document.records[&id].pinned);
+    assert_eq!(
+        document.records[&id].title.as_deref(),
+        Some("Archived title")
+    );
     owner.close().await;
 }
 

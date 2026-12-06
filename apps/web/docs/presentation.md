@@ -356,9 +356,9 @@ position and unrelated transcript updates preserve its open state.
 Keyboard shortcuts use Command on Apple devices and Control elsewhere.
 In a conversation with at least one Turn, choosing its title or pressing the
 primary modifier with Alt+G opens the rename dialog. The dialog selects the
-current title. Saving changes the selected conversation's title and preserves
-its pin and archive settings. A concurrent navigation edit leaves the draft
-available and requires a fresh view of the title before overwriting it.
+current title. Saving compares the title it displayed and preserves the current
+pin and archive settings. A competing title change leaves the draft open and
+requires a fresh view of the title before overwriting it.
 Fork session branches through the most recently ended Turn in the active
 conversation, including when a later Turn is still running. It uses the primary
 modifier with Shift+F in a browser and Alt+F on Desktop. Until a Turn ends,

@@ -115,7 +115,9 @@ match capacity at a time. It reuses a granted entry when publishing the newest k
 The [wire contract](../navigation-api/README.md)
 owns external fields, bounds and client validation.
 
-Eight non-queued requests and one non-queued writer bound work.
+Navigation admits up to eight requests. Title edits and full replacements wait
+for the same writer as pin and workspace-order changes. It compares the
+expected title or revision when the edit reaches it.
 Finite query, pin, order-seed and summary reads use the caller ownership and
 first-poll retirement contract above. The writer owns
 global expected-revision CAS and holds the accepted operation through durable

@@ -62,6 +62,10 @@ fn operation_envelopes_admit_maximal_identifiers_and_escaped_small_requests() {
             NavigationOperation::Replace,
             json!({"session":session,"expected_revision":u64::MAX.to_string(),"metadata":metadata}),
         ),
+        (
+            NavigationOperation::Rename,
+            json!({"session":session,"expected_title":metadata.title,"title":metadata.title}),
+        ),
         (NavigationOperation::Summaries, summaries.clone()),
         (NavigationOperation::OrderSeed, order.clone()),
     ] {

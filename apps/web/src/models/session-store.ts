@@ -1224,22 +1224,20 @@ export class WorkbenchController {
     const row = this.store.getSnapshot().sessions.find(item => item.sessionId === session);
     if (row?.draftKind) throw Error(t("rename.unavailable"));
     if (!reload && row && this.#directoryRevision && !this.#recentRead) return {
-      session, revision: this.#directoryRevision, metadata: {title: row.title, pinned: !!row.pinned, archived: false},
+      session, title:row.title ?? null,
     };
-    const {entry, revision} = await readNavigationEntry(this.mux, session, signal);
+    const entry = await readNavigationEntry(this.mux, session, signal);
     if (!entry || entry.blank) throw Error(t("rename.unavailable"));
-    return {session, revision, metadata:entry.metadata};
+    return {session, title:entry.metadata.title};
   }
 
   async renameSession(target: RenameTarget, title: string) {
-    const revision = await renameConversation(this.mux, target, title);
-    const refresh = this.#recentRead || this.store.getSnapshot().recentNext || this.#directoryRevision !== target.revision;
-    this.#directoryRevision = refresh ? undefined : revision;
+    await renameConversation(this.mux, target, title);
     this.store.setState(s => ({
       ...s, sessions: s.sessions.map(row => row.sessionId === target.session ? {...row, title} : row),
       activeSummary: s.activeSessionId === target.session ? {...s.activeSummary, sessionId: target.session, title} : s.activeSummary,
     }));
-    if (refresh) void this.refreshRecentSessions();
+    if (this.#recentRead || this.store.getSnapshot().recentNext) void this.refreshRecentSessions();
   }
 
   async setSessionPin(session: string, pinned: boolean) {
@@ -1262,7 +1260,7 @@ export class WorkbenchController {
       // ambiguous write from its exact entry without replaying the mutation.
       if (action !== "stop_and_archive" && !(error instanceof MuxCallError && error.kind === "outcome_unknown")) throw error;
       const current = await readNavigationEntry(this.mux, session).catch(() => null);
-      if (current?.entry?.metadata.archived !== (action !== "restore")) throw error;
+      if (current?.metadata.archived !== (action !== "restore")) throw error;
       uncertain = action === "stop_and_archive";
     }
     const state = this.store.getSnapshot();

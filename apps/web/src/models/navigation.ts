@@ -12,12 +12,11 @@ interface Entry {
   metadata: { title: string | null; pinned: boolean; archived: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
-const api = "/api/v2/rsi-navigation-api/18/navigation/";
+const api = "/api/v2/rsi-navigation-api/19/navigation/";
 
 export interface RenameTarget {
   session: string;
-  revision: string;
-  metadata: Entry["metadata"];
+  title: string | null;
 }
 
 /** An attached conversation can be outside the loaded sidebar pages. */
@@ -27,18 +26,15 @@ export async function readNavigationEntry(mux: MuxClient, session: string, signa
   const entry = page.entries.find(row => row.session === session) ??
     (await mux.call<{entries: (Entry | null)[]}>(api + "summaries/5/read",
       {sessions: [session], metadata_revision: page.metadata_revision}, signal)).entries[0];
-  return {entry:entry?.session === session ? entry : null, revision:page.metadata_revision};
+  return entry?.session === session ? entry : null;
 }
 
 export async function renameConversation(mux: MuxClient, target: RenameTarget, title: string) {
-  const metadata = {...target.metadata, title};
-  const receipt = await mux.call<{session: string; revision: string; metadata: Entry["metadata"]}>(api + "replace/4/mutation", {
-    session: target.session, expected_revision: target.revision, metadata, stop_activity: false,
+  const outcome = await mux.call<string>(api + "rename/1/mutation", {
+    session: target.session, expected_title: target.title, title,
   });
-  if (receipt.session !== target.session || receipt.metadata?.title !== title ||
-      receipt.metadata.archived !== metadata.archived || receipt.metadata.pinned !== metadata.pinned ||
-      typeof receipt.revision !== "string") throw Error(t("rename.verify"));
-  return receipt.revision;
+  if (outcome === "conflict") throw Error(t("rename.conflict"));
+  if (outcome !== "applied") throw Error(t("rename.verify"));
 }
 
 export type DraftKind = "local" | "shared";

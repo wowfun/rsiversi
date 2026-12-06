@@ -39,15 +39,21 @@ impl SessionMetadata {
                 "archived sessions cannot be pinned".into(),
             ));
         }
-        if self.title.as_ref().is_some_and(|title| {
-            title.is_empty() || title.len() > 256 || title.chars().any(char::is_control)
-        }) {
-            return Err(ApiError::Invalid(
-                "Session title must be 1..=256 bytes without control characters".into(),
-            ));
+        if let Some(title) = &self.title {
+            validate_title(title)?;
         }
         Ok(())
     }
+}
+
+/// Checks a title before it becomes durable navigation metadata.
+pub fn validate_title(title: &str) -> Result<()> {
+    if title.is_empty() || title.len() > 256 || title.chars().any(char::is_control) {
+        return Err(ApiError::Invalid(
+            "Session title must be 1..=256 bytes without control characters".into(),
+        ));
+    }
+    Ok(())
 }
 /// Explicit workspace partition for navigation queries.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -252,6 +258,28 @@ pub struct MetadataReceipt {
 /// An applied metadata edit or the work awaiting archive confirmation.
 pub type MetadataEditResult = std::result::Result<MetadataReceipt, Vec<ArchiveActivity>>;
 
+/// Changes the title displayed by one conversation editor.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameRequest {
+    /// Session whose visible title was edited.
+    pub session: SessionId,
+    /// Title shown when the editor opened, including any first-prompt fallback.
+    pub expected_title: Option<String>,
+    /// Requested user title.
+    pub title: String,
+}
+
+/// Outcome after comparing the current title under the navigation writer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenameOutcome {
+    /// The requested title is current.
+    Applied,
+    /// Another title is current. The draft can be reviewed.
+    Conflict,
+}
+
 /// Changes only the selected Session's pin.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -292,6 +320,8 @@ pub enum NavigationOperation {
     Summaries,
     /// Replace one title/archive record against the global revision.
     Replace,
+    /// Rename a Session against its displayed title.
+    Rename,
     /// Apply an archive action to one Session's current metadata.
     Archive,
     /// Apply a pin intent while retaining the other metadata.
@@ -313,12 +343,13 @@ impl NavigationOperation {
                     Self::OrderSeed => "order_seed",
                     Self::Summaries => "summaries",
                     Self::Replace => "replace",
+                    Self::Rename => "rename",
                     Self::Archive => "archive",
                     Self::Pin => "pin",
                 },
                 match self {
                     Self::Query | Self::Pinned | Self::Summaries => 5,
-                    Self::Archive | Self::Pin => 1,
+                    Self::Archive | Self::Pin | Self::Rename => 1,
                     Self::OrderSeed | Self::Replace => 4,
                 },
             )
@@ -333,16 +364,23 @@ impl NavigationOperation {
                 Self::Query | Self::Pinned | Self::OrderSeed | Self::Summaries => {
                     OperationEffect::Read
                 }
-                Self::Replace | Self::Archive | Self::Pin => OperationEffect::Mutation,
+                Self::Replace | Self::Rename | Self::Archive | Self::Pin => {
+                    OperationEffect::Mutation
+                }
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
-                Self::Query | Self::Pinned | Self::Replace | Self::Archive | Self::Pin => 4096,
+                Self::Query
+                | Self::Pinned
+                | Self::Replace
+                | Self::Rename
+                | Self::Archive
+                | Self::Pin => 4096,
                 Self::Summaries => 32 * 1024,
                 Self::OrderSeed => 128 * 1024,
             },
             maximum_response_bytes: match self {
-                Self::Pin => 128,
+                Self::Pin | Self::Rename => 128,
                 // 64 rows with two 16 KiB paths, including JSON control escapes.
                 Self::Query | Self::Pinned | Self::Summaries => 13 * 1024 * 1024,
                 _ => 2 * 1024 * 1024,

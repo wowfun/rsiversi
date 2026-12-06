@@ -34,7 +34,13 @@ Authenticated callers can read visible Sessions and edit their titles and pins. 
 are at most 256 UTF-8 bytes. A listed Session without a user title can show its
 first-prompt label. A complete metadata replacement sets the supplied title
 explicitly. Clearing a title restores the first-prompt label in subsequent
-directory reads. The pin operation takes only the Session and the desired pin
+directory reads. The rename operation takes the Session, the title the editor
+observed (or null), and its new title. The writer compares the visible title,
+including the first-prompt fallback, and changes only that title. Concurrent
+workspace, pin and archive changes are preserved. A conflicting title leaves
+the edit unapplied. Renaming to the current title succeeds without a write.
+The response is `applied` or `conflict`.
+The pin operation takes only the Session and the desired pin
 state. It preserves the stored title and account order. Repeating an applied
 pin preserves its rank and revision. An archived Session cannot be pinned.
 Search accepts up to 500 UTF-16 code units
