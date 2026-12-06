@@ -987,7 +987,6 @@ export function createSettingsDialogController(
 
     const topCloseBtnEl = doc.createElement("button");
     topCloseBtnEl.type = "button";
-    topCloseBtnEl.autofocus = true;
     topCloseBtnEl.dataset.action = "close-settings";
     topCloseBtnEl.addEventListener("click", close);
     const closeLabel = doc.createElement("span");
@@ -1194,8 +1193,12 @@ export function createSettingsDialogController(
         show(true);
       }
       if (current !== view) return;
-      if (current.dialogEl.open) current.topCloseBtnEl.focus();
-      else current.dialogEl.showModal();
+      const selected = current.tabsBarEl.querySelector<HTMLButtonElement>('[aria-selected="true"]')!;
+      if (current.dialogEl.open) selected.focus();
+      else {
+        selected.autofocus = true;
+        current.dialogEl.showModal();
+      }
       refreshTab(activeTab);
     },
     close,

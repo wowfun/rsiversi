@@ -1723,7 +1723,7 @@ window.__E2E__ = {
     assert.equal(await menu.getByRole('combobox').count(), 0);
     await page.evaluate(() => window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:true})));
     await menu.getByRole('button', {name:locale === 'en' ? 'Set up model' : '配置模型'}).click();
-    assert.equal(await page.locator('dialog.rsi-modal[open]').isVisible(), true);
+    assert.equal(await page.locator('dialog.rsi-modal[open] [role="tab"]:focus').getAttribute('data-settings-tab'), 'models');
     await page.keyboard.press('Escape');
     await trigger.evaluate(button => { if (document.activeElement !== button) throw Error('model picker lost focus'); });
     await page.evaluate(rows => window.__E2E__.controller.setup.store.setState(s => ({...s, configuredModels:rows})), catalog);
@@ -2379,6 +2379,10 @@ async function checkSettingsSections(page, name) {
   const dialog = page.getByRole('dialog');
   const general = dialog.getByRole('tab').first();
   const close = dialog.locator('[data-action="close-settings"]');
+  assert(await general.evaluate(el => el === document.activeElement), 'opening Settings focuses its selected tab');
+  await page.keyboard.press('ArrowDown');
+  assert(await dialog.getByRole('tab').nth(1).evaluate(el => el === document.activeElement && el.ariaSelected === 'true'));
+  await page.keyboard.press('Home');
   const presetTab = dialog.getByRole('tab', {name:name === 'Notebook' ? 'Agent presets' : 'Agent 预设', exact:true});
   await presetTab.click();
   const cards = dialog.locator('.rsi-preset-roster li');

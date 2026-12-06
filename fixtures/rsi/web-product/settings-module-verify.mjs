@@ -153,11 +153,11 @@ try {
     assert.equal(await page.getByRole('dialog', {name:heading, exact:true}).count(), 1);
     assert.equal(await dialog.getByRole('tablist', {name:heading, exact:true}).count(), 1);
     const close = dialog.getByRole('button', {name:closeLabel, exact:true});
-    assert(await close.evaluate(el => el === document.activeElement));
     const backdrop = await dialog.evaluate(el => getComputedStyle(el,'::backdrop').backgroundColor);
     assert.equal(backdrop, colorScheme === 'light' ? 'rgba(0, 0, 0, 0.24)' : 'rgba(0, 0, 0, 0.5)');
     const list = dialog.getByRole('tablist');
     const general = list.getByRole('tab', {name:locale === 'en' ? 'General' : '通用设置', exact:true});
+    assert(await general.evaluate(el => el === document.activeElement));
     assert.equal(await general.getAttribute('aria-selected'), 'true');
     assert.equal(await list.getAttribute('aria-orientation'), 'vertical');
     const prefix = dialog.getByRole('textbox', {name:locale === 'en' ? 'Note prefix' : '笔记前缀'});

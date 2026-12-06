@@ -464,8 +464,9 @@ Background updates and changes to other sections preserve its form and focus.
 Finishing a provider save refreshes the model editor only while Models is
 visible. An open General disclosure keeps its input and keyboard focus.
 Replacing the selected registration opens its replacement. Removing it returns
-to General. Closing Settings releases the panel and returns focus to
-the opener. Arrow keys, Home and End navigate the tab list. Selecting a
+to General. Opening Settings puts keyboard focus on the selected tab, including
+when opened directly in Models. Closing releases the panel and restores focus
+to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
 On phones the settings navigation scrolls horizontally. Tabs and actions
 keep separate hit targets with at least four CSS pixels between them.
