@@ -32,6 +32,8 @@ corpus exercises runtime read/refusal using actual database and payload bytes.
 The executable generation records a selected preset when it differs from the
 preset in the immutable creation Header. Cold attachment resolves that preset
 through the current composition owner. The first Turn locks this choice.
+A typed preset replacement can grow the encoded Header only when its ASCII
+identifier grows. Only that case needs a new framing-size check.
 A Session is before its first Turn while its local Fact watermark is zero and
 its inherited history contains no Turns. Queued input changes the control
 watermark independently.

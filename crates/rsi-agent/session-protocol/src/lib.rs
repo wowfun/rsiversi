@@ -1995,6 +1995,10 @@ impl SessionHeader {
                 ));
             }
         }
+        self.validate_encoded_size()
+    }
+
+    fn validate_encoded_size(&self) -> Result<()> {
         let encoded_len = compact_json_len(self)?;
         if encoded_len > MAXIMUM_SESSION_HEADER_BYTES {
             return Err(SessionError::TooLarge {
@@ -2062,8 +2066,11 @@ impl SessionHeader {
     /// This does not persist a header. The caller must still submit the final
     /// header atomically with its first accepted Message or direct Turn.
     pub fn with_agent_preset_id(mut self, agent_preset_id: AgentPresetId) -> Result<Self> {
+        let grows = agent_preset_id.as_str().len() > self.agent_preset_id.as_str().len();
         self.agent_preset_id = agent_preset_id;
-        self.validate()?;
+        if grows {
+            self.validate_encoded_size()?;
+        }
         Ok(self)
     }
 

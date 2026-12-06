@@ -836,7 +836,7 @@ fn max_tokens_is_terminal_and_removed_budget_records_are_rejected() {
 }
 
 #[test]
-fn maximum_escaped_header_stays_inside_its_framing_bound() {
+fn escaped_header_respects_its_framing_bound_after_preset_changes() {
     let settings = FrozenAgentSettings::new(
         "p".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES),
         "\u{1}".repeat(MAXIMUM_SYSTEM_PROMPT_BYTES),
@@ -859,6 +859,40 @@ fn maximum_escaped_header_stays_inside_its_framing_bound() {
     .unwrap();
 
     assert!(serde_json::to_vec(&header).unwrap().len() <= MAXIMUM_SESSION_HEADER_BYTES);
+
+    let header = header
+        .with_agent_preset_id(AgentPresetId::new("a").unwrap())
+        .unwrap();
+    let policy = |persona| {
+        let role = DelegationRole {
+            name: "reviewer".into(),
+            persona: Some(persona),
+            allow: None,
+            deny: Default::default(),
+        };
+        DelegationPolicy::freeze(Some(&role), Default::default(), None).unwrap()
+    };
+    let header = header
+        .with_delegation_policy(Some(policy("x".into())))
+        .unwrap();
+    let persona_bytes = MAXIMUM_SESSION_HEADER_BYTES - compact_json_len(&header).unwrap() + 1;
+    let persona = "\u{1}".repeat(persona_bytes / 6) + &"x".repeat(persona_bytes % 6);
+    let header = header
+        .with_delegation_policy(Some(policy(persona)))
+        .unwrap();
+    assert_eq!(
+        compact_json_len(&header).unwrap(),
+        MAXIMUM_SESSION_HEADER_BYTES
+    );
+    let header = header
+        .with_agent_preset_id(AgentPresetId::new("b").unwrap())
+        .unwrap();
+    assert_eq!(header.agent_preset_id().as_str(), "b");
+    assert!(
+        matches!(header.with_agent_preset_id(AgentPresetId::new("bc").unwrap()),
+        Err(SessionError::TooLarge {kind: "session header", maximum, actual})
+            if maximum == MAXIMUM_SESSION_HEADER_BYTES && actual == maximum + 1)
+    );
 }
 
 #[test]
