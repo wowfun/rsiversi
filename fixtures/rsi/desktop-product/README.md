@@ -85,7 +85,9 @@ Native export opens the mounted Markdown export control, cancels a GTK chooser,
 then saves through the next chooser. The fixture reads the chosen destination
 and checks the submitted text. Restart reopens the selected conversation and
 checks its saved user message.
-Artifact hashes identify the core, Desktop and Web metadata used by each run.
+The fixture streams each executable once for its receipt check and artifact
+report. The report identifies the resident core, the launched Desktop and the
+selected Web metadata. Chooser failures are recorded in the export phase.
 PTY side-effect checks wait for the exact bounded file bytes; file creation can
 precede the shell's append. Extra or duplicated bytes never satisfy readiness.
 Terminal reattachment checks a fresh visible marker written after geometry settles,

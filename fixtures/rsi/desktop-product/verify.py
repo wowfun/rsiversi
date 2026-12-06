@@ -1,7 +1,6 @@
 """Actual Linux Tauri/WebKitGTK product workbench, native bridge, and cleanup evidence."""
 import argparse
 import base64
-import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -15,6 +14,7 @@ import tempfile
 import threading
 import time
 
+from artifacts import native_artifacts
 from diagnostics import record_failure, redact_evidence, run_cleanup
 from tasks import ProviderControl
 
@@ -264,12 +264,8 @@ def until(read, timeout=30, interval=0.025):
 session = None
 phase = 'resident-host-startup'
 try:
-    receipt_path = companion.with_name('receipt.json')
-    receipt = json.loads(receipt_path.read_text()) if receipt_path.is_file() else None
-    if receipt:
-        assert hashlib.sha256(companion.with_name('build-family.json').read_bytes()).hexdigest() == receipt['family_sha256']
-        for name in ('rsi', 'rsi-desktop'):
-            assert hashlib.sha256(companion.with_name(name).read_bytes()).hexdigest() == receipt['artifacts'][name]
+    artifacts = native_artifacts(args.binary, args.assets, args.foreign_bundle)
+    (args.report / 'native-artifacts.json').write_text(json.dumps(artifacts, indent=2))
     with companion.open('rb') as executable:
         native_elf = executable.read(4) == b'\x7fELF'
     if native_elf:
@@ -277,16 +273,6 @@ try:
         assert not re.search(r'lib(?:gtk|webkit|javascriptcore)', libraries, re.I), libraries
         (args.report / 'headless-libraries.txt').write_text(libraries)
 
-    def artifact(path):
-        with path.open('rb') as source:
-            digest = hashlib.file_digest(source, 'sha256').hexdigest()
-        return {'path': str(path.resolve()), 'bytes': path.stat().st_size, 'sha256': digest}
-
-    native_binary = args.foreign_bundle.resolve() / 'rsi-desktop' if args.foreign_bundle else args.binary
-    web_assets = args.foreign_bundle.resolve() / 'assets' if args.foreign_bundle else args.assets
-    (args.report / 'native-artifacts.json').write_text(
-        json.dumps({'core': artifact(companion), 'desktop': artifact(native_binary), 'web': artifact(web_assets / ('rsi-build.json' if receipt else 'document/index.html'))}, indent=2)
-    )
     daemon = subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'], env=env, stdout=daemon_log, stderr=subprocess.STDOUT)
     phase = 'webdriver-startup'
     process = subprocess.Popen([str(args.driver.resolve()), '--host=127.0.0.1', f'--port={port}'], env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -302,10 +288,6 @@ try:
         daemon_metadata = until(daemon_ready)
         if args.foreign_bundle:
             foreign = args.foreign_bundle.resolve()
-            foreign_receipt = json.loads((foreign / 'receipt.json').read_text())
-            assert receipt and foreign_receipt['family_sha256'] != receipt['family_sha256']
-            for name in ('rsi', 'rsi-desktop'):
-                assert hashlib.sha256((foreign / name).read_bytes()).hexdigest() == foreign_receipt['artifacts'][name]
             args.binary = foreign / 'rsi-desktop'
             desktop_arguments = homes + ['--assets', str((foreign / 'assets').resolve())]
     phase = 'webdriver-startup'
@@ -490,6 +472,7 @@ try:
     assert geometry['overflow'] <= 1, geometry
 
     if args.export:
+        phase = 'export'
         from session_export import verify as verify_export
         verify_export(click, until, args.report, submitted_text)
         assert script("return !document.querySelector('.rsi-error-banner:not([hidden])')"), 'Cancelling the first chooser left a visible error after saving'
