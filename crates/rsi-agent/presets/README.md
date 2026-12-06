@@ -4,6 +4,12 @@ Local preset inspection reports source layers from the selected Agent profile
 under the same contribution and isolation policy as normal compilation. Its
 origin metadata is independent of the identity pinned by running sessions.
 
+An exact system preset may supply immutable packaged Profile sources and
+display metadata. The catalog reads these directly and shares the compiled
+candidate within its frozen compiler policy. A local directory request or
+authoring copy asks the package owner to publish its files. Authored presets
+continue to use the current filesystem sources and their transitive includes.
+
 Fresh and cold Session selection compile the current preset source through the
 Agent-only contribution and isolation allowlist. Composition owns recovery and
 retained pins; see the [generation contract](../docs/subsystems/composition-generations.md).
@@ -13,7 +19,7 @@ A product may bind a cloned catalog to its own `AgentPresetDefaultStore` with
 compiler identity and already pinned Session compositions remain catalog-owned.
 
 This package owns the bounded process-local catalog and authoring interface for
-Agent presets. A preset is one directory named by a validated `AgentPresetId`,
+Agent presets. A filesystem preset is one directory named by a validated `AgentPresetId`,
 with a required regular, no-follow `agent.profile.toml` and optional bounded
 `preset.toml` display metadata. Explicit roster discovery is fresh on every
 call. It scans system authority, configured roots in declaration order, and an
@@ -40,7 +46,7 @@ explicit replacement root authority. It inherits neither the selection store
 nor authoring lock, and does not alter the original catalog.
 The caller must pair the replacement with the executable contribution snapshot
 used for the same Agent build. Existing catalog values keep their own compiler.
-The frozen compiler indexes at most 256 weak compiled-tree references, shared by its
+For filesystem presets the compiler indexes at most 256 weak compiled-tree references, shared by its
 clones. `compile_shared` rechecks the winning preset and every retained source's
 exact bounded bytes and resolved path before reuse. Changed or unreadable sources
 cannot fall back to the cached tree. Compiler or marker-policy replacement has an
@@ -73,7 +79,9 @@ when a fresh session actually needs that preset. Selection is explicitly
 unavailable when no persistence adapter was injected.
 
 Authoring is copy-only. `copy` clones one selected preset directory
-into the explicit user root. Without a name override, bounded `preset.toml`
+into the explicit user root. On Linux and Windows, the first copy creates
+missing ancestor directories beneath the configured absolute path using the
+platform's no-follow directory operations. Without a name override, bounded `preset.toml`
 bytes are preserved exactly even when discovery ignored malformed display
 metadata. A name override requires valid known metadata fields, changes only
 `name`, and preserves `description` and `order`; metadata remains independently

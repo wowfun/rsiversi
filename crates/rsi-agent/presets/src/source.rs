@@ -154,11 +154,7 @@ impl AgentPresetProfileCompiler {
         {
             return Ok(cached);
         }
-        let candidate = self
-            .compiler
-            .compile(&ProfileProgram::from_file(path))
-            .map_err(|error| profile_health_reason(&error))?;
-        let candidate = Arc::new(self.validate(candidate)?);
+        let candidate = Arc::new(self.compile_program(&ProfileProgram::from_file(path))?);
         let mut compiled = self
             .compiled
             .lock()
@@ -174,20 +170,27 @@ impl AgentPresetProfileCompiler {
         &self,
         profile: rsi_meta_profile::Profile,
     ) -> std::result::Result<ProfileCandidate, String> {
+        self.compile_program(&ProfileProgram::from_profile(profile))
+    }
+
+    pub(crate) fn compile_program(
+        &self,
+        program: &ProfileProgram,
+    ) -> std::result::Result<ProfileCandidate, String> {
         let candidate = self
             .compiler
-            .compile(&ProfileProgram::from_profile(profile))
+            .compile(program)
             .map_err(|error| profile_health_reason(&error))?;
         self.validate(candidate)
     }
 
     pub(crate) fn origins(
         &self,
-        path: &Path,
+        program: &ProfileProgram,
     ) -> std::result::Result<rsi_meta_profile::ProfileOrigins, String> {
         let (candidate, origins) = self
             .compiler
-            .compile_for_inspection(&ProfileProgram::from_file(path))
+            .compile_for_inspection(program)
             .map_err(|error| profile_health_reason(&error))?;
         self.validate(candidate)?;
         Ok(origins)

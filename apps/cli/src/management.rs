@@ -3,7 +3,7 @@ use super::{
     AgentPresetRow, AgentPresetSource, AgentPresetTrust, AgentStoreCommand, ApplicationProfileId,
     BTreeMap, HostProfileId, ManagementOutput, PresetError, ProfileCatalog, ProfileCommand,
     ProfileKind, ProfileOperationKind, ProfileSource, RsiError, Serialize, SqliteStore,
-    StandardComposition, Write, report_error, standard_agent_preset_root, standard_paths,
+    StandardComposition, Write, report_error, standard_paths,
 };
 use rsi_terminal::write_text_line;
 
@@ -234,7 +234,7 @@ pub(super) async fn run_host_profile_preview(command: &ProfileCommand) -> u8 {
         Ok(composition) => composition,
         Err(error) => return report_error(&error),
     };
-    let presets = match AgentPresetManager::open_standard_preview(&composition).await {
+    let presets = match AgentPresetManager::open_standard(&composition).await {
         Ok(presets) => presets,
         Err(error) => return report_error(&error),
     };
@@ -425,9 +425,7 @@ async fn open_management_presets() -> rsi::Result<(StandardComposition, AgentPre
         StandardComposition::new(paths, BTreeMap::new(), coding, rsi_app_catalog::metadata())
             .with_user_home(rsi::capture_standard_home()?)?
             .with_documents_directory(rsi::capture_standard_documents()?)?;
-    let root = standard_agent_preset_root(composition.paths())
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
-    let manager = AgentPresetManager::open_standard(&composition, root).await?;
+    let manager = AgentPresetManager::open_standard(&composition).await?;
     Ok((composition, manager))
 }
 

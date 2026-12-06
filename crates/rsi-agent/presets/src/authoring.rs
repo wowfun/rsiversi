@@ -801,8 +801,16 @@ fn copy_preset_platform(
     let user_metadata = match fs::symlink_metadata(user_root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(user_root)
-                .map_err(|error| io_error("create user root", user_root, error))?;
+            match fs::create_dir(user_root) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                #[cfg(windows)]
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    rsi_files_native_fs::create_absolute_directory_no_follow(user_root)
+                        .map_err(|error| io_error("create user root", user_root, error))?;
+                }
+                Err(error) => return Err(io_error("create user root", user_root, error)),
+            }
             fs::symlink_metadata(user_root)
                 .map_err(|error| io_error("inspect user root", user_root, error))?
         }

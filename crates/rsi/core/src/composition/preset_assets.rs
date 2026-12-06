@@ -8,7 +8,7 @@ macro_rules! preset {
     };
 }
 
-pub(super) const SHIPPED_PRESETS: &[(&str, &[u8], &[u8])] = &[
+pub(crate) const SHIPPED_PRESETS: &[(&str, &[u8], &[u8])] = &[
     preset!("automation"),
     preset!("workflow"),
     preset!("standard"),

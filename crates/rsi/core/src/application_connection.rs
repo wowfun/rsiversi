@@ -42,12 +42,9 @@ impl ConnectionFactory {
         self.composition
             .preflight_service(crate::service_program(&host), None)
             .map_err(|error| self.diagnosed(error))?;
-        let system_root = crate::standard_agent_preset_root(self.composition.paths())
+        let presets = AgentPresetManager::open_standard_in(plan.context(), &self.composition)
+            .await
             .map_err(|error| self.diagnosed(error))?;
-        let presets =
-            AgentPresetManager::open_standard_in(plan.context(), &self.composition, system_root)
-                .await
-                .map_err(|error| self.diagnosed(error))?;
         let composition = self
             .composition
             .clone()

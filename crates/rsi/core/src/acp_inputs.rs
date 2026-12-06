@@ -5,7 +5,7 @@ use rsi_agent_composition::AgentCompositionFactory;
 use rsi_agent_composition_protocol::{
     AgentCompositionContract, AgentCompositionError, AgentCompositionPin, AgentGenerationSeed,
 };
-use rsi_agent_presets::{AgentPresetCatalogConfig, AgentPresetId};
+use rsi_agent_presets::AgentPresetId;
 use rsi_agent_session_protocol::{SessionHeader, SessionId};
 use rsi_credentials_protocol::{
     CredentialRef, CredentialSource, CredentialsError, CredentialsResolve, ResolvedCredential,
@@ -334,14 +334,14 @@ impl PrivateInputs {
         seed: Option<&AgentGenerationSeed>,
     ) -> Result<(AgentCompositionPin, FiberHandle), Failure> {
         let source = self.source.private_snapshot(manifest)?;
-        let root = crate::standard_agent_preset_root(&self.paths).map_err(|_| Failure::Backend)?;
         let preset = AgentPresetId::new(PRESET).expect("private preset identity");
         let presets = source
             .presets()
-            .with_config(
-                AgentPresetCatalogConfig::new(preset.clone())
-                    .with_system_preset(preset.clone(), root.join(PRESET)),
-            )
+            .with_config(crate::agent_preset::shipped_preset_config(
+                &self.paths,
+                PRESET,
+                &[PRESET],
+            ))
             .map_err(|_| Failure::Backend)?;
         let snapshot = source
             .derive_private(

@@ -152,15 +152,17 @@ session before Host bootstrap, so
 terminal process-group signals and hangup ownership do not remain shared with
 the launcher. Foreground `host serve` deliberately keeps its caller's session.
 
-The product materializes its built-in `standard` Agent preset as a verified,
-digest-addressed cache asset and prepends it before configured and writable
-user roots. Unix materialization creates, verifies, and publishes through
+The product compiles shipped Agent presets from an immutable Profile bundle.
+The public presets precede configured and writable user roots. The private ACP
+preset can include the same standard profile without appearing in the roster.
+Listing, inspection and session startup read shipped definitions in memory.
+An explicit filesystem location or copy of a shipped preset publishes its
+sources in the digest-addressed cache. Unix publication uses
 no-follow directory descriptors. It accepts an operating-system alias only in
 the first component below `/`, then rejects symbolic links throughout the
 owned suffix. Windows materialization uses a protected private cache namespace,
 no-reparse handles, bounded byte verification and staged directory publication;
 other platforms refuse before accessing the cache.
-pure Profile preview does not materialize assets or establish activation readiness.
 Each fresh session retains a
 process-local draft carrying the current preset generation until its first
 submission is durably accepted; a failed pre-durability attempt can therefore

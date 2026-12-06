@@ -123,9 +123,40 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
         .unwrap();
     let composition = StandardComposition::new(paths.clone(), BTreeMap::new(), None, metadata);
     let before = composition.preview_host(&profile).unwrap();
-    let manager = rsi::AgentPresetManager::open_standard_preview(&composition)
+    let manager = rsi::AgentPresetManager::open_standard(&composition)
         .await
         .unwrap();
+    let workflow = rsi_agent_presets::AgentPresetId::new("workflow").unwrap();
+    let catalog = manager.catalog();
+    let first = catalog.compile_shared(&workflow).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &first,
+        &catalog.compile_shared(&workflow).unwrap()
+    ));
+    assert!(first.watch_paths().is_empty());
+    let (document, origins) = catalog.inspect_document(&workflow).unwrap();
+    assert!(document.content.contains("../standard/agent.profile.toml"));
+    assert!(
+        origins
+            .layers
+            .contains(&rsi_meta_profile::ProfileLayer::Bundle(
+                "standard/agent.profile.toml".into()
+            ))
+    );
+    let replacement = rsi_agent_presets::AgentPresetProfileCompiler::new(
+        rsi_meta_profile::ProfileCompiler::new(
+            rsi_meta_profile::ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+            rsi_meta_profile::ProfileLimits::default(),
+        ),
+        std::iter::empty::<String>(),
+    );
+    assert!(
+        catalog
+            .clone()
+            .with_compiler(replacement)
+            .compile(&workflow)
+            .is_err()
+    );
     let with_manager = composition.clone().with_agent_presets(&manager).unwrap();
     assert_eq!(
         with_manager.preview_host(&profile).unwrap().launch_key,

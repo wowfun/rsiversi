@@ -303,7 +303,7 @@ async fn preset_management_uses_actual_agent_declarations_and_rejects_a_mismatch
     let system = root.path().join("presets");
     std::fs::create_dir_all(system.join("standard")).unwrap();
     std::fs::write(system.join("standard/agent.profile.toml"), "format = 1\n[[steps]]\nkind = 'plugin'\nid = 'context'\nplugin = 'rsi.agent.context.default'\n[[steps]]\nkind = 'group'\nid = 'private'\n[steps.isolation]\nlocal = [{ key = 'fixture.addon.counter', label = 'agent-private' }]\n[[steps.nodes]]\nkind = 'plugin'\nid = 'fixture'\nplugin = 'fixture.counter'\nconfig = { value = 7 }\n").unwrap();
-    let manager = AgentPresetManager::open_standard(&extended, &system)
+    let manager = AgentPresetManager::open(&extended, [&system])
         .await
         .unwrap();
     let id = rsi_agent_presets::AgentPresetId::new("standard").unwrap();
@@ -345,9 +345,7 @@ async fn preset_management_uses_actual_agent_declarations_and_rejects_a_mismatch
     assert!(host.shutdown().await.is_clean());
     assert_eq!(factory.live.load(Ordering::SeqCst), 0);
     assert!(manager.shutdown().await.is_clean());
-    let plain_manager = AgentPresetManager::open_standard(&plain, system)
-        .await
-        .unwrap();
+    let plain_manager = AgentPresetManager::open(&plain, [system]).await.unwrap();
     assert!(plain_manager.catalog().compile(&id).is_err());
     assert!(plain_manager.shutdown().await.is_clean());
 }

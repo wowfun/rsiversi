@@ -7,7 +7,7 @@ use rsi::probe_service_host;
 use rsi::{
     AgentPresetManager, AgentPresetSource, AgentPresetTrust, ApplicationProfileId, HostProfileId,
     ProfileCatalog, ProfileSource, RsiError, StandardComposition, capture_standard_environment,
-    maybe_run_apply_patch_helper, standard_agent_preset_root,
+    maybe_run_apply_patch_helper,
 };
 use rsi_agent_presets::{AgentPresetHealth, AgentPresetId, AgentPresetRow, PresetError};
 use rsi_agent_store_sqlite::SqliteStore;
@@ -267,8 +267,6 @@ async fn prepare_standard_composition(
     let coding_tools = standard_coding_tools()?;
     #[cfg(not(any(target_os = "linux", windows)))]
     let coding_tools = None;
-    let system_root =
-        standard_agent_preset_root(&paths).map_err(|error| RsiError::Boot(error.to_string()))?;
     let listener_addons = rsi_serve::service_addons(paths.clone())?;
     let composition = StandardComposition::new(
         paths,
@@ -281,9 +279,9 @@ async fn prepare_standard_composition(
     .with_watch_policy(rsi_meta_profile::SourceWatchPolicy::leased())
     .with_addons(listener_addons);
     let presets = if let Some(parent) = parent {
-        AgentPresetManager::open_standard_in(parent, &composition, system_root).await?
+        AgentPresetManager::open_standard_in(parent, &composition).await?
     } else {
-        AgentPresetManager::open_standard(&composition, system_root).await?
+        AgentPresetManager::open_standard(&composition).await?
     };
     let composition = composition.with_agent_presets(&presets)?;
     Ok((composition, presets))

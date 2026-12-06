@@ -103,8 +103,6 @@ async fn scoped_catalog_plugins_share_parent_runtime_and_retire_their_settings_o
             root.join("tmp"),
         )
         .unwrap();
-        let system = root.join("presets");
-        write_preset(&system, "standard", "format = 1\n");
         let manager = AgentPresetManager::open_standard_in(
             &runtime.root(),
             &rsi::StandardComposition::new(
@@ -113,7 +111,6 @@ async fn scoped_catalog_plugins_share_parent_runtime_and_retire_their_settings_o
                 None,
                 rsi_app_catalog::metadata(),
             ),
-            system,
         )
         .await
         .unwrap();
@@ -702,12 +699,12 @@ fn built_binary_never_promotes_a_cache_sibling_to_a_system_preset() {
     let initial = fixture.command(&["agent-preset", "list", "--output", "json"]);
     assert!(initial.status.success());
     let system_cache = fixture.xdg_cache.join("rsiversi/agent-presets/system");
-    let digest_root = fs::read_dir(system_cache)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.is_dir())
-        .expect("digest-addressed standard preset cache");
-    write_preset(&digest_root, "forged", "format = 1\n");
+    assert!(!system_cache.exists());
+    let path = fixture.command(&["agent-preset", "path", "standard"]);
+    assert!(path.status.success());
+    let directory = std::path::PathBuf::from(String::from_utf8(path.stdout).unwrap().trim());
+    let digest_root = directory.parent().unwrap();
+    write_preset(digest_root, "forged", "format = 1\n");
 
     let listed = json_output(fixture.command(&["agent-preset", "list", "--output", "json"]));
     assert!(

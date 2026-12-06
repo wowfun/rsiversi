@@ -624,9 +624,9 @@ catalog. Daemon and embedded startup defer enabled native Service factories to
 the same staging owner, then validate them against the published catalog.
 Service activation
 preflights linked configuration before opening the application preset Profile,
-even when reusing an existing staging owner, then
-materializes builtin preset assets before starting its child; preview and catalog
-snapshots do not write them. The Service preview and Settings-backed application
+including when reusing an existing staging owner. Its child reads shipped
+presets from the [product's Profile bundle](../docs/subsystems/composition-and-profiles.md).
+The Service preview and Settings-backed application
 preset manager use the same frozen system-preset roots, so mounting that manager
 does not change the Service launch identity. The bootstrap owns one ordinary
 staging Profile, then constructs its Application child from the immutable role

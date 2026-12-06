@@ -1,8 +1,8 @@
 use crate::{ProfileOwner, Result, RsiError};
 use async_trait::async_trait;
 use rsi_agent_presets::{
-    AgentPresetCatalog, AgentPresetDefaultStore, AgentPresetId, AgentPresetProfileCompiler,
-    AgentPresetTrust, MAX_ROOTS, PresetError,
+    AgentPresetCatalog, AgentPresetCatalogConfig, AgentPresetDefaultStore, AgentPresetId,
+    AgentPresetProfileCompiler, AgentPresetTrust, MAX_ROOTS, PresetError,
 };
 use rsi_host::{HostBuilder, HostPaths, Profile, ProfileEntry, ProfileProgram};
 use rsi_meta::UpdateMode;
@@ -23,19 +23,8 @@ pub const DEFAULT_AGENT_PRESET_ID: &str = "standard";
 /// Directory below the standard configuration root that owns user presets.
 pub const USER_AGENT_PRESET_DIRECTORY: &str = "agent-presets";
 
-pub(crate) fn standard_system_presets(root: &std::path::Path) -> [(AgentPresetId, PathBuf); 3] {
-    [
-        DEFAULT_AGENT_PRESET_ID,
-        rsi_session_protocol::WORKFLOW_PRESET_ID,
-        "automation",
-    ]
-    .map(|name| {
-        (
-            AgentPresetId::new(name).expect("static preset"),
-            root.join(name),
-        )
-    })
-}
+mod shipped;
+pub(crate) use shipped::{shipped_preset_config, standard_preset_config};
 
 pub(crate) mod api;
 mod plugin;
@@ -87,12 +76,6 @@ pub struct AgentPresetManager {
     composition_identity: String,
 }
 
-#[derive(Debug)]
-enum SystemPresetSource {
-    Root(PathBuf),
-    Exact { id: AgentPresetId, path: PathBuf },
-}
-
 impl AgentPresetManager {
     /// Opens the standard Settings document and derives one fresh catalog.
     ///
@@ -109,74 +92,49 @@ impl AgentPresetManager {
         I: IntoIterator<Item = P>,
         P: Into<PathBuf>,
     {
-        Self::open_with_system_sources(
+        let default = AgentPresetId::new(DEFAULT_AGENT_PRESET_ID).expect("static preset ID");
+        let config = system_roots
+            .into_iter()
+            .fold(AgentPresetCatalogConfig::new(default), |config, root| {
+                config.with_system_root(root)
+            });
+        Self::open_with_config(None, composition, config).await
+    }
+
+    /// Opens the Settings-backed catalog with the shipped Agent definitions.
+    pub async fn open_standard(composition: &crate::StandardComposition) -> Result<Self> {
+        Self::open_with_config(
             None,
             composition,
-            system_roots
-                .into_iter()
-                .map(|root| SystemPresetSource::Root(root.into()))
-                .collect(),
+            standard_preset_config(composition.paths()),
         )
         .await
     }
 
-    /// Opens the standard Settings document with byte-verified
-    /// built-in presets, without trusting sibling cache directories.
-    pub async fn open_standard(
-        composition: &crate::StandardComposition,
-        system_root: impl Into<PathBuf>,
-    ) -> Result<Self> {
-        Self::open_standard_with_context(None, composition, system_root.into()).await
-    }
-
-    /// Mounts the standard catalog and Settings plugins below an existing Context.
+    /// Mounts the shipped catalog and Settings plugins below an existing Context.
     pub async fn open_standard_in(
         parent: &rsi_meta::Context,
         composition: &crate::StandardComposition,
-        system_root: impl Into<PathBuf>,
     ) -> Result<Self> {
-        Self::open_standard_with_context(Some(parent), composition, system_root.into()).await
-    }
-
-    async fn open_standard_with_context(
-        parent: Option<&rsi_meta::Context>,
-        composition: &crate::StandardComposition,
-        system_root: PathBuf,
-    ) -> Result<Self> {
-        Self::open_with_system_sources(
-            parent,
+        Self::open_with_config(
+            Some(parent),
             composition,
-            standard_system_presets(&system_root)
-                .into_iter()
-                .map(|(id, path)| SystemPresetSource::Exact { id, path })
-                .collect(),
+            standard_preset_config(composition.paths()),
         )
         .await
     }
 
-    /// Opens the standard Settings-backed catalog for a non-activating preview.
-    ///
-    /// The built-in preset contributes its deterministic final cache location
-    /// to launch identity without materializing that asset.
-    pub async fn open_standard_preview(composition: &crate::StandardComposition) -> Result<Self> {
-        Self::open_standard(
-            composition,
-            crate::composition::standard_agent_preset_root_candidate(composition.paths()),
-        )
-        .await
-    }
-
-    async fn open_with_system_sources(
+    async fn open_with_config(
         parent: Option<&rsi_meta::Context>,
         composition: &crate::StandardComposition,
-        system_sources: Vec<SystemPresetSource>,
+        config: AgentPresetCatalogConfig,
     ) -> Result<Self> {
         let composition_identity = composition.agent_compiler_identity()?;
         let paths = composition.paths().clone();
         let factory = Arc::new(plugin::CatalogFactory {
             compiler: composition.agent_profile_compiler()?,
             paths: paths.clone(),
-            sources: system_sources,
+            config,
             diagnostic: std::sync::Mutex::new(None),
         });
         let (host, catalog) = boot_settings_host::<plugin::CatalogContract>(
@@ -294,10 +252,10 @@ pub(crate) fn standard_agent_compiler_identity(
     coding_tools_enabled: bool,
     addons: &crate::StandardAddonSet,
 ) -> Result<String> {
-    let candidate = standard_agent_compiler(paths, coding_tools_enabled, addons)?
-        .compile(&ProfileProgram::from_profile(Profile::default()))
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
-    Ok(candidate.source_digest().to_owned())
+    Ok(
+        standard_agent_compiler(paths, coding_tools_enabled, addons)?
+            .frozen_source_digest(&[], &[]),
+    )
 }
 
 fn standard_agent_compiler(

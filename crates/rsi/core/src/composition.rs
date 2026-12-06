@@ -1,6 +1,4 @@
-use crate::agent_preset::{
-    DEFAULT_AGENT_PRESET_ID, standard_agent_profile_compiler, user_agent_preset_root,
-};
+use crate::agent_preset::{standard_agent_profile_compiler, user_agent_preset_root};
 use crate::profiles::{CodingToolsLaunchIdentity, HostLaunchKey, HostProfileDocument};
 use crate::settings::{AgentSettingsFactory, SETTINGS_FACTORY};
 use crate::{
@@ -10,8 +8,8 @@ use async_trait::async_trait;
 use rsi_agent_composition::AgentCompositionFactory;
 use rsi_agent_composition_protocol::AgentCompositionContract;
 use rsi_agent_presets::{
-    AgentPresetCatalog, AgentPresetCatalogConfig, AgentPresetId, AgentPresetLaunchIdentity,
-    EXECUTOR_FACTORY, KERNEL_FACTORY, SQLITE_STORE_FACTORY, SessionAgentConfig, session_fragment,
+    AgentPresetCatalog, AgentPresetLaunchIdentity, EXECUTOR_FACTORY, KERNEL_FACTORY,
+    SQLITE_STORE_FACTORY, SessionAgentConfig, session_fragment,
 };
 use rsi_agent_store_protocol::SessionStoreContract;
 use rsi_agent_tools::AgentToolsFactory;
@@ -115,7 +113,7 @@ const LANGUAGE_FACTORY: &str = "rsi.ai.language";
 const IMAGE_FACTORY: &str = "rsi.ai.image";
 
 mod preset_assets;
-use preset_assets::SHIPPED_PRESETS;
+pub(crate) use preset_assets::SHIPPED_PRESETS;
 
 const SHIPPED_PRESET_REVISION: &str = env!("RSI_SHIPPED_PRESET_REVISION");
 
@@ -800,8 +798,8 @@ impl StandardComposition {
             paths: self.paths.clone(),
             linux_tools: self.coding_tools.is_some(),
             // Bootstrap carries preset metadata only; a Service supplies its own
-            // Settings-backed materialized presets when selecting an Agent.
-            presets: self.preset_catalog(false, &base)?,
+            // Settings-backed presets when selecting an Agent.
+            presets: self.preset_catalog(&base)?,
             base,
             application_cache: !require_service_owner,
             require_service_owner,
@@ -899,7 +897,7 @@ impl StandardComposition {
     ) -> crate::Result<Arc<crate::NativeAddonManager>> {
         let boot = |error: rsi_host::HostError| crate::RsiError::Boot(error.to_string());
         let addons = self.agent_addons().map_err(boot)?;
-        let presets = self.preset_catalog(false, &addons).map_err(boot)?;
+        let presets = self.preset_catalog(&addons).map_err(boot)?;
         crate::NativeAddonManager::new(
             store,
             catalog,
@@ -1243,18 +1241,16 @@ impl StandardComposition {
 
     fn preset_catalog(
         &self,
-        materialize_assets: bool,
         agent_addons: &StandardAddonSet,
     ) -> rsi_host::Result<AgentPresetCatalog> {
-        let paths = self.paths.clone();
-        let coding_tools_enabled = self.coding_tools.is_some();
-        let compiler = standard_agent_profile_compiler(&paths, coding_tools_enabled, agent_addons)
-            .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?;
         if let Some((presets, identity)) = &self.agent_presets {
             if identity
-                != &self
-                    .agent_compiler_identity()
-                    .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?
+                != &crate::agent_preset::standard_agent_compiler_identity(
+                    &self.paths,
+                    self.coding_tools.is_some(),
+                    agent_addons,
+                )
+                .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?
             {
                 return Err(rsi_host::HostError::Bootstrap(
                     "Agent-preset manager uses different addon declarations".into(),
@@ -1262,21 +1258,15 @@ impl StandardComposition {
             }
             Ok(presets.clone())
         } else {
-            let system_root = if materialize_assets {
-                materialize_standard_agent_preset(&paths)?
-            } else {
-                standard_agent_preset_root_candidate(&paths)
-            };
-            let standard_id = AgentPresetId::new(DEFAULT_AGENT_PRESET_ID)
-                .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?;
+            let compiler = standard_agent_profile_compiler(
+                &self.paths,
+                self.coding_tools.is_some(),
+                agent_addons,
+            )
+            .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?;
             AgentPresetCatalog::new(
-                crate::agent_preset::standard_system_presets(&system_root)
-                    .into_iter()
-                    .fold(
-                        AgentPresetCatalogConfig::new(standard_id),
-                        |config, (id, path)| config.with_system_preset(id, path),
-                    )
-                    .with_user_root(user_agent_preset_root(&paths)),
+                crate::agent_preset::standard_preset_config(&self.paths)
+                    .with_user_root(user_agent_preset_root(&self.paths)),
                 compiler,
             )
             .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))
@@ -1332,7 +1322,7 @@ impl StandardComposition {
     )]
     fn build_internal(
         &self,
-        materialize_assets: bool,
+        admit_storage: bool,
         local_api: Option<&str>,
     ) -> rsi_host::Result<(
         Host,
@@ -1341,7 +1331,7 @@ impl StandardComposition {
     )> {
         let coding_tools_enabled = self.coding_tools.is_some();
         let paths = self.paths.clone();
-        if materialize_assets {
+        if admit_storage {
             admit_base_storage(&paths)?;
         }
         let agent_addons = self.agent_addons()?;
@@ -1349,7 +1339,7 @@ impl StandardComposition {
             paths.config().join("settings.json"),
         );
         let presets = self
-            .preset_catalog(materialize_assets, &agent_addons)?
+            .preset_catalog(&agent_addons)?
             .with_selection_store(preset_settings.selection_store());
         let preset_identity = presets.launch_identity();
         let scopes = ScopeRoot::new(ScopeRoot::MAXIMUM_ANCESTRY_DEPTH)
@@ -2776,15 +2766,16 @@ mod tests {
             crate::ApplicationCatalogMetadata::default(),
         );
         let addons = composition.agent_addons().unwrap();
-        let public = composition.preset_catalog(true, &addons).unwrap();
-        let id = AgentPresetId::new("acp-internal").unwrap();
+        let public = composition.preset_catalog(&addons).unwrap();
+        let id = rsi_agent_presets::AgentPresetId::new("acp-internal").unwrap();
         assert!(public.compile(&id).is_err());
-        let root = standard_agent_preset_root(&paths).unwrap();
+        let root = standard_agent_preset_root_candidate(&paths);
         let private = public
-            .with_config(
-                AgentPresetCatalogConfig::new(id.clone())
-                    .with_system_preset(id.clone(), root.join(id.as_str())),
-            )
+            .with_config(crate::agent_preset::shipped_preset_config(
+                &paths,
+                id.as_str(),
+                &[id.as_str()],
+            ))
             .unwrap();
         let compiled = private.compile(&id).unwrap();
         assert!(
@@ -2808,6 +2799,8 @@ mod tests {
                 .any(|root| root.writable)
         );
         assert!(public.compile(&id).is_err());
+        assert!(!root.exists());
+        assert_eq!(private.location(&id).unwrap(), root.join(id.as_str()));
         std::fs::write(root.join("acp-internal/agent.profile.toml"), "format = 1\n").unwrap();
         assert!(standard_agent_preset_root(&paths).is_err());
     }

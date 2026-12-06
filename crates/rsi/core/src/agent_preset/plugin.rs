@@ -1,10 +1,10 @@
 use super::{
-    AGENT_PRESET_SETTINGS_NAMESPACE, AgentPresetDefaults, DEFAULT_AGENT_PRESET_ID,
-    SystemPresetSource, read_settings, settings_boot, user_agent_preset_root, validate_settings,
+    AGENT_PRESET_SETTINGS_NAMESPACE, AgentPresetDefaults, DEFAULT_AGENT_PRESET_ID, read_settings,
+    settings_boot, user_agent_preset_root, validate_settings,
 };
 use async_trait::async_trait;
 use rsi_agent_presets::{
-    AgentPresetCatalog, AgentPresetCatalogConfig, AgentPresetDefaultStore, AgentPresetId,
+    AgentPresetCatalog, AgentPresetCatalogConfig, AgentPresetDefaultStore,
     AgentPresetProfileCompiler, AgentPresetRoot,
 };
 use rsi_host::HostPaths;
@@ -25,7 +25,7 @@ impl LocalContract for CatalogContract {
 #[derive(Debug)]
 pub(super) struct CatalogFactory {
     pub paths: HostPaths,
-    pub sources: Vec<SystemPresetSource>,
+    pub config: AgentPresetCatalogConfig,
     pub compiler: AgentPresetProfileCompiler,
     pub diagnostic: std::sync::Mutex<Option<String>>,
 }
@@ -68,16 +68,7 @@ impl PluginFactory for CatalogFactory {
         )?;
         let wire =
             read_settings(scope.as_ref()).map_err(|error| self.diagnosed(settings_boot(error)))?;
-        let default = AgentPresetId::new(DEFAULT_AGENT_PRESET_ID).map_err(activation)?;
-        let mut config = AgentPresetCatalogConfig::new(default);
-        for source in &self.sources {
-            config = match source {
-                SystemPresetSource::Root(path) => config.with_system_root(path.clone()),
-                SystemPresetSource::Exact { id, path } => {
-                    config.with_system_preset(id.clone(), path.clone())
-                }
-            };
-        }
+        let mut config = self.config.clone();
         for root in wire.roots {
             config = config.with_configured_root(
                 AgentPresetRoot::new(root.path, root.trust.into())
@@ -106,10 +97,6 @@ impl PluginFactory for CatalogFactory {
         )
     }
 }
-fn activation(error: impl std::fmt::Display) -> MetaError {
-    MetaError::Activation(error.to_string())
-}
-
 pub(super) fn settings_spec() -> SettingsSpec {
     SettingsSpec {
                 namespace: AGENT_PRESET_SETTINGS_NAMESPACE.into(),

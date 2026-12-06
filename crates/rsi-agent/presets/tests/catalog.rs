@@ -861,9 +861,8 @@ async fn copy_publishes_one_self_contained_user_preset() {
 async fn copy_without_a_name_override_preserves_valid_metadata_bytes_exactly() {
     let temporary = tempfile::tempdir().unwrap();
     let system = temporary.path().join("system");
-    let user = temporary.path().join("user");
+    let user = temporary.path().join("new-config").join("user");
     fs::create_dir(&system).unwrap();
-    fs::create_dir(&user).unwrap();
     let metadata = concat!(
         "# deployment presentation\n",
         "order = 7\n",

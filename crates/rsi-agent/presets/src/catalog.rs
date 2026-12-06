@@ -1,13 +1,13 @@
 use crate::authoring;
 use crate::{AgentPresetId, AgentPresetProfileCompiler, PresetError, Result, clean_metadata_text};
 use async_trait::async_trait;
-use rsi_meta_profile::ProfileCandidate;
+use rsi_meta_profile::{ProfileBundle, ProfileCandidate, ProfileProgram};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Required Profile source file inside one preset directory.
 pub const COMPOSITION_FILE: &str = "agent.profile.toml";
@@ -101,7 +101,7 @@ impl AgentPresetRoot {
 }
 
 /// Frozen catalog roots and deployment default.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct AgentPresetCatalogConfig {
     base_default: AgentPresetId,
     system_sources: Vec<SystemSourceSpec>,
@@ -109,10 +109,31 @@ pub struct AgentPresetCatalogConfig {
     user_root: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Immutable system sources. Only explicit local file operations require publication.
+pub struct PackagedAgentPreset {
+    /// Source program with its relative include namespace.
+    pub bundle: ProfileBundle,
+    /// Original display metadata.
+    pub metadata: &'static str,
+    /// Publishes the catalog's local file location on explicit request.
+    pub publish: Arc<dyn Fn() -> Result<()> + Send + Sync>,
+}
+
+impl std::fmt::Debug for PackagedAgentPreset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PackagedAgentPreset")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug)]
 enum SystemSourceSpec {
     Root(PathBuf),
-    Preset { id: AgentPresetId, path: PathBuf },
+    Preset {
+        id: AgentPresetId,
+        path: PathBuf,
+        package: Option<Arc<PackagedAgentPreset>>,
+    },
 }
 
 impl AgentPresetCatalogConfig {
@@ -144,6 +165,23 @@ impl AgentPresetCatalogConfig {
         self.system_sources.push(SystemSourceSpec::Preset {
             id,
             path: path.into(),
+            package: None,
+        });
+        self
+    }
+
+    /// Adds an immutable system preset at its explicit publication location.
+    #[must_use]
+    pub fn with_packaged_preset(
+        mut self,
+        id: AgentPresetId,
+        path: PathBuf,
+        package: Arc<PackagedAgentPreset>,
+    ) -> Self {
+        self.system_sources.push(SystemSourceSpec::Preset {
+            id,
+            path,
+            package: Some(package),
         });
         self
     }
@@ -254,6 +292,42 @@ struct RootSpec {
     source: AgentPresetSource,
     trust: AgentPresetTrust,
     writable: bool,
+    package: Option<Package>,
+}
+
+#[derive(Clone, Debug)]
+struct Package {
+    source: Arc<PackagedAgentPreset>,
+    candidate: Arc<OnceLock<std::result::Result<Arc<ProfileCandidate>, String>>>,
+}
+
+impl RootSpec {
+    fn compile(
+        &self,
+        directory: &Path,
+        compiler: &AgentPresetProfileCompiler,
+    ) -> std::result::Result<Arc<ProfileCandidate>, String> {
+        match &self.package {
+            Some(package) => package
+                .candidate
+                .get_or_init(|| {
+                    compiler
+                        .compile_program(&ProfileProgram::from_bundle(
+                            package.source.bundle.clone(),
+                        ))
+                        .map(Arc::new)
+                })
+                .clone(),
+            None => compiler.compile_shared(&directory.join(COMPOSITION_FILE)),
+        }
+    }
+
+    fn metadata(&self, directory: &Path) -> Metadata {
+        match &self.package {
+            Some(package) => parse_metadata(package.source.metadata),
+            None => read_metadata(&directory.join(METADATA_FILE)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -272,12 +346,19 @@ struct MetadataWire {
 }
 
 #[derive(Clone, Debug)]
-struct ResolvedPreset {
+struct ResolvedPreset<'a> {
     id: AgentPresetId,
-    source: AgentPresetSource,
-    trust: AgentPresetTrust,
     path: PathBuf,
-    writable: bool,
+    root: &'a RootSpec,
+}
+
+impl ResolvedPreset<'_> {
+    fn location(self) -> Result<PathBuf> {
+        if let Some(package) = &self.root.package {
+            (package.source.publish)()?;
+        }
+        Ok(self.path)
+    }
 }
 
 /// Bounded process-local Agent-preset catalog.
@@ -304,6 +385,13 @@ impl AgentPresetCatalog {
     #[must_use]
     pub fn with_compiler(mut self, compiler: AgentPresetProfileCompiler) -> Self {
         self.compiler = compiler;
+        for package in self
+            .roots
+            .iter_mut()
+            .filter_map(|root| root.package.as_mut())
+        {
+            package.candidate = Arc::default();
+        }
         self
     }
 
@@ -340,9 +428,9 @@ impl AgentPresetCatalog {
     ) -> Result<Self> {
         let mut roots = Vec::new();
         for source in config.system_sources {
-            let (path, exact_id) = match source {
-                SystemSourceSpec::Root(path) => (path, None),
-                SystemSourceSpec::Preset { id, path } => (path, Some(id)),
+            let (path, exact_id, package) = match source {
+                SystemSourceSpec::Root(path) => (path, None, None),
+                SystemSourceSpec::Preset { id, path, package } => (path, Some(id), package),
             };
             validate_root_path(&path)?;
             roots.push(RootSpec {
@@ -351,6 +439,10 @@ impl AgentPresetCatalog {
                 source: AgentPresetSource::System,
                 trust: AgentPresetTrust::System,
                 writable: false,
+                package: package.map(|source| Package {
+                    source,
+                    candidate: Arc::default(),
+                }),
             });
         }
         roots.extend(config.configured_roots.into_iter().map(|root| RootSpec {
@@ -359,6 +451,7 @@ impl AgentPresetCatalog {
             source: AgentPresetSource::Configured,
             trust: root.trust,
             writable: false,
+            package: None,
         }));
         if let Some(path) = &config.user_root {
             validate_root_path(path)?;
@@ -368,6 +461,7 @@ impl AgentPresetCatalog {
                 source: AgentPresetSource::User,
                 trust: AgentPresetTrust::User,
                 writable: true,
+                package: None,
             });
         }
         if roots.len() > MAX_ROOTS {
@@ -430,7 +524,7 @@ impl AgentPresetCatalog {
                 if !ids.insert(id.clone()) {
                     return;
                 }
-                let metadata = read_metadata(&path.join(METADATA_FILE));
+                let metadata = root.metadata(path);
                 let row = AgentPresetRow {
                     is_default: id == default,
                     id,
@@ -438,7 +532,7 @@ impl AgentPresetCatalog {
                     trust: root.trust,
                     name: metadata.name,
                     description: metadata.description,
-                    health: self.composition_health(path),
+                    health: self.composition_health(root, path),
                 };
                 presets.push((metadata.order.unwrap_or(i64::MAX), row));
             })?;
@@ -461,14 +555,11 @@ impl AgentPresetCatalog {
     pub fn health(&self, id: &AgentPresetId) -> Result<Option<AgentPresetHealth>> {
         Ok(self
             .find_selected(id)?
-            .map(|preset| self.composition_health(&preset.path)))
+            .map(|preset| self.composition_health(preset.root, &preset.path)))
     }
 
-    fn composition_health(&self, directory: &Path) -> AgentPresetHealth {
-        match self
-            .compiler
-            .compile_shared(&directory.join(COMPOSITION_FILE))
-        {
+    fn composition_health(&self, root: &RootSpec, directory: &Path) -> AgentPresetHealth {
+        match root.compile(directory, &self.compiler) {
             Ok(_) => AgentPresetHealth::Healthy,
             Err(reason) => AgentPresetHealth::Broken { reason },
         }
@@ -494,9 +585,12 @@ impl AgentPresetCatalog {
             .transpose()
     }
 
-    fn document_at(&self, preset: ResolvedPreset) -> Result<AgentPresetDocument> {
-        self.read_document(preset, |path| {
-            self.compiler.compile_shared(path).map(|_| ())
+    fn document_at(&self, preset: ResolvedPreset<'_>) -> Result<AgentPresetDocument> {
+        self.read_document(preset, |preset| {
+            preset
+                .root
+                .compile(&preset.path, &self.compiler)
+                .map(|_| ())
         })
         .map(|(document, ())| document)
     }
@@ -509,34 +603,49 @@ impl AgentPresetCatalog {
         &self,
         id: &AgentPresetId,
     ) -> Result<(AgentPresetDocument, rsi_meta_profile::ProfileOrigins)> {
-        self.read_document(self.resolve_selected(id)?, |path| {
-            self.compiler.origins(path)
+        self.read_document(self.resolve_selected(id)?, |preset| {
+            match &preset.root.package {
+                Some(package) => self
+                    .compiler
+                    .origins(&ProfileProgram::from_bundle(package.source.bundle.clone())),
+                None => self.compiler.origins(&ProfileProgram::from_file(
+                    preset.path.join(COMPOSITION_FILE),
+                )),
+            }
         })
     }
 
     fn read_document<T>(
         &self,
-        preset: ResolvedPreset,
-        compile: impl FnOnce(&Path) -> std::result::Result<T, String>,
+        preset: ResolvedPreset<'_>,
+        compile: impl FnOnce(&ResolvedPreset<'_>) -> std::result::Result<T, String>,
     ) -> Result<(AgentPresetDocument, T)> {
-        let path = preset.path.join(COMPOSITION_FILE);
-        let content = read_utf8_regular(&path, MAX_COPY_BYTES, "read composition")?;
-        let inspection = compile(&path).map_err(|reason| PresetError::BrokenPreset {
-            id: preset.id.as_str().to_owned(),
-            reason,
-        })?;
-        if read_utf8_regular(&path, MAX_COPY_BYTES, "re-read composition")? != content {
-            return Err(PresetError::BrokenPreset {
+        let inspect = || {
+            compile(&preset).map_err(|reason| PresetError::BrokenPreset {
                 id: preset.id.as_str().to_owned(),
-                reason: "composition changed while it was compiled".into(),
-            });
-        }
-        let metadata = read_metadata(&preset.path.join(METADATA_FILE));
+                reason,
+            })
+        };
+        let (content, inspection) = if let Some(package) = &preset.root.package {
+            (package.source.bundle.root_document().to_owned(), inspect()?)
+        } else {
+            let path = preset.path.join(COMPOSITION_FILE);
+            let content = read_utf8_regular(&path, MAX_COPY_BYTES, "read composition")?;
+            let inspection = inspect()?;
+            if read_utf8_regular(&path, MAX_COPY_BYTES, "re-read composition")? != content {
+                return Err(PresetError::BrokenPreset {
+                    id: preset.id.as_str().to_owned(),
+                    reason: "composition changed while it was compiled".into(),
+                });
+            }
+            (content, inspection)
+        };
+        let metadata = preset.root.metadata(&preset.path);
         Ok((
             AgentPresetDocument {
                 id: preset.id,
-                source: preset.source,
-                trust: preset.trust,
+                source: preset.root.source,
+                trust: preset.root.trust,
                 content,
                 name: metadata.name,
                 description: metadata.description,
@@ -581,10 +690,11 @@ impl AgentPresetCatalog {
     fn compile_at(
         &self,
         id: &AgentPresetId,
-        preset: ResolvedPreset,
+        preset: ResolvedPreset<'_>,
     ) -> Result<Arc<ProfileCandidate>> {
-        self.compiler
-            .compile_shared(&preset.path.join(COMPOSITION_FILE))
+        preset
+            .root
+            .compile(&preset.path, &self.compiler)
             .map_err(|reason| PresetError::BrokenPreset {
                 id: id.as_str().to_owned(),
                 reason,
@@ -615,7 +725,7 @@ impl AgentPresetCatalog {
     ///
     /// Returns an error when root discovery fails or `id` is absent.
     pub fn location(&self, id: &AgentPresetId) -> Result<PathBuf> {
-        Ok(self.resolve_selected(id)?.path)
+        self.resolve_selected(id)?.location()
     }
 
     /// Returns the user override or the deployment base default beneath it.
@@ -673,7 +783,7 @@ impl AgentPresetCatalog {
             });
         }
         let user_root = self.user_root.as_deref().ok_or(PresetError::NoUserRoot)?;
-        authoring::copy_preset(&source.path, user_root, &target, name)
+        authoring::copy_preset(&source.location()?, user_root, &target, name)
     }
 
     /// Deletes one preset whose winning row comes from the explicit user root.
@@ -685,7 +795,7 @@ impl AgentPresetCatalog {
     pub async fn delete(&self, id: &AgentPresetId) -> Result<()> {
         let _mutation = self.mutations.lock().await;
         let preset = self.resolve_selected(id)?;
-        if !preset.writable {
+        if !preset.root.writable {
             return Err(PresetError::ReadOnlyPreset {
                 id: id.as_str().to_owned(),
             });
@@ -707,6 +817,9 @@ impl AgentPresetCatalog {
             let Some(path) = preset_path(root, id) else {
                 continue;
             };
+            if root.package.is_some() {
+                return Ok(true);
+            }
             match fs::symlink_metadata(&path) {
                 Ok(_) => return Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -716,7 +829,7 @@ impl AgentPresetCatalog {
         Ok(false)
     }
 
-    fn find_selected(&self, id: &AgentPresetId) -> Result<Option<ResolvedPreset>> {
+    fn find_selected(&self, id: &AgentPresetId) -> Result<Option<ResolvedPreset<'_>>> {
         for root in &self.roots {
             if let Some(preset) = resolve_in_root(root, id)? {
                 return Ok(Some(preset));
@@ -725,7 +838,7 @@ impl AgentPresetCatalog {
         Ok(None)
     }
 
-    fn resolve_selected(&self, id: &AgentPresetId) -> Result<ResolvedPreset> {
+    fn resolve_selected(&self, id: &AgentPresetId) -> Result<ResolvedPreset<'_>> {
         if let Some(preset) = self.find_selected(id)? {
             return Ok(preset);
         }
@@ -748,7 +861,10 @@ impl AgentPresetCatalog {
     }
 }
 
-fn resolve_in_root(root: &RootSpec, id: &AgentPresetId) -> Result<Option<ResolvedPreset>> {
+fn resolve_in_root<'a>(
+    root: &'a RootSpec,
+    id: &AgentPresetId,
+) -> Result<Option<ResolvedPreset<'a>>> {
     let Some(path) = preset_path(root, id) else {
         return Ok(None);
     };
@@ -765,20 +881,20 @@ fn resolve_in_root(root: &RootSpec, id: &AgentPresetId) -> Result<Option<Resolve
             )));
         }
     }
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_error("inspect preset row", &path, error)),
-    };
-    if !metadata.file_type().is_dir() {
-        return Ok(None);
+    if root.package.is_none() {
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error("inspect preset row", &path, error)),
+        };
+        if !metadata.file_type().is_dir() {
+            return Ok(None);
+        }
     }
     Ok(Some(ResolvedPreset {
         id: id.clone(),
-        source: root.source,
-        trust: root.trust,
         path,
-        writable: root.writable,
+        root,
     }))
 }
 
@@ -806,6 +922,10 @@ fn scan_root(
     mut visit: impl FnMut(AgentPresetId, &Path),
 ) -> Result<()> {
     if let Some(id) = &root.exact_id {
+        if root.package.is_some() {
+            visit(id.clone(), &root.path);
+            return Ok(());
+        }
         let metadata = match fs::symlink_metadata(&root.path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -872,7 +992,11 @@ fn read_metadata(path: &Path) -> Metadata {
     ) else {
         return Metadata::default();
     };
-    let Ok(wire) = toml::from_str::<MetadataWire>(&content) else {
+    parse_metadata(&content)
+}
+
+fn parse_metadata(content: &str) -> Metadata {
+    let Ok(wire) = toml::from_str::<MetadataWire>(content) else {
         return Metadata::default();
     };
     Metadata {
