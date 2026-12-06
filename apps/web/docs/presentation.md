@@ -41,7 +41,8 @@ hidden launcher restores its sidebar button and keyboard focus. Unpinning
 moves focus to More. The choice lasts for this workbench mount. The menu
 opens on its first action. Up and Down wrap through visible actions, including
 pinning a hidden launcher. Home and End focus the first and last action.
-Escape returns focus to More. The launcher stays highlighted while the menu
+Tab activates the focused menu action. Shift+Tab and Escape close the menu
+and return focus to More. The launcher stays highlighted while the menu
 is open, including when focus or the pointer moves into the menu. Its panel
 grid and plus glyph distinguishes it from the conversation actions menu.
 The More popup opens 4 pixels from its button and uses 288 pixels of width

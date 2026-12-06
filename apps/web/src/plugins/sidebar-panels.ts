@@ -76,9 +76,21 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   root.append(plugins, reminderRow, more, choices);
   choices.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.altKey || event.ctrlKey || event.metaKey) return;
     const key = event.key;
-    if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End") return;
+    if (key === "Tab") {
+      const item = doc.activeElement;
+      if (!(item instanceof HTMLElement) || (!event.shiftKey && item.role !== "menuitem")) return;
+      event.preventDefault();
+      if (event.shiftKey || item.ariaDisabled === "true") {
+        choices.hidePopover();
+        more.focus();
+      } else if (!event.repeat) {
+        item.click();
+      }
+      return;
+    }
+    if (event.shiftKey || (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End")) return;
     const items = Array.from(choices.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled, [hidden], [hidden] *)'));
     const index = items.indexOf(doc.activeElement as HTMLElement);
     const next = key === "Home" ? 0 : key === "End" ? items.length - 1

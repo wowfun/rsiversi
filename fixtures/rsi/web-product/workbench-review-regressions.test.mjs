@@ -2033,8 +2033,12 @@ async function checkSidebarPanels(context, origin, locale) {
     }
     await schedule.press('Escape');
     assert(await focused(more));
+    await more.press('Enter');
+    await schedule.press('Shift+Tab');
+    assert(await menu.isHidden() && await focused(more), 'Shift+Tab dismisses More to its launcher');
     await more.click();
-    await pin.click();
+    await schedule.press('ArrowDown');
+    await pin.press('Tab');
     assert(await focused(schedule));
     await nav.click();
     await pin.click();
@@ -2064,7 +2068,8 @@ async function checkSidebarPanels(context, origin, locale) {
     await prompt.fill('Existing draft');
     await nav.click();
     await more.click();
-    await action('draft-plugin').click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Tab');
     assert(await focused(prompt));
     assert.equal(await prompt.inputValue(), 'Existing draft\n\n' + (locale === 'en'
       ? 'Create an RSIversi workspace plugin.' : '创建一个 RSIversi 工作区插件。'));
@@ -2129,8 +2134,9 @@ async function checkSidebarPanels(context, origin, locale) {
       return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
     }), 'the last contributed action must stay reachable after shrinking the viewport');
     await page.setViewportSize({width:390, height:844});
-    await page.keyboard.press('Escape');
-    assert(await focused(more));
+    await togglePin.evaluate(button => button.setAttribute('aria-disabled', 'true'));
+    await page.keyboard.press('Tab');
+    assert(await focused(more) && await schedule.isVisible(), 'a disabled action closes without changing the pin');
     assert.deepEqual(await page.evaluate(() => {
       const {ctx, mounts, cleanups} = window.__panelAction;
       return [ctx.isActionValid(), mounts, cleanups];
