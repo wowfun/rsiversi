@@ -2617,6 +2617,12 @@ async function checkComposerSubmission(context, origin, locale) {
     await input.fill('idle');
     await input.press('Enter');
     assert.deepEqual(await submissions(), [['idle','next_turn']]);
+    assert(await page.locator('[data-action=stop-turn]').isHidden());
+    await page.evaluate(() => {
+      const obs = [...window.__E2E__.streams.values()].find(s => s.path.includes('/session/observe/'));
+      obs.handlers.onItem({target:obs.req.target,body:{kind:'fact',durable_fact_seq:1,
+        fact:{seq:1,body:{type:'message_turn_accepted',turn_id:'turn'}}}});
+    });
     await input.fill('busy');
     assert(await alternate.isVisible());
     if (process.env.RSI_WEB_REPORT) {

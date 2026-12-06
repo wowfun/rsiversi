@@ -1940,10 +1940,8 @@ export class WorkbenchController {
     const messageId = input.message_id;
     const optimisticId = `optimistic-${messageId}`;
     if (selected()) {
-      this.#durableTurnRunning = true;
       this.store.setState(s => ({
         ...s,
-        activeSessionRunning: true,
         entries: [
           ...s.entries.filter(e => e.id !== optimisticId),
           { id: optimisticId, role: "user", text: hasText ? text : attachments.map(a => `[${a.name}]`).join(" ") },
@@ -1985,9 +1983,8 @@ export class WorkbenchController {
       if (attachments.length) draft.media.setState(s => ({...s, files: [...attachments, ...s.files]}));
       draft.error = err instanceof Error ? err.message : String(err);
       if (selected()) {
-        this.#durableTurnRunning = false;
         this.store.setState(s => ({
-          ...s, activeSessionRunning: false,
+          ...s,
           entries: s.entries.filter(e => e.id !== optimisticId), lastError: draft.error,
         }));
         if (!historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);

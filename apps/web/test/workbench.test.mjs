@@ -942,6 +942,25 @@ test("a recent-page refresh follows the saved directory without resetting a runn
   assert.equal(state.sessions[0].cwd, "/moved/文档");
 });
 
+test("a rejected message leaves the selected session's observed running state intact", async () => {
+  for (const running of [false, true]) {
+    const reply = Promise.withResolvers();
+    const controller = new WorkbenchController({
+      onStatusChange:() => () => {}, close() {},
+      call(path) { return path.includes("/session/submit/") ? reply.promise : Promise.resolve({}); },
+    });
+    controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true, activeSessionRunning:running}));
+    const sending = controller.submitPrompt("Follow up", "next_turn");
+    const pending = controller.store.getSnapshot();
+    assert.equal(pending.entries.at(-1).text, "Follow up");
+    reply.reject(new MuxCallError("domain", "Submission rejected"));
+    assert.deepEqual(await sending, {restoreText:"Follow up"});
+    assert.equal(controller.store.getSnapshot().activeSessionRunning, running, "rejection preserves existing activity");
+    assert.equal(pending.activeSessionRunning, running, "an optimistic echo cannot start a turn");
+    controller.dispose();
+  }
+});
+
 test("an uncertain pin refreshes the directory without replaying or setting a display title", async () => {
   const writes = [];
   const entry = {session:"pinned",metadata:{title:"First prompt",pinned:true,archived:false},path:"/repo",location:{kind:"local"}};

@@ -113,7 +113,10 @@ an inspector moves focus inside it and closing it returns focus to the button.
 At 390 pixels the idle composer keeps attachment,
 the selected permission mode, model selection and Send on one row.
 The composer follows the [profile submission preferences](../../../crates/rsi/client-preferences/README.md).
-While a turn is active the primary Send control describes its delivery. The other
+The workbench displays an optimistic message while submission is in flight.
+It takes turn activity from the Host's history and live observations. A rejected
+message leaves the current turn's controls available. While a turn is active
+the primary Send control describes its delivery. The other
 delivery is available to touch and keyboard users. Repeating an uncertain send
 with the same draft retains its original delivery and call settings.
 The composer places attachment and permission controls at the start of the
