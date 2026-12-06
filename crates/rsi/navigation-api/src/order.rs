@@ -166,19 +166,22 @@ impl OrderSeed {
             > MAXIMUM_ORDER_SEED_BYTES)
     }
 }
-/// Exact ordered summary batch under shared metadata CAS.
+/// Exact ordered summary batch, optionally bound to a manual-order seed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SummaryRequest {
     /// Up to 64 distinct identities in device order.
     pub sessions: Vec<SessionId>,
-    /// Revision of the seed being presented.
-    pub metadata_revision: String,
+    /// Revision of the manual-order seed, if presenting its members.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata_revision: Option<String>,
 }
 impl SummaryRequest {
     /// Validates external bounds before Store access.
     pub fn validate(&self) -> Result<()> {
-        revision(&self.metadata_revision)?;
+        if let Some(expected) = &self.metadata_revision {
+            revision(expected)?;
+        }
         rsi_agent_store_protocol::validate_activity_summaries(&self.sessions)
             .map_err(|_| ApiError::Invalid("summary request exceeds 64 unique identities".into()))
     }
@@ -225,9 +228,11 @@ impl NavigationClient {
             Ok(value) => value,
             Err(never) => match never {},
         };
-        if page.metadata_revision != request.metadata_revision
-            || page.entries.len() != request.sessions.len()
-        {
+        let revision_matches = match &request.metadata_revision {
+            Some(expected) => expected == &page.metadata_revision,
+            None => revision(&page.metadata_revision).is_ok(),
+        };
+        if !revision_matches || page.entries.len() != request.sessions.len() {
             return Err(ApiError::Invalid(
                 "summary identity or revision changed".into(),
             ));

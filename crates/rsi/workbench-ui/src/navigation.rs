@@ -484,7 +484,7 @@ impl NavigationFeature {
         };
         let request = SummaryRequest {
             sessions: sessions.clone(),
-            metadata_revision,
+            metadata_revision: Some(metadata_revision),
         };
         let page = self.client.summaries(request).await.map_err(error)?;
         let mut state = self.state.lock().expect("navigation state");

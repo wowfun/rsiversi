@@ -847,8 +847,8 @@ test("a failed stop reads the archived identity before closing the selected sess
         writes.push(request);
         throw new MuxCallError("api", "Backend failure");
       }
-      if (request?.filter?.archived === null) {
-        assert.equal(request.filter.query, "A");
+      if (path.endsWith("/summaries/6/read")) {
+        assert.deepEqual(request, {sessions:["A"]});
         return {metadata_revision:"7", entries:[{session:"A", metadata:{archived:true, title:"Saved", pinned:false}}]};
       }
       return {entries:[], next:null, metadata_revision:"7", can_archive:true};
@@ -887,17 +887,18 @@ test("renaming a loaded pin compares only its displayed title and preserves sele
 
 test("a conversation outside the loaded pages uses exact metadata for renaming", async () => {
   const entry = {session:"older",metadata:{title:"Archived",pinned:false,archived:true}};
+  const calls = [];
   const controller = new WorkbenchController({
     onStatusChange:() => () => {},
     async call(path, request) {
+      calls.push({operation:path.split("/navigation/")[1],request});
       if (path.includes("/query/")) return {metadata_revision:"11",entries:[],next:{token:"next"}};
-      assert.match(path,/summaries\/5\/read$/);
-      assert.deepEqual(request,{sessions:["older"],metadata_revision:"11"});
       return {metadata_revision:"11",entries:[entry]};
     },
   });
   assert.deepEqual(await controller.renameTarget("older",new AbortController().signal),
     {session:"older",title:"Archived"});
+  assert.deepEqual(calls,[{operation:"summaries/6/read",request:{sessions:["older"]}}]);
 });
 
 test("loading another page cannot bind an old pin to a newer navigation revision", async () => {
@@ -907,7 +908,7 @@ test("loading another page cannot bind an old pin to a newer navigation revision
     onStatusChange:() => () => {},
     async call(path, request) {
       if (path.includes("/pinned/")) return {metadata_revision:"5",entries:[{status:"available",entry:pin}]};
-      if (request.filter.query === "pin") return {metadata_revision:"6",entries:[{...pin,metadata:current}]};
+      if (path.endsWith("/summaries/6/read")) return {metadata_revision:"6",entries:[{...pin,metadata:current}]};
       return {metadata_revision:"6",entries:[],next:request.after ? null : {token:"second"}};
     },
   });

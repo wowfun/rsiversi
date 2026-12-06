@@ -194,7 +194,11 @@ impl Navigation {
         self.run_read(move |owner| {
             Box::pin(async move {
                 let document = owner.document();
-                if request.metadata_revision != document.revision.to_string() {
+                let metadata_revision = document.revision.to_string();
+                if request
+                    .metadata_revision
+                    .is_some_and(|expected| expected != metadata_revision)
+                {
                     return Err(ApiError::Invalid(
                         "Navigation changed; refresh the complete order seed".into(),
                     ));
@@ -251,7 +255,7 @@ impl Navigation {
                 drop(admitted);
                 super::finish_scope(&origin, &leases)?;
                 Ok(SummaryPage {
-                    metadata_revision: request.metadata_revision,
+                    metadata_revision,
                     entries,
                 })
             })

@@ -348,7 +348,8 @@ impl NavigationOperation {
                     Self::Pin => "pin",
                 },
                 match self {
-                    Self::Query | Self::Pinned | Self::Summaries => 5,
+                    Self::Query | Self::Pinned => 5,
+                    Self::Summaries => 6,
                     Self::Archive | Self::Pin | Self::Rename => 1,
                     Self::OrderSeed | Self::Replace => 4,
                 },

@@ -98,10 +98,11 @@ Malformed membership remains an error; only encoded-size overflow is downgraded
 to that explicit capacity result when adding the wire envelope.
 The response binds the immutable scope, Host epoch and metadata revision. Clients
 reconcile complete membership first, then use `summaries` for at most 64 distinct
-identities in requested order under that metadata revision. Missing rows remain
-explicit null entries. No summary operation attaches a Session. Metadata changes
-require a fresh seed; activity changes do not. Neither coordinates nor seeds grant
-execution authority.
+identities in requested order under that metadata revision. An exact lookup
+independent of a seed omits `metadata_revision` and receives the revision of
+the current snapshot. Both forms return null for missing or inaccessible rows
+and leave Sessions detached. A manual order needs a fresh seed after a metadata
+change. Neither coordinates nor seeds grant execution authority.
 
 The seed dictionary contains complete execution coordinates; each member's group
 index selects its exact workspace even in a flat view. Moves must preserve this

@@ -31,7 +31,7 @@ fn operation_envelopes_admit_maximal_identifiers_and_escaped_small_requests() {
         sessions: (0..64)
             .map(|i| SessionId::new(format!("{i:02}{}", "s".repeat(254))).unwrap())
             .collect(),
-        metadata_revision: u64::MAX.to_string(),
+        metadata_revision: Some(u64::MAX.to_string()),
     };
     summaries.validate().unwrap();
     let coordinates = rsi_agent_session_protocol::ExecutionCoordinates::new(

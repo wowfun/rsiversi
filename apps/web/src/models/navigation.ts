@@ -12,7 +12,7 @@ interface Entry {
   metadata: { title: string | null; pinned: boolean; archived: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
-const api = "/api/v2/rsi-navigation-api/19/navigation/";
+const api = "/api/v2/rsi-navigation-api/20/navigation/";
 
 export interface RenameTarget {
   session: string;
@@ -21,11 +21,8 @@ export interface RenameTarget {
 
 /** An attached conversation can be outside the loaded sidebar pages. */
 export async function readNavigationEntry(mux: MuxClient, session: string, signal?: AbortSignal) {
-  const filter = {query: session, archived: null, workspace: {kind: "all"}};
-  const page = await mux.call<{entries: Entry[]; metadata_revision: string}>(api + "query/5/read", {filter, after: null}, signal);
-  const entry = page.entries.find(row => row.session === session) ??
-    (await mux.call<{entries: (Entry | null)[]}>(api + "summaries/5/read",
-      {sessions: [session], metadata_revision: page.metadata_revision}, signal)).entries[0];
+  const page = await mux.call<{entries: (Entry | null)[]}>(api + "summaries/6/read", {sessions: [session]}, signal);
+  const entry = page.entries[0];
   return entry?.session === session ? entry : null;
 }
 

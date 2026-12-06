@@ -563,7 +563,7 @@ async fn provisional_members_remain_discoverable_in_pages_pins_and_exact_order()
             &local,
             SummaryRequest {
                 sessions: vec![started, blank],
-                metadata_revision: seed.metadata_revision,
+                metadata_revision: Some(seed.metadata_revision),
             },
         )
         .unwrap()
@@ -623,7 +623,7 @@ async fn grouping_queries_each_coordinate_once_per_page_pins_and_summary_batch()
             &CallOrigin::Local,
             rsi_navigation_api::SummaryRequest {
                 sessions: sessions.clone(),
-                metadata_revision: "0".into(),
+                metadata_revision: Some("0".into()),
             },
         )
         .unwrap()
@@ -1013,7 +1013,7 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
                 &CallOrigin::Local,
                 SummaryRequest {
                     sessions: page.to_vec(),
-                    metadata_revision: "1".into(),
+                    metadata_revision: Some("1".into()),
                 },
             )
             .unwrap()
@@ -1033,7 +1033,7 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
                 &CallOrigin::Local,
                 SummaryRequest {
                     sessions: ids[..65].to_vec(),
-                    metadata_revision: "1".into()
+                    metadata_revision: Some("1".into())
                 }
             )
             .is_err()
@@ -1044,7 +1044,7 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
                 &CallOrigin::Local,
                 SummaryRequest {
                     sessions: ids[..64].to_vec(),
-                    metadata_revision: "0".into()
+                    metadata_revision: Some("0".into())
                 }
             )
             .unwrap()
@@ -1056,13 +1056,14 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
             &CallOrigin::Local,
             SummaryRequest {
                 sessions: vec![SessionId::new("absent").unwrap()],
-                metadata_revision: "1".into(),
+                metadata_revision: None,
             },
         )
         .unwrap()
         .await
         .unwrap();
     assert_eq!(absent.entries, [None]);
+    assert_eq!(absent.metadata_revision, "1");
     // Two access batches for 300 members and five for their exact summaries.
     let (_, access, individual) = store.activity_read_counts();
     assert_eq!((access, individual), (7, 0));
@@ -1837,7 +1838,7 @@ async fn visibility_filters_before_order_capacity_cursors_pins_and_exact_summari
         .summaries(
             &origin,
             SummaryRequest {
-                metadata_revision: "0".into(),
+                metadata_revision: None,
                 sessions: vec![hidden[0].clone(), SessionId::new("row-001").unwrap()],
             },
         )
@@ -2095,7 +2096,7 @@ async fn protected_scope_is_hidden_in_pages_pins_order_membership_and_exact_summ
             &device,
             rsi_navigation_api::SummaryRequest {
                 sessions: vec![header.session_id().clone()],
-                metadata_revision: "0".into(),
+                metadata_revision: Some("0".into()),
             },
         )
         .unwrap()
