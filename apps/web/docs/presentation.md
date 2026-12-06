@@ -28,7 +28,9 @@ While an assistant reply streams in Chat, completed Markdown blocks retain their
 DOM nodes and keyboard focus. A replacement snapshot may revise earlier text.
 Reasoning updates with the same visible text leave the message body untouched.
 Fenced code groups its language label and copy button in a header above the
-snippet. Long labels and source lines fit the transcript on a phone.
+snippet. Once the opening line ends, the source and Copy control stay mounted
+as the code arrives and when the fence closes. Copy uses the code displayed at
+activation. Long labels and source lines fit the transcript on a phone.
 
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
 as a rail. Below 768 pixels it opens over the conversation as a drawer.

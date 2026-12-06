@@ -2578,10 +2578,34 @@ async function checkStreamingMarkdown(page) {
     const rewritten = 'Corrected snapshot\n\n- replacement';
     renderSafeMarkdown(fresh,rewritten,() => {});
     const reset = show(rewritten).innerHTML === fresh.innerHTML;
+    const opening = '```js\r\n';
+    const open = show(opening).querySelector('pre code');
+    const openCopy = open?.closest('.rsi-md-codeblock')?.querySelector('button');
+    openCopy?.focus();
+    let fence = opening;
+    let fenceReplacements = 0;
+    const copies = [];
+    for (const [fragment, expected] of [
+      ['one\r', 'one\r'], ['\n', 'one\n'], ['two\r\n\r\n', 'one\ntwo\n\n'],
+      ['`', 'one\ntwo\n\n`'], ['`', 'one\ntwo\n\n``'], ['`', 'one\ntwo\n'],
+      ['ignored on closing line\r\nAfter', 'one\ntwo\n'],
+    ]) {
+      fence += fragment;
+      const live = show(fence);
+      renderSafeMarkdown(fresh, fence, () => {});
+      if (fresh.innerHTML !== live.innerHTML) mismatch ??= fence;
+      if (open !== live.querySelector('pre code') || openCopy !== document.activeElement) fenceReplacements++;
+      if (openCopy) {
+        openCopy.click();
+        copies.push(window.__E2E__.copied === expected);
+      }
+    }
+    const fenceStable = {fenceReplacements, copies};
     store.setState(state => ({...state, liveEntries:[]}));
-    return {replaced, focused, copied, sameAfterReasoning, mismatch, reset};
+    return {replaced, focused, copied, sameAfterReasoning, mismatch, reset, fenceStable};
   });
-  assert.deepEqual(observed,{replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true});
+  assert.deepEqual(observed,{replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true,
+    fenceStable:{fenceReplacements:0,copies:Array(7).fill(true)}});
 }
 
 async function checkCodeBlockLayout(page) {

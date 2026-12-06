@@ -87,15 +87,78 @@ export function renderSafeMarkdown(
   appendMarkdown(container, markdown, onCopyCode);
 }
 
+interface OpenFence {
+  code: Text;
+  start: number;
+  read: number;
+}
+
+interface MarkdownTail {
+  offset: number;
+  after: ChildNode | null;
+  fence?: OpenFence;
+}
+
+function openFence(
+  container: HTMLElement, language: string, start: number, onCopy?: (text: string) => void,
+): OpenFence {
+  const doc = container.ownerDocument;
+  const block = doc.createElement("div");
+  block.className = "rsi-md-codeblock";
+  const bar = doc.createElement("div");
+  bar.className = "rsi-md-codebar";
+  const label = doc.createElement("span");
+  label.textContent = language || "text";
+  bar.append(label);
+
+  const code = doc.createTextNode("");
+  if (onCopy) {
+    const copy = doc.createElement("button");
+    copy.type = "button";
+    copy.className = "rsi-btn-ghost rsi-copy-code";
+    copy.textContent = t("message.copyCode");
+    copy.addEventListener("click", () => onCopy(code.data));
+    bar.append(copy);
+  }
+  const pre = doc.createElement("pre");
+  const source = doc.createElement("code");
+  source.append(code);
+  pre.append(source);
+  block.append(bar, pre);
+  container.append(block);
+  return { code, start, read: start };
+}
+
+/** Appends literal source. A closing fence can begin in the last three previously displayed characters. */
+function extendFence(fence: OpenFence, markdown: string): number {
+  const { code, start, read } = fence;
+  const close = markdown.indexOf("\n```", Math.max(start - 1, read - 3));
+  const beforeClose = markdown[close - 1] === "\r" ? close - 1 : close;
+  const end = close < 0 ? markdown.length : Math.max(start, beforeClose);
+  if (end < read) {
+    const removed = markdown.slice(end, read).replaceAll("\r\n", "\n").length;
+    code.deleteData(code.length - removed, removed);
+  } else if (end > read) {
+    // A CR displayed in the preceding update may now be the first half of CRLF.
+    if (read > start && markdown[read - 1] === "\r" && markdown[read] === "\n") {
+      code.deleteData(code.length - 1, 1);
+    }
+    code.appendData(markdown.slice(read, end).replaceAll("\r\n", "\n"));
+  }
+  fence.read = end;
+  return close < 0 ? -1 : markdown.indexOf("\n", close + 1);
+}
+
 /** Keep completed blocks mounted while the current reply grows. */
 export function streamMarkdown(container: HTMLElement, onCopyCode: (code: string) => void) {
-  const tail = { offset: 0, after: null as ChildNode | null };
+  const tail: MarkdownTail = { offset: 0, after: null };
   let previous = "";
   return (markdown: string) => {
     if (markdown === previous) return;
     if (!markdown.startsWith(previous)) {
       tail.offset = 0;
       tail.after = null;
+      tail.fence = undefined;
     }
     previous = markdown;
     if (tail.after) {
@@ -109,12 +172,16 @@ export function streamMarkdown(container: HTMLElement, onCopyCode: (code: string
 
 function appendMarkdown(
   container: HTMLElement, markdown: string, onCopyCode?: (code: string) => void,
-  tail?: { offset: number; after: ChildNode | null },
+  tail?: MarkdownTail,
 ) {
   const doc = container.ownerDocument;
-  let inFence = false;
-  let fenceLang = "";
-  let fenceLines: string[] = [];
+  let start = tail?.offset ?? 0;
+  if (tail?.fence) {
+    const end = extendFence(tail.fence, markdown);
+    if (end < 0) return;
+    start = end + 1;
+    tail.fence = undefined;
+  }
   let currentList: HTMLUListElement | null = null;
 
   const flushList = () => {
@@ -124,8 +191,8 @@ function appendMarkdown(
     }
   };
 
-  for (let start = tail?.offset ?? 0; start <= markdown.length;) {
-    if (tail && !inFence && !currentList) {
+  while (start <= markdown.length) {
+    if (tail && !currentList) {
       tail.offset = start;
       tail.after = container.lastChild;
     }
@@ -135,44 +202,17 @@ function appendMarkdown(
     start = end + 1;
     if (line.startsWith("```")) {
       flushList();
-      if (!inFence) {
-        inFence = true;
-        fenceLang = line.slice(3).trim();
-        fenceLines = [];
-      } else {
-        const block = doc.createElement("div");
-        block.className = "rsi-md-codeblock";
-        const bar = doc.createElement("div");
-        bar.className = "rsi-md-codebar";
-        const langSpan = doc.createElement("span");
-        langSpan.textContent = fenceLang || "text";
-        bar.appendChild(langSpan);
-
-        const codeText = fenceLines.join("\n");
-        if (onCopyCode) {
-          const copyBtn = doc.createElement("button");
-          copyBtn.type = "button";
-          copyBtn.className = "rsi-btn-ghost rsi-copy-code";
-          copyBtn.textContent = t("message.copyCode");
-          copyBtn.addEventListener("click", () => onCopyCode(codeText));
-          bar.appendChild(copyBtn);
+      if (lf < 0) break;
+      const fence = openFence(container, line.slice(3).trim(), start, onCopyCode);
+      const closedAt = extendFence(fence, markdown);
+      if (closedAt < 0) {
+        if (tail) {
+          tail.fence = fence;
+          tail.after = container.lastChild;
         }
-        const pre = doc.createElement("pre");
-        const code = doc.createElement("code");
-        code.textContent = codeText;
-        pre.appendChild(code);
-        block.append(bar, pre);
-        container.appendChild(block);
-
-        inFence = false;
-        fenceLang = "";
-        fenceLines = [];
+        break;
       }
-      continue;
-    }
-
-    if (inFence) {
-      fenceLines.push(line);
+      start = closedAt + 1;
       continue;
     }
 
@@ -207,12 +247,5 @@ function appendMarkdown(
     container.appendChild(p);
   }
 
-  if (inFence && fenceLines.length > 0) {
-    const pre = doc.createElement("pre");
-    const code = doc.createElement("code");
-    code.textContent = fenceLines.join("\n");
-    pre.appendChild(code);
-    container.appendChild(pre);
-  }
   flushList();
 }
