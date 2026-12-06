@@ -47,7 +47,7 @@ Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory
 without a Store is rejected.
 
-Schema 68 uses a hybrid durable layout combining concatenated checksummed
+Schema 69 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints
 (`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`) and a slim `512 B`-page
@@ -90,7 +90,11 @@ admission validate physical extents before allocating buffers, and metadata
 batches read validated catalog scalars without
 opening dormant Session logs. Purge and checkpoint replacement record retired
 external files in `pending_file_reclamations` under a synced catalog barrier and
-drain reader snapshot epochs before idempotent physical removal.
+drain reader snapshot epochs before idempotent physical removal. Each row
+names one Session and file generation. Generation zero identifies the Session
+log during purge. Positive generations identify checkpoints. Under the exclusive
+writer lease, recovery removes superseded checkpoints and then clears their
+rows together. A purge acknowledges only the files selected for its operation.
 
 Each Session row points to its latest working-directory control. The path lives
 in the canonical control. Reading a Session with a change fetches its path by

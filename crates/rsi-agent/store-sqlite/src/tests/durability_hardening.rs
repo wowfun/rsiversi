@@ -12,6 +12,55 @@ use rsi_ai_protocol::{AiCapability, PreparedCallSnapshot, RetryPolicy};
 use rsi_tools_protocol::{ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity};
 use std::sync::atomic::Ordering;
 
+#[test]
+fn exclusive_recovery_drains_only_superseded_checkpoint_generations() {
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
+    crate::validation::initialize_or_validate_schema(&mut db, true).unwrap();
+    let session = SessionId::new("retired-files").unwrap();
+    db.execute(
+        "INSERT INTO purge_operations VALUES ('purge', '{}', '[]', '', 0, 0, 0)",
+        [],
+    )
+    .unwrap();
+    let enqueue = |generation, operation: Option<&str>| {
+        db.execute(
+            "INSERT INTO pending_file_reclamations (session_id, ckpt_gen, operation_id) VALUES (?1, ?2, ?3)",
+            params![session.as_str(), generation, operation],
+        )
+    };
+    assert!(enqueue(0, None).is_err());
+    enqueue(0, Some("purge")).unwrap();
+    enqueue(1, None).unwrap();
+    enqueue(2, None).unwrap();
+    let log = session_log_path(root.path(), &session);
+    let first = session_checkpoint_path(root.path(), &session, 1);
+    let second = session_checkpoint_path(root.path(), &session, 2);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, b"purge owns this file").unwrap();
+    std::fs::write(&first, b"superseded").unwrap();
+    std::fs::create_dir(&second).unwrap();
+
+    assert!(crate::session_log::drain_null_operation_reclamations(&db, root.path()).is_err());
+    assert_eq!(
+        crate::session_log::pending_reclamations(&db, None)
+            .unwrap()
+            .len(),
+        2
+    );
+    std::fs::remove_dir(&second).unwrap();
+    assert_eq!(
+        crate::session_log::drain_null_operation_reclamations(&db, root.path()).unwrap(),
+        2
+    );
+    assert!(!first.exists());
+    assert!(log.exists());
+    assert_eq!(
+        crate::session_log::pending_reclamations(&db, Some("purge")).unwrap(),
+        [(session, 0)]
+    );
+}
+
 fn large_tool_result_fact(seq: u64, turn_id: &TurnId, effect: &str, bytes: usize) -> SessionFact {
     SessionFact::new(
         seq,

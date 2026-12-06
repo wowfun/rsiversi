@@ -127,7 +127,7 @@ const EXPECTED_TABLES: [(&str, &str); 14] = [
     ),
     (
         "pending_file_reclamations",
-        "CREATE TABLE pending_file_reclamations (session_id TEXT NOT NULL, file_kind TEXT NOT NULL CHECK (file_kind IN ('log', 'ckpt')), ckpt_gen INTEGER NOT NULL CHECK (ckpt_gen >= 0 AND (file_kind = 'ckpt') = (ckpt_gen > 0)), operation_id TEXT REFERENCES purge_operations(operation_id) ON DELETE RESTRICT, PRIMARY KEY (session_id, file_kind, ckpt_gen)) STRICT, WITHOUT ROWID",
+        "CREATE TABLE pending_file_reclamations (session_id TEXT NOT NULL, ckpt_gen INTEGER NOT NULL CHECK (ckpt_gen >= 0), operation_id TEXT REFERENCES purge_operations(operation_id) ON DELETE RESTRICT, PRIMARY KEY (session_id, ckpt_gen), CHECK (ckpt_gen > 0 OR operation_id IS NOT NULL)) STRICT, WITHOUT ROWID",
     ),
     (
         "cas_objects",
@@ -388,7 +388,7 @@ impl StoreInner {
             initialize_or_validate_schema(&mut writer_connection, true)?;
         }
         session_log::reconcile_staged_log_intents(root, &writer_connection)?;
-        session_log::drain_null_operation_reclamations(&mut writer_connection, root)?;
+        session_log::drain_null_operation_reclamations(&writer_connection, root)?;
         let reader_connection = if let Some(reader) = validated_reader {
             reader
         } else {
@@ -505,9 +505,8 @@ impl Drop for StoreInner {
             if !std::thread::panicking() && writer.is_autocommit() {
                 let sealed = session_log::seal_all_open_tails(&mut writer, &self.root).unwrap_or(0);
                 let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
-                let drained =
-                    session_log::drain_null_operation_reclamations(&mut writer, &self.root)
-                        .unwrap_or(0);
+                let drained = session_log::drain_null_operation_reclamations(&writer, &self.root)
+                    .unwrap_or(0);
                 if sealed > 0 || drained > 0 || writer.total_changes() > 0 {
                     let has_pending_retirements = writer
                         .query_row(

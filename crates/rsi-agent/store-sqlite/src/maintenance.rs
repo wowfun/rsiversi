@@ -3,7 +3,7 @@
 use super::session_index_pages::{
     PagedIndexCache, visit_control_metas_forward, visit_fact_metas_forward,
 };
-use super::session_log::{self, ReclaimFileKind};
+use super::session_log;
 use super::{
     BTreeSet, Connection, Digest, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
     Result, SessionId, Sha256, SqliteStore, StoreError, Transaction, TransactionBehavior,
@@ -464,7 +464,7 @@ impl StoreMaintenance for SqliteStore {
         let operation = operation_id.to_owned();
         let owner = Arc::clone(&self.inner);
         let phase1_op = operation.clone();
-        let phase1: Option<(Vec<(SessionId, ReclaimFileKind, u64)>, u64)> = self
+        let phase1 = self
             .with_writer(move |connection| {
                 let mut sync = filesystem::SynchronousFullGuard::enter(connection)?;
                 let transaction = sync
@@ -498,7 +498,7 @@ impl StoreMaintenance for SqliteStore {
                     (0, 0)
                 };
 
-                let pending_files = load_pending_operation_reclamations(&transaction, &phase1_op)?;
+                let pending_files = session_log::pending_reclamations(&transaction, Some(&phase1_op))?;
                 let remaining_sessions: bool = transaction
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id IN (SELECT session_id FROM session_tombstones WHERE operation_id=?1))",
@@ -537,18 +537,12 @@ impl StoreMaintenance for SqliteStore {
 
         if let Some((pending_files, target_epoch)) = phase1 {
             let phase2_owner = Arc::clone(&self.inner);
-            let files_for_unlink = pending_files.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
+            let pending_files = tokio::task::spawn_blocking(move || -> Result<_> {
                 phase2_owner.wait_for_readers_past(target_epoch);
-                for (session_id, kind, ckpt_gen) in &files_for_unlink {
-                    session_log::reclaim_session_file(
-                        &phase2_owner.root,
-                        session_id,
-                        *kind,
-                        *ckpt_gen,
-                    )?;
+                for (session_id, generation) in &pending_files {
+                    session_log::reclaim_session_file(&phase2_owner.root, session_id, *generation)?;
                 }
-                Ok(())
+                Ok(pending_files)
             })
             .await
             .map_err(|error| {
@@ -560,19 +554,15 @@ impl StoreMaintenance for SqliteStore {
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
-                for (session_id, kind, ckpt_gen) in &pending_files {
-                    transaction
-                        .execute(
-                            "DELETE FROM pending_file_reclamations
-                             WHERE session_id=?1 AND file_kind=?2 AND ckpt_gen=?3 AND operation_id=?4",
-                            params![
-                                session_id.as_str(),
-                                kind.as_str(),
-                                sqlite_u64("ckpt_gen", *ckpt_gen)?,
-                                phase3_op,
-                            ],
-                        )
-                        .map_err(sql_error)?;
+                {
+                    let mut acknowledge = transaction.prepare_cached(
+                        "DELETE FROM pending_file_reclamations
+                         WHERE session_id=?1 AND ckpt_gen=?2 AND operation_id=?3"
+                    ).map_err(sql_error)?;
+                    for (session_id, generation) in pending_files {
+                        acknowledge.execute(params![session_id.as_str(), sqlite_u64("ckpt_gen", generation)?, phase3_op])
+                            .map_err(sql_error)?;
+                    }
                 }
                 let still_remaining: bool = transaction
                     .query_row(
@@ -606,37 +596,6 @@ impl StoreMaintenance for SqliteStore {
             .await?
             .ok_or_else(|| StoreError::Corrupt("purge receipt disappeared".into()))
     }
-}
-
-fn load_pending_operation_reclamations(
-    connection: &Connection,
-    operation: &str,
-) -> Result<Vec<(SessionId, ReclaimFileKind, u64)>> {
-    let max_id = i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES)
-        .expect("identifier bound fits SQLite INTEGER");
-    let mut stmt = connection
-        .prepare(
-            "SELECT CASE WHEN length(CAST(session_id AS BLOB)) <= ?2 THEN session_id END,
-                    file_kind, ckpt_gen
-             FROM pending_file_reclamations
-             WHERE operation_id = ?1
-             ORDER BY session_id, file_kind, ckpt_gen",
-        )
-        .map_err(sql_error)?;
-    let mut rows = stmt.query(params![operation, max_id]).map_err(sql_error)?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(sql_error)? {
-        let sid_str = row
-            .get::<_, Option<String>>(0)
-            .map_err(sql_error)?
-            .ok_or_else(|| StoreError::Corrupt("session_id exceeds byte bound".into()))?;
-        let sid = SessionId::new(sid_str).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        let kind_str: String = row.get(1).map_err(sql_error)?;
-        let kind = ReclaimFileKind::from_str(&kind_str)?;
-        let ckpt_gen = decode_u64("ckpt_gen", row.get(2).map_err(sql_error)?)?;
-        out.push((sid, kind, ckpt_gen));
-    }
-    Ok(out)
 }
 
 const MAXIMUM_BATCH_PAYLOAD: i64 = 64 * 1024 * 1024 + 256 + 2 * 64;
@@ -857,8 +816,8 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 transaction
                     .execute(
                         "INSERT OR IGNORE INTO pending_file_reclamations
-                            (session_id, file_kind, ckpt_gen, operation_id)
-                         VALUES (?1, 'ckpt', ?2, ?3)",
+                            (session_id, ckpt_gen, operation_id)
+                         VALUES (?1, ?2, ?3)",
                         params![
                             &id_str,
                             sqlite_u64("checkpoint generation", ckpt_gen)?,
@@ -1079,8 +1038,8 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                     transaction
                         .execute(
                             "INSERT OR IGNORE INTO pending_file_reclamations
-                                (session_id, file_kind, ckpt_gen, operation_id)
-                             VALUES (?1, 'log', 0, ?2)",
+                                (session_id, ckpt_gen, operation_id)
+                             VALUES (?1, 0, ?2)",
                             params![&id_str, operation],
                         )
                         .map_err(sql_error)?;

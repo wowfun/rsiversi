@@ -2923,8 +2923,8 @@ impl SessionStore for SqliteStore {
                         transaction
                             .execute(
                                 "INSERT OR IGNORE INTO pending_file_reclamations
-                                    (session_id, file_kind, ckpt_gen, operation_id)
-                                 VALUES (?1, 'ckpt', ?2, NULL)",
+                                    (session_id, ckpt_gen, operation_id)
+                                 VALUES (?1, ?2, NULL)",
                                 params![
                                     write.session_id.as_str(),
                                     sqlite_u64("superseded checkpoint generation", old_gen)?,
@@ -2961,15 +2961,10 @@ impl SessionStore for SqliteStore {
 
         if let Some((session_id, old_gen, target_epoch)) = pending_reclaim {
             let reclaim_owner = Arc::clone(&self.inner);
-            let reclaim_sid = session_id.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
+            let session_id = tokio::task::spawn_blocking(move || -> Result<_> {
                 reclaim_owner.wait_for_readers_past(target_epoch);
-                session_log::reclaim_session_file(
-                    &reclaim_owner.root,
-                    &reclaim_sid,
-                    session_log::ReclaimFileKind::Ckpt,
-                    old_gen,
-                )
+                session_log::reclaim_session_file(&reclaim_owner.root, &session_id, old_gen)?;
+                Ok(session_id)
             })
             .await
             .map_err(|error| {
@@ -2980,7 +2975,7 @@ impl SessionStore for SqliteStore {
                 connection
                     .execute(
                         "DELETE FROM pending_file_reclamations
-                         WHERE session_id = ?1 AND file_kind = 'ckpt' AND ckpt_gen = ?2 AND operation_id IS NULL",
+                         WHERE session_id = ?1 AND ckpt_gen = ?2 AND operation_id IS NULL",
                         params![
                             session_id.as_str(),
                             sqlite_u64("superseded checkpoint generation", old_gen)?,

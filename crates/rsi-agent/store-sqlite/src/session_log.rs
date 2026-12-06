@@ -2607,44 +2607,18 @@ pub(super) fn remove_checkpoint_file_best_effort(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReclaimFileKind {
-    Log,
-    Ckpt,
-}
-
-impl ReclaimFileKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Log => "log",
-            Self::Ckpt => "ckpt",
-        }
-    }
-
-    pub fn from_str(raw: &str) -> Result<Self> {
-        match raw {
-            "log" => Ok(Self::Log),
-            "ckpt" => Ok(Self::Ckpt),
-            _ => Err(StoreError::Corrupt(format!(
-                "unknown pending_file_reclamations kind {raw:?}"
-            ))),
-        }
-    }
-}
-
 /// Strictly unlinks one retired regular `.log.zst` or `.ckpt.zst` file via a no-follow directory
 /// handle and syncs the shard directory (`NotFound` is idempotent `Ok(())`; non-regular entries
 /// return an error so the reclamation row stays pending).
 pub(super) fn reclaim_session_file(
     root: &Path,
     session_id: &SessionId,
-    kind: ReclaimFileKind,
-    ckpt_gen: u64,
+    generation: u64,
 ) -> Result<()> {
     let (shard_path, digest) = session_shard_dir(root, session_id);
-    let file_name = match kind {
-        ReclaimFileKind::Log => format!("{digest}.log.zst"),
-        ReclaimFileKind::Ckpt => format!("{digest}.{ckpt_gen}.ckpt.zst"),
+    let file_name = match generation {
+        0 => format!("{digest}.log.zst"),
+        checkpoint => format!("{digest}.{checkpoint}.ckpt.zst"),
     };
     let shard_dir = match rsi_files_native_fs::open_absolute_directory_no_follow(&shard_path) {
         Ok(dir) => dir,
@@ -2669,63 +2643,53 @@ pub(super) fn reclaim_session_file(
     }
 }
 
-/// Drains `pending_file_reclamations WHERE operation_id IS NULL` (superseded checkpoint files)
-/// under an exclusive writer lease (`SqliteStore::open` and `StoreInner::drop`).
-pub(super) fn drain_null_operation_reclamations(
-    connection: &mut Connection,
-    root: &Path,
-) -> Result<usize> {
+pub(super) fn pending_reclamations(
+    connection: &Connection,
+    operation: Option<&str>,
+) -> Result<Vec<(SessionId, u64)>> {
     let max_id = i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES)
         .expect("identifier bound fits SQLite INTEGER");
-    let rows: Vec<(SessionId, ReclaimFileKind, u64)> = {
-        let mut stmt = connection
-            .prepare(
-                "SELECT CASE WHEN length(CAST(session_id AS BLOB)) <= ?1 THEN session_id END,
-                        file_kind, ckpt_gen
-                 FROM pending_file_reclamations
-                 WHERE operation_id IS NULL
-                 ORDER BY session_id, file_kind, ckpt_gen",
-            )
-            .map_err(sql_error)?;
-        let mut iter = stmt.query([max_id]).map_err(sql_error)?;
-        let mut out = Vec::new();
-        while let Some(row) = iter.next().map_err(sql_error)? {
-            let sid_str = row
-                .get::<_, Option<String>>(0)
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::Corrupt("session_id exceeds byte bound".into()))?;
-            let sid =
-                SessionId::new(sid_str).map_err(|error| StoreError::Corrupt(error.to_string()))?;
-            let kind_str: String = row.get(1).map_err(sql_error)?;
-            let kind = ReclaimFileKind::from_str(&kind_str)?;
-            let ckpt_gen = decode_u64("ckpt_gen", row.get(2).map_err(sql_error)?)?;
-            out.push((sid, kind, ckpt_gen));
-        }
-        out
-    };
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    for (sid, kind, ckpt_gen) in &rows {
-        reclaim_session_file(root, sid, *kind, *ckpt_gen)?;
-    }
-    let tx = connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(sql_error)?;
-    for (sid, kind, ckpt_gen) in &rows {
-        tx.execute(
-            "DELETE FROM pending_file_reclamations
-             WHERE session_id = ?1 AND file_kind = ?2 AND ckpt_gen = ?3 AND operation_id IS NULL",
-            params![
-                sid.as_str(),
-                kind.as_str(),
-                sqlite_u64("ckpt_gen", *ckpt_gen)?,
-            ],
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT CASE WHEN octet_length(session_id) <= ?2 THEN session_id END, ckpt_gen
+         FROM pending_file_reclamations WHERE operation_id IS ?1 ORDER BY session_id, ckpt_gen",
         )
         .map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![operation, max_id])
+        .map_err(sql_error)?;
+    let mut pending = Vec::new();
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let raw_id = row
+            .get::<_, Option<String>>(0)
+            .map_err(sql_error)?
+            .ok_or_else(|| StoreError::Corrupt("session_id exceeds byte bound".into()))?;
+        let session =
+            SessionId::new(raw_id).map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let generation = decode_u64("ckpt_gen", row.get(1).map_err(sql_error)?)?;
+        pending.push((session, generation));
     }
-    tx.commit().map_err(sql_error)?;
-    Ok(rows.len())
+    Ok(pending)
+}
+
+/// The exclusive writer lease prevents another owner from queuing work between selection and deletion.
+pub(super) fn drain_null_operation_reclamations(
+    connection: &Connection,
+    root: &Path,
+) -> Result<usize> {
+    let pending = pending_reclamations(connection, None)?;
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    for (session, generation) in pending {
+        reclaim_session_file(root, &session, generation)?;
+    }
+    connection
+        .execute(
+            "DELETE FROM pending_file_reclamations WHERE operation_id IS NULL",
+            [],
+        )
+        .map_err(sql_error)
 }
 
 #[cfg(test)]
