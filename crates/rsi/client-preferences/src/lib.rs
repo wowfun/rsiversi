@@ -14,6 +14,8 @@ use std::sync::Arc;
 
 /// Registered Settings namespace, shared by native and remote clients.
 pub const NAMESPACE: &str = "rsi.client";
+const MIN_CONTENT_FONT_SIZE: u8 = 10;
+const MAX_CONTENT_FONT_SIZE: u8 = 22;
 
 /// One composer's input preference, independent of interaction-form keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -82,7 +84,7 @@ pub enum Theme {
 pub struct Appearance {
     /// Preferred color scheme.
     pub theme: Theme,
-    /// Conversation text size in CSS pixels, from 12 through 17.
+    /// Conversation text size in CSS pixels.
     pub content_font_size: u8,
 }
 impl Default for Appearance {
@@ -117,19 +119,21 @@ impl Preferences {
     /// Reads once; omitted registration uses defaults, while errors remain visible.
     pub async fn load(access: &dyn SettingsAccess) -> rsi_settings_protocol::Result<Self> {
         match access.read(NAMESPACE).await {
-            Ok(snapshot) => Self::from_value(snapshot.value),
+            Ok(snapshot) => Self::from_value(&snapshot.value),
             Err(SettingsError::UnknownNamespace(_)) => Ok(Self::default()),
             Err(error) => Err(error),
         }
     }
     /// Validates a complete merged Settings snapshot.
-    pub fn from_value(value: Value) -> rsi_settings_protocol::Result<Self> {
-        let preferences: Self = serde_json::from_value(value)
+    pub fn from_value(value: &Value) -> rsi_settings_protocol::Result<Self> {
+        let preferences = Self::deserialize(value)
             .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
-        if !(12..=17).contains(&preferences.appearance.content_font_size) {
-            return Err(SettingsError::InvalidInput(
-                "Content font size must be an integer from 12 through 17".into(),
-            ));
+        if !(MIN_CONTENT_FONT_SIZE..=MAX_CONTENT_FONT_SIZE)
+            .contains(&preferences.appearance.content_font_size)
+        {
+            return Err(SettingsError::InvalidInput(format!(
+                "Content font size must be an integer from {MIN_CONTENT_FONT_SIZE} through {MAX_CONTENT_FONT_SIZE}"
+            )));
         }
         Ok(preferences)
     }
@@ -150,7 +154,7 @@ impl PluginFactory for ClientPreferencesFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let composer = json!({"type":"object","properties":{"submit_key":{"type":"string","enum":["enter","mod_enter"]},"busy_submit":{"type":"string","enum":["queue","steer"]}},"required":["submit_key","busy_submit"],"additionalProperties":false});
-        let appearance = json!({"type":"object","properties":{"theme":{"type":"string","enum":["system","light","dark"]},"content_font_size":{"type":"integer","minimum":12,"maximum":17}},"required":["theme","content_font_size"],"additionalProperties":false});
+        let appearance = json!({"type":"object","properties":{"theme":{"type":"string","enum":["system","light","dark"]},"content_font_size":{"type":"integer","minimum":MIN_CONTENT_FONT_SIZE,"maximum":MAX_CONTENT_FONT_SIZE}},"required":["theme","content_font_size"],"additionalProperties":false});
         let registration = plan.local::<SettingsContract>()?.register_migrating(SettingsSpec {
             namespace: NAMESPACE.into(),
             defaults: serde_json::to_value(Preferences::default()).expect("closed preferences"),
@@ -161,7 +165,7 @@ impl PluginFactory for ClientPreferencesFactory {
                 description: "GUI preferences apply live across this Profile. Ctrl/Command+Enter sends in Web. Questions and form fields keep their own keys.".into(),
                 sensitive_fields: vec![],
             },
-            validator: Arc::new(ValidateWith(|value: &Value| Preferences::from_value(value.clone()).map(|_| ()))),
+            validator: Arc::new(ValidateWith(|value: &Value| Preferences::from_value(value).map(|_| ()))),
         }, Arc::new(MigrateWith(migrate))).await.map_err(|error| MetaError::Activation(error.to_string()))?;
         plan.defer(
             "withdraw client preferences",

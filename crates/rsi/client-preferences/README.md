@@ -3,8 +3,8 @@
 An ordinary Settings contribution owns the closed `rsi.client` namespace with
 `web.submit_key` (`enter` or `mod_enter`, default `enter`),
 `web.busy_submit` (`queue` or `steer`, default `queue`), `appearance.theme` (`system`, `light` or
-`dark`, default `system`) and `appearance.content_font_size` (integer 12 through
-17, default 14). Values are shared by all clients of a Profile. The standard
+`dark`, default `system`) and `appearance.content_font_size` (integer 10 through
+22 CSS pixels, default 14). Values are shared by all clients of a Profile. The standard
 Host registers `rsi.client.preferences`; persistence uses Settings version CAS.
 Missing registration uses defaults; malformed values and read failures remain
 errors. TUI input behavior is fixed by its [owner](../../../apps/terminal/README.md).

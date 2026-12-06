@@ -52,13 +52,17 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
     let description = access.describe(NAMESPACE).await.unwrap();
     assert_eq!(description.metadata.applies, SettingsApply::Live);
     assert!(description.metadata.description.contains("apply live"));
+    let size_schema =
+        &description.metadata.schema["properties"]["appearance"]["properties"]["content_font_size"];
+    assert_eq!(size_schema["minimum"], 10);
+    assert_eq!(size_schema["maximum"], 22);
     for value in [
         json!({"web":{"enter_submit":"yes"}}),
         json!({"web":{"unknown":true}}),
         json!({"other":false}),
         json!({"appearance":{"theme":"automatic"}}),
-        json!({"appearance":{"content_font_size":11}}),
-        json!({"appearance":{"content_font_size":18}}),
+        json!({"appearance":{"content_font_size":9}}),
+        json!({"appearance":{"content_font_size":23}}),
         json!({"appearance":{"content_font_size":14.5}}),
         json!({"appearance":{"content_font_size":"14"}}),
         json!({"tui":{"enter_submit":true}}),
@@ -69,11 +73,20 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         ));
         assert_eq!(access.read(NAMESPACE).await.unwrap(), before);
     }
-    access
+    let smallest = access
         .replace(
             NAMESPACE,
             &before.version(),
-            json!({"web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{"theme":"dark","content_font_size":17}}),
+            json!({"appearance":{"content_font_size":10}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(smallest.value["appearance"]["content_font_size"], 10);
+    access
+        .replace(
+            NAMESPACE,
+            &smallest.version(),
+            json!({"web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{"theme":"dark","content_font_size":22}}),
         )
         .await
         .unwrap();
@@ -87,7 +100,7 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         rsi_client_preferences::SubmitKey::ModEnter
     );
     assert_eq!(next.appearance.theme, rsi_client_preferences::Theme::Dark);
-    assert_eq!(next.appearance.content_font_size, 17);
+    assert_eq!(next.appearance.content_font_size, 22);
     assert!(matches!(
         access.clear(NAMESPACE, &before.version()).await,
         Err(SettingsError::Conflict { .. })
