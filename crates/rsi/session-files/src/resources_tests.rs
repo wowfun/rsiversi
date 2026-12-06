@@ -15,7 +15,7 @@ struct Fixture {
     backend: Arc<Backend>,
     owners: Arc<FileOwners>,
     lease: ExecutionLease,
-    target: SessionTarget,
+    target: SessionId,
     binding: FilesBinding,
 }
 impl Fixture {
@@ -26,14 +26,11 @@ impl Fixture {
         let lease = provider.lease(Arc::new(metadata::Gate::default())).unwrap();
         let owners = Arc::new(FileOwners::default());
         *backend.owners.lock().unwrap() = Arc::downgrade(&owners);
-        let target = SessionTarget {
-            session_id: SessionId::new(name).unwrap(),
-            header_key: "a".repeat(64),
-        };
+        let target = SessionId::new(name).unwrap();
         let binding = FilesBinding::new(
             FilesCaller::default(),
             name,
-            &target.header_key,
+            "",
             root.path().canonicalize().unwrap(),
         )
         .unwrap();
@@ -387,14 +384,11 @@ async fn expired_owners_recover_capacity_after_lost_release() {
         id: DeviceId::from_bytes([1; 16]),
         revoked: CancellationToken::new(),
     });
-    let target = SessionTarget {
-        session_id: SessionId::new("expiry").unwrap(),
-        header_key: "a".repeat(64),
-    };
+    let target = SessionId::new("expiry").unwrap();
     let binding = FilesBinding::new(
         FilesCaller::default(),
         "expiry",
-        &target.header_key,
+        "",
         root.path().canonicalize().unwrap(),
     )
     .unwrap();
@@ -676,14 +670,11 @@ async fn admitted_open_keeps_capacity_after_waiter_loss_and_cannot_publish_after
         let lease = provider.lease(Arc::new(metadata::Gate::default())).unwrap();
         let owners = Arc::new(FileOwners::default());
         *backend.owners.lock().unwrap() = Arc::downgrade(&owners);
-        let target = SessionTarget {
-            session_id: SessionId::new("publication").unwrap(),
-            header_key: "a".repeat(64),
-        };
+        let target = SessionId::new("publication").unwrap();
         let binding = FilesBinding::new(
             FilesCaller::default(),
             "publication",
-            &target.header_key,
+            "",
             root.path().canonicalize().unwrap(),
         )
         .unwrap();

@@ -78,7 +78,7 @@ test("a confirmed model edit publishes the Host snapshot and falls back to the r
       if (!available) throw Error("unavailable");
       return {body:{revision,current_model:{selection:newer,availability:{status:"unavailable",reason:"offline"}}}};
     }});
-    controller.store.setState(s => ({...s,activeSessionId:"s",activeHeaderKey:"h",sessionCommandRevision:revision}));
+    controller.store.setState(s => ({...s,activeSessionId:"s",historyLoaded:true,sessionCommandRevision:revision}));
     const visible = [];
     controller.store.subscribe(() => visible.push(controller.store.getSnapshot().sessionModelSelection));
     assert.equal(await controller.selectSessionModel(selected), true);
@@ -99,7 +99,7 @@ test("Session and catalog model descriptions share one finite cache", async () =
     }}};
   }});
   await controller.setup.describeModel(profiles[0].model);
-  for (next of profiles.slice(1)) await controller.refreshSessionModelAndRevision("session","header");
+  for (next of profiles.slice(1)) await controller.refreshSessionModelAndRevision("session");
   assert.equal(await controller.setup.describeModel(profiles[128].model), profiles[128]);
   assert.equal(reads, 1);
   assert.equal(await controller.setup.describeModel(profiles[0].model), profiles[0]);
@@ -133,7 +133,7 @@ test("the picker reads one model snapshot and preserves its selection across cat
     }
     return {models:[route],has_more:false};
   }});
-  const request = controller.refreshSessionModelAndRevision("session","header");
+  const request = controller.refreshSessionModelAndRevision("session");
   await controller.setup.refreshConfiguredModels();
   const selection = {model:route,reasoning_effort:null};
   const revision = {kind:"durable",control_seq:3};
@@ -166,14 +166,14 @@ test("late model-selection replies belong to their original conversation", async
       if (path.includes("session/history")) return {target:payload.target, body:{facts:[],durable_seq:0,has_more:false}};
       if (path.includes("session/model-selection")) return {body:{
         revision:{kind:"durable",control_seq:9},
-        current_model:{selection:payload.target.session_id==="old"?oldModel:nextModel,availability:{status:"unavailable",reason:"offline"}},
+        current_model:{selection:payload.target==="old"?oldModel:nextModel,availability:{status:"unavailable",reason:"offline"}},
       }};
       return {};
     }});
-    await controller.selectSession("old","old-header");
+    await controller.selectSession("old");
     const saving = controller.selectSessionModel(oldModel);
     await sent.promise;
-    await controller.selectSession("next","next-header");
+    await controller.selectSession("next");
     await new Promise(resolve => setImmediate(resolve));
     controller.setTurnModelOverride(nextModel);
     const before = calls.filter(path => path.includes("session/model-selection")).length;
@@ -210,7 +210,7 @@ test("an explicit retry of an uncertain model change preserves the dispatched co
       },
     });
     const setRevision = control_seq => controller.store.setState(s => ({
-      ...s, activeSessionId: "here", activeHeaderKey: "header",
+      ...s, activeSessionId: "here", historyLoaded:true,
       sessionCommandRevision: { kind: "durable", control_seq },
     }));
     setRevision(2);
@@ -289,7 +289,7 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
       revision: "r1",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 8 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 9 },
       modules: [
         {
           id: "dyn-plugin",
@@ -315,7 +315,7 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
       revision: "r2",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 8 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 9 },
       modules: [],
     },
     () => {
@@ -379,7 +379,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
   try {
     const client = new MuxClient();
     const okRes = await client.httpCall(
-      "/api/v2/rsi-configuration-api/6/provider-credentials/set/2/mutation",
+      "/api/v2/rsi-configuration-api/7/provider-credentials/set/2/mutation",
       { provider: "deepseek", slot: "default", secret: "sk-test" },
     );
     assert.deepEqual(okRes, { ok: true });
@@ -399,7 +399,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
     await assert.rejects(
       () =>
         client.httpCall(
-          "/api/v2/rsi-configuration-api/6/providers/replace/1/mutation",
+          "/api/v2/rsi-configuration-api/7/providers/replace/1/mutation",
           {},
         ),
       err => err instanceof MuxCallError && err.kind === "api",
@@ -412,7 +412,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
     await assert.rejects(
       () =>
         client.httpCall(
-          "/api/v2/rsi-configuration-api/6/providers/replace/1/mutation",
+          "/api/v2/rsi-configuration-api/7/providers/replace/1/mutation",
           {},
         ),
       err => err instanceof MuxCallError && err.kind === "outcome_unknown",
@@ -464,7 +464,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     let sink = Promise.withResolvers();
     let streamEnded = false;
 
-    client.subscribe("/api/v2/rsi-session-api/50/session/export/2/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/51/session/export/2/stream", {}, {
       onItem: async item => {
         trace.push(`start:${item.seq}`);
         if (item.seq === 1 || item.seq === 5) await sink.promise;
@@ -729,7 +729,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   catalogUnavailable = false;
 
   // Active Session model selection vs inherited Turn submission vs explicit single-Turn override!
-  await controller.selectSession("sess_m1", "hk_m1");
+  await controller.selectSession("sess_m1");
   const selOk = await controller.selectSessionModel({
     model: { deployment: "deepseek", model: "m-256" },
     reasoning_effort: "high",
@@ -756,7 +756,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
     reasoning_effort: "low",
   });
   assert.ok(controller.store.getSnapshot().turnModelOverride);
-  await controller.selectSession("sess_m2", "hk_m2");
+  await controller.selectSession("sess_m2");
   assert.equal(
     controller.store.getSnapshot().turnModelOverride,
     null,
@@ -792,7 +792,7 @@ test("export owns the selected file across connection failure, picker cancellati
     connected:false,
     async connect() { connects++; throw Error("Host disconnected"); },
   });
-  controller.store.setState(s => ({...s, activeSessionId:"source", activeHeaderKey:"header"}));
+  controller.store.setState(s => ({...s, activeSessionId:"source", historyLoaded:true}));
   let aborted = 0;
   const writer = {abort:async () => { aborted++; }};
   assert.equal(await controller.exportActiveSession("json", {openWritable:async suggestedName => {
@@ -860,7 +860,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
   controller.store.setState(s => ({
     ...s,
     activeSessionId: "sess_exp",
-    activeHeaderKey: "hk_exp",
+    historyLoaded:true,
   }));
 
   // 1. Valid multi-chunk UTF-8 Browser export -> Blob download without retaining `text` in state!
@@ -870,7 +870,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
   const b2 = Buffer.from(part2, "utf8");
 
   exportFrames = [
-    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "markdown", filename: "sess_exp.md" },
+    { type: "start", session_id: "sess_exp", format: "markdown", filename: "sess_exp.md" },
     { type: "chunk", offset: "0", text: part1 },
     { type: "chunk", offset: String(b1.length), text: part2 },
     { type: "complete", bytes: String(b1.length + b2.length) },
@@ -895,7 +895,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
   let writableAborted = false;
   let writableClosed = false;
   exportFrames = [
-    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "markdown", filename: "truncated.md" },
+    { type: "start", session_id: "sess_exp", format: "markdown", filename: "truncated.md" },
     { type: "chunk", offset: "0", text: part1 },
   ];
   const incompleteRes = await controller.exportActiveSession("markdown", {
@@ -917,7 +917,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
   // 3. Upfront >32 MiB Browser Blob cap rejects before OOM!
   const oneMiB = "x".repeat(1024 * 1024);
   exportFrames = [
-    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "huge.json" },
+    { type: "start", session_id: "sess_exp", format: "json", filename: "huge.json" },
     ...Array.from({ length: 33 }, (_, idx) => ({
       type: "chunk",
       offset: String(idx * 1024 * 1024),
@@ -940,7 +940,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
   globalThis.window = {
     __RSI_DESKTOP_INVOKE__: async rawPayload => {
       const parsed = JSON.parse(rawPayload);
-      assert.deepEqual(parsed.protocol, { name: "rsi.desktop.bridge", version: 8 });
+      assert.deepEqual(parsed.protocol, { name: "rsi.desktop.bridge", version: 9 });
       bridgeCalls.push(parsed.operation);
       if (parsed.operation.kind === "export_open") {
         return { token: validToken };
@@ -962,18 +962,18 @@ test("session exports buffer Blob chunks synchronously and await native and brow
 
     const savedInvoke = globalThis.window.__RSI_DESKTOP_INVOKE__;
     globalThis.window.__RSI_DESKTOP_INVOKE__ = async () => { throw "Export cancelled"; };
-    exportFrames = [{type:"start",session_id:"sess_exp",header_sha256:"hk_exp",filename:"cancel.md"}];
+    exportFrames = [{type:"start",session_id:"sess_exp",filename:"cancel.md"}];
     const beforeCancel = controller.store.getSnapshot();
     assert.equal(await controller.exportActiveSession("markdown"), null);
     assert.strictEqual(controller.store.getSnapshot(), beforeCancel, "closing the picker must not publish a failure");
     globalThis.window.__RSI_DESKTOP_INVOKE__ = savedInvoke;
 
-    exportFrames = [{type:"start",session_id:"other",header_sha256:"hk_exp",filename:"other.json"}];
+    exportFrames = [{type:"start",session_id:"other",filename:"other.json"}];
     assert.equal(await controller.exportActiveSession("json"), null);
     assert.equal(bridgeCalls.length, 0);
 
     exportFrames = [
-      { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "sess_exp.json" },
+      { type: "start", session_id: "sess_exp", format: "json", filename: "sess_exp.json" },
       { type: "chunk", offset: "0", text: part1 },
       { type: "chunk", offset: String(b1.length), text: part2 },
       { type: "complete", bytes: String(b1.length + b2.length) },
@@ -994,7 +994,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
     // EOF is delivered to the native reservation even when the stream is truncated.
     bridgeCalls.length = 0;
     exportFrames = [
-      { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "broken.json" },
+      { type: "start", session_id: "sess_exp", format: "json", filename: "broken.json" },
       { type: "chunk", offset: "0", text: "partial" },
     ];
     // The native sink rejects EOF before completion and releases the reservation.
@@ -1030,7 +1030,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
       return null;
     };
     exportFrames = [
-      { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "sess_exp.json" },
+      { type: "start", session_id: "sess_exp", format: "json", filename: "sess_exp.json" },
       { type: "chunk", offset: "0", text: part1 },
       { type: "chunk", offset: String(b1.length), text: part2 },
       { type: "complete", bytes: String(b1.length + b2.length) },
@@ -1056,14 +1056,14 @@ test("session exports buffer Blob chunks synchronously and await native and brow
   nonDesktopController.store.setState(s => ({
     ...s,
     activeSessionId: "sess_exp",
-    activeHeaderKey: "hk_exp",
+    historyLoaded:true,
   }));
 
   // Incorrect completion length aborts writable without closing!
   let badLengthAborted = false;
   let badLengthClosed = false;
   exportFrames = [
-    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "markdown", filename: "tampered.md" },
+    { type: "start", session_id: "sess_exp", format: "markdown", filename: "tampered.md" },
     { type: "chunk", offset: "0", text: part1 },
     { type: "complete", bytes: String(b1.length + 1) },
   ];
@@ -1085,7 +1085,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
   // Non-contiguous chunk offset aborts writable without closing!
   let badOffAborted = false;
   exportFrames = [
-    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "markdown", filename: "gap.md" },
+    { type: "start", session_id: "sess_exp", format: "markdown", filename: "gap.md" },
     { type: "chunk", offset: "5", text: part1 },
   ];
   const badOffRes = await nonDesktopController.exportActiveSession("markdown", {
@@ -1104,7 +1104,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
 
   // File-backed exports can exceed the Blob limit.
   exportFrames = [
-    { type: "start", session_id: "sess_exp", header_sha256: "hk_exp", format: "json", filename: "streamed33.json" },
+    { type: "start", session_id: "sess_exp", format: "json", filename: "streamed33.json" },
     ...Array.from({ length: 33 }, (_, idx) => ({
       type: "chunk",
       offset: String(idx * 1024 * 1024),
@@ -1169,14 +1169,14 @@ test("outcome_unknown status reconciliation treats { target, body: null } envelo
         throw new MuxCallError("outcome_unknown", "transport dropped after dispatch");
       }
       if (path.includes("session/command-status/1") || path.includes("session/message-status/4")) {
-        return { target: { session_id: "sess_r11", header_key: "hk_r11" }, body: null };
+        return { target: "sess_r11", body: null };
       }
       return {};
     },
   };
 
   const controller = new WorkbenchController(mux);
-  await controller.selectSession("sess_r11", "hk_r11");
+  await controller.selectSession("sess_r11");
 
   const modelOk = await controller.selectSessionModel({
     model: { deployment: "deepseek", model: "deepseek-chat" },

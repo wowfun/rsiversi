@@ -27,7 +27,7 @@ This library owns read-only filesystem requests, exact byte pages, directory
 snapshots and their resource limits. `Files` is a Local service; it does not
 perform authentication or infer authority from a workspace path. Its trusted
 caller supplies a `FilesBinding`: caller generation, subject (the product uses
-Session identity), revision (the product uses Header fingerprint), and native
+Session identity), optional subject revision, and native
 absolute workspace root. The binding is not serializable. Every operation must
 receive the currently authorized binding, including continuation and release.
 A token is only a correlation handle, never an authorization credential.

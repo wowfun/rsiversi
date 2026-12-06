@@ -1,4 +1,4 @@
-use crate::wire::{self, Failure, HandleReply, HandleRequest, Operation, Target};
+use crate::wire::{self, Failure, HandleReply, HandleRequest, Operation};
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{AgentMessage, CancelReason, MessageId, SessionHeader, SessionId};
 use rsi_agent_store_protocol::{StoreBackwardFactPage, StoreSessionInspection};
@@ -16,7 +16,7 @@ use rsi_session_protocol::{
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
-    sync::{Arc, RwLock, RwLockReadGuard},
+    sync::{Arc, RwLock},
 };
 
 #[cfg(test)]
@@ -71,14 +71,17 @@ impl SessionClient {
         &self,
         header: Arc<SessionHeader>,
         draft_revision: Option<u64>,
-    ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
-        Ok(Arc::new(Handle {
-            session_id: header.session_id().clone(),
+    ) -> Arc<dyn SessionHandle> {
+        Arc::new(Handle {
+            session: Arc::new(BoundSession {
+                state: self.state.clone(),
+                target: header.session_id().clone(),
+            }),
             binding: RwLock::new(Binding {
-                session: BoundSession::new(&self.state, header, Operation::Attach)?,
+                header,
                 draft_revision,
             }),
-        }))
+        })
     }
 }
 fn validate_reference_page(
@@ -385,7 +388,7 @@ impl SessionService for SessionClient {
         {
             return Err(malformed(Operation::Create));
         }
-        self.handle(header, Some(created.draft.revision))
+        Ok(self.handle(header, Some(created.draft.revision)))
     }
     async fn open_workspace(
         &self,
@@ -401,7 +404,7 @@ impl SessionService for SessionClient {
         {
             return Err(malformed(Operation::WorkspaceConversation));
         }
-        self.handle(header, None)
+        Ok(self.handle(header, None))
     }
     async fn attach(
         &self,
@@ -419,7 +422,7 @@ impl SessionService for SessionClient {
         if header.session_id() != session_id {
             return Err(malformed(Operation::Attach));
         }
-        self.handle(header, None)
+        Ok(self.handle(header, None))
     }
     async fn list_recent(
         &self,
@@ -480,51 +483,36 @@ impl SessionService for SessionClient {
 
 #[derive(Debug)]
 pub(super) struct Handle {
-    session_id: SessionId,
+    pub(super) session: Arc<BoundSession>,
     binding: RwLock<Binding>,
 }
 #[derive(Debug)]
 struct Binding {
-    session: Arc<BoundSession>,
+    header: Arc<SessionHeader>,
     draft_revision: Option<u64>,
 }
 #[derive(Debug)]
 pub(super) struct BoundSession {
     pub(super) state: Arc<State>,
-    pub(super) target: Target,
-    header: Arc<SessionHeader>,
+    pub(super) target: SessionId,
 }
 impl Handle {
-    fn binding(&self) -> RwLockReadGuard<'_, Binding> {
-        self.binding.read().expect("Session binding poisoned")
-    }
-    pub(super) fn bound(&self) -> Arc<BoundSession> {
-        self.binding().session.clone()
+    fn cached_header(&self) -> Arc<SessionHeader> {
+        self.binding
+            .read()
+            .expect("Session binding poisoned")
+            .header
+            .clone()
     }
     async fn call<I: Serialize + Sync, O: DeserializeOwned>(
         &self,
         operation: Operation,
         input: &I,
     ) -> rsi_session_protocol::Result<O> {
-        self.bound().call(operation, input).await
+        self.session.call(operation, input).await
     }
 }
 impl BoundSession {
-    fn new(
-        state: &Arc<State>,
-        header: Arc<SessionHeader>,
-        operation: Operation,
-    ) -> rsi_session_protocol::Result<Arc<Self>> {
-        let target = Target {
-            session_id: header.session_id().clone(),
-            header_key: header.fingerprint().map_err(|_| malformed(operation))?,
-        };
-        Ok(Arc::new(Self {
-            state: state.clone(),
-            target,
-            header,
-        }))
-    }
     async fn call<I: Serialize + Sync, O: DeserializeOwned>(
         &self,
         operation: Operation,
@@ -545,7 +533,7 @@ impl BoundSession {
         inspection
             .validate()
             .map_err(|_| malformed(Operation::Inspect))?;
-        if inspection.header != *self.header {
+        if inspection.header.session_id() != &self.target {
             return Err(malformed(Operation::Inspect));
         }
         Ok(inspection)
@@ -616,7 +604,7 @@ impl SessionHandle for Handle {
         &self,
         source: SessionId,
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::FrozenReference> {
-        let handle = self.bound();
+        let handle = &self.session;
         let reference: rsi_agent_session_protocol::FrozenReference = handle
             .call(
                 Operation::CaptureReference,
@@ -637,8 +625,7 @@ impl SessionHandle for Handle {
                 reference.metadata.capture,
                 rsi_agent_session_protocol::ReferenceCapture::Suffix { .. }
             )
-            || reference.metadata.target.session_id != handle.target.session_id
-            || reference.metadata.target.header_sha256 != handle.target.header_key
+            || reference.metadata.target.session_id != handle.target
         {
             return Err(malformed(Operation::CaptureReference));
         }
@@ -655,12 +642,10 @@ impl SessionHandle for Handle {
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         rsi_agent_session_protocol::validate_reference_page_bounds(offset, maximum)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let handle = self.bound();
-        if reference.metadata.target.session_id != handle.target.session_id
-            || reference.metadata.target.header_sha256 != handle.target.header_key
-        {
+        let handle = &self.session;
+        if reference.metadata.target.session_id != handle.target {
             return Err(SessionError::Invalid(
-                "reference belongs to another target Header".into(),
+                "reference belongs to another target Session".into(),
             ));
         }
         let page: rsi_agent_session_protocol::ReferenceTextPage = handle
@@ -683,9 +668,10 @@ impl SessionHandle for Handle {
         &self,
         request: rsi_agent_session_protocol::ReferenceReadRequest,
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::ReferenceTextPage> {
-        let handle = self.bound();
-        let binding = request
-            .recorded_binding(&handle.header)
+        let handle = &self.session;
+        let header = self.cached_header();
+        let parent = request
+            .recorded_parent(&header)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         let page: rsi_agent_session_protocol::ReferenceTextPage =
             handle.call(Operation::ReadReference, &request).await?;
@@ -695,7 +681,9 @@ impl SessionHandle for Handle {
             request.offset,
             request.maximum,
         )?;
-        if page.recorded.as_ref() != Some(&request) || page.reference.metadata.target != binding {
+        if page.recorded.as_ref() != Some(&request)
+            || parent.is_some_and(|digest| page.reference.metadata.target.header_sha256 != digest)
+        {
             return Err(malformed(Operation::ReadReference));
         }
         Ok(page)
@@ -707,14 +695,11 @@ impl SessionHandle for Handle {
         request
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let handle = self.bound();
+        let handle = &self.session;
         let reservation = handle.state.resources.reserve()?;
         let response: rsi_agent_session_protocol::SessionResourceResponse =
             handle.call(Operation::Resource, &request).await?;
-        if response.session_id != handle.target.session_id
-            || response.header_sha256 != handle.target.header_key
-            || response.request != request
-        {
+        if response.session_id != handle.target || response.request != request {
             return Err(malformed(Operation::Resource));
         }
         reservation.retain(response)
@@ -759,16 +744,12 @@ impl SessionHandle for Handle {
         request
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let handle = self.bound();
+        let handle = &self.session;
         let _permit = handle.state.preview.reserve(web_time::Instant::now())?;
         let page: rsi_agent_turn_protocol::JobPreviewPage =
             handle.call(Operation::PeekJob, &request).await?;
-        page.validate_for(
-            &handle.target.session_id,
-            &handle.target.header_key,
-            &request,
-        )
-        .map_err(|_| malformed(Operation::PeekJob))?;
+        page.validate_for(&handle.target, &request)
+            .map_err(|_| malformed(Operation::PeekJob))?;
         Ok(page)
     }
     async fn evidence(
@@ -790,16 +771,12 @@ impl SessionHandle for Handle {
         request
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let handle = self.bound();
+        let handle = &self.session;
         let reservation = handle.state.jobs.reserve_decode()?;
         let page: rsi_agent_turn_protocol::TurnJobsPage =
             handle.call(Operation::Jobs, &request).await?;
-        page.validate_for(
-            &handle.target.session_id,
-            &handle.target.header_key,
-            &request,
-        )
-        .map_err(|_| malformed(Operation::Jobs))?;
+        page.validate_for(&handle.target, &request)
+            .map_err(|_| malformed(Operation::Jobs))?;
         reservation.retain(page)
     }
     async fn control_goal(
@@ -988,7 +965,7 @@ impl SessionHandle for Handle {
         self.checked_command_status(request_id).await
     }
     async fn header(&self) -> rsi_session_protocol::Result<Arc<SessionHeader>> {
-        Ok(Arc::clone(&self.binding().session.header))
+        Ok(self.cached_header())
     }
     async fn read_message(
         &self,
@@ -1023,7 +1000,7 @@ impl SessionHandle for Handle {
             Ok(receipt) => self.receipt(receipt, &request.message_id, Operation::Submit),
             Err(SessionError::Api(ApiError::OutcomeUnknown)) => {
                 Err(SessionError::MessageOutcomeUnknown {
-                    session: self.session_id.to_string(),
+                    session: self.session.target.to_string(),
                     message: request.message_id.to_string(),
                 })
             }
@@ -1036,9 +1013,10 @@ impl SessionHandle for Handle {
                 else {
                     unreachable!()
                 };
-                if session != self.session_id.as_str() || message != request.message_id.as_str() {
+                if session != self.session.target.as_str() || message != request.message_id.as_str()
+                {
                     return Err(SessionError::MessageOutcomeUnknown {
-                        session: self.session_id.to_string(),
+                        session: self.session.target.to_string(),
                         message: request.message_id.to_string(),
                     });
                 }
@@ -1102,12 +1080,12 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<TurnReceipt> {
         let result: rsi_session_protocol::Result<TurnReceipt> =
             self.call(Operation::Image, &request).await;
-        if matches!(&result, Err(SessionError::Conflict { session, turn }) if session != self.session_id.as_str() || turn != request.turn_id.as_str())
+        if matches!(&result, Err(SessionError::Conflict { session, turn }) if session != self.session.target.as_str() || turn != request.turn_id.as_str())
         {
             return Err(malformed(Operation::Image));
         }
         let receipt = result?;
-        if receipt.session_id != self.session_id
+        if receipt.session_id != self.session.target
             || receipt.turn_id != request.turn_id
             || receipt.accepted_seq == 0
         {
@@ -1151,6 +1129,7 @@ impl SessionHandle for Handle {
                     before,
                     limit,
                     include_inherited: false,
+                    include_coordinates: false,
                 },
             )
             .await?;
@@ -1208,7 +1187,7 @@ impl SessionHandle for Handle {
         metrics
             .validate()
             .map_err(|_| malformed(Operation::Metrics))?;
-        if metrics.session_id != self.session_id {
+        if metrics.session_id != self.session.target {
             return Err(malformed(Operation::Metrics));
         }
         Ok(metrics)
@@ -1222,7 +1201,7 @@ impl SessionHandle for Handle {
         metrics
             .validate()
             .map_err(|_| malformed(Operation::TreeMetrics))?;
-        if metrics.session_id != self.session_id {
+        if metrics.session_id != self.session.target {
             return Err(malformed(Operation::TreeMetrics));
         }
         Ok(metrics)
@@ -1248,7 +1227,7 @@ impl SessionHandle for Handle {
         request.validate()?;
         let page: rsi_session_protocol::WorkflowPage =
             self.call(Operation::ListWorkflows, &request).await?;
-        page.validate(&self.session_id, &request)
+        page.validate(&self.session.target, &request)
             .map_err(|_| malformed(Operation::ListWorkflows))?;
         Ok(page)
     }
@@ -1260,7 +1239,7 @@ impl SessionHandle for Handle {
         let detail: rsi_session_protocol::WorkflowDetail =
             self.call(Operation::ReadWorkflow, &request).await?;
         detail
-            .validate(&self.session_id, &request)
+            .validate(&self.session.target, &request)
             .map_err(|_| malformed(Operation::ReadWorkflow))?;
         Ok(detail)
     }
@@ -1274,7 +1253,7 @@ impl SessionHandle for Handle {
             .map_err(|error| match error {
                 SessionError::Api(rsi_api_protocol::ApiError::OutcomeUnknown) => {
                     SessionError::WorkflowOutcomeUnknown {
-                        session: self.session_id.clone(),
+                        session: self.session.target.clone(),
                         run: run.clone(),
                     }
                 }
@@ -1306,14 +1285,14 @@ impl SessionHandle for Handle {
         Ok(result)
     }
     async fn inspect(&self) -> rsi_session_protocol::Result<StoreSessionInspection> {
-        self.bound().inspect().await
+        self.session.inspect().await
     }
     async fn pending_questions(
         &self,
     ) -> rsi_session_protocol::Result<Vec<rsi_user_questions_protocol::QuestionRequest>> {
         let requests: Vec<rsi_user_questions_protocol::QuestionRequest> =
             self.call(Operation::Questions, &()).await?;
-        validate_questions(&requests, &self.session_id)?;
+        validate_questions(&requests, &self.session.target)?;
         Ok(requests)
     }
     async fn answer_question(
@@ -1336,13 +1315,13 @@ impl SessionHandle for Handle {
         .await
     }
     async fn pending_approvals(&self) -> rsi_session_protocol::Result<Vec<ApprovalRequest>> {
-        let session = self.bound();
+        let session = &self.session;
         let requests: Vec<ApprovalRequest> = session.call(Operation::Approvals, &()).await?;
         validate_approvals(&requests)?;
         session
             .verify_owners(
                 &requests,
-                &mut BTreeSet::from([self.session_id.to_string()]),
+                &mut BTreeSet::from([self.session.target.to_string()]),
             )
             .await?;
         Ok(requests)
@@ -1371,13 +1350,13 @@ impl Handle {
         message: &MessageId,
         operation: Operation,
     ) -> rsi_session_protocol::Result<MessageReceipt> {
-        if receipt.session_id != self.session_id
+        if receipt.session_id != self.session.target
             || receipt.message_id != *message
             || receipt.validate().is_err()
         {
             return Err(if operation == Operation::Submit {
                 SessionError::MessageOutcomeUnknown {
-                    session: self.session_id.to_string(),
+                    session: self.session.target.to_string(),
                     message: message.to_string(),
                 }
             } else {

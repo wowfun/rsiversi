@@ -6,7 +6,7 @@ use rsi_execution::{ExecutionLease, ExecutionResolver, ExecutionResolverContract
 use rsi_meta::{ActivationPlan, ConfigValue, PluginFactory, PreparedActivation};
 use rsi_session_protocol::SessionContract;
 use rsi_session_protocol::{
-    SessionIngressContract, SessionReadContract, SessionReadTarget, SessionReads, SessionSource,
+    SessionIngressContract, SessionReadContract, SessionReads, SessionSource,
     SessionSourceContract, SessionSourceLease,
 };
 use std::sync::{Arc, Mutex};
@@ -64,7 +64,7 @@ impl SessionSource for Source {
     async fn acquire(&self) -> rsi_session_protocol::Result<SessionSourceLease> {
         let read = self
             .reads
-            .acquire(self.origin.clone(), SessionReadTarget::Bound(&self.session))
+            .acquire(self.origin.clone(), &self.session)
             .await?;
         let candidate = self
             .execution

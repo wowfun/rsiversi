@@ -407,16 +407,15 @@ impl Operation {
     }
 }
 
-pub(crate) type Target = rsi_session_protocol::SessionTarget;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct HandleRequest<T, Address = Target> {
+pub(crate) struct HandleRequest<T, Address = SessionId> {
     pub target: Address,
     pub input: T,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct HandleReply<T, Address = Target> {
+pub(crate) struct HandleReply<T, Address = SessionId> {
     pub target: Address,
     pub body: T,
 }
@@ -460,27 +459,18 @@ pub(crate) struct Recent {
 #[serde(deny_unknown_fields)]
 pub(crate) struct History {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_coordinates: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_inherited: bool,
     pub before: Option<u64>,
     pub limit: usize,
 }
-#[derive(Deserialize, Serialize)]
-#[serde(untagged)]
-pub(crate) enum SessionAddress {
-    Latest(SessionId),
-    Exact(Target),
-}
-impl From<Target> for SessionAddress {
-    fn from(target: Target) -> Self {
-        Self::Exact(target)
-    }
-}
-pub(crate) type HistoryRequest = HandleRequest<History, SessionAddress>;
+pub(crate) type HistoryRequest = HandleRequest<History>;
 #[derive(Serialize)]
 pub(crate) struct HistoryReply {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_inherited: bool,
-    pub target: Target,
+    pub target: SessionId,
     pub body: rsi_session_protocol::SessionHistoryPage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coordinates: Option<rsi_agent_session_protocol::ExecutionCoordinates>,

@@ -54,19 +54,14 @@ impl State {
                 },
             }),
         ));
-        if let Ok(header_key) = self.header.fingerprint() {
-            actions.push((
-                "Session resident generation".into(),
-                Action::Plugins(PluginsCommand::Select {
-                    target: rsi_configuration_api::PluginStatusTarget::Session {
-                        target: rsi_session_protocol::SessionTarget {
-                            session_id: self.header.session_id().clone(),
-                            header_key,
-                        },
-                    },
-                }),
-            ));
-        }
+        actions.push((
+            "Session resident generation".into(),
+            Action::Plugins(PluginsCommand::Select {
+                target: rsi_configuration_api::PluginStatusTarget::Session {
+                    target: self.header.session_id().clone(),
+                },
+            }),
+        ));
         let _ = writeln!(text, "\nSource: {:?}", view.target);
         for guidance in &view.guidance {
             let _ = writeln!(text, "{guidance}");

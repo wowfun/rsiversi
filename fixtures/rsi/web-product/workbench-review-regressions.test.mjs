@@ -399,13 +399,14 @@ const mockMux = {
       return { ok: true };
     }
     if (path.includes("session/history/9")) {
-      const target = typeof req.target === "string" ? {session_id:req.target,header_key:"a".repeat(64)} : req.target;
-      if (target.session_id === "remote-review") {
+      const target = req.target;
+      if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
-        return {target, coordinates:{location:{kind:"ssh",target:"build"}, path:"/repo/a"},
+        const location = target === "remote-review" ? {kind:"ssh",target:"build"} : {kind:"local"};
+        return {target, coordinates:req.input.include_coordinates ? {location,path:"/repo/a"} : undefined,
           body:{durable_seq:0, facts:[]}};
       }
-      if (target.session_id === "paged-fixture") {
+      if (target === "paged-fixture") {
         const start = req.input.before === null ? 33 : 1;
         if (req.input.before !== null && req.input.before !== 33) throw Error("Unexpected history cursor");
         return {target,body:{durable_seq:64, has_more:start === 33, facts:Array.from({length:32}, (_, i) => ({
@@ -427,12 +428,12 @@ const mockMux = {
       return () => {};
     }
     if (path.includes("session/export/2/stream")) {
-      window.__exportCapture.source = req.target.session_id;
+      window.__exportCapture.source = req.target;
       queueMicrotask(async () => {
         try {
           const oneMiB = "x".repeat(1024 * 1024);
           if (exportMode === "valid_33mib") {
-            await handlers.onItem({ type: "start", session_id: req.target.session_id, header_sha256: req.target.header_key, format: "json", filename: "sess_a_33m.json" });
+            await handlers.onItem({ type: "start", session_id: req.target, format: "json", filename: "sess_a_33m.json" });
             for (let i = 0; i < 33; i += 1) {
               await handlers.onItem({
                 type: "chunk",
@@ -446,7 +447,7 @@ const mockMux = {
             });
             await handlers.onEnd?.();
           } else {
-            await handlers.onItem({ type: "start", session_id: req.target.session_id, header_sha256: req.target.header_key, format: "markdown", filename: "corrupt.md" });
+            await handlers.onItem({ type: "start", session_id: req.target, format: "markdown", filename: "corrupt.md" });
             await handlers.onItem({ type: "chunk", offset: "0", text: "# Corrupted\\n" });
             await handlers.onItem({ type: "complete", bytes: "13" });
             await handlers.onEnd?.();
@@ -1333,9 +1334,23 @@ window.__E2E__ = {
     await page.locator('.rsi-file-list summary').first().waitFor();
     assert.equal(await desktopReads(), beforeRemoteFiles);
     assert.equal(await reveal.count(), 0);
+    await page.evaluate(() => {
+      window.__E2E__.releaseReviewHistory = undefined;
+      void window.__E2E__.controller.selectSession('late-local-files');
+    });
+    await page.waitForFunction(() => typeof window.__E2E__.releaseReviewHistory === 'function');
+    const earlyFind = page.locator('#rsi-file-navigator input[type=search]');
+    await earlyFind.fill('notes');
+    assert.equal(await desktopReads(), beforeRemoteFiles);
+    await page.evaluate(() => window.__E2E__.releaseReviewHistory());
+    await reveal.waitFor();
+    assert.equal(await desktopReads(), beforeRemoteFiles + 1);
+    assert.equal(await earlyFind.inputValue(), 'notes');
+    assert(await earlyFind.evaluate(input => input === document.activeElement));
     await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await diffRow.filter({hasText:'+++ one.txt'}).waitFor();
+    const beforeLocalFiles = await desktopReads();
 
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
@@ -1382,7 +1397,7 @@ window.__E2E__ = {
     await reveal.press('Enter');
     await page.evaluate(() => window.__E2E__.finishReveal(true));
     assert.deepEqual(await revealCalls(), ['/repo/a','/repo/a']);
-    assert.equal(await desktopReads(), beforeRemoteFiles + 1);
+    assert.equal(await desktopReads(), beforeLocalFiles + 1);
     await page.locator('.rsi-file-list summary').filter({ hasText: 'docs' }).click();
     const notes = page.getByRole('button', { name: 'notes.txt', exact: true });
     await notes.click();
@@ -1669,11 +1684,11 @@ window.__E2E__ = {
 
     // A bound browser picker streams 33 MiB and aborts the file on a length mismatch.
     await page.evaluate(() => {
-      const {activeSessionId, activeHeaderKey} = window.__E2E__.controller.store.getSnapshot();
-      window.__exportCapture = { bytes: 0, closed: false, aborted: false, activeSessionId, activeHeaderKey };
+      const {activeSessionId, historyLoaded} = window.__E2E__.controller.store.getSnapshot();
+      window.__exportCapture = { bytes: 0, closed: false, aborted: false, activeSessionId, historyLoaded };
       window.showSaveFilePicker = (async () => {
         if (window.__exportCapture.activeSessionId) {
-          window.__E2E__.controller.store.setState(s => ({...s, activeSessionId:"switched-while-choosing", activeHeaderKey:"other-header"}));
+          window.__E2E__.controller.store.setState(s => ({...s, activeSessionId:"switched-while-choosing", historyLoaded:true}));
         }
         return {
           createWritable: async () => ({
@@ -1699,8 +1714,8 @@ window.__E2E__ = {
     assert.equal(await page.locator('.rsi-error-banner').isHidden(), true);
 
     await page.evaluate(() => {
-      const {activeSessionId,activeHeaderKey} = window.__exportCapture;
-      window.__E2E__.controller.store.setState(s => ({...s,activeSessionId,activeHeaderKey}));
+      const {activeSessionId,historyLoaded} = window.__exportCapture;
+      window.__E2E__.controller.store.setState(s => ({...s,activeSessionId,historyLoaded}));
       window.__exportCapture = { bytes: 0, closed: false, aborted: false };
       window.__E2E__.setExportMode('wrong_length');
     });
@@ -1927,7 +1942,7 @@ window.__E2E__ = {
 
     await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({
       ...state, workspaces: [], sessions: [], entries: [], liveEntries: [],
-      activeSessionId: null, activeHeaderKey: null, activeWorkspaceId: null, activeWorkspace: "/",
+      activeSessionId: null, historyLoaded: null, activeWorkspaceId: null, activeWorkspace: "/",
     })));
     const choose = page.locator('[data-action="choose-workspace"]');
     await page.setViewportSize({ width: 390, height: 844 });

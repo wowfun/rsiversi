@@ -842,19 +842,16 @@ async fn publish_competing(
 
 #[tokio::test(start_paused = true)]
 async fn workspace_read_lease_holds_actual_draft_only_until_finite_read_ends() {
-    use rsi_session_protocol::{SessionReads as _, SessionTarget};
+    use rsi_session_protocol::SessionReads as _;
     let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(false);
     let service = service(directory.path(), preparation.clone());
     let input = request(directory.path(), "read-draft");
     let handle = service.create(input).await.unwrap();
     let header = handle.header().await.unwrap();
-    let target = SessionTarget {
-        session_id: header.session_id().clone(),
-        header_key: header.fingerprint().unwrap(),
-    };
+    let target = header.session_id().clone();
     let read = service
-        .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
+        .acquire(rsi_api_protocol::CallOrigin::Local, &target)
         .await
         .unwrap();
     assert_eq!(read.header(), header.as_ref());
@@ -862,7 +859,7 @@ async fn workspace_read_lease_holds_actual_draft_only_until_finite_read_ends() {
     tokio::task::yield_now().await;
     assert!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
+            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
             .await
             .is_ok()
     );
@@ -872,7 +869,7 @@ async fn workspace_read_lease_holds_actual_draft_only_until_finite_read_ends() {
     tokio::task::yield_now().await;
     assert!(matches!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
+            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
             .await,
         Err(SessionError::NotFound(_))
     ));
@@ -882,9 +879,7 @@ async fn workspace_read_lease_holds_actual_draft_only_until_finite_read_ends() {
 
 #[tokio::test]
 async fn idle_read_fence_allows_immediate_draft_release_without_waiting_for_expiry() {
-    use rsi_session_protocol::{
-        DraftRelease, SessionDraftControl as _, SessionReads as _, SessionTarget,
-    };
+    use rsi_session_protocol::{DraftRelease, SessionDraftControl as _, SessionReads as _};
     let directory = tempfile::tempdir().unwrap();
     let service = service(directory.path(), Preparation::new(false));
     let handle = service
@@ -892,28 +887,19 @@ async fn idle_read_fence_allows_immediate_draft_release_without_waiting_for_expi
         .await
         .unwrap();
     let header = handle.header().await.unwrap();
-    let target = SessionTarget {
-        session_id: header.session_id().clone(),
-        header_key: header.fingerprint().unwrap(),
-    };
+    let target = header.session_id().clone();
     let read = service
-        .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
+        .acquire(rsi_api_protocol::CallOrigin::Local, &target)
         .await
         .unwrap();
     let fence = read.fence().clone();
-    assert_eq!(
-        service.release_draft(&target.session_id),
-        DraftRelease::Busy
-    );
+    assert_eq!(service.release_draft(&target), DraftRelease::Busy);
     drop(read);
     assert!(!fence.is_retiring());
-    assert_eq!(
-        service.release_draft(&target.session_id),
-        DraftRelease::Released
-    );
+    assert_eq!(service.release_draft(&target), DraftRelease::Released);
     assert!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
+            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
             .await
             .is_err()
     );
@@ -922,8 +908,8 @@ async fn idle_read_fence_allows_immediate_draft_release_without_waiting_for_expi
 }
 
 #[tokio::test]
-async fn workspace_read_binding_rejects_wrong_header_and_service_retirement_cancels_lease() {
-    use rsi_session_protocol::{SessionReads as _, SessionTarget};
+async fn workspace_read_binding_rejects_missing_session_and_service_retirement_cancels_lease() {
+    use rsi_session_protocol::SessionReads as _;
     let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(false);
     let service = service(directory.path(), preparation);
@@ -932,26 +918,16 @@ async fn workspace_read_binding_rejects_wrong_header_and_service_retirement_canc
         .await
         .unwrap();
     let header = handle.header().await.unwrap();
-    let mut target = SessionTarget {
-        session_id: header.session_id().clone(),
-        header_key: "x".into(),
-    };
+    let missing = SessionId::new("missing-read").unwrap();
     assert!(matches!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
-            .await,
-        Err(SessionError::Invalid(_))
-    ));
-    target.header_key = "0".repeat(64);
-    assert!(matches!(
-        service
-            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
+            .acquire(rsi_api_protocol::CallOrigin::Local, &missing)
             .await,
         Err(SessionError::NotFound(_))
     ));
-    target.header_key = header.fingerprint().unwrap();
+    let target = header.session_id();
     let read = service
-        .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
+        .acquire(rsi_api_protocol::CallOrigin::Local, target)
         .await
         .unwrap();
     assert!(!read.is_retiring());
@@ -959,7 +935,7 @@ async fn workspace_read_binding_rejects_wrong_header_and_service_retirement_canc
     assert!(read.is_retiring());
     assert!(matches!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, (&target).into())
+            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
             .await,
         Err(SessionError::ShuttingDown)
     ));

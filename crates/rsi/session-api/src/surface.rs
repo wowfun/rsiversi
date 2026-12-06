@@ -1,9 +1,10 @@
 use crate::{
     client::{self, Handle},
-    client_stream, server,
-    wire::{self, HandleRequest, Operation, Target},
+    client_stream,
+    wire::{self, HandleRequest, Operation},
 };
 use futures_util::StreamExt;
+use rsi_agent_session_protocol::SessionId;
 use rsi_agent_turn_protocol::SessionObservation;
 use rsi_api_protocol::{ApiError, ApiMessage, ApiOutput, ByteBudget, RetainedBytes};
 use rsi_session_protocol::{
@@ -16,7 +17,7 @@ use std::collections::BTreeSet;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frame<'a> {
-    target: Target,
+    target: SessionId,
     source: SurfaceSource,
     #[serde(default)]
     stopped: bool,
@@ -25,7 +26,7 @@ struct Frame<'a> {
 }
 #[derive(Serialize)]
 struct Outgoing<'a, T> {
-    target: &'a Target,
+    target: &'a SessionId,
     source: SurfaceSource,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stopped: bool,
@@ -67,7 +68,7 @@ fn source_failure(
 
 fn frame<T: Serialize>(
     budget: &ByteBudget,
-    target: &Target,
+    target: &SessionId,
     source: SurfaceSource,
     stopped: bool,
     body: T,
@@ -91,7 +92,8 @@ pub(super) async fn serve(
     let request: HandleRequest<SurfaceView> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session surface observation request".into()))?;
     let result = async {
-        server::handle(service, &request.target)
+        service
+            .attach(&request.target)
             .await?
             .observe_surface(request.input)
             .await
@@ -121,8 +123,7 @@ pub(super) async fn serve(
                     frame(&budget, &target, SurfaceSource::Interactions, false, value)?
                 }
                 SurfaceUpdate::Projections(value) => {
-                    if value.snapshot().session_id() != &target.session_id
-                        || value.snapshot().header_sha256() != target.header_key
+                    if value.snapshot().session_id() != &target
                     {
                         Err(ApiError::Backend(
                             "Session projection binding changed".into(),
@@ -187,7 +188,7 @@ pub(super) async fn open(
 ) -> rsi_session_protocol::Result<SurfaceStream> {
     let operation = Operation::SurfaceObserve;
     let (session, mut stream) = client_stream::open(handle, operation, view).await?;
-    let mut owners = BTreeSet::from([session.target.session_id.to_string()]);
+    let mut owners = BTreeSet::from([session.target.to_string()]);
     let mut history = client_stream::History::new(view.cursor());
     let mut model = client_stream::Models::default();
     let mut projection_cursor = None;

@@ -2,6 +2,7 @@
   {"name":"hello","operation":{"kind":"hello"},"valid":true},
   {"name":"request close","operation":{"kind":"request_close"},"valid":true},
   {"name":"Unicode clipboard","operation":{"kind":"clipboard","text":"插件\n🎲"},"valid":true},
+  {"name":"export source","operation":{"kind":"export_open","event":{"type":"start","session_id":"shared","through_seq":"0","options":{"format":"markdown","include":["messages"]},"filename":"session.md"}},"valid":true},
   {"name":"export chunk","operation":{"kind":"export_write","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","event":{"type":"chunk","offset":"0","text":"hello"}},"valid":true},
   {"name":"export complete","operation":{"kind":"export_write","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","event":{"type":"complete","bytes":"5"}},"valid":true},
   {"name":"export finish","operation":{"kind":"export_finish","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"valid":true},

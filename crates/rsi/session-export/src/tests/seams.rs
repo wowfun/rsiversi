@@ -40,8 +40,8 @@ async fn unpublished_draft_supports_every_section_combination_in_both_formats() 
             .unwrap();
             let start = source.next().await.unwrap().unwrap();
             assert!(
-                matches!(&start, ExportEvent::Start {through_seq, header_sha256, options: accepted, ..}
-                if through_seq == "0" && *header_sha256 == header.fingerprint().unwrap() && *accepted == options)
+                matches!(&start, ExportEvent::Start {through_seq, session_id, options: accepted, ..}
+                if through_seq == "0" && session_id == header.session_id() && *accepted == options)
             );
             let source = Box::pin(futures_util::stream::once(async { Ok(start) }).chain(source));
             let mut bytes = Vec::new();

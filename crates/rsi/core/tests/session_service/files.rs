@@ -1,14 +1,13 @@
 use super::*;
 use rsi_files_protocol::{FileKind, FilesError, OpenedFile, RelativePath};
 use rsi_session_files::{SessionFiles, SessionFilesError};
-use rsi_session_protocol::SessionTarget;
 
 pub(super) async fn browse(
     sessions: &dyn SessionService,
     files: &dyn SessionFiles,
     workspace: rsi_workspace_protocol::WorkspaceId,
     label: &str,
-) -> (SessionTarget, OpenedFile) {
+) -> (SessionId, OpenedFile) {
     let handle = sessions
         .create(CreateSession {
             fork: None,
@@ -19,10 +18,7 @@ pub(super) async fn browse(
         .await
         .unwrap();
     let header = handle.header().await.unwrap();
-    let target = SessionTarget {
-        session_id: header.session_id().clone(),
-        header_key: header.fingerprint().unwrap(),
-    };
+    let target = header.session_id().clone();
     let file = files
         .open(
             target.clone(),
@@ -55,8 +51,7 @@ pub(super) async fn browse(
         .release(target.clone(), directory.token)
         .await
         .unwrap();
-    let mut wrong = target.clone();
-    wrong.header_key = "0".repeat(64);
+    let wrong = SessionId::new("foreign-session").unwrap();
     assert_eq!(
         files.read(wrong, file.clone(), 0, 4).await.unwrap_err(),
         SessionFilesError::Files(FilesError::Unavailable)

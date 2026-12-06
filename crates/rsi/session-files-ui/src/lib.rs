@@ -62,11 +62,7 @@ impl PluginFactory for FilesUiTargetFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let controller = plan.local::<SessionControllerContract>()?;
         let browser = Arc::new(
-            Browser::new(
-                controller.session_handle(),
-                plan.local::<SessionFilesContract>()?,
-            )
-            .map_err(meta)?,
+            Browser::new(controller, plan.local::<SessionFilesContract>()?).map_err(meta)?,
         );
         let cleanup = browser.clone();
         plan.defer(

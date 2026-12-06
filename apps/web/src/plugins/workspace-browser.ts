@@ -57,7 +57,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function render() {
-    const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeHeaderKey, activeSummary,
+    const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeSummary,
       recentNext, recentError, canArchive} = controller.store.getSnapshot();
     root.setAttribute("aria-label", t("nav.workspaceList"));
     const groups = new Map<string, Group>();
@@ -97,7 +97,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
     for (const item of sessions) append(item);
     if (activeSessionId && !currentListed && !activeSummary?.archived) append({
-      sessionId:activeSessionId, headerKey:activeHeaderKey ?? undefined,
+      sessionId:activeSessionId,
       workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace,
       title:activeSummary?.title ?? null, draftKind:activeSummary?.draftKind, attention:false,
     });
@@ -181,7 +181,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
             badge.textContent = t("nav.attention");
             row.append(badge);
           }
-          row.onclick = () => { navigate(); void controller.selectSession(item, item.headerKey ?? null); };
+          row.onclick = () => { navigate(); void controller.selectSession(item); };
           const li = addRow(row);
           if (item.pinned !== undefined && !item.archived) {
             const pin = button("pin-session", "");

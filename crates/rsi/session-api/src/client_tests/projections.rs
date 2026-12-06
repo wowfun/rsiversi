@@ -24,7 +24,7 @@ async fn projections_validate_both_bindings_and_each_cursor_before_exposure() {
     });
     for (key, value) in [
         ("session_id", json!("foreign")),
-        ("header_sha256", json!("b".repeat(64))),
+        ("header_sha256", json!("invalid digest")),
         ("generation_sha256", json!("bad-hash")),
         ("generation_rejection", json!("x".repeat(4097))),
     ] {

@@ -196,7 +196,6 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
     }
     let local = Arc::new(local);
     let client = SessionTargetClient::new(local.clone(), SessionId::new("allowed").unwrap());
-    let target = |id: &str| serde_json::json!({"session_id":id,"header_key":"a".repeat(64)});
     let mut requests = vec![
         (
             Operation::Cancel,
@@ -215,22 +214,14 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
             serde_json::json!({"target":"other","input":{"limit":1}}),
         ),
         (
-            Operation::History,
-            serde_json::json!({"target":target("other"),"input":{"limit":1}}),
-        ),
-        (
             Operation::CaptureReference,
-            serde_json::json!({"target":target("allowed"),"input":{"session_id":"other"}}),
+            serde_json::json!({"target":"allowed","input":{"session_id":"other"}}),
         ),
         (
             Operation::Resource,
-            serde_json::json!({"target":target("other"),"input":{"kind":"sources"}}),
+            serde_json::json!({"target":"other","input":{"kind":"sources"}}),
         ),
         (Operation::Attach, serde_json::json!({"session_id":"other"})),
-        (
-            Operation::Submit,
-            serde_json::json!({"target":target("other"),"input":{}}),
-        ),
         (
             Operation::Create,
             serde_json::json!({"session_id":"allowed"}),
@@ -241,7 +232,7 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
         ),
         (
             Operation::Submit,
-            serde_json::json!({"target":target("allowed"),"input":{},"origin":"local"}),
+            serde_json::json!({"target":"allowed","input":{},"origin":"local"}),
         ),
         (
             Operation::Submit,
@@ -287,11 +278,11 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
         ),
         (
             Operation::Submit,
-            serde_json::json!({"target":target("allowed"),"input":{}}),
+            serde_json::json!({"target":"allowed","input":{}}),
         ),
         (
             Operation::CaptureReference,
-            serde_json::json!({"target":target("allowed"),"input":{"session_id":"allowed"}}),
+            serde_json::json!({"target":"allowed","input":{"session_id":"allowed"}}),
         ),
     ] {
         let operation = operation.spec();

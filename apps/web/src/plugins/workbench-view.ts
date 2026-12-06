@@ -1235,7 +1235,7 @@ export function mountWorkbenchApp(
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       actions.append(messageAction("copy", t("message.copy"), () => void bridge.copyText(entry.text)));
-      if (entry.factSeq && controller.store.getSnapshot().activeHeaderKey) {
+      if (entry.factSeq && controller.store.getSnapshot().activeSessionId) {
         for (const [rating, glyph, label] of [
           ["positive", "thumb-up", "feedback.helpful"],
           ["negative", "thumb-down", "feedback.unhelpful"],
@@ -1412,7 +1412,17 @@ export function mountWorkbenchApp(
 
   const renderInteractions = createInteractionCards(interactionZone, controller);
 
-  let readPane: { tab: "files" | "tasks"; sessionId: string | null; headerKey: string | null; locale: LocaleCode; dispose: () => void; focusFiles?: () => void } | undefined;
+  let readPane: {
+    tab: "files" | "tasks"; sessionId: string | null; locale: LocaleCode;
+    dispose: () => void; focusFiles?: () => void; offerFileManager?: (workspace: string) => void;
+  } | undefined;
+  function syncFileManager() {
+    const path = controller.localSessionWorkspace;
+    if (path && readPane?.offerFileManager) {
+      readPane.offerFileManager(path);
+      delete readPane.offerFileManager;
+    }
+  }
   const labelTerminalButton = (button: HTMLButtonElement, open: boolean) => {
     button.className = open ? "rsi-btn rsi-btn-danger" : "rsi-btn rsi-btn-primary";
     button.dataset.action = open ? "close-terminal" : "open-terminal";
@@ -1427,7 +1437,7 @@ export function mountWorkbenchApp(
     renderDrawerScrim();
     if (readPane) {
       if (dockState.rightOpen && dockState.rightTab.kind === "builtin" && dockState.rightTab.tab === readPane.tab &&
-          readPane.sessionId === state.activeSessionId && readPane.headerKey === state.activeHeaderKey &&
+          readPane.sessionId === state.activeSessionId &&
           readPane.locale === localeStore.getSnapshot()) return;
       readPane.dispose();
       readPane = undefined;
@@ -1544,13 +1554,13 @@ export function mountWorkbenchApp(
 
     const activeBuiltinTab = dockState.rightTab.tab;
     if (activeBuiltinTab === "files") {
-      const { activeSessionId: sessionId, activeHeaderKey: headerKey } = state;
-      if (sessionId && headerKey) {
+      const { activeSessionId: sessionId } = state;
+      if (sessionId) {
         readPane = {
-          tab: "files", sessionId, headerKey, locale: localeStore.getSnapshot(),
-          ...mountWorkspaceFiles(content, closeBtn, controller.mux, { session_id: sessionId, header_key: headerKey },
-            controller.localSessionWorkspace),
+          tab: "files", sessionId, locale: localeStore.getSnapshot(),
+          ...mountWorkspaceFiles(content, closeBtn, controller.mux, sessionId),
         };
+        syncFileManager();
       } else {
         content.textContent = t("files.session");
       }
@@ -1655,10 +1665,10 @@ export function mountWorkbenchApp(
 
       content.append(termToolbar, pre, cmdForm);
     } else {
-      const { activeSessionId: sessionId, activeHeaderKey: headerKey } = state;
+      const { activeSessionId: sessionId } = state;
       readPane = {
-        tab: "tasks", sessionId, headerKey, locale: localeStore.getSnapshot(),
-        dispose: mountTasks(content, controller.mux, sessionId && headerKey ? {session_id: sessionId, header_key: headerKey} : null),
+        tab: "tasks", sessionId, locale: localeStore.getSnapshot(),
+        dispose: mountTasks(content, controller.mux, sessionId),
       };
     }
 
@@ -1685,7 +1695,7 @@ export function mountWorkbenchApp(
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
-    if (next.activeHeaderKey !== prevModel.activeHeaderKey) suggestions.close();
+    if (sessionChanged) suggestions.close();
     if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
       trajectoryFilter.value = "";
@@ -1755,12 +1765,13 @@ export function mountWorkbenchApp(
     }
     const {rightOpen, rightTab} = dock.store.getSnapshot();
     const tab = rightOpen && rightTab.kind === "builtin" ? rightTab.tab : null;
-    if (tab === "review" && next.activeHeaderKey && (sessionChanged || next.activeHeaderKey !== prevModel.activeHeaderKey)) {
-      void controller.loadDiffReview();
+    if (next.historyLoaded && (sessionChanged || !prevModel.historyLoaded)) {
+      if (tab === "review") void controller.loadDiffReview();
+      if (tab === "files" && !sessionChanged) syncFileManager();
     }
     const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile || next.reviewHunks !== prevModel.reviewHunks;
-    if (sessionChanged || next.activeHeaderKey !== prevModel.activeHeaderKey ||
+    if (sessionChanged ||
         (tab === "review" && reviewChanged)) {
       renderRightDock();
     } else if (tab === "terminal") {
@@ -1896,7 +1907,7 @@ export function mountWorkbenchApp(
       allowInInput: true,
       handler: () => {
         if (!pluginArea.hidden) return;
-        if (!controller.store.getSnapshot().activeHeaderKey) {
+        if (!controller.store.getSnapshot().activeSessionId) {
           controller.store.setState(s => ({...s, lastError:t("files.session")}));
           return;
         }

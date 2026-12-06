@@ -1,7 +1,5 @@
-use crate::wire::{self, HandleReply, HandleRequest, Operation, Target, domain};
-use rsi_agent_session_protocol::{
-    DomainRequestId, MessageId, SessionCommandInvocation, SessionHeader, SessionId,
-};
+use crate::wire::{self, HandleReply, HandleRequest, Operation, domain};
+use rsi_agent_session_protocol::{DomainRequestId, MessageId, SessionCommandInvocation};
 use rsi_api_protocol::{ApiHandler, ApiRegistrar, ApiRegistration, json_handler};
 use rsi_session_protocol::{
     CreateSession, SessionHandle, SessionIngress, SessionService, SubmitDirectImage, SubmitInput,
@@ -9,59 +7,20 @@ use rsi_session_protocol::{
 use serde::{Serialize, de::DeserializeOwned};
 use std::{future::Future, sync::Arc};
 
-pub(super) async fn handle(
-    service: &dyn SessionService,
-    target: &Target,
-) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
-    Ok(bound_header(service, target).await?.0)
-}
-async fn bound_header(
-    service: &dyn SessionService,
-    target: &Target,
-) -> rsi_session_protocol::Result<(Arc<dyn SessionHandle>, Arc<SessionHeader>)> {
-    target.validate()?;
-    let (handle, header, key) = attach_header(service, &target.session_id).await?;
-    if key != target.header_key {
-        return Err(rsi_session_protocol::SessionError::NotFound(
-            "Session Header no longer matches".into(),
-        ));
-    }
-    Ok((handle, header))
-}
-async fn attach_header(
-    service: &dyn SessionService,
-    session_id: &SessionId,
-) -> rsi_session_protocol::Result<(Arc<dyn SessionHandle>, Arc<SessionHeader>, String)> {
-    let handle = service.attach(session_id).await?;
-    let header = handle.header().await?;
-    if header.session_id() != session_id {
-        return Err(rsi_session_protocol::SessionError::NotFound(
-            "Session Header no longer matches".into(),
-        ));
-    }
-    let key = header
-        .fingerprint()
-        .map_err(|error| rsi_session_protocol::SessionError::Backend(error.to_string()))?;
-    Ok((handle, header, key))
-}
-fn finite<A, I, O, F, Fut>(service: Arc<dyn SessionIngress>, call: F) -> Arc<dyn ApiHandler>
+fn finite<I, O, F, Fut>(service: Arc<dyn SessionIngress>, call: F) -> Arc<dyn ApiHandler>
 where
     I: DeserializeOwned + Send + 'static,
     O: Serialize + Send + 'static,
-    A: DeserializeOwned + Into<wire::SessionAddress> + Send + 'static,
     F: Fn(Arc<dyn SessionHandle>, I) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = rsi_session_protocol::Result<O>> + Send + 'static,
 {
-    json_handler(move |context, request: HandleRequest<I, A>| {
+    json_handler(move |context, request: HandleRequest<I>| {
         let service = service.scoped(context.origin);
         let call = call.clone();
         async move {
             let value = async {
-                let target = request.target.into();
-                let owner = match &target {
-                    wire::SessionAddress::Latest(id) => service.attach(id).await?,
-                    wire::SessionAddress::Exact(target) => handle(service.as_ref(), target).await?,
-                };
+                let target = request.target;
+                let owner = service.attach(&target).await?;
                 let body = call(owner, request.input).await?;
                 Ok(HandleReply { target, body })
             }
@@ -221,13 +180,7 @@ fn register_root_operations(
 fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<dyn ApiHandler>)> {
     macro_rules! add {
         ($operation:ident, $call:expr) => {
-            add!($operation, Target, $call)
-        };
-        ($operation:ident, $address:ty, $call:expr) => {
-            (
-                Operation::$operation,
-                finite::<$address, _, _, _, _>(service.clone(), $call),
-            )
+            (Operation::$operation, finite(service.clone(), $call))
         };
     }
     vec![
@@ -434,11 +387,9 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
             CommandStatus,
             |owner, request_id: DomainRequestId| async move { owner.command_status(&request_id).await }
         ),
-        add!(
-            Submit,
-            wire::SessionAddress,
-            |owner, request: SubmitInput| async move { owner.submit(request).await }
-        ),
+        add!(Submit, |owner, request: SubmitInput| async move {
+            owner.submit(request).await
+        }),
         add!(Image, |owner, request: SubmitDirectImage| async move {
             owner.generate_image(request).await
         }),
@@ -457,11 +408,9 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
                 owner.queue_mutation_status(&operation).await
             }
         ),
-        add!(
-            MessageStatus,
-            wire::SessionAddress,
-            |owner, message: MessageId| async move { owner.message_status(&message).await }
-        ),
+        add!(MessageStatus, |owner, message: MessageId| async move {
+            owner.message_status(&message).await
+        }),
         add!(
             ReadMessage,
             |owner, request: wire::MessageRead| async move {
@@ -474,13 +423,9 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
                 })
             }
         ),
-        add!(
-            Cancel,
-            wire::SessionAddress,
-            |owner, request: wire::Cancel| async move {
-                owner.cancel(request.target, request.reason).await
-            }
-        ),
+        add!(Cancel, |owner, request: wire::Cancel| async move {
+            owner.cancel(request.target, request.reason).await
+        }),
         add!(
             WaitIdle,
             |owner, (): ()| async move { owner.wait_idle().await }
@@ -529,44 +474,34 @@ async fn read_history(
     owner: &dyn SessionService,
     request: wire::HistoryRequest,
 ) -> rsi_session_protocol::Result<wire::HistoryReply> {
-    let (session, header, target, coordinates) = match request.target {
-        wire::SessionAddress::Exact(target) => {
-            let (session, header) = bound_header(owner, &target).await?;
-            (session, header, target, None)
-        }
-        wire::SessionAddress::Latest(session_id) => {
-            if request.input.before.is_some() {
-                return Err(rsi_session_protocol::SessionError::Invalid(
-                    "history cursor requires a Session target".into(),
-                ));
-            }
-            let (session, header, header_key) = attach_header(owner, &session_id).await?;
-            let coordinates = header.coordinates().clone();
-            (
-                session,
-                header,
-                Target {
-                    session_id,
-                    header_key,
-                },
-                Some(coordinates),
-            )
-        }
-    };
+    let target = request.target;
+    let session = owner.attach(&target).await?;
     let body = bound_history(
         session
             .history_before(request.input.before, request.input.limit)
             .await?,
     );
-    let has_inherited = request.input.include_inherited
-        && !body.has_more
-        && header.history_origin().is_some_and(|origin| {
-            origin.effective_turns > 0
-                || matches!(
-                    origin.requested_turns,
-                    rsi_agent_session_protocol::ForkTurnSelection::All
-                )
-        });
+    let inspect_origin = request.input.include_inherited && !body.has_more;
+    let (coordinates, has_inherited) = if request.input.include_coordinates || inspect_origin {
+        let header = session.header().await?;
+        let inherited = inspect_origin
+            && header.history_origin().is_some_and(|origin| {
+                origin.effective_turns > 0
+                    || matches!(
+                        origin.requested_turns,
+                        rsi_agent_session_protocol::ForkTurnSelection::All
+                    )
+            });
+        (
+            request
+                .input
+                .include_coordinates
+                .then(|| header.coordinates().clone()),
+            inherited,
+        )
+    } else {
+        (None, false)
+    };
     Ok(wire::HistoryReply {
         has_inherited,
         target,
@@ -598,7 +533,7 @@ fn bound_history(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_agent_session_protocol::{EffectId, SessionFact, SessionFactBody, SessionId, TurnId};
+    use rsi_agent_session_protocol::{EffectId, SessionFact, SessionFactBody, TurnId};
 
     fn sized_fact(sequence: u64, bytes: usize) -> SessionFact {
         let make = |text| {
@@ -699,10 +634,7 @@ mod tests {
         let encoded = budget
             .encode(
                 &HandleReply {
-                    target: Target {
-                        session_id: SessionId::new("session").unwrap(),
-                        header_key: "a".repeat(64),
-                    },
+                    target: rsi_agent_session_protocol::SessionId::new("session").unwrap(),
                     body: rsi_session_protocol::SessionHistoryPage {
                         before_seq: checked.before_seq,
                         durable_seq: checked.durable_seq,

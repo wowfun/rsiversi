@@ -258,10 +258,7 @@ async fn summary_reads_keep_one_cut_and_reject_foreign_or_inconsistent_metadata(
     assert_eq!(remote.output.used(), 0);
 }
 fn envelope(body: Value) -> Value {
-    let mut reply =
-        json!({"target":{"session_id":"session","header_key":header().fingerprint().unwrap()}});
-    reply["body"] = body;
-    reply
+    json!({"target":"session","body":body})
 }
 fn submit() -> SubmitInput {
     SubmitInput {
@@ -344,7 +341,7 @@ async fn surface_keeps_history_after_a_source_failure_and_checks_the_selected_vi
         .await
         .unwrap();
     assert!(draft.next().await.unwrap().is_err());
-    history["target"]["header_key"] = json!("b".repeat(64));
+    history["target"] = json!("foreign");
     remote.stream(&[history]);
     let mut foreign = handle.observe_surface(view).await.unwrap();
     assert!(foreign.next().await.unwrap().is_err());
@@ -483,8 +480,8 @@ async fn submit_never_replays_and_preserves_caller_identity_when_reply_is_untrus
         let (remote, _, handle) = fixture().await;
         let mut reply = envelope(serde_json::to_value(receipt()).unwrap());
         match change {
-            0 => reply["target"]["session_id"] = json!("foreign"),
-            1 => reply["target"]["header_key"] = json!("b".repeat(64)),
+            0 => reply["target"] = json!("foreign"),
+            1 => reply["target"] = json!({"session_id":"session"}),
             2 => reply["body"]["message_id"] = json!("foreign"),
             3 => reply["body"]["accepted_control_seq"] = json!(0),
             4 => reply["body"]["extra"] = json!(true),
@@ -604,7 +601,7 @@ async fn observation_checks_each_cursor_and_retains_decoded_payload_after_wire_r
     assert_eq!(client.state.observations.retained_bytes(), 0);
     for invalid in [observed_fact(2, 2), observed_fact(1, 0), {
         let mut value = observed_fact(1, 1);
-        value["target"]["session_id"] = json!("foreign");
+        value["target"] = json!("foreign");
         value
     }] {
         remote.stream(&[invalid]);
@@ -819,10 +816,7 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
         next_cursor: 3,
         text: "界".into(),
     });
-    let target = Target {
-        session_id: header().session_id().clone(),
-        header_key: header().fingerprint().unwrap(),
-    };
+    let target = header().session_id().clone();
     let mut metadata = json!(&reply)["value"].clone();
     let text = metadata.as_object_mut().unwrap().remove("text").unwrap();
     let frame = json!(HandleReply {
@@ -852,10 +846,7 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
     remote.stream(&[]);
     assert!(handle.terminal(request.clone()).await.is_err());
     remote.stream(&[json!(HandleReply {
-        target: Target {
-            header_key: "a".repeat(64),
-            ..target
-        },
+        target: SessionId::new("foreign").unwrap(),
         body: metadata
     })]);
     assert!(handle.terminal(request).await.is_err());

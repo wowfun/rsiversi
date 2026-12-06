@@ -120,8 +120,6 @@ pub enum ExportEvent {
     Start {
         /// Authorized source.
         session_id: SessionId,
-        /// Frozen Header identity.
-        header_sha256: String,
         /// Inclusive durable source cut, in canonical decimal.
         through_seq: String,
         /// Canonical accepted options.
@@ -154,7 +152,7 @@ impl ExportVerifier {
     pub fn accept(
         &mut self,
         event: &ExportEvent,
-        expected: Option<(&SessionId, &str, &ExportOptions)>,
+        expected: Option<(&SessionId, &ExportOptions)>,
     ) -> Result<()> {
         if self.complete {
             return Err(invalid("export item follows completion"));
@@ -162,21 +160,18 @@ impl ExportVerifier {
         match event {
             ExportEvent::Start {
                 session_id,
-                header_sha256,
                 through_seq,
                 options,
                 filename,
             } => {
                 decimal(through_seq)?;
                 if self.started
-                    || !digest(header_sha256)
                     || filename.is_empty()
                     || matches!(filename.as_str(), "." | "..")
                     || filename.len() > 256
                     || filename.contains(['/', '\\', '\r', '\n', '\0'])
-                    || expected.is_some_and(|(id, header, selected)| {
-                        id != session_id || header != header_sha256 || selected != options
-                    })
+                    || expected
+                        .is_some_and(|(id, selected)| id != session_id || selected != options)
                 {
                     return Err(invalid("export start does not match its request"));
                 }
@@ -215,12 +210,6 @@ impl ExportVerifier {
 fn decimal(text: &str) -> Result<u64> {
     rsi_api_protocol::parse_decimal_u64(text).ok_or_else(|| invalid("invalid export cursor"))
 }
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
 fn invalid(message: &str) -> SessionError {
     SessionError::Invalid(message.into())
 }
@@ -253,7 +242,6 @@ mod tests {
     fn start() -> ExportEvent {
         ExportEvent::Start {
             session_id: SessionId::new("session").unwrap(),
-            header_sha256: "a".repeat(64),
             through_seq: "0".into(),
             options: ExportOptions::default(),
             filename: "session.md".into(),

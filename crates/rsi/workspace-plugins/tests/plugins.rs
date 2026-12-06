@@ -223,7 +223,7 @@ impl WorkspaceIngress for StubWorkspaceIngress {
 
 #[derive(Debug)]
 struct StubSessionReads {
-    headers: Mutex<BTreeMap<SessionId, (String, Arc<SessionHeader>, Arc<SessionLifecycle>)>>,
+    headers: Mutex<BTreeMap<SessionId, (Arc<SessionHeader>, Arc<SessionLifecycle>)>>,
 }
 
 impl StubSessionReads {
@@ -233,7 +233,7 @@ impl StubSessionReads {
         }
     }
 
-    fn insert_local(&self, session_id: &SessionId, header_key: &str, cwd: &str) {
+    fn insert_local(&self, session_id: &SessionId, cwd: &str) {
         let header = SessionHeader::new_local(
             session_id.clone(),
             1,
@@ -251,11 +251,7 @@ impl StubSessionReads {
         .unwrap();
         self.headers.lock().unwrap().insert(
             session_id.clone(),
-            (
-                header_key.into(),
-                Arc::new(header),
-                Arc::new(SessionLifecycle::default()),
-            ),
+            (Arc::new(header), Arc::new(SessionLifecycle::default())),
         );
     }
 }
@@ -265,18 +261,12 @@ impl SessionReads for StubSessionReads {
     async fn acquire(
         &self,
         _origin: CallOrigin,
-        target: rsi_session_protocol::SessionReadTarget<'_>,
+        target: &SessionId,
     ) -> rsi_session_protocol::Result<SessionReadLease> {
-        let rsi_session_protocol::SessionReadTarget::Observed(target) = target else {
-            panic!("wire access must use the caller's observed Header");
-        };
         let map = self.headers.lock().unwrap();
-        let Some((expected_key, header, gate)) = map.get(&target.session_id) else {
+        let Some((header, gate)) = map.get(target) else {
             return Err(SessionError::NotFound("session".into()));
         };
-        if expected_key != &target.header_key {
-            return Err(SessionError::NotFound("header_key mismatch".into()));
-        }
         let activity = gate.attach()?.read()?;
         Ok(SessionReadLease::new(
             Arc::clone(header),
@@ -408,8 +398,8 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let reads = Arc::new(StubSessionReads::new());
     let surfaces = Arc::new(SessionSurfaces::new());
     let s1 = SessionId::new("sess-grad-1").unwrap();
-    let header_key = "d".repeat(64);
-    reads.insert_local(&s1, &header_key, &ws_str);
+
+    reads.insert_local(&s1, &ws_str);
 
     let sbx_mount = surfaces
         .mount(
@@ -512,7 +502,6 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let grad_spec = graduate_operation();
     let grad_req = GraduateSurfaceRequest {
         session_id: s1.as_str().into(),
-        header_key: header_key.clone(),
         surface_id: "live_sbx".into(),
         expected_revision: sbx_mount.revision,
         plugin_id: "latency_chart".into(),
@@ -599,7 +588,6 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         browser_owner,
         &GraduateSurfaceRequest {
             session_id: s1.as_str().into(),
-            header_key: header_key.clone(),
             surface_id: "live_decl".into(),
             expected_revision: decl_mount.revision,
             plugin_id: "release_checklist".into(),

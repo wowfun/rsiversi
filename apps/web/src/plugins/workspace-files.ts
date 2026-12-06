@@ -16,8 +16,7 @@ interface TreePage {
 }
 
 export function mountWorkspaceFiles(
-  content: HTMLElement, closeInspector: HTMLButtonElement, mux: MuxClient, target: { session_id: string; header_key: string },
-  localWorkspace: string | undefined,
+  content: HTMLElement, closeInspector: HTMLButtonElement, mux: MuxClient, target: string,
 ) {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
@@ -273,7 +272,7 @@ export function mountWorkspaceFiles(
   }
   search.addEventListener("input", queryFiles);
   search.addEventListener("compositionend", queryFiles);
-  if (localWorkspace) {
+  function offerFileManager(localWorkspace: string) {
     void mux.call<boolean>(`${DIRECTORY_PICKER_API}/desktop/1/read`, null, lifetime.signal).then(available => {
       if (!available || lifetime.signal.aborted) return;
       const reveal = button(t("files.fileManager"));
@@ -304,6 +303,7 @@ export function mountWorkspaceFiles(
     }, () => {});
   }
   return {
+    offerFileManager,
     focusFiles() {
       showNavigator(true);
       search.focus();

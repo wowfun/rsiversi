@@ -20,7 +20,7 @@ function makeManifest(revision, modules, overrides = {}) {
     core_sha256: CORE_1,
     reload_required: false,
     trusted_inline_styles: false,
-    desktop_bridge: { name: "rsi.desktop.bridge", version: 8 },
+    desktop_bridge: { name: "rsi.desktop.bridge", version: 9 },
     modules,
     ...overrides,
   };

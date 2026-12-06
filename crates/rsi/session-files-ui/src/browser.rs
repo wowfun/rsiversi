@@ -4,7 +4,7 @@ use crate::{
 use futures_util::future::BoxFuture;
 use rsi_files_protocol::{FileKind, FilesError, OpenedFile, RelativePath};
 use rsi_session_files::{SessionFiles, SessionFilesError};
-use rsi_session_protocol::{SessionHandle, SessionTarget};
+use rsi_session_protocol::SessionId;
 use rsi_ui::{ActionInput, ActionTarget, Result, UiAction, UiError, UiView};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,7 +21,7 @@ pub(crate) mod picker;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Opened {
-    pub target: SessionTarget,
+    pub target: SessionId,
     pub file: OpenedFile,
 }
 #[derive(Debug)]
@@ -33,7 +33,7 @@ pub(crate) struct State {
 /// Opaque browser state owned by one actual Session surface.
 #[derive(Debug)]
 pub struct Browser {
-    session: Arc<dyn SessionHandle>,
+    controller: Arc<rsi_client::SessionController>,
     pub(crate) files: Arc<dyn SessionFiles>,
     pub(crate) state: Mutex<State>,
     pub(crate) slot: Semaphore,
@@ -43,7 +43,7 @@ impl Browser {
     /// Display a transcript file independently of the visible picker's snapshot.
     pub async fn display(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         path: rsi_session_files::DisplayFile,
     ) -> Result<rsi_session_files::DisplayBody> {
         tokio::select! {biased;
@@ -52,11 +52,11 @@ impl Browser {
         }
     }
     pub(crate) fn new(
-        session: Arc<dyn SessionHandle>,
+        controller: Arc<rsi_client::SessionController>,
         files: Arc<dyn SessionFiles>,
     ) -> Result<Self> {
         Ok(Self {
-            session,
+            controller,
             files,
             state: Mutex::new(State {
                 revision: next_revision()?,
@@ -93,19 +93,6 @@ impl Browser {
             let _ = self.files.release(opened.target, opened.file.token).await;
         }
     }
-    pub(crate) async fn target(&self) -> Result<SessionTarget> {
-        let header = self
-            .session
-            .header()
-            .await
-            .map_err(|e| UiError::Action(e.to_string()))?;
-        Ok(SessionTarget {
-            session_id: header.session_id().clone(),
-            header_key: header
-                .fingerprint()
-                .map_err(|e| UiError::Action(e.to_string()))?,
-        })
-    }
     pub(crate) async fn initial_view(&self) -> Result<UiView> {
         let _permit = self.slot.acquire().await.expect("browser slot stays open");
         if self.stop.is_cancelled() {
@@ -127,7 +114,7 @@ impl Browser {
             () = self.stop.cancelled() => return Err(UiError::Retired),
             result = async {
                 let opened = match directory {
-                    Some(opened) => self.check_target(opened).await?,
+                    Some(opened) => opened,
                     None => self.open(RelativePath::default(), FileKind::Directory).await?,
                 };
                 self.page(opened, 0, false, revision).await
@@ -136,7 +123,7 @@ impl Browser {
         Ok(self.view_result(result, revision))
     }
     async fn open(&self, path: RelativePath, kind: FileKind) -> Result<Opened> {
-        let target = self.target().await?;
+        let target = self.controller.session_id().clone();
         self.release().await;
         let file = self
             .files
@@ -150,21 +137,13 @@ impl Browser {
             .opened = Some(opened.clone());
         Ok(opened)
     }
-    async fn current_opened(&self) -> Result<Opened> {
-        let opened = self
-            .state
+    fn current_opened(&self) -> Result<Opened> {
+        self.state
             .lock()
             .expect("Files browser state poisoned")
             .opened
             .clone()
-            .ok_or_else(|| UiError::Invalid("Open a file or directory first".into()))?;
-        self.check_target(opened).await
-    }
-    async fn check_target(&self, opened: Opened) -> Result<Opened> {
-        if self.target().await? != opened.target {
-            return Err(action_error(FilesError::Changed.into()));
-        }
-        Ok(opened)
+            .ok_or_else(|| UiError::Invalid("Open a file or directory first".into()))
     }
     async fn page(&self, opened: Opened, offset: u64, hex: bool, revision: u64) -> Result<UiView> {
         match opened.file.kind {
@@ -213,13 +192,12 @@ impl Browser {
             Operation::Open { path, kind } => (path, kind),
             Operation::Presented { entry } => {
                 entry.validate()?;
-                let intent = self
-                    .session
+                let session = self.controller.session_handle();
+                let intent = session
                     .history_before(entry.intent.seq.checked_add(1), 1)
                     .await
                     .map_err(|error| UiError::Action(error.to_string()))?;
-                let result = self
-                    .session
+                let result = session
                     .history_before(entry.result.seq.checked_add(1), 1)
                     .await
                     .map_err(|error| UiError::Action(error.to_string()))?;
@@ -228,7 +206,7 @@ impl Browser {
             }
             Operation::Page { offset, hex } => {
                 return self
-                    .page(self.current_opened().await?, offset, hex, revision)
+                    .page(self.current_opened()?, offset, hex, revision)
                     .await;
             }
             Operation::Refresh => self

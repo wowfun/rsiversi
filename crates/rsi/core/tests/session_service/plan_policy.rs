@@ -185,7 +185,7 @@ async fn standard_plan_policy_denies_bash_before_intent_start_or_filesystem_effe
         .await
         .unwrap();
     let header = handle.header().await.unwrap();
-    let target = serde_json::json!({"session_id":header.session_id(),"header_key":header.fingerprint().unwrap()});
+    let target = serde_json::json!(header.session_id());
     let paired = running
         .device_administration()
         .unwrap()

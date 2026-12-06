@@ -5,7 +5,7 @@ use rsi_files_protocol::{
     FileKind, FileToken, FilesError, MAXIMUM_DIRECTORY_ENTRIES, MAXIMUM_DIRECTORY_PAGE_ENTRIES,
     MAXIMUM_FILE_PAGE_BYTES, MAXIMUM_FILE_PATH_BYTES, OpenedFile, RelativePath,
 };
-use rsi_session_protocol::SessionTarget;
+use rsi_session_protocol::SessionId;
 use serde::{Deserialize, Serialize};
 
 pub(super) const MAXIMUM_REQUEST_BYTES: usize = 2 * MAXIMUM_FILE_PATH_BYTES + 4096;
@@ -72,7 +72,7 @@ impl FilesOperation {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request<T> {
-    pub target: SessionTarget,
+    pub target: SessionId,
     pub input: T,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

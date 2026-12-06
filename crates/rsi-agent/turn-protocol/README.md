@@ -237,7 +237,7 @@ resolution. `NotResident` and `Loading` are explicit observations. This operatio
 is distinct from derived domain snapshot capture, which may resolve a cold pin.
 
 `TurnJobs::peek_job` samples process-local output through the original executor's
-weak Jobs source. The request binds Session/Header, active Turn, nonzero claim
+weak Jobs source. The returned page identifies the Session, active Turn, nonzero claim
 generation, job ID and durable Tool effect. Kernel revalidates the live source
 after sampling. Each stream is at most 32 KiB; their combined raw budget is
 40 KiB so base64 plus bounded identity metadata fits a 60 KiB page and a 64 KiB

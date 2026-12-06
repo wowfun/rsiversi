@@ -362,8 +362,6 @@ pub struct WorkspacePluginApprovalReceipt {
 pub struct GraduateSurfaceRequest {
     /// Active `SessionId` owning the live surface.
     pub session_id: String,
-    /// Canonical 64-hex `SessionHeader` fingerprint.
-    pub header_key: String,
     /// Live `surface_id` in `SessionSurfaces`.
     pub surface_id: String,
     /// Exact live surface `revision` displayed to the operator (`R5`; mismatch fails with `stale_surface_revision`).
@@ -378,10 +376,7 @@ pub struct GraduateSurfaceRequest {
 impl GraduateSurfaceRequest {
     /// Checks request bounds before acquiring Session or filesystem handles.
     pub fn validate(&self) -> rsi_api_protocol::Result<()> {
-        if self.session_id.is_empty()
-            || self.session_id.len() > 128
-            || !digest_valid(&self.header_key)
-            || !name_valid(&self.surface_id)
+        if !name_valid(&self.surface_id)
             || self.expected_revision == 0
             || !plugin_id_valid(&self.plugin_id)
         {
@@ -418,7 +413,7 @@ pub struct WorkspacePluginDomainError {
     pub content_sha256: Option<String>,
 }
 
-/// Registered wire operations for `rsi-workspace-plugins-api` v1.
+/// Registered wire operations for `rsi-workspace-plugins-api` v2.
 pub fn operations() -> [OperationSpec; 5] {
     [
         list_operation(),

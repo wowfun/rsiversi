@@ -3,7 +3,7 @@ use futures_util::StreamExt as _;
 use rsi_agent_session_protocol::{AgentControlRecord, AgentControlRecordBody, TurnOutcome};
 use rsi_agent_store_protocol::{AtomicAgentCommit, AtomicSessionAppend, PurgeRequest, PurgeTarget};
 use rsi_session_protocol::SessionIngress as _;
-use rsi_session_protocol::{SessionReads, SessionTarget};
+use rsi_session_protocol::SessionReads;
 
 async fn publish_observed_source(
     service: &LocalSessionService,
@@ -414,14 +414,7 @@ async fn purge_scenario(scenario: u8) {
         .unwrap()
         .forget();
     let read = service
-        .acquire(
-            rsi_api_protocol::CallOrigin::Local,
-            (&SessionTarget {
-                session_id: header.session_id().clone(),
-                header_key: header.fingerprint().unwrap(),
-            })
-                .into(),
-        )
+        .acquire(rsi_api_protocol::CallOrigin::Local, header.session_id())
         .await
         .unwrap();
     let request = PurgeRequest {

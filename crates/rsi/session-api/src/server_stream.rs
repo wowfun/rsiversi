@@ -1,7 +1,4 @@
-use crate::{
-    server::handle,
-    wire::{self, HandleReply, HandleRequest, Operation},
-};
+use crate::wire::{self, HandleReply, HandleRequest, Operation};
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use rsi_api_protocol::{
@@ -47,7 +44,8 @@ impl ApiHandler for Handler {
                         ApiError::Invalid("invalid background output request".into())
                     })?;
                 let result = async {
-                    handle(service.as_ref(), &request.target)
+                    service
+                        .attach(&request.target)
                         .await?
                         .observe_background_output(request.input)
                         .await
@@ -65,7 +63,7 @@ impl ApiHandler for Handler {
                             Ok(body) => body,
                             Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))?,
                         };
-                        let json = budget.encode(&HandleReply { target: request.target.clone(), body }, maximum)?;
+                        let json = budget.encode(&HandleReply { target: &request.target, body }, maximum)?;
                         yield ApiMessage { json, binary: None };
                     }
                 })))
@@ -78,7 +76,8 @@ impl ApiHandler for Handler {
                 let request: wire::Observe = serde_json::from_slice(input.as_bytes())
                     .map_err(|_| ApiError::Invalid("invalid Session observation request".into()))?;
                 let result = async {
-                    handle(service.as_ref(), &request.target)
+                    service
+                        .attach(&request.target)
                         .await?
                         .observe(request.input)
                         .await
@@ -94,7 +93,7 @@ impl ApiHandler for Handler {
                     while let Some(update) = source.next().await {
                         let update = match wire::domain(update)? { Ok(update) => update, Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))? };
                         let body = crate::surface::history_body(&update);
-                        let json = budget.encode(&HandleReply { target: request.target.clone(), body }, maximum)?;
+                        let json = budget.encode(&HandleReply { target: &request.target, body }, maximum)?;
                         yield ApiMessage { json, binary: None };
                     }
                 })))
@@ -103,7 +102,8 @@ impl ApiHandler for Handler {
                 let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
                     .map_err(|_| ApiError::Invalid("invalid Session interaction request".into()))?;
                 let result = async {
-                    handle(service.as_ref(), &request.target)
+                    service
+                        .attach(&request.target)
                         .await?
                         .observe_interactions()
                         .await
@@ -118,7 +118,7 @@ impl ApiHandler for Handler {
                 Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
                     while let Some(snapshot) = source.next().await {
                         let snapshot = match wire::domain(snapshot)? { Ok(snapshot) => snapshot, Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))? };
-                        let json = budget.encode(&HandleReply { target: request.target.clone(), body: snapshot }, maximum)?;
+                        let json = budget.encode(&HandleReply { target: &request.target, body: snapshot }, maximum)?;
                         yield ApiMessage { json, binary: None };
                     }
                 })))
@@ -139,7 +139,8 @@ async fn export(
         serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("invalid Session export request".into()))?;
     let result = async {
-        handle(service, &request.target)
+        service
+            .attach(&request.target)
             .await?
             .export(request.input)
             .await
@@ -154,7 +155,7 @@ async fn export(
     Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
         while let Some(event) = source.next().await {
             let body = match wire::domain(event)? { Ok(body) => body, Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))? };
-            let json = budget.encode(&HandleReply { target:request.target.clone(), body }, maximum)?;
+            let json = budget.encode(&HandleReply { target:&request.target, body }, maximum)?;
             yield ApiMessage { json, binary:None };
         }
     })))
@@ -212,7 +213,7 @@ async fn terminal_output(
             "terminal output accepts only reads".into(),
         ));
     };
-    let owner = match wire::domain(handle(service, &request.target).await)? {
+    let owner = match wire::domain(service.attach(&request.target).await)? {
         Ok(owner) => owner,
         Err(failure) => return Err(ApiError::Domain(budget.encode(&failure, maximum)?)),
     };
@@ -253,7 +254,7 @@ async fn goal(
 ) -> rsi_api_protocol::Result<ApiOutput> {
     let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session Goal observation request".into()))?;
-    let result = async { handle(service, &request.target).await?.observe_goal().await }.await;
+    let result = async { service.attach(&request.target).await?.observe_goal().await }.await;
     let mut source = match wire::domain(result)? {
         Ok(source) => source,
         Err(failure) => return Err(ApiError::Domain(budget.encode(&failure, maximum)?)),
@@ -265,7 +266,7 @@ async fn goal(
                 Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))?,
             };
             snapshot.validate().map_err(|_| ApiError::Backend("invalid Goal snapshot".into()))?;
-            let json = budget.encode(&HandleReply { target: request.target.clone(), body: snapshot }, maximum)?;
+            let json = budget.encode(&HandleReply { target: &request.target, body: snapshot }, maximum)?;
             yield ApiMessage { json, binary: None };
         }
     })))
@@ -278,13 +279,7 @@ async fn draft(
 ) -> rsi_api_protocol::Result<ApiOutput> {
     let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session draft observation request".into()))?;
-    let result = async {
-        handle(service, &request.target)
-            .await?
-            .observe_draft()
-            .await
-    }
-    .await;
+    let result = async { service.attach(&request.target).await?.observe_draft().await }.await;
     let mut source = match wire::domain(result)? {
         Ok(source) => source,
         Err(failure) => return Err(ApiError::Domain(budget.encode(&failure, maximum)?)),
@@ -295,7 +290,7 @@ async fn draft(
                 Ok(revision) => revision,
                 Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))?,
             };
-            let json = budget.encode(&HandleReply { target: request.target.clone(), body: revision }, maximum)?;
+            let json = budget.encode(&HandleReply { target: &request.target, body: revision }, maximum)?;
             yield ApiMessage { json, binary: None };
         }
     })))
@@ -310,7 +305,8 @@ async fn projections(
     let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session projection request".into()))?;
     let result = async {
-        handle(service, &request.target)
+        service
+            .attach(&request.target)
             .await?
             .observe_projections()
             .await
@@ -326,11 +322,10 @@ async fn projections(
                 Ok(snapshot) => snapshot,
                 Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))?,
             };
-            if snapshot.snapshot().session_id() != &request.target.session_id
-                || snapshot.snapshot().header_sha256() != request.target.header_key {
+            if snapshot.snapshot().session_id() != &request.target {
                 Err(ApiError::Backend("Session projection binding changed".into()))?;
             }
-            let json = budget.encode(&HandleReply { target: request.target.clone(), body: snapshot }, maximum)?;
+            let json = budget.encode(&HandleReply { target: &request.target, body: snapshot }, maximum)?;
             yield ApiMessage { json, binary: None };
         }
     })))
@@ -345,7 +340,8 @@ async fn models(
     let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid model observation request".into()))?;
     let result = async {
-        handle(service, &request.target)
+        service
+            .attach(&request.target)
             .await?
             .observe_models()
             .await
@@ -362,7 +358,7 @@ async fn models(
         while let Some(snapshot) = source.next().await {
             let snapshot = match wire::domain(snapshot)? { Ok(body) => body, Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))? };
             for (body, bytes) in encoder.pages(&snapshot) {
-                let json = budget.encode(&HandleReply { target: request.target.clone(), body }, maximum)?;
+                let json = budget.encode(&HandleReply { target: &request.target, body }, maximum)?;
                 let binary = (!bytes.is_empty()).then(|| budget.copy(bytes)).transpose()?;
                 yield ApiMessage { json, binary };
             }

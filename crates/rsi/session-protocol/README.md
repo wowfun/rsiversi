@@ -201,7 +201,7 @@ Attaching durable Sessions keeps their frozen settings and needs no global defau
 
 
 The optional current-Turn Jobs status read binds a caller-selected active Turn
-to this handle's exact Session/Header. It returns at most 32 summaries / 64 KiB
+to this handle's Session. It returns at most 32 summaries / 64 KiB
 encoded per page and retains that page's bytes through its final clone. One
 adapter or decoder uses a separate 64 MiB pool; local capture reserves 8 MiB
 before sampling the bounded Jobs list, and wire decode reserves 64 KiB before
@@ -456,18 +456,16 @@ identity and raw byte cursor suffice; attaching a Session is not a prerequisite
 for a read. The cache remains independent of durable Session history.
 
 `SessionReadContract` is a trusted server-side Local capability for finite
-workspace reads. Wire adapters supply the `SessionTarget` observed by the
-caller and require its Header to match at admission. A server-side UI source
-already bound to a Session can acquire its current Header directly by ID. Both
-return a non-cloneable `SessionReadLease`. Handles, draft views and finite
+workspace reads. Wire adapters and bound UI sources supply the Session ID
+and receive its current Header in a non-cloneable `SessionReadLease`. Handles, draft views and finite
 leases share their captured immutable Header. A draft preset change installs
 a new Header for subsequent reads. Admission receives the actual
 trusted ingress `CallOrigin` and checks its current execution-location access;
-the target and fingerprint never substitute for the caller. That lease keeps an unpublished
+the lease keeps an unpublished
 draft active only for the admitted read and exposes the Session service's
 retirement signal. Consumers retain it until their finite operation completes;
 they never put it in idle file tokens or UI subscriptions. Every new read
-reacquires it, so expired drafts and changed Header bindings are rejected before
+reacquires it, so expired drafts and revoked location access are rejected before
 filesystem work. The lease establishes
 current Session correlation and lifetime, not API authentication, model Tool
 policy or permission to promote file content into instructions.
@@ -528,7 +526,7 @@ protocol owned by [PTY](../../rsi-pty/README.md). Pane detach and Kernel evictio
 leave these scopes alive; explicit close, service retirement and Host stop reap
 them. Live IDs do not survive restart.
 
-Requests bind the ordinary Session target and Header fingerprint. Output uses
+Requests address the Session by ID. Output uses
 finite 16 KiB UTF-8 pages on a separate API data operation, independent of
 transcript acknowledgement. Terminal control has its own bounded operation.
 Input is at most 64 KiB of exact bytes: accepted-prefix receipts permit safe

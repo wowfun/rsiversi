@@ -4,11 +4,11 @@ This standard-product adapter exposes authenticated, finite workspace browsing
 through ordinary endpoint and client plugins. The API consumes the execution
 resolver and the actual Session read-lease service. `files/open`, `read`,
 `list` and `release` are authenticated Data/Read operations. A lost
-waiter cancels work. They accept a Session/Header target and relative paths or
+waiter cancels work. They accept a Session ID and relative paths or
 retained file descriptors, never an absolute root override.
 
 The separate transcript image read accepts a native image path and the same
-authenticated Session/Header target. A device with read access to that Session
+authenticated Session ID. A device with read access to that Session
 and its execution location may display an image outside its workspace. Relative
 paths use the frozen Header cwd. The execution provider resolves absolute paths,
 parents and links on the selected host. The reply contains a bounded image
@@ -17,7 +17,7 @@ The maximum is 50 MiB, with 16,777,216 pixels for raster previews and 256 KiB
 for SVG. Network-share and device prefixes are outside this local-path operation.
 
 The transcript document read accepts a workspace-relative file path under the
-same Session/Header grant. It opens through the confined workspace reader,
+same Session grant. It opens through the confined workspace reader,
 including when a device supplies the request directly. It returns at most
 1 MiB of UTF-8 text without NUL, including empty documents. Display reads
 retain no file token or durable copy.
@@ -38,7 +38,7 @@ capacity during I/O. The Header's canonical cwd
 selects the root for an authenticated caller. Each call forwards its actual
 ingress origin to Session admission and selects a fresh execution lease for the
 Header location; remote paths never enter the Service's native Files reader.
-Session identity, Header fingerprint and file token are correlation values,
+Session identity and file token are correlation values,
 not secrets or authentication. Draft expiry is an unavailable domain object;
 missing/revoked authentication remains an API authorization failure. API or
 Session retirement and device revocation cancel the finite reader future.
@@ -51,7 +51,7 @@ token back to its retained provider token, and descriptions return the endpoint
 token. Each token pins its original
 provider. Exhausted admission returns `Capacity`; retired admission returns
 `Cancelled` before backend dispatch. Each token is bound to the opening principal
-and exact Session/Header. A fresh
+and exact Session. A fresh
 view authorizes continuation without borrowing the opening caller's old grant.
 Reconnection cannot transfer a token to another provider. The outer resource lease
 starts before backend dispatch and expires within the Files protocol's fixed

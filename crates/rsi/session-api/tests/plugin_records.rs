@@ -392,7 +392,7 @@ fn text_input(text: &str) -> ValidatedSessionInput {
 }
 
 #[tokio::test]
-async fn opening_history_returns_the_bound_page_and_rejects_unbound_or_stale_continuations() {
+async fn history_uses_the_session_id_for_first_and_continuation_pages() {
     use rsi_agent_session_protocol::SessionId;
     use serde_json::Value;
 
@@ -415,29 +415,27 @@ async fn opening_history_returns_the_bound_page_and_rejects_unbound_or_stale_con
         rsi_api_protocol::call_json::<_, Value, Value>(
             stack.transport.as_ref(),
             &operation,
-            &json!({"target":target,"input":{"limit":1,"before":before}}),
+            &json!({"target":target,"input":{"limit":1,"before":before,"include_coordinates":before.is_none()}}),
         )
         .await
         .unwrap()
     };
     let opened = read(json!(session_id), None).await.unwrap();
-    let target = json!({"session_id":session_id,"header_key":header.fingerprint().unwrap()});
+    let target = json!(session_id);
     assert_eq!(opened["target"], target);
     assert_eq!(opened["coordinates"], json!(header.coordinates()));
     let bound = read(target, Some(1)).await.unwrap();
     assert_eq!(bound["body"], opened["body"]);
     assert!(bound.get("coordinates").is_none());
     assert_eq!(
-        read(json!(session_id), Some(1)).await.unwrap_err()["code"],
-        "invalid"
+        read(json!("absent-session"), Some(1)).await.unwrap_err()["code"],
+        "not_found"
     );
-    let stale = json!({"session_id":session_id,"header_key":"0".repeat(64)});
-    assert_eq!(read(stale, Some(1)).await.unwrap_err()["code"], "not_found");
     stack.close().await;
 }
 
 #[tokio::test]
-async fn identified_submission_and_recovery_use_the_scoped_session_id_or_exact_header() {
+async fn identified_submission_and_recovery_use_the_scoped_session_id() {
     use rsi_agent_session_protocol::SessionId;
     use rsi_session_api::Operation;
     use serde_json::Value;
@@ -466,9 +464,9 @@ async fn identified_submission_and_recovery_use_the_scoped_session_id_or_exact_h
     };
     let message = json!("identified");
     let request = json!({"message_id":message,"delivery":"next_step","content":[{"kind":"text","text":"context"}]});
-    let stale = json!({"session_id":id,"header_key":"0".repeat(64)});
+    let missing = json!("absent-session");
     assert_eq!(
-        call(Operation::Submit, stale.clone(), &request)
+        call(Operation::Submit, missing.clone(), &request)
             .await
             .unwrap_err()["code"],
         "not_found"
@@ -493,14 +491,14 @@ async fn identified_submission_and_recovery_use_the_scoped_session_id_or_exact_h
         accepted["body"]["accepted_control_seq"]
     );
     assert_eq!(
-        call(Operation::MessageStatus, stale.clone(), &message)
+        call(Operation::MessageStatus, missing.clone(), &message)
             .await
             .unwrap_err()["code"],
         "not_found"
     );
     let stop = json!({"target":{"kind":"session","id":{"keep_inbox":false}},"reason":"user"});
     assert_eq!(
-        call(Operation::Cancel, stale, &stop).await.unwrap_err()["code"],
+        call(Operation::Cancel, missing, &stop).await.unwrap_err()["code"],
         "not_found"
     );
     assert_eq!(

@@ -21,7 +21,7 @@ interface Run {
 type Cursor = object | null;
 type Rows = { items: { label: string; status: string }[]; next: Cursor };
 
-export function mountTasks(root: HTMLElement, mux: MuxClient, target: {session_id: string; header_key: string} | null) {
+export function mountTasks(root: HTMLElement, mux: MuxClient, target: string | null) {
   const reads = new AbortController();
   const doc = root.ownerDocument;
   const api = `/api/v2/${SESSION_API}/session/`;
@@ -101,7 +101,7 @@ export function mountTasks(root: HTMLElement, mux: MuxClient, target: {session_i
       status: run.outcome?.status ?? (run.orphaned ? "orphaned" : run.cancelling ? "cancelling" : run.started ? "running" : "queued"),
     })), next: body.next};
   });
-  const stopJobs = target && mountBackgroundJobs(root, mux, target);
+  const stopJobs = target ? mountBackgroundJobs(root, mux, target) : undefined;
   return () => {
     reads.abort();
     stopJobs?.();

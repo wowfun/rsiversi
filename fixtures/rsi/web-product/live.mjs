@@ -149,7 +149,7 @@ try {
     {target:sessionId, input: {before:null, limit:128}});
   assert.equal(history.status, 200);
   const target = history.body.target;
-  assert.equal(target.session_id, sessionId);
+  assert.equal(target, sessionId);
   const humanClaims = history.body.body.facts.map(f => ({seq:f.seq, body:f.body ?? f}))
     .filter(({body}) => body.type === 'input_message_claimed' && body.source?.type === 'human');
   assert.equal(humanClaims.length, 2);
@@ -271,23 +271,23 @@ try {
     filter:{archived:false, workspace:{kind:'all'}, query:promptTitle}, after:null,
   });
   assert.equal(navigation.status,200,navigation.rawText);
-  assert(navigation.body.entries.some(entry => entry.session === target.session_id && entry.metadata.title === promptTitle));
+  assert(navigation.body.entries.some(entry => entry.session === target && entry.metadata.title === promptTitle));
   const order = await rsiApi(page, protocols.navigation, 'navigation', 'order_seed', 4, 'read', {kind:'all'});
   assert.equal(order.status, 200);
   assert.equal(order.body.membership.kind, 'available');
-  const member = order.body.membership.members.find(row => row.session === target.session_id);
+  const member = order.body.membership.members.find(row => row.session === target);
   assert(member && order.body.membership.groups[member.group].coordinates.path === navigation.body.entries[0].path);
   const pinnedTitle = 'Release verification notes';
   const pin = await rsiApi(page, protocols.navigation, 'navigation', 'replace', 4, 'mutation', {
-    session:target.session_id, expected_revision:navigation.body.metadata_revision,
+    session:target, expected_revision:navigation.body.metadata_revision,
     metadata:{title:pinnedTitle, archived:false, pinned:true},
   });
   assert.equal(pin.status,200,pin.rawText);
-  const identitySuffix = target.session_id.slice(-10);
+  const identitySuffix = target.slice(-10);
   await query.fill(identitySuffix);
   const savedConversation = search.locator('[data-history="recent"] button[data-session-id]').filter({hasText:pinnedTitle});
   await savedConversation.waitFor({timeout:10000});
-  assert.equal(await savedConversation.getAttribute('data-session-id'), target.session_id);
+  assert.equal(await savedConversation.getAttribute('data-session-id'), target);
   await page.locator('.rsi-session-item').getByText(pinnedTitle, {exact:true}).waitFor();
   const conversationHeading = page.getByRole('heading', {level:1, name:pinnedTitle});
   assert.equal(await page.locator('#rsi-conversation-heading').textContent(), pinnedTitle);
@@ -375,7 +375,7 @@ try {
   await page.reload();
   const sidebarPin = page.getByRole('button',{name:pinnedTitle,exact:true});
   await sidebarPin.waitFor();
-  assert.equal(await sidebarPin.getAttribute('data-session-id'),target.session_id);
+  assert.equal(await sidebarPin.getAttribute('data-session-id'),target);
   await page.screenshot({path:join(report,'live-sidebar-pin.png')});
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
   await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,saved_conversation_search:true,sidebar_pin:pinnedTitle,history_matches:historyMatches,file_reference:completedReference,file_bytes:bytes.length,file_text:bytes.toString(),file_preview:filePreview,spreadsheet_cell:spreadsheetCell,mock_requests:0,clean_sign_out:true},null,2));

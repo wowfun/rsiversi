@@ -110,8 +110,6 @@ pub struct JobPreview {
 pub struct JobPreviewPage {
     /// Exact Session owner.
     pub session_id: SessionId,
-    /// Immutable Header fingerprint.
-    pub header_sha256: String,
     /// Echoed request including claim generation and effect.
     pub request: JobPreviewRequest,
     /// `None` means live output is gone or the producer declines preview.
@@ -119,15 +117,9 @@ pub struct JobPreviewPage {
 }
 impl JobPreviewPage {
     /// Validates untrusted responses before presentation or retention.
-    pub fn validate_for(
-        &self,
-        session: &SessionId,
-        header: &str,
-        request: &JobPreviewRequest,
-    ) -> Result<()> {
+    pub fn validate_for(&self, session: &SessionId, request: &JobPreviewRequest) -> Result<()> {
         request.validate()?;
         if &self.session_id != session
-            || self.header_sha256 != header
             || &self.request != request
             || serde_json::to_vec(self).map_err(invalid)?.len() > MAXIMUM_JOB_PREVIEW_BYTES
         {
@@ -228,7 +220,6 @@ mod tests {
         };
         let page = JobPreviewPage {
             session_id: SessionId::new("session").unwrap(),
-            header_sha256: "a".repeat(64),
             request: request.clone(),
             preview: Some(JobPreview {
                 status: rsi_jobs::JobStatus::Running,
@@ -236,15 +227,11 @@ mod tests {
                 stderr: stream(request.stderr_bytes),
             }),
         };
-        page.validate_for(&page.session_id, &page.header_sha256, &request)
-            .unwrap();
+        page.validate_for(&page.session_id, &request).unwrap();
         assert!(serde_json::to_vec(&page).unwrap().len() < 60 * 1024);
         let mut rebound = request.clone();
         rebound.generation = 2;
-        assert!(
-            page.validate_for(&page.session_id, &page.header_sha256, &rebound)
-                .is_err()
-        );
+        assert!(page.validate_for(&page.session_id, &rebound).is_err());
         let mut excessive = request.clone();
         excessive.stderr_bytes = 32 * 1024;
         assert!(excessive.validate().is_err());

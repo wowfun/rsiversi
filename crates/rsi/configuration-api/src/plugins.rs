@@ -46,25 +46,22 @@ pub enum PluginStatusTarget {
         /// Validated logical preset identity.
         id: String,
     },
-    /// Exact Header-bound resident Session generation.
+    /// Current resident generation for the Session.
     Session {
         /// Correlation validated by the product Session read owner.
-        target: rsi_session_protocol::SessionTarget,
+        target: rsi_session_protocol::SessionId,
     },
 }
 impl PluginStatusTarget {
     /// Checks all external identifiers before reading any source.
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::Host => Ok(()),
+            Self::Host | Self::Session { .. } => Ok(()),
             Self::Preset { id }
                 if rsi_agent_session_protocol::AgentPresetId::new(id.as_str()).is_ok() =>
             {
                 Ok(())
             }
-            Self::Session { target } => target
-                .validate()
-                .map_err(|_| ApiError::Invalid("Invalid Session target".into())),
             Self::Preset { .. } => Err(ApiError::Invalid("Invalid preset target".into())),
         }
     }

@@ -1,9 +1,9 @@
 /**
- * Native Desktop bridge client (`rsi.desktop.bridge` v8).
+ * Native Desktop bridge client (`rsi.desktop.bridge` v9).
  */
 export const DESKTOP_BRIDGE_PROTOCOL = {
   name: "rsi.desktop.bridge",
-  version: 8,
+  version: 9,
 } as const;
 
 const EXPORT_TOKEN_RE = /^[0-9a-fA-F]{64}$/;

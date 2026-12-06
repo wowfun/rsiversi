@@ -326,9 +326,8 @@ export async function attachSession(page, sessionId) {
     session_id: sessionId,
   });
   assert.equal(resp.status, 200, `session/attach failed: ${resp.rawText}`);
-  const header_key = createHash('sha256').update(resp.rawText, 'utf8').digest('hex');
   return {
-    target: { session_id: sessionId, header_key },
+    target: sessionId,
     header: resp.body,
   };
 }
@@ -378,7 +377,7 @@ export async function readSessionHistory(page, sessionId, limit = 128) {
     input: { before: null, limit },
   });
   assert.equal(resp.status, 200, `session/history failed: ${resp.rawText}`);
-  assert.equal(resp.body.target.session_id, sessionId);
+  assert.equal(resp.body.target, sessionId);
   return resp.body.body;
 }
 

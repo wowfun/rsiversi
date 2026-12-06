@@ -183,8 +183,8 @@ that subscription. A disconnected editor reads back its own changes.
 The sidebar reads authorized pins and activity-ordered conversations from
 Navigation. Older conversations load on request. A scan with no visible
 matches can still offer a continuation. Opening a conversation reads its
-latest history and learns its Session target in one request. Earlier pages and
-live subscriptions use that target. Long row labels use an ellipsis. Keyboard focus remains
+latest history by Session ID and requests workspace coordinates when needed.
+Earlier pages and live subscriptions use the same ID. Long row labels use an ellipsis. Keyboard focus remains
 visible along all four edges of the row inside the scrollable list. Private drafts remain
 visible until their durable rows arrive.
 
@@ -250,12 +250,12 @@ fork must match the requested source and Turn boundary before it can appear.
 Sending a first message carries the workspace draft into its new session.
 The composer submits to the newly created Session ID and opens history and
 subscriptions after acceptance. Stop can address the new session while its
-history is opening. A published session keeps its
-immutable Header binding across successful submissions. Draft promotion and
+history is opening. Editors of a shared draft submit to its current preset.
+Draft promotion and
 uncertain submission outcomes reconcile with the Host. When a submission
 outcome is unknown, the composer queries the original message ID. A receipt
 for that message and session confirms acceptance. The selected conversation
-recovers its binding and transcript together from the latest history page.
+recovers its transcript from the latest history page.
 An unconfirmed message keeps its ID for an explicit retry.
 
 An attached composer completes a workspace file or directory after `@` at
@@ -388,8 +388,8 @@ Composition keystrokes belong to the input method, including the key that
 confirms a candidate. A dialog handles its own navigation keys. Sending a
 draft from the keyboard requires focus in the composer.
 
-Inline `@` workspace file completion in the composer queries
-`files/complete-reference/1/read` (`rsi-session-files` v8) against the attached
+Inline `@` workspace file completion in the composer queries the
+[Files service](../../../crates/rsi/session-files/README.md) against the attached
 Session's authorized workspace, ranking exact filename and prefix matches ahead
 of path substrings while excluding hidden dot-segments (unless explicitly
 queried) and ignored build/dependency directories (`node_modules`, `.git`,

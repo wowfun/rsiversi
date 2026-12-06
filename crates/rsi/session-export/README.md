@@ -52,7 +52,8 @@ Response output is reconstructed from normalized durable events, not raw HTTP.
 Neither diagnostic contains credentials or claims exact provider wire replay.
 
 Export retains bounded Store pages and emits at most 64 KiB UTF-8 per chunk,
-under consumer backpressure. Start fixes source identity and options. Complete
+under consumer backpressure. Start fixes the source Session ID, inclusive Fact
+sequence and options. Complete
 reports the total UTF-8 byte length. Consumers require contiguous chunks, the
 matching final length and EOF immediately after Complete. These checks detect
 gaps and truncation. Equal-length content substitution is undetectable at this

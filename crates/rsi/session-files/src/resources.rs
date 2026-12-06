@@ -5,7 +5,7 @@ use rsi_files_protocol::{
     DirectoryPage, FILE_TOKEN_LIFETIME, FileKind, FilePage, FileToken, Files, FilesBinding,
     FilesError, MAXIMUM_FILE_TOKENS, OpenedFile, RelativePath, Result,
 };
-use rsi_session_protocol::SessionTarget;
+use rsi_session_protocol::SessionId;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -106,7 +106,7 @@ impl FileOwners {
     pub fn release(
         &self,
         origin: &CallOrigin,
-        target: &SessionTarget,
+        target: &SessionId,
         token: &FileToken,
     ) -> Result<()> {
         self.prune(Instant::now());
@@ -148,7 +148,7 @@ struct Entry {
     read: rsi_session_protocol::SessionReadFence,
     resource: ExecutionFiles,
     provider_token: FileToken,
-    target: SessionTarget,
+    target: SessionId,
     principal: Option<DeviceId>,
     expires: Instant,
     _capacity: OwnedSemaphorePermit,
@@ -163,7 +163,7 @@ pub(super) struct FilesView {
     read: Arc<rsi_session_protocol::SessionReadLease>,
     owners: Arc<FileOwners>,
     lease: ExecutionLease,
-    target: SessionTarget,
+    target: SessionId,
     principal: Option<DeviceId>,
 }
 pub(super) fn execution_error(error: &rsi_process::ProcessError) -> FilesError {
@@ -179,7 +179,7 @@ impl FilesView {
     pub fn new(
         owners: Arc<FileOwners>,
         lease: ExecutionLease,
-        target: SessionTarget,
+        target: SessionId,
         origin: &CallOrigin,
         read: Arc<rsi_session_protocol::SessionReadLease>,
     ) -> Self {

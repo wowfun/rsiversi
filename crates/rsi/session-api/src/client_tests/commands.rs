@@ -27,10 +27,7 @@ async fn remote_command_preparation_returns_only_a_durable_predecessor() {
         let (operation, request) = requests.last().unwrap();
         assert_eq!(operation, &Operation::PrepareApplicationCommands.spec());
         assert_eq!(request["input"], 2);
-        assert_eq!(
-            request["target"]["header_key"],
-            header().fingerprint().unwrap()
-        );
+        assert_eq!(request["target"], "session");
     }
     remote.reply(&envelope(json!(CommandRevision::Draft { revision: 2 })));
     let before = remote.calls.load(Ordering::Acquire);

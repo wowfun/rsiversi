@@ -11,7 +11,7 @@ use rsi_execution::ExecutionLocation;
 use rsi_meta::{
     ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation,
 };
-use rsi_session_protocol::{SessionError, SessionReadContract, SessionReads, SessionTarget};
+use rsi_session_protocol::{SessionError, SessionReadContract, SessionReads};
 use rsi_session_surfaces::{SessionSurfaces, SessionSurfacesContract};
 use rsi_settings_protocol::SettingsContract;
 use rsi_workspace_plugins_api::{
@@ -62,7 +62,7 @@ struct ApiState {
     stop: CancellationToken,
 }
 
-/// Registered API owner for `rsi-workspace-plugins-api` v1.
+/// Registered API owner for `rsi-workspace-plugins-api` v2.
 #[derive(Debug)]
 pub struct WorkspacePluginsApi {
     registrations: Vec<ApiRegistration>,
@@ -502,19 +502,12 @@ impl ApiHandler for GraduateHandler {
             })?;
         req.validate()?;
 
-        let session_id = SessionId::new(req.session_id.clone())
+        let session_id = SessionId::new(req.session_id)
             .map_err(|_| ApiError::Invalid("invalid SessionId".into()))?;
-        let target = SessionTarget {
-            session_id: session_id.clone(),
-            header_key: req.header_key.clone(),
-        };
-        target
-            .validate()
-            .map_err(|_| ApiError::Invalid("invalid SessionTarget".into()))?;
         let lease = self
             .state
             .reads
-            .acquire(context.origin.clone(), (&target).into())
+            .acquire(context.origin.clone(), &session_id)
             .await
             .map_err(map_session_error)?;
         if lease.is_retiring() {
@@ -599,7 +592,7 @@ impl ApiHandler for GraduateHandler {
     }
 }
 
-/// Service-scope plugin factory registering `rsi.workspace-plugins` in Settings and exposing `rsi-workspace-plugins-api` v1.
+/// Service-scope plugin factory registering `rsi.workspace-plugins` in Settings and exposing `rsi-workspace-plugins-api` v2.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WorkspacePluginsFactory;
 

@@ -124,7 +124,7 @@ fn stream(cut: Cut, options: ExportOptions, stopped: CancellationToken) -> Resul
     let header = &cut.header;
     let start = ExportEvent::Start {
         session_id: header.session_id().clone(),
-        header_sha256: header.fingerprint().map_err(encoding)?,
+
         through_seq: cut.through.to_string(),
         filename: default_filename(header.session_id(), options.format),
         options: options.clone(),

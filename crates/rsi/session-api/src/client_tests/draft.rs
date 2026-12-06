@@ -118,7 +118,7 @@ async fn draft_observation_checks_progress_binding_and_publication_before_eof() 
     assert_eq!(stream.next().await.unwrap().unwrap(), Some(0));
     assert!(stream.next().await.unwrap().is_err());
     let mut foreign = envelope(json!(1));
-    foreign["target"]["session_id"] = json!("foreign");
+    foreign["target"] = json!("foreign");
     remote.stream(&[foreign]);
     assert!(
         handle
@@ -236,15 +236,46 @@ fn view(preset: &str, revision: u64) -> SessionDraftView {
     }
 }
 fn envelope_at(header: &SessionHeader, body: &Value) -> Value {
-    json!({"target":{"session_id":header.session_id(),"header_key":header.fingerprint().unwrap()},"body":body})
+    json!({"target":header.session_id(),"body":body})
 }
 
 #[tokio::test]
-async fn selection_updates_one_atomic_binding_and_already_open_streams_keep_the_old_binding() {
+async fn a_shared_draft_snapshot_adopts_another_writers_preset_without_regressing() {
+    let (remote, _, handle) = fixture().await;
+    let gate = Gate::new();
+    remote.gates.lock().unwrap().push_back(gate.clone());
+    remote.reply(&envelope(json!(view("standard", 0))));
+    let earlier = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.draft_snapshot().await }
+    });
+    gate.entered.acquire().await.unwrap().forget();
+
+    remote.reply(&envelope(json!(view("other", 1))));
+    let changed = handle.draft_snapshot().await.unwrap();
+    assert_eq!(changed.header.agent_preset_id().as_str(), "other");
+    gate.release.add_permits(1);
+    assert_eq!(earlier.await.unwrap().unwrap().revision, 0);
+    assert!(Arc::ptr_eq(
+        &changed.header,
+        &handle.header().await.unwrap()
+    ));
+    let requests = remote.requests.lock().unwrap();
+    for (_, body) in &requests[1..] {
+        assert_eq!(body["target"], json!(changed.header.session_id()));
+    }
+}
+
+#[tokio::test]
+async fn a_preset_change_keeps_the_session_stream_and_updates_its_cached_header() {
     let (remote, _, handle) = fixture().await;
     let selected = view("other", 4);
     let body = json!({"approvals":[],"questions":[]});
-    remote.stream(&[envelope(body.clone()), envelope_at(&selected.header, &body)]);
+    remote.stream(&[
+        envelope(body.clone()),
+        envelope_at(&selected.header, &body),
+        json!({"target":"foreign","body":body}),
+    ]);
     let mut stream = handle.observe_interactions().await.unwrap();
     remote.reply(&envelope(serde_json::to_value(&selected).unwrap()));
     assert_eq!(
@@ -252,6 +283,7 @@ async fn selection_updates_one_atomic_binding_and_already_open_streams_keep_the_
         selected
     );
     assert_eq!(handle.header().await.unwrap(), selected.header);
+    assert!(stream.next().await.unwrap().unwrap().approvals().is_empty());
     assert!(stream.next().await.unwrap().unwrap().approvals().is_empty());
     assert!(stream.next().await.unwrap().is_err());
     remote.reply(&envelope_at(
@@ -265,10 +297,7 @@ async fn selection_updates_one_atomic_binding_and_already_open_streams_keep_the_
     ));
     assert_eq!(snapshot, selected);
     let requests = remote.requests.lock().unwrap();
-    assert_eq!(
-        requests.last().unwrap().1["target"]["header_key"],
-        selected.header.fingerprint().unwrap()
-    );
+    assert_eq!(requests.last().unwrap().1["target"], "session");
 }
 
 #[tokio::test]
@@ -420,7 +449,7 @@ async fn delayed_finite_reply_uses_its_admitted_binding_after_a_preset_switch() 
     assert!(earlier.await.unwrap().unwrap().is_none());
     assert!(owner.await.unwrap().unwrap());
     remote.reply(&envelope(json!(true)));
-    assert!(handle.is_host_owner().await.is_err());
+    assert!(handle.is_host_owner().await.unwrap());
 }
 
 #[tokio::test]

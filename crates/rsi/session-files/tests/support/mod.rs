@@ -9,7 +9,6 @@ use rsi_files_protocol::{FileKind, OpenedFile, RelativePath};
 use rsi_session_files::{
     FilesOperation, Result, SessionFiles as _, SessionFilesClient, SessionFilesError,
 };
-use rsi_session_protocol::SessionTarget;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::{
@@ -86,11 +85,8 @@ impl ApiClient for Remote {
         }))
     }
 }
-fn target() -> SessionTarget {
-    SessionTarget {
-        session_id: SessionId::new("client-files").unwrap(),
-        header_key: "a".repeat(64),
-    }
+fn target() -> SessionId {
+    SessionId::new("client-files").unwrap()
 }
 fn file(kind: FileKind) -> OpenedFile {
     OpenedFile {
@@ -136,7 +132,7 @@ pub async fn malformed_open_binding_and_file_pages_never_escape_or_replay() {
     }
     remote.body(json!({"offset": 0, "total": 2, "bytes_hex": "0001"}));
     *remote.request_override.lock().unwrap() = Some(
-        json!({"target": {"session_id": "other", "header_key": "a".repeat(64)}, "input": {"file": file(FileKind::File), "offset": 0, "maximum": 2}}),
+        json!({"target": "other", "input": {"file": file(FileKind::File), "offset": 0, "maximum": 2}}),
     );
     assert!(is_malformed(
         &client.read(target(), file(FileKind::File), 0, 2).await

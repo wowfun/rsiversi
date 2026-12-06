@@ -82,7 +82,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/50/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/51/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -122,7 +122,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const client = new MuxClient();
     await client.connect();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/50/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/51/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -166,7 +166,7 @@ test("GovernedModuleLoader boots fresh documents without reload and triggers rel
       revision: "rev-1",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 8 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 9 },
       modules: [],
     },
     () => {
@@ -180,7 +180,7 @@ test("GovernedModuleLoader boots fresh documents without reload and triggers rel
       revision: "rev-2",
       reload_required: true,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 8 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 9 },
       modules: [],
     },
     () => {
@@ -227,7 +227,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
         };
       }
       if (path.includes("session/history")) {
-        const sid = payload.target.session_id;
+        const sid = payload.target;
         if (pendingHistoryResolvers.has(sid)) {
           return pendingHistoryResolvers.get(sid);
         }
@@ -331,10 +331,10 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
       resolveSlowA = r;
     }),
   );
-  const pA = controller.selectSession("sess_slow_A", "hk-a");
-  await controller.selectSession("sess_fast_B", "hk-b");
+  const pA = controller.selectSession("sess_slow_A");
+  await controller.selectSession("sess_fast_B");
   resolveSlowA({
-    target: {session_id: "sess_slow_A", header_key: "hk-a"},
+    target: "sess_slow_A",
     body: {
       durable_seq: 1,
       facts: [{ seq: 1, body: { type: "turn_accepted", turn_id: "ta", text: "STALE FROM A" } }],
@@ -345,7 +345,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   assert.equal(controller.store.getSnapshot().entries[0]?.text, "Claimed user text");
 
   // 3. Multi-question preserves card on failure and clears on valid `{ answers }`!
-  await controller.refreshInteractions("sess_fast_B", "hk-b");
+  await controller.refreshInteractions("sess_fast_B");
   assert.equal(controller.store.getSnapshot().questions[0]?.questions.length, 2);
   const failedQ = await controller.answerQuestion("q-multi", {answers:["FAIL", "Reason"]});
   assert.equal(failedQ, false);
@@ -354,7 +354,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   assert.equal(okQ, true);
   assert.deepEqual(calls.at(-1).payload.input.answer.answers, ["Teal", "  Clarity  "]);
   assert.equal(controller.store.getSnapshot().questions.length, 0);
-  await controller.refreshInteractions("sess_fast_B", "hk-b");
+  await controller.refreshInteractions("sess_fast_B");
   assert.equal(await controller.answerQuestion("q-multi", {answers:["Expired", "Reason"]}), false);
   assert.equal(controller.store.getSnapshot().questions.length, 0);
 
@@ -395,7 +395,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   const assistantEntry = controller.store.getSnapshot().entries.find(e => e.effectId === "eff-1");
   assert.equal(assistantEntry?.rating, "negative");
   assert.equal(assistantEntry?.feedbackVersion, 9);
-  await controller.selectSession("another", "other-key");
+  await controller.selectSession("another");
   assert.equal(await editor.change(conflict.current, null), null);
 });
 
@@ -429,7 +429,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
     call: async (path, payload) => {
       calls.push({ path, payload });
       if (path.includes("/session/history/")) return {
-        target:{session_id:payload.target, header_key:"a".repeat(64)}, body:{facts:[], durable_seq:0},
+        target:payload.target, body:{facts:[], durable_seq:0},
         coordinates:{location:{kind:"local"}, path:"/work/repo"},
       };
       if (path.includes("session/terminal/3/mutation") && payload.input.type === "create") {
@@ -586,16 +586,14 @@ test("compiled workbench modules link and the classic spreadsheet worker runs in
     await rm(temp, { recursive: true, force: true });
   }
 });
-test("confirmed submissions keep the observed durable header and reattach after draft promotion", async () => {
+test("attached submissions use only the session ID across draft promotion", async () => {
   const calls = [];
-  const header = new TextEncoder().encode(JSON.stringify({session_id:"session"}));
-  const key = createHash("sha256").update(header).digest("hex");
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
     call: async (path, req) => { calls.push({path, req}); return {}; },
-    callRaw: async (path, req) => { calls.push({path, req}); return {jsonBytes:header}; },
+    callRaw: async (path, req) => { calls.push({path, req}); throw Error("Unexpected attachment"); },
   });
-  controller.store.setState(s => ({...s, activeSessionId:"session", activeHeaderKey:key,
+  controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true,
     sessionCommandRevision:{kind:"durable", control_seq:17}}));
   const attachmentCount = () => calls.filter(c => c.path.includes("/session/attach/")).length;
   await controller.submitPrompt("Second turn");
@@ -606,7 +604,7 @@ test("confirmed submissions keep the observed durable header and reattach after 
   controller.store.setState(s => ({...s, sessionCommandRevision:{kind:"draft", revision:1}}));
   await controller.submitPrompt("Promote this draft");
   assert.equal(calls.filter(c => c.path.includes("/submit/")).at(-1).req.target, "session");
-  assert.equal(attachmentCount(), 1);
+  assert.equal(attachmentCount(), 0);
 });
 
 test("a new composer submits by ID before opening history and keeps its message visible until history arrives", async () => {
@@ -648,7 +646,7 @@ test("a new composer submits by ID before opening history and keeps its message 
   await controller.cancelActiveTurn();
   assert.equal(calls.at(-1), "cancel");
   const echo = controller.store.getSnapshot().entries[0];
-  history.resolve({target:{session_id:id,header_key:"b".repeat(64)}, body:{durable_seq:0, facts:[]}});
+  history.resolve({target:id, body:{durable_seq:0, facts:[]}});
   assert.deepEqual(await sending, {});
   assert.deepEqual(controller.store.getSnapshot().entries, [echo]);
   controller.dispose();
@@ -678,7 +676,6 @@ test("a late create failure returns the first prompt and its error to the origin
 });
 
 test("a lost submit receipt recovers the accepted conversation in one history read", async () => {
-  const key = "a".repeat(64);
   for (const kind of ["outcome_unknown", "domain"]) {
     const calls = [];
     let messageId;
@@ -699,7 +696,7 @@ test("a lost submit receipt recovers the accepted conversation in one history re
         }
         if (path.includes("/history/")) {
           assert.equal(target, "session");
-          return {target:{session_id:"session", header_key:key}, body:{
+          return {target:"session", body:{
             durable_seq:1, facts:[{seq:1, body:{type:"input_message_claimed",
               source:{type:"human",message_id:messageId}, content:[{kind:"text",text:"Accepted once"}]}}],
           }};
@@ -707,13 +704,13 @@ test("a lost submit receipt recovers the accepted conversation in one history re
         return {body:null};
       },
     });
-    controller.store.setState(s => ({...s, activeSessionId:"session", activeHeaderKey:kind === "domain" ? key : null}));
+    controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:kind === "domain"}));
     assert.deepEqual(await controller.submitPrompt("Accepted once"), {});
     assert.equal(calls.filter(path => path.includes("/attach/")).length, 0);
     assert.deepEqual(calls.filter(path => /\/(submit|message-status|history)\//.test(path))
       .map(path => path.split("/").at(-3)), ["submit", "message-status", "history"]);
-    const {activeHeaderKey, entries} = controller.store.getSnapshot();
-    assert.equal(activeHeaderKey, key);
+    const {historyLoaded, entries} = controller.store.getSnapshot();
+    assert.equal(historyLoaded, true);
     assert.deepEqual(entries.map(e => [e.id, e.text]), [["user-1", "Accepted once"]]);
     controller.dispose();
   }
@@ -739,7 +736,7 @@ test("an inconclusive message status preserves the original ID for an explicit r
         return {};
       },
     });
-    controller.store.setState(s => ({...s, activeSessionId:"session", activeHeaderKey:"key",
+    controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true,
       sessionCommandRevision:{kind:"durable",control_seq:1}}));
     assert.deepEqual(await controller.submitPrompt("Try again"), {restoreText:"Try again"}, status);
     assert.equal(submissions.length, 1);
@@ -991,7 +988,7 @@ test("one interaction subscription updates pending cards independently of tool f
       return {body:[]};
     },
   });
-  await controller.selectSession("root", "header");
+  await controller.selectSession("root");
   const facts = streams.find(s => s.path.includes("/session/observe/"));
   for (const [i, type] of ["tool_intent","tool_started","tool_result","turn_terminal"].entries()) {
     facts.handlers.onItem({body:{kind:"fact", durable_fact_seq:i+1, fact:{seq:i+1, body:{type}}}});
@@ -1009,9 +1006,9 @@ test("one interaction subscription updates pending cards independently of tool f
   assert.deepEqual(calls.at(-1).req.input, {owner:"b", id:"same-request", decision:"deny"});
   publish(source, [approval("a")], []);
   assert.deepEqual(controller.store.getSnapshot().questions, []);
-  await controller.selectSession("other", "other-header");
+  await controller.selectSession("other");
   assert.equal(source.stopped, true);
-  const current = streams.find(s => s.path.includes("/interactions/") && s.req.target.session_id === "other");
+  const current = streams.find(s => s.path.includes("/interactions/") && s.req.target === "other");
   publish(current, [approval("other")], []);
   publish(source, [], []);
   receipt.resolve({body:true});
@@ -1026,7 +1023,7 @@ test("an unavailable approval receipt dismisses only the answered request and re
   });
   const item = owner => ({subject:{session_id:owner}, id:"same", action:"Read", reason:"Check file"});
   const own = item("root"), sibling = item("child");
-  controller.store.setState(s => ({...s, activeSessionId:"root", activeHeaderKey:"h", approvals:[own, sibling]}));
+  controller.store.setState(s => ({...s, activeSessionId:"root", historyLoaded:true, approvals:[own, sibling]}));
   assert.equal(await controller.answerApproval(own, false), false);
   assert.deepEqual(controller.store.getSnapshot().approvals, [sibling]);
   assert.equal(controller.store.getSnapshot().lastError, t("interaction.unavailable"));
@@ -1049,15 +1046,15 @@ test("pending list reads preserve cards on a transient failure and clear revoked
       return {body:[]};
     },
   });
-  await controller.selectSession("root", "header");
-  await controller.refreshInteractions("root", "header");
+  await controller.selectSession("root");
+  await controller.refreshInteractions("root");
   assert.equal(controller.store.getSnapshot().questions.length, 1);
   mode = "offline";
-  await controller.refreshInteractions("root", "header");
+  await controller.refreshInteractions("root");
   assert.deepEqual(controller.store.getSnapshot().approvals, [pending]);
   assert.deepEqual(controller.store.getSnapshot().questions, []);
   mode = "revoked";
-  await controller.refreshInteractions("root", "header");
+  await controller.refreshInteractions("root");
   assert.deepEqual(controller.store.getSnapshot().approvals, []);
 });
 
@@ -1073,13 +1070,13 @@ test("late submissions and completions belong to the conversation that requested
       return {};
     },
   });
-  await controller.selectSession("a", "header-a");
+  await controller.selectSession("a");
   const origin = controller.store.getSnapshot().draft;
   const file = {id: "file-a", name: "notes.txt", bytes: 5};
   origin.media.setState({files: [file], uploading: 0});
   const pending = controller.submitPrompt("Only for A");
   const suggestions = controller.completeFileReference("private-a");
-  await controller.selectSession("b", "header-b");
+  await controller.selectSession("b");
   const other = controller.store.getSnapshot().draft;
   other.text = "Only for B";
   controller.store.setState(s => ({...s, activeSessionRunning: true}));
@@ -1093,7 +1090,7 @@ test("late submissions and completions belong to the conversation that requested
   assert.deepEqual(visible.draft.media.getSnapshot().files, []);
   assert.deepEqual(latePaths, []);
   assert.equal(visible.lastError, null);
-  await controller.selectSession("a", "header-a");
+  await controller.selectSession("a");
   const restored = controller.store.getSnapshot();
   assert.equal(restored.draft.text, "Only for A");
   assert.deepEqual(restored.draft.media.getSnapshot().files, [file]);
@@ -1224,12 +1221,7 @@ test("creating a draft keeps the requested identity and the Header's directory",
 });
 
 test("opening history rejects an unrelated reply before mounting data or subscribing", async () => {
-  const key = "a".repeat(64);
-  for (const [expected, returned] of [
-    [null, {session_id:"other", header_key:key}],
-    [null, {session_id:"session", header_key:"invalid"}],
-    [key, {session_id:"session", header_key:"b".repeat(64)}],
-  ]) {
+  for (const returned of ["other", null, {session_id:"session"}]) {
     const requests = [];
     const controller = new WorkbenchController({
       connected:true, onStatusChange:() => () => {},
@@ -1239,7 +1231,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
       },
       subscribe() { assert.fail("mismatched history must not start a stream"); },
     });
-    await controller.selectSession("session", expected);
+    await controller.selectSession("session");
     assert.equal(requests.length, 1);
     assert.match(requests[0], /\/session\/history\/9\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
@@ -1248,9 +1240,8 @@ test("opening history rejects an unrelated reply before mounting data or subscri
 });
 
 test("forking the latest ended turn ignores unfinished attempts and stops on a session change", async () => {
-  const key = "a".repeat(64);
   const terminal = (seq, id) => ({seq, body:{type:"turn_terminal",turn_id:id}});
-  const page = (session, facts, more) => ({target:{session_id:session,header_key:key},
+  const page = (session, facts, more) => ({target:session,
     body:{durable_seq:12,facts,has_more:more}});
   const forks = [];
   const olderReads = [];
@@ -1312,9 +1303,9 @@ test("selecting the attached conversation keeps its live streams and unsent mode
       return () => { closes++; };
     },
   });
-  await controller.selectSession("root", "header");
+  await controller.selectSession("root");
   assert.equal(controller.store.getSnapshot().lastError, "History unavailable");
-  await controller.selectSession("root", "header");
+  await controller.selectSession("root");
   const attached = subscriptions;
   assert(attached > 0);
   const override = {model:{deployment:"local", model:"fixture"}};
@@ -1330,17 +1321,17 @@ test("selecting the attached conversation keeps its live streams and unsent mode
     observer.onItem({body:{kind:"fact", durable_fact_seq:seq, fact:{seq, body:{type:"turn_terminal",turn_id:"turn-"+seq}}}});
   }
   assert.equal(subscriptions,attached+6);
-  await controller.selectSession("root", "updated-header");
-  assert.equal(histories,3);
-  assert.equal(closes,attached);
-  assert.equal(controller.store.getSnapshot().activeHeaderKey,"updated-header");
+  await controller.selectSession("root");
+  assert.equal(histories,2);
+  assert.equal(closes,0);
+  assert.equal(controller.store.getSnapshot().historyLoaded,true);
   observer.onError({kind:"api", message:"Observation unavailable"});
   controller.clearError();
-  await controller.selectSession("root", "updated-header");
-  assert.equal(histories,4);
+  await controller.selectSession("root");
+  assert.equal(histories,3);
   observer.onEnd();
-  await controller.selectSession("root", "updated-header");
-  assert.equal(histories,5);
+  await controller.selectSession("root");
+  assert.equal(histories,4);
 });
 
 test("human claims in one turn resolve only their own optimistic message", async () => {
@@ -1356,7 +1347,7 @@ test("human claims in one turn resolve only their own optimistic message", async
       return () => {};
     },
   });
-  await controller.selectSession("root", "header");
+  await controller.selectSession("root");
   controller.store.setState(s => ({...s,entries:["alpha","beta"].map(id => ({
     id:"optimistic-" + id, role:"user", text:"the same text",
   }))}));
@@ -1377,7 +1368,7 @@ test("earlier history joins split turns and tools without losing a concurrent li
   let finishEarlier;
   let reads = 0;
   const fact = (seq, type, fields) => ({seq, body: {type, turn_id: "turn-a", ...fields}});
-  const bound = {session_id:"session",header_key:"a".repeat(64)};
+  const bound = "session";
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
     call: async (path, {target,input}) => {
@@ -1397,7 +1388,7 @@ test("earlier history joins split turns and tools without losing a concurrent li
     },
   });
   await controller.selectSession("session");
-  assert.equal(controller.store.getSnapshot().activeHeaderKey, bound.header_key);
+  assert.equal(controller.store.getSnapshot().historyLoaded, true);
   const pending = controller.loadEarlierHistory();
   await controller.loadEarlierHistory();
   assert.equal(reads, 1);
@@ -1418,7 +1409,6 @@ test("earlier history joins split turns and tools without losing a concurrent li
 });
 
 test("a child pages immutable parent entries without taking the parent observation cursor or actions", async () => {
-  const header_key = "a".repeat(64);
   let unblock;
   const observed = [];
   const controller = new WorkbenchController({
@@ -1426,10 +1416,10 @@ test("a child pages immutable parent entries without taking the parent observati
     close() {},
     subscribe(path, req) { if (path.includes("/session/observe/")) observed.push(req); return () => {}; },
     async call(path, {target,input}) {
-      if (path.includes("/session/history/")) return {target:{session_id:target,header_key},
+      if (path.includes("/session/history/")) return {target:target,
         has_inherited:target === "child", body:{facts:[],durable_seq:0,has_more:false}};
       if (path.includes("/session/inherited-history/")) {
-        assert.deepEqual(target,{session_id:"child",header_key});
+        assert.deepEqual(target,"child");
         if (input.before === null) return {target,body:{source:"parent",earlier:{interval:0,before:8},
           messages:[{role:"assistant",seq:9,text:"retained answer"}]}};
         return new Promise(resolve => {unblock = () => resolve({target,body:{source:"parent",earlier:null,
@@ -1468,7 +1458,6 @@ test("New Session explains a missing default model", async () => {
 
 test("review scopes use the Session location before its workspace is listed", async () => {
   const scopes = [];
-  const header = "a".repeat(64);
   const coordinate = target => ({location:{kind:"ssh", target}, path:"/same"});
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
@@ -1477,9 +1466,8 @@ test("review scopes use the Session location before its workspace is listed", as
         records:[{id:"local", coordinates:{location:{kind:"local"}, path:"/same"}}], next:null,
       };
       if (path.includes("/history/")) {
-        const byId = typeof request.target === "string";
-        return {target:byId ? {session_id:request.target, header_key:header} : request.target,
-          coordinates:byId ? coordinate("build") : undefined, body:{facts:[], durable_seq:0}};
+        return {target:request.target,
+          coordinates:request.input.include_coordinates ? coordinate("build") : undefined, body:{facts:[], durable_seq:0}};
       }
       if (path.includes("/workspace_review/latest/")) {
         scopes.push(request.scope);
@@ -1495,7 +1483,7 @@ test("review scopes use the Session location before its workspace is listed", as
   controller.store.setState(s => ({...s, sessions:[{
     sessionId:"listed", title:null, cwd:"/moved", attention:false, workspaceCoordinates:coordinate("deploy"),
   }]}));
-  await controller.selectSession("listed", header);
+  await controller.selectSession("listed");
   await controller.loadDiffReview();
   assert.deepEqual(scopes, [["attached","build"], ["listed","deploy"]].map(([id, target]) => ({
     conversation:{kind:"native", id},
@@ -1512,7 +1500,7 @@ test("review file paging keeps the chosen capture and pending reads return immed
     onStatusChange: () => () => {},
     call: async (path, request) => {
       if (path.includes("/session/history/")) return {
-        target:{session_id:request.target, header_key:"a".repeat(64)}, body:{facts:[], durable_seq:0},
+        target:request.target, body:{facts:[], durable_seq:0},
         coordinates:{location:{kind:"local"}, path:"/workspace"},
       };
       if (!path.includes("/workspace_review/")) return {body:[]};

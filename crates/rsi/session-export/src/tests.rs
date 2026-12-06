@@ -798,7 +798,7 @@ fn framed(text: &str) -> Vec<Result<ExportEvent>> {
     vec![
         Ok(ExportEvent::Start {
             session_id: header().session_id().clone(),
-            header_sha256: header().fingerprint().unwrap(),
+
             through_seq: "1".into(),
             options: ExportOptions::default(),
             filename: "export.md".into(),

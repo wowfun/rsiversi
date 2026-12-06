@@ -111,8 +111,8 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
         return {};
       }
       if (path.includes("/session/history/")) {
-        const target = typeof req.target === "string" ? {session_id:req.target, header_key:"c".repeat(64)} : req.target;
-        if (target.session_id === "sess_cold") {
+        const target = req.target;
+        if (target === "sess_cold") {
           return {target, body:{
             durable_seq: 4,
             facts: [
@@ -180,7 +180,7 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
         const rec = { payload, handlers, closed: false };
         surfaceSubscriptions.push(rec);
         if (payload.session_id === "sess_draft_1" && !materialized) {
-          handlers.onError?.(new Error("session_not_found"));
+          queueMicrotask(() => handlers.onError?.(new Error("session_not_found")));
         }
         return () => {
           rec.closed = true;

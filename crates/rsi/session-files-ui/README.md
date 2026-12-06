@@ -20,8 +20,8 @@ consumes the rich model described below.
 Neither adapter implements Files authorization or reader semantics.
 
 `FilesUiTargetFactory` belongs to the actual Session surface. It depends on that
-surface's controller and the connected Files client. It shares the controller's
-already attached Session handle for Header and history reads. It
+surface's controller and the connected Files client. It uses the controller's
+Session ID for Files requests and its attached handle for history reads. It
 owns one optional opened snapshot, one nonqueued action slot and a monotonically
 fenced, process-unique view revision. Replacing only the Files provider cannot
 retarget an old action to a new browser whose Session controller stayed alive.
@@ -80,8 +80,7 @@ bytes. UTF-8 preflight retains code bytes for subsequent source pages, which sti
 validate the captured file's authority and version.
 Complete text previews are limited to 1 MiB; images and complete document resource packages
 are limited to 32 MiB and 32 named sources (main, rendered document and at most
-30 resource entries). Every source retains Session/Header,
-file version and presentation revision checks. Each extra document resource is
+30 resource entries). Every source remains bound to its Session, file version and presentation revision. Each extra document resource is
 limited to 4 MiB; missing resources produce bounded diagnostics and image alt
 labels. Unreadable local resources are omitted from the package; their references
 become inert about:blank URLs without discarding the rest of an HTML document.

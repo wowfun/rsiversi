@@ -2,7 +2,7 @@ use super::*;
 use futures_util::StreamExt as _;
 use rsi_api_protocol::{ApiError, AuthenticatedDevice, CallOrigin, DeviceId};
 use rsi_execution::{ExecutionLease, ExecutionLocation, ExecutionOperation, ExecutionResolver};
-use rsi_session_protocol::{SessionIngress as _, SessionReadTarget, SessionReads};
+use rsi_session_protocol::{SessionIngress as _, SessionReads};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Default)]
@@ -144,17 +144,9 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
     });
     let scoped = service.scoped(origin.clone());
     let remote = headers[1].session_id();
-    let target = rsi_session_protocol::SessionTarget {
-        session_id: remote.clone(),
-        header_key: headers[1].fingerprint().unwrap(),
-    };
-    let selectors = [
-        SessionReadTarget::Observed(&target),
-        SessionReadTarget::Bound(remote),
-    ];
-    for selector in selectors {
+    {
         assert!(matches!(
-            SessionReads::acquire(&service, origin.clone(), selector).await,
+            SessionReads::acquire(&service, origin.clone(), remote).await,
             Err(SessionError::Api(ApiError::Unauthorized))
         ));
     }
@@ -191,8 +183,8 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
     assert_eq!(visible.sessions[0].durable_control_seq, 0);
     assert!(!visible.has_more);
     access.granted.store(true, Ordering::SeqCst);
-    for selector in selectors {
-        let read = SessionReads::acquire(&service, origin.clone(), selector)
+    {
+        let read = SessionReads::acquire(&service, origin.clone(), remote)
             .await
             .unwrap();
         assert_eq!(read.header(), &headers[1]);
@@ -298,9 +290,9 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
         ),
         "a cached section cannot bypass current Use admission"
     );
-    for selector in selectors {
+    {
         assert!(matches!(
-            SessionReads::acquire(&service, origin.clone(), selector).await,
+            SessionReads::acquire(&service, origin.clone(), remote).await,
             Err(SessionError::Api(ApiError::Unauthorized))
         ));
     }

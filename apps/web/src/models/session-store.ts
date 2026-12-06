@@ -73,7 +73,6 @@ function emptyWorkspacePlugins(workspace?: WorkspaceItem) {
 
 export interface SessionSummaryItem {
   sessionId: string;
-  headerKey?: string;
   title: string | null;
   draftKind?: DraftKind;
   cwd: string;
@@ -294,7 +293,7 @@ export interface WorkbenchModelState {
   canArchive: boolean;
   activeSessionId: string | null;
   activeSummary?: ConversationLabel;
-  activeHeaderKey: string | null;
+  historyLoaded: boolean;
   activeSessionRunning: boolean;
   viewMode: "chat" | "trajectory";
   sandboxMode: SandboxMode;
@@ -325,13 +324,13 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/50";
-export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
-export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
-export const FILES_API = "rsi-session-files/8";
+export const SESSION_API = "rsi-session-api/51";
+export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
+export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
+export const FILES_API = "rsi-session-files/9";
 
 export function completeWorkspacePaths(
-  mux: MuxClient, target: {session_id: string; header_key: string}, query: string, signal?: AbortSignal,
+  mux: MuxClient, target: string, query: string, signal?: AbortSignal,
 ) {
   return mux.call<{body: {items: {path: string; display_path: string; kind: "file" | "directory"}[]; incomplete: boolean}}>(
     `/api/v2/${FILES_API}/files/complete-reference/1/read`, {target, input:{query}}, signal);
@@ -617,7 +616,6 @@ function isSafeExportFilename(filename: string): boolean {
 
 interface ActiveTerminalBinding {
   sessionId: string;
-  headerKey: string;
   stopObserving?: () => void;
   key: string;
   terminalId: string;
@@ -675,7 +673,7 @@ export class WorkbenchController {
     recentError: null,
     canArchive: false,
     activeSessionId: null,
-    activeHeaderKey: null,
+    historyLoaded: false,
     activeSessionRunning: false,
     viewMode: "chat",
     sandboxMode: "",
@@ -749,10 +747,10 @@ export class WorkbenchController {
         this.#wasDisconnected = true;
         this.#stopWorkspacePlugins();
       } else if (!prevConnected) {
-        const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+        const { activeSessionId } = this.store.getSnapshot();
         this.#watchWorkspacePlugins();
         if (this.#wasDisconnected && activeSessionId) {
-          void this.#attachSession(activeSessionId, activeHeaderKey);
+          void this.#attachSession(activeSessionId);
           if (this.#terminal?.sessionId === activeSessionId) this.#observeTerminal(this.#terminal);
         }
         this.#wasDisconnected = false;
@@ -801,17 +799,15 @@ export class WorkbenchController {
 
   async refreshSessionSurfaces(
     sessionIdOverride?: string,
-    headerKeyOverride?: string | null,
     expectedSeq = this.#selectionSeq,
   ): Promise<void> {
     const snap = this.store.getSnapshot();
     const sessionId = sessionIdOverride ?? snap.activeSessionId;
-    const headerKey = headerKeyOverride ?? snap.activeHeaderKey;
-    if (!sessionId || !headerKey) return;
+    if (!sessionId) return;
     try {
       const res = await this.mux.call<SessionSurfacesSnapshotWire>(
         `/api/v2/${SESSION_SURFACES_API}/session-surfaces/get/1/read`,
-        { session_id: sessionId, header_key: headerKey },
+        { session_id: sessionId },
       );
       if (expectedSeq !== this.#selectionSeq) return;
       const unwrapped = ((res as unknown as { body?: SessionSurfacesSnapshotWire })?.body ?? res) as SessionSurfacesSnapshotWire;
@@ -827,8 +823,8 @@ export class WorkbenchController {
     path: string,
     expectedWorkspaceId?: string,
   ): Promise<{ path: string; text: string; truncated: boolean }> {
-    const { activeSessionId, activeHeaderKey, activeWorkspaceId } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) {
+    const { activeSessionId, activeWorkspaceId } = this.store.getSnapshot();
+    if (!activeSessionId) {
       throw new Error("no_active_session");
     }
     if (expectedWorkspaceId && activeWorkspaceId && expectedWorkspaceId !== activeWorkspaceId) {
@@ -839,7 +835,6 @@ export class WorkbenchController {
       `/api/v2/${SESSION_SURFACES_API}/session-surfaces/read-workspace-text/1/read`,
       {
         session_id: activeSessionId,
-        header_key: activeHeaderKey,
         path,
         ...(effectiveWorkspaceId && /^[0-9a-f]{64}$/.test(effectiveWorkspaceId)
           ? { expected_workspace_id: effectiveWorkspaceId }
@@ -986,8 +981,8 @@ export class WorkbenchController {
         .replace(/\.+$/, "")
         .slice(0, 64) ||
         "surface");
-    const { activeSessionId, activeHeaderKey, activeWorkspaceId } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) {
+    const { activeSessionId, activeWorkspaceId } = this.store.getSnapshot();
+    if (!activeSessionId) {
       this.store.setState(s => ({
         ...s,
         lastError: "Select an active Session before saving a surface to .rsi/plugins/.",
@@ -999,8 +994,7 @@ export class WorkbenchController {
         `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/graduate/1/mutation`,
         {
           session_id: activeSessionId,
-          header_key: activeHeaderKey,
-          surface_id: surfaceId,
+            surface_id: surfaceId,
           expected_revision: expectedRevision,
           plugin_id: normalizedId,
           overwrite,
@@ -1138,7 +1132,7 @@ export class WorkbenchController {
     );
     if (matching) {
       this.store.setState(s => ({ ...s, ...workspace }));
-      void this.selectSession(matching.sessionId, matching.headerKey ?? null);
+      void this.selectSession(matching.sessionId);
     } else {
       this.#selectionSeq += 1;
       this.#disposeSessionStreams();
@@ -1157,7 +1151,7 @@ export class WorkbenchController {
         terminalOutput: "",
         draft,
         lastError: draft.error,
-        activeHeaderKey: null,
+        historyLoaded: false,
         activeSessionRunning: false,
         sessionModelSelection: null,
         sessionModelUnavailableReason: null,
@@ -1359,14 +1353,14 @@ export class WorkbenchController {
   }
 
   async forkLatestTurn(): Promise<string | null> {
-    const {activeSessionId, activeHeaderKey, earlierHistoryBefore} = this.store.getSnapshot();
+    const {activeSessionId, earlierHistoryBefore} = this.store.getSnapshot();
     const selection = this.#selectionSeq;
     try {
       if (activeSessionId) {
         // A long running turn can fill the entire visible tail.
         let before = typeof earlierHistoryBefore === "number" ? earlierHistoryBefore : null;
         while (!this.#lastTerminalTurn && before !== null) {
-          const page = await this.#readHistoryPage(activeSessionId, activeHeaderKey, before);
+          const page = await this.#readHistoryPage(activeSessionId, before);
           if (selection !== this.#selectionSeq) return null;
           for (let i = page.facts.length - 1; !this.#lastTerminalTurn && i >= 0; i--) {
             const record = page.facts[i]!;
@@ -1380,18 +1374,6 @@ export class WorkbenchController {
       throw Error(t("fork.unavailable"));
     } catch (error) {
       if (selection === this.#selectionSeq) this.store.setState(s => ({...s, lastError:sessionErrorMessage(error)}));
-      return null;
-    }
-  }
-
-  async resolveHeaderKey(sessionId: string): Promise<string | null> {
-    try {
-      const { jsonBytes } = await this.mux.callRaw(
-        `/api/v2/${SESSION_API}/session/attach/9/read`,
-        { session_id: sessionId },
-      );
-      return jsonBytes.byteLength ? await sha256Hex(jsonBytes) : null;
-    } catch {
       return null;
     }
   }
@@ -1423,20 +1405,20 @@ export class WorkbenchController {
     if (changed) this.#watchWorkspacePlugins();
   }
 
-  selectSession(selection: string | ConversationLabel, headerKey: string | null = null): Promise<void> {
+  selectSession(selection: string | ConversationLabel): Promise<void> {
     const state = this.store.getSnapshot();
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
-    if (sessionId === state.activeSessionId && (headerKey === null || headerKey === state.activeHeaderKey)
+    if (sessionId === state.activeSessionId
       && this.mux.connected && this.#stopObservation) {
       if (typeof selection !== "string" && selection !== state.activeSummary) {
         this.store.setState(s => ({...s, activeSummary:selection}));
       }
       return Promise.resolve();
     }
-    return this.#attachSession(selection, headerKey);
+    return this.#attachSession(selection);
   }
 
-  async #attachSession(selection: string | ConversationLabel, headerKey: string | null): Promise<void> {
+  async #attachSession(selection: string | ConversationLabel): Promise<void> {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
     this.#durableTurnRunning = false;
@@ -1457,7 +1439,7 @@ export class WorkbenchController {
     this.#syncWorkspaceForSession(sessionId);
     const draft = this.#selectComposer(`session:${sessionId}`);
     const opening = this.store.getSnapshot();
-    const bindingPending = sessionId === opening.activeSessionId && !opening.activeHeaderKey && !headerKey;
+    const bindingPending = sessionId === opening.activeSessionId && !opening.historyLoaded;
 
     this.store.setState(s => ({
       ...s,
@@ -1469,7 +1451,7 @@ export class WorkbenchController {
       draft,
       lastError: draft.error,
       activeSessionRunning: bindingPending && s.activeSessionRunning,
-      activeHeaderKey: headerKey,
+      historyLoaded: false,
       sessionModelSelection: null,
       sessionModelUnavailableReason: null,
       sessionCommandRevision: null,
@@ -1489,7 +1471,7 @@ export class WorkbenchController {
     const entries: ConversationEntry[] = [];
     let running = false;
     try {
-      page = await this.#readHistoryPage(sessionId, headerKey, null);
+      page = await this.#readHistoryPage(sessionId, null, !this.#attachedWorkspace);
       if (seq !== this.#selectionSeq) return;
       const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
       for (const fact of page.facts) {
@@ -1515,26 +1497,26 @@ export class WorkbenchController {
       }));
       return;
     }
-    const { resolvedHeaderKey, durableSeq } = page;
+    const { durableSeq } = page;
     if (page.coordinates) {
       this.#attachedWorkspace = page.coordinates;
       this.#syncWorkspaceForSession(sessionId);
     }
     this.#durableTurnRunning = running;
     this.store.setState(s => ({
-      ...s, activeHeaderKey: resolvedHeaderKey, entries, earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null), activeSessionRunning: running,
+      ...s, historyLoaded: true, entries, earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null), activeSessionRunning: running,
     }));
 
     if (page.hasInherited && page.before === null) void this.loadEarlierHistory();
-    void this.refreshSessionModelAndRevision(sessionId, resolvedHeaderKey, seq);
+    void this.refreshSessionModelAndRevision(sessionId, seq);
 
     if (this.mux.connected) {
-      const target = { session_id: sessionId, header_key: resolvedHeaderKey };
+      const target = sessionId;
       let readInteractionLists = false;
       const resumeWithLists = () => {
         if (seq !== this.#selectionSeq || !this.mux.connected) return;
         readInteractionLists = true;
-        void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
+        void this.refreshInteractions(sessionId, seq);
       };
       this.#stopInteractions = this.mux.subscribe<{
         body: {approvals: PendingApprovalItem[]; questions: PendingQuestionItem[]};
@@ -1602,7 +1584,7 @@ export class WorkbenchController {
               );
               if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
                   signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
-                void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
+                void this.refreshInteractions(sessionId, seq);
               }
               const { entry } = signals;
               if (entry || signals.sawTurnTerminal || signals.sawTurnAccepted) {
@@ -1630,9 +1612,9 @@ export class WorkbenchController {
                   };
                 });
                 if (entry?.historicalSurface || signals.sawTurnTerminal) {
-                  this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
+                  this.#ensureSurfacesSubscription(sessionId, seq);
                   if (!this.#stopSurfaces) {
-                    void this.refreshSessionSurfaces(sessionId, resolvedHeaderKey, seq);
+                    void this.refreshSessionSurfaces(sessionId, seq);
                   }
                 }
                 if (signals.sawTurnTerminal) {
@@ -1651,21 +1633,19 @@ export class WorkbenchController {
           },
         },
       );
-      this.#ensureSurfacesSubscription(sessionId, resolvedHeaderKey, seq);
+      this.#ensureSurfacesSubscription(sessionId, seq);
     } else {
-      void this.refreshInteractions(sessionId, resolvedHeaderKey, seq);
-      void this.refreshSessionSurfaces(sessionId, resolvedHeaderKey, seq);
+      void this.refreshInteractions(sessionId, seq);
+      void this.refreshSessionSurfaces(sessionId, seq);
     }
   }
 
   #ensureSurfacesSubscription(
     sessionId: string,
-    headerKey: string | null,
     seq: number,
   ): void {
     if (
       seq !== this.#selectionSeq ||
-      !headerKey ||
       !this.mux.connected ||
       this.#stopSurfaces
     ) {
@@ -1675,7 +1655,7 @@ export class WorkbenchController {
       SessionSurfacesSnapshotWire | { body: SessionSurfacesSnapshotWire }
     >(
       `/api/v2/${SESSION_SURFACES_API}/session-surfaces/observe/1/stream`,
-      { session_id: sessionId, header_key: headerKey },
+      { session_id: sessionId },
       {
         onItem: wrapper => {
           if (seq !== this.#selectionSeq) return;
@@ -1700,17 +1680,15 @@ export class WorkbenchController {
     );
   }
 
-  async #readHistoryPage(sessionId: string, headerKey: string | null, before: number | null) {
-    const target = headerKey ? { session_id: sessionId, header_key: headerKey } : sessionId;
+  async #readHistoryPage(sessionId: string, before: number | null, includeCoordinates = false) {
     type Reply = {
-      target: { session_id: string; header_key: string }; coordinates?: WorkspaceCoordinates; has_inherited?: boolean;
+      target: string; coordinates?: WorkspaceCoordinates; has_inherited?: boolean;
       body: { facts: Record<string, unknown>[]; durable_seq: number; has_more: boolean };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/history/9/read`, { target, input: { before, limit: 128, include_inherited: true } },
+      `/api/v2/${SESSION_API}/session/history/9/read`, { target:sessionId, input: { before, limit: 128, include_inherited: true, ...(includeCoordinates && {include_coordinates:true}) } },
     );
-    if (reply.target?.session_id !== sessionId ||
-        (headerKey ? reply.target.header_key !== headerKey : !/^[0-9a-f]{64}$/.test(reply.target.header_key))) {
+    if (reply.target !== sessionId) {
       throw new Error("Session history target mismatch");
     }
     const { facts, durable_seq, has_more } = reply.body;
@@ -1719,24 +1697,24 @@ export class WorkbenchController {
           (before !== null && Number(facts[0]!.seq) >= before)))) {
       throw new Error("Invalid session history page");
     }
-    return { resolvedHeaderKey: reply.target.header_key, coordinates: reply.coordinates, facts,
+    return { coordinates: reply.coordinates, facts,
       durableSeq: durable_seq, hasInherited: reply.has_inherited === true, before: has_more ? Number(facts[0]!.seq) : null };
   }
 
   async loadEarlierHistory(): Promise<void> {
-    const { activeSessionId, activeHeaderKey, earlierHistoryBefore, loadingEarlierHistory } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey || earlierHistoryBefore === null || loadingEarlierHistory) return;
+    const { activeSessionId, earlierHistoryBefore, loadingEarlierHistory } = this.store.getSnapshot();
+    if (!activeSessionId || earlierHistoryBefore === null || loadingEarlierHistory) return;
     const selection = this.#selectionSeq;
     this.store.setState(s => ({ ...s, loadingEarlierHistory: true }));
     try {
       if (typeof earlierHistoryBefore === "object") {
-        const target = {session_id:activeSessionId, header_key:activeHeaderKey};
+        const target = activeSessionId;
         const cursor = earlierHistoryBefore;
         type Page = {source:string | null; messages:InheritedMessage[]; earlier:InheritedCursor | null};
         const reply = await this.mux.call<{target:typeof target; body:Page}>(
           `/api/v2/${SESSION_API}/session/inherited-history/1/read`, {target, input:cursor});
         if (selection !== this.#selectionSeq) return;
-        if (reply.target?.session_id !== activeSessionId || reply.target.header_key !== activeHeaderKey) {
+        if (reply.target !== activeSessionId) {
           throw Error("Inherited history target mismatch");
         }
         const {source, messages, earlier} = reply.body;
@@ -1753,7 +1731,7 @@ export class WorkbenchController {
           earlierHistoryBefore:earlier, loadingEarlierHistory:false}));
         return;
       }
-      const page = await this.#readHistoryPage(activeSessionId, activeHeaderKey, earlierHistoryBefore);
+      const page = await this.#readHistoryPage(activeSessionId, earlierHistoryBefore);
       if (selection !== this.#selectionSeq) return;
       const older: ConversationEntry[] = [];
       const intents = new Map<string, { name: string; arguments: unknown }>();
@@ -1789,11 +1767,9 @@ export class WorkbenchController {
 
   async refreshInteractions(
     sessionId: string,
-    headerKey: string | null,
     expectedSeq = this.#selectionSeq,
   ): Promise<void> {
-    if (!headerKey) return;
-    const target = { session_id: sessionId, header_key: headerKey };
+    const target = sessionId;
     const read = ++this.#interactionRead;
     const load = async <T>(route: string): Promise<T[] | undefined> => {
       try {
@@ -1813,10 +1789,10 @@ export class WorkbenchController {
   }
 
   async answerApproval(item: PendingApprovalItem, approved: boolean): Promise<boolean> {
-    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) return false;
+    const { activeSessionId } = this.store.getSnapshot();
+    if (!activeSessionId) return false;
     const selection = this.#selectionSeq;
-    const target = { session_id: activeSessionId, header_key: activeHeaderKey };
+    const target = activeSessionId;
     try {
       const {body: accepted} = await this.mux.call<{body: boolean}>(`/api/v2/${SESSION_API}/session/answer-approval/1/mutation`, {
         target,
@@ -1843,14 +1819,14 @@ export class WorkbenchController {
   }
 
   async answerQuestion(questionId: string, answer: QuestionAnswer): Promise<boolean> {
-    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) return false;
+    const { activeSessionId } = this.store.getSnapshot();
+    if (!activeSessionId) return false;
     const selection = this.#selectionSeq;
     if (!answer.review && (!answer.answers.length || answer.answers.some(text => !text.trim()))) {
       this.store.setState(s => ({ ...s, lastError: t("question.incomplete") }));
       return false;
     }
-    const target = { session_id: activeSessionId, header_key: activeHeaderKey };
+    const target = activeSessionId;
     try {
       const {body: accepted} = await this.mux.call<{body: boolean}>(
         `/api/v2/${SESSION_API}/session/answer-question/2/mutation`, {
@@ -1909,7 +1885,7 @@ export class WorkbenchController {
     attachments: PublishedFileRef[],
   ): Promise<{ restoreText?: string }> {
     const draft = snap.draft;
-    let { activeSessionId, activeHeaderKey } = snap;
+    let { activeSessionId, historyLoaded } = snap;
     if (!activeSessionId) {
       draft.creating ??= this.createSession(snap.activeWorkspaceId ?? undefined, undefined, draft);
       activeSessionId = await draft.creating;
@@ -1919,7 +1895,7 @@ export class WorkbenchController {
         if (attachments.length) draft.media.setState(s => ({...s, files: [...attachments, ...s.files]}));
         return { restoreText: text };
       }
-      activeHeaderKey = current.activeHeaderKey;
+      historyLoaded = current.historyLoaded;
     }
     const selected = () => this.store.getSnapshot().activeSessionId === activeSessionId;
 
@@ -1980,19 +1956,8 @@ export class WorkbenchController {
       if (override && this.store.getSnapshot().turnModelOverride === override) {
         this.store.setState(s => ({ ...s, turnModelOverride: null }));
       }
-      if (!activeHeaderKey) {
-        await this.#attachSession(activeSessionId, null);
-      } else {
-        const updatedHeaderKey = snap.sessionCommandRevision?.kind === "durable"
-          ? activeHeaderKey
-          : await this.resolveHeaderKey(activeSessionId);
-        if (!selected()) return {};
-        if (updatedHeaderKey && updatedHeaderKey !== activeHeaderKey) {
-          await this.#attachSession(activeSessionId, updatedHeaderKey);
-        } else {
-          this.#ensureSurfacesSubscription(activeSessionId, activeHeaderKey, this.#selectionSeq);
-        }
-      }
+      if (!historyLoaded) await this.#attachSession(activeSessionId);
+      else this.#ensureSurfacesSubscription(activeSessionId, this.#selectionSeq);
       void this.refreshRecentSessions();
       return {};
     } catch (err) {
@@ -2004,7 +1969,7 @@ export class WorkbenchController {
         if (status?.body?.message_id === messageId && status.body.session_id === activeSessionId) {
           draft.retry = null;
           draft.error = null;
-          if (selected()) await this.#attachSession(activeSessionId, null);
+          if (selected()) await this.#attachSession(activeSessionId);
           return {};
         }
         draft.retry = {messageId, text, files:attachments};
@@ -2020,7 +1985,7 @@ export class WorkbenchController {
           ...s, activeSessionRunning: false,
           entries: s.entries.filter(e => e.id !== optimisticId), lastError: draft.error,
         }));
-        if (!activeHeaderKey && this.mux.connected) await this.#attachSession(activeSessionId, null);
+        if (!historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);
       }
       return { restoreText: text };
     }
@@ -2076,9 +2041,9 @@ export class WorkbenchController {
   }
 
   feedbackFor({ id, factSeq }: Pick<ConversationEntry, "id" | "factSeq">) {
-    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey || !factSeq) return null;
-    const target = { session_id: activeSessionId, header_key: activeHeaderKey };
+    const { activeSessionId } = this.store.getSnapshot();
+    if (!activeSessionId || !factSeq) return null;
+    const target = activeSessionId;
     const selection = this.#selectionSeq;
     const currentSession = () => this.#selectionSeq === selection
       && this.store.getSnapshot().activeSessionId === activeSessionId;
@@ -2114,9 +2079,9 @@ export class WorkbenchController {
   }
 
   async completeFileReference(query: string, signal?: AbortSignal): Promise<string[]> {
-    const { activeSessionId, activeHeaderKey, draft } = this.store.getSnapshot();
-    if (!activeSessionId || !activeHeaderKey) return [];
-    const target = { session_id: activeSessionId, header_key: activeHeaderKey };
+    const { activeSessionId, draft } = this.store.getSnapshot();
+    if (!activeSessionId) return [];
+    const target = activeSessionId;
     try {
       const { body } = await completeWorkspacePaths(this.mux, target, query, signal);
       return this.store.getSnapshot().draft === draft ? body.items.map(item => item.display_path) : [];
@@ -2198,24 +2163,18 @@ export class WorkbenchController {
   }
 
   async openTerminal(cols = 80, rows = 24): Promise<boolean> {
-    let { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+    let { activeSessionId } = this.store.getSnapshot();
     if (!activeSessionId) {
       activeSessionId = await this.createSession();
-      activeHeaderKey = this.store.getSnapshot().activeHeaderKey;
     }
     if (!activeSessionId) return false;
-    if (!activeHeaderKey) {
-      activeHeaderKey = await this.resolveHeaderKey(activeSessionId);
-    }
-    if (!activeHeaderKey) return false;
-
     if (this.#terminal && this.#terminal.sessionId === activeSessionId) {
       this.store.setState(s => ({ ...s, terminalOpen: true }));
       return true;
     }
 
     const key = `term_${randomHex(8)}`;
-    const target = { session_id: activeSessionId, header_key: activeHeaderKey };
+    const target = activeSessionId;
     try {
       const { body } = await this.mux.call<{
         body: {type: "attached"; value: {id: string; stream_epoch: number; terminal: {id: string; controller_epoch: number}}};
@@ -2242,7 +2201,6 @@ export class WorkbenchController {
       }
       const binding: ActiveTerminalBinding = {
         sessionId: activeSessionId,
-        headerKey: activeHeaderKey,
         key,
         terminalId: attached.terminal.id,
         attachmentId: attached.id,
@@ -2266,7 +2224,7 @@ export class WorkbenchController {
   }
 
   #observeTerminal(binding: ActiveTerminalBinding): void {
-    const target = { session_id: binding.sessionId, header_key: binding.headerKey };
+    const target = binding.sessionId;
     const decoder = new TextDecoder("utf-8", {fatal:true});
     type Page = {
       target: typeof target;
@@ -2285,7 +2243,7 @@ export class WorkbenchController {
         onItem: (page, _json, bytes) => {
           if (this.#terminal !== binding) return;
           const output = page.body;
-          if (page.target.session_id !== binding.sessionId || page.target.header_key !== binding.headerKey ||
+          if (page.target !== binding.sessionId ||
               output.terminal.id !== binding.terminalId || output.attachment !== binding.attachmentId ||
               !Number.isSafeInteger(output.next_cursor) || !Number.isSafeInteger(output.stream_epoch) ||
               (output.reset ? output.stream_epoch <= binding.streamEpoch || output.cursor !== 0 :
@@ -2319,7 +2277,7 @@ export class WorkbenchController {
     }
     const binding = this.#terminal;
     if (!binding) return;
-    const target = { session_id: binding.sessionId, header_key: binding.headerKey };
+    const target = binding.sessionId;
     const bytes = Array.from(utf8Encoder.encode(commandLine.replace(/\r?\n$|\r$/, "") + "\r"));
     const seq = binding.sequence++;
 
@@ -2351,10 +2309,10 @@ export class WorkbenchController {
     binding?.stopObserving?.();
     this.#terminal = null;
     this.store.setState(s => ({ ...s, terminalOpen: false }));
-    if (binding) await this.#closeTerminalKey({session_id:binding.sessionId, header_key:binding.headerKey}, binding.key);
+    if (binding) await this.#closeTerminalKey(binding.sessionId, binding.key);
   }
 
-  async #closeTerminalKey(target: {session_id: string; header_key: string}, key: string): Promise<void> {
+  async #closeTerminalKey(target: string, key: string): Promise<void> {
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/terminal/3/mutation`, {
         target, input: {type:"close_key", key},
@@ -2366,13 +2324,11 @@ export class WorkbenchController {
 
   async refreshSessionModelAndRevision(
     sessionId: string,
-    headerKey: string | null,
     expectedSeq = this.#selectionSeq,
   ): Promise<boolean> {
-    if (!headerKey) return false;
     const catalog = this.setup.store.getSnapshot().configuredModels;
     const edit = this.#modelEdit;
-    const target = { session_id: sessionId, header_key: headerKey };
+    const target = sessionId;
     try {
       const { body } = await this.mux.call<{ body: {
         revision: CommandRevisionWire;
@@ -2425,17 +2381,7 @@ export class WorkbenchController {
       return ok;
     }
 
-    const headerKey = snap.activeHeaderKey ?? (await this.resolveHeaderKey(activeSessionId));
-    if (!current()) return false;
-    if (!headerKey) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: "Unable to resolve active Session header key before selecting model.",
-      }));
-      return false;
-    }
-
-    const target = { session_id: activeSessionId, header_key: headerKey };
+    const target = activeSessionId;
     let request = this.#modelRequests.get(activeSessionId);
     if (
       !request ||
@@ -2445,7 +2391,7 @@ export class WorkbenchController {
     ) {
       let expected = snap.sessionCommandRevision;
       if (!expected) {
-        await this.refreshSessionModelAndRevision(activeSessionId, headerKey, scope);
+        await this.refreshSessionModelAndRevision(activeSessionId, scope);
         if (!current()) return false;
         expected = this.store.getSnapshot().sessionCommandRevision;
       }
@@ -2474,7 +2420,7 @@ export class WorkbenchController {
       } else {
         if (this.#modelRequests.get(activeSessionId) === request) this.#modelRequests.delete(activeSessionId);
         if (current() && err instanceof MuxCallError && err.kind === "domain") {
-          await this.refreshSessionModelAndRevision(activeSessionId, headerKey, scope);
+          await this.refreshSessionModelAndRevision(activeSessionId, scope);
         }
       }
       if (!confirmed) {
@@ -2487,7 +2433,7 @@ export class WorkbenchController {
       if (snap.turnModelOverride && this.store.getSnapshot().turnModelOverride === snap.turnModelOverride) {
         this.setTurnModelOverride(null);
       }
-      const refreshed = await this.refreshSessionModelAndRevision(activeSessionId, headerKey, scope);
+      const refreshed = await this.refreshSessionModelAndRevision(activeSessionId, scope);
       if (!refreshed && current()) {
         this.store.setState(s => ({ ...s, sessionModelSelection: selection, sessionModelUnavailableReason: null }));
       }
@@ -2502,7 +2448,7 @@ export class WorkbenchController {
       triggerDownload?: (blob: Blob, filename: string) => void;
     },
   ): Promise<ExportResult | null> {
-    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+    const { activeSessionId } = this.store.getSnapshot();
     if (!activeSessionId) return null;
     const bridge = this.#bridge;
     let acquiredToken: string | null = null;
@@ -2513,12 +2459,10 @@ export class WorkbenchController {
         writable = await options.openWritable(`${activeSessionId}.${format === "json" ? "json" : "md"}`);
         if (!writable) return null;
       }
-      const headerKey = activeHeaderKey ?? (await this.resolveHeaderKey(activeSessionId));
-      if (!headerKey) throw new Error("Export source is unavailable");
       if (!this.mux.connected) await this.mux.connect();
-      const target = { session_id: activeSessionId, header_key: headerKey };
+      const target = activeSessionId;
       function checkSource(event: Record<string, unknown>) {
-        if (event.session_id !== activeSessionId || event.header_sha256 !== headerKey) {
+        if (event.session_id !== activeSessionId) {
           throw new Error("Export source does not match request");
         }
       }

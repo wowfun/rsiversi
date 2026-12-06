@@ -98,16 +98,18 @@ pub struct FilesBinding {
     workspace: PathBuf,
 }
 impl FilesBinding {
-    /// Bind an authorized caller and immutable subject revision to a native root.
+    /// Bind an authorized subject to its native root. An empty revision selects an unversioned subject.
     pub fn new(
         caller: FilesCaller,
         subject: &str,
         revision: &str,
         workspace: PathBuf,
     ) -> Result<Self> {
-        if [subject, revision].iter().any(|value| {
-            value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
-        }) || !rsi_workspace_path::is_normalized_absolute_path(&workspace)
+        if subject.is_empty()
+            || [subject, revision]
+                .iter()
+                .any(|value| value.len() > 256 || value.chars().any(char::is_control))
+            || !rsi_workspace_path::is_normalized_absolute_path(&workspace)
         {
             return Err(FilesError::Invalid);
         }
@@ -480,6 +482,10 @@ mod tests {
         let caller = FilesCaller::default();
         assert_eq!(caller, caller.clone());
         assert_ne!(caller, FilesCaller::default());
+        let unversioned = FilesBinding::new(caller.clone(), "session", "", "/".into()).unwrap();
+        let versioned = FilesBinding::new(caller.clone(), "session", "1", "/".into()).unwrap();
+        assert_ne!(unversioned, versioned);
+        assert!(FilesBinding::new(caller.clone(), "", "", "/".into()).is_err());
         assert!(FilesBinding::new(caller.clone(), "session", "header", "relative".into()).is_err());
         assert!(FilesBinding::new(caller, &"s".repeat(257), "header", "/".into()).is_err());
     }

@@ -22,7 +22,7 @@ ASCII letters, digits, dot, dash, underscore or relative `/` subpaths and cannot
 begin with dot. At most 4,096 files, 128 bytes per name and 64 MiB of aggregate
 retained file capacity are admitted. When `rsi-build.json` is absent, top-level
 bundle files are discovered directly from the directory and `desktop_bridge` is
-parsed from `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/8">` in
+parsed from `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/9">` in
 `index.html`. The surrounding HTML may contain any valid UTF-8 text. A missing
 descriptor fails pre-window Desktop admission. The root document must be `index.html`
 and is also served at `/`.

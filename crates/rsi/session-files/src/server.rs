@@ -33,7 +33,7 @@ impl Services {
     pub(super) async fn access(
         &self,
         origin: &CallOrigin,
-        target: &rsi_session_protocol::SessionTarget,
+        target: &rsi_session_protocol::SessionId,
     ) -> Result<
         (
             rsi_session_protocol::SessionReadLease,
@@ -42,10 +42,9 @@ impl Services {
         ),
         SessionFilesError,
     > {
-        target.validate().map_err(session_error)?;
         let lease = self
             .reads
-            .acquire(origin.clone(), target.into())
+            .acquire(origin.clone(), target)
             .await
             .map_err(session_error)?;
         let execution = self
@@ -53,8 +52,8 @@ impl Services {
             .lease(origin.clone(), lease.header().coordinates().location())?;
         let binding = FilesBinding::new(
             self.caller.clone(),
-            target.session_id.as_str(),
-            &target.header_key,
+            target.as_str(),
+            "",
             lease.header().canonical_cwd().into(),
         )?;
         Ok((lease, execution, binding))
@@ -88,13 +87,7 @@ fn release(owners: Arc<FileOwners>) -> Arc<dyn ApiHandler> {
             {
                 return Err(ApiError::Unauthorized);
             }
-            let result = request
-                .target
-                .validate()
-                .map_err(|_| FilesError::Invalid)
-                .and_then(|()| {
-                    owners.release(&context.origin, &request.target, &request.input.token)
-                });
+            let result = owners.release(&context.origin, &request.target, &request.input.token);
             Ok(result.map(|()| Reply { request, body: () }))
         }
     })

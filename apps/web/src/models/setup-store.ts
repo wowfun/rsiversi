@@ -2,7 +2,7 @@ import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
 
-export const CONFIG_API = "rsi-configuration-api/6";
+export const CONFIG_API = "rsi-configuration-api/7";
 export const MODELS_API = "rsi-ai-models-api/3";
 export const SETTINGS_API = "rsi-settings-api/4";
 

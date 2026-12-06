@@ -4,7 +4,7 @@ use rsi_session_protocol::export::{ExportEvent, ExportOptions};
 fn start() -> Value {
     serde_json::to_value(ExportEvent::Start {
         session_id: header().session_id().clone(),
-        header_sha256: header().fingerprint().unwrap(),
+
         through_seq: "0".into(),
         options: ExportOptions::default(),
         filename: "session.md".into(),
@@ -16,7 +16,6 @@ async fn export_rejects_wrong_binding_offsets_lengths_and_truncation() {
     let (remote, _, handle) = fixture().await;
     for (field, value) in [
         ("session_id", json!("foreign")),
-        ("header_sha256", json!("a".repeat(64))),
         ("options", json!({"format":"json","include":["messages"]})),
     ] {
         let mut value_start = start();

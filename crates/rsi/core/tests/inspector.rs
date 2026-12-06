@@ -260,10 +260,7 @@ async fn assert_preset_and_resident_views(
         .unwrap(),
     )
     .unwrap();
-    let target = rsi_session_protocol::SessionTarget {
-        session_id: header.session_id().clone(),
-        header_key: header.fingerprint().unwrap(),
-    };
+    let target = header.session_id().clone();
     let turns = host
         .lookup_local::<rsi_agent_turn_protocol::TurnServiceContract>()
         .unwrap();
@@ -312,10 +309,7 @@ async fn assert_preset_and_resident_views(
         assert!(!bytes.contains("do-not-serialize-agent-config"));
         assert!(!bytes.contains(root.to_str().unwrap()));
     }
-    let wrong = rsi_session_protocol::SessionTarget {
-        header_key: "f".repeat(64),
-        ..target
-    };
+    let wrong = SessionId::new("absent-session").unwrap();
     assert!(
         client
             .plugins(PluginStatusRequest {

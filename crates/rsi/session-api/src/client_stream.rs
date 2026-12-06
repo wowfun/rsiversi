@@ -1,9 +1,9 @@
 use crate::{
     client::{self, BoundSession, Handle},
-    wire::{self, Failure, HandleReply, HandleRequest, Operation, Target},
+    wire::{self, Failure, HandleReply, HandleRequest, Operation},
 };
 use futures_util::StreamExt as _;
-use rsi_agent_session_protocol::{AgentControlRecord, SessionFact};
+use rsi_agent_session_protocol::{AgentControlRecord, SessionFact, SessionId};
 use rsi_agent_turn_protocol::{ObservationCursor, SessionObservation, TurnError};
 use rsi_api_protocol::{ApiError, ApiMessage, ApiOutput, ApiStream};
 use rsi_session_protocol::SessionObservationStream;
@@ -17,7 +17,7 @@ pub(super) async fn open<I: Serialize + Sync>(
     input: I,
 ) -> rsi_session_protocol::Result<(Arc<BoundSession>, ApiStream)> {
     let spec = operation.spec();
-    let session = handle.bound();
+    let session = handle.session.clone();
     let request = HandleRequest {
         target: &session.target,
         input,
@@ -44,7 +44,7 @@ pub(super) fn stream_error(operation: Operation, error: ApiError) -> SessionErro
     }
 }
 fn decode<T: DeserializeOwned>(
-    target: &Target,
+    target: &SessionId,
     operation: Operation,
     message: &ApiMessage,
 ) -> rsi_session_protocol::Result<T> {
@@ -230,12 +230,11 @@ pub(super) async fn projections(
 }
 pub(super) fn retain_projection(
     reservation: rsi_session_protocol::ProjectionCollection,
-    target: &Target,
+    target: &SessionId,
     cursor: &mut Option<rsi_agent_session_protocol::ProjectionCursor>,
     snapshot: rsi_agent_session_protocol::SessionProjectionSnapshot,
 ) -> rsi_session_protocol::Result<rsi_session_protocol::ProjectionSnapshot> {
-    if snapshot.session_id() != &target.session_id
-        || snapshot.header_sha256() != target.header_key
+    if snapshot.session_id() != target
         || cursor.is_some_and(|previous| !snapshot.cursor().can_follow(previous))
     {
         return Err(client::malformed(Operation::Projections));
@@ -348,7 +347,7 @@ impl Interactions {
         handle: &BoundSession,
         verified: &mut BTreeSet<String>,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::InteractionSnapshot> {
-        client::validate_questions(&self.questions, &handle.target.session_id)?;
+        client::validate_questions(&self.questions, &handle.target)?;
         let retained = handle
             .state
             .interactions
@@ -361,7 +360,7 @@ pub(super) async fn interactions(
     handle: &Handle,
 ) -> rsi_session_protocol::Result<InteractionStream> {
     let (session, mut source) = open(handle, Operation::Interactions, ()).await?;
-    let mut verified = BTreeSet::from([session.target.session_id.to_string()]);
+    let mut verified = BTreeSet::from([session.target.to_string()]);
     Ok(Box::pin(async_stream::try_stream! {
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(Operation::Interactions, error))?;
@@ -385,7 +384,7 @@ pub(super) async fn export(
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(operation, error))?;
             let event: ExportEvent = decode(&session.target, operation, &message)?;
-            verifier.accept(&event, Some((&session.target.session_id, &session.target.header_key, &options)))?;
+            verifier.accept(&event, Some((&session.target, &options)))?;
             drop(message);
             yield event;
         }
@@ -424,11 +423,11 @@ impl Models {
     pub(super) fn page(
         &mut self,
         state: &client::State,
-        target: &Target,
+        target: &SessionId,
         page: rsi_agent_turn_protocol::ModelLivePage,
         bytes: &[u8],
     ) -> rsi_session_protocol::Result<Option<rsi_agent_turn_protocol::ObservedModel>> {
-        if page.session_id != target.session_id {
+        if &page.session_id != target {
             Err(client::malformed(Operation::ModelObserve))?;
         }
         if page.index == 0 {

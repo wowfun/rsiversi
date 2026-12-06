@@ -7,7 +7,7 @@ use rsi_api_protocol::{ApiClient, ApiError, call_json};
 use rsi_files_protocol::{
     DirectoryPage, FileKind, FilePage, FileToken, FilesError, OpenedFile, RelativePath,
 };
-use rsi_session_protocol::SessionTarget;
+use rsi_session_protocol::SessionId;
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
 
@@ -27,10 +27,9 @@ impl SessionFilesClient {
     >(
         &self,
         operation: FilesOperation,
-        target: SessionTarget,
+        target: SessionId,
         input: &I,
     ) -> Result<O> {
-        target.validate().map_err(|_| FilesError::Invalid)?;
         input.validate()?;
         let request = Request { target, input };
         let reply =
@@ -49,7 +48,7 @@ fn malformed() -> SessionFilesError {
 impl SessionFiles for SessionFilesClient {
     async fn display(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         file: crate::DisplayFile,
     ) -> Result<crate::DisplayBody> {
         use rsi_api_protocol::ApiOutput;
@@ -110,7 +109,7 @@ impl SessionFiles for SessionFilesClient {
     }
     async fn open(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         path: RelativePath,
         kind: FileKind,
     ) -> Result<OpenedFile> {
@@ -122,7 +121,7 @@ impl SessionFiles for SessionFilesClient {
     }
     async fn read(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         file: OpenedFile,
         offset: u64,
         maximum: usize,
@@ -139,7 +138,7 @@ impl SessionFiles for SessionFilesClient {
     }
     async fn list(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         file: OpenedFile,
         offset: usize,
         maximum: usize,
@@ -154,13 +153,13 @@ impl SessionFiles for SessionFilesClient {
             .map_err(|_| malformed())?;
         Ok(page)
     }
-    async fn release(&self, target: SessionTarget, token: FileToken) -> Result<()> {
+    async fn release(&self, target: SessionId, token: FileToken) -> Result<()> {
         self.call(FilesOperation::Release, target, &wire::Release { token })
             .await
     }
     async fn tree(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         options: crate::TreeOptions,
     ) -> Result<crate::TreePage> {
         let page: crate::TreePage = self.call(FilesOperation::Tree, target, &options).await?;
@@ -169,7 +168,7 @@ impl SessionFiles for SessionFilesClient {
     }
     async fn search(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         options: crate::SearchOptions,
     ) -> Result<crate::SearchPage> {
         let page: crate::SearchPage = self.call(FilesOperation::Search, target, &options).await?;
@@ -178,7 +177,7 @@ impl SessionFiles for SessionFilesClient {
     }
     async fn complete_reference(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         query: String,
     ) -> Result<crate::ReferenceCompletionPage> {
         let page: crate::ReferenceCompletionPage = self

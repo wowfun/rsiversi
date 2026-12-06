@@ -45,7 +45,7 @@ prefixes or protocol coupling:
   Desktop bridge payloads to `16 MiB`, and admit `oneOf` / `anyOf` combinators in
   `ToolOutputDeclaration`.
 - **Revision-fenced Web setup and verified export**: Add `SetupController` and
-  `settings-view.ts` in `apps/web` over `rsi-configuration-api/6`, `rsi-ai-models-api/3`,
+  `settings-view.ts` in `apps/web` over [the Configuration API](../../../../crates/rsi/configuration-api/README.md), `rsi-ai-models-api/3`,
   and `rsi-settings-api/4` with synchronous secret input wiping, online `/models`
   discovery (`deepseek-flash` / `deepseek-v4-pro` `1M` capacities and default
   `/responses` wire selection), pre-admission `ApiError::EpochStale` (`409`) retry

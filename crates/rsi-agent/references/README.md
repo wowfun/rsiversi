@@ -42,7 +42,8 @@ lease held through submission or queue replacement. Cancelled attempts may relea
 that lease; canonical commit still rejects missing or deleting CAS objects in its
 writer transaction. Explicit reads select a
 recorded reference in the current Session or its actual inherited direct-parent
-interval; they accept no arbitrary digest. Human draft previews use the same
+interval. The Fact owner's Header binds the recorded descriptor. An inherited
+read also matches that Header to the child's frozen parent digest. Human draft previews use the same
 envelope verification with the actual original target Header.
 
 Fresh capture returns a private, immutable validated-envelope type before encoding

@@ -382,9 +382,6 @@ impl Browser {
             return Err(UiError::Invalid("Invalid preview window".into()));
         }
         let work = async {
-            if self.target().await? != preview.opened.target {
-                return Err(UiError::Retired);
-            }
             if let Some(data) = &source.data {
                 // Validate current authorization and captured file version before serving derived bytes.
                 self.files

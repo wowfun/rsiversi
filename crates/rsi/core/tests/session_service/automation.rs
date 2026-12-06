@@ -540,14 +540,11 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
             .await,
         Err(rsi_api_protocol::ApiError::Unauthorized)
     ));
-    let target = rsi_session_protocol::SessionTarget {
-        session_id: session.clone(),
-        header_key: header.fingerprint().unwrap(),
-    };
+    let target = session.clone();
     let read_lease = host
         .lookup_local::<rsi_session_protocol::SessionReadContract>()
         .unwrap()
-        .acquire(origin("viewer"), (&target).into())
+        .acquire(origin("viewer"), &target)
         .await
         .unwrap();
     let mut exported = viewer

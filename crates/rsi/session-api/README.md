@@ -6,7 +6,7 @@ chosen Header so the client can address the actual Session in its next request.
 
 `surface-observe` follows one attached conversation.
 One read subscription carries tagged Session updates under the authenticated
-target and immutable Header. A draft receives projections and Goal state. A
+Session ID. A draft receives projections and Goal state. A
 durable reader also supplies its Fact/control cursors and receives history,
 interactions and incremental model pages. Each source keeps the bounds and
 validation of its individual read. Cancelling the surface releases every source.
@@ -94,10 +94,10 @@ observation capacity before accumulating a snapshot; delivered clones retain tha
 capacity. The decoder retains a charged clone of the last snapshot while waiting
 for its next delta. No live page advances the durable Fact/control cursor.
 
-`session/export` v1 is an authenticated Subscription Read bound to the attached
-Session/Header. Requests fit 8 KiB; each JSON stream item fits 512 KiB, including
+`session/export` v2 is an authenticated Subscription Read bound to the attached
+Session ID. Requests fit 8 KiB; each JSON stream item fits 512 KiB, including
 worst-case escaping of a 64 KiB chunk. Clients check start identity, options,
-offsets, terminal byte count and digest and reject EOF without completion.
+offsets and terminal byte count. EOF before completion fails the export.
 The [export owner](../session-export/README.md) defines content and source cuts.
 
 The closed `setup_required` domain failure preserves `SessionError::SetupRequired`
@@ -120,17 +120,13 @@ the batch's Command provenance, first-Step delivery, identity and ordering.
 read-summary v1. Create admits an optional fork selection before an accepted Turn
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
-`history` v9 accepts a Session ID for the latest page, returning the admitted
-Session target, workspace coordinates and page in one read. A cursor requires
-the exact target. Reads with an exact target return the bound page and reject a
-changed Header. A workbench read can request an inheritance hint at the beginning
+`history` v9 accepts a Session ID and optional cursor. The caller can request workspace coordinates alongside the page. A workbench read can request an inheritance hint at the beginning
 of local history. The child-targeted `inherited-history` operation returns a
 bounded page of display messages and its earlier cursor. Each cursor addresses
 an interval selected by the child Header. Both forms use the caller's Session
 authority.
-Submit v8, message-status v4 and cancel v5 accept a Session ID or an exact Header target.
-They use the caller's scoped Session service and echo the supplied address.
-An exact address additionally fences a changed Header. Read-message is v7;
+Submit v8, message-status v4 and cancel v5 address the Session by ID.
+They use the caller's scoped Session service and echo that ID. Read-message is v7;
 discard-draft-inputs is v2 and mutate-queue is v3.
 Direct submitted messages and their consumed Facts retain optional original
 application attribution under the Session protocol contract. Interactions, questions
@@ -147,8 +143,10 @@ Reference-capture, reference-preview and reference-read are authenticated finite
 Data/Read v1 operations. Capture binds a durable source to the target's actual
 Header. Preview accepts that immutable draft descriptor; recorded reads accept
 only exact Session/Fact/content-index coordinates in the current or inherited
-direct-parent interval. Clients validate target and source binding, request echo,
-preview bytes, page offsets and progress. Requests and responses fit their
+direct-parent interval. The service verifies the stored reference against the Header
+that owns the Fact. Clients correlate its Session, request echo, preview bytes, page
+offsets and progress. For inherited reads they also check the parent's Header
+digest from the child's history origin. Requests and responses fit their
 explicit 8/64 KiB input and 64/512 KiB output ceilings. Capture may leave an
 unsubmitted immutable CAS object after cancellation under retain-all ownership.
 The authenticated Session service is the authority for CAS contents. Page checks
@@ -166,7 +164,7 @@ publishes only the application-facing Session capability.
 dispatch/origin pair to one Session. It advertises only attach and handle
 operations, never creation or deployment-wide recent listings. It validates the
 closed Session target envelope before dispatch and rejects another Session ID;
-the ordinary handlers validate exact Header targets and admit each domain
+the ordinary handlers resolve the current Session and admit each domain
 input. Local construction reuses the registry's input pools and invocation
 ownership. It never derives caller origin from JSON or a presentation identity.
 The grant preserves that handle's domain authority: approval answers may name
@@ -180,24 +178,20 @@ Preview and recorded reads retain their exact target and inherited-input checks.
 `SessionClient::attach_target` consumes this smaller catalog and returns only the
 attached handle. Exporters retain normal domain receipts and never replay a call.
 
-Each attached handle carries an atomic Header and fingerprint binding. Handle
-operations and stream items carry that fingerprint and exact Session identity;
-operations reject a different Header under a reused Session identity. This
-fingerprint identifies canonical Header content, not a recoverable draft pin;
-the live draft lease remains the domain's idempotency boundary.
+Handle operations, replies and stream items carry the Session ID. The scoped
+service resolves the current Session for each call. Two windows can share a
+draft and submit to its current preset after either window changes the preset.
+The live draft lease owns idempotency and the draft owner compares revisions
+on edits to settings.
 Transport EndpointId/HostEpoch checks independently fence the deployment generation.
 Draft preset selection validates the returned Header as exactly the previous Header with
 the selected preset, validates the successor draft revision, and replaces that
-handle's binding atomically. `preset-view` reads the active preset and its editable
+handle's cached view atomically. `preset-view` reads the active preset and its editable
 revision. After publication, `select-published-preset` compares the control
-revision under owner authority and returns the committed sequence. The original
-Header fingerprint continues to identify the same Session and its queued inputs.
-Finite calls and subscriptions share the current immutable Header and target.
-Reply validation, stream frames and follow-up inspection of approval owners
-use the binding captured when the request was issued. The Session identity and
-Header fingerprint suffice for these checks even if the draft preset changes
-while the request is in flight. A stale selection response cannot overwrite a
-newer binding. Another handle refreshes through attach after a remote switch. Creation replies
+revision under owner authority and returns the committed sequence. Reply and
+stream correlation use the requested Session ID. Inspection of approval owners
+uses the current Agent tree. A stale selection response cannot overwrite a
+newer view. Creation replies
 echo the original creation input alongside the current draft snapshot, so a retry
 after selection can return the actual draft without changing its creation identity.
 All DTOs are closed; receipts, history, recent pages, inspections, observation
@@ -235,8 +229,7 @@ its action. It is an owned Data mutation carrying the immutable Goal request and
 expected command revision. It reserves the command materialization ceiling and
 returns a verified canonical command receipt plus a separate small live snapshot.
 `goal-status` is a Control read and `goal-observe` is a disposable Subscription;
-neither arms a controller. All three are version 1, bind the exact Session/Header,
-and limit live diagnostics to 4 KiB. A malformed control reply preserves the
+neither arms a controller. These calls use the Session ID and limit live diagnostics to 4 KiB. A malformed control reply preserves the
 original request as `CommandOutcomeUnknown`. Disconnect never retries or cancels
 an owned Goal. Durable Goal values use the existing projection subscription.
 
@@ -244,7 +237,7 @@ an owned Goal. Durable Goal values use the existing projection subscription.
 carry the producer's bounded UTF-8 display text. Its capture
 and page bounds follow the [shared Jobs contract](../session-protocol/README.md),
 with a separate bounded transport envelope.
-Both sides validate Session/Header/Turn, claim generation, cursor, ordering and
+Both sides validate Session/Turn, claim generation, cursor, ordering and
 summary semantics. The decoder reserves its independent Jobs page budget before
 decoding; retained snapshots own the final bytes after transport delivery ends.
 Unavailable claims are not read from history, and no output or reporting operation
@@ -253,7 +246,7 @@ is exposed by this status port.
 The authenticated `session/projections` version-3 Subscription returns complete retained
 extension snapshots with a separate 5 MiB payload plus 64 KiB envelope limit.
 It includes transient generation rejection status without adding durable writes.
-Both the envelope and snapshot bind the captured Session/Header; the client also
+The envelope addresses the Session ID and the snapshot binds the captured Header; the client also
 checks monotone draft or durable dual cursors. Changing a draft Header ends the old
 subscription. Each decoder reserves its bounded projection collection before
 JSON decode and retains the resulting snapshot before releasing wire ownership.
@@ -308,7 +301,7 @@ in the mux binary payload. The finite Session client consumes the first page
 and drops the stream. Terminal
 controls use Control mutations with an 8 KiB encoded request ceiling. Input uses
 a distinct Data mutation with a 512 KiB encoded request ceiling covering the
-64 KiB byte array. All retain the exact Session/Header target.
+64 KiB byte array. All retain the Session ID.
 
 Clients validate operation-specific terminal, attachment, stream, controller and
 input receipt coordinates before exposing replies. Unsupported terminal policy
@@ -320,7 +313,7 @@ than treating an unconfined manual terminal as the Agent's restricted sandbox.
 
 `mutate-queue` is a Data mutation with an 8 MiB request and 8 KiB reply ceiling;
 `queue-mutation-status` is a Control read with 8 KiB bounds. Both use the existing
-exact Session/Header target and grants. Replacement content uses the same media
+Session ID and grants. Replacement content uses the same media
 and captured-reference verification as submission. The client validates the
 receipt's operation, request fingerprint, slot and predecessor, and treats an
 untrustworthy mutation reply as an unknown outcome. It retains the frozen request
@@ -338,7 +331,7 @@ an absent cursor requests the latest history, and the response returns its exact
 server-captured seed. Older-page requests preserve that seed. No preliminary
 Session inspection is needed.
 These three reads are authenticated finite Data operations. Cancel-workflow v2 is
-a Control mutation that preserves the original caller credential. They use the existing exact Session/Header target. History
+a Control mutation that preserves the original caller credential. They use the existing Session ID. History
 responses fit 4 MiB and details 2 MiB. Each page is owned by its caller, who
 can retain earlier history pages while requesting a run's details or the next page.
 Clients reject foreign runs, stale revisions, reordered acceptance positions and

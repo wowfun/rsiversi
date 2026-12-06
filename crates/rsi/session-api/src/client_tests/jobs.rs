@@ -10,7 +10,7 @@ fn request() -> TurnJobsRequest {
     }
 }
 fn page() -> Value {
-    json!({"session_id":header().session_id(),"header_sha256":header().fingerprint().unwrap(),"turn_id":"active","generation":7,"after":"job-0","has_more":false,
+    json!({"session_id":header().session_id(),"turn_id":"active","generation":7,"after":"job-0","has_more":false,
         "jobs":[{"id":"job-1","name":"cat 工作区.txt","producer":"bash","status":"completed","requires_report":true,"reported":false,"terminal":{"status":"completed","exit_code":0,"signal":null,"message":null},"output_retained":true}]})
 }
 
@@ -19,7 +19,6 @@ async fn jobs_validate_exact_cursor_generation_and_summary_without_replaying() {
     let (remote, _, handle) = fixture().await;
     for (key, value) in [
         ("session_id", json!("foreign")),
-        ("header_sha256", json!("b".repeat(64))),
         ("turn_id", json!("foreign")),
         ("generation", json!(8)),
         ("after", json!("job-other")),

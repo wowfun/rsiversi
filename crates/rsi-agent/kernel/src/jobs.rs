@@ -266,7 +266,6 @@ impl TurnJobs for AgentKernel {
             .transpose()?;
         let page = JobPreviewPage {
             session_id: session.clone(),
-            header_sha256: header_sha256.into(),
             request: request.clone(),
             preview,
         };
@@ -321,7 +320,6 @@ impl TurnJobs for AgentKernel {
         jobs.truncate(request.limit);
         let mut page = TurnJobsPage {
             session_id: session.clone(),
-            header_sha256: header_sha256.into(),
             turn_id: request.turn_id.clone(),
             generation,
             after: request.after.clone(),

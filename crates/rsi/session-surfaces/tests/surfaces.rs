@@ -65,7 +65,7 @@ fn sample_declarative(id: &str, title: &str) -> MountSurfaceRequest {
 #[derive(Debug)]
 struct StubSessionReads {
     allowed_devices: Mutex<BTreeSet<DeviceId>>,
-    headers: Mutex<BTreeMap<SessionId, (String, Arc<SessionHeader>, Arc<SessionLifecycle>)>>,
+    headers: Mutex<BTreeMap<SessionId, (Arc<SessionHeader>, Arc<SessionLifecycle>)>>,
 }
 
 impl StubSessionReads {
@@ -76,12 +76,7 @@ impl StubSessionReads {
         }
     }
 
-    fn insert_session(
-        &self,
-        session_id: &SessionId,
-        header_key: &str,
-        cwd: &str,
-    ) -> Arc<SessionLifecycle> {
+    fn insert_session(&self, session_id: &SessionId, cwd: &str) -> Arc<SessionLifecycle> {
         let header = SessionHeader::new_local(
             session_id.clone(),
             1,
@@ -98,10 +93,10 @@ impl StubSessionReads {
         )
         .unwrap();
         let gate = Arc::new(SessionLifecycle::default());
-        self.headers.lock().unwrap().insert(
-            session_id.clone(),
-            (header_key.into(), Arc::new(header), gate.clone()),
-        );
+        self.headers
+            .lock()
+            .unwrap()
+            .insert(session_id.clone(), (Arc::new(header), gate.clone()));
         gate
     }
 }
@@ -111,23 +106,17 @@ impl SessionReads for StubSessionReads {
     async fn acquire(
         &self,
         origin: CallOrigin,
-        target: rsi_session_protocol::SessionReadTarget<'_>,
+        target: &SessionId,
     ) -> rsi_session_protocol::Result<SessionReadLease> {
-        let rsi_session_protocol::SessionReadTarget::Observed(target) = target else {
-            panic!("wire access must use the caller's observed Header");
-        };
         if let CallOrigin::Device(dev) = &origin
             && !self.allowed_devices.lock().unwrap().contains(&dev.id)
         {
             return Err(SessionError::Api(ApiError::Unauthorized));
         }
         let map = self.headers.lock().unwrap();
-        let Some((expected_key, header, gate)) = map.get(&target.session_id) else {
+        let Some((header, gate)) = map.get(target) else {
             return Err(SessionError::NotFound("session".into()));
         };
-        if expected_key != &target.header_key {
-            return Err(SessionError::NotFound("header_key mismatch".into()));
-        }
         let activity = gate.attach()?.read()?;
         Ok(SessionReadLease::new(
             Arc::clone(header),
@@ -373,8 +362,8 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
     let surfaces = Arc::new(SessionSurfaces::new());
     let reads = Arc::new(StubSessionReads::new());
     let s1 = SessionId::new("sess-live").unwrap();
-    let header_key = "a".repeat(64);
-    let gate = reads.insert_session(&s1, &header_key, "/tmp");
+
+    let gate = reads.insert_session(&s1, "/tmp");
 
     let dev_ok_id = DeviceId::from_bytes([1; 16]);
     let dev_revoked = CancellationToken::new();
@@ -394,7 +383,6 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
 
     let req = SessionSurfacesTargetRequest {
         session_id: s1.as_str().into(),
-        header_key: header_key.clone(),
     };
 
     // Unauthorized device rejected on both `get/1` and `observe/1`!
@@ -597,8 +585,8 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
     let execution = Execution::native(tokio::runtime::Handle::current());
     let registry = ApiRegistry::new(execution.clone());
     let reads = Arc::new(StubSessionReads::new());
-    let header_key = "c".repeat(64);
-    let _gate = reads.insert_session(&s1, &header_key, ws.path().to_str().unwrap());
+
+    let _gate = reads.insert_session(&s1, ws.path().to_str().unwrap());
     let api = SessionSurfacesApi::register(&registry, execution, owner, reads, None).unwrap();
     let read_spec = read_workspace_text_operation();
 
@@ -611,7 +599,6 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
         .encode(
             &ReadWorkspaceTextRequest {
                 session_id: s1.as_str().into(),
-                header_key: header_key.clone(),
                 path: "notes.txt".into(),
                 expected_workspace_id: None,
             },
@@ -634,7 +621,6 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
         .encode(
             &ReadWorkspaceTextRequest {
                 session_id: s1.as_str().into(),
-                header_key: header_key.clone(),
                 path: "big.txt".into(),
                 expected_workspace_id: None,
             },
@@ -659,7 +645,6 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
         .encode(
             &ReadWorkspaceTextRequest {
                 session_id: s1.as_str().into(),
-                header_key: header_key.clone(),
                 path: "../notes.txt".into(),
                 expected_workspace_id: None,
             },
@@ -683,7 +668,6 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
             .encode(
                 &ReadWorkspaceTextRequest {
                     session_id: s1.as_str().into(),
-                    header_key: header_key.clone(),
                     path: "escape_link.txt".into(),
                     expected_workspace_id: None,
                 },

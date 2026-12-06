@@ -460,17 +460,17 @@ async fn standard_api_plugins_share_durable_identity_and_serve_independent_domai
     );
     std::fs::write(fixture.workspace.join("sample"), b"a\0\xffz").unwrap();
     let files = rsi_session_files::SessionFilesClient::new(api.clone());
-    let (target, file) =
+    let (session_id, file) =
         super::files::browse(&sessions, &files, registered_workspace.id, "http").await;
-    dropped_ui_binding_releases_profile(&host, &target.session_id).await;
-    let mut ui_stream = remote_ui(api.clone(), &target.session_id).await;
+    dropped_ui_binding_releases_profile(&host, &session_id).await;
+    let mut ui_stream = remote_ui(api.clone(), &session_id).await;
     host.lookup_local::<DeviceAdministrationContract>()
         .unwrap()
         .revoke(&registered.record.id)
         .await
         .unwrap();
     assert_eq!(
-        rsi_session_files::SessionFiles::read(&files, target, file, 0, 4)
+        rsi_session_files::SessionFiles::read(&files, session_id, file, 0, 4)
             .await
             .unwrap_err(),
         rsi_session_files::SessionFilesError::Api(rsi_api_protocol::ApiError::Unauthorized)

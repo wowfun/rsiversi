@@ -200,14 +200,14 @@ impl Source {
         &self,
         origin: rsi_api_protocol::CallOrigin,
         request: &PluginStatusRequest,
-        target: &rsi_session_protocol::SessionTarget,
+        target: &rsi_session_protocol::SessionId,
     ) -> Result<PluginStatusPage> {
         let reads = self
             .context
             .lookup_local::<rsi_session_protocol::SessionReadContract>()
             .ok_or(ApiError::Unavailable)?;
         let lease = reads
-            .acquire(origin, target.into())
+            .acquire(origin, target)
             .await
             .map_err(|error| match error {
                 rsi_session_protocol::SessionError::Api(error) => error,
@@ -219,7 +219,7 @@ impl Source {
             .ok_or(ApiError::Unavailable)?;
         let mut page = empty_page(request);
         match source
-            .resident_composition(&target.session_id)
+            .resident_composition(target)
             .map_err(|_| ApiError::Unavailable)?
         {
             ResidentComposition::NotResident => {

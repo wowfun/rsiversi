@@ -8,7 +8,7 @@ use rsi_api_protocol::ApiError;
 use rsi_files_protocol::{
     DirectoryPage, FileKind, FilePage, FileToken, FilesError, OpenedFile, RelativePath,
 };
-use rsi_session_protocol::SessionTarget;
+use rsi_session_protocol::SessionId;
 use std::fmt;
 
 mod client;
@@ -74,11 +74,11 @@ pub fn is_local_image_path(path: &[u8]) -> bool {
 #[async_trait]
 pub trait SessionFiles: fmt::Debug + Send + Sync + 'static {
     /// Read one file for display through the Session and execution grants.
-    async fn display(&self, target: SessionTarget, file: DisplayFile) -> Result<DisplayBody>;
+    async fn display(&self, target: SessionId, file: DisplayFile) -> Result<DisplayBody>;
     /// Open a new read snapshot for the currently bound Session workspace.
     async fn open(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         path: RelativePath,
         kind: FileKind,
     ) -> Result<OpenedFile>;
@@ -86,7 +86,7 @@ pub trait SessionFiles: fmt::Debug + Send + Sync + 'static {
     /// Successful pages satisfy [`FilePage::validate_for`] for this request.
     async fn read(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         file: OpenedFile,
         offset: u64,
         maximum: usize,
@@ -94,21 +94,21 @@ pub trait SessionFiles: fmt::Debug + Send + Sync + 'static {
     /// Read a bounded directory page from the captured snapshot.
     async fn list(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         file: OpenedFile,
         offset: usize,
         maximum: usize,
     ) -> Result<DirectoryPage>;
     /// Release a token early; absent tokens are already released.
-    async fn release(&self, target: SessionTarget, token: FileToken) -> Result<()>;
+    async fn release(&self, target: SessionId, token: FileToken) -> Result<()>;
     /// Read a bounded, gitignore-filtered workspace directory page.
-    async fn tree(&self, target: SessionTarget, options: TreeOptions) -> Result<TreePage>;
+    async fn tree(&self, target: SessionId, options: TreeOptions) -> Result<TreePage>;
     /// Stream workspace text files for bounded line/column matches.
-    async fn search(&self, target: SessionTarget, options: SearchOptions) -> Result<SearchPage>;
+    async fn search(&self, target: SessionId, options: SearchOptions) -> Result<SearchPage>;
     /// Complete fuzzy `@file` / `@dir` candidates under live Session and execution authority.
     async fn complete_reference(
         &self,
-        target: SessionTarget,
+        target: SessionId,
         query: String,
     ) -> Result<ReferenceCompletionPage>;
 }

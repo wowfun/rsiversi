@@ -5,9 +5,10 @@
 #![allow(clippy::missing_errors_doc)]
 
 use async_trait::async_trait;
+pub use rsi_agent_session_protocol::SessionId;
 use rsi_agent_session_protocol::{
     AgentMessage, AgentPresetId, CancelReason, FrozenAgentSettings,
-    MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS, MessageId, SessionFact, SessionHeader, SessionId, TurnId,
+    MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS, MessageId, SessionFact, SessionHeader, TurnId,
 };
 use rsi_agent_turn_protocol::{
     CancelResult, CancelTarget, MessageReceipt, ObservationCursor, SessionObservation,
@@ -38,10 +39,7 @@ mod model_selection;
 pub use model_selection::{
     ModelAvailability, ModelSelectionRead, SelectSessionModel, SessionModelView,
 };
-pub use reads::{
-    SessionReadContract, SessionReadFence, SessionReadLease, SessionReadTarget, SessionReads,
-    SessionTarget,
-};
+pub use reads::{SessionReadContract, SessionReadFence, SessionReadLease, SessionReads};
 
 mod source;
 pub use source::{SessionSource, SessionSourceContract, SessionSourceLease};

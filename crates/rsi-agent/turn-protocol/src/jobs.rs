@@ -48,8 +48,6 @@ impl TurnJobsRequest {
 pub struct TurnJobsPage {
     /// Exact Session owner.
     pub session_id: SessionId,
-    /// Immutable Header fingerprint.
-    pub header_sha256: String,
     /// Exact active Turn.
     pub turn_id: TurnId,
     /// Claim generation; invalid after executor replacement.
@@ -65,11 +63,6 @@ impl TurnJobsPage {
     /// Checks encoded, row, identity and summary bounds.
     pub fn validate(&self) -> Result<()> {
         if self.generation == 0
-            || self.header_sha256.len() != 64
-            || !self
-                .header_sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             || self.jobs.len() > MAXIMUM_TURN_JOBS_ITEMS
             || (self.has_more && self.jobs.is_empty())
         {
@@ -98,15 +91,9 @@ impl TurnJobsPage {
             .map_err(invalid)
     }
     /// Checks a sampled page against the request and immutable handle binding.
-    pub fn validate_for(
-        &self,
-        session: &SessionId,
-        header: &str,
-        request: &TurnJobsRequest,
-    ) -> Result<()> {
+    pub fn validate_for(&self, session: &SessionId, request: &TurnJobsRequest) -> Result<()> {
         self.validate()?;
         if &self.session_id != session
-            || self.header_sha256 != header
             || self.turn_id != request.turn_id
             || self.after != request.after
             || self.jobs.len() > request.limit

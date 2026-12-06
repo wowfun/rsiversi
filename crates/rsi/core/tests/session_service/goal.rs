@@ -1084,7 +1084,7 @@ async fn remote_stale_cancel_is_known_rejection_and_fresh_cancel_settles_exact_r
     start(&handle, 3).await;
     entered(&gate).await;
     let header = handle.header().await.unwrap();
-    let target = serde_json::json!({"session_id":header.session_id(),"header_key":header.fingerprint().unwrap()});
+    let target = serde_json::json!(header.session_id());
     let device = daemon
         .running
         .device_administration()

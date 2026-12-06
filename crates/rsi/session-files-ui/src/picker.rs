@@ -130,7 +130,7 @@ impl Browser {
                 let opened = match request {
                     FilePickerRequest::Open {path,file_kind} => self.open(path,file_kind).await?,
                     FilePickerRequest::Release {..} => {self.release().await;return Ok(None);}
-                    FilePickerRequest::Page {..} => self.current_opened().await?,
+                    FilePickerRequest::Page {..} => self.current_opened()?,
                 };
                 self.picker_page(opened,revision,offset,hex).await.map(Some)
             } => result,

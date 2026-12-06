@@ -1,7 +1,6 @@
-use super::{Result, SessionError};
+use super::Result;
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{SessionHeader, SessionId};
-use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -32,32 +31,6 @@ impl SessionReadFence {
                 .protection
                 .as_ref()
                 .is_some_and(CancellationToken::is_cancelled)
-    }
-}
-
-/// Current Session/Header correlation, never an authentication credential.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionTarget {
-    /// Exact Session identity.
-    pub session_id: SessionId,
-    /// Canonical Header fingerprint observed by the caller.
-    pub header_key: String,
-}
-impl SessionTarget {
-    /// Validate the bounded fingerprint before service or filesystem work.
-    pub fn validate(&self) -> Result<()> {
-        if self.header_key.len() != 64
-            || !self
-                .header_key
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(SessionError::Invalid(
-                "invalid Session Header fingerprint".into(),
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -119,22 +92,8 @@ pub trait SessionReads: fmt::Debug + Send + Sync + 'static {
     async fn acquire(
         &self,
         origin: rsi_api_protocol::CallOrigin,
-        target: SessionReadTarget<'_>,
+        session_id: &SessionId,
     ) -> Result<SessionReadLease>;
-}
-
-/// Which Header the trusted read adapter needs at admission.
-#[derive(Clone, Copy, Debug)]
-pub enum SessionReadTarget<'a> {
-    /// Current Header for the Session to which the server-side UI source is bound.
-    Bound(&'a SessionId),
-    /// Exact Session and Header previously observed by an external caller.
-    Observed(&'a SessionTarget),
-}
-impl<'a> From<&'a SessionTarget> for SessionReadTarget<'a> {
-    fn from(target: &'a SessionTarget) -> Self {
-        Self::Observed(target)
-    }
 }
 
 /// Nominal Local contract available to server-side read adapters.

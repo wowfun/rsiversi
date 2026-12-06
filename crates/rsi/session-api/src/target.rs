@@ -181,36 +181,20 @@ impl SessionTargetClient {
                     serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
                 request.session_id
             }
-            wire::HISTORY_NAME
-            | wire::SUBMIT_NAME
-            | wire::MESSAGE_STATUS_NAME
-            | wire::CANCEL_NAME => {
-                let request: wire::HandleRequest<serde::de::IgnoredAny, wire::SessionAddress> =
-                    serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
-                match request.target {
-                    wire::SessionAddress::Latest(session) => session,
-                    wire::SessionAddress::Exact(target) => {
-                        target.validate().map_err(|_| invalid())?;
-                        target.session_id
-                    }
-                }
-            }
             wire::CAPTURE_REFERENCE_NAME => {
                 let request: wire::HandleRequest<wire::Attach> =
                     serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
-                request.target.validate().map_err(|_| invalid())?;
                 if request.input.session_id != self.session {
                     return Err(ApiError::Unauthorized);
                 }
-                request.target.session_id
+                request.target
             }
             _ => {
                 // Inspect only the closed target envelope, without allocating a second
                 // copy of potentially large Image or message content.
                 let request: wire::HandleRequest<serde::de::IgnoredAny> =
                     serde_json::from_slice(input.as_bytes()).map_err(|_| invalid())?;
-                request.target.validate().map_err(|_| invalid())?;
-                request.target.session_id
+                request.target
             }
         };
         if session != self.session {

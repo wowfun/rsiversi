@@ -10,7 +10,7 @@ use rsi_execution::{ExecutionLocation, ExecutionResolver, ExecutionResolverContr
 use rsi_meta::{
     ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation,
 };
-use rsi_session_protocol::{SessionError, SessionReadContract, SessionReads, SessionTarget};
+use rsi_session_protocol::{SessionError, SessionReadContract, SessionReads};
 use rsi_session_surfaces_api::{
     ReadWorkspaceTextReply, ReadWorkspaceTextRequest, SessionSurfacesTargetRequest,
     SurfaceDomainError, get_operation, observe_operation, read_workspace_text_operation,
@@ -41,7 +41,7 @@ struct ApiState {
     stop: CancellationToken,
 }
 
-/// Registered API owner for `rsi-session-surfaces-api` v1.
+/// Registered API owner for `rsi-session-surfaces-api` v2.
 #[derive(Debug)]
 pub struct SessionSurfacesApi {
     registrations: Vec<ApiRegistration>,
@@ -122,18 +122,8 @@ impl Drop for SessionSurfacesApi {
     }
 }
 
-fn parse_target(req: &SessionSurfacesTargetRequest) -> Result<SessionTarget> {
-    req.validate()?;
-    let session_id = SessionId::new(req.session_id.clone())
-        .map_err(|_| ApiError::Invalid("invalid SessionId".into()))?;
-    let target = SessionTarget {
-        session_id,
-        header_key: req.header_key.clone(),
-    };
-    target
-        .validate()
-        .map_err(|_| ApiError::Invalid("invalid SessionTarget".into()))?;
-    Ok(target)
+fn parse_session_id(id: String) -> Result<SessionId> {
+    SessionId::new(id).map_err(|_| ApiError::Invalid("invalid SessionId".into()))
 }
 
 fn map_session_error(err: SessionError) -> ApiError {
@@ -166,11 +156,11 @@ impl ApiHandler for GetHandler {
         }
         let req: SessionSurfacesTargetRequest = serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("malformed session-surfaces/get request".into()))?;
-        let target = parse_target(&req)?;
+        let target = parse_session_id(req.session_id)?;
         let lease = self
             .state
             .reads
-            .acquire(context.origin, (&target).into())
+            .acquire(context.origin, &target)
             .await
             .map_err(map_session_error)?;
         // R23: Tentative `Closing` cancels `lease.is_retiring()` before purge is confirmed (and may reopen!).
@@ -178,7 +168,7 @@ impl ApiHandler for GetHandler {
         if lease.is_retiring() {
             return Err(ApiError::Unavailable);
         }
-        let snap = self.state.surfaces.get(&target.session_id);
+        let snap = self.state.surfaces.get(&target);
         Ok(ApiOutput::Reply(ApiMessage {
             json: capacity.encode(&snap)?,
             binary: None,
@@ -207,7 +197,7 @@ impl ApiHandler for ObserveHandler {
         }
         let req: SessionSurfacesTargetRequest = serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("malformed session-surfaces/observe request".into()))?;
-        let target = parse_target(&req)?;
+        let target = parse_session_id(req.session_id)?;
         let slot = self
             .state
             .observer_slots
@@ -217,7 +207,7 @@ impl ApiHandler for ObserveHandler {
         let lease = self
             .state
             .reads
-            .acquire(context.origin.clone(), (&target).into())
+            .acquire(context.origin.clone(), &target)
             .await
             .map_err(map_session_error)?;
         // R23: Tentative `Closing` cancels `lease.is_retiring()` before purge is confirmed (and may reopen!).
@@ -228,7 +218,7 @@ impl ApiHandler for ObserveHandler {
         let mut sub = self
             .state
             .surfaces
-            .subscribe(&target.session_id)
+            .subscribe(&target)
             .map_err(|e| match e {
                 SurfaceError::Closed => ApiError::ShuttingDown,
                 _ => ApiError::Unavailable,
@@ -388,19 +378,11 @@ impl ApiHandler for ReadWorkspaceTextHandler {
         let req: ReadWorkspaceTextRequest = serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("malformed read-workspace-text request".into()))?;
         req.validate()?;
-        let session_id = SessionId::new(req.session_id.clone())
-            .map_err(|_| ApiError::Invalid("invalid SessionId".into()))?;
-        let target = SessionTarget {
-            session_id,
-            header_key: req.header_key.clone(),
-        };
-        target
-            .validate()
-            .map_err(|_| ApiError::Invalid("invalid SessionTarget".into()))?;
+        let session_id = parse_session_id(req.session_id)?;
         let lease = self
             .state
             .reads
-            .acquire(context.origin.clone(), (&target).into())
+            .acquire(context.origin.clone(), &session_id)
             .await
             .map_err(map_session_error)?;
         if lease.is_retiring() {
@@ -475,7 +457,7 @@ impl Drop for ForwardedStream {
     }
 }
 
-/// Service-scope API factory registering `rsi-session-surfaces-api` v1 operations.
+/// Service-scope API factory registering `rsi-session-surfaces-api` v2 operations.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SessionSurfacesApiFactory;
 

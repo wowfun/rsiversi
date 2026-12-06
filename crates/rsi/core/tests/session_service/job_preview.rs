@@ -290,7 +290,7 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
         .unwrap();
     assert_eq!(reopened.next().await.unwrap().unwrap(), progress);
     let header = handle.header().await.unwrap();
-    let target = serde_json::json!({"session_id":header.session_id(), "header_key":header.fingerprint().unwrap()});
+    let target = serde_json::json!(header.session_id());
     let admin = daemon.running.device_administration().unwrap();
     let auth = daemon.running.device_authentication().unwrap();
     let paired = admin.register("Jobs viewer").await.unwrap();

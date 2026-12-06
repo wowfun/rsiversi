@@ -1,4 +1,4 @@
-//! Bounded portable wire contract (`rsi-session-surfaces-api` v1) for live Session surfaces.
+//! Bounded portable wire contract (`rsi-session-surfaces-api` v2) for live Session surfaces.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![allow(clippy::missing_errors_doc)]
@@ -9,7 +9,7 @@ use rsi_api_protocol::{
 };
 use rsi_ui_protocol::{
     MAXIMUM_INPUT_BYTES, MAXIMUM_MODEL_REFERENCES, MAXIMUM_VIEW_BYTES, UiElement, UiView, bounded,
-    digest_valid, name_valid,
+    name_valid,
 };
 use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
@@ -334,23 +334,6 @@ pub struct SessionSurfacesSnapshot {
 pub struct SessionSurfacesTargetRequest {
     /// Exact `SessionId`.
     pub session_id: String,
-    /// Canonical 64-hex `SessionHeader` fingerprint.
-    pub header_key: String,
-}
-
-impl SessionSurfacesTargetRequest {
-    /// Checks bounded wire syntax before `SessionReads` lookup.
-    pub fn validate(&self) -> rsi_api_protocol::Result<()> {
-        if self.session_id.is_empty()
-            || self.session_id.len() > 128
-            || !digest_valid(&self.header_key)
-        {
-            return Err(ApiError::Invalid(
-                "invalid Session surfaces target request".into(),
-            ));
-        }
-        Ok(())
-    }
 }
 
 /// Wire request for confined `session-surfaces/read-workspace-text/1` (`<= 64 KiB`).
@@ -359,8 +342,6 @@ impl SessionSurfacesTargetRequest {
 pub struct ReadWorkspaceTextRequest {
     /// Exact `SessionId`.
     pub session_id: String,
-    /// Canonical 64-hex `SessionHeader` fingerprint.
-    pub header_key: String,
     /// Relative workspace file path (no leading `/`, `..`, or symlink traversal).
     pub path: String,
     /// Optional workspace fence supplied by graduated workspace plugins to reject cross-workspace reads.
@@ -371,10 +352,7 @@ pub struct ReadWorkspaceTextRequest {
 impl ReadWorkspaceTextRequest {
     /// Validates bounded request fields before confined filesystem access.
     pub fn validate(&self) -> rsi_api_protocol::Result<()> {
-        if self.session_id.is_empty()
-            || self.session_id.len() > 128
-            || !digest_valid(&self.header_key)
-            || self.path.is_empty()
+        if self.path.is_empty()
             || self.path.len() > 1024
             || self.path.starts_with('/')
             || self.path.contains('\0')
@@ -409,7 +387,7 @@ pub struct SurfaceDomainError {
     pub message: String,
 }
 
-/// Registered wire operations for `rsi-session-surfaces-api` v1.
+/// Registered wire operations for `rsi-session-surfaces-api` v2.
 pub fn operations() -> [OperationSpec; 3] {
     [
         get_operation(),

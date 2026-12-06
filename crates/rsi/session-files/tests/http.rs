@@ -82,7 +82,7 @@ use rsi_files_protocol::*;
 use rsi_session_files::{
     DisplayFile, SessionFiles as _, SessionFilesApi, SessionFilesClient, SessionFilesError,
 };
-use rsi_session_protocol::{SessionError, SessionReadLease, SessionReads, SessionTarget};
+use rsi_session_protocol::{SessionError, SessionReadLease, SessionReads};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -127,21 +127,14 @@ impl SessionReads for Reads {
     async fn acquire(
         &self,
         origin: CallOrigin,
-        target: rsi_session_protocol::SessionReadTarget<'_>,
+        target: &SessionId,
     ) -> rsi_session_protocol::Result<SessionReadLease> {
-        let rsi_session_protocol::SessionReadTarget::Observed(target) = target else {
-            panic!("wire access must use the caller's observed Header");
-        };
         assert!(
             matches!(origin, CallOrigin::Device(_)),
             "HTTP origin was replaced with Local"
         );
         self.calls.fetch_add(1, Ordering::SeqCst);
-        target.validate()?;
-        if !self.available.load(Ordering::SeqCst)
-            || target.session_id != *self.header.session_id()
-            || target.header_key != self.header.fingerprint().unwrap()
-        {
+        if !self.available.load(Ordering::SeqCst) || target != self.header.session_id() {
             return Err(SessionError::NotFound("test binding".into()));
         }
         self.active.fetch_add(1, Ordering::SeqCst);
@@ -352,11 +345,8 @@ impl Harness {
             server: task,
         }
     }
-    fn target(&self) -> SessionTarget {
-        SessionTarget {
-            session_id: self.reads.header.session_id().clone(),
-            header_key: self.reads.header.fingerprint().unwrap(),
-        }
+    fn target(&self) -> SessionId {
+        self.reads.header.session_id().clone()
     }
     async fn raw(
         &self,
@@ -556,8 +546,7 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
             .await
             .is_err()
     );
-    let mut wrong = harness.target();
-    wrong.header_key = "0".repeat(64);
+    let wrong = SessionId::new("other-session").unwrap();
     assert!(
         harness
             .client
@@ -645,8 +634,7 @@ async fn real_http_requires_authentication_before_session_binding_and_reads_sele
         Err(SessionFilesError::Files(FilesError::Unavailable))
     );
     harness.reads.available.store(true, Ordering::SeqCst);
-    let mut wrong_target = harness.target();
-    wrong_target.header_key = "0".repeat(64);
+    let wrong_target = SessionId::new("other-session").unwrap();
     assert_eq!(
         harness.client.read(wrong_target, file.clone(), 0, 1).await,
         Err(SessionFilesError::Files(FilesError::Unavailable))
@@ -826,7 +814,8 @@ async fn fresh_file_requests_recheck_use_and_reject_replacement_provider_without
             .read(harness.target(), file.clone(), 0, 5)
             .await
             .unwrap()
-            .bytes.as_ref(),
+            .bytes
+            .as_ref(),
         b"hello"
     );
     *harness.resolver.provider.lock().unwrap() =

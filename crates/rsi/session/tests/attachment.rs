@@ -1962,7 +1962,7 @@ async fn attach_and_history_need_only_the_durable_store() {
     let read = rsi_session_protocol::SessionReads::acquire(
         &application,
         rsi_api_protocol::CallOrigin::Local,
-        rsi_session_protocol::SessionReadTarget::Bound(&session_id),
+        &session_id,
     )
     .await
     .unwrap();

@@ -62,8 +62,8 @@ async fn queue_mutation_rejects_foreign_or_malformed_replies_without_implicit_re
         let (remote, _, handle) = fixture().await;
         let mut reply = envelope(serde_json::to_value(receipt()).unwrap());
         match change {
-            0 => reply["target"]["session_id"] = json!("foreign"),
-            1 => reply["target"]["header_key"] = json!("b".repeat(64)),
+            0 => reply["target"] = json!("foreign"),
+            1 => reply["target"] = json!({"session_id":"session"}),
             2 => reply["body"]["operation_id"] = json!("foreign"),
             3 => reply["body"]["request_fingerprint"] = json!("b".repeat(64)),
             4 => reply["body"]["expected_message_id"] = json!("foreign"),

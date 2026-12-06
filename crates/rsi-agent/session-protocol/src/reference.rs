@@ -220,14 +220,11 @@ pub struct ReferenceReadRequest {
     pub maximum: usize,
 }
 impl ReferenceReadRequest {
-    /// Resolves the sole permitted recorded Header binding without Store I/O.
-    pub fn recorded_binding(&self, header: &crate::SessionHeader) -> Result<ReferenceBinding> {
+    /// Checks the read coordinates and returns the captured parent digest for inherited Facts.
+    pub fn recorded_parent<'a>(&self, header: &'a crate::SessionHeader) -> Result<Option<&'a str>> {
         self.validate()?;
         if &self.recorded_session_id == header.session_id() {
-            return Ok(ReferenceBinding {
-                session_id: self.recorded_session_id.clone(),
-                header_sha256: header.fingerprint()?,
-            });
+            return Ok(None);
         }
         let origin = header
             .history_origin()
@@ -241,10 +238,7 @@ impl ReferenceReadRequest {
                     "reference is outside the actual inherited parent interval".into(),
                 )
             })?;
-        Ok(ReferenceBinding {
-            session_id: self.recorded_session_id.clone(),
-            header_sha256: origin.parent_header_fingerprint.clone(),
-        })
+        Ok(Some(&origin.parent_header_fingerprint))
     }
     /// Validates request bounds before Store work.
     pub fn validate(&self) -> Result<()> {

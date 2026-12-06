@@ -362,7 +362,7 @@ async fn maintenance_and_reference_release_cross_actual_client_server_dispatch()
         let (operation, value) = requests.last().unwrap();
         assert_eq!(*operation, Operation::ReleaseReference.spec());
         assert_eq!(value["input"], serde_json::to_value(snapshot).unwrap());
-        assert_eq!(value["target"]["session_id"], "session");
+        assert_eq!(value["target"], "session");
     }
     server.close().await;
 }

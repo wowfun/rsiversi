@@ -1,6 +1,6 @@
 # rsi-workspace-plugins-api
 
-Portable `v1` wire contract (`rsi-workspace-plugins-api`) for `.rsi/plugins/<plugin_id>/`
+Portable `v2` wire contract (`rsi-workspace-plugins-api`) for `.rsi/plugins/<plugin_id>/`
 discovery, delivery-verified loading, owner-only content approval, and two-phase
 graduation of live [`rsi-session-surfaces`](../session-surfaces/README.md) surfaces:
 

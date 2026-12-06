@@ -288,10 +288,10 @@ impl References {
         request: ReferenceReadRequest,
         cancellation: CancellationToken,
     ) -> Result<ReferenceTextPage> {
-        request.validate().map_err(invalid)?;
-        let binding = request.recorded_binding(&target).map_err(invalid)?;
-        let parent =
-            (&request.recorded_session_id != target.session_id()).then_some(binding.header_sha256);
+        let parent = request
+            .recorded_parent(&target)
+            .map_err(invalid)?
+            .map(str::to_owned);
         self.run(cancellation, move |store, stop, cache| async move {
             let recorded_header = if let Some(fingerprint) = parent {
                 let header = store.header(&request.recorded_session_id).await?;

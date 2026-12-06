@@ -1,11 +1,11 @@
 # rsi-session-surfaces-api
 
-Wire contract (`rsi-session-surfaces-api` v1) for observing and reading live,
+Wire contract (`rsi-session-surfaces-api` v2) for observing and reading live,
 non-durable Session surfaces owned by [`rsi-session-surfaces`](../session-surfaces/README.md).
 
 `session-surfaces/get/1` (`Data` / `Read`) and `session-surfaces/observe/1`
 (`Subscription` / `Read`) require an authenticated caller and validate
-`SessionTarget` access through `SessionReadContract` on initial call, active
+access to the named Session through `SessionReadContract` on initial call, active
 stream delivery, device revocation, and Session retirement.
 
 Declarative surfaces carry a validated [`rsi_ui_protocol::UiView`](../ui-protocol/README.md)

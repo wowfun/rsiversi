@@ -227,8 +227,7 @@ async fn jobs_pages_are_byte_bounded_and_claim_scoped_without_reporting() {
             )
             .await
             .unwrap();
-        page.validate_for(&submitted.session_id, &header, &request)
-            .unwrap();
+        page.validate_for(&submitted.session_id, &request).unwrap();
         assert!(page.encoded_len().unwrap() <= 64 * 1024);
         assert!(
             page.jobs.len() <= 2,

@@ -13,7 +13,6 @@ interface Job {
   output_retained: boolean;
 }
 
-type Target = {session_id: string; header_key: string};
 type Tail = {base64: string; truncated: boolean};
 type Sample = {status: Job["status"]; stdout: Tail; stderr: Tail};
 type Row = {node: HTMLLIElement; heading: HTMLElement; name: HTMLElement; state: HTMLElement; job: Job};
@@ -22,7 +21,7 @@ function live(status: Job["status"]) {
   return status === "running" || status === "stopping";
 }
 
-function openOutput(row: Row, mux: MuxClient, target: Target) {
+function openOutput(row: Row, mux: MuxClient, target: string) {
   const doc = row.node.ownerDocument;
   const panel = doc.createElement("div");
   const notice = doc.createElement("p");
@@ -38,12 +37,12 @@ function openOutput(row: Row, mux: MuxClient, target: Target) {
   let terminal = false;
   let stop: (() => void) | undefined;
   try {
-    stop = mux.subscribe<{target: Target; body: Sample}>(
+    stop = mux.subscribe<{target: string; body: Sample}>(
       `/api/v2/${SESSION_API}/session/background-job-output/1/stream`,
       {target, input:{id:row.job.id, origin:row.job.origin}},
       {
         onItem: ({target: binding, body}) => {
-          if (binding.session_id !== target.session_id || binding.header_key !== target.header_key) {
+          if (binding !== target) {
             throw new Error(t("tasks.outputStopped"));
           }
           const stdout = renderTail(body.stdout);
@@ -65,7 +64,7 @@ function openOutput(row: Row, mux: MuxClient, target: Target) {
   };
 }
 
-export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, target: Target) {
+export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, target: string) {
   const doc = root.ownerDocument;
   const region = doc.createElement("section");
   region.className = "rsi-tasks-section";

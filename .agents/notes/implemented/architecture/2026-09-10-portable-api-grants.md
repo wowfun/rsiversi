@@ -32,9 +32,11 @@ allowing interleaved forwarding on the outer and nested channel orientations.
 The Session domain supplies `SessionTargetClient`: it rejects creation, deployment
 listings and another Session handle in the request envelope before dispatch.
 Approval owners and cancellation subjects are validated by the Session domain
-against that handle's Agent tree, which deliberately includes descendants. Presentation IDs never grant
-Session authority. Header fingerprints and receipt validation remain in the
-existing Session API handlers and clients.
+against that handle's Agent tree, which deliberately includes descendants.
+The grant addresses the Session by ID so a second editor can use the shared
+draft after a preset change. The scoped service authorizes the operation and
+settings writes carry the revision the editor saw. Frozen history and receipts
+retain their own source identities.
 
 ## Alternatives considered
 

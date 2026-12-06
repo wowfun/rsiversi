@@ -24,7 +24,7 @@ test("late registry pages bind a searched Session only to its attached execution
       }
       if (path.includes("/history/")) {
         const coordinates = request.target === "build" ? remote.coordinates : {location:{kind:"ssh",target:"other"},path:"/repo"};
-        return {target:{session_id:request.target,header_key:"b".repeat(64)}, coordinates, body:{durable_seq:0,facts:[]}};
+        return {target:request.target, coordinates, body:{durable_seq:0,facts:[]}};
       }
       return {body:[]};
     },
