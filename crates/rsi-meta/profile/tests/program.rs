@@ -161,6 +161,25 @@ fn live_configuration_admission_bounds_expansion_and_returns_replaced_charges() 
     )
     .unwrap();
     compiler.compile(&ProfileProgram::from_file(&root)).unwrap();
+    // A replaced null takes four bytes. The other string includes its two quotes.
+    let compile_with_string = |length| {
+        let source = format!(
+            "format=1\n{}{}[[steps]]\nkind='plugin'\nid='kept'\nplugin='test'\nconfig='{}'\n",
+            leaf(0),
+            shrink(0),
+            "x".repeat(length),
+        );
+        std::fs::write(&root, source).unwrap();
+        compiler.compile(&ProfileProgram::from_file(&root))
+    };
+    assert_eq!(compile_with_string(122).unwrap().leaves().len(), 2);
+    assert!(matches!(
+        compile_with_string(123),
+        Err(ProfileError::CapacityExceeded {
+            resource: "resolved config bytes",
+            maximum: 128,
+        })
+    ));
     // Credit from each replacement admits a later leaf instead of charging history.
     let mut source = String::from("format=1\n");
     for id in 0..12 {

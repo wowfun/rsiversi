@@ -130,7 +130,8 @@ include scripts or configuration values.
 The final tree admits `maximum_config_bytes` of encoded configuration. During
 ordered compilation, retained leaf and staged patch configurations together
 admit at most twice that budget. Replacing a configuration returns its previous
-charge. A single expression result may be materialized before admission, bounded
+charge. The final limit uses the accumulated size of the current leaf
+configurations, including disabled leaves. A single expression result may be materialized before admission, bounded
 by the per-value and Rhai limits; byte measurement streams into a bounded counter.
 Patches may shrink an intermediate tree above the final budget within this working
 allowance. Programs exceeding that allowance reject before later patches, even if

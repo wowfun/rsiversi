@@ -2048,7 +2048,6 @@ impl<'a> CompileState<'a> {
     }
 
     fn finish(self) -> Result<ProfileCandidate> {
-        let mut retained = 0_usize;
         let mut isolation_bindings = 0_usize;
         visit_nodes(&self.tree, &mut |node| {
             if let TreeNode::Group(group) = node {
@@ -2060,20 +2059,9 @@ impl<'a> CompileState<'a> {
                     });
                 }
             }
-            let TreeNode::Plugin(plugin) = node else {
-                return Ok(());
-            };
-            let bytes =
-                bounded_json_bytes(&plugin.config, self.compiler.limits.maximum_config_bytes)?;
-            retained = retained
-                .checked_add(bytes)
-                .ok_or(ProfileError::CapacityExceeded {
-                    resource: "resolved config bytes",
-                    maximum: self.compiler.limits.maximum_config_bytes,
-                })?;
             Ok(())
         })?;
-        if retained > self.compiler.limits.maximum_config_bytes {
+        if self.live_config_bytes.get() > self.compiler.limits.maximum_config_bytes {
             return Err(ProfileError::CapacityExceeded {
                 resource: "resolved config bytes",
                 maximum: self.compiler.limits.maximum_config_bytes,
