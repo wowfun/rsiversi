@@ -114,6 +114,7 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
         const target = req.target;
         if (target === "sess_cold") {
           return {target, body:{
+            durable_control_seq: 0,
             durable_seq: 4,
             facts: [
               {
@@ -171,7 +172,7 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
             ],
           }};
         }
-        return { target, body: { facts: [], durable_seq: 0 } };
+        return { target, body: { facts: [], durable_control_seq:0, durable_seq: 0 } };
       }
       return {};
     },

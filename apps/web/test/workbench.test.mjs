@@ -229,7 +229,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/52/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/53/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -269,7 +269,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const client = new MuxClient();
     await client.connect();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/52/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/53/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -381,6 +381,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
         return {
           target: payload.target,
           body: {
+            durable_control_seq: 0,
             durable_seq: 5,
             facts: [
               {
@@ -483,6 +484,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   resolveSlowA({
     target: "sess_slow_A",
     body: {
+      durable_control_seq: 0,
       durable_seq: 1,
       facts: [{ seq: 1, body: { type: "turn_accepted", turn_id: "ta", text: "STALE FROM A" } }],
     },
@@ -577,7 +579,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
     call: async (path, payload) => {
       calls.push({ path, payload });
       if (path.includes("/session/history/")) return {
-        target:payload.target, body:{facts:[], durable_seq:0},
+        target:payload.target, body:{facts:[], durable_control_seq:0, durable_seq:0},
         coordinates:{location:{kind:"local"}, path:"/work/repo"},
       };
       if (path.includes("session/terminal/3/mutation") && payload.input.type === "create") {
@@ -797,7 +799,7 @@ async function verifyFirstSend(openNewSession) {
   await controller.cancelActiveTurn();
   assert.equal(calls.at(-1), "cancel");
   const echo = controller.store.getSnapshot().entries[0];
-  history.resolve({target:id, body:{durable_seq:0, facts:[]}});
+  history.resolve({target:id, body:{durable_control_seq:0, durable_seq:0, facts:[]}});
   assert.deepEqual(await sending, {});
   assert.deepEqual(controller.store.getSnapshot().entries, [echo]);
   controller.dispose();
@@ -876,6 +878,7 @@ test("a lost submit receipt recovers the accepted conversation in one history re
         if (path.includes("/history/")) {
           assert.equal(target, "session");
           return {target:"session", body:{
+            durable_control_seq: 0,
             durable_seq:1, facts:[{seq:1, body:{type:"input_message_claimed",
               source:{type:"human",message_id:messageId}, content:[{kind:"text",text:"Accepted once"}]}}],
           }};
@@ -1266,7 +1269,7 @@ test("one interaction subscription updates pending cards independently of tool f
     },
     async call(path, req) {
       calls.push({path, req});
-      if (path.includes("/session/history/")) return {target:req.target, body:{facts:[], durable_seq:0}};
+      if (path.includes("/session/history/")) return {target:req.target, body:{facts:[], durable_control_seq:0, durable_seq:0}};
       if (path.includes("/answer-approval/")) return receipt.promise;
       return {body:[]};
     },
@@ -1319,7 +1322,7 @@ test("pending list reads preserve cards on a transient failure and clear revoked
   const controller = new WorkbenchController({
     connected:false, onStatusChange: () => () => {},
     async call(path, req) {
-      if (path.includes("/history/")) return {target:req.target, body:{facts:[], durable_seq:0}};
+      if (path.includes("/history/")) return {target:req.target, body:{facts:[], durable_control_seq:0, durable_seq:0}};
       if (path.includes("/approvals/")) {
         if (mode === "revoked") throw new MuxCallError("api", "Permission withdrawn", {code:"unauthorized"});
         if (mode === "offline") throw new MuxCallError("disconnected", "Offline");
@@ -1349,7 +1352,7 @@ test("late submissions and completions belong to the conversation that requested
     call: async (path, request) => {
       if (path.includes("/session/submit/")) return submission.promise;
       if (path.includes("/files/complete-reference/")) return completion.promise;
-      if (path.includes("/session/history/")) return {target:request.target, body:{facts:[],durable_seq:0}};
+      if (path.includes("/session/history/")) return {target:request.target, body:{facts:[],durable_control_seq:0, durable_seq:0}};
       return {};
     },
   });
@@ -1510,13 +1513,13 @@ test("opening history rejects an unrelated reply before mounting data or subscri
       connected:true, onStatusChange:() => () => {},
       async call(path) {
         requests.push(path);
-        return {target:returned, body:{facts:[], durable_seq:0, has_more:false}};
+        return {target:returned, body:{facts:[], durable_control_seq:0, durable_seq:0, has_more:false}};
       },
       subscribe() { assert.fail("mismatched history must not start a stream"); },
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/history\/9\/read$/);
+    assert.match(requests[0], /\/session\/history\/10\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -1525,7 +1528,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
 test("forking the latest ended turn ignores unfinished attempts and stops on a session change", async () => {
   const terminal = (seq, id) => ({seq, body:{type:"turn_terminal",turn_id:id}});
   const page = (session, facts, more) => ({target:session,
-    body:{durable_seq:12,facts,has_more:more}});
+    body:{durable_control_seq:0, durable_seq:12,facts,has_more:more}});
   const forks = [];
   const olderReads = [];
   let observe;
@@ -1577,7 +1580,7 @@ test("selecting the attached conversation keeps its live streams and unsent mode
     async call(path, req) {
       if (!path.includes("/session/history/")) return {body:[]};
       if (++histories === 1) throw Error("History unavailable");
-      return {target:req.target,body:{facts:[],durable_seq:0}};
+      return {target:req.target,body:{facts:[],durable_control_seq:0, durable_seq:0}};
     },
     subscribe(path, req, handlers) {
       subscriptions++;
@@ -1622,7 +1625,7 @@ test("human claims in one turn resolve only their own optimistic message", async
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {},
     async call(path, req) {
-      if (path.includes("/session/history/")) return {target:req.target,body:{facts:[],durable_seq:0}};
+      if (path.includes("/session/history/")) return {target:req.target,body:{facts:[],durable_control_seq:0, durable_seq:0}};
       return {body:[]};
     },
     subscribe(path, req, handlers) {
@@ -1666,7 +1669,7 @@ test("earlier history joins split turns and tools without losing a concurrent li
       if (!path.includes("/session/history/")) return {};
       if (input.before === null) {
         assert.equal(target, "session");
-        return {target:bound, body: {durable_seq: 5, has_more: true, facts: [
+        return {target:bound, body: {durable_control_seq:0, durable_seq: 5, has_more: true, facts: [
           fact(3, "input_message_claimed", {source:{type:"human",message_id:"follow-up"}, content:[{type:"text",text:"newer claim"}]}),
           fact(4, "tool_result", {effect_id:"effect-a", result:{}}),
           fact(5, "turn_terminal", {}),
@@ -1686,7 +1689,7 @@ test("earlier history joins split turns and tools without losing a concurrent li
   controller.store.setState(s => ({...s, activeSessionRunning:true, entries:[
     ...s.entries, {id:"new-turn", role:"user", turnId:"turn-b", text:"arrived during paging"},
   ]}));
-  finishEarlier({target:bound, body: {durable_seq:6, has_more:false, facts:[
+  finishEarlier({target:bound, body: {durable_control_seq:0, durable_seq:6, has_more:false, facts:[
     fact(1,"turn_accepted",{text:"original prompt"}), fact(2,"tool_intent",{effect_id:"effect-a", name:"read_file"}),
   ]}});
   await pending;
@@ -1708,7 +1711,7 @@ test("a child pages immutable parent entries without taking the parent observati
     subscribe(path, req) { if (path.includes("/session/observe/")) observed.push(req); return () => {}; },
     async call(path, {target,input}) {
       if (path.includes("/session/history/")) return {target:target,
-        has_inherited:target === "child", body:{facts:[],durable_seq:0,has_more:false}};
+        has_inherited:target === "child", body:{facts:[],durable_control_seq:0, durable_seq:0,has_more:false}};
       if (path.includes("/session/inherited-history/")) {
         assert.deepEqual(target,"child");
         if (input.before === null) return {target,body:{source:"parent",earlier:{interval:0,before:8},
@@ -1758,7 +1761,7 @@ test("review scopes use the Session location before its workspace is listed", as
       };
       if (path.includes("/history/")) {
         return {target:request.target,
-          coordinates:request.input.include_coordinates ? coordinate("build") : undefined, body:{facts:[], durable_seq:0}};
+          coordinates:request.input.include_coordinates ? coordinate("build") : undefined, body:{facts:[], durable_control_seq:0, durable_seq:0}};
       }
       if (path.includes("/workspace_review/latest/")) {
         scopes.push(request.scope);
@@ -1791,7 +1794,7 @@ test("review file paging keeps the chosen capture and pending reads return immed
     onStatusChange: () => () => {},
     call: async (path, request) => {
       if (path.includes("/session/history/")) return {
-        target:request.target, body:{facts:[], durable_seq:0},
+        target:request.target, body:{facts:[], durable_control_seq:0, durable_seq:0},
         coordinates:{location:{kind:"local"}, path:"/workspace"},
       };
       if (!path.includes("/workspace_review/")) return {body:[]};

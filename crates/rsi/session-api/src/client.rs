@@ -1,7 +1,7 @@
 use crate::wire::{self, Failure, HandleReply, HandleRequest, Operation};
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{AgentMessage, CancelReason, MessageId, SessionHeader, SessionId};
-use rsi_agent_store_protocol::{StoreBackwardFactPage, StoreSessionInspection};
+use rsi_agent_store_protocol::StoreSessionInspection;
 use rsi_agent_turn_protocol::{
     CancelResult, CancelTarget, MessageReceipt, ObservationCursor, ObservationRetention,
 };
@@ -1146,21 +1146,8 @@ impl SessionHandle for Handle {
         {
             return Err(malformed(Operation::History));
         }
-        let checked = StoreBackwardFactPage {
-            before_seq: page.before_seq,
-            facts: page.facts,
-            durable_seq: page.durable_seq,
-            has_more: page.has_more,
-        };
-        checked
-            .validate()
-            .map_err(|_| malformed(Operation::History))?;
-        Ok(SessionHistoryPage {
-            before_seq: checked.before_seq,
-            facts: checked.facts,
-            durable_seq: checked.durable_seq,
-            has_more: checked.has_more,
-        })
+        page.validate().map_err(|_| malformed(Operation::History))?;
+        Ok(page)
     }
     async fn observe_surface(
         self: Arc<Self>,

@@ -372,7 +372,7 @@ export async function submitSessionPrompt(page, sessionId, text, delivery = 'ste
 }
 
 export async function readSessionHistory(page, sessionId, limit = 128) {
-  const resp = await rsiApi(page, protocols.session, 'session', 'history', 9, 'read', {
+  const resp = await rsiApi(page, protocols.session, 'session', 'history', 10, 'read', {
     target:sessionId,
     input: { before: null, limit },
   });

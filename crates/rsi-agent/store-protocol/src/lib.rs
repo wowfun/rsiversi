@@ -1552,8 +1552,11 @@ impl StoreFactPage {
 }
 
 /// One bounded backward page returned in ascending durable sequence order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StoreBackwardFactPage {
+    /// Durable control tail from the same snapshot as `durable_seq`.
+    pub durable_control_seq: u64,
     /// Effective exclusive cursor. Input zero resolves to one past the read-time tail.
     pub before_seq: u64,
     /// Ordered contiguous Facts immediately before the cursor.
@@ -3321,6 +3324,7 @@ mod tests {
     #[test]
     fn backward_page_must_end_immediately_before_its_cursor() {
         let skipped_suffix = StoreBackwardFactPage {
+            durable_control_seq: 0,
             before_seq: 8,
             facts: vec![cancellation_fact(4), cancellation_fact(5)],
             durable_seq: 8,
@@ -3332,6 +3336,7 @@ mod tests {
         ));
 
         let impossible_empty_page = StoreBackwardFactPage {
+            durable_control_seq: 0,
             before_seq: 8,
             facts: Vec::new(),
             durable_seq: 8,

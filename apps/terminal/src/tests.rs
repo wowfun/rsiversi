@@ -887,6 +887,7 @@ impl SessionHandle for UnknownThenAcceptedHandle {
                 .filter(|fact| exclusive_before_seq.is_none_or(|before| fact.seq() < before))
                 .collect::<Vec<_>>();
             return Ok(rsi_session_protocol::SessionHistoryPage {
+                durable_control_seq: 0,
                 before_seq: exclusive_before_seq
                     .unwrap_or_else(|| facts.last().map_or(1, |fact| fact.seq() + 1)),
                 durable_seq: facts

@@ -120,7 +120,9 @@ the batch's Command provenance, first-Step delivery, identity and ordering.
 read-summary v1. Create admits an optional fork selection before an accepted Turn
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
-`history` v9 accepts a Session ID and optional cursor. The caller can request workspace coordinates alongside the page. A workbench read can request an inheritance hint at the beginning
+`history` v10 accepts a Session ID and optional cursor. The page returns the
+durable Fact and control watermarks together so observation can resume directly
+after that snapshot. The caller can request workspace coordinates alongside the page. A workbench read can request an inheritance hint at the beginning
 of local history. The child-targeted `inherited-history` operation returns a
 bounded page of display messages and its earlier cursor. Each cursor addresses
 an interval selected by the child Header. Both forms use the caller's Session

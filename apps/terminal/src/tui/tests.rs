@@ -1577,6 +1577,7 @@ async fn full_history_window_advances_backwards_and_end_restores_live_output() {
         client.page(HistoryPage {
             inputs: transcript::Transcript::default(),
             history: rsi_session_protocol::SessionHistoryPage {
+                durable_control_seq: 0,
                 before_seq: seq + 1,
                 durable_seq: 1512,
                 facts: vec![history_fact(seq)],

@@ -404,7 +404,9 @@ observation takes independent control and Fact cursors and never infers one
 stream's position from the other.
 
 History is bounded. A missing backward cursor selects one page ending at the
-durable tail, and returned Facts are always ascending. Durable Facts and
+durable tail, and returned Facts are always ascending. The page carries the
+control watermark from that same read for clients resuming observation. The Session
+interface exposes the Store page directly. Durable Facts and
 Agent-control records are the historical authority; subscriptions are
 reconnectable. Approval listing and answers cover the exact durable Agent tree
 rooted at the attached root Session, so a child request is never hidden behind

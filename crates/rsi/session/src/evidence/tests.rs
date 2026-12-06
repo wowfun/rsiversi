@@ -840,6 +840,7 @@ impl SessionStore for Store {
             .partition_point(|fact| fact.seq() < exclusive_before_seq);
         let start = end.saturating_sub(limit);
         Ok(StoreBackwardFactPage {
+            durable_control_seq: 0,
             before_seq: exclusive_before_seq,
             facts: self.facts[start..end].to_vec(),
             durable_seq: self.facts.last().unwrap().seq(),

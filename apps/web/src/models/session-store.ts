@@ -325,7 +325,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/52";
+export const SESSION_API = "rsi-session-api/53";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 export const FILES_API = "rsi-session-files/9";
@@ -1514,7 +1514,8 @@ export class WorkbenchController {
       }));
       return;
     }
-    const { durableSeq } = page;
+    const { durableSeq, durableControlSeq } = page;
+    if (durableControlSeq > 0) this.#observeControlRevision(durableControlSeq);
     if (page.coordinates) {
       this.#attachedWorkspace = page.coordinates;
       this.#syncWorkspaceForSession(sessionId);
@@ -1575,7 +1576,7 @@ export class WorkbenchController {
       let observedFactSeq = durableSeq;
       this.#stopObservation = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
         `/api/v2/${SESSION_API}/session/observe/10/stream`,
-        { target, input: { control_seq: 0, fact_seq: durableSeq } },
+        { target, input: { control_seq: durableControlSeq, fact_seq: durableSeq } },
         {
           onItem: wrapper => {
             if (seq !== this.#selectionSeq) return;
@@ -1694,22 +1695,23 @@ export class WorkbenchController {
   async #readHistoryPage(sessionId: string, before: number | null, includeCoordinates = false) {
     type Reply = {
       target: string; coordinates?: WorkspaceCoordinates; has_inherited?: boolean;
-      body: { facts: Record<string, unknown>[]; durable_seq: number; has_more: boolean };
+      body: { facts: Record<string, unknown>[]; durable_seq: number; durable_control_seq: number; has_more: boolean };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/history/9/read`, { target:sessionId, input: { before, limit: 128, include_inherited: true, ...(includeCoordinates && {include_coordinates:true}) } },
+      `/api/v2/${SESSION_API}/session/history/10/read`, { target:sessionId, input: { before, limit: 128, include_inherited: true, ...(includeCoordinates && {include_coordinates:true}) } },
     );
     if (reply.target !== sessionId) {
       throw new Error("Session history target mismatch");
     }
-    const { facts, durable_seq, has_more } = reply.body;
+    const { facts, durable_seq, durable_control_seq, has_more } = reply.body;
     if (!Array.isArray(facts) || !Number.isSafeInteger(durable_seq) || durable_seq < 0 ||
+        !Number.isSafeInteger(durable_control_seq) || durable_control_seq < 0 ||
         (has_more && (!Number.isSafeInteger(facts[0]?.seq) || Number(facts[0]!.seq) <= 0 ||
           (before !== null && Number(facts[0]!.seq) >= before)))) {
       throw new Error("Invalid session history page");
     }
     return { coordinates: reply.coordinates, facts,
-      durableSeq: durable_seq, hasInherited: reply.has_inherited === true, before: has_more ? Number(facts[0]!.seq) : null };
+      durableSeq: durable_seq, durableControlSeq: durable_control_seq, hasInherited: reply.has_inherited === true, before: has_more ? Number(facts[0]!.seq) : null };
   }
 
   async loadEarlierHistory(): Promise<void> {
