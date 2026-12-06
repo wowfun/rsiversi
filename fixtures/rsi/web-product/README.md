@@ -17,6 +17,8 @@ isolated temporary Service Host homes in Chromium.
   format and the integrity of its declared files. The fixture reads the
   executable for SHA-256 only when the receipt declares its digest or an
   evidence report records it. Both consumers share one calculation.
+  A marked publication holds its generation lease through verification and
+  child restarts. Caller-owned build directories run without a lease helper.
 - **Local Launch & Recovery (`local-launch.mjs`)**:
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
   fragment stripping before `/document/` navigation, `HttpOnly` cookie session reuse,

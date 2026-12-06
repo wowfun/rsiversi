@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {access} from 'node:fs/promises';
-import {dirname,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../../..');
@@ -10,6 +10,14 @@ async function waitClosed(closed) {
   finally {clearTimeout(timer);}
 }
 export async function holdGeneration(bundle, environment=process.env, launch=spawn) {
+  try {
+    await access(join(bundle, '.rsi-generation.lock'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    // GC can rename the selected directory before the marker lookup.
+    await access(bundle);
+    return;
+  }
   const binary=environment.RSI_APP_TOOLS_BINARY ?? resolve(root,environment.CARGO_TARGET_DIR || 'target','debug',
     process.platform==='win32'?'rsi-app-tools.exe':'rsi-app-tools');
   await access(binary).catch(()=>{throw Error('Build the fixture lease helper: cargo build --locked -p rsi-app-tools, or set RSI_APP_TOOLS_BINARY');});
