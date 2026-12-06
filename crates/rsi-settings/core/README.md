@@ -4,8 +4,9 @@ This ordinary plugin owns the active Settings namespace registry. It loads one
 complete raw provider document before publication, validates every namespace
 at registration, and resolves objects recursively in `defaults -> base -> user`
 order while arrays and scalar values replace as complete values.
-Registration runs the namespace validator outside the registry mutex, then
-rechecks namespace availability and its raw snapshot before publication. A raw
+Registration runs the namespace validator once per proposed value, outside the
+registry mutex. Ordinary registration then rechecks namespace availability
+and its raw snapshot. Migration holds a namespace reservation through publication. A raw
 value changed by a concurrent namespace generation returns `StaleRegistration`.
 Revision exhaustion is rejected before durable write admission.
 An asynchronous namespace read takes its registered identity, revision and
@@ -25,7 +26,8 @@ usable. Recovery markers survive registration retirement; an unregistered read
 may repair the raw cache but still returns `UnknownNamespace`. Registration must
 wait for recovery; asynchronous registration may perform that recovery first.
 Once a durable write begins, a service-owned operation completes its
-live-state publication even if the requesting future is dropped. The complete
+live-state publication even if the requesting future is dropped. A successful
+write publishes the same resolved value that passed the namespace validator. The complete
 raw document is the sole retained raw-section authority and is updated with the
 same commit. CAS captures it after checking registration identity; later registration cannot
 reload stale activation-time state. Dropping a registration lease makes all

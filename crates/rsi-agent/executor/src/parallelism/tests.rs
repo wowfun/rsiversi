@@ -31,7 +31,7 @@ impl SettingsProvider for Storage {
         namespace: &str,
         expected: Option<&Value>,
         replacement: Option<&Value>,
-    ) -> SettingsResult<Option<Value>> {
+    ) -> SettingsResult<()> {
         assert_eq!(expected, None);
         self.document
             .lock()

@@ -87,6 +87,7 @@ pub trait SettingsProvider: fmt::Debug + Send + Sync + 'static {
     /// Loads and validates the complete raw document.
     async fn load(&self) -> Result<SettingsDocument>;
     /// Atomically compares and replaces one raw namespace section.
+    /// Success acknowledges the exact replacement, including removal.
     /// A failure after publication may begin must return `OutcomeUnknown`.
     /// A subsequent load must follow any still-running mutation worker.
     async fn compare_and_set(
@@ -94,7 +95,7 @@ pub trait SettingsProvider: fmt::Debug + Send + Sync + 'static {
         namespace: &str,
         expected: Option<&Value>,
         replacement: Option<&Value>,
-    ) -> Result<Option<Value>>;
+    ) -> Result<()>;
 }
 
 /// Nominal Local contract for [`SettingsProvider`].

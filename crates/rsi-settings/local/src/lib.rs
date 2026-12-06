@@ -92,7 +92,7 @@ impl SettingsProvider for LocalProvider {
         namespace: &str,
         expected: Option<&Value>,
         replacement: Option<&Value>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<()> {
         validate_namespace(namespace)?;
         if let Some(replacement) = replacement {
             validate_section(replacement)?;
@@ -111,14 +111,13 @@ impl SettingsProvider for LocalProvider {
             }
             match replacement {
                 Some(value) => {
-                    document.insert(namespace.clone(), value);
+                    document.insert(namespace, value);
                 }
                 None => {
                     document.remove(&namespace);
                 }
             }
-            write_document(&config, &document)?;
-            Ok(document.get(&namespace).cloned())
+            write_document(&config, &document)
         })
         .await
         .map_err(|error| {

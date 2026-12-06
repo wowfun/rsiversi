@@ -36,7 +36,7 @@ impl SettingsProvider for MemoryProvider {
         namespace: &str,
         expected: Option<&Value>,
         replacement: Option<&Value>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<()> {
         let mut document = self
             .document
             .lock()
@@ -52,7 +52,7 @@ impl SettingsProvider for MemoryProvider {
                 document.remove(namespace);
             }
         }
-        Ok(document.get(namespace).cloned())
+        Ok(())
     }
 }
 
