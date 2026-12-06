@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
 import test from "node:test";
+import {WorkbenchController} from "../src/models/session-store.ts";
 import {
   LiveTurnReconciler,
   ModelLiveDecoder,
@@ -10,6 +12,52 @@ import {
 } from "../src/models/model-live.ts";
 
 const utf8Encoder = new TextEncoder();
+
+test("the transcript hands off each live reply only when its own settlement arrives", async () => {
+  const attempt = JSON.parse(await readFile(new URL("../../../crates/rsi-agent/session-protocol/tests/fixtures/model-attempt-v1.json", import.meta.url)));
+  const settled = (seq, effect_id, purpose, value = attempt) => ({
+    seq, type:"model_attempt_settled", turn_id:"t", effect_id, purpose, attempt:value,
+  });
+  let live, observe;
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {},
+    subscribe(path, _, handlers) {
+      if (path.includes("/model-observe/")) live = handlers.onItem;
+      if (path.includes("/session/observe/")) observe = handlers.onItem;
+      return () => {};
+    },
+    async call(path) {
+      if (!path.includes("/session/history/")) return {body:[]};
+      return {target:"s",body:{durable_seq:2,durable_control_seq:0,has_more:false,
+        facts:[settled(1,"internal","context_compaction"),settled(2,"reply","conversation")]}};
+    },
+  });
+  await controller.selectSession("s");
+  const state = controller.store.getSnapshot;
+  assert.deepEqual(state().entries.map(e => [e.effectId,e.text]), [["reply","界🦀"]]);
+  const raw = Buffer.from(attempt.chunks[0], "base64");
+  function emit(effect_id, purpose, revision, status, bytes) {
+    const [[page, data]] = buildModelLivePages({session_id:"s",turn_id:"t",effect_id,purpose,revision,
+      rawPrefix:bytes,eventCount:bytes.length ? 4 : 0,offset:0,status});
+    live({body:page}, null, data);
+  }
+  const idle = state();
+  emit("background","context_compaction",1,{state:"streaming"},raw);
+  assert.equal(state(),idle);
+  for (const [id, seq] of [["a",3],["b",4]]) {
+    emit(id,"conversation",1,{state:"streaming"},raw);
+    const beforeMarker = state();
+    emit(id,"conversation",2,{state:"committed",fact_seq:seq},new Uint8Array());
+    assert.equal(state(),beforeMarker);
+  }
+  observe({body:{kind:"fact",durable_fact_seq:4,fact:settled(3,"a","conversation")}});
+  assert.deepEqual(state().liveEntries.map(e => e.effectId),["b"]);
+  observe({body:{kind:"fact",durable_fact_seq:4,fact:settled(4,"b","conversation",{v:1,retain_context:false,chunks:[]})}});
+  assert.deepEqual(state().liveEntries,[]);
+  assert.deepEqual(state().entries.map(e => e.effectId),["reply","a"]);
+  assert.equal(state().activeSessionRunning,false);
+  controller.dispose();
+});
 
 test("typed-array and legacy decoders accept only canonical padded base64", () => {
   function check() {
@@ -176,8 +224,8 @@ test("settled and live transcripts project mixed blocks in index order", () => {
   const [page] = buildModelLivePages({session_id:"s",turn_id:"t",effect_id:"e",revision:1,
     offset:0,status:{state:"streaming"},rawPrefix:raw,eventCount:events.length});
   const reconciler = new LiveTurnReconciler();
-  reconciler.applyLiveSnapshot(new ModelLiveDecoder().push(...page));
-  assert.deepEqual(reconciler.visibleLiveMessages(),[{effectId:"e",turnId:"t",...expected}]);
+  reconciler.applyLiveSnapshot(new ModelLiveDecoder().push(...page), 0);
+  assert.deepEqual(reconciler.visibleLiveMessages(),[{id:"live-e",role:"assistant",streaming:true,effectId:"e",turnId:"t",...expected}]);
 });
 
 test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and reconciles Committed/Abandoned with zero drop or ghosting", () => {
@@ -234,9 +282,12 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
 
   const snap1 = decoder.push(...pagesRev1[0]);
   assert.ok(snap1);
-  reconciler.applyLiveSnapshot(snap1);
+  reconciler.applyLiveSnapshot(snap1, 0);
   assert.deepEqual(reconciler.visibleLiveMessages(), [
     {
+      id: `live-${effect_id}`,
+      role: "assistant",
+      streaming: true,
       effectId: effect_id,
       turnId: turn_id,
       text: "Hello, world! ",
@@ -291,24 +342,24 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
   assert.equal(snap1.blocks[1].text, "Hello, world! ");
   assert.equal(snap1.blocks[1].finished, false);
   const expectedFullText = `Hello, world! ${largeDelta}`;
-  reconciler.applyLiveSnapshot(snap2);
+  reconciler.applyLiveSnapshot(snap2, 0);
   assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
 
   // The Host releases its retained prefix when it publishes the commit marker.
   const handoff = new LiveTurnReconciler();
-  handoff.applyLiveSnapshot(snap2);
+  handoff.applyLiveSnapshot(snap2, 0);
   const [shown] = handoff.visibleLiveMessages();
   const [marker] = buildModelLivePages({
     session_id, turn_id, effect_id, revision:3, rawPrefix:new Uint8Array(), eventCount:0, offset:0,
     status:{state:"committed", fact_seq:19},
   });
   const markerSnapshot = new ModelLiveDecoder().push(...marker);
-  handoff.applyLiveSnapshot(markerSnapshot);
+  handoff.applyLiveSnapshot(markerSnapshot, 0);
   assert.strictEqual(handoff.visibleLiveMessages()[0], shown);
   const lateSubscriber = new LiveTurnReconciler();
-  lateSubscriber.applyLiveSnapshot(markerSnapshot);
+  lateSubscriber.applyLiveSnapshot(markerSnapshot, 19);
   assert.deepEqual(lateSubscriber.visibleLiveMessages(), []);
-  handoff.markDurableSettled(effect_id, 19);
+  handoff.markDurableSettled(effect_id);
   assert.deepEqual(handoff.visibleLiveMessages(), []);
 
   // 3. Revision 3: Status-only transition to `Committed { fact_seq: 19 }` (0 new bytes, offset === rawRev2.byteLength).
@@ -326,14 +377,14 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
   assert.equal(pagesRev3[0][1].byteLength, 0);
   const snap3 = decoder.push(...pagesRev3[0]);
   assert.ok(snap3);
-  reconciler.applyLiveSnapshot(snap3);
+  reconciler.applyLiveSnapshot(snap3, 0);
 
   // Before durable history catches up to seq 19, the committed live message stays visible (ZERO drop!).
   assert.equal(reconciler.visibleLiveMessages().length, 1);
   assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
 
   // Once durable history delivers seq 19, live snapshot retires atomically (ZERO ghosting!).
-  reconciler.markDurableSettled(effect_id, 19);
+  reconciler.markDurableSettled(effect_id);
   assert.equal(
     reconciler.visibleLiveMessages().length,
     0,
@@ -368,7 +419,7 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
     offset: 0,
     status: { state: "streaming" },
   });
-  reconciler.applyLiveSnapshot(decoder.push(...partialPages[0]));
+  reconciler.applyLiveSnapshot(decoder.push(...partialPages[0]), 19);
   assert.equal(reconciler.visibleLiveMessages().length, 1);
 
   const abandonPages = buildModelLivePages({
@@ -381,7 +432,7 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
     offset: 0,
     status: { state: "abandoned" },
   });
-  reconciler.applyLiveSnapshot(decoder.push(...abandonPages[0]));
+  reconciler.applyLiveSnapshot(decoder.push(...abandonPages[0]), 19);
   assert.equal(
     reconciler.visibleLiveMessages().length,
     0,

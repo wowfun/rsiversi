@@ -376,10 +376,8 @@ function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummar
 
 function projectConversationFact(
   factWrapper: Record<string, unknown>,
-  reconciler: LiveTurnReconciler | null,
-  durableHorizon: number,
-  toolIntentsByEffect?: Map<string, { name: string; arguments: unknown }>,
-): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; turnId?: string; messageId?: string; entry?: ConversationEntry } {
+  toolIntentsByEffect: Map<string, { name: string; arguments: unknown }>,
+): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; turnId?: string; messageId?: string; settledEffect?: string; entry?: ConversationEntry } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
   const kind = String(factBody.type ?? "");
@@ -387,6 +385,7 @@ function projectConversationFact(
 
   let entry: ConversationEntry | undefined;
   let messageId: string | undefined;
+  let settledEffect: string | undefined;
   let sawTurnAccepted = kind === "message_turn_accepted";
   let sawTurnTerminal = false;
 
@@ -431,33 +430,28 @@ function projectConversationFact(
         };
       }
     }
-  } else if (kind === "model_attempt_settled") {
-    const effectId = String(factBody.effect_id ?? `eff-${seq}`);
-    const tId = String(factBody.turn_id ?? "");
-    const decoded =
-      typeof factBody.summary_text === "string"
-        ? { text: factBody.summary_text, reasoning: "" }
-        : decodeSettledAttempt(factBody.attempt);
-    reconciler?.markDurableSettled(effectId, Math.max(durableHorizon, seq));
+  } else if (kind === "model_attempt_settled" && factBody.purpose === "conversation" && typeof factBody.effect_id === "string") {
+    settledEffect = factBody.effect_id;
+    const decoded = decodeSettledAttempt(factBody.attempt);
     if (decoded.text || decoded.reasoning) {
       entry = {
-        id: `assistant-${effectId}`,
+        id: `assistant-${settledEffect}`,
         role: "assistant",
-        turnId: tId,
-        effectId,
+        turnId,
+        effectId: settledEffect,
         factSeq: seq,
         text: decoded.text,
         reasoning: decoded.reasoning || undefined,
       };
     }
-  } else if (kind === "tool_intent" && toolIntentsByEffect && typeof factBody.effect_id === "string") {
+  } else if (kind === "tool_intent" && typeof factBody.effect_id === "string") {
     toolIntentsByEffect.set(factBody.effect_id, {
       name: String(factBody.name ?? "tool"),
       arguments: factBody.arguments,
     });
   } else if (kind === "tool_result") {
     const effectId = typeof factBody.effect_id === "string" ? factBody.effect_id : undefined;
-    const intent = effectId ? toolIntentsByEffect?.get(effectId) : undefined;
+    const intent = effectId ? toolIntentsByEffect.get(effectId) : undefined;
     const toolName = String(factBody.name ?? intent?.name ?? "tool");
     const rawResult = (factBody.result ?? {}) as Record<string, unknown>;
     const isError = Boolean(rawResult.is_error ?? false);
@@ -481,7 +475,7 @@ function projectConversationFact(
     sawTurnTerminal = true;
   }
 
-  return { sawTurnAccepted, sawTurnTerminal, kind, turnId, messageId, entry };
+  return { sawTurnAccepted, sawTurnTerminal, kind, turnId, messageId, settledEffect, entry };
 }
 
 export function stripTerminalAnsiChunk(
@@ -691,7 +685,6 @@ export class WorkbenchController {
   #localDrafts = new Map<string, SessionSummaryItem>();
   #workspaceRead?: Promise<void>;
   #attachedWorkspace?: WorkspaceCoordinates;
-  #reconciler = new LiveTurnReconciler();
   #toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
   #stopInteractions?: () => void;
   #stopModel?: () => void;
@@ -1445,7 +1438,6 @@ export class WorkbenchController {
     const liveDecoder = new ModelLiveDecoder();
     const reconciler = new LiveTurnReconciler();
     const toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
-    this.#reconciler = reconciler;
     this.#toolIntentsByEffect = toolIntentsByEffect;
 
     if (this.#terminal && this.#terminal.sessionId !== sessionId) {
@@ -1492,7 +1484,8 @@ export class WorkbenchController {
       if (seq !== this.#selectionSeq) return;
       const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
       for (const fact of page.facts) {
-        const sig = projectConversationFact(fact, reconciler, page.durableSeq, toolIntentsByEffect);
+        const sig = projectConversationFact(fact, toolIntentsByEffect);
+        if (sig.settledEffect) reconciler.markDurableSettled(sig.settledEffect);
         if (sig.entry) entries.push(sig.entry);
         if (pending?.length && sig.messageId) {
           const index = pending.findIndex(row => row.id === `optimistic-${sig.messageId}`);
@@ -1551,19 +1544,19 @@ export class WorkbenchController {
           onEnd: resumeWithLists,
         },
       );
+      let observedFactSeq = durableSeq;
       this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
         `/api/v2/${SESSION_API}/session/model-observe/3/stream`,
         { target, input: null },
         {
           onItem: (wrapper, _json, bytes) => {
-            if (seq !== this.#selectionSeq) return;
+            if (seq !== this.#selectionSeq || wrapper.body.purpose !== "conversation") return;
             const snapshot = liveDecoder.push(wrapper.body, bytes);
-            if (snapshot) {
-              reconciler.applyLiveSnapshot(snapshot);
-              const liveEntries = this.#liveEntries(reconciler);
+            if (snapshot && reconciler.applyLiveSnapshot(snapshot, observedFactSeq)) {
+              const liveEntries = reconciler.visibleLiveMessages();
               this.store.setState(s => ({
                 ...s, liveEntries,
-                activeSessionRunning: this.#durableTurnRunning || snapshot.status.state === "streaming" || liveEntries.length > 0,
+                activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
               }));
             }
           },
@@ -1573,7 +1566,6 @@ export class WorkbenchController {
           },
         },
       );
-      let observedFactSeq = durableSeq;
       this.#stopObservation = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
         `/api/v2/${SESSION_API}/session/observe/10/stream`,
         { target, input: { control_seq: durableControlSeq, fact_seq: durableSeq } },
@@ -1587,27 +1579,22 @@ export class WorkbenchController {
               const fact = obs.fact as Record<string, unknown>;
               if (typeof fact.seq !== "number" || fact.seq <= observedFactSeq) return;
               observedFactSeq = fact.seq;
-              const horizon = Number(obs.durable_fact_seq ?? 0);
-              const signals = projectConversationFact(
-                fact,
-                reconciler,
-                horizon,
-                toolIntentsByEffect,
-              );
+              const signals = projectConversationFact(fact, toolIntentsByEffect);
               if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
                   signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
                 void this.refreshInteractions(sessionId, seq);
               }
               const { entry } = signals;
-              if (entry || signals.sawTurnTerminal || signals.sawTurnAccepted) {
+              const retired = signals.settledEffect !== undefined && reconciler.markDurableSettled(signals.settledEffect);
+              if (entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
                 if (signals.sawTurnTerminal) {
                   this.#durableTurnRunning = false;
                   if (signals.turnId) this.#lastTerminalTurn = signals.turnId;
                 } else if (signals.sawTurnAccepted) {
                   this.#durableTurnRunning = true;
                 }
-                const liveEntries = this.#liveEntries(reconciler);
                 this.store.setState(s => {
+                  const liveEntries = retired ? reconciler.visibleLiveMessages() : s.liveEntries;
                   let entries = s.entries;
                   if (entry) {
                     const pending = signals.messageId && `optimistic-${signals.messageId}`;
@@ -1750,7 +1737,7 @@ export class WorkbenchController {
       const intents = new Map<string, { name: string; arguments: unknown }>();
       let olderTerminal: string | undefined;
       for (const fact of page.facts) {
-        const { entry, sawTurnTerminal, turnId } = projectConversationFact(fact, null, page.durableSeq, intents);
+        const { entry, sawTurnTerminal, turnId } = projectConversationFact(fact, intents);
         if (entry) older.push(entry);
         if (sawTurnTerminal && turnId) olderTerminal = turnId;
       }
@@ -1859,18 +1846,6 @@ export class WorkbenchController {
       }));
       return false;
     }
-  }
-
-  #liveEntries(reconciler: LiveTurnReconciler): ConversationEntry[] {
-    return reconciler.visibleLiveMessages().map(m => ({
-      id: `live-${m.effectId}`,
-      role: "assistant",
-      turnId: m.turnId,
-      effectId: m.effectId,
-      text: m.text,
-      reasoning: m.reasoning,
-      streaming: true,
-    }));
   }
 
   async submitPrompt(text: string, delivery: Delivery = "next_turn"): Promise<{ restoreText?: string }> {

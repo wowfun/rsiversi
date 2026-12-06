@@ -428,6 +428,9 @@ export class ModelLiveDecoder {
 }
 
 interface LiveMessage {
+  id: string;
+  role: "assistant";
+  streaming: true;
   effectId: string;
   turnId: string;
   text: string;
@@ -441,49 +444,30 @@ interface LiveMessage {
  * uncommitted live output.
  */
 export class LiveTurnReconciler {
-  #durableWatermarkSeq = 0;
   readonly #settledEffects = new Set<string>();
-  readonly #liveByEffect = new Map<string, {message: LiveMessage; committedAt?: number}>();
+  readonly #liveByEffect = new Map<string, LiveMessage>();
 
-  applyLiveSnapshot(snapshot: ModelLiveSnapshot): void {
-    if (snapshot.purpose !== "conversation") return;
-    if (snapshot.status.state === "abandoned") {
-      this.#liveByEffect.delete(snapshot.effect_id);
-      return;
+  /** Apply a conversation snapshot. Only a visible change needs publication. */
+  applyLiveSnapshot(snapshot: ModelLiveSnapshot, observedFactSeq: number): boolean {
+    const {effect_id, status} = snapshot;
+    if (status.state === "abandoned" || this.#settledEffects.has(effect_id) ||
+        (status.state === "committed" && status.fact_seq <= observedFactSeq)) {
+      return this.#liveByEffect.delete(effect_id);
     }
-    if (
-      this.#settledEffects.has(snapshot.effect_id) ||
-      (snapshot.status.state === "committed" &&
-        this.#durableWatermarkSeq >= snapshot.status.fact_seq)
-    ) {
-      this.#liveByEffect.delete(snapshot.effect_id);
-      return;
-    }
-    const committedAt = snapshot.status.state === "committed" ? snapshot.status.fact_seq : undefined;
-    if (committedAt !== undefined && snapshot.eventCount === 0) {
-      const current = this.#liveByEffect.get(snapshot.effect_id);
-      if (current) current.committedAt = committedAt;
-      return;
-    }
-    const message = {effectId:snapshot.effect_id, turnId:snapshot.turn_id, text:"", reasoning:""};
+    if (status.state === "committed" && snapshot.eventCount === 0) return false;
+    const message: LiveMessage = {id:`live-${effect_id}`, role:"assistant", streaming:true,
+      effectId:effect_id, turnId:snapshot.turn_id, text:"", reasoning:""};
     appendTranscriptText(message, snapshot.blocks);
-    this.#liveByEffect.set(snapshot.effect_id, {message, committedAt});
+    this.#liveByEffect.set(effect_id, message);
+    return true;
   }
 
-  markDurableSettled(effectId: string, durableWatermarkSeq: number): void {
-    if (durableWatermarkSeq > this.#durableWatermarkSeq) {
-      this.#durableWatermarkSeq = durableWatermarkSeq;
-    }
+  markDurableSettled(effectId: string): boolean {
     this.#settledEffects.add(effectId);
-    this.#liveByEffect.delete(effectId);
-    for (const [id, live] of this.#liveByEffect) {
-      if (live.committedAt !== undefined && live.committedAt <= this.#durableWatermarkSeq) {
-        this.#liveByEffect.delete(id);
-      }
-    }
+    return this.#liveByEffect.delete(effectId);
   }
 
   visibleLiveMessages(): LiveMessage[] {
-    return Array.from(this.#liveByEffect.values(), live => live.message);
+    return Array.from(this.#liveByEffect.values());
   }
 }

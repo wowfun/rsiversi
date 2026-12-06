@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { compileOwnedWorkbenchAssets } from "../scripts/build-workbench.mjs";
@@ -23,6 +24,10 @@ import {
   stripTerminalAnsiChunk,
 } from "../src/models/session-store.ts";
 import { sanitizeLinkHref } from "../src/plugins/markdown.ts";
+
+const conversationAttempt = JSON.parse(await readFile(new URL(
+  "../../../crates/rsi-agent/session-protocol/tests/fixtures/model-attempt-v1.json", import.meta.url,
+)));
 
 test("sending during an upload retains the draft and publishes the completed file in its message", async t => {
   const response = Promise.withResolvers();
@@ -399,7 +404,8 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
                   type: "model_attempt_settled",
                   turn_id: "t-1",
                   effect_id: "eff-1",
-                  summary_text: "Settled assistant answer",
+                  purpose: "conversation",
+                  attempt: conversationAttempt,
                 },
               },
             ],
@@ -492,6 +498,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   await pA;
   assert.equal(controller.store.getSnapshot().activeSessionId, "sess_fast_B");
   assert.equal(controller.store.getSnapshot().entries[0]?.text, "Claimed user text");
+  assert.equal(controller.store.getSnapshot().entries[1]?.text, "界🦀");
 
   // 3. Multi-question preserves card on failure and clears on valid `{ answers }`!
   await controller.refreshInteractions("sess_fast_B");
@@ -1543,7 +1550,7 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
       if (!path.includes("/session/history/")) return {entries:[]};
       if (req.input.before === null) return page(req.target, req.target === "parent" ? [
         {seq:10,type:"turn_accepted",text:"running",turn_id:"running"},
-        {seq:11,type:"model_attempt_settled",summary_text:"working",turn_id:"running"},
+        {seq:11,type:"model_attempt_settled",purpose:"conversation",effect_id:"e",turn_id:"running",attempt:conversationAttempt},
       ] : [], req.target === "parent");
       olderReads.push(req.input.before);
       return older.promise;

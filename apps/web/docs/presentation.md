@@ -153,6 +153,10 @@ Messages displayed the same way in both views retain their controls and
 the user's disclosure choices when the view changes.
 Receiving a model delta updates the live tail. Settling the attempt replaces
 it with the durable entry in the same store notification.
+Only conversation-purpose model output appears as an assistant reply.
+An empty settlement clears its preview. Each preview stays visible until
+its own settlement is read, including when a later fact is already durable.
+Receiving a commit marker alone preserves the mounted reply.
 Each settled answer offers copy, positive and negative feedback, and a fork
 when it belongs to a Turn. Copy preserves the answer's Markdown source.
 Earlier message actions appear on hover or keyboard focus. Touch screens and
