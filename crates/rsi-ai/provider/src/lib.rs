@@ -10,13 +10,16 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, LazyLock, Mutex, Weak,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
 
 use async_trait::async_trait;
-use futures_util::{FutureExt as _, Stream, future::Shared};
+use futures_util::{
+    FutureExt as _, Stream,
+    future::{Shared, WeakShared},
+};
 use rsi_ai_protocol::{
     AiError, DispatchStatus, ErrorKind, ErrorPhase, ImageEvent, ImageRequest, LanguageEvent,
     LanguageProfile, LanguageRequest, PreparedCallSnapshot, RetryPolicy, sanitize_error_summary,
@@ -71,57 +74,71 @@ static MEDIA_RESIDENT_ADMISSION: LazyLock<Arc<tokio::sync::Semaphore>> =
 #[derive(Clone)]
 struct ValidatedMedia {
     bytes: bytes::Bytes,
-    admission: Arc<tokio::sync::OwnedSemaphorePermit>,
+    // An unpolled handle keeps the completed shared permit available to other descriptors.
+    _admission: Shared<MediaAdmissionFuture>,
 }
 
 type MediaResolutionFuture = Shared<AdapterFuture<Result<ValidatedMedia, AiError>>>;
-type MediaAdmissionFuture =
-    Shared<AdapterFuture<Result<Arc<tokio::sync::OwnedSemaphorePermit>, AiError>>>;
-
-struct MediaResolutionFlight {
-    future: MediaResolutionFuture,
-    admission: Arc<MediaAdmissionFlight>,
-}
-
-struct MediaAdmissionFlight {
-    future: MediaAdmissionFuture,
-}
-
-enum MediaAdmission {
-    Empty,
-    Pending(Weak<MediaAdmissionFlight>),
-    Ready(Arc<tokio::sync::OwnedSemaphorePermit>),
-}
+type MediaAdmissionFuture = AdapterFuture<Arc<tokio::sync::OwnedSemaphorePermit>>;
 
 enum MediaResolutionEntry {
     Pending {
-        flight: Arc<MediaResolutionFlight>,
+        flight: MediaResolutionFuture,
         waiters: usize,
     },
     Ready(ValidatedMedia),
 }
 
-struct MediaResolutionWaiter {
-    resolutions: Arc<MediaResolutions>,
-    descriptor: MediaDescriptor,
-    flight: Arc<MediaResolutionFlight>,
+struct MediaResolutionWaiter<'a> {
+    resolutions: &'a MediaResolutions,
+    descriptor: &'a MediaDescriptor,
+    flight: MediaResolutionFuture,
 }
 
-impl Drop for MediaResolutionWaiter {
+impl Drop for MediaResolutionWaiter<'_> {
     fn drop(&mut self) {
         self.resolutions
-            .release_waiter(&self.descriptor, &self.flight);
+            .release_waiter(self.descriptor, &self.flight);
     }
 }
 
-enum MediaResolution {
-    Pending(MediaResolutionWaiter),
-    Ready(ValidatedMedia),
+enum MediaResolution<'a> {
+    Pending(MediaResolutionWaiter<'a>),
+    Ready(bytes::Bytes),
+}
+
+#[derive(Default)]
+struct MediaResolutionState {
+    entries: HashMap<MediaDescriptor, MediaResolutionEntry>,
+    admission: Option<WeakShared<MediaAdmissionFuture>>,
+}
+
+impl MediaResolutionState {
+    fn admission(
+        &mut self,
+        semaphore: &Arc<tokio::sync::Semaphore>,
+        units: u32,
+    ) -> Shared<MediaAdmissionFuture> {
+        if let Some(admission) = self.admission.as_ref().and_then(WeakShared::upgrade) {
+            return admission;
+        }
+        let semaphore = Arc::clone(semaphore);
+        let future: MediaAdmissionFuture = Box::pin(async move {
+            Arc::new(
+                semaphore
+                    .acquire_many_owned(units)
+                    .await
+                    .expect("static media admission remains open"),
+            )
+        });
+        let admission = future.shared();
+        self.admission = admission.downgrade();
+        admission
+    }
 }
 
 struct MediaResolutions {
-    entries: Mutex<HashMap<MediaDescriptor, MediaResolutionEntry>>,
-    admission: Mutex<MediaAdmission>,
+    state: Mutex<MediaResolutionState>,
     admission_units: u32,
     semaphore: Arc<tokio::sync::Semaphore>,
 }
@@ -145,163 +162,83 @@ impl MediaResolutions {
             )
         })?;
         Ok(Self {
-            entries: Mutex::new(HashMap::new()),
-            admission: Mutex::new(MediaAdmission::Empty),
+            state: Mutex::default(),
             admission_units,
             semaphore,
         })
     }
 
-    fn admission(&self) -> Arc<MediaAdmissionFlight> {
-        let mut admission = self
-            .admission
+    fn for_descriptor<'a>(
+        &'a self,
+        descriptor: &'a MediaDescriptor,
+        media: &Arc<dyn MediaResolver>,
+    ) -> MediaResolution<'a> {
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &*admission {
-            MediaAdmission::Pending(flight) => {
-                if let Some(flight) = flight.upgrade() {
-                    return flight;
-                }
+        let flight = match state.entries.get_mut(descriptor) {
+            Some(MediaResolutionEntry::Ready(media)) => {
+                return MediaResolution::Ready(media.bytes.clone());
             }
-            MediaAdmission::Ready(permit) => {
-                let permit = Arc::clone(permit);
-                let future: AdapterFuture<Result<Arc<tokio::sync::OwnedSemaphorePermit>, AiError>> =
-                    Box::pin(async move { Ok(permit) });
-                return Arc::new(MediaAdmissionFlight {
-                    future: future.shared(),
+            Some(MediaResolutionEntry::Pending { flight, waiters }) => {
+                *waiters += 1;
+                flight.clone()
+            }
+            None => {
+                let admission = state.admission(&self.semaphore, self.admission_units);
+                let key = descriptor.clone();
+                let media = Arc::clone(media);
+                let future: AdapterFuture<Result<ValidatedMedia, AiError>> = Box::pin(async move {
+                    let permit = admission.clone().await;
+                    let bytes = media.read(key.clone(), AbortSignal::new()).await?;
+                    let bytes = validate_resolved_media_blocking(key, bytes, permit).await?;
+                    Ok(ValidatedMedia {
+                        bytes,
+                        _admission: admission,
+                    })
                 });
-            }
-            MediaAdmission::Empty => {}
-        }
-        let semaphore = Arc::clone(&self.semaphore);
-        let units = self.admission_units;
-        let future: AdapterFuture<Result<Arc<tokio::sync::OwnedSemaphorePermit>, AiError>> =
-            Box::pin(async move {
-                let admission = semaphore
-                    .acquire_many_owned(units)
-                    .await
-                    .expect("static media admission remains open");
-                Ok(Arc::new(admission))
-            });
-        let flight = Arc::new(MediaAdmissionFlight {
-            future: future.shared(),
-        });
-        *admission = MediaAdmission::Pending(Arc::downgrade(&flight));
-        flight
-    }
-
-    fn for_descriptor(
-        self: &Arc<Self>,
-        descriptor: &MediaDescriptor,
-        media: Arc<dyn MediaResolver>,
-    ) -> MediaResolution {
-        let admission = self.admission();
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = entries.entry(descriptor.clone()).or_insert_with(|| {
-            let descriptor = descriptor.clone();
-            let resolver_descriptor = descriptor.clone();
-            let admitted = Arc::clone(&admission);
-            let future: AdapterFuture<Result<ValidatedMedia, AiError>> = Box::pin(async move {
-                let admission = admitted.future.clone().await?;
-                let bytes = media.read(resolver_descriptor, AbortSignal::new()).await?;
-                validate_resolved_media_blocking(descriptor, bytes, admission).await
-            });
-            MediaResolutionEntry::Pending {
-                flight: Arc::new(MediaResolutionFlight {
-                    future: future.shared(),
-                    admission,
-                }),
-                waiters: 0,
-            }
-        });
-        match entry {
-            MediaResolutionEntry::Pending { flight, waiters } => {
-                *waiters = waiters
-                    .checked_add(1)
-                    .expect("one process cannot retain usize::MAX media waiters");
-                MediaResolution::Pending(MediaResolutionWaiter {
-                    resolutions: Arc::clone(self),
-                    descriptor: descriptor.clone(),
-                    flight: Arc::clone(flight),
-                })
-            }
-            MediaResolutionEntry::Ready(media) => MediaResolution::Ready(media.clone()),
-        }
-    }
-
-    fn release_waiter(&self, descriptor: &MediaDescriptor, flight: &Arc<MediaResolutionFlight>) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let remove = match entries.get_mut(descriptor) {
-            Some(MediaResolutionEntry::Pending {
-                flight: current,
-                waiters,
-            }) if Arc::ptr_eq(current, flight) => {
-                *waiters = waiters
-                    .checked_sub(1)
-                    .expect("a media waiter is released exactly once");
-                *waiters == 0
-            }
-            Some(MediaResolutionEntry::Pending { .. } | MediaResolutionEntry::Ready(_)) | None => {
-                false
+                let flight = future.shared();
+                state.entries.insert(
+                    descriptor.clone(),
+                    MediaResolutionEntry::Pending {
+                        flight: flight.clone(),
+                        waiters: 1,
+                    },
+                );
+                flight
             }
         };
-        if remove {
-            entries.remove(descriptor);
-        }
+        MediaResolution::Pending(MediaResolutionWaiter {
+            resolutions: self,
+            descriptor,
+            flight,
+        })
     }
 
-    fn retain_admission(
-        &self,
-        flight: &Arc<MediaAdmissionFlight>,
-        permit: &Arc<tokio::sync::OwnedSemaphorePermit>,
-    ) {
-        let mut admission = self
-            .admission
+    fn release_waiter(&self, descriptor: &MediaDescriptor, flight: &MediaResolutionFuture) {
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if matches!(
-            &*admission,
-            MediaAdmission::Pending(current)
-                if current.upgrade().is_some_and(|current| Arc::ptr_eq(&current, flight))
-        ) {
-            *admission = MediaAdmission::Ready(Arc::clone(permit));
-        }
-    }
-
-    fn finish(
-        &self,
-        descriptor: &MediaDescriptor,
-        flight: &Arc<MediaResolutionFlight>,
-        result: &Result<ValidatedMedia, AiError>,
-    ) {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let is_current = matches!(
-            entries.get(descriptor),
-            Some(MediaResolutionEntry::Pending { flight: current, .. })
-                if Arc::ptr_eq(current, flight)
-        );
-        if !is_current {
+        let Some(entry) = state.entries.get_mut(descriptor) else {
+            return;
+        };
+        let MediaResolutionEntry::Pending {
+            flight: current,
+            waiters,
+        } = entry
+        else {
+            return;
+        };
+        if !current.ptr_eq(flight) {
             return;
         }
-        match result {
-            Ok(media) => {
-                self.retain_admission(&flight.admission, &media.admission);
-                entries.insert(
-                    descriptor.clone(),
-                    MediaResolutionEntry::Ready(media.clone()),
-                );
-            }
-            Err(_) => {
-                entries.remove(descriptor);
+        match flight.peek() {
+            Some(Ok(media)) => *entry = MediaResolutionEntry::Ready(media.clone()),
+            None if *waiters > 1 => *waiters -= 1,
+            _ => {
+                state.entries.remove(descriptor);
             }
         }
     }
@@ -347,10 +284,11 @@ async fn validate_resolved_media_blocking(
     descriptor: MediaDescriptor,
     bytes: bytes::Bytes,
     admission: Arc<tokio::sync::OwnedSemaphorePermit>,
-) -> Result<ValidatedMedia, AiError> {
+) -> Result<bytes::Bytes, AiError> {
     tokio::task::spawn_blocking(move || {
+        let _permit = admission;
         validate_resolved_media(&descriptor, &bytes)?;
-        Ok(ValidatedMedia { bytes, admission })
+        Ok(bytes)
     })
     .await
     .map_err(|_| {
@@ -445,17 +383,14 @@ impl PrepareContext {
 
     /// Releases successful media bodies after the adapter's final resolution.
     pub fn release_resolved_media(&self) {
-        self.resolved_media
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        let mut admission = self
-            .resolved_media
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *admission = MediaAdmission::Empty;
+        let retired = std::mem::take(
+            &mut *self
+                .resolved_media
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        drop(retired);
     }
 
     /// Reads and verifies one media body at Start-time.
@@ -464,21 +399,16 @@ impl PrepareContext {
         descriptor: &MediaDescriptor,
         abort: AbortSignal,
     ) -> Result<bytes::Bytes, AiError> {
-        let resolution = self
-            .resolved_media
-            .for_descriptor(descriptor, Arc::clone(&self.media));
+        let resolution = self.resolved_media.for_descriptor(descriptor, &self.media);
         let waiter = match resolution {
             MediaResolution::Pending(waiter) => waiter,
-            MediaResolution::Ready(media) => return Ok(media.bytes),
+            MediaResolution::Ready(bytes) => return Ok(bytes),
         };
-        let result = tokio::select! {
+        tokio::select! {
             biased;
-            () = abort.cancelled() => return Err(media_waiter_cancelled()),
-            result = waiter.flight.future.clone() => result,
-        };
-        self.resolved_media
-            .finish(descriptor, &waiter.flight, &result);
-        result.map(|media| media.bytes)
+            () = abort.cancelled() => Err(media_waiter_cancelled()),
+            result = waiter.flight.clone() => result.map(|media| media.bytes),
+        }
     }
 }
 
@@ -1181,14 +1111,14 @@ mod tests {
             )
             .unwrap();
             let resolver = Arc::new(Resolver(std::sync::atomic::AtomicUsize::new(0)));
+            let reader: Arc<dyn MediaResolver> = resolver.clone();
             let first =
                 Arc::new(MediaResolutions::new_with_semaphore(5, semaphore.clone()).unwrap());
-            let MediaResolution::Pending(waiter) =
-                first.for_descriptor(&descriptor, resolver.clone())
+            let MediaResolution::Pending(waiter) = first.for_descriptor(&descriptor, &reader)
             else {
                 panic!("pending")
             };
-            let mut future = Box::pin(waiter.flight.future.clone());
+            let mut future = Box::pin(waiter.flight.clone());
             assert!(futures_util::poll!(future.as_mut()).is_pending());
             assert_eq!(resolver.0.load(Ordering::SeqCst), 1);
             drop(future);
@@ -1197,12 +1127,11 @@ mod tests {
 
             let second =
                 Arc::new(MediaResolutions::new_with_semaphore(5, semaphore.clone()).unwrap());
-            let MediaResolution::Pending(waiter) =
-                second.for_descriptor(&descriptor, resolver.clone())
+            let MediaResolution::Pending(waiter) = second.for_descriptor(&descriptor, &reader)
             else {
                 panic!("pending")
             };
-            let mut future = Box::pin(waiter.flight.future.clone());
+            let mut future = Box::pin(waiter.flight.clone());
             assert!(futures_util::poll!(future.as_mut()).is_pending());
             let calls_while_queued = resolver.0.load(Ordering::SeqCst);
             let capacity_while_queued = semaphore.available_permits();
@@ -1228,23 +1157,29 @@ mod tests {
     #[tokio::test]
     async fn media_admission_waits_for_the_complete_request_weight() {
         let semaphore = Arc::new(tokio::sync::Semaphore::new(3));
-        let first = MediaResolutions::new_with_semaphore(
+        let mut first = MediaResolutions::new_with_semaphore(
             2 * MEDIA_ADMISSION_UNIT_BYTES,
             Arc::clone(&semaphore),
         )
         .expect("first admission");
-        let second = MediaResolutions::new_with_semaphore(
+        let mut second = MediaResolutions::new_with_semaphore(
             2 * MEDIA_ADMISSION_UNIT_BYTES,
             Arc::clone(&semaphore),
         )
         .expect("second admission");
         let first_permit = first
-            .admission()
-            .future
-            .clone()
-            .await
-            .expect("first request acquires");
-        let second_task = tokio::spawn(second.admission().future.clone());
+            .state
+            .get_mut()
+            .unwrap()
+            .admission(&first.semaphore, first.admission_units)
+            .await;
+        let second_task = tokio::spawn(
+            second
+                .state
+                .get_mut()
+                .unwrap()
+                .admission(&second.semaphore, second.admission_units),
+        );
 
         tokio::task::yield_now().await;
         assert!(
@@ -1257,8 +1192,7 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), second_task)
             .await
             .expect("second request acquires after complete capacity is released")
-            .expect("admission task")
-            .expect("admission remains open");
+            .expect("admission task");
     }
 
     #[tokio::test]
@@ -1277,6 +1211,7 @@ mod tests {
         )
         .expect("descriptor");
         let context = PrepareContext {
+            origin: rsi_ai_protocol::LanguageCallOrigin::default(),
             snapshot: PreparedCallSnapshot {
                 language_settings: None,
                 call_id: "1".to_owned(),

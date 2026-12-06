@@ -4,6 +4,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use rsi_ai_protocol::{
     AiCapability, AiError, DispatchStatus, ErrorKind, ErrorPhase, MediaDescriptor, MediaKind,
     PreparedCallSnapshot, RetryPolicy,
@@ -163,6 +164,13 @@ async fn identical_media_resolution_is_single_flight_within_one_prepared_call() 
 
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
     assert!(std::ptr::eq(first.as_ptr(), second.as_ptr()));
+    let cached = context
+        .resolve_media(&descriptor, AbortSignal::new())
+        .now_or_never()
+        .expect("cache hit completes immediately")
+        .expect("completed cache hit");
+    assert_eq!(first.as_ptr(), cached.as_ptr());
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -338,6 +346,39 @@ async fn releasing_a_completed_media_cache_forces_a_fresh_read() {
         .expect("resolution after release");
 
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_read_finishing_after_release_cannot_repopulate_the_cache() {
+    let body = bytes::Bytes::from_static(b"pending at release");
+    let key = descriptor(&body);
+    let resolver = Arc::new(BlockingResolver {
+        body,
+        calls: AtomicUsize::new(0),
+        started: Arc::new(Semaphore::new(0)),
+        release: Arc::new(Semaphore::new(0)),
+    });
+    let context = PrepareContext::new(snapshot(), None, resolver.clone(), key.byte_len()).unwrap();
+    let mut previous = Box::pin(context.resolve_media(&key, AbortSignal::new()));
+    assert!(futures_util::poll!(previous.as_mut()).is_pending());
+    context.release_resolved_media();
+    let mut fresh = Box::pin(context.resolve_media(&key, AbortSignal::new()));
+    assert!(futures_util::poll!(fresh.as_mut()).is_pending());
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
+    resolver.release.add_permits(1);
+    previous
+        .await
+        .expect("old waiter still receives its result");
+    assert!(
+        context
+            .resolve_media(&key, AbortSignal::new())
+            .now_or_never()
+            .is_none(),
+        "another caller must join the new read"
+    );
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
+    resolver.release.add_permits(1);
+    fresh.await.expect("new lookup resolves independently");
 }
 
 #[tokio::test]

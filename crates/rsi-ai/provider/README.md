@@ -46,9 +46,11 @@ adapters access its media only through `resolve_media`, which retains admission
 and verifies the declared body. The context does not expose its raw resolver.
 The first Start-time resolution acquires that complete request weight atomically
 before any descriptor read. It then coalesces successful resolution of identical
-complete media descriptors for that prepared call. Resolution errors are not
-cached, each waiter observes its own abort signal without cancelling the shared
-read, and neither bytes nor in-flight work are shared across prepared calls.
+complete media descriptors for that prepared call. A cache hit returns the
+existing immutable bytes with one lookup and no allocation or admission work.
+Releasing the cache drops its entries and its share of request admission together.
+A failed read can be retried. Each waiter observes its own abort signal while
+other waiters continue the shared read. Each prepared call owns its cache.
 Queued request-weight admission is weakly retained by its active descriptor
 waiters: cancelling the last waiter removes the pending descriptor and its
 semaphore position. A successfully acquired permit becomes strongly cached only
