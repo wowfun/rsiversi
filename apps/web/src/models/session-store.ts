@@ -329,6 +329,13 @@ export const SESSION_API = "rsi-session-api/50";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/1";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/1";
 export const FILES_API = "rsi-session-files/8";
+
+export function completeWorkspacePaths(
+  mux: MuxClient, target: {session_id: string; header_key: string}, query: string, signal?: AbortSignal,
+) {
+  return mux.call<{body: {items: {path: string; display_path: string; kind: "file" | "directory"}[]; incomplete: boolean}}>(
+    `/api/v2/${FILES_API}/files/complete-reference/1/read`, {target, input:{query}}, signal);
+}
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
 export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/5/directory-picker";
@@ -2115,8 +2122,7 @@ export class WorkbenchController {
     if (!activeSessionId || !activeHeaderKey) return [];
     const target = { session_id: activeSessionId, header_key: activeHeaderKey };
     try {
-      const { body } = await this.mux.call<{ body: { items: { display_path: string }[] } }>(
-        `/api/v2/${FILES_API}/files/complete-reference/1/read`, { target, input: { query } }, signal);
+      const { body } = await completeWorkspacePaths(this.mux, target, query, signal);
       return this.store.getSnapshot().draft === draft ? body.items.map(item => item.display_path) : [];
     } catch {
       return [];

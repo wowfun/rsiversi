@@ -1412,7 +1412,7 @@ export function mountWorkbenchApp(
 
   const renderInteractions = createInteractionCards(interactionZone, controller);
 
-  let readPane: { tab: "files" | "tasks"; sessionId: string | null; headerKey: string | null; locale: LocaleCode; dispose: () => void } | undefined;
+  let readPane: { tab: "files" | "tasks"; sessionId: string | null; headerKey: string | null; locale: LocaleCode; dispose: () => void; focusFiles?: () => void } | undefined;
   const labelTerminalButton = (button: HTMLButtonElement, open: boolean) => {
     button.className = open ? "rsi-btn rsi-btn-danger" : "rsi-btn rsi-btn-primary";
     button.dataset.action = open ? "close-terminal" : "open-terminal";
@@ -1548,7 +1548,7 @@ export function mountWorkbenchApp(
       if (sessionId && headerKey) {
         readPane = {
           tab: "files", sessionId, headerKey, locale: localeStore.getSnapshot(),
-          dispose: mountWorkspaceFiles(content, closeBtn, controller.mux, { session_id: sessionId, header_key: headerKey },
+          ...mountWorkspaceFiles(content, closeBtn, controller.mux, { session_id: sessionId, header_key: headerKey },
             controller.localSessionWorkspace),
         };
       } else {
@@ -1887,6 +1887,22 @@ export function mountWorkbenchApp(
       combo: navigationModifier + "KeyO",
       allowInInput: true,
       handler: addWorkspaceDirectory,
+    });
+    shortcuts.register({
+      id: "find-workspace-file",
+      label: () => t("files.find"),
+      alias: () => t("files.navigator"),
+      combo: navigationModifier + "KeyP",
+      allowInInput: true,
+      handler: () => {
+        if (!pluginArea.hidden) return;
+        if (!controller.store.getSnapshot().activeHeaderKey) {
+          controller.store.setState(s => ({...s, lastError:t("files.session")}));
+          return;
+        }
+        if (!readPane?.focusFiles) dock.selectRightTab({kind:"builtin", tab:"files"});
+        readPane?.focusFiles?.();
+      },
     });
     shortcuts.register({
       id: "rename-session",

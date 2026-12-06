@@ -385,7 +385,8 @@ body,
   cursor: pointer;
 }
 .rsi-file-list details > ul { margin-inline-start: 14px; border-inline-start: 1px solid var(--rsi-border); }
-.rsi-file-list :is(button, summary):focus-visible { outline-offset: -2px; }
+.rsi-file-list :is(button, summary):focus-visible,
+.rsi-file-layout input:focus-visible { outline-offset: -2px; }
 .rsi-dock-body p:empty { display: none; }
 .rsi-dock-body:has(> .rsi-file-preview) { min-height: 0; overflow: hidden; }
 .rsi-file-preview { display: flex; flex-direction: column; height: 100%; container-type: inline-size; }
@@ -393,6 +394,7 @@ body,
 .rsi-file-preview strong { flex: 1 1 9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsi-file-layout { position: relative; display: flex; min-height: 0; flex: 1; }
 .rsi-file-layout > nav { flex: 1; min-width: 0; overflow: auto; }
+.rsi-file-layout input[type="search"] { width: 100%; margin-block-end: 6px; box-sizing: border-box; }
 .rsi-file-layout [aria-current="true"] { background: var(--rsi-surface-muted); font-weight: 600; }
 .rsi-file-viewer { min-width: 0; flex: 1; overflow: auto; }
 .rsi-file-viewer iframe { display: block; width: 100%; height: 100%; border: 1px solid var(--rsi-border); border-radius: 4px; }

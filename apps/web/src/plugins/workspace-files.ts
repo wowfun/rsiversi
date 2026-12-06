@@ -1,7 +1,7 @@
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 
-import { DIRECTORY_PICKER_API, FILES_API } from "../models/session-store.ts";
+import { completeWorkspacePaths, DIRECTORY_PICKER_API, FILES_API } from "../models/session-store.ts";
 
 interface TreeEntry {
   name: string;
@@ -18,12 +18,25 @@ interface TreePage {
 export function mountWorkspaceFiles(
   content: HTMLElement, closeInspector: HTMLButtonElement, mux: MuxClient, target: { session_id: string; header_key: string },
   localWorkspace: string | undefined,
-): () => void {
+) {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
   const tree = doc.createElement("nav");
   tree.id = "rsi-file-navigator";
   tree.setAttribute("aria-label", t("files.navigator"));
+  const search = doc.createElement("input");
+  search.type = "search";
+  search.className = "rsi-input";
+  search.placeholder = t("files.find");
+  search.setAttribute("aria-label", search.placeholder);
+  search.autocomplete = "off";
+  search.spellcheck = false;
+  const browse = doc.createElement("div");
+  const matches = doc.createElement("ul");
+  matches.className = "rsi-file-list";
+  const searchStatus = doc.createElement("p");
+  searchStatus.setAttribute("role", "status");
+  tree.append(search, browse, matches, searchStatus);
   const preview = doc.createElement("section");
   preview.className = "rsi-file-preview";
   content.append(preview);
@@ -60,12 +73,24 @@ export function mountWorkspaceFiles(
     toggle.setAttribute("aria-expanded", String(show));
     layout.classList.toggle("is-browsing", show);
   }
+  function focusSelection() {
+    selected?.focus();
+    if (doc.activeElement !== selected) search.focus();
+  }
   toggle.addEventListener("click", () => {
     showNavigator(Boolean(tree.hidden));
-    if (!tree.hidden) selected?.focus();
+    if (!tree.hidden) focusSelection();
   });
   tree.addEventListener("keydown", event => {
-    if (!selected || event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (search.value) {
+      event.preventDefault();
+      search.value = "";
+      queryFiles(event);
+      search.focus();
+      return;
+    }
+    if (!selected) return;
     event.preventDefault();
     showNavigator(false);
     toggle.focus();
@@ -77,7 +102,7 @@ export function mountWorkspaceFiles(
     toolbar.hidden = true;
     showNavigator(true);
     selected?.removeAttribute("aria-current");
-    selected?.focus();
+    focusSelection();
     selected = undefined;
   });
 
@@ -94,10 +119,11 @@ export function mountWorkspaceFiles(
       toolbar.hidden = false;
       toggle.focus();
     }
-    if (selected === opener) return;
+    const sameFile = selected?.value === opener.value;
     selected?.removeAttribute("aria-current");
     selected = opener;
     selected.setAttribute("aria-current", "true");
+    if (sameFile) return;
     read?.abort();
     const request = new AbortController();
     read = request;
@@ -147,6 +173,27 @@ export function mountWorkspaceFiles(
     }
   }
 
+  function appendEntry(list: HTMLElement, name: string, path: string, kind: TreeEntry["kind"]) {
+    const row = doc.createElement("li");
+    if (kind === "directory") {
+      const details = doc.createElement("details");
+      const summary = doc.createElement("summary");
+      summary.textContent = name;
+      details.append(summary);
+      details.addEventListener("toggle", function expand() {
+        if (!details.open) return;
+        details.removeEventListener("toggle", expand);
+        directory(details, path);
+      });
+      row.append(details);
+    } else {
+      const file = button(name);
+      file.value = path;
+      row.append(file);
+    }
+    list.append(row);
+  }
+
   function directory(container: HTMLElement, path: string) {
     const list = doc.createElement("ul");
     list.className = "rsi-file-list";
@@ -167,24 +214,7 @@ export function mountWorkspaceFiles(
         );
         if (lifetime.signal.aborted) return;
         for (const entry of body.entries) {
-          const row = doc.createElement("li");
-          if (entry.kind === "directory") {
-            const details = doc.createElement("details");
-            const summary = doc.createElement("summary");
-            summary.textContent = entry.name;
-            details.append(summary);
-            details.addEventListener("toggle", function expand() {
-              if (!details.open) return;
-              details.removeEventListener("toggle", expand);
-              directory(details, entry.path);
-            });
-            row.append(details);
-          } else {
-            const file = button(entry.name);
-            file.value = entry.path;
-            row.append(file);
-          }
-          list.append(row);
+          appendEntry(list, entry.name, entry.path, entry.kind);
         }
         if (doc.activeElement === more) {
           const row = list.children[offset] ?? list.lastElementChild;
@@ -206,7 +236,43 @@ export function mountWorkspaceFiles(
     more.addEventListener("click", () => void load());
     void load();
   }
-  directory(tree, "");
+  directory(browse, "");
+  let pendingSearch: ReturnType<typeof setTimeout> | undefined;
+  let lookup: AbortController | undefined;
+  function queryFiles(event: Event) {
+    clearTimeout(pendingSearch);
+    lookup?.abort();
+    const query = search.value.trim();
+    browse.hidden = Boolean(query);
+    matches.replaceChildren();
+    searchStatus.textContent = "";
+    if (!query) {
+      if (selected && !browse.contains(selected)) {
+        const row = browse.querySelector<HTMLButtonElement>(`button[value="${CSS.escape(selected.value)}"]`);
+        if (row) {
+          selected = row;
+          row.setAttribute("aria-current", "true");
+        }
+      }
+      return;
+    }
+    if (event instanceof InputEvent && event.isComposing) return;
+    pendingSearch = setTimeout(async () => {
+      const request = new AbortController();
+      lookup = request;
+      searchStatus.textContent = t("files.loading");
+      try {
+        const {body} = await completeWorkspacePaths(mux, target, query, request.signal);
+        if (request.signal.aborted) return;
+        for (const item of body.items) appendEntry(matches, item.display_path, item.path, item.kind);
+        searchStatus.textContent = body.incomplete ? t("files.truncated") : body.items.length ? "" : t("files.noMatches");
+      } catch (error) {
+        if (!request.signal.aborted) searchStatus.textContent = error instanceof Error ? error.message : String(error);
+      }
+    }, 150);
+  }
+  search.addEventListener("input", queryFiles);
+  search.addEventListener("compositionend", queryFiles);
   if (localWorkspace) {
     void mux.call<boolean>(`${DIRECTORY_PICKER_API}/desktop/1/read`, null, lifetime.signal).then(available => {
       if (!available || lifetime.signal.aborted) return;
@@ -237,8 +303,16 @@ export function mountWorkspaceFiles(
       preview.prepend(notice);
     }, () => {});
   }
-  return () => {
-    lifetime.abort();
-    read?.abort();
+  return {
+    focusFiles() {
+      showNavigator(true);
+      search.focus();
+    },
+    dispose() {
+      clearTimeout(pendingSearch);
+      lookup?.abort();
+      lifetime.abort();
+      read?.abort();
+    },
   };
 }

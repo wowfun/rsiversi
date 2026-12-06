@@ -151,6 +151,10 @@ const mockMux = {
   async call(path, req) {
     if (path.includes("/files/complete-reference/")) {
       if (req.input.query === "pending") await new Promise(resolve => { window.__E2E__.finishFileLookup = resolve; });
+      if (req.input.query === "notes") return {body:{items:[
+        {display_path:"docs/notes.txt", path:"646f63732f6e6f7465732e747874", kind:"file"},
+        {display_path:"docs", path:"646f6373", kind:"directory"},
+      ], incomplete:false}};
       return {body: {items: ["cost-$&.txt", "cost-$$.txt"].map(display_path => ({
         display_path, kind: "file",
         path: Array.from(new TextEncoder().encode(display_path), b => b.toString(16).padStart(2, "0")).join(""),
@@ -1353,7 +1357,15 @@ window.__E2E__ = {
     assert.deepEqual(terminalDraft, {
       focused:true, value:'echo unfinished', selection:[3,8], output:'actual terminal output\n',
     });
-    await chooseConversationAction(page, 'button[data-dock-tab="files"]');
+    await command.press('Control+Alt+p');
+    const findFile = page.getByRole('searchbox', {name:locale === 'en' ? 'Find files by name' : '按名称查找文件'});
+    await findFile.waitFor();
+    assert(await findFile.evaluate(el => document.activeElement === el));
+    assert(await findFile.evaluate(el => {
+      const style = getComputedStyle(el);
+      const width = parseFloat(style.outlineWidth);
+      return width > 0 && parseFloat(style.outlineOffset) <= -width;
+    }));
     const afterSwitchStats = await page.evaluate(() => window.__E2E__.getDockStats());
     assert.equal(afterSwitchStats.dockDisposeCount, 1);
     assert.equal(await reveal.textContent(), locale === 'en' ? 'File manager' : '文件管理器');
@@ -1387,6 +1399,29 @@ window.__E2E__ = {
     const fileReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
       /\/files\/(image|document|tree)\//.test(c.path)).length);
     const firstReads = await fileReads();
+    await page.locator('textarea[name="prompt"]').press('Control+Alt+p');
+    await findFile.press('Control+Alt+p');
+    assert(await findFile.evaluate(el => document.activeElement === el));
+    assert.equal(await fileReads(), firstReads);
+    await page.evaluate(() => { window.__E2E__.finishFileLookup = undefined; });
+    await findFile.fill('pending');
+    await page.waitForFunction(() => typeof window.__E2E__.finishFileLookup === 'function');
+    await findFile.fill('notes');
+    const match = navigator.getByRole('button', {name:'docs/notes.txt', exact:true});
+    await match.waitFor();
+    await page.evaluate(() => window.__E2E__.finishFileLookup());
+    assert.equal(await navigator.locator('summary:visible').filter({hasText:'docs'}).count(), 1);
+    await match.click();
+    await frame.locator('pre').waitFor();
+    await page.keyboard.press('Control+Alt+p');
+    assert.equal(await findFile.inputValue(), 'notes');
+    await findFile.press('Escape');
+    assert.equal(await findFile.inputValue(), '');
+    assert(await notes.isVisible());
+    assert.equal(await notes.getAttribute('aria-current'), 'true');
+    await notes.click();
+    await frame.locator('pre').waitFor();
+    await notes.press('Escape');
     const fileInspector = page.locator('#rsi-inspector');
     assert.equal((await fileInspector.boundingBox()).width, 648);
     assert.equal(await divider.getAttribute('aria-valuenow'), '648');
