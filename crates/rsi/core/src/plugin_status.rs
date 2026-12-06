@@ -7,13 +7,74 @@ use rsi_configuration_api::{
     PluginStatusRow, PluginStatusSource, PluginStatusTarget, PluginWatcher,
 };
 use rsi_meta::FactoryIdentity;
-use rsi_meta_profile::{ProfileHealth, ProfileInstanceState, SnapshotNode, WatcherHealth};
+use rsi_meta_profile::{
+    ProfileHealth, ProfileInstanceState, ProfileInstanceStatus, SnapshotNode, WatcherHealth,
+};
 use std::collections::BTreeMap;
 
-fn desired(
-    nodes: &[SnapshotNode],
+#[derive(Default)]
+struct HostInstance<'a> {
+    desired_plugin: Option<&'a str>,
+    enabled: bool,
+    observed: Option<&'a ProfileInstanceStatus>,
+}
+
+impl HostInstance<'_> {
+    fn into_row(self, id: &str) -> PluginStatusRow {
+        let mut row = PluginStatusRow {
+            instance: id.to_owned(),
+            desired_plugin: self.desired_plugin.map(str::to_owned),
+            enabled: self.enabled,
+            observed: None,
+            origin: PluginOrigin::Unresolved,
+            diagnostics: Vec::new(),
+        };
+        if let Some(instance) = self.observed {
+            let (plugin, origin) = match instance.factory() {
+                FactoryIdentity::Linked { plugin, .. } => (plugin, PluginOrigin::Linked),
+                FactoryIdentity::Native { plugin, .. } => (plugin, PluginOrigin::Native),
+            };
+            let state = match instance.state() {
+                ProfileInstanceState::Pending(report) => {
+                    row.diagnostics
+                        .extend(report.reasons.iter().map(|reason| match reason {
+                            rsi_meta::PendingReason::MissingService { .. } => {
+                                PluginDiagnostic::MissingService
+                            }
+                            rsi_meta::PendingReason::MissingLocal { .. } => {
+                                PluginDiagnostic::MissingLocal
+                            }
+                            rsi_meta::PendingReason::ContractMismatch { .. } => {
+                                PluginDiagnostic::ContractMismatch
+                            }
+                        }));
+                    row.diagnostics.sort_unstable();
+                    row.diagnostics.dedup();
+                    PluginLifecycle::Pending
+                }
+                ProfileInstanceState::Loading => PluginLifecycle::Loading,
+                ProfileInstanceState::Active => PluginLifecycle::Active,
+                ProfileInstanceState::Failed => {
+                    row.diagnostics.push(PluginDiagnostic::LifecycleFailed);
+                    PluginLifecycle::Failed
+                }
+                ProfileInstanceState::Unloading => PluginLifecycle::Unloading,
+                ProfileInstanceState::Disposed => PluginLifecycle::Disposed,
+            };
+            row.observed = Some(PluginObservation {
+                plugin: plugin.to_string(),
+                state,
+            });
+            row.origin = origin;
+        }
+        row
+    }
+}
+
+fn desired<'a>(
+    nodes: &'a [SnapshotNode],
     parent_enabled: bool,
-    rows: &mut BTreeMap<String, PluginStatusRow>,
+    rows: &mut BTreeMap<&'a str, HostInstance<'a>>,
 ) -> Result<()> {
     for node in nodes {
         let enabled = parent_enabled && node.enabled();
@@ -22,14 +83,11 @@ fn desired(
                 return Err(ApiError::Capacity);
             }
             rows.insert(
-                node.id().into(),
-                PluginStatusRow {
-                    instance: node.id().into(),
-                    desired_plugin: Some(plugin.to_string()),
+                node.id(),
+                HostInstance {
+                    desired_plugin: Some(plugin.as_str()),
                     enabled,
                     observed: None,
-                    origin: PluginOrigin::Unresolved,
-                    diagnostics: vec![],
                 },
             );
         }
@@ -37,6 +95,7 @@ fn desired(
     }
     Ok(())
 }
+
 #[async_trait::async_trait]
 impl PluginStatusSource for Source {
     async fn plugins(
@@ -59,66 +118,17 @@ impl Source {
         let mut rows = BTreeMap::new();
         desired(snapshot.nodes(), true, &mut rows)?;
         for instance in status.observed() {
-            if !rows.contains_key(instance.id().as_str()) && rows.len() >= 8192 {
+            rows.entry(instance.id().as_str()).or_default().observed = Some(instance);
+            if rows.len() > 8192 {
                 return Err(ApiError::Capacity);
             }
-            let plugin = match instance.factory() {
-                FactoryIdentity::Linked { plugin, .. } | FactoryIdentity::Native { plugin, .. } => {
-                    plugin.to_string()
-                }
-            };
-            let state = match instance.state() {
-                ProfileInstanceState::Pending(_) => PluginLifecycle::Pending,
-                ProfileInstanceState::Loading => PluginLifecycle::Loading,
-                ProfileInstanceState::Active => PluginLifecycle::Active,
-                ProfileInstanceState::Failed => PluginLifecycle::Failed,
-                ProfileInstanceState::Unloading => PluginLifecycle::Unloading,
-                ProfileInstanceState::Disposed => PluginLifecycle::Disposed,
-            };
-            let origin = match instance.factory() {
-                FactoryIdentity::Linked { .. } => PluginOrigin::Linked,
-                FactoryIdentity::Native { .. } => PluginOrigin::Native,
-            };
-            let mut diagnostics = match instance.state() {
-                ProfileInstanceState::Pending(report) => report
-                    .reasons
-                    .iter()
-                    .map(|reason| match reason {
-                        rsi_meta::PendingReason::MissingService { .. } => {
-                            PluginDiagnostic::MissingService
-                        }
-                        rsi_meta::PendingReason::MissingLocal { .. } => {
-                            PluginDiagnostic::MissingLocal
-                        }
-                        rsi_meta::PendingReason::ContractMismatch { .. } => {
-                            PluginDiagnostic::ContractMismatch
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-                ProfileInstanceState::Failed => vec![PluginDiagnostic::LifecycleFailed],
-                _ => Vec::new(),
-            };
-            diagnostics.sort_unstable();
-            diagnostics.dedup();
-            let row = rows
-                .entry(instance.id().to_string())
-                .or_insert_with(|| PluginStatusRow {
-                    instance: instance.id().to_string(),
-                    desired_plugin: None,
-                    enabled: false,
-                    observed: None,
-                    origin,
-                    diagnostics: vec![],
-                });
-            row.observed = Some(PluginObservation { plugin, state });
-            row.origin = origin;
-            row.diagnostics = diagnostics;
         }
         let total = rows.len();
         let plugins: Vec<_> = rows
-            .into_values()
+            .into_iter()
             .skip(request.offset)
             .take(request.limit)
+            .map(|(id, instance)| instance.into_row(id))
             .collect();
         let next = request.offset + plugins.len();
         Ok(PluginStatusPage {

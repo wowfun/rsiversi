@@ -52,6 +52,8 @@ Pages contain at most
 64 flat instance/plugin identities and closed observed lifecycle states, within
 64 KiB; at most 8,192 desired/observed identities are represented. The desired
 tree revision and observed Profile-status revision are distinct decimal strings.
+Host pages order the union of desired and observed instance IDs. Only the
+requested slice materializes owned plugin identities and diagnostic lists.
 No configurations, raw errors, source paths, Runtime graph or dependency keys
 are present. Closed reason categories have fixed guidance, and implementation
 origins distinguish linked, native and unresolved factories. Preset root classes

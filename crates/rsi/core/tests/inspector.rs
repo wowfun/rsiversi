@@ -135,6 +135,7 @@ async fn actual_host_inspection_is_redacted_paginated_local_and_withdrawn() {
     assert_declaration_pages(&client).await;
     let configuration = rsi_configuration_api::ConfigurationClient::new(local.clone());
     let mut offset = 0;
+    let mut previous = String::new();
     let mut saw_visible = false;
     let mut saw_disabled = false;
     loop {
@@ -155,6 +156,7 @@ async fn actual_host_inspection_is_redacted_paginated_local_and_withdrawn() {
             assert!(!encoded.contains(private));
         }
         for row in page.plugins {
+            assert!(previous < row.instance);
             if row.instance == "visible" {
                 assert!(row.enabled);
                 assert_eq!(
@@ -168,6 +170,7 @@ async fn actual_host_inspection_is_redacted_paginated_local_and_withdrawn() {
                 assert!(row.observed.is_none());
                 saw_disabled = true;
             }
+            previous = row.instance;
         }
         let Some(next) = page.next_offset else {
             break;
