@@ -13,14 +13,12 @@ doctest = false
 [dependencies]
 async-trait.workspace = true
 futures-util.workspace = true
-hex.workspace = true
 rsi-ai-protocol = { path = "../protocol" }
 rsi-ai-provider = { path = "../provider" }
 rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-media-protocol = { path = "../../rsi-media/protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 serde_json.workspace = true
-sha2.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util.workspace = true
 

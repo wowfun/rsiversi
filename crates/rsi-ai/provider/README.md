@@ -53,8 +53,8 @@ Queued request-weight admission is weakly retained by its active descriptor
 waiters: cancelling the last waiter removes the pending descriptor and its
 semaphore position. A successfully acquired permit becomes strongly cached only
 with the prepared call's resolved media.
-Construction revalidates the public prepared-call snapshot once, so provider
-adapters may trust its digest and identity invariants in-process.
+Construction validates the public prepared-call snapshot before passing its
+call identity and route to the adapter.
 Resolved-body digest verification runs behind fixed blocking-work admission.
 The checksum worker owns the complete request's resident-memory permit together
 with its bytes, including while queued and after its last async waiter cancels.

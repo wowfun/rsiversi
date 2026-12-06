@@ -98,7 +98,6 @@ impl History {
                 config_generation: 1,
                 credential_source: None,
                 retry_policy: RetryPolicy::default(),
-                request_sha256: "a".repeat(64),
             },
         });
         self.push(SessionFactBody::ModelStarted {

@@ -324,7 +324,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/51";
+export const SESSION_API = "rsi-session-api/52";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 export const FILES_API = "rsi-session-files/9";

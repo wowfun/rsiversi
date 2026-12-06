@@ -184,7 +184,6 @@ fn context() -> PrepareContext {
             config_generation: 1,
             credential_source: Some(CredentialSource::Keyring),
             retry_policy: RetryPolicy::default(),
-            request_sha256: "0".repeat(64),
         },
         Some(ResolvedCredential {
             secret: SecretValue::new("openai-secret").expect("secret"),

@@ -21,7 +21,6 @@ use rsi_meta::{
     ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -95,11 +94,6 @@ impl Router {
         let media_admission_bytes = image_media_admission_bytes(request)?;
         validate_media_admission_bytes(media_admission_bytes)
             .map_err(|error| artifact(error.to_string()))?;
-        let request_sha256 = hex::encode(Sha256::digest(
-            request
-                .canonical_bytes()
-                .map_err(|error| invalid(error.to_string()))?,
-        ));
         let call_number = self
             .next_call_id
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
@@ -142,7 +136,6 @@ impl Router {
                 .as_ref()
                 .map(|credential| credential.source.clone()),
             retry_policy: registration.retry_policy().clone(),
-            request_sha256,
         };
         PrepareContext::new(snapshot, credential, media, media_admission_bytes)
             .map_err(|error| invalid(error.to_string()))

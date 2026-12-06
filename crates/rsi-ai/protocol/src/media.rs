@@ -89,26 +89,6 @@ impl ImageRequest {
         self.mask.as_ref()
     }
 
-    /// Returns deterministic canonical JSON bytes for identity and persistence.
-    pub fn canonical_bytes(&self) -> Result<Vec<u8>, StreamError> {
-        self.encode_canonical()
-    }
-
-    fn encode_canonical(&self) -> Result<Vec<u8>, StreamError> {
-        let mut value = serde_json::to_value(self)
-            .map_err(|error| StreamError::invalid("request.encoding", error.to_string()))?;
-        value.sort_all_objects();
-        let bytes = serde_json::to_vec(&value)
-            .map_err(|error| StreamError::invalid("request.encoding", error.to_string()))?;
-        if bytes.len() > MAX_REQUEST_BYTES {
-            return Err(StreamError::invalid(
-                "request.too_large",
-                format!("canonical encoding exceeds {MAX_REQUEST_BYTES} bytes"),
-            ));
-        }
-        Ok(bytes)
-    }
-
     /// Revalidates a deserialized request and all media-kind relationships.
     pub fn validate(&self) -> Result<(), StreamError> {
         validation::safe_text("image.prompt", &self.prompt, MAX_REQUEST_BYTES, false)

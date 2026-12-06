@@ -1290,7 +1290,6 @@ mod tests {
                 config_generation: 1,
                 credential_source: None,
                 retry_policy: RetryPolicy::default(),
-                request_sha256: "0".repeat(64),
             },
             credential: None,
             media: Arc::new(MissingMediaResolver),

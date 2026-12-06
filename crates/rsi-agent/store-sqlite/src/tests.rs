@@ -4642,7 +4642,6 @@ async fn closed_45_turn_session_store_root_stays_under_80_kib_budget() {
                     config_generation: 1,
                     credential_source: None,
                     retry_policy: RetryPolicy::default(),
-                    request_sha256: hex::encode(Sha256::digest(user_text.as_bytes())),
                     language_settings: None,
                 },
                 purpose: ModelPurpose::Conversation,

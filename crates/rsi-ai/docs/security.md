@@ -37,8 +37,8 @@ bytes before resolver I/O. Identical complete
 descriptors may be coalesced only inside one prepared call. Provider adapters
 must project buffered and streaming request framing against the transport body
 limit before dispatch; multipart framing bytes count toward the same limit.
-Multipart boundaries are digest-derived 96-bit values and are not synchronously
-searched across hundreds of MiB of already authenticated bodies.
+An image edit generates a random 96-bit multipart boundary at Start. The
+encoder writes that boundary between parts without scanning their contents.
 
 Dropping or cancelling the final waiter for a queued prepared-call media
 admission removes its semaphore position. A successful complete-weight permit

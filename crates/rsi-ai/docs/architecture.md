@@ -48,8 +48,8 @@ start(consuming prepared value) -> exactly one provider attempt
 
 The router owns the snapshot and rejects a provider adapter that changes it
 during Prepare or in a later deferred checkpoint/batch. The snapshot freezes deployment, provider family, protocol, transport,
-endpoint fingerprint, config generation, redacted credential source, canonical
-request digest, and bounded retry policy. A provider attempt never retries
+endpoint fingerprint, config generation, redacted credential source, call ID
+and bounded retry policy. A provider attempt never retries
 itself. A durable orchestrator may retry only after persisting failure evidence,
 only when policy admits the error kind and dispatch scope. The default requires
 proven non-dispatch. An explicit language-regeneration policy may permit
@@ -58,8 +58,8 @@ duplicate-charge risk; it grants no permission to repeat external tools.
 Routers run the selected adapter's compatibility check before credential or
 media-service access, then freeze those dependencies only for an admitted
 request.
-Canonical request buffers are hashed and released before asynchronous credential
-lookup; the prepared snapshot retains only their digest.
+The adapter receives the immutable semantic request. The router uses its
+generation-local call ID for direct and deferred preparation.
 
 Provider-managed deferred Language work is separate. Submit, poll, resume, and
 cancel each perform at most one request. Each resumed batch pairs normalized

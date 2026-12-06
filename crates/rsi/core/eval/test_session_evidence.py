@@ -82,7 +82,7 @@ class PressureEvidence(unittest.TestCase):
                     effect_id="ordinary",
                     turn_id="turn",
                     purpose=dict(kind="conversation"),
-                    snapshot=dict(request_sha256="ordinary-request"),
+                    snapshot=dict(call_id="call-ordinary"),
                 ),
             ]
         }
@@ -118,6 +118,7 @@ class PressureEvidence(unittest.TestCase):
 
     def test_records_durable_source_output_and_later_wire_input(self):
         evidence = self.verify()[0]
+        self.assertEqual(evidence["ordinary_call_id"], "call-ordinary")
         self.assertEqual(
             (
                 evidence["intent_seq"],

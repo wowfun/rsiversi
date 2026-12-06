@@ -34,7 +34,6 @@ fn runtime_contracts_revalidate_during_deserialization() {
         "config_generation": 0,
         "credential_source": null,
         "retry_policy": RetryPolicy::default(),
-        "request_sha256": "0".repeat(64),
         "language_settings": null
     });
     serde_json::from_value::<PreparedCallSnapshot>(snapshot.clone())
@@ -77,7 +76,6 @@ fn deferred_checkpoint_wire_is_stable_while_clones_share_immutable_state() {
             config_generation: 1,
             credential_source: None,
             retry_policy: RetryPolicy::default(),
-            request_sha256: "0".repeat(64),
         },
         "operation-1",
         DeferredStatus::InProgress,
@@ -87,12 +85,7 @@ fn deferred_checkpoint_wire_is_stable_while_clones_share_immutable_state() {
     let encoded = serde_json::to_string(&checkpoint).expect("serializable checkpoint");
     assert_eq!(
         encoded,
-        concat!(
-            r#"{"call":{"call_id":"call-1","deployment_id":"deployment","provider_family":"provider","capability":"language","model":"model","protocol":"protocol","transport":"transport","endpoint_fingerprint":"endpoint","config_generation":1,"credential_source":null,"retry_policy":{"max_retries":2,"retryable_kinds":["rate_limited","server","timeout","transport","output_validation"],"initial_delay_ms":500,"max_delay_ms":10000,"jitter_per_mille":100,"allow_language_regeneration":false},"request_sha256":"#,
-            "\"",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            r#"","language_settings":null},"operation_id":"operation-1","status":"in_progress","event_stream_terminal":false,"sequence_number":null,"provider_state":{"namespace":"fixture","version":1,"value":{"cursor":7}}}"#,
-        )
+        r#"{"call":{"call_id":"call-1","deployment_id":"deployment","provider_family":"provider","capability":"language","model":"model","protocol":"protocol","transport":"transport","endpoint_fingerprint":"endpoint","config_generation":1,"credential_source":null,"retry_policy":{"max_retries":2,"retryable_kinds":["rate_limited","server","timeout","transport","output_validation"],"initial_delay_ms":500,"max_delay_ms":10000,"jitter_per_mille":100,"allow_language_regeneration":false},"language_settings":null},"operation_id":"operation-1","status":"in_progress","event_stream_terminal":false,"sequence_number":null,"provider_state":{"namespace":"fixture","version":1,"value":{"cursor":7}}}"#
     );
 
     let clone = checkpoint.clone();
@@ -121,7 +114,6 @@ fn deferred_batches_share_the_assembler_output_budget() {
         config_generation: 1,
         credential_source: None,
         retry_policy: RetryPolicy::default(),
-        request_sha256: "0".repeat(64),
     };
     let mut checkpoint =
         DeferredLanguageCheckpoint::new(snapshot, "operation-1", DeferredStatus::InProgress, None)

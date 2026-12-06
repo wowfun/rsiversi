@@ -554,7 +554,6 @@ async fn run_simulated_turn(
         config_generation: 1,
         credential_source: None,
         retry_policy: RetryPolicy::default(),
-        request_sha256: "a".repeat(64),
         language_settings: Some(
             PreparedLanguageSettings::new(
                 LanguageProfile::new(

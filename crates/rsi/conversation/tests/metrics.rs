@@ -39,7 +39,6 @@ fn intent(seq: u64, id: &str) -> SessionFact {
                 config_generation: 1,
                 credential_source: None,
                 retry_policy: RetryPolicy::default(),
-                request_sha256: "0".repeat(64),
                 language_settings: None,
             },
         },

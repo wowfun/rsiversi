@@ -34,7 +34,7 @@ The attached Session also exposes `plugin-records` v1, `plugin-record-segment` v
 and `append-plugin-records` v1 for bounded multi-producer CAS plugin records
 (`rsi.plugin-records`), supporting idle appends without an active Turn, fork
 prefix retention, and automatic CAS reference cleanup on `purge` v2.
-The interface carries Session format 50, typed Spill references and
+The interface carries Session format 51, typed Spill references and
 request tool inspection through the attached Session evidence operation.
 `purge` v2 and `purge-status` v2 report independent Store, Navigation and Spill
 cleanup outcomes. `observe` v10 controls carry the committing append's Fact

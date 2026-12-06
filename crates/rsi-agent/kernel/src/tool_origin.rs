@@ -367,7 +367,6 @@ pub(super) mod tests {
             config_generation: 1,
             credential_source: None,
             retry_policy: rsi_ai_protocol::RetryPolicy::default(),
-            request_sha256: "a".repeat(64),
             language_settings: Some(
                 rsi_ai_protocol::PreparedLanguageSettings::new(profile, None).unwrap(),
             ),

@@ -263,8 +263,6 @@ pub struct PreparedCallSnapshot {
     pub credential_source: Option<CredentialSource>,
     /// Finite retry facts for a durable orchestration layer.
     pub retry_policy: RetryPolicy,
-    /// Lowercase SHA-256 of canonical provider-neutral request bytes.
-    pub request_sha256: String,
     /// Actual generation-pinned settings for Language; absent for Images.
     pub language_settings: Option<crate::PreparedLanguageSettings>,
 }
@@ -292,16 +290,6 @@ impl PreparedCallSnapshot {
             source.validate().map_err(|error| {
                 AiContractError::invalid(format!("invalid credential source: {error}"))
             })?;
-        }
-        if self.request_sha256.len() != 64
-            || !self
-                .request_sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-        {
-            return Err(AiContractError::invalid(
-                "prepared snapshot contains an invalid request digest",
-            ));
         }
         if let Some(settings) = &self.language_settings {
             if self.capability != AiCapability::Language {
@@ -336,7 +324,6 @@ impl<'de> Deserialize<'de> for PreparedCallSnapshot {
             config_generation: u64,
             credential_source: Option<CredentialSource>,
             retry_policy: RetryPolicy,
-            request_sha256: String,
             language_settings: Option<crate::PreparedLanguageSettings>,
         }
 
@@ -353,7 +340,6 @@ impl<'de> Deserialize<'de> for PreparedCallSnapshot {
             config_generation: wire.config_generation,
             credential_source: wire.credential_source,
             retry_policy: wire.retry_policy,
-            request_sha256: wire.request_sha256,
             language_settings: wire.language_settings,
         };
         snapshot

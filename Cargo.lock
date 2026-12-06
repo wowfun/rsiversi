@@ -5548,7 +5548,6 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
- "hex",
  "rsi-ai-protocol",
  "rsi-ai-provider",
  "rsi-credentials-protocol",
@@ -5556,7 +5555,6 @@ dependencies = [
  "rsi-media-protocol",
  "rsi-meta",
  "serde_json",
- "sha2",
  "tokio",
  "tokio-util",
 ]
@@ -5592,7 +5590,6 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
- "hex",
  "rsi-ai-protocol",
  "rsi-ai-provider",
  "rsi-credentials-protocol",
@@ -5600,7 +5597,6 @@ dependencies = [
  "rsi-media-protocol",
  "rsi-meta",
  "serde_json",
- "sha2",
  "tokio",
  "tokio-util",
 ]
@@ -5633,6 +5629,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-util",
+ "getrandom 0.3.4",
  "hex",
  "http",
  "percent-encoding",

@@ -29,6 +29,10 @@ Older schema corpora are retained shape evidence: their hashes are checked, but
 they are not serialized Session inputs and are not decoded as such. The Store
 corpus exercises runtime read/refusal using actual database and payload bytes.
 
+Format 51 records a prepared Language or Image call's ID, route and retry
+policy in its model intent. The selected semantic request stays with the
+preparation. Its contents do not need encoding or hashing to name the call.
+
 The executable generation records a selected preset when it differs from the
 preset in the immutable creation Header. Cold attachment resolves that preset
 through the current composition owner. The first Turn locks this choice.

@@ -16,7 +16,6 @@ fn call() -> PreparedCallSnapshot {
         config_generation: 7,
         credential_source: None,
         retry_policy: RetryPolicy::default(),
-        request_sha256: "0".repeat(64),
     }
 }
 

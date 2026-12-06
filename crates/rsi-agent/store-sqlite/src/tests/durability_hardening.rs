@@ -831,7 +831,6 @@ async fn corrupt_segment_extents_fail_before_allocation_and_model_append_decodes
         config_generation: 1,
         credential_source: None,
         retry_policy: RetryPolicy::default(),
-        request_sha256: "a".repeat(64),
         language_settings: None,
     };
     let intent = SessionFact::new(

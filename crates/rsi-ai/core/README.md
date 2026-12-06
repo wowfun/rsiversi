@@ -15,8 +15,8 @@ checked decimal sequences and fail closed permanently at exhaustion.
 
 Direct and deferred Prepare each resolve one model profile and use that same
 value for request defaults, output-cap validation and the frozen snapshot.
-The caller's request remains immutable, including its canonical digest and
-retention weight. Output defaults belong to the captured profile, not a rewritten
+The caller's request and retention weight remain immutable. The snapshot
+identifies the prepared call by its router-assigned ID. Output defaults belong to the captured profile, not a rewritten
 request; adapters resolve them through `PrepareContext::language_output_tokens`.
 The unique-media accounting pass also determines whether a Media reader is
 required. Compatibility and the aggregate media bound are checked before

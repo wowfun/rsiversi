@@ -340,15 +340,28 @@ async fn direct_and_deferred_prepare_resolve_one_profile_for_defaults_and_snapsh
             let guard = Arc::new(());
             request = request.with_retention(guard.clone());
             let retained = request.clone();
-            use sha2::Digest as _;
-            let expected_sha256 = hex::encode(sha2::Sha256::digest(&canonical));
-            if deferred {
-                let prepared = calls.prepare_deferred(model, request).await.unwrap();
-                assert_eq!(prepared.snapshot().request_sha256, expected_sha256);
+            let snapshot = if deferred {
+                calls
+                    .prepare_deferred(model, request)
+                    .await
+                    .unwrap()
+                    .snapshot()
+                    .clone()
             } else {
-                let prepared = calls.prepare(model, request).await.unwrap();
-                assert_eq!(prepared.snapshot().request_sha256, expected_sha256);
-            }
+                calls
+                    .prepare(model, request)
+                    .await
+                    .unwrap()
+                    .snapshot()
+                    .clone()
+            };
+            assert!(snapshot.call_id.starts_with("call-"));
+            assert!(
+                serde_json::to_value(snapshot)
+                    .unwrap()
+                    .get("request_sha256")
+                    .is_none()
+            );
             assert_eq!(caller_request.canonical_bytes().unwrap(), canonical);
             assert_eq!(retained.canonical_bytes().unwrap(), canonical);
             assert_eq!(retained.settings().max_output_tokens(), explicit_cap);

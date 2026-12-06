@@ -37,8 +37,9 @@ Each router generation owns an exact deployment table populated by
 generation-bound provider leases. `ModelRef` always names a deployment and
 model exactly; there is no alias, fallback, or request-level endpoint override.
 `prepare` validates request/provider compatibility and
-freezes the route, config generation, credential source, request digest, and
-retry facts. `start` consumes that prepared value and performs one provider
+freezes the request, route, config generation, credential source and retry
+policy. Its redacted snapshot identifies the preparation by call ID. `start`
+consumes that prepared value and performs one provider
 attempt. Callers validate terminal success by draining the normalized stream
 through the matching assembler.
 

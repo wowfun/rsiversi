@@ -601,7 +601,6 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
         config_generation: 1,
         credential_source: None,
         retry_policy: RetryPolicy::default(),
-        request_sha256: "a".repeat(64),
     };
     let mut attempt_builder = ModelAttemptBuilder::new();
     attempt_builder

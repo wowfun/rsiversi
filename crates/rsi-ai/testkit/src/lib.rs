@@ -90,7 +90,6 @@ pub fn language_context(
             config_generation: 1,
             credential_source: credential.as_ref().map(|value| value.source.clone()),
             retry_policy: RetryPolicy::default(),
-            request_sha256: "0".repeat(64),
         },
         credential,
         media,

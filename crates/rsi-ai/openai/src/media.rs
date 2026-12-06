@@ -66,8 +66,16 @@ impl ImageAdapter for OpenAiImageAdapter {
                                 bytes,
                             ));
                         }
-                        let boundary =
-                            format!("rsi-ai-{}", &context.snapshot().request_sha256[..24]);
+                        let mut nonce = [0; 12];
+                        getrandom::fill(&mut nonce).map_err(|_| {
+                            ai_error(
+                                ErrorKind::Transport,
+                                ErrorPhase::Send,
+                                DispatchStatus::NotDispatched,
+                                "could not generate the multipart boundary",
+                            )
+                        })?;
+                        let boundary = format!("rsi-ai-{}", hex::encode(nonce));
                         let body = OpenAiRequestBody::Streaming(multipart(&boundary, parts)?);
                         (
                             "/v1/images/edits",

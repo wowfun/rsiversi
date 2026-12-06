@@ -54,7 +54,6 @@ fn context(
             config_generation: 1,
             credential_source: Some(CredentialSource::Keyring),
             retry_policy: RetryPolicy::default(),
-            request_sha256: "0".repeat(64),
         },
         Some(ResolvedCredential {
             secret: SecretValue::new("openai-secret").expect("secret"),
@@ -1072,6 +1071,23 @@ async fn responses_and_image_edit_share_credential_and_start_time_media_resoluti
     }));
     assert_eq!(calls[0].1["transfer-encoding"], "chunked");
     assert_eq!(calls[1].0, "/v1/images/edits");
+    let boundary = calls[1].1["content-type"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap();
+    let nonce = boundary.strip_prefix("rsi-ai-").unwrap();
+    assert_eq!(hex::decode(nonce).unwrap().len(), 12);
+    assert!(
+        calls[1]
+            .2
+            .starts_with(format!("--{boundary}\r\n").as_bytes())
+    );
+    assert!(
+        calls[1]
+            .2
+            .ends_with(format!("--{boundary}--\r\n").as_bytes())
+    );
     assert!(
         calls[1]
             .2

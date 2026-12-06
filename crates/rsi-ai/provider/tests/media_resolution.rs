@@ -38,7 +38,6 @@ fn snapshot() -> PreparedCallSnapshot {
         config_generation: 1,
         credential_source: None,
         retry_policy: RetryPolicy::default(),
-        request_sha256: "0".repeat(64),
     }
 }
 
@@ -90,7 +89,7 @@ fn file_handles_resolve_only_the_current_local_environment_without_reading_bytes
 #[test]
 fn prepare_context_rejects_an_invalid_public_snapshot() {
     let mut invalid = snapshot();
-    invalid.request_sha256 = "short".to_owned();
+    invalid.call_id.clear();
 
     assert!(
         PrepareContext::new(invalid, None, Arc::new(MissingMediaResolver), 0).is_err(),

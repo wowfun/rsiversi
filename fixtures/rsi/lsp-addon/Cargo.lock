@@ -2443,6 +2443,7 @@ dependencies = [
  "rsi-agent-goal",
  "rsi-agent-kernel",
  "rsi-agent-model-selection",
+ "rsi-agent-permission",
  "rsi-agent-plan-policy",
  "rsi-agent-presets",
  "rsi-agent-program",
@@ -2527,6 +2528,7 @@ dependencies = [
  "rsi-navigation",
  "rsi-navigation-api",
  "rsi-packages",
+ "rsi-plugin-host",
  "rsi-process",
  "rsi-process-local",
  "rsi-pty",
@@ -2540,6 +2542,8 @@ dependencies = [
  "rsi-session-api",
  "rsi-session-files",
  "rsi-session-protocol",
+ "rsi-session-surfaces",
+ "rsi-session-surfaces-api",
  "rsi-session-ui",
  "rsi-settings",
  "rsi-settings-api",
@@ -2554,6 +2558,7 @@ dependencies = [
  "rsi-ssh-protocol",
  "rsi-storage",
  "rsi-storage-domain",
+ "rsi-storage-json",
  "rsi-storage-sqlite",
  "rsi-tools",
  "rsi-tools-protocol",
@@ -2564,6 +2569,8 @@ dependencies = [
  "rsi-workspace",
  "rsi-workspace-api",
  "rsi-workspace-default-api",
+ "rsi-workspace-plugins",
+ "rsi-workspace-plugins-api",
  "rsi-workspace-protocol",
  "rsi-workspace-review",
  "rsi-workspace-review-api",
@@ -2815,6 +2822,7 @@ dependencies = [
  "rsi-meta",
  "rsi-process",
  "rsi-sandbox",
+ "rsi-settings-protocol",
  "rsi-spill",
  "rsi-tools-protocol",
  "serde",
@@ -2860,6 +2868,7 @@ dependencies = [
  "rsi-process",
  "rsi-sandbox",
  "rsi-tools-protocol",
+ "rsi-workspace-path",
  "serde",
  "serde_json",
  "sha2",
@@ -2879,6 +2888,19 @@ dependencies = [
  "rsi-meta",
  "serde",
  "serde_json",
+ "tokio-util",
+]
+
+[[package]]
+name = "rsi-agent-permission"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "rsi-agent-composition-protocol",
+ "rsi-agent-session-protocol",
+ "rsi-meta",
+ "rsi-sandbox",
+ "serde",
  "tokio-util",
 ]
 
@@ -3054,6 +3076,8 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "hex",
+ "memchr",
+ "once_cell",
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
  "rsi-api-protocol",
@@ -3179,14 +3203,12 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
- "hex",
  "rsi-ai-protocol",
  "rsi-ai-provider",
  "rsi-credentials-protocol",
  "rsi-media-protocol",
  "rsi-meta",
  "serde_json",
- "sha2",
  "tokio",
  "tokio-util",
 ]
@@ -3197,6 +3219,7 @@ version = "0.0.1"
 dependencies = [
  "async-stream",
  "async-trait",
+ "bytes",
  "futures-util",
  "hex",
  "rsi-ai-openai",
@@ -3209,6 +3232,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3216,14 +3241,12 @@ name = "rsi-ai-image"
 version = "0.0.1"
 dependencies = [
  "async-trait",
- "hex",
  "rsi-ai-protocol",
  "rsi-ai-provider",
  "rsi-credentials-protocol",
  "rsi-media-protocol",
  "rsi-meta",
  "serde_json",
- "sha2",
  "tokio-util",
 ]
 
@@ -3249,6 +3272,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-util",
+ "getrandom 0.3.4",
  "hex",
  "http",
  "percent-encoding",
@@ -3947,6 +3971,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "rsi-api-contract-build",
  "rsi-meta",
  "rsi-process",
  "rsi-sandbox",
@@ -3985,7 +4010,6 @@ name = "rsi-files"
 version = "0.0.1"
 dependencies = [
  "async-trait",
- "hex",
  "rsi-files-native-fs",
  "rsi-files-protocol",
  "rsi-meta",
@@ -4022,12 +4046,18 @@ name = "rsi-files-tools"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "getrandom 0.3.4",
  "hex",
+ "rsi-execution",
+ "rsi-files-native-fs",
  "rsi-files-protocol",
  "rsi-meta",
+ "rsi-sandbox",
  "rsi-tools-protocol",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -4142,6 +4172,7 @@ dependencies = [
  "rsi-packages",
  "rsi-service-host",
  "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
@@ -4220,7 +4251,6 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
- "hex",
  "rsi-agent-turn-protocol",
  "rsi-api-protocol",
  "rsi-execution",
@@ -4555,6 +4585,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsi-plugin-host"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "getrandom 0.3.4",
+ "hex",
+ "http",
+ "rsi-agent-composition-protocol",
+ "rsi-agent-kernel",
+ "rsi-agent-program",
+ "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
+ "rsi-ai-deepseek",
+ "rsi-ai-protocol",
+ "rsi-ai-transport",
+ "rsi-api-contract-build",
+ "rsi-api-http",
+ "rsi-api-protocol",
+ "rsi-extension",
+ "rsi-files-native-fs",
+ "rsi-meta",
+ "rsi-packages",
+ "rsi-process",
+ "rsi-sandbox",
+ "rsi-tools-protocol",
+ "rsi-web-assets",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+]
+
+[[package]]
 name = "rsi-process"
 version = "0.0.1"
 dependencies = [
@@ -4823,7 +4893,6 @@ version = "0.0.1"
 dependencies = [
  "async-stream",
  "futures-util",
- "hex",
  "rsi-agent-context",
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
@@ -4831,7 +4900,6 @@ dependencies = [
  "rsi-session-protocol",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -4844,6 +4912,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "getrandom 0.3.4",
+ "hex",
  "image",
  "quick-xml",
  "rsi-agent-session-protocol",
@@ -4893,6 +4962,43 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "rsi-session-surfaces"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
+ "rsi-api-protocol",
+ "rsi-execution",
+ "rsi-files-native-fs",
+ "rsi-meta",
+ "rsi-session-protocol",
+ "rsi-session-surfaces-api",
+ "rsi-tools-protocol",
+ "rsi-ui-protocol",
+ "rsi-workspace-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "rsi-session-surfaces-api"
+version = "0.0.1"
+dependencies = [
+ "rsi-api-contract-build",
+ "rsi-api-protocol",
+ "rsi-ui-protocol",
+ "rsi-workspace-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -5152,6 +5258,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsi-storage-json"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "libc",
+ "rsi-files-native-fs",
+ "rsi-meta",
+ "rsi-storage",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "rsi-storage-sqlite"
 version = "0.0.1"
 dependencies = [
@@ -5266,6 +5388,7 @@ dependencies = [
 name = "rsi-ui-protocol"
 version = "0.0.1"
 dependencies = [
+ "rsi-api-protocol",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -5281,6 +5404,28 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+ "tokio-util",
+]
+
+[[package]]
+name = "rsi-web-assets"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "hex",
+ "rsi-api-http",
+ "rsi-api-protocol",
+ "rsi-application",
+ "rsi-meta",
+ "rsi-packages",
+ "rsi-ui-protocol",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+ "tokio",
  "tokio-util",
 ]
 
@@ -5333,6 +5478,50 @@ name = "rsi-workspace-path"
 version = "0.0.1"
 
 [[package]]
+name = "rsi-workspace-plugins"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "getrandom 0.3.4",
+ "hex",
+ "rsi-agent-session-protocol",
+ "rsi-api-protocol",
+ "rsi-configuration-access",
+ "rsi-execution",
+ "rsi-files-native-fs",
+ "rsi-meta",
+ "rsi-session-protocol",
+ "rsi-session-surfaces",
+ "rsi-session-surfaces-api",
+ "rsi-settings-protocol",
+ "rsi-ui-protocol",
+ "rsi-workspace-plugins-api",
+ "rsi-workspace-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "rsi-workspace-plugins-api"
+version = "0.0.1"
+dependencies = [
+ "hex",
+ "rsi-api-contract-build",
+ "rsi-api-protocol",
+ "rsi-session-surfaces-api",
+ "rsi-ui-protocol",
+ "rsi-workspace-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "rsi-workspace-protocol"
 version = "0.0.1"
 dependencies = [
@@ -5347,6 +5536,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]
@@ -5368,13 +5558,11 @@ dependencies = [
  "rsi-meta",
  "rsi-process",
  "rsi-sandbox",
- "rsi-storage-domain",
  "rsi-workspace-protocol",
  "rsi-workspace-review-api",
  "rustix",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -5391,7 +5579,6 @@ dependencies = [
  "rsi-workspace-protocol",
  "schemars 1.2.2",
  "serde",
- "serde_json",
 ]
 
 [[package]]

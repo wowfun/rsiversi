@@ -683,7 +683,6 @@ fn structured_sources_keep_rejected_arguments_and_redacted_provider_identity() {
         config_generation: 1,
         credential_source: None,
         retry_policy: RetryPolicy::default(),
-        request_sha256: "b".repeat(64),
     };
     check_fields(
         SessionFactBody::ModelIntent {

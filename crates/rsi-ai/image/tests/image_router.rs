@@ -17,7 +17,6 @@ use rsi_meta::{
     UpdateMode,
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -182,11 +181,11 @@ async fn image_route_is_gate_owned_and_media_is_resolved_only_for_edit_inputs() 
         .await
         .unwrap();
     assert_eq!(prepared.snapshot().config_generation, 4);
-    assert_eq!(
-        prepared.snapshot().request_sha256,
-        hex::encode(Sha256::digest(
-            br#"{"count":1,"inputs":[],"mask":null,"prompt":"cat"}"#
-        ))
+    assert!(
+        serde_json::to_value(prepared.snapshot())
+            .unwrap()
+            .get("request_sha256")
+            .is_none()
     );
     let mut stream = prepared.start(CancellationToken::new()).await.unwrap();
     assert!(matches!(

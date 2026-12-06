@@ -621,7 +621,6 @@ impl ImageCall for ImageFixture {
                 config_generation: 1,
                 credential_source: None,
                 retry_policy: RetryPolicy::default(),
-                request_sha256: "b".repeat(64),
             },
             events: self
                 .events
@@ -767,7 +766,6 @@ impl LanguageCall for LanguageFixture {
                 config_generation: 1,
                 credential_source: None,
                 retry_policy: self.retry_policy.clone(),
-                request_sha256: "a".repeat(64),
             },
             outcome: self
                 .outcomes

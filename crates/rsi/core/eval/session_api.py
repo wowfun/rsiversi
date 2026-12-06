@@ -210,7 +210,7 @@ def pressure_evidence(trace, requests, stages):
                 "plan_view_sha256": plan["view_sha256"],
                 "sources": plan["sources"],
                 "summary_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                "ordinary_snapshot_request_sha256": later["snapshot"]["request_sha256"],
+                "ordinary_call_id": later["snapshot"]["call_id"],
                 "ordinary_wire_messages_sha256": hashlib.sha256(
                     json.dumps(ordinary["messages"], sort_keys=True).encode()
                 ).hexdigest(),

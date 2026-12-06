@@ -872,7 +872,6 @@ async fn fork_rebinds_the_inherited_cursor_and_only_new_human_input_invokes_skil
         config_generation: 1,
         credential_source: None,
         retry_policy: rsi_ai_protocol::RetryPolicy::default(),
-        request_sha256: "a".repeat(64),
         language_settings: Some(
             rsi_ai_protocol::PreparedLanguageSettings::new(profile, None).unwrap(),
         ),

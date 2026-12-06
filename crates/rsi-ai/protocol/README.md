@@ -146,7 +146,7 @@ length. Frame lengths are byte-retention bounds, not RSS promises. Semantic
 Language/Image DTO and terminal validation remain with their existing owners.
 
 
-The version-3 `rsi.ai.portable` control protocol uses closed Describe,
+The version-4 `rsi.ai.portable` control protocol uses closed Describe,
 PrepareLanguage/PrepareImage and StartLanguage/StartImage requests. Describe
 provides exact bounded model declarations, including the features usable during
 synchronous compatibility checks. Unsupported declared features are rejected
@@ -199,8 +199,8 @@ and do not replace Language request validation.
 Portable `LanguageInput.request` preserves the caller's original settings. For
 translation, its explicit output cap wins; otherwise the captured
 `LanguageInput.snapshot.language_settings.profile.default_output_tokens()`
-supplies the declared default. Its request digest does not include this resolution.
-Portable provider protocol 3 also carries the frozen `file_handles` for local
+supplies the declared default. The prepared snapshot identifies the call by ID.
+The Portable provider also carries the frozen `file_handles` for local
 file references. Provider authors use `LanguageInput::file_handle` when translating
-file blocks. The original request and digest remain unchanged; handles contain
+file blocks. The original request remains unchanged; handles contain
 only model-facing text, and resolving them requires no dependency RPC or file I/O.

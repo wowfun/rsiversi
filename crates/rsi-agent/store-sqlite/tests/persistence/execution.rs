@@ -86,7 +86,6 @@ fn intent(turn: &TurnId, effect: &EffectId) -> SessionFactBody {
             config_generation: 1,
             credential_source: None,
             retry_policy: RetryPolicy::default(),
-            request_sha256: hex::encode(Sha256::digest(b"deterministic fixture request")),
             language_settings: None,
         },
         purpose: ModelPurpose::Conversation,

@@ -236,7 +236,6 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
                             config_generation: 1,
                             credential_source: None,
                             retry_policy: rsi_ai_protocol::RetryPolicy::default(),
-                            request_sha256: "0".repeat(64),
                             language_settings: None,
                         },
                         evidence: rsi_agent_session_protocol::RequestEvidence::Unavailable {
