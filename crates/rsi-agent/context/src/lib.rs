@@ -1036,22 +1036,12 @@ impl ContextFold {
         options: LanguageRequestOptions,
     ) -> Result<LanguageRequest> {
         let mut credit = self.projection_credit(options.encoded_weight())?;
-        let messages = self.request_messages(limits, &options)?;
-        // Projection proved the limits; removing provider-private blocks only shrinks it.
+        let limits = emission_limits(limits, &options)?;
+        let messages = self.projected_messages(limits)?.messages;
         let request = LanguageRequest::new_with_options(messages, options)
             .map_err(|error| ContextError::Invalid(error.to_string()))?;
         credit.resize(request.encoded_weight())?;
         Ok(request.with_retention(credit))
-    }
-
-    #[cfg(test)]
-    fn request_messages(
-        &self,
-        limits: ContextLimits,
-        options: &LanguageRequestOptions,
-    ) -> Result<Vec<Message>> {
-        let limits = emission_limits(limits, options)?;
-        without_unscoped_provider_state(self.projected_messages(limits)?.messages)
     }
 
     fn apply_body(&mut self, fact: &SessionFact) -> Result<()> {
@@ -1533,18 +1523,15 @@ fn encoded_bytes<T: Serialize + ?Sized>(value: &T) -> Result<usize> {
     Ok(counter.0)
 }
 
-fn has_unscoped_provider_state(message: &Message) -> bool {
-    message.role() == rsi_ai_protocol::MessageRole::Assistant
-        && message
-            .content()
-            .iter()
-            .any(|block| matches!(block, MessageContent::Reasoning { .. }))
-}
-
 fn without_unscoped_provider_message(
     message: Cow<'_, Message>,
 ) -> Result<Option<Cow<'_, Message>>> {
-    if !has_unscoped_provider_state(&message) {
+    if message.role() != rsi_ai_protocol::MessageRole::Assistant
+        || !message
+            .content()
+            .iter()
+            .any(|block| matches!(block, MessageContent::Reasoning { .. }))
+    {
         return Ok(Some(message));
     }
     let content = message
@@ -1559,17 +1546,6 @@ fn without_unscoped_provider_message(
     Message::assistant(content)
         .map(|message| Some(Cow::Owned(message)))
         .map_err(|error| ContextError::Invalid(error.to_string()))
-}
-
-fn without_unscoped_provider_state(messages: Vec<Message>) -> Result<Vec<Message>> {
-    if !messages.iter().any(has_unscoped_provider_state) {
-        return Ok(messages);
-    }
-    messages
-        .into_iter()
-        .filter_map(|message| without_unscoped_provider_message(Cow::Owned(message)).transpose())
-        .map(|message| message.map(Cow::into_owned))
-        .collect()
 }
 
 fn advance_fact_prefix(previous: [u8; 32], fact: &SessionFact) -> Result<[u8; 32]> {

@@ -97,19 +97,23 @@ fn assemble_view<'a>(
     region: bool,
 ) -> Result<Vec<Cow<'a, Message>>> {
     let mut messages = Vec::new();
-    messages.extend(system.map(Cow::Borrowed));
-    messages.extend(summary);
+    let mut append = |message| {
+        messages.extend(crate::without_unscoped_provider_message(message)?);
+        Ok(())
+    };
+    for message in system.map(Cow::Borrowed).into_iter().chain(summary) {
+        append(message)?;
+    }
     for (turn, batches, terminal) in turns {
         if region {
-            messages.extend(turn.iter().map(Cow::Borrowed));
+            for message in turn {
+                append(Cow::Borrowed(message))?;
+            }
         } else {
-            messages.extend(crate::outcomes::normalize(turn, batches, terminal)?);
+            crate::outcomes::visit_normalized(turn, batches, terminal, &mut append)?;
         }
     }
-    messages
-        .into_iter()
-        .filter_map(|message| crate::without_unscoped_provider_message(message).transpose())
-        .collect()
+    Ok(messages)
 }
 
 /// A pure frozen plan and the complete no-Tool provider request it describes.
@@ -731,7 +735,6 @@ impl ContextFold {
         } else {
             return Err(ContextError::TooLarge);
         };
-        let messages = crate::without_unscoped_provider_state(messages)?;
         let request = crate::emission::project_tool_images(
             messages,
             options,
@@ -792,10 +795,7 @@ impl ContextFold {
             let expanded_bytes =
                 crate::encoded_bytes(&expanded_view).map_err(Failure::Compaction)?;
             if expanded_view.len() <= limits.max_messages && expanded_bytes <= limits.max_bytes {
-                let messages = crate::without_unscoped_provider_state(
-                    expanded_view.into_iter().map(Cow::into_owned).collect(),
-                )
-                .map_err(Failure::Request)?;
+                let messages = expanded_view.into_iter().map(Cow::into_owned).collect();
                 drop(expanded_turns);
                 let request = crate::emission::project_tool_images(
                     messages,
@@ -843,9 +843,7 @@ impl ContextFold {
         if view.len() > limits.max_messages || bytes > limits.max_bytes {
             return Err(Failure::Request(ContextError::TooLarge));
         }
-        let messages =
-            crate::without_unscoped_provider_state(view.into_iter().map(Cow::into_owned).collect())
-                .map_err(Failure::Request)?;
+        let messages = view.into_iter().map(Cow::into_owned).collect();
         drop(projected);
         let request =
             crate::emission::project_tool_images(messages, options, profile, self.retention_limits)

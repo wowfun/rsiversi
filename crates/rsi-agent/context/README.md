@@ -385,7 +385,8 @@ generic capability profile: the current AI seam exposes endpoint, configuration
 generation, and credential source only after preparation. Until those exact
 route facts can be preflighted together, Context never uses replay evidence to
 elide canonical history and removes
-provider-private reasoning blocks from the next provider request. Visible text,
+provider-private reasoning blocks when assembling the conversation view. Ordinary
+requests and compaction preparation consume that view directly. Visible text,
 tool calls, tool results, and the complete retained turn prefix remain. This is
 the fail-closed boundary that prevents one deployment's response identity from
 crossing into another deployment that accepts the same extension format.

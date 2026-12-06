@@ -797,12 +797,19 @@ fn history_with_provider_private_reply() -> ContextFold {
 
 #[test]
 fn provider_replay_does_not_elide_history_without_an_exact_route_identity() {
-    let request = history_with_provider_private_reply()
-        .request(
-            ContextLimits::default(),
-            rsi_ai_protocol::LanguageRequestOptions::default(),
-        )
+    let mut fold = history_with_provider_private_reply();
+    let model = ModelRef::new("deployment", "model").unwrap();
+    let profile = compaction::profile();
+    let options = rsi_ai_protocol::LanguageRequestOptions::default();
+    let request = fold
+        .build_request(options.clone(), &model, &profile)
         .unwrap();
+    let crate::ContextPreparation::Request(prepared) =
+        fold.prepare_request(options, &model, &profile).unwrap()
+    else {
+        panic!("expected an ordinary request");
+    };
+    assert_eq!(request, prepared);
 
     assert!(request.extensions().is_empty());
     assert_eq!(request.messages().len(), 3);

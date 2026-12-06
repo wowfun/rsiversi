@@ -249,14 +249,14 @@ enum ViewMessage<'a> {
     },
 }
 
-pub(super) fn normalize<'a>(
+pub(super) fn visit_normalized<'a>(
     messages: &'a [Message],
     batches: &Batches,
     terminal: bool,
-) -> Result<Vec<Cow<'a, Message>>> {
-    let mut result = Vec::with_capacity(messages.len());
+    mut emit: impl FnMut(Cow<'a, Message>) -> Result<()>,
+) -> Result<()> {
     visit_view(messages, batches, terminal, |message| {
-        result.push(match message {
+        emit(match message {
             ViewMessage::Retained(message) => Cow::Borrowed(message),
             ViewMessage::Missing { call_id, text } => Cow::Owned(
                 Message::tool_result(
@@ -266,10 +266,8 @@ pub(super) fn normalize<'a>(
                 )
                 .map_err(|error| ContextError::Invalid(error.to_string()))?,
             ),
-        });
-        Ok(())
-    })?;
-    Ok(result)
+        })
+    })
 }
 
 /// Enforces the provider-view outcome gate without allocating derived messages.
@@ -1123,7 +1121,12 @@ mod tests {
         let turn = fold.turn_mut(&turn_id).unwrap();
         assert!(!turn.batches[&1].calls["a"].settled);
         validate(&turn.batches, &turn.messages).unwrap();
-        let view = normalize(&turn.messages, &turn.batches, true).unwrap();
+        let mut view = Vec::new();
+        visit_normalized(&turn.messages, &turn.batches, true, |message| {
+            view.push(message);
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(view.len(), 4, "terminal view synthesizes a, retains b");
     }
 }
