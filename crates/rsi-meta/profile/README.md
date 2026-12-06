@@ -79,7 +79,7 @@ callers do not supply invented native directories. Immutable bundles install no
 file watcher; manual reload rechecks the same immutable program.
 
 Native embedders can select `ProfileProgram::with_source_watch(false)` to compile
-a file and its includes without installing source observation. Explicit reload
+a file and its includes without starting either source-observation worker. Explicit reload
 still reads the same source program and preserves all parser/admission limits.
 Observation policy is an embedder input, not a directive accepted from a Profile.
 An embedder may instead share a `SourceWatchPolicy::leased()` with the program.

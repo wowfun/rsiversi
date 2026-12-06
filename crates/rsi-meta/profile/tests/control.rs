@@ -1492,13 +1492,17 @@ async fn manual_source_policy_keeps_active_graph_until_explicit_reload() {
     )
     .await;
     assert_eq!(control.status().watcher(), WatcherHealth::Inactive);
+    let mut changes = control.subscribe();
     write_profile(&path, "new");
     tokio::time::sleep(Duration::from_millis(350)).await;
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     assert!(control.status().last_attempt().is_none());
+    assert!(!changes.has_changed().unwrap());
     control.reload().await.unwrap();
     assert_eq!(starts.load(Ordering::SeqCst), 2);
-    assert_eq!(control.status().watcher(), WatcherHealth::Inactive);
+    let published = changes.borrow_and_update().clone();
+    assert_eq!(published.watcher(), WatcherHealth::Inactive);
+    assert_eq!(control.status(), published);
     assert!(runtime.shutdown().await.is_clean());
 }
 

@@ -1974,7 +1974,7 @@ impl PluginFactory for ProfileFactory {
             async move { control.drive_commands(receiver, stop).await }
         }));
         #[cfg(not(target_family = "wasm"))]
-        {
+        if control.source_watch.can_watch() {
             handles.push(control.execution.spawn({
                 let control = Arc::clone(&control);
                 let stop = tasks.stop.subscribe();
