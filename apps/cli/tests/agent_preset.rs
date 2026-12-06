@@ -560,16 +560,41 @@ max_output_reserve_tokens = 16384
         }
     }
 
-    fn command(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_rsi"))
+    fn process(&self, arguments: &[&str]) -> Command {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_rsi"));
+        process
             .args(arguments)
             .env("XDG_CONFIG_HOME", &self.xdg_config)
             .env("XDG_DATA_HOME", self.xdg_config.with_file_name("xdg-data"))
             .env("XDG_STATE_HOME", &self.xdg_state)
             .env("XDG_CACHE_HOME", &self.xdg_cache)
-            .env("RSI_OPENAI_COMPATIBLE_API_KEY", "fixture-secret")
-            .output()
-            .unwrap()
+            .env("RSI_OPENAI_COMPATIBLE_API_KEY", "fixture-secret");
+        process
+    }
+
+    fn command(&self, arguments: &[&str]) -> Output {
+        self.process(arguments).output().unwrap()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for CliFixture {
+    fn drop(&mut self) {
+        if self
+            .xdg_state
+            .join("rsiversi/session-host/owner.json")
+            .exists()
+        {
+            let stopped = self.process(&["host", "stop", "--force"]).output();
+            if !std::thread::panicking() {
+                let output = stopped.expect("run fixture Host cleanup");
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
     }
 }
 
