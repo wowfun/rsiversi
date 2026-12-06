@@ -51,6 +51,11 @@ tab list. The button owns dismissal and keyboard focus. Contributions supply
 accessible, non-interactive content. The localized defaults return when the
 contributions leave, and closing Settings releases both mounts.
 
+The ordered root list `settings.action` holds header controls before Close.
+Actions stay mounted across section changes. Each contribution owns its
+accessible name and operation. Removing a focused action returns focus to
+Close. Closing Settings releases the actions.
+
 The root list slot `sidebar.footer.action` shows plugin actions above Settings.
 Contributions receive `wide: true` in the expanded sidebar or mobile drawer
 and `wide: false` in the rail. Switching between rail and expanded layouts

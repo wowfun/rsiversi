@@ -2351,6 +2351,39 @@ async function checkSettingsSections(page, name) {
   await opener.click();
   const dialog = page.getByRole('dialog');
   const general = dialog.getByRole('tab').first();
+  const close = dialog.locator('[data-action="close-settings"]');
+  const actionName = name === 'Notebook' ? 'Open notebook' : '打开笔记本';
+  await page.evaluate(label => {
+    const registrar = window.__E2E__.app.slots.forGeneration('notebook-header@1', 'notebook');
+    const state = window.__headerAction = {clicks:0, releases:0};
+    registrar.register({slot:'settings.action', id:'open', order:10, render(host, ctx) {
+      const action = host.appendChild(document.createElement('button'));
+      action.textContent = label;
+      action.onclick = () => { if (ctx.isActionValid()) state.clicks++; };
+      state.context = ctx;
+      return () => { state.releases++; };
+    }});
+  }, actionName);
+  const headerAction = dialog.getByRole('button', {name:actionName, exact:true});
+  assert.equal(await headerAction.count(), 1, 'a registered header action is available while Settings is open');
+  const originalAction = await headerAction.elementHandle();
+  await dialog.getByRole('tab').nth(1).click();
+  await general.click();
+  assert(await originalAction.evaluate(el => el.isConnected));
+  await close.press('Shift+Tab');
+  assert(await headerAction.evaluate(el => el === document.activeElement));
+  await headerAction.press('Enter');
+  await headerAction.press('Shift+Tab');
+  assert(await dialog.evaluate(el => el.contains(document.activeElement) && !el.querySelector('.rsi-modal-header').contains(document.activeElement)));
+  await page.keyboard.press('Tab');
+  assert(await headerAction.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('notebook-header@1'));
+  assert(await close.evaluate(el => el === document.activeElement));
+  assert.deepEqual(await page.evaluate(() => {
+    const state = window.__headerAction;
+    return [state.clicks, state.releases, state.context.sessionId, state.context.isActionValid()];
+  }), [1, 1, null, false]);
+  await originalAction.dispose();
   const viewport = page.viewportSize();
   for (const [width, rows] of [[390, 3], [640, 1]]) {
     await page.setViewportSize({width, height:viewport.height});

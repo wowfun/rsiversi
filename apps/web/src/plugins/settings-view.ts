@@ -2,6 +2,7 @@ import { tabList } from "../primitives/tab-list.ts";
 import { icon } from "../primitives/icon.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
+import { slotList } from "./slot-list.ts";
 import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
 import { renderGeneralSettings } from "./general-settings.ts";
@@ -147,7 +148,7 @@ export function createSettingsDialogController(
 
   const close = () => {
     if (!view) return;
-    const {dialogEl, labels, rail, orientTabs} = view;
+    const {dialogEl, labels, showActions, rail, orientTabs} = view;
     view = undefined;
     rail.removeEventListener("change", orientTabs);
     unsubscribeSections?.();
@@ -165,6 +166,7 @@ export function createSettingsDialogController(
     dialogEl.close();
     dialogEl.remove();
     releaseSection?.();
+    showActions(undefined);
     for (const label of labels) label.show(false);
     if (!view) onAfterClose?.();
   };
@@ -999,7 +1001,16 @@ export function createSettingsDialogController(
       singleRootSlot(slots, "settings.header", headingEl, headingText),
       singleRootSlot(slots, "settings.close", closeLabel, closeText),
     ];
-    modalHeader.append(topCloseBtnEl);
+    const actions = doc.createElement("div");
+    const showActions = slotList<true>(actions, slots, "settings.action", (item, host) => {
+      const release = slots.mountContribution(item, host, `settings-action:${item.pluginId}:${item.id}`, undefined, "root");
+      return () => {
+        const focused = host.contains(doc.activeElement);
+        release();
+        if (focused && dialogEl.open) topCloseBtnEl.focus();
+      };
+    });
+    modalHeader.append(actions, topCloseBtnEl);
 
     const tabsBarEl = tabList(doc);
     tabsBarEl.className = "rsi-settings-tabs";
@@ -1021,7 +1032,7 @@ export function createSettingsDialogController(
     dialogEl.addEventListener("close", () => {
       if (view?.dialogEl === dialogEl) close();
     }, {once:true});
-    return {dialogEl, labels, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl, rail, orientTabs};
+    return {dialogEl, labels, actions, showActions, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl, rail, orientTabs};
   }
 
   const rerender = (navigationOnly = false) => {
@@ -1171,6 +1182,8 @@ export function createSettingsDialogController(
         label.show(true);
       }
       if (current !== view) return;
+      current.showActions(true);
+      if (current !== view) return;
       if (current.dialogEl.open) current.topCloseBtnEl.focus();
       else current.dialogEl.showModal();
       refreshTab(activeTab);
@@ -1183,18 +1196,26 @@ export function createSettingsDialogController(
         return;
       }
       if (!view || ev.key !== "Tab" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      const {dialogEl, topCloseBtnEl} = view;
-      // Close is the first tab stop. Backward traversal from any other item stays inside.
-      if (ev.shiftKey !== (doc.activeElement === topCloseBtnEl)) return;
-      const controls = dialogEl.querySelectorAll<HTMLElement>(
-        ':is(button, select, input, textarea, a[href], summary:first-of-type, [tabindex], [contenteditable="true"]):not(:disabled, [tabindex="-1"], [type="hidden"], [inert], [inert] *)',
-      );
+      const {dialogEl, actions, topCloseBtnEl} = view;
+      const inHeader = doc.activeElement === topCloseBtnEl || actions.contains(doc.activeElement);
+      if (ev.shiftKey !== inHeader) return;
+      const selector = ':is(button, select, input, textarea, a[href], summary:first-of-type, [tabindex], [contenteditable="true"]):not(:disabled, [tabindex="-1"], [type="hidden"], [inert], [inert] *)';
+      const firstControl = () => {
+        if (!actions.hidden) {
+          for (const control of actions.querySelectorAll<HTMLElement>(selector)) {
+            if (control.checkVisibility({visibilityProperty:true})) return control;
+          }
+        }
+        return topCloseBtnEl;
+      };
+      if (ev.shiftKey && doc.activeElement !== firstControl()) return;
+      const controls = dialogEl.querySelectorAll<HTMLElement>(selector);
       for (let i = controls.length - 1; i >= 0; i--) {
         const last = controls[i]!;
         if (!last.checkVisibility({visibilityProperty:true})) continue;
         if (ev.shiftKey || doc.activeElement === last) {
           ev.preventDefault();
-          (ev.shiftKey ? last : topCloseBtnEl).focus();
+          (ev.shiftKey ? last : firstControl()).focus();
         }
         break;
       }

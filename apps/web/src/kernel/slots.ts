@@ -11,6 +11,7 @@ export type SlotName =
   | "conversation.composer.toolbar"
   | "sidebar.right.tab"
   | "settings.header"
+  | "settings.action"
   | "settings.close"
   | "settings.general.group"
   | "settings.general.item"

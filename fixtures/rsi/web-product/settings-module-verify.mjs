@@ -29,12 +29,14 @@ const source = `export function activate({slots}) {
     label.append(document.createElement('input'));
     host.append(label);
   }});
-  const bottom = slots.register({id:'edit-note', order:0, slot:'shell.bottom', render(host) {
+  function renderEditorButton(host) {
     const button = document.createElement('button');
     button.textContent = editTitle;
     button.onclick = () => openNote();
     host.append(button);
-  }});
+  }
+  const bottom = slots.register({id:'edit-note', order:0, slot:'shell.bottom', render:renderEditorButton});
+  const headerAction = slots.register({id:'edit-from-header', order:0, slot:'settings.action', render:renderEditorButton});
   const overlay = slots.register({id:'editor', order:0, slot:'shell.overlay', render(host) {
     const dialog = document.createElement('dialog');
     dialog.setAttribute('aria-label', editTitle);
@@ -112,7 +114,7 @@ const source = `export function activate({slots}) {
     button.onclick = () => dismissTip();
     host.append(button);
   }});
-  return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); preference(); heading(); closeLabel(); bottom(); };
+  return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); preference(); heading(); closeLabel(); headerAction(); bottom(); };
 }`;
 
 let service, browser;
@@ -219,8 +221,14 @@ try {
     await page.keyboard.press('Shift');
     const summary = panel.locator('summary');
     await summary.press('Tab');
-    assert(await close.evaluate(el => el === document.activeElement), 'Tab left Settings from a collapsed disclosure');
-    await close.press('Shift+Tab');
+    const headerEditor = page.locator('[data-slot="settings.action"] button');
+    assert(await headerEditor.evaluate(el => el === document.activeElement), 'Tab left Settings from a collapsed disclosure');
+    await headerEditor.press('Enter');
+    const openedEditor = page.getByRole('dialog', {name:locale === 'en' ? 'Edit note' : '编辑笔记', exact:true});
+    await openedEditor.getByRole('textbox').fill('Header action draft');
+    await openedEditor.getByRole('button').click();
+    assert(await headerEditor.evaluate(el => el === document.activeElement));
+    await headerEditor.press('Shift+Tab');
     assert(await summary.evaluate(el => el === document.activeElement));
     await input.focus();
     await page.screenshot({path:join(report,locale+'.png')});
@@ -321,7 +329,7 @@ try {
     await page.keyboard.press('Escape');
     assert(await launcher.evaluate(el => el === document.activeElement));
     await page.screenshot({path:join(report,locale+'-settings-launcher.png')});
-    results.push({locale, colorScheme, heading, closeLabel, defaultHeading, backdrop, entry:entry.entry_url, draft, expandedLabel, railLabel, menuAction:editTitle, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
+    results.push({locale, colorScheme, heading, closeLabel, defaultHeading, backdrop, entry:entry.entry_url, draft, expandedLabel, railLabel, headerAction:editTitle, menuAction:editTitle, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);

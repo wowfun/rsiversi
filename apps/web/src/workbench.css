@@ -1383,7 +1383,16 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   display: flex;
   justify-content: flex-end;
   align-items: start;
+  gap: 8px;
   padding: 20px 14px 6px 10px;
+}
+.rsi-modal-header [data-slot="settings.action"] {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
 }
 
 .rsi-modal > h2 {
@@ -1839,12 +1848,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-modal::backdrop, .rsi-shortcuts::backdrop, .rsi-drawer-scrim { background: light-dark(rgb(0 0 0 / 24%), #00000080); }
 .rsi-shortcuts header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 14px 0 24px; }
 .rsi-shortcuts h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
-.rsi-modal-header button, .rsi-shortcuts header button, .rsi-shortcut-search button {
+.rsi-modal-header > button, .rsi-shortcuts header button, .rsi-shortcut-search button {
   display: grid; place-items: center; border: 0; background: transparent; color: inherit;
   cursor: pointer; border-radius: 50%; width: 28px; height: 28px; padding: 0; font: 20px/1 system-ui;
 }
 @media (pointer: coarse) {
-  .rsi-modal-header button { min-width: 44px; min-height: 44px; }
+  .rsi-modal-header > button { min-width: 44px; min-height: 44px; }
 }
 .rsi-shortcut-search {
   display: flex; align-items: center; flex: none; gap: 8px; margin: 12px 20px 10px;
