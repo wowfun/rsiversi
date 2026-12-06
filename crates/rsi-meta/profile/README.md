@@ -56,7 +56,8 @@ blocking read. Canonical identities are checked against fixed cycle, include
 depth, group depth, file-count, and aggregate-byte bounds.
 
 An immutable `ProfileBundle` supplies bounded UTF-8 TOML documents under relative
-slash-separated identities. Its includes resolve within that bundle; absolute
+slash-separated identities. Programs can select different roots from the same
+immutable documents. Includes resolve within that bundle; absolute
 paths, traversal above its root, ambiguous separators and missing documents fail
 before composition. Bundle loading uses the same ordered compiler, Rhai engine,
 patch rules and rebuild budgets as native files. The complete retained bundle

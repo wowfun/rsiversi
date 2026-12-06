@@ -28,6 +28,35 @@ fn compile(
 }
 
 #[test]
+fn selected_root_reads_its_own_document_and_resolves_sibling_includes() {
+    let limits = ProfileLimits::default();
+    let source = "format=1\n[[steps]]\nkind='plugin'\nid='first'\nplugin='counter'";
+    let derived = "format=1\n[[steps]]\nkind='include'\npath='../base/main.toml'";
+    let bundle = ProfileBundle::new(
+        "base/main.toml",
+        BTreeMap::from([
+            ("base/main.toml".into(), source.as_bytes().to_vec()),
+            ("other/main.toml".into(), derived.as_bytes().to_vec()),
+        ]),
+        &limits,
+    )
+    .unwrap();
+    assert!(bundle.with_root("../outside".into()).is_err());
+    let other = bundle.with_root("other/main.toml".into()).unwrap();
+    assert_eq!(other.root_document(), derived);
+    assert_eq!(bundle.root_document(), source);
+    let compiler = ProfileCompiler::new(
+        ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+        limits,
+    );
+    let candidate = compiler
+        .compile(&ProfileProgram::from_bundle(other))
+        .unwrap();
+    assert_eq!(candidate.leaves()[0].id().as_str(), "first");
+    assert!(candidate.watch_paths().is_empty());
+}
+
+#[test]
 fn bundle_uses_the_shared_include_expression_and_patch_language() {
     let candidate = compile("root.toml", &[
         ("root.toml", "format = 1\n[[steps]]\nkind = 'include'\npath = 'child/plugins.toml'\n[[steps]]\nkind = 'patch'\ntarget = 'counter'\nconfig_rhai = '#{ value: defines.count + 1 }'"),

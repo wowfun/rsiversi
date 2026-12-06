@@ -51,6 +51,25 @@ impl ProfileBundle {
         &self.root
     }
 
+    /// Original UTF-8 source of the selected member.
+    pub fn root_document(&self) -> &str {
+        std::str::from_utf8(&self.documents[&self.root])
+            .expect("bundle documents contain validated UTF-8")
+    }
+
+    /// Selects a member as the root while sharing all immutable source bytes.
+    pub fn with_root(&self, root: String) -> Result<Self> {
+        if !self.documents.contains_key(&root) {
+            return Err(ProfileError::Source {
+                message: "bundle root is absent".into(),
+            });
+        }
+        Ok(Self {
+            root,
+            documents: self.documents.clone(),
+        })
+    }
+
     pub(super) fn validate(&self, limits: &ProfileLimits) -> Result<()> {
         validate_documents(
             &self.root,
