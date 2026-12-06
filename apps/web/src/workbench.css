@@ -1408,7 +1408,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 .rsi-settings-title { margin: 10px 0 14px; font-size: 18px; line-height: 26px; font-weight: 500; }
-.rsi-preferences-title { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
+.rsi-settings-groups { display: grid; gap: 28px; }
+.rsi-preferences-title { margin: 0 0 10px; font-size: 13px; line-height: 22px; font-weight: 500; }
 .rsi-preferences {
   padding: 0 16px;
   border: 1px solid light-dark(#d4d4d4, #545456);
@@ -1450,10 +1451,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   background: light-dark(#f5f6f7, #363638);
   cursor: pointer;
 }
-.rsi-theme-choices label:has(:checked) { border-color: var(--rsi-text-muted); background: var(--rsi-surface-muted); }
+.rsi-theme-choices label:has(:checked) { border-color: light-dark(#606770, #939aa5); background: light-dark(#ebeef2, #424347); }
 .rsi-theme-choices label:has(:focus-visible) { outline: 2px solid var(--rsi-accent); outline-offset: 2px; }
 .rsi-theme-choices input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
-#rsi-edit-shortcuts { align-self: start; }
+#rsi-edit-shortcuts { margin-block: 12px; }
 
 @media (max-width: 767px) {
   .rsi-modal[open] {

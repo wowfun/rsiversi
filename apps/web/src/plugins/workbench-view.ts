@@ -50,6 +50,7 @@ import {
   renderHistoricalSurfaceEntry,
 } from "./session-surfaces-view.ts";
 import { createSettingsDialogController } from "./settings-view.ts";
+import { registerGeneralSettings } from "./general-settings.ts";
 
 export interface MountedWorkbench {
   controller: WorkbenchController;
@@ -536,7 +537,8 @@ export function mountWorkbenchApp(
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
   shortcutButton.onclick = toggleShortcuts;
-  const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, shortcutButton, () => {
+  const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton);
+  const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
     else if (pluginArea.hidden) promptInput.focus();
@@ -2036,6 +2038,7 @@ export function mountWorkbenchApp(
       if (preset.menu.matches(":popover-open")) preset.menu.hidePopover();
       suggestions.close();
       settingsDialog.close();
+      removeGeneralSettings();
       disposePlugins?.();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();

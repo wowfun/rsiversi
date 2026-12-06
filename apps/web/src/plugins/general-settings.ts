@@ -1,0 +1,161 @@
+import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
+import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
+import { FONT_SIZES, setFontSize, setThemePreference, themeStore, type FontSizeKey } from "../kernel/theme.ts";
+import { icon } from "../primitives/icon.ts";
+import { slotList } from "./slot-list.ts";
+
+function mountList(container: HTMLElement, slots: SlotRegistry, name: SlotName) {
+  const show = slotList<true>(container, slots, name, (item, host) =>
+    slots.mountContribution(item, host, `${name}:${item.pluginId}:${item.id}`, undefined, "root"), "div");
+  show(true);
+  return () => show(undefined);
+}
+
+export function renderGeneralSettings(panel: HTMLElement, slots: SlotRegistry) {
+  const doc = panel.ownerDocument;
+  const title = doc.createElement("h3");
+  title.className = "rsi-settings-title";
+  title.textContent = t("settings.tab.general");
+  const groups = doc.createElement("div");
+  groups.className = "rsi-settings-groups";
+  panel.append(title, groups);
+  return mountList(groups, slots, "settings.general.group");
+}
+
+export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButtonElement) {
+  const builtins = slots.forGeneration("rsi.settings.general", "rsi.settings.general");
+  function group(id: string, order: number, label: string, items: SlotName) {
+    return builtins.register({slot:"settings.general.group", id, order, render(host) {
+      const doc = host.ownerDocument;
+      const section = doc.createElement("section");
+      const title = doc.createElement("h4");
+      title.className = "rsi-preferences-title";
+      title.id = "rsi-preferences-" + id;
+      title.textContent = t(label);
+      const card = doc.createElement("div");
+      card.className = "rsi-preferences";
+      section.setAttribute("aria-labelledby", title.id);
+      section.append(title, card);
+      host.append(section);
+      return mountList(card, slots, items);
+    }});
+  }
+  const registrations = [
+    group("preferences", 10, "settings.preferences", "settings.general.item"),
+    group("interaction", 30, "settings.interaction", "settings.general.group.interaction.item"),
+    builtins.register({slot:"settings.general.item", id:"language", order:0, render:languageRow}),
+    builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:appearanceRow}),
+    builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:fontSizeRow}),
+    builtins.register({slot:"settings.general.group.interaction.item", id:"shortcuts", order:20, render(host) {
+      shortcuts.textContent = t("shortcuts.title");
+      host.append(shortcuts);
+    }}),
+  ];
+  return () => { for (const remove of registrations) remove(); };
+}
+
+function languageRow(host: HTMLElement) {
+  const doc = host.ownerDocument;
+  const langSelect = doc.createElement("select");
+  langSelect.className = "rsi-select";
+  for (const code of ["en", "zh-CN"] as LocaleCode[]) {
+    const opt = doc.createElement("option");
+    opt.value = code;
+    opt.textContent = code === "zh-CN" ? "简体中文" : "English";
+    opt.selected = localeStore.getSnapshot() === code;
+    langSelect.appendChild(opt);
+  }
+  langSelect.addEventListener("change", () => setLocale(langSelect.value as LocaleCode));
+  const field = doc.createElement("div");
+  field.className = "rsi-field";
+  const label = doc.createElement("label");
+  label.htmlFor = langSelect.id = "rsi-setting-lang";
+  label.textContent = t("settings.language");
+  field.append(label, langSelect);
+  host.append(field);
+}
+
+function appearanceRow(host: HTMLElement) {
+  const doc = host.ownerDocument;
+  const themes = doc.createElement("fieldset");
+  const legend = doc.createElement("legend");
+  legend.textContent = t("settings.theme");
+  const choices = doc.createElement("div");
+  choices.className = "rsi-theme-choices";
+  let preference = themeStore.getSnapshot().preference ?? "system";
+  for (const pref of ["light", "dark", "system"] as const) {
+    const label = doc.createElement("label");
+    const radio = doc.createElement("input");
+    radio.type = "radio";
+    radio.name = "rsi-theme";
+    radio.id = "rsi-theme-" + pref;
+    radio.checked = preference === pref;
+    radio.addEventListener("change", () => setThemePreference(pref));
+    label.append(radio, icon(doc, pref), t(`settings.theme.${pref}`));
+    choices.append(label);
+  }
+  themes.append(legend, choices);
+  host.append(themes);
+  return themeStore.subscribe(() => {
+    const next = themeStore.getSnapshot().preference ?? "system";
+    if (next !== preference) choices.querySelector<HTMLInputElement>("#rsi-theme-" + next)!.checked = true;
+    preference = next;
+  });
+}
+
+function fontSizeRow(host: HTMLElement) {
+  const doc = host.ownerDocument;
+  let settings = themeStore.getSnapshot();
+  const sizes = new Map<FontSizeKey, HTMLInputElement>();
+  function sizeRow(key: FontSizeKey) {
+    const spec = FONT_SIZES[key];
+    const row = doc.createElement("div");
+    row.className = "rsi-font-row";
+    const label = doc.createElement("label");
+    const input = doc.createElement("input");
+    input.id = label.htmlFor = "rsi-setting-" + key;
+    label.textContent = t("settings." + key);
+    input.type = "number";
+    input.min = String(spec.min);
+    input.max = String(spec.max);
+    input.valueAsNumber = settings[key] ?? spec.initial;
+    input.addEventListener("change", () => {
+      if (!setFontSize(key, input.valueAsNumber)) input.valueAsNumber = settings[key] ?? spec.initial;
+    });
+    const description = doc.createElement("small");
+    description.id = input.id + "-help";
+    description.textContent = t("settings." + key + ".help");
+    input.setAttribute("aria-describedby", description.id);
+    const text = doc.createElement("div");
+    text.append(label, description);
+    const unit = doc.createElement("span");
+    unit.textContent = "px";
+    row.append(text, input, unit);
+    sizes.set(key, input);
+    return row;
+  }
+  const textSize = sizeRow("fontSize");
+  const expanded = doc.createElement("div");
+  expanded.id = "rsi-font-options";
+  expanded.hidden = true;
+  const toggle = doc.createElement("button");
+  toggle.type = "button";
+  toggle.className = "rsi-font-toggle";
+  toggle.setAttribute("aria-label", t("settings.fontMore"));
+  toggle.setAttribute("aria-controls", expanded.id);
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.onclick = () => {
+    expanded.hidden = !expanded.hidden;
+    if (!expanded.hidden && !expanded.hasChildNodes()) expanded.append(sizeRow("codeFontSize"), sizeRow("terminalFontSize"));
+    toggle.setAttribute("aria-expanded", String(!expanded.hidden));
+  };
+  textSize.append(toggle);
+  host.append(textSize, expanded);
+  return themeStore.subscribe(() => {
+    const next = themeStore.getSnapshot();
+    for (const [key, input] of sizes) {
+      if (next[key] !== settings[key]) input.valueAsNumber = next[key] ?? FONT_SIZES[key].initial;
+    }
+    settings = next;
+  });
+}

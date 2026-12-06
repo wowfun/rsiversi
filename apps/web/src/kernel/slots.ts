@@ -12,6 +12,9 @@ export type SlotName =
   | "sidebar.right.tab"
   | "settings.header"
   | "settings.close"
+  | "settings.general.group"
+  | "settings.general.item"
+  | "settings.general.group.interaction.item"
   | "settings.section";
 
 export interface SlotRenderContext {

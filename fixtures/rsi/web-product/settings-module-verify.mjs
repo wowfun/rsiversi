@@ -23,6 +23,12 @@ const source = `export function activate({slots}) {
   const closeLabel = slots.register({id:'preferences-close', order:0, slot:'settings.close', render(host) {
     host.textContent = chinese ? '关闭笔记本设置' : 'Close notebook settings';
   }});
+  const preference = slots.register({id:'notebook-preference', order:5, slot:'settings.general.item', render(host) {
+    const label = document.createElement('label');
+    label.textContent = chinese ? '笔记前缀' : 'Note prefix';
+    label.append(document.createElement('input'));
+    host.append(label);
+  }});
   const bottom = slots.register({id:'edit-note', order:0, slot:'shell.bottom', render(host) {
     const button = document.createElement('button');
     button.textContent = editTitle;
@@ -106,7 +112,7 @@ const source = `export function activate({slots}) {
     button.onclick = () => dismissTip();
     host.append(button);
   }});
-  return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); heading(); closeLabel(); bottom(); };
+  return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); preference(); heading(); closeLabel(); bottom(); };
 }`;
 
 let service, browser;
@@ -152,9 +158,19 @@ try {
     const general = list.getByRole('tab', {name:locale === 'en' ? 'General' : '通用设置', exact:true});
     assert.equal(await general.getAttribute('aria-selected'), 'true');
     assert.equal(await list.getAttribute('aria-orientation'), 'vertical');
+    const prefix = dialog.getByRole('textbox', {name:locale === 'en' ? 'Note prefix' : '笔记前缀'});
+    await prefix.fill('Work');
+    assert(await prefix.evaluate(input => {
+      const rows = input.closest('[data-slot="settings.general.item"]');
+      const order = flag => Boolean(flag & Node.DOCUMENT_POSITION_FOLLOWING);
+      return order(rows.querySelector('select').compareDocumentPosition(input))
+        && order(input.compareDocumentPosition(rows.querySelector('fieldset')));
+    }));
     await general.press('ArrowDown');
+    assert.equal(await prefix.count(), 0);
     assert.equal(await list.locator('[data-settings-tab="models"]').getAttribute('aria-selected'), 'true');
     await page.keyboard.press('ArrowUp');
+    assert.equal(await prefix.inputValue(), '');
     const systemTheme = dialog.getByRole('radio', {name:locale === 'en' ? 'System' : '跟随系统', exact:true});
     await systemTheme.focus();
     await page.keyboard.press('ArrowLeft');

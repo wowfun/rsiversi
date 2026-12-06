@@ -2349,6 +2349,32 @@ async function checkSettingsSections(page, name) {
   await opener.click();
   const dialog = page.getByRole('dialog');
   const general = dialog.getByRole('tab').first();
+  const interaction = dialog.locator('[data-slot="settings.general.group.interaction.item"]');
+  assert.equal(await interaction.locator('#rsi-edit-shortcuts').count(), 1);
+  await page.evaluate(() => {
+    const slots = window.__E2E__.app.slots.forGeneration('preferences@1', 'preferences');
+    window.__preferencesProbe = {slots};
+    slots.register({id:'draft', slot:'settings.general.item', order:5, render(host, ctx) {
+      const input = host.appendChild(document.createElement('input'));
+      input.setAttribute('aria-label', 'Preference draft');
+      window.__preferencesProbe.context = ctx;
+    }});
+  });
+  const preference = dialog.getByRole('textbox', {name:'Preference draft'});
+  await preference.fill('Unsubmitted');
+  await page.evaluate(() => {
+    const slots = window.__preferencesProbe.slots;
+    const remove = slots.register({id:'peer', slot:'settings.general.group', order:20, render(host) {
+      host.textContent = 'Peer settings';
+    }});
+    remove();
+  });
+  assert.deepEqual(await preference.evaluate(el => [el.value, el === document.activeElement]), ['Unsubmitted',true]);
+  const originalContext = await page.evaluateHandle(() => window.__preferencesProbe.context);
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('preferences@1'));
+  assert.equal(await preference.count(), 0);
+  assert.deepEqual(await originalContext.evaluate(ctx => [ctx.sessionId,ctx.isActionValid()]), [null,false]);
+  await originalContext.dispose();
   await page.evaluate(name => {
     const registrar = window.__E2E__.app.slots.forGeneration('notebook@1', 'notebook');
     const state = window.__settingsProbe = {mounts:0, cleanups:0};

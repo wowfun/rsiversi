@@ -6,6 +6,7 @@ export function slotList<Owner>(
   slots: SlotRegistry,
   name: SlotName,
   mount: (item: RegisteredSlotContribution, host: HTMLElement, owner: Owner) => () => void,
+  tag: "span" | "div" = "span",
 ) {
   element.dataset.slot = name;
   element.hidden = true;
@@ -42,7 +43,7 @@ export function slotList<Owner>(
             cursor = previous.host.nextSibling;
             continue;
           }
-          const host = element.ownerDocument.createElement("span");
+          const host = element.ownerDocument.createElement(tag);
           element.insertBefore(host, cursor);
           mounted.set(item, {host, dispose: mount(item, host, current)});
         }

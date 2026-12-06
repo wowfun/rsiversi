@@ -2,9 +2,9 @@ import { tabList } from "../primitives/tab-list.ts";
 import { icon } from "../primitives/icon.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
-import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
+import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
-import { FONT_SIZES, setFontSize, setThemePreference, themeStore, type FontSizeKey } from "../kernel/theme.ts";
+import { renderGeneralSettings } from "./general-settings.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
   PROVIDER_OWNER_BY_KIND,
@@ -126,7 +126,6 @@ export function createSettingsDialogController(
   shell: HTMLElement,
   controller: WorkbenchController,
   slots: SlotRegistry,
-  shortcutButton: HTMLButtonElement,
   onAfterClose?: () => void,
 ): SettingsDialogController {
   let view: ReturnType<typeof createView> | undefined;
@@ -974,102 +973,6 @@ export function createSettingsDialogController(
     }
   };
 
-  const renderGeneralTab = (panel: HTMLElement) => {
-    const heading = doc.createElement("h3");
-    heading.className = "rsi-settings-title";
-    heading.textContent = t("settings.tab.general");
-    const preferences = doc.createElement("h4");
-    preferences.className = "rsi-preferences-title";
-    preferences.textContent = t("settings.preferences");
-    const group = doc.createElement("div");
-    group.className = "rsi-preferences";
-    const langSelect = doc.createElement("select");
-    langSelect.className = "rsi-select";
-    for (const code of ["en", "zh-CN"] as LocaleCode[]) {
-      const opt = doc.createElement("option");
-      opt.value = code;
-      opt.textContent = code === "zh-CN" ? "简体中文" : "English";
-      opt.selected = localeStore.getSnapshot() === code;
-      langSelect.appendChild(opt);
-    }
-    langSelect.addEventListener("change", () => setLocale(langSelect.value as LocaleCode));
-
-    const themes = doc.createElement("fieldset");
-    const legend = doc.createElement("legend");
-    legend.textContent = t("settings.theme");
-    const choices = doc.createElement("div");
-    choices.className = "rsi-theme-choices";
-    let settings = themeStore.getSnapshot();
-    for (const pref of ["light", "dark", "system"] as const) {
-      const label = doc.createElement("label");
-      const radio = doc.createElement("input");
-      radio.type = "radio";
-      radio.name = "rsi-theme";
-      radio.id = "rsi-theme-" + pref;
-      radio.checked = (settings.preference ?? "system") === pref;
-      radio.addEventListener("change", () => setThemePreference(pref));
-      label.append(radio, icon(doc, pref), t(`settings.theme.${pref}`));
-      choices.append(label);
-    }
-    themes.append(legend, choices);
-    const sizes = new Map<FontSizeKey, HTMLInputElement>();
-    function sizeRow(key: FontSizeKey) {
-      const spec = FONT_SIZES[key];
-      const row = doc.createElement("div");
-      row.className = "rsi-font-row";
-      const label = doc.createElement("label");
-      const input = doc.createElement("input");
-      input.id = label.htmlFor = "rsi-setting-" + key;
-      label.textContent = t("settings." + key);
-      input.type = "number";
-      input.min = String(spec.min);
-      input.max = String(spec.max);
-      input.valueAsNumber = settings[key] ?? spec.initial;
-      input.addEventListener("change", () => {
-        if (!setFontSize(key, input.valueAsNumber)) input.valueAsNumber = settings[key] ?? spec.initial;
-      });
-      const description = doc.createElement("small");
-      description.id = input.id + "-help";
-      description.textContent = t("settings." + key + ".help");
-      input.setAttribute("aria-describedby", description.id);
-      const text = doc.createElement("div");
-      text.append(label, description);
-      const unit = doc.createElement("span");
-      unit.textContent = "px";
-      row.append(text, input, unit);
-      sizes.set(key, input);
-      return row;
-    }
-    const textSize = sizeRow("fontSize");
-    const expanded = doc.createElement("div");
-    expanded.id = "rsi-font-options";
-    expanded.hidden = true;
-    const toggle = doc.createElement("button");
-    toggle.type = "button";
-    toggle.className = "rsi-font-toggle";
-    toggle.setAttribute("aria-label", t("settings.fontMore"));
-    toggle.setAttribute("aria-controls", expanded.id);
-    toggle.setAttribute("aria-expanded", "false");
-    toggle.onclick = () => {
-      expanded.hidden = !expanded.hidden;
-      if (!expanded.hidden && !expanded.hasChildNodes()) expanded.append(sizeRow("codeFontSize"), sizeRow("terminalFontSize"));
-      toggle.setAttribute("aria-expanded", String(!expanded.hidden));
-    };
-    textSize.append(toggle);
-    group.append(makeField(doc, "rsi-setting-lang", t("settings.language"), langSelect), themes, textSize, expanded);
-    shortcutButton.textContent = t("shortcuts.title");
-    panel.append(heading, preferences, group, shortcutButton);
-    return themeStore.subscribe(() => {
-      const next = themeStore.getSnapshot();
-      if (next.preference !== settings.preference) {
-        choices.querySelector<HTMLInputElement>("#rsi-theme-" + (next.preference ?? "system"))!.checked = true;
-      }
-      for (const [key, input] of sizes) {
-        if (next[key] !== settings[key]) input.valueAsNumber = next[key] ?? FONT_SIZES[key].initial;
-      }
-      settings = next;
-    });
-  };
 
   function createView() {
     const dialogEl = doc.createElement("dialog");
@@ -1193,7 +1096,11 @@ export function createSettingsDialogController(
       if (panelEl !== view?.panelEl || activeTab !== selected) return;
       panelEl.replaceChildren();
       if (selected === "models") renderModelsTab(panelEl);
-      else if (selected === "general") unmountSection = renderGeneralTab(panelEl);
+      else if (selected === "general") {
+        const release = renderGeneralSettings(panelEl, slots);
+        if (view?.panelEl === panelEl && activeTab === selected) unmountSection = release;
+        else { release(); return; }
+      }
       else {
         const host = doc.createElement("div");
         panelEl.append(host);

@@ -35,6 +35,15 @@ sidebar switches between expanded and rail width. Closing the compact drawer
 releases the launcher. The built-in Settings button returns when the last
 contribution leaves. The Settings keyboard command remains available.
 
+General Settings renders the ordered root list `settings.general.group`.
+Each group supplies its visible heading and body. The Preferences group hosts
+`settings.general.item`, with language at order 0, appearance at 10 and font
+sizes at 11. Interaction and shortcuts hosts
+`settings.general.group.interaction.item`, with keyboard shortcuts at 20.
+Contributions mount while General is visible. Adding or removing a peer
+preserves the other controls, focus and unsaved input. Leaving General
+releases its groups and rows.
+
 While Settings is open, `settings.header` supplies the content of its heading
 and `settings.close` supplies the accessible label of its close icon. Each uses the
 first ordered root contribution. The heading names both the dialog and its

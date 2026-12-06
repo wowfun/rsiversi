@@ -285,6 +285,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.tab.models": "Models & Access",
     "settings.tab.general": "General",
     "settings.preferences": "Preferences",
+    "settings.interaction": "Interaction and shortcuts",
     "settings.models.readOnly":
       "Configuration writes are not granted to this browser session. Showing active routes in read-only mode.",
     "settings.models.defaultRoute": "Default Conversation Model",
@@ -680,6 +681,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.tab.models": "模型与凭据",
     "settings.tab.general": "通用设置",
     "settings.preferences": "常规",
+    "settings.interaction": "交互与快捷键",
     "settings.models.readOnly": "当前浏览器会话未获配置写入授权，以下路由为只读视图。",
     "settings.models.defaultRoute": "新建会话默认模型",
     "settings.models.selectDefault": "选择默认模型…",
