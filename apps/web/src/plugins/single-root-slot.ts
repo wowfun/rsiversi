@@ -1,6 +1,7 @@
 import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
 
-type SingleRootSlot = "sidebar.brand.name" | "sidebar.brand.mark" | "sidebar.settings" | "conversation.hero.brand.mark" | "shell.bottom";
+type SingleRootSlot = "sidebar.brand.name" | "sidebar.brand.mark" | "sidebar.settings"
+  | "conversation.hero.brand.mark" | "shell.bottom" | "settings.header" | "settings.close";
 
 /** Mounts the first ordered contribution while the root outlet is shown. */
 export function singleRootSlot(

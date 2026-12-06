@@ -10,6 +10,8 @@ export type SlotName =
   | "conversation.turn.renderer"
   | "conversation.composer.toolbar"
   | "sidebar.right.tab"
+  | "settings.header"
+  | "settings.close"
   | "settings.section";
 
 export interface SlotRenderContext {

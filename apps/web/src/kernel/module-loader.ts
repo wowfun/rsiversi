@@ -68,18 +68,13 @@ export interface GlobalModuleLoaderShim {
 declare global {
   interface Window {
     __ModuleLoader__?: GlobalModuleLoaderShim;
-    __RSI_WEB_BOOT__?: WebBootManifest;
   }
 }
 
 export function readBootManifestFromDocument(doc: Document = document): WebBootManifest | null {
   const el = doc.getElementById("rsi-web-boot");
   if (!el || !el.textContent) return null;
-  const parsed = JSON.parse(el.textContent) as WebBootManifest;
-  if (typeof window !== "undefined") {
-    window.__RSI_WEB_BOOT__ = parsed;
-  }
-  return parsed;
+  return JSON.parse(el.textContent) as WebBootManifest;
 }
 
 interface LoadedModuleRecord {

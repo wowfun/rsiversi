@@ -35,6 +35,13 @@ sidebar switches between expanded and rail width. Closing the compact drawer
 releases the launcher. The built-in Settings button returns when the last
 contribution leaves. The Settings keyboard command remains available.
 
+While Settings is open, `settings.header` supplies the content of its heading
+and `settings.close` supplies the accessible label of its close icon. Each uses the
+first ordered root contribution. The heading names both the dialog and its
+tab list. The button owns dismissal and keyboard focus. Contributions supply
+accessible, non-interactive content. The localized defaults return when the
+contributions leave, and closing Settings releases both mounts.
+
 The root list slot `sidebar.footer.action` shows plugin actions above Settings.
 Contributions receive `wide: true` in the expanded sidebar or mobile drawer
 and `wide: false` in the rail. Switching between rail and expanded layouts

@@ -1,5 +1,6 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
+import { singleRootSlot } from "./single-root-slot.ts";
 import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
 import { setThemePreference, themeStore, type ThemePreference } from "../kernel/theme.ts";
@@ -146,14 +147,15 @@ export function createSettingsDialogController(
 
   const close = () => {
     if (!view) return;
-    const {dialogEl} = view;
+    const {dialogEl, labels} = view;
     view = undefined;
     unsubscribeSections?.();
     unsubscribeSections = undefined;
     mountedSection = undefined;
-    unmountSection?.();
+    const releaseSection = unmountSection;
     unmountSection = undefined;
     navSections = undefined;
+    navLocale = undefined;
     navSelected = undefined;
     activeTab = "models";
     if (draft) draft.secret = "";
@@ -161,7 +163,9 @@ export function createSettingsDialogController(
     localValidationError = null;
     dialogEl.close();
     dialogEl.remove();
-    onAfterClose?.();
+    releaseSection?.();
+    for (const label of labels) label.show(false);
+    if (!view) onAfterClose?.();
   };
 
   const buildValidatedDefinition = (
@@ -1016,9 +1020,19 @@ export function createSettingsDialogController(
     const topCloseBtnEl = doc.createElement("button");
     topCloseBtnEl.type = "button";
     topCloseBtnEl.autofocus = true;
-    topCloseBtnEl.className = "rsi-btn";
     topCloseBtnEl.dataset.action = "close-settings";
     topCloseBtnEl.addEventListener("click", close);
+    const closeLabel = doc.createElement("span");
+    closeLabel.id = "rsi-settings-close-label";
+    closeLabel.hidden = true;
+    topCloseBtnEl.setAttribute("aria-labelledby", closeLabel.id);
+    topCloseBtnEl.append("×", closeLabel);
+    const headingText = doc.createTextNode("");
+    const closeText = doc.createTextNode("");
+    const labels = [
+      singleRootSlot(slots, "settings.header", headingEl, headingText),
+      singleRootSlot(slots, "settings.close", closeLabel, closeText),
+    ];
     modalHeader.append(headingEl, topCloseBtnEl);
 
     const tabsBarEl = tabList(doc);
@@ -1037,12 +1051,12 @@ export function createSettingsDialogController(
     dialogEl.addEventListener("close", () => {
       if (view?.dialogEl === dialogEl) close();
     }, {once:true});
-    return {dialogEl, headingEl, topCloseBtnEl, tabsBarEl, panelEl};
+    return {dialogEl, labels, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl};
   }
 
   const rerender = (navigationOnly = false) => {
     if (!view) return;
-    const {dialogEl, headingEl, topCloseBtnEl, tabsBarEl, panelEl} = view;
+    const {dialogEl, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl} = view;
     let priorFocusId = "";
     let priorFocusAction = "";
     let priorFocusTab = "";
@@ -1067,10 +1081,11 @@ export function createSettingsDialogController(
     if (typeof previousTab !== "string" && sections !== navSections && !sections.includes(previousTab)) {
       activeTab = sections.find(s => s.pluginId === previousTab.pluginId && s.id === previousTab.id) ?? "models";
     }
-    headingEl.textContent = t("settings.title");
-    topCloseBtnEl.textContent = t("settings.close");
-
     const locale = localeStore.getSnapshot();
+    if (navLocale !== locale) {
+      headingText.data = t("settings.title");
+      closeText.data = t("settings.close");
+    }
     if (sections !== navSections || navLocale !== locale || navSelected !== activeTab) {
       tabsBarEl.replaceChildren();
       const appendTab = (id: Tab, title: string) => {
@@ -1165,6 +1180,11 @@ export function createSettingsDialogController(
       activeTab = "models";
       localValidationError = null;
       rerender();
+      for (const label of current.labels) {
+        if (current !== view) return;
+        label.show(true);
+      }
+      if (current !== view) return;
       if (current.dialogEl.open) current.topCloseBtnEl.focus();
       else current.dialogEl.showModal();
       refreshTab(activeTab);

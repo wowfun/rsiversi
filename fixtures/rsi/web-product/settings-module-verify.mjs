@@ -17,6 +17,12 @@ const source = `export function activate({slots}) {
   const editTitle = chinese ? '编辑笔记' : 'Edit note';
   let openNote;
   let releaseLauncher;
+  const heading = slots.register({id:'preferences-heading', order:0, slot:'settings.header', render(host) {
+    host.textContent = chinese ? '笔记本设置' : 'Notebook settings';
+  }});
+  const closeLabel = slots.register({id:'preferences-close', order:0, slot:'settings.close', render(host) {
+    host.textContent = chinese ? '关闭笔记本设置' : 'Close notebook settings';
+  }});
   const bottom = slots.register({id:'edit-note', order:0, slot:'shell.bottom', render(host) {
     const button = document.createElement('button');
     button.textContent = editTitle;
@@ -66,7 +72,10 @@ const source = `export function activate({slots}) {
     const description = document.createElement('input');
     description.setAttribute('aria-label', chinese ? '描述' : 'Description');
     details.append(summary, description);
-    host.append(label, button, useLauncher, details);
+    const defaults = document.createElement('button');
+    defaults.textContent = chinese ? '使用默认标签' : 'Use default labels';
+    defaults.onclick = () => { heading(); closeLabel(); };
+    host.append(label, button, useLauncher, defaults, details);
   }});
   const footer = slots.register({id:'notebook', order:0, slot:'sidebar.footer.action', render(host, context) {
     const button = document.createElement('button');
@@ -97,7 +106,7 @@ const source = `export function activate({slots}) {
     button.onclick = () => dismissTip();
     host.append(button);
   }});
-  return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); bottom(); };
+  return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); heading(); closeLabel(); bottom(); };
 }`;
 
 let service, browser;
@@ -123,14 +132,22 @@ try {
     const context = await browser.newContext({locale, colorScheme, ignoreHTTPSErrors:true, viewport:{width:1000,height:800}});
     const page = await context.newPage();
     await connectWithDeviceReceipt(page, service.origin, service.register(locale + ' notebook verification'));
-    const entry = await page.evaluate(name => window.__RSI_WEB_BOOT__.modules.find(m => m.id === name), name);
+    const boot = await page.locator('#rsi-web-boot').textContent();
+    const entry = JSON.parse(boot).modules.find(m => m.id === name);
     assert(entry, 'installed and enabled package must appear in the served boot manifest');
     assert.equal(entry.abi, 'rsi-esm-v1');
+    const title = locale === 'en' ? 'Notebook' : '笔记本';
+    await page.locator('.rsi-sidebar-footer').getByRole('button', {name:title, exact:true}).waitFor();
     await page.locator('[data-action="open-settings"]').click();
     const dialog = page.getByRole('dialog');
+    const heading = locale === 'en' ? 'Notebook settings' : '笔记本设置';
+    const closeLabel = locale === 'en' ? 'Close notebook settings' : '关闭笔记本设置';
+    assert.equal(await page.getByRole('dialog', {name:heading, exact:true}).count(), 1);
+    assert.equal(await dialog.getByRole('tablist', {name:heading, exact:true}).count(), 1);
+    const close = dialog.getByRole('button', {name:closeLabel, exact:true});
+    assert(await close.evaluate(el => el === document.activeElement));
     const backdrop = await dialog.evaluate(el => getComputedStyle(el,'::backdrop').backgroundColor);
     assert.equal(backdrop, colorScheme === 'light' ? 'rgba(0, 0, 0, 0.24)' : 'rgba(0, 0, 0, 0.5)');
-    const title = locale === 'en' ? 'Notebook' : '笔记本';
     await dialog.getByRole('tab', {name:title}).click();
     const panel = dialog.getByRole('tabpanel', {name:title});
     const input = panel.getByRole('textbox', {name:title});
@@ -142,7 +159,6 @@ try {
     assert(await dialog.isVisible(), 'Escape dismissed Settings during composition');
     await input.dispatchEvent('compositionend');
     await page.keyboard.press('Shift');
-    const close = dialog.locator('[data-action="close-settings"]');
     const summary = panel.locator('summary');
     await summary.press('Tab');
     assert(await close.evaluate(el => el === document.activeElement), 'Tab left Settings from a collapsed disclosure');
@@ -151,7 +167,7 @@ try {
     await input.focus();
     await page.screenshot({path:join(report,locale+'.png')});
     const draft = await input.inputValue();
-    await panel.getByRole('button', {name:'OK', exact:true}).click();
+    await close.press('Enter');
     assert(await dialog.isHidden());
     assert(await page.locator('[data-action="open-settings"]').evaluate(el => el === document.activeElement));
     const sidebar = page.locator('.rsi-pane-left');
@@ -227,6 +243,14 @@ try {
     assert.equal(await action.getAttribute('aria-expanded'), 'false');
     await sidebar.locator('[data-action="open-settings"]').click();
     await dialog.getByRole('tab', {name:title}).click();
+    const originalClose = await close.elementHandle();
+    await panel.getByRole('button', {name:locale === 'en' ? 'Use default labels' : '使用默认标签'}).click();
+    const defaultHeading = locale === 'en' ? 'Settings' : '设置中心';
+    assert.equal(await page.getByRole('dialog', {name:defaultHeading, exact:true}).count(), 1);
+    assert.equal(await dialog.getByRole('tablist', {name:defaultHeading, exact:true}).count(), 1);
+    const defaultClose = dialog.getByRole('button', {name:locale === 'en' ? 'Close' : '关闭', exact:true});
+    assert(await defaultClose.evaluate((el, original) => el === original, originalClose));
+    await originalClose.dispose();
     await panel.getByRole('button', {name:locale === 'en' ? 'Use notebook launcher' : '使用笔记入口'}).click();
     const launcher = sidebar.locator('[data-slot="sidebar.settings"]').getByRole('button', {name:editTitle});
     const railLauncher = await launcher.innerText();
@@ -239,7 +263,7 @@ try {
     await page.keyboard.press('Escape');
     assert(await launcher.evaluate(el => el === document.activeElement));
     await page.screenshot({path:join(report,locale+'-settings-launcher.png')});
-    results.push({locale, colorScheme, backdrop, entry:entry.entry_url, draft, expandedLabel, railLabel, menuAction:editTitle, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
+    results.push({locale, colorScheme, heading, closeLabel, defaultHeading, backdrop, entry:entry.entry_url, draft, expandedLabel, railLabel, menuAction:editTitle, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);
