@@ -52,7 +52,9 @@ Live model pages and settled prefixes share the [compact event format](../../../
 The renderer appends UTF-8 text, reasoning and tool arguments to their indexed
 blocks directly. Chat reads text and reasoning in block-index order for both
 live updates and settled history. Live snapshots own their blocks. A settled
-history read consumes its decoded blocks once. Tag zero carries other events as JSON. The renderer accepts
+history read consumes its decoded blocks once. Settled Base64 chunks use the
+browser's byte-array decoder where available. All carriers require canonical
+padding and reject whitespace and nonzero unused bits. Tag zero carries other events as JSON. The renderer accepts
 minimal unsigned varints within JavaScript's exact integer range.
 
 The mux retires an export subscription on completion, disconnect or handler

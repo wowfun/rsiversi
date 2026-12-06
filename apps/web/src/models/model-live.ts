@@ -55,8 +55,11 @@ const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const DELTA_BLOCK_KINDS = ["text", "reasoning", "tool_call"] as const;
 
 export function decodeBase64Strict(b64: string): Uint8Array {
-  if (b64.length === 0) return new Uint8Array(0);
-  if (b64.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(b64)) {
+  if (/\s/.test(b64)) throw new Error("Whitespace in canonical base64 string");
+  if (typeof Uint8Array.fromBase64 === "function") {
+    return Uint8Array.fromBase64(b64, { lastChunkHandling: "strict" });
+  }
+  if (b64.length % 4 !== 0) {
     throw new Error("Invalid canonical base64 string");
   }
   const pad = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;

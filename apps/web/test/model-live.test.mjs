@@ -11,12 +11,24 @@ import {
 
 const utf8Encoder = new TextEncoder();
 
-test("model pages accept only canonical padded base64", () => {
-  for (const canonical of ["", "/w==", "//8=", "////", "AA==", "AAA="]) {
-    assert.deepEqual(Buffer.from(decodeBase64Strict(canonical)), Buffer.from(canonical, "base64"));
+test("typed-array and legacy decoders accept only canonical padded base64", () => {
+  function check() {
+    for (const canonical of ["", "/w==", "//8=", "////", "AA==", "AAA=", "Qf/+AQ=="]) {
+      assert.deepEqual(Buffer.from(decodeBase64Strict(canonical)), Buffer.from(canonical, "base64"));
+    }
+    for (const invalid of ["/x==", "//9=", "A===", "A=AA", "==AA", "A A=", "AAA", "AAA\n", "AA==\r\n", "AA\t==", "--__"]) {
+      assert.throws(() => decodeBase64Strict(invalid));
+    }
   }
-  for (const invalid of ["/x==", "//9=", "A===", "A=AA", "==AA", "A A=", "AAA", "AAA\n"]) {
-    assert.throws(() => decodeBase64Strict(invalid));
+  check();
+  const native = Uint8Array.fromBase64;
+  if (native) {
+    try {
+      Uint8Array.fromBase64 = undefined;
+      check();
+    } finally {
+      Uint8Array.fromBase64 = native;
+    }
   }
 });
 
