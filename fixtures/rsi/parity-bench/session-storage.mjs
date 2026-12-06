@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startService } from '../web-product/service.mjs';
+import { finishFixture } from '../web-product/cleanup.mjs';
 import { connectWithDeviceReceipt, launchBrowserOptions, protocols, readSessionHistory,
   registerWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
@@ -40,6 +41,7 @@ async function nativeCorpus(page) {
   const service = await startService({ binary, assets, report, foregroundHost: true });
   const root = dirname(service.workspace);
   let finished = false;
+  let failure;
   let measuring = true;
   const turnCalls = { submits: 0, attachment_reads: 0 };
   function observe(path) {
@@ -92,8 +94,14 @@ async function nativeCorpus(page) {
     await page.close();
     finished = true;
     return { durable_seq: history.durable_seq, requests: service.provider.requests.length, turn_calls: turnCalls, open_ms, switch_ms };
+  } catch (error) {
+    failure = error;
+    if (captureScreenshots && !page.isClosed()) {
+      await page.screenshot({ path: join(report, 'failure.png') }).catch(() => {});
+    }
+    throw error;
   } finally {
-    await service.close(() => { if (finished) sample(root, 'stopped'); });
+    await finishFixture(failure, () => service.close(() => { if (finished) sample(root, 'stopped'); }));
   }
 }
 
@@ -155,16 +163,9 @@ async function referenceCorpus(page) {
 const browser = await chromium.launch(launchBrowserOptions());
 try {
   const page = await browser.newPage({ ignoreHTTPSErrors: true, locale: 'en', viewport: { width: 1440, height: 900 } });
-  try {
-    const evidence = product === 'native' ? await nativeCorpus(page) : await referenceCorpus(page);
-    await writeFile(join(report, 'result.json'), JSON.stringify({ turns: prompts.length,
-      browser: browser.version(), ...evidence, ...(measureTiming ? {} : {snapshots}) }, null, 2));
-  } catch (error) {
-    if (product === 'native' && captureScreenshots && !page.isClosed()) {
-      await page.screenshot({ path: join(report, 'failure.png') }).catch(() => {});
-    }
-    throw error;
-  }
+  const evidence = product === 'native' ? await nativeCorpus(page) : await referenceCorpus(page);
+  await writeFile(join(report, 'result.json'), JSON.stringify({ turns: prompts.length,
+    browser: browser.version(), ...evidence, ...(measureTiming ? {} : {snapshots}) }, null, 2));
 } finally {
   await browser.close();
 }
