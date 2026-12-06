@@ -1298,6 +1298,41 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-md-codeblock pre, .rsi-md-inline-code, .rsi-diff-lines, .rsi-tool-result pre { font-size: var(--rsi-code-font-size); }
 .rsi-terminal-view { font-size: var(--rsi-terminal-font-size); }
 
+.rsi-md-codeblock {
+  margin-block: 16px;
+  border-radius: 16px;
+  background: var(--rsi-sidebar);
+}
+.rsi-md-codebar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 14px;
+  border-radius: 16px 16px 0 0;
+  background: light-dark(var(--rsi-sidebar), var(--rsi-surface-muted));
+  font-size: 11px;
+  line-height: 18px;
+}
+.rsi-md-codebar > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.rsi-md-codebar .rsi-copy-code {
+  flex: none;
+  min-height: 24px;
+  padding: 2px 4px;
+}
+.rsi-md-codeblock pre {
+  padding: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .rsi-diff-add {
   background: var(--rsi-add-bg);
 }

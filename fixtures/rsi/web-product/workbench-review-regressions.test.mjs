@@ -615,6 +615,7 @@ window.__E2E__ = {
     await checkClosedReview(page, locale);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
+    await checkCodeBlockLayout(page);
     await checkAnswerActions(page, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
@@ -2581,6 +2582,31 @@ async function checkStreamingMarkdown(page) {
     return {replaced, focused, copied, sameAfterReasoning, mismatch, reset};
   });
   assert.deepEqual(observed,{replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true});
+}
+
+async function checkCodeBlockLayout(page) {
+  const layout = await page.evaluate(() => {
+    const store = window.__E2E__.controller.store;
+    const language = 'language-'.repeat(64);
+    const line = '0123456789'.repeat(90);
+    store.setState(state => ({...state,entries:[{
+      id:'wide-code', role:'assistant', text:['```'+language,line,'```'].join('\n'),
+    }]}));
+    const block = document.querySelector('[data-entry-id="wide-code"] .rsi-md-codeblock');
+    const label = block.querySelector('.rsi-md-codebar > span');
+    const button = block.querySelector('button');
+    const pre = block.querySelector('pre');
+    const rect = button.getBoundingClientRect();
+    button.click();
+    return {
+      gap: rect.left - label.getBoundingClientRect().right,
+      clippedLabel: label.scrollWidth > label.clientWidth,
+      wrappedSource: pre.scrollWidth <= pre.clientWidth + 1,
+      buttonFits: rect.right <= innerWidth && rect.height >= 24,
+      copied: window.__E2E__.copied === line,
+    };
+  });
+  assert(layout.gap >= 12 && layout.clippedLabel && layout.wrappedSource && layout.buttonFits && layout.copied, JSON.stringify(layout));
 }
 
 async function checkAnswerActions(page, locale) {
