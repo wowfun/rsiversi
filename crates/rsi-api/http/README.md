@@ -167,7 +167,8 @@ HTTP/2 also observes delivery deadlines independently of socket polling: a finit
 response has 30 seconds from publication through its final flush. A subscription's
 opening frame and each subsequent batch of ready frames have the same absolute
 deadline until all queued frames leave the codec and flush succeeds; waiting for
-the next domain event has no deadline. Flow-control stalls expire even if the
+the next domain event has no deadline. Frame delivery reschedules the connection
+timer only when its earliest deadline changes. Flow-control stalls expire even if the
 codec never polls the body. Expiry closes the connection and drains its tasks,
 so other streams sharing that connection also disconnect.
 

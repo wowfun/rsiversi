@@ -285,26 +285,34 @@ impl Activity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(self);
     }
     fn publish_deadline(&self, state: &ActivityState) {
-        self.idle.send_replace(
-            state
-                .active
-                .values()
-                .filter_map(|stream| stream.deadline)
-                .chain(state.idle_deadline)
-                .min(),
-        );
+        let earliest = state
+            .active
+            .values()
+            .filter_map(|stream| stream.deadline)
+            .chain(state.idle_deadline)
+            .min();
+        self.idle.send_if_modified(|deadline| {
+            if *deadline == earliest {
+                return false;
+            }
+            *deadline = earliest;
+            true
+        });
     }
     fn flushed(&self) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut changed = false;
         for stream in state.active.values_mut() {
             if stream.streaming && stream.saw_frame && stream.frames == 0 {
-                stream.deadline = None;
+                changed |= stream.deadline.take().is_some();
             }
         }
-        self.publish_deadline(&state);
+        if changed {
+            self.publish_deadline(&state);
+        }
     }
     fn start(self: &Arc<Self>) -> Option<(OwnedSemaphorePermit, ActivityLease)> {
         let mut state = self
@@ -373,13 +381,15 @@ impl ActivityLease {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        change(
-            state
-                .active
-                .get_mut(&self.id)
-                .expect("live delivery owns its entry"),
-        );
-        self.activity.publish_deadline(&state);
+        let stream = state
+            .active
+            .get_mut(&self.id)
+            .expect("live delivery owns its entry");
+        let previous = stream.deadline;
+        change(stream);
+        if stream.deadline != previous {
+            self.activity.publish_deadline(&state);
+        }
     }
 }
 impl Drop for ActivityLease {
@@ -520,8 +530,8 @@ mod tests {
         activity.track_flush(&flush);
         let delivery = Delivery::for_stream(&activity, flush.clone()).unwrap();
         delivery.begin_body(true);
+        let mut deadlines = activity.idle.subscribe();
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
-        sender.send(Bytes::from_static(b": ready\n\n")).unwrap();
         let body = http_body_util::StreamBody::new(futures_util::stream::unfold(
             receiver,
             |mut receiver| async {
@@ -535,11 +545,25 @@ mod tests {
         ))
         .boxed_unsync();
         let mut body = delivery.body(body);
-        drop(body.frame().await.unwrap().unwrap());
         let gate = Gate::default();
         gate.0.store(true, Ordering::Release);
         let mut io = FlushIo::new(gate, flush);
+        let mut duplicate_notifications = 0;
+        for _ in 0..32 {
+            sender.send(Bytes::from_static(b"data: batch\n\n")).unwrap();
+            let frame = body.frame().await.unwrap().unwrap();
+            duplicate_notifications += usize::from(deadlines.has_changed().unwrap());
+            deadlines.borrow_and_update();
+            io.flush().await.unwrap();
+            duplicate_notifications += usize::from(deadlines.has_changed().unwrap());
+            deadlines.borrow_and_update();
+            drop(frame);
+            duplicate_notifications += usize::from(deadlines.has_changed().unwrap());
+            deadlines.borrow_and_update();
+        }
+        assert_eq!(duplicate_notifications, 0);
         io.flush().await.unwrap();
+        assert!(deadlines.borrow_and_update().is_none());
         tokio::time::advance(std::time::Duration::from_secs(31)).await;
         assert!(
             activity.expired().now_or_never().is_none(),
