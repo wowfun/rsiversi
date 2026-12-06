@@ -311,7 +311,9 @@ Editing the recalled text ends browsing. File suggestions take precedence.
 
 File suggestions and upload receipts update their own composer controls.
 They preserve keyboard focus and the options in an open model or permission
-selector. Changing the right dock also preserves these composer controls.
+selector. Adding or removing an attachment preserves the controls for the
+other files, including keyboard focus. Changing the right dock also preserves
+these composer controls.
 
 The terminal pane displays output received from its terminal. Output and
 background task updates preserve the partially typed command, caret and focus.

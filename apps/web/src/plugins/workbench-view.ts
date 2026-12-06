@@ -1155,7 +1155,7 @@ export function mountWorkbenchApp(
     }
   });
 
-  let listedFiles: PublishedFileRef[] | undefined;
+  let listedFiles: PublishedFileRef[] = [];
   const renderAttachments = () => {
     const { files, uploading } = controller.store.getSnapshot().draft.media.getSnapshot();
     attachBtn.title = uploading > 0 ? t("composer.uploading") : t("composer.attach");
@@ -1165,9 +1165,18 @@ export function mountWorkbenchApp(
     if (uploadStatus.textContent !== status) uploadStatus.textContent = status;
     updateSendButton();
     if (files === listedFiles) return;
-    listedFiles = files;
-    attachmentStrip.replaceChildren();
-    for (const att of files) {
+    let start = 0;
+    while (start < files.length && files[start] === listedFiles[start]) start++;
+    let oldEnd = listedFiles.length;
+    let newEnd = files.length;
+    while (oldEnd > start && newEnd > start && listedFiles[oldEnd - 1] === files[newEnd - 1]) {
+      oldEnd--;
+      newEnd--;
+    }
+    for (let i = oldEnd; i > start; i--) attachmentStrip.children[i - 1]!.remove();
+    const next = attachmentStrip.children.item(start);
+    for (let i = start; i < newEnd; i++) {
+      const att = files[i]!;
       const chip = doc.createElement("span");
       chip.className = "rsi-chip";
       chip.dataset.fileId = att.id;
@@ -1181,8 +1190,9 @@ export function mountWorkbenchApp(
       rmBtn.setAttribute("aria-label", t("composer.removeAttachment", { name: att.name }));
       rmBtn.addEventListener("click", () => controller.removePendingAttachment(att));
       chip.append(labelSpan, rmBtn);
-      attachmentStrip.appendChild(chip);
+      attachmentStrip.insertBefore(chip, next);
     }
+    listedFiles = files;
   };
 
   const renderErrorBanner = () => {
@@ -1942,7 +1952,10 @@ export function mountWorkbenchApp(
   });
 
   const unsubLocale = localeStore.subscribe(() => {
-    listedFiles = undefined;
+    for (const [index, file] of listedFiles.entries()) {
+      attachmentStrip.children[index]!.querySelector("button")!.setAttribute("aria-label",
+        t("composer.removeAttachment", {name:file.name}));
+    }
     syncPresetSettings();
     preset.sync();
     panels.localize();

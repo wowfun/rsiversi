@@ -2693,9 +2693,20 @@ async function checkComposerSubmission(context, origin, locale) {
       await input.press('ControlOrMeta+Enter');
       assert.deepEqual(await submissions(), before);
       assert.equal(await input.inputValue(),'Both files');
+      await chip.focus();
     } finally { pending.resolve(); }
     await page.locator('.rsi-chip').nth(1).waitFor();
+    assert(await retained.evaluate(el => el === document.activeElement && el.isConnected),
+      'completing another upload keeps the focused attachment control mounted');
     assert(await page.locator('.rsi-upload-status').isHidden());
+    const second = await page.locator('.rsi-chip-remove').nth(1).elementHandle();
+    await filePicker.setInputFiles({name:'alias.txt',mimeType:'text/plain',buffer:Buffer.from('one')});
+    const alias = page.locator('.rsi-chip-remove').nth(2);
+    await alias.waitFor();
+    // Activate removal independently of focus, as an assistive control can.
+    await alias.evaluate(el => el.click());
+    assert(await retained.evaluate(el => el === document.activeElement && el.isConnected));
+    assert(await second.evaluate(el => el.isConnected));
     await primary.click();
     const files = await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/session/submit/'))
       .req.input.content.filter(c => c.kind === 'file').map(c => c.file.name));
