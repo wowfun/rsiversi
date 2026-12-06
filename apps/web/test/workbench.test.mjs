@@ -24,6 +24,32 @@ import {
 } from "../src/models/session-store.ts";
 import { sanitizeLinkHref } from "../src/plugins/markdown.ts";
 
+test("sending during an upload retains the draft and publishes the completed file in its message", async t => {
+  const response = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", () => response.promise);
+  const sent = [];
+  const controller = new WorkbenchController({
+    hostEpoch:"fixture", onStatusChange:() => () => {}, close() {},
+    async call(path, request) {
+      if (path.includes("/session/submit/")) sent.push(request.input);
+      return {};
+    },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true}));
+  const draft = controller.store.getSnapshot().draft;
+  draft.text = "Read this";
+  const upload = controller.attachFile(new File(["yes"], "notes.txt"));
+  const held = await controller.submitPrompt(draft.text);
+  assert.deepEqual(sent.map(item => item.content), []);
+  assert.equal(held.restoreText, draft.text);
+  const file = {id:"a".repeat(64),name:"notes.txt",bytes:3};
+  response.resolve(Response.json(file));
+  assert.deepEqual(await upload, file);
+  await controller.submitPrompt(draft.text);
+  assert.deepEqual(sent.map(item => item.content), [[{kind:"text",text:"Read this"},{kind:"file",file}]]);
+  controller.dispose();
+});
+
 test("rapid composer preference edits use the preceding accepted revision", async () => {
   let observer;
   const writes = [];

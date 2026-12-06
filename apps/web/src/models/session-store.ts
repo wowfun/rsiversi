@@ -1884,7 +1884,8 @@ export class WorkbenchController {
     const hasText = /\S/.test(text);
     const snap = this.store.getSnapshot();
     const draft = snap.draft;
-    const attachments = draft.media.getSnapshot().files;
+    const {files: attachments, uploading} = draft.media.getSnapshot();
+    if (uploading) return {restoreText: text};
     if (!hasText && attachments.length === 0) return {};
 
     draft.submitting++;

@@ -1087,7 +1087,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 @supports (field-sizing: content) {
   .rsi-composer-input { field-sizing: content; resize: none; }
 }
-.rsi-attachments:empty { display: none; }
+.rsi-attachments:empty, .rsi-upload-status:empty { display: none; }
+.rsi-upload-status { color: var(--rsi-text-muted); }
 .rsi-composer-input::placeholder { color: var(--rsi-text-muted); opacity: 1; }
 .rsi-composer-icon {
   display: inline-grid;

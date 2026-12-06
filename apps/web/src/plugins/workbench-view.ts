@@ -44,6 +44,7 @@ import {
 } from "../models/session-store.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { submitDelivery } from "../models/composer-preferences.ts";
+import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
@@ -230,6 +231,9 @@ export function mountWorkbenchApp(
   composerForm.className = "rsi-composer";
   const attachmentStrip = doc.createElement("div");
   attachmentStrip.className = "rsi-attachments";
+  const uploadStatus = doc.createElement("small");
+  uploadStatus.className = "rsi-upload-status";
+  uploadStatus.setAttribute("role", "status");
   const autocompleteBox = doc.createElement("div");
   autocompleteBox.className = "rsi-autocomplete";
   autocompleteBox.hidden = true;
@@ -425,7 +429,7 @@ export function mountWorkbenchApp(
   alternateSend.hidden = true;
   rightComposerActions.append(modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
   composerControls.append(leftComposerActions, rightComposerActions);
-  composerForm.append(attachmentStrip, autocompleteBox, promptInput, composerControls);
+  composerForm.append(attachmentStrip, uploadStatus, autocompleteBox, promptInput, composerControls);
   const conversationBody = doc.createElement("div");
   conversationBody.className = "rsi-conversation-body";
   conversationBody.append(transcript, surfaceStrip, interactionZone, composerForm);
@@ -445,7 +449,8 @@ export function mountWorkbenchApp(
 
   const updateSendButton = () => {
     const state = controller.store.getSnapshot();
-    sendBtn.disabled = !/\S/.test(promptInput.value) && state.draft.media.getSnapshot().files.length === 0;
+    const {files, uploading} = state.draft.media.getSnapshot();
+    sendBtn.disabled = uploading > 0 || (!files.length && !/\S/.test(promptInput.value));
     alternateSend.hidden = !state.activeSessionRunning || sendBtn.disabled;
   };
   let recalledSeq: number | undefined;
@@ -1150,12 +1155,17 @@ export function mountWorkbenchApp(
     }
   });
 
+  let listedFiles: PublishedFileRef[] | undefined;
   const renderAttachments = () => {
     const { files, uploading } = controller.store.getSnapshot().draft.media.getSnapshot();
     attachBtn.title = uploading > 0 ? t("composer.uploading") : t("composer.attach");
     attachBtn.setAttribute("aria-label", attachBtn.title);
     attachBtn.setAttribute("aria-busy", String(uploading > 0));
+    const status = uploading ? t("composer.uploading") : "";
+    if (uploadStatus.textContent !== status) uploadStatus.textContent = status;
     updateSendButton();
+    if (files === listedFiles) return;
+    listedFiles = files;
     attachmentStrip.replaceChildren();
     for (const att of files) {
       const chip = doc.createElement("span");
@@ -1932,6 +1942,7 @@ export function mountWorkbenchApp(
   });
 
   const unsubLocale = localeStore.subscribe(() => {
+    listedFiles = undefined;
     syncPresetSettings();
     preset.sync();
     panels.localize();

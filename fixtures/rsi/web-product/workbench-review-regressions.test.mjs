@@ -2658,6 +2658,42 @@ async function checkComposerSubmission(context, origin, locale) {
     await input.fill('touch again');
     await alternate.click();
     assert.deepEqual((await submissions()).at(-1), ['touch again','next_turn']);
+    const filePicker = page.locator('.rsi-composer input[type=file]');
+    const pending = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    await page.route('**/api/v2/media/publish-file', async route => {
+      const name = decodeURIComponent(route.request().headers()['x-rsi-upload-name']);
+      if (name === 'second.txt') {
+        started.resolve();
+        await pending.promise;
+      }
+      await route.fulfill({json:{id:(name === 'second.txt' ? 'b' : 'a').repeat(64),name,bytes:3}});
+    });
+    await filePicker.setInputFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('one')});
+    const chip = page.locator('.rsi-chip-remove').first();
+    await chip.focus();
+    const retained = await chip.elementHandle();
+    await filePicker.setInputFiles({name:'second.txt',mimeType:'text/plain',buffer:Buffer.from('two')});
+    await started.promise;
+    try {
+      assert(await retained.evaluate(el => el === document.activeElement && el.isConnected));
+      await input.fill('Both files');
+      assert(await primary.isDisabled());
+      assert(await alternate.isHidden());
+      const waiting = page.locator('.rsi-upload-status');
+      assert(await waiting.isVisible());
+      assert.equal(await waiting.textContent(), locale === 'en' ? 'Uploading…' : '正在上传…');
+      const before = await submissions();
+      await input.press('ControlOrMeta+Enter');
+      assert.deepEqual(await submissions(), before);
+      assert.equal(await input.inputValue(),'Both files');
+    } finally { pending.resolve(); }
+    await page.locator('.rsi-chip').nth(1).waitFor();
+    assert(await page.locator('.rsi-upload-status').isHidden());
+    await primary.click();
+    const files = await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/session/submit/'))
+      .req.input.content.filter(c => c.kind === 'file').map(c => c.file.name));
+    assert.deepEqual(files, ['first.txt','second.txt']);
   } finally {
     await page.close();
   }

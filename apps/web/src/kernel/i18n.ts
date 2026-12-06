@@ -582,7 +582,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.composerEnded": "消息输入偏好已与当前配置断开连接。",
     "composer.cancel": "停止",
     "composer.attach": "上传附件",
-    "composer.uploading": "正在流式上传…",
+    "composer.uploading": "正在上传…",
     "composer.removeAttachment": "移除附件 {name}",
     "composer.sandbox.default": "会话默认",
     "composer.sandbox.readOnly": "只读沙箱",

@@ -119,7 +119,8 @@ with the same draft retains its original delivery and call settings.
 The composer places attachment and permission controls at the start of the
 toolbar, with model selection and Send at the end. Its compact icon buttons
 have localized accessible names. Send becomes available when the draft has
-text or an attached file. Once
+text or an attached file and all its uploads have finished. A pending upload
+keeps the draft editable and explains the wait beside the attachment controls. Once
 a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
 When a model attempt commits, its last visible text and reasoning stay mounted
