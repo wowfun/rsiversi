@@ -741,15 +741,13 @@ test("attached submissions use only the session ID across draft promotion", asyn
     call: async (path, req) => { calls.push({path, req}); return {}; },
     callRaw: async (path, req) => { calls.push({path, req}); throw Error("Unexpected attachment"); },
   });
-  controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true,
-    sessionCommandRevision:{kind:"durable", control_seq:17}}));
+  controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true}));
   const attachmentCount = () => calls.filter(c => c.path.includes("/session/attach/")).length;
   await controller.submitPrompt("Second turn");
   assert.equal(attachmentCount(), 0);
   assert.equal(calls[0].req.target, "session");
   await controller.cancelActiveTurn();
   assert.equal(calls.find(c => c.path.includes("/cancel/")).req.target, "session");
-  controller.store.setState(s => ({...s, sessionCommandRevision:{kind:"draft", revision:1}}));
   await controller.submitPrompt("Promote this draft");
   assert.equal(calls.filter(c => c.path.includes("/submit/")).at(-1).req.target, "session");
   assert.equal(attachmentCount(), 0);
@@ -917,8 +915,7 @@ test("an inconclusive message status preserves the original ID for an explicit r
         return {};
       },
     });
-    controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true,
-      sessionCommandRevision:{kind:"durable",control_seq:1}}));
+    controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true}));
     assert.deepEqual(await controller.submitPrompt("Try again"), {restoreText:"Try again"}, status);
     assert.equal(submissions.length, 1);
     assert.deepEqual(await controller.submitPrompt("Try again"), {});

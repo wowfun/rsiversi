@@ -73,12 +73,14 @@ test("a confirmed model edit publishes the Host snapshot and falls back to the r
   const newer = {model:{deployment:"lab",model:"peer"},reasoning_effort:null};
   const revision = {kind:"durable",control_seq:5};
   for (const available of [true, false]) {
+    let edited = false;
     const controller = new WorkbenchController({onStatusChange() {}, async call(path) {
-      if (path.includes("select-model")) return {};
-      if (!available) throw Error("unavailable");
+      if (path.includes("select-model")) { edited = true; return {}; }
+      if (edited && !available) throw Error("unavailable");
       return {body:{revision,current_model:{selection:newer,availability:{status:"unavailable",reason:"offline"}}}};
     }});
-    controller.store.setState(s => ({...s,activeSessionId:"s",historyLoaded:true,sessionCommandRevision:revision}));
+    controller.store.setState(s => ({...s,activeSessionId:"s",historyLoaded:true}));
+    await controller.refreshSessionModelAndRevision("s");
     const visible = [];
     controller.store.subscribe(() => visible.push(controller.store.getSnapshot().sessionModelSelection));
     assert.equal(await controller.selectSessionModel(selected), true);
@@ -143,8 +145,40 @@ test("the picker reads one model snapshot and preserves its selection across cat
   await request;
   assert.equal(controller.setup.cachedDescription("lab / chat"),undefined);
   assert.deepEqual(controller.store.getSnapshot().sessionModelSelection,selection);
-  assert.deepEqual(controller.store.getSnapshot().sessionCommandRevision,revision);
   assert.deepEqual(sessionReads,["model-selection/1/read"]);
+});
+
+test("control replay keeps the latest model predecessor without waking views", async () => {
+  let observe, expected;
+  const modelRead = Promise.withResolvers();
+  const selection = {model:{deployment:"lab",model:"chat"},reasoning_effort:null};
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange() {}, close() {},
+    async call(path, req) {
+      if (path.includes("/session/history/")) return {target:req.target,body:{facts:[],durable_seq:0}};
+      if (path.includes("/model-selection/")) return modelRead.promise;
+      if (path.includes("/select-model/")) expected = req.input.expected_revision;
+      return {};
+    },
+    subscribe(path, _, handlers) {
+      if (path.includes("/session/observe/")) observe = handlers.onItem;
+      return () => {};
+    },
+  });
+  await controller.selectSession("here");
+  let publications = 0;
+  const unsubscribe = controller.store.subscribe(() => publications++);
+  for (let seq = 1; seq <= 240; seq++) {
+    observe({body:{kind:"control", record:{seq}, durable_control_seq:240}});
+  }
+  unsubscribe();
+  modelRead.resolve({body:{revision:{kind:"durable",control_seq:7},current_model:{
+    selection, availability:{status:"unavailable",reason:"offline"},
+  }}});
+  await new Promise(resolve => setImmediate(resolve));
+  await controller.selectSessionModel(selection);
+  assert.deepEqual({publications, expected}, {publications:0, expected:{kind:"durable",control_seq:240}});
+  controller.dispose();
 });
 
 test("late model-selection replies belong to their original conversation", async () => {
@@ -192,10 +226,13 @@ test("an explicit retry of an uncertain model change preserves the dispatched co
   const selection = { model: { deployment: "lab", model: "chat" }, reasoning_effort: null };
   for (const receipt of ["absent", "different request", "different command"]) {
     const requests = [];
+    let control_seq = 2;
     const retry = Promise.withResolvers();
     const controller = new WorkbenchController({
       onStatusChange() {},
       async call(path, { input }) {
+        if (path.includes("/model-selection/")) return {body:{revision:{kind:"durable",control_seq},
+          current_model:{selection, availability:{status:"unavailable",reason:"offline"}}}};
         if (path.includes("select-model")) {
           requests.push(input);
           if (requests.length === 1) throw new MuxCallError("outcome_unknown", "disconnected");
@@ -209,14 +246,12 @@ test("an explicit retry of an uncertain model change preserves the dispatched co
         return { body: {} };
       },
     });
-    const setRevision = control_seq => controller.store.setState(s => ({
-      ...s, activeSessionId: "here", historyLoaded:true,
-      sessionCommandRevision: { kind: "durable", control_seq },
-    }));
-    setRevision(2);
+    controller.store.setState(s => ({...s, activeSessionId:"here", historyLoaded:true}));
+    await controller.refreshSessionModelAndRevision("here");
     assert.equal(await controller.selectSessionModel(selection), false);
     assert.equal(requests.length, 1);
-    setRevision(5);
+    control_seq = 5;
+    await controller.refreshSessionModelAndRevision("here");
     const saving = controller.selectSessionModel(selection);
     const override = { model: { deployment: "lab", model: "turn" }, reasoning_effort: null };
     controller.setTurnModelOverride(override);

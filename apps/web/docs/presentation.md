@@ -546,7 +546,9 @@ that conversation is reopened.
 An uncertain model change keeps its original request ID, selection and
 predecessor for an explicit retry. The workbench checks the receipt once
 after a lost reply. Opening a conversation reads its model and predecessor
-together from `session/model-selection/1`. Usage reduction and command
+together from `session/model-selection/1`. Live control watermarks advance
+the predecessor for the next model choice without notifying views. A model
+read already in flight cannot rewind the observed predecessor. Usage reduction and command
 discovery run when their respective consumers request them.
 The composer and Settings share route descriptions for the current catalog.
 A returned Session description also serves subsequent picker reads. The

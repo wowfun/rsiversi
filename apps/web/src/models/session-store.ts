@@ -301,7 +301,6 @@ export interface WorkbenchModelState {
   sandboxMode: SandboxMode;
   sessionModelSelection: ModelSelectionWire | null;
   sessionModelUnavailableReason: string | null;
-  sessionCommandRevision: CommandRevisionWire | null;
   turnModelOverride: ModelSelectionWire | null;
   earlierHistoryBefore: number | InheritedCursor | null;
   inheritedEntries: ConversationEntry[];
@@ -661,7 +660,6 @@ export class WorkbenchController {
     sandboxMode: "",
     sessionModelSelection: null,
     sessionModelUnavailableReason: null,
-    sessionCommandRevision: null,
     turnModelOverride: null,
     entries: [],
     inheritedEntries: [], earlierHistoryBefore: null,
@@ -705,6 +703,7 @@ export class WorkbenchController {
   #composerKey: string | null = null;
   #inactiveComposers = new Map<string, ComposerDraft>();
   #modelEdit = 0;
+  #commandRevision: CommandRevisionWire | null = null;
   readonly #modelRequests = new Map<string, {
     request_id: string;
     expected_revision: CommandRevisionWire;
@@ -1143,7 +1142,6 @@ export class WorkbenchController {
         activeSessionRunning: false,
         sessionModelSelection: null,
         sessionModelUnavailableReason: null,
-        sessionCommandRevision: null,
         turnModelOverride: null,
         entries: [],
         inheritedEntries: [], earlierHistoryBefore: null,
@@ -1474,7 +1472,6 @@ export class WorkbenchController {
       historyLoaded: false,
       sessionModelSelection: null,
       sessionModelUnavailableReason: null,
-      sessionCommandRevision: null,
       turnModelOverride: bindingPending ? s.turnModelOverride : null,
       entries: bindingPending ? s.entries : [],
       inheritedEntries: [], earlierHistoryBefore: null,
@@ -1584,13 +1581,7 @@ export class WorkbenchController {
             if (seq !== this.#selectionSeq) return;
             const obs = (wrapper?.body ?? wrapper) as Record<string, unknown>;
             if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
-              this.store.setState(s => ({
-                ...s,
-                sessionCommandRevision: {
-                  kind: "durable",
-                  control_seq: obs.durable_control_seq as number,
-                },
-              }));
+              this.#observeControlRevision(obs.durable_control_seq);
             } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
               const fact = obs.fact as Record<string, unknown>;
               if (typeof fact.seq !== "number" || fact.seq <= observedFactSeq) return;
@@ -2325,6 +2316,12 @@ export class WorkbenchController {
     }
   }
 
+  #observeControlRevision(control_seq: number) {
+    if (this.#commandRevision?.kind !== "durable" || this.#commandRevision.control_seq < control_seq) {
+      this.#commandRevision = {kind:"durable", control_seq};
+    }
+  }
+
   async refreshSessionModelAndRevision(
     sessionId: string,
     expectedSeq = this.#selectionSeq,
@@ -2347,12 +2344,15 @@ export class WorkbenchController {
       if (this.setup.store.getSnapshot().configuredModels === catalog && availability.status === "available") {
         this.setup.rememberDescription(availability.description);
       }
-
+      const revision = body.revision;
+      if (revision.kind === "durable") this.#observeControlRevision(revision.control_seq);
+      else if (!this.#commandRevision || (this.#commandRevision.kind === "draft" && this.#commandRevision.revision < revision.revision)) {
+        this.#commandRevision = revision;
+      }
       this.store.setState(s => ({
         ...s,
         sessionModelSelection: selection,
         sessionModelUnavailableReason: availability.status === "unavailable" ? availability.reason : null,
-        sessionCommandRevision: body.revision,
       }));
       return true;
     } catch {
@@ -2392,11 +2392,11 @@ export class WorkbenchController {
       request.selection.model.model !== selection.model.model ||
       request.selection.reasoning_effort !== selection.reasoning_effort
     ) {
-      let expected = snap.sessionCommandRevision;
+      let expected = this.#commandRevision;
       if (!expected) {
         await this.refreshSessionModelAndRevision(activeSessionId, scope);
         if (!current()) return false;
-        expected = this.store.getSnapshot().sessionCommandRevision;
+        expected = this.#commandRevision;
       }
       if (!expected) {
         this.store.setState(s => ({ ...s, lastError: "Session command revision is unavailable; refresh Session before selecting model." }));
@@ -2622,6 +2622,7 @@ export class WorkbenchController {
   }
 
   #disposeSessionStreams(): void {
+    this.#commandRevision = null;
     this.#reviewRead?.abort();
     this.#stopInteractions?.();
     this.#stopModel?.();
