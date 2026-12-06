@@ -2,11 +2,14 @@
 
 Run `python fixtures/rsi/parity-bench/run.py` from either platform with Node
 and the browser dependencies installed for the Web product fixture. The runner
-checks the reference checkout revision and uses its built client plugin. Set
+records the reference checkout revision and checks its generated client build
+record before launching either product. Rebuild the reference after updating
+its source. Set
 `RSI_PLAYWRIGHT_EXECUTABLE_PATH` to select an installed Chromium executable.
 Use `--output FILE` to keep the JSON measurements. A measured ratio below the
 plan target returns a failing exit status.
-Use `--reference PATH` for a native-filesystem build of the pinned checkout.
+Use `--reference PATH` for a native-filesystem build. When the repository's
+reference checkout is present, the alternate build must use the same commit.
 Shell navigation failures report the timeout or network error without the launch
 URL. With `--screenshots`, the visual runner also tries to capture the failing view.
 

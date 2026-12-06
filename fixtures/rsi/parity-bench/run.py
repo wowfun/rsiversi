@@ -8,10 +8,34 @@ import subprocess
 import sys
 
 
+CLIENT_BUILD_RECORD = Path(".dsh-build/client-build-environment.json")
+BUILD_COMMIT_KEY = "DSH_CLIENT_COMMIT_HASH"
+
+
+def checkout_revision(checkout):
+    return subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+
+
+def reference_revision(reference, source):
+    revision = checkout_revision(reference)
+    if reference != source and source.is_dir():
+        expected = checkout_revision(source)
+        if revision != expected:
+            raise ValueError(f"reference build checkout is {revision}, expected {expected} from {source}")
+    record = reference / CLIENT_BUILD_RECORD
+    try:
+        built = json.loads(record.read_text(encoding="utf-8"))["environment"][BUILD_COMMIT_KEY]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"cannot read reference client build revision from {record}: {error}") from error
+    if built != revision[:7]:
+        raise ValueError(f"reference client was built at {built}, checkout is {revision}. Rebuild the reference.")
+    return revision
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--reference", type=Path, help="built reference checkout at the pinned commit")
+    parser.add_argument("--reference", type=Path, help="built copy of the current reference checkout")
     workloads = parser.add_mutually_exclusive_group()
     workloads.add_argument("--shell", action="store_true", help="measure idle process families and disk")
     workloads.add_argument("--shell-visual", nargs="?", const="blank", choices=("blank", "shortcuts", "settings", "sidebar-more"),
@@ -27,12 +51,12 @@ def main():
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
     root = directory.parents[2]
-    reference = (args.reference or root / ".references/rsi/deepseek-harness").resolve()
-    revision = subprocess.check_output(
-        ["git", "-C", str(reference), "rev-parse", "HEAD"], text=True
-    ).strip()
-    if revision != "841f76d3c51966375ebed9b25512ebce4ac02079":
-        parser.error(f"unexpected reference revision {revision}")
+    source = (root / ".references/rsi/deepseek-harness").resolve()
+    reference = args.reference.resolve() if args.reference else source
+    try:
+        revision = reference_revision(reference, source)
+    except ValueError as error:
+        parser.error(str(error))
     if args.shell or args.session_storage or args.shell_visual or args.conversation_open or args.trajectory_switch or args.cold_workflow or args.browser_operations:
         if args.cold_workflow or args.browser_operations:
             from cold_workflow import benchmark
@@ -63,9 +87,7 @@ def main():
         result["target_ratio"] = 10
         result["passed"] = result["ratio"] >= result["target_ratio"]
     result["reference_revision"] = revision
-    result["native_checkout_revision"] = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=root, text=True
-    ).strip()
+    result["native_checkout_revision"] = checkout_revision(root)
     report = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
