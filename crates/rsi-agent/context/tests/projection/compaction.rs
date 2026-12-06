@@ -255,6 +255,7 @@ fn pruned_tool_views_preserve_raw_facts_and_replay_through_summary_installation(
     let expanded = wire(&mut state);
     assert!(!expanded.contains("middle pruned"));
     assert!(expanded.contains(reference.locator.as_str()));
+    assert_expanded_replay_boundary(&history, &expanded);
     assert!(history.iter().any(|fact| {
         serde_json::to_string(fact.as_ref())
             .unwrap()
@@ -1719,6 +1720,29 @@ fn wire(state: &mut ModelContextState) -> String {
     .unwrap()
 }
 
+fn assert_expanded_replay_boundary(history: &[Arc<SessionFact>], request: &str) {
+    let request: rsi_ai_protocol::LanguageRequest = serde_json::from_str(request).unwrap();
+    let expanded_bytes = serde_json::to_vec(request.messages()).unwrap().len();
+    let model = ModelRef::new("deployment", "model").unwrap();
+    let mut fold = ContextFold::new(header("instructions"), Default::default()).unwrap();
+    fold.apply(history).unwrap();
+    fold.observe_conversation_usage(
+        &ModelPurpose::Conversation,
+        model.clone(),
+        fold.through_seq(),
+        Some(TokenUsage::new(1, 0, None, None, None).unwrap()),
+    )
+    .unwrap();
+    for (limit, armed) in [(expanded_bytes, false), (expanded_bytes - 1, true)] {
+        fold.retention_limits.max_bytes = limit;
+        fold.sync_pruning_latch_at_durable_boundary(&model).unwrap();
+        assert_eq!(
+            fold.semantic().pruning_latch.as_ref() == Some(&model),
+            armed
+        );
+    }
+}
+
 #[test]
 fn pressure_uses_only_matching_successful_usage_and_never_guesses_first_call() {
     let model = ModelRef::new("deployment", "model").unwrap();
@@ -2618,6 +2642,7 @@ fn terminal_started_call_reports_unknown_outcome_without_fabricating_a_result_fa
     let projected = wire(&mut state);
     assert!(projected.contains("outcome is unknown"));
     assert!(projected.contains("before it was started"));
+    assert_expanded_replay_boundary(&history, &projected);
     assert_eq!(
         wire(&mut state.restored(&state.checkpoint().unwrap()).unwrap()),
         projected

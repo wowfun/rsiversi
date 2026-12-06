@@ -627,16 +627,23 @@ impl ContextFold {
     }
 
     fn exceeds_retention_limit_expanded(&self) -> Result<bool> {
-        let system_bytes = match &self.system_message {
-            Some(msg) => encoded_message_bytes(msg)?,
-            None => 0,
-        };
-        let framing_upper_bound = self.retained_messages.saturating_add(4).saturating_mul(2);
-        let upper_bound = self
+        // Array brackets and at most one comma per retained message including the system prompt.
+        let retained_bytes = self
             .retained_message_bytes
-            .saturating_add(system_bytes)
-            .saturating_add(framing_upper_bound);
-        if upper_bound <= self.retention_limits.max_bytes {
+            .saturating_add(self.system_message_bytes)
+            .saturating_add(self.retained_messages)
+            .saturating_add(2);
+        if retained_bytes <= self.retention_limits.max_bytes
+            && self.semantic().summary.is_none()
+            && !self.turns.iter().any(|turn| {
+                turn.batches.values().any(|batch| {
+                    batch.calls.values().any(|call| {
+                        !call.spills.is_empty()
+                            || (!call.settled && (turn.terminal || call.superseded))
+                    })
+                })
+            })
+        {
             return Ok(false);
         }
         let projected = self.projected_turns_with(PruneMode::Expanded)?;
@@ -648,47 +655,28 @@ impl ContextFold {
         &mut self,
         model: &ModelRef,
     ) -> Result<()> {
-        let next_latch = {
-            let state = self.semantic();
-            let current = state
-                .pruning_latch
-                .as_ref()
-                .filter(|latched| *latched == model);
-            if current.is_some() {
-                Some(model.clone())
-            } else if eligible_conversation_usage(state, model).is_some() {
-                self.exceeds_retention_limit_expanded()?
-                    .then(|| model.clone())
-            } else if self.retained_message_bytes >= self.retention_limits.max_bytes / 2
-                || self.exceeds_retention_limit_expanded()?
-            {
-                Some(model.clone())
-            } else {
-                None
-            }
-        };
-        self.set_pruning_latch(next_latch)
+        let state = self.semantic();
+        if state.pruning_latch.as_ref() == Some(model) {
+            return Ok(());
+        }
+        let missing_usage_pressure = eligible_conversation_usage(state, model).is_none()
+            && self.retained_message_bytes >= self.retention_limits.max_bytes / 2;
+        let arm = missing_usage_pressure || self.exceeds_retention_limit_expanded()?;
+        self.set_pruning_latch(arm.then(|| model.clone()))
     }
 
     fn sync_pruning_latch(&mut self, input_window: u64, model: &ModelRef) -> Result<PruneMode> {
-        let next_latch = {
-            let state = self.semantic();
-            let current = state
-                .pruning_latch
-                .as_ref()
-                .filter(|latched| *latched == model);
-            if current.is_some() {
-                Some(model.clone())
-            } else if let Some(usage) = eligible_conversation_usage(state, model) {
-                (usage.peak_input_tokens >= input_window.saturating_mul(7).div_ceil(10))
-                    .then(|| model.clone())
-            } else {
-                (self.retained_message_bytes >= self.retention_limits.max_bytes / 2)
-                    .then(|| model.clone())
-            }
+        let state = self.semantic();
+        if state.pruning_latch.as_ref() == Some(model) {
+            return Ok(PruneMode::CanonicalPruned);
+        }
+        let arm = if let Some(usage) = eligible_conversation_usage(state, model) {
+            usage.peak_input_tokens >= input_window.saturating_mul(7).div_ceil(10)
+        } else {
+            self.retained_message_bytes >= self.retention_limits.max_bytes / 2
         };
-        self.set_pruning_latch(next_latch)?;
-        Ok(if self.semantic().pruning_latch.is_some() {
+        self.set_pruning_latch(arm.then(|| model.clone()))?;
+        Ok(if arm {
             PruneMode::CanonicalPruned
         } else {
             PruneMode::Expanded
@@ -2047,6 +2035,17 @@ mod view_tests {
             untouched_bytes + fold.turns[0].message_bytes
         );
         assert_eq!(fold.retained_messages, 5);
+        let expanded = fold.projected_turns_with(PruneMode::Expanded).unwrap();
+        let bytes =
+            crate::encoded_bytes(&fold.semantic_messages_from(&expanded, false).unwrap()).unwrap();
+        drop(expanded);
+        fold.retention_limits.max_bytes = bytes;
+        assert!(!fold.exceeds_retention_limit_expanded().unwrap());
+        fold.retention_limits.max_bytes -= 1;
+        assert!(
+            fold.exceeds_retention_limit_expanded().unwrap(),
+            "include the installed summary"
+        );
     }
 
     #[test]

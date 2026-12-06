@@ -251,7 +251,10 @@ per-request `emission_limits(retention_limits, &options)`, that request falls
 back to `CanonicalPruned` in at most one additional serialization pass without
 mutating durable semantic state from transient request options. Both missing-usage
 and retention-ceiling `pruning_latch` transitions are also reconstructed at
-durable `ModelIntent` and `ModelAttemptSettled` (`Conversation`) boundaries, and
+durable `ModelIntent` and `ModelAttemptSettled` (`Conversation`) boundaries.
+The expanded view includes installed summaries, derived Tool outcomes and spill notices
+when evaluating that byte ceiling. An unchanged system prompt retains its
+original measurement. A latch already set for the active model is reused.
 `pruning_latch` plus `peak_input_tokens` persist in `SemanticState`,
 resetting only on summary/checkpoint
 installation or `ModelRef` change so live execution, checkpoint restoration, and
