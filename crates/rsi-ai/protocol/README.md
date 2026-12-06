@@ -24,6 +24,8 @@ events and results, strict assemblers, safe provider errors, locator-free media
 descriptors, and prepared-call facts. Exact request JSON shapes live in
 the [product schemas](../../../schemas/rsi-ai/README.md); aggregate and temporal
 invariants remain enforced by this package.
+Retry policies validate their limits and unique failure kinds at construction
+and decoding. Prepared snapshots reuse the typed policy.
 Message construction and decoding validate the role and every content block.
 Assembling or decoding a Language request checks the messages' aggregate limits
 and Tool call relationships once. Changing request options reuses those checked

@@ -204,18 +204,6 @@ impl RetryPolicy {
     pub const fn jitter_per_mille(&self) -> u16 {
         self.jitter_per_mille
     }
-
-    /// Revalidates decoded retry facts.
-    pub fn validate(&self) -> Result<(), AiContractError> {
-        Self::new(
-            self.max_retries,
-            self.retryable_kinds.clone(),
-            self.initial_delay_ms,
-            self.max_delay_ms,
-            self.jitter_per_mille,
-        )
-        .map(|_| ())
-    }
 }
 
 impl Default for RetryPolicy {
@@ -301,7 +289,7 @@ impl PreparedCallSnapshot {
                 .validate()
                 .map_err(|error| AiContractError::invalid(error.to_string()))?;
         }
-        self.retry_policy.validate()
+        Ok(())
     }
 }
 

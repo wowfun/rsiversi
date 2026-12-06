@@ -47,6 +47,11 @@ fn runtime_contracts_revalidate_during_deserialization() {
         assert_eq!(serde_json::to_value(decoded).unwrap(), valid_snapshot);
     }
 
+    let mut invalid_policy = valid_snapshot.clone();
+    invalid_policy["retry_policy"]["retryable_kinds"] = json!(["transport", "transport"]);
+    serde_json::from_value::<PreparedCallSnapshot>(invalid_policy)
+        .expect_err("a nested retry policy rejects duplicate kinds during decoding");
+
     serde_json::from_value::<DeferredLanguageCheckpoint>(json!({
         "call": valid_snapshot,
         "operation_id": "operation-1",
