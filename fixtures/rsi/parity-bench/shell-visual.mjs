@@ -3,12 +3,13 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { launchBrowserOptions } from '../web-product/workbench-browser.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
-import { launchShell } from './shell-process.mjs';
+import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
 import { openIdleWorkbench } from './idle-workbench.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, output, surface = 'blank'] = process.argv.slice(2);
 const native = product === 'native';
+if (!native) await configureReferenceWorkspace(home);
 const shell = launchShell({ product, home, reference, binary, assets });
 
 function pixelRects(locator) {
