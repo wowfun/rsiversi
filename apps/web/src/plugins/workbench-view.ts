@@ -1915,6 +1915,7 @@ export function mountWorkbenchApp(
       label: () => t("shortcuts.open"),
       combo: "Mod+Slash",
       allowInInput: true,
+      dialogs: ["shortcuts", "settings"],
       button: shortcutButton,
       handler: toggleShortcuts,
     });
@@ -1994,7 +1995,8 @@ export function mountWorkbenchApp(
       label: () => t("shortcuts.settings"),
       combo: navigationModifier + "Comma",
       allowInInput: true,
-      handler: openSettings,
+      dialogs: ["settings"],
+      handler: (_event, dialog) => { if (dialog) settingsDialog.close(); else openSettings(); },
     });
     shortcuts.register({
       id: "toggle-right",
@@ -2040,8 +2042,8 @@ export function mountWorkbenchApp(
       const dialog = target?.closest("dialog[open]");
       if (dialog) {
         if (dialog.matches(".rsi-modal")) {
-          if (!shortcuts.handleKeyDown(ev, "keyboard-shortcuts")) settingsDialog.handleKeyDown(ev);
-        } else if (dialog.closest(".rsi-shortcuts")) shortcuts.handleKeyDown(ev, "keyboard-shortcuts");
+          if (!shortcuts.handleKeyDown(ev, "settings")) settingsDialog.handleKeyDown(ev);
+        } else if (dialog.closest(".rsi-shortcuts")) shortcuts.handleKeyDown(ev, "shortcuts");
         return;
       }
       if (suggestions.keyDown(ev)) return;

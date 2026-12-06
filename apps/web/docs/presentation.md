@@ -381,6 +381,8 @@ Fork session branches through the most recently ended Turn in the active
 conversation, including when a later Turn is still running. It uses the primary
 modifier with Shift+F in a browser and Alt+F on Desktop. Until a Turn ends,
 the workbench explains why a branch is unavailable.
+The Settings shortcut closes Settings when it has focus, including from an
+editable field. A dialog opened over Settings handles its own shortcuts.
 The primary modifier with slash opens the keyboard shortcut reference, including
 from Settings. The effective shortcut closes the topmost shortcut dialog and
 returns focus to its opener. The recorder retains its own input. The shortcut

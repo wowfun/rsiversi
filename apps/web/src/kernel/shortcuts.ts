@@ -1,12 +1,15 @@
+type ShortcutDialog = "settings" | "shortcuts";
+
 export interface ShortcutSpec {
   id: string;
   label: () => string;
   alias?: () => string;
   combo: string;
   allowInInput?: boolean;
+  dialogs?: readonly ShortcutDialog[];
   target?: EventTarget;
   button?: HTMLButtonElement;
-  handler: (event: KeyboardEvent) => void;
+  handler: (event: KeyboardEvent, dialog?: ShortcutDialog) => void;
 }
 
 const FILE = "rsi-shortcuts.json";
@@ -261,7 +264,7 @@ export class ShortcutRegistry {
     });
   }
 
-  handleKeyDown = (event: KeyboardEvent, onlyCommand?: string): boolean => {
+  handleKeyDown = (event: KeyboardEvent, dialog?: ShortcutDialog): boolean => {
     if (!this.#ready) return false;
     const target = event.target as HTMLElement | null;
     const inEditable = Boolean(
@@ -277,17 +280,17 @@ export class ShortcutRegistry {
       : event.key === "/" ? "Slash" : event.key);
 
     for (const spec of this.#items.values()) {
-      if (onlyCommand && spec.id !== onlyCommand) continue;
       if (spec.target && spec.target !== target) continue;
       if (inEditable && !spec.allowInInput && !spec.target) continue;
       if (
         spec.mod === modPressed &&
         spec.shift === event.shiftKey &&
         spec.alt === event.altKey &&
-        spec.code === code
+        spec.code === code &&
+        (!dialog || spec.dialogs?.includes(dialog))
       ) {
         event.preventDefault();
-        spec.handler(event);
+        spec.handler(event, dialog);
         return true;
       }
     }

@@ -320,7 +320,11 @@ try {
       await prompt.focus();
       await page.keyboard.press('Control+Alt+s');
       await page.locator('[data-settings-tab="models"]:visible').waitFor();
-      await page.keyboard.press('Escape');
+      const fontSize = page.locator('#rsi-setting-fontSize');
+      await fontSize.press('Control+Alt+Comma');
+      assert.equal(await fontSize.isVisible(),true);
+      await fontSize.press('Control+Alt+s');
+      await fontSize.waitFor({state:'detached'});
       await prompt.focus();
       await page.keyboard.press('Control+Alt+u');
       await picker.locator('input[name="directory"]').fill(service.workspace);

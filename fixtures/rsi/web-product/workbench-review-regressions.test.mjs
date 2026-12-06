@@ -1560,6 +1560,9 @@ window.__E2E__ = {
     await secretField.press('Control+/');
     const shortcuts = page.locator('dialog.rsi-shortcuts[open]');
     await shortcuts.waitFor();
+    await shortcuts.getByRole('searchbox').press('Control+Alt+Comma');
+    assert.equal(await shortcuts.isVisible(), true);
+    assert.equal(await page.locator('dialog.rsi-modal[open]').isVisible(), true);
     await shortcuts.getByRole('searchbox').press('Control+/');
     await shortcuts.waitFor({state:'detached'});
     assert(await secretField.evaluate(el => el === document.activeElement));
@@ -1656,6 +1659,12 @@ window.__E2E__ = {
       () => document.activeElement?.getAttribute('data-action') === 'open-settings',
     );
     assert.equal(restoredOpener, true, 'closing Settings must restore focus to opener button');
+
+    await page.keyboard.press('Control+Alt+Comma');
+    await page.locator('#rsi-setting-fontSize').press('Control+Alt+Comma');
+    assert.equal(await page.locator('dialog.rsi-modal[open]').isVisible(), false,
+      'the Settings binding must dismiss Settings from an editable control');
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'open-settings');
 
     await checkPlugins(page, locale, false);
 
