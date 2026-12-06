@@ -718,7 +718,7 @@ static READY_READ_GATE: std::sync::Mutex<
 > = std::sync::Mutex::new(None);
 fn pause_ready_read(event: TraceEvent<'_>) {
     if let TraceEvent::Profile(statement, _) = event
-        && statement.sql().contains("ready_messages")
+        && statement.sql().contains("SELECT r.root_session_id")
         && let Some((entered, release)) = READY_READ_GATE.lock().unwrap().take()
     {
         entered.notify_one();

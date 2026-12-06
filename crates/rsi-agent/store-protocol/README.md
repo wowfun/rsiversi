@@ -554,7 +554,7 @@ Kernel refuses ordinary withdrawal of a ProgramRun-owned child's initial input;
 its cancellation commits the discard and parent settlement together. Store's
 Program graph validation checks that settlement against the discarded child input.
 
-Store admission discards the predecessor and its ready row before accepting the
+Store admission removes the predecessor from the mailbox and scheduler before accepting the
 successor in one transaction. A full 64-message mailbox can therefore replace an
 entry without temporary capacity overflow; failure rolls the entire transaction
 back. Store graph validation independently rejects a successor whose

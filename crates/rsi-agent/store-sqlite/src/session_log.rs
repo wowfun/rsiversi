@@ -13,7 +13,7 @@ use super::{
 };
 use records::{FrameRecord, iter_frame_records};
 pub(super) use records::{RawLogRecord, claim_line, fact_line_with_prefix};
-use rsi_agent_session_protocol::MessageDiscardReason;
+use rsi_agent_session_protocol::{MessageDiscardReason, MessageTarget};
 use rsi_agent_store_protocol::StoreProgramHead;
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind};
 use serde::{Deserialize, Serialize};
@@ -177,7 +177,7 @@ pub(super) struct SettledMessageEntry {
     pub root_session_id: String,
     pub message_source: String,
     pub has_turn_options: bool,
-    pub target: String,
+    pub target: MessageTarget,
     pub settled_control_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discarded_reason: Option<MessageDiscardReason>,

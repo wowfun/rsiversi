@@ -1213,7 +1213,7 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
         )
         .unwrap();
     assert!(
-        ready_messages.contains("timestamp_ms,session_id,ready_control_seq)>(?,?,?)"),
+        ready_messages.contains("ready_timestamp_ms,session_id,ready_control_seq)>(?,?,?)"),
         "{ready_messages}"
     );
 
@@ -1700,12 +1700,7 @@ fn schema_literals_are_compared_without_normalization() {
 #[allow(clippy::too_many_lines)] // One cold-open scenario proves every guarded projection and transaction rollback.
 #[cfg(unix)]
 async fn cold_subtree_and_quiescence_reject_a_descendant_missing_its_indexes() {
-    for table in [
-        "open_turns",
-        "pending_messages",
-        "ready_messages",
-        "active_activations",
-    ] {
+    for table in ["open_turns", "pending_messages", "active_activations"] {
         let root = private_tempdir();
         let parent = test_header("cold-proof-parent");
         let child_id = SessionId::new("cold-proof-child").unwrap();
@@ -2517,16 +2512,19 @@ async fn cold_control_replay_decodes_each_record_once() {
     for count in [1, 125, 250] {
         let database = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         database
-            .execute_batch("PRAGMA foreign_keys = ON; DELETE FROM ready_messages")
+            .execute_batch("PRAGMA foreign_keys = ON; DELETE FROM pending_messages")
             .unwrap();
         database
             .execute(
                 "WITH RECURSIVE cnt(seq) AS (
                      SELECT 1 UNION ALL SELECT seq + 2 FROM cnt WHERE seq + 2 <= 500
                  )
-                 INSERT INTO ready_messages
-                 SELECT ?1, ?1, printf('excess-%04d', seq), seq, seq
-                 FROM cnt LIMIT ?2",
+                 INSERT INTO pending_messages (
+                    session_id, message_id, accepted_control_seq, root_session_id, message_source,
+                    ready_control_seq, ready_timestamp_ms, delivery, accepted_timestamp_ms,
+                    queue_slot_id, queue_timestamp_ms, queue_control_seq, has_turn_options)
+                 SELECT ?1, printf('excess-%04d', seq), seq, ?1, 'human', seq, seq,
+                        'next_turn', seq, printf('slot-%d', seq), seq, seq, 0 FROM cnt LIMIT ?2",
                 params![id.as_str(), count],
             )
             .unwrap();
@@ -2543,14 +2541,11 @@ async fn cold_control_replay_decodes_each_record_once() {
             store.prepare_session(&id).await,
             Err(StoreError::Corrupt(_))
         ));
-        assert_eq!(store.inner.ready_rows_decoded.load(Ordering::Relaxed), 1);
         drop(store);
-        validation::READY_ROWS.set(0);
         assert!(matches!(
             SqliteStore::verify(root.path()),
             Err(StoreError::Corrupt(_))
         ));
-        assert_eq!(validation::READY_ROWS.get(), 1);
     }
 }
 

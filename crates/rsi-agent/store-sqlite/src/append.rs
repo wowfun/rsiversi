@@ -9,9 +9,9 @@ use super::{
     MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId,
     MessageTarget, Path, Result, SessionFact, SessionFactBody, SessionHeader, SessionId, StepId,
     StoreAgentMessage, StoreAgentMessageState, StoreAgentSubtreeSnapshot, StoreError,
-    StoreFactTurnRole, StoreReadyMessage, StoreSessionWatermarks, Transaction, TurnId,
-    advance_fact_prefix_digest, decode_sha256, decode_u64, encode_json, optional_text, params,
-    read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
+    StoreFactTurnRole, StoreSessionWatermarks, Transaction, TurnId, advance_fact_prefix_digest,
+    decode_sha256, decode_u64, encode_json, optional_text, params, read_session_header_row,
+    sql_error, sqlite_u64, validate_message_claim_fact,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -843,14 +843,17 @@ impl ControlIndexer<'_, '_> {
             )),
             _ => None,
         };
+        let ready = target == MessageTarget::NextTurn;
+        let queue_seq = sqlite_u64("queue control", slot.control_seq)?;
+        let queue_time = sqlite_u64("queue timestamp", slot.timestamp_ms)?;
         self.transaction
             .execute(
                 "INSERT INTO pending_messages
                     (session_id, message_id, accepted_control_seq, root_session_id,
-                     message_source, command_key, target,
+                     message_source, command_key, ready_control_seq, ready_timestamp_ms,
                      delivery, bound_turn_id, accepted_timestamp_ms, queue_slot_id,
                      queue_timestamp_ms, queue_control_seq, has_turn_options)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     self.session_id.as_str(),
                     message.message_id.as_str(),
@@ -858,31 +861,15 @@ impl ControlIndexer<'_, '_> {
                     root_session_id.as_str(),
                     message_source_name(&message.source),
                     command_key,
-                    message_target_name(target),
+                    ready.then_some(queue_seq),
+                    ready.then_some(queue_time),
                     message_delivery_name(delivery),
                     bound_turn_id.map(TurnId::as_str),
                     sqlite_u64("acceptance timestamp", self.record.timestamp_ms())?,
                     slot.id.as_str(),
-                    sqlite_u64("queue timestamp", slot.timestamp_ms)?,
-                    sqlite_u64("queue control", slot.control_seq)?,
+                    queue_time,
+                    queue_seq,
                     message.options != rsi_agent_session_protocol::MessageOptions::default(),
-                ],
-            )
-            .map_err(sql_error)?;
-        if target != MessageTarget::NextTurn {
-            return Ok(());
-        }
-        self.transaction
-            .execute(
-                "INSERT INTO ready_messages
-                    (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    root_session_id.as_str(),
-                    self.session_id.as_str(),
-                    message.message_id.as_str(),
-                    sqlite_u64("queue control sequence", slot.control_seq)?,
-                    sqlite_u64("queue timestamp", slot.timestamp_ms)?,
                 ],
             )
             .map_err(sql_error)?;
@@ -913,31 +900,21 @@ impl ControlIndexer<'_, '_> {
         let changed = self
             .transaction
             .execute(
-                "UPDATE pending_messages SET target = 'next_turn'
+                "UPDATE pending_messages SET ready_timestamp_ms = ?3, ready_control_seq = ?4
                  WHERE session_id = ?1 AND message_id = ?2
-                   AND target = 'next_step'",
-                params![self.session_id.as_str(), message_id.as_str()],
+                   AND ready_control_seq IS NULL",
+                params![
+                    self.session_id.as_str(),
+                    message_id.as_str(),
+                    sqlite_u64("promotion ready timestamp", timestamp_ms)?,
+                    sqlite_u64("promotion ready control", control_seq)?,
+                ],
             )
             .map_err(sql_error)?;
         ensure_changed(
             changed,
             "message promotion disagrees with the mailbox index",
-        )?;
-        self.transaction
-            .execute(
-                "INSERT INTO ready_messages
-                    (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    entry.root_session_id.as_str(),
-                    self.session_id.as_str(),
-                    message_id.as_str(),
-                    sqlite_u64("promotion ready control sequence", control_seq)?,
-                    sqlite_u64("promotion ready timestamp", timestamp_ms)?,
-                ],
-            )
-            .map_err(sql_error)?;
-        Ok(())
+        )
     }
 
     fn insert_message_claimed(
@@ -980,12 +957,6 @@ impl ControlIndexer<'_, '_> {
                 )?;
                 entry.accepted_control_seq
             };
-        self.transaction
-            .execute(
-                "DELETE FROM ready_messages WHERE session_id = ?1 AND message_id = ?2",
-                params![self.session_id.as_str(), message_id.as_str()],
-            )
-            .map_err(sql_error)?;
         let changed = self
             .transaction
             .execute(
@@ -1027,12 +998,6 @@ impl ControlIndexer<'_, '_> {
             .ok_or_else(|| {
                 StoreError::Corrupt("message discard disagrees with the mailbox index".into())
             })?;
-        self.transaction
-            .execute(
-                "DELETE FROM ready_messages WHERE session_id = ?1 AND message_id = ?2",
-                params![self.session_id.as_str(), message_id.as_str()],
-            )
-            .map_err(sql_error)?;
         let changed = self
             .transaction
             .execute(
@@ -1208,7 +1173,7 @@ pub(super) struct PendingRowData {
     pub root_session_id: String,
     pub message_source: String,
     pub has_turn_options: bool,
-    pub target: String,
+    pub target: MessageTarget,
 }
 
 impl PendingRowData {
@@ -1252,14 +1217,14 @@ pub(super) fn read_pending_row_from_sql(row: &rusqlite::Row<'_>) -> Result<Pendi
         root_session_id: bounded_text(row, 8, 256).map_err(sql_error)?,
         message_source: bounded_text(row, 9, 32).map_err(sql_error)?,
         has_turn_options: row.get(10).map_err(sql_error)?,
-        target: bounded_text(row, 11, 16).map_err(sql_error)?,
+        target: mailbox_target(row.get(11).map_err(sql_error)?),
     })
 }
 
 pub(super) const PENDING_MESSAGE_COLUMNS: &str =
     "message_id, accepted_control_seq, accepted_timestamp_ms, delivery, bound_turn_id,
      queue_slot_id, queue_timestamp_ms, queue_control_seq, root_session_id, message_source,
-     has_turn_options, target";
+     has_turn_options, ready_control_seq IS NOT NULL";
 
 pub(super) fn read_pending_row(
     connection: &Connection,
@@ -1358,7 +1323,7 @@ pub(super) fn decode_pending_message_from_row(
         &row.root_session_id,
         &row.message_source,
         row.has_turn_options,
-        &row.target,
+        row.target,
         StoreAgentMessageState::Pending,
     )
 }
@@ -1432,7 +1397,7 @@ pub(super) fn decode_settled_message(
         &entry.root_session_id,
         &entry.message_source,
         entry.has_turn_options,
-        &entry.target,
+        entry.target,
         msg_state,
     )
 }
@@ -1451,7 +1416,7 @@ fn build_store_agent_message(
     root_session_id: &str,
     message_source: &str,
     has_turn_options: bool,
-    target: &str,
+    target: MessageTarget,
     state: StoreAgentMessageState,
 ) -> Result<StoreAgentMessage> {
     if acceptance.seq() != accepted_control_seq
@@ -1491,11 +1456,6 @@ fn build_store_agent_message(
             "mailbox option presence differs from its typed message".into(),
         ));
     }
-    let target = match target {
-        "next_turn" => MessageTarget::NextTurn,
-        "next_step" => MessageTarget::NextStep,
-        _ => return Err(StoreError::Corrupt("mailbox target is invalid".into())),
-    };
     Ok(StoreAgentMessage {
         queue_slot: rsi_agent_session_protocol::QueueSlot {
             id: rsi_agent_session_protocol::QueueSlotId::new(queue_slot_id)
@@ -1571,10 +1531,11 @@ pub(super) fn ensure_changed(changed: usize, mismatch: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) const fn message_target_name(target: MessageTarget) -> &'static str {
-    match target {
-        MessageTarget::NextTurn => "next_turn",
-        MessageTarget::NextStep => "next_step",
+pub(super) const fn mailbox_target(ready: bool) -> MessageTarget {
+    if ready {
+        MessageTarget::NextTurn
+    } else {
+        MessageTarget::NextStep
     }
 }
 
@@ -1617,27 +1578,6 @@ pub(super) fn decode_message_source(
         _ => {
             return Err(StoreError::Corrupt("invalid mailbox message source".into()));
         }
-    })
-}
-
-pub(super) fn decode_ready_message(
-    row: (String, String, i64, i64, Vec<u8>, bool),
-) -> Result<StoreReadyMessage> {
-    let source_kind = decode_message_source(&row.4)?;
-    if !row.5 {
-        return Err(StoreError::Corrupt(
-            "ready message differs from pending mailbox routing".into(),
-        ));
-    }
-    Ok(StoreReadyMessage {
-        source_kind,
-        session_id: SessionId::new(row.0)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-        message_id: rsi_agent_session_protocol::MessageId::new(row.1)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-        control_seq: decode_u64("ready control sequence", row.2)?,
-        timestamp_ms: decode_u64("ready timestamp", row.3)?,
-        target: MessageTarget::NextTurn,
     })
 }
 

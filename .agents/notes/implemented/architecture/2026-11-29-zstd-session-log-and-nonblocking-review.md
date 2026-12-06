@@ -43,12 +43,16 @@ Advance the Agent Store to schema 64 with a hybrid layout inside
 3. **Slim `512 B`-page WAL SQLite catalog** (`sessions.sqlite3` with
    `PRAGMA synchronous = NORMAL` during live steps and explicit tail-seal + WAL
    truncate barriers on close and maintenance): Retains cross-session
-   ordering/activity scalars, active-only scheduling tables (`open_turns`,
-   `pending_messages`, `ready_messages`, `active_activations`,
-   `active_programs`), domain heads, bounded compressed `session_index`
+   ordering/activity scalars, active scheduling state, domain heads, bounded compressed `session_index`
    metadata spilling immutable historical prefixes into `session_index_pages`,
    reference/purge tombstones and CAS metadata, eliminating per-fact/per-control
    SQLite B-tree tables and empty root-page bloat.
+
+The scheduler needs a per-root ordering distinct from the mailbox's queue slot
+when a completion or program notice is promoted. Keeping that cursor on its
+pending message lets SQLite maintain the ready subset as part of the same row
+write. A second table duplicated the root, session and message keys and required
+a join to recover the message source.
 
 In `rsi-workspace-review` and `rsi-agent-executor`, probe local workspace
 ancestors for `.git` before spawning `git` and start turn-baseline capture

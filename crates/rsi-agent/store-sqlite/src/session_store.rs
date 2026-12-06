@@ -10,29 +10,23 @@ use rsi_agent_store_protocol::{MailboxRead, admit_page_record};
 use std::ops::ControlFlow;
 
 pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str =
-    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.timestamp_ms,
-            CASE WHEN length(CAST(m.message_source AS BLOB)) <= 12
-                 THEN CAST(m.message_source AS BLOB) ELSE X'' END,
-            COALESCE(m.root_session_id = r.root_session_id
-                     AND m.target = 'next_turn', 0)
-     FROM ready_messages AS r
-     LEFT JOIN pending_messages AS m ON m.session_id = r.session_id AND m.message_id = r.message_id
-     WHERE r.root_session_id = ?1
+    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.ready_timestamp_ms,
+            CASE WHEN octet_length(r.message_source) <= 12
+                 THEN r.message_source ELSE '' END
+     FROM pending_messages AS r
+     WHERE r.ready_control_seq IS NOT NULL AND r.root_session_id = ?1
        AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
-       AND (r.timestamp_ms, r.session_id, r.ready_control_seq) > (?2, ?3, ?4)
-     ORDER BY r.timestamp_ms, r.session_id, r.ready_control_seq LIMIT ?5";
+       AND (r.ready_timestamp_ms, r.session_id, r.ready_control_seq) > (?2, ?3, ?4)
+     ORDER BY r.ready_timestamp_ms, r.session_id, r.ready_control_seq LIMIT ?5";
 
 const LIST_READY_MESSAGES_FIRST_SQL: &str =
-    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.timestamp_ms,
-            CASE WHEN length(CAST(m.message_source AS BLOB)) <= 12
-                 THEN CAST(m.message_source AS BLOB) ELSE X'' END,
-            COALESCE(m.root_session_id = r.root_session_id
-                     AND m.target = 'next_turn', 0)
-     FROM ready_messages AS r
-     LEFT JOIN pending_messages AS m ON m.session_id = r.session_id AND m.message_id = r.message_id
-     WHERE r.root_session_id = ?1
+    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.ready_timestamp_ms,
+            CASE WHEN octet_length(r.message_source) <= 12
+                 THEN r.message_source ELSE '' END
+     FROM pending_messages AS r
+     WHERE r.ready_control_seq IS NOT NULL AND r.root_session_id = ?1
        AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
-     ORDER BY r.timestamp_ms, r.session_id, r.ready_control_seq LIMIT ?5";
+     ORDER BY r.ready_timestamp_ms, r.session_id, r.ready_control_seq LIMIT ?5";
 
 pub(super) const LIST_AGENT_CHILDREN_AFTER_SQL: &str =
     "SELECT session_id, path_json, task_name FROM agent_nodes
@@ -55,14 +49,14 @@ pub(super) const LIST_WAITING_ACTIVATIONS_FIRST_SQL: &str =
      ORDER BY session_id LIMIT ?2";
 
 pub(super) const LIST_READY_ROOTS_AFTER_SQL: &str =
-    "SELECT r.root_session_id FROM ready_messages AS r
-     WHERE r.root_session_id > ?1
+    "SELECT r.root_session_id FROM pending_messages AS r
+     WHERE r.ready_control_seq IS NOT NULL AND r.root_session_id > ?1
        AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
      ORDER BY r.root_session_id LIMIT ?2";
 
 pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str =
-    "SELECT r.root_session_id FROM ready_messages AS r
-     WHERE COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
+    "SELECT r.root_session_id FROM pending_messages AS r
+     WHERE r.ready_control_seq IS NOT NULL AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
      ORDER BY r.root_session_id LIMIT ?2";
 
 impl SqliteStore {
@@ -1840,32 +1834,34 @@ impl SessionStore for SqliteStore {
                         Some(sqlite_u64("ready control sequence", cursor.control_seq)),
                     )
                 });
-            let rows = statement
-                .query_map(
-                    params![
-                        root_session_id.as_str(),
-                        after_timestamp.transpose()?,
-                        after_session,
-                        after_seq.transpose()?,
-                        i64::try_from(fetch_limit).map_err(|_| {
-                            StoreError::Invalid("ready read limit exceeds SQLite".into())
-                        })?,
-                    ],
-                    |row| {
-                        Ok((
-                            bounded_text(row, 0, 256)?,
-                            bounded_text(row, 1, 256)?,
-                            row.get::<_, i64>(2)?,
-                            row.get::<_, i64>(3)?,
-                            row.get::<_, Vec<u8>>(4)?,
-                            row.get::<_, bool>(5)?,
-                        ))
-                    },
-                )
+            let mut rows = statement
+                .query(params![
+                    root_session_id.as_str(),
+                    after_timestamp.transpose()?,
+                    after_session,
+                    after_seq.transpose()?,
+                    i64::try_from(fetch_limit).map_err(|_| StoreError::Invalid(
+                        "ready read limit exceeds SQLite".into()
+                    ))?,
+                ])
                 .map_err(sql_error)?;
-            let mut messages = rows
-                .map(|row| decode_ready_message(row.map_err(sql_error)?))
-                .collect::<Result<Vec<_>>>()?;
+            let mut messages = Vec::new();
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                let source = crate::text::borrowed_text(row, 4, 12).map_err(sql_error)?;
+                messages.push(StoreReadyMessage {
+                    session_id: SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
+                        .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                    message_id: MessageId::new(bounded_text(row, 1, 256).map_err(sql_error)?)
+                        .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                    control_seq: decode_u64(
+                        "ready control sequence",
+                        row.get(2).map_err(sql_error)?,
+                    )?,
+                    timestamp_ms: decode_u64("ready timestamp", row.get(3).map_err(sql_error)?)?,
+                    source_kind: crate::append::decode_message_source(source.as_bytes())?,
+                    target: MessageTarget::NextTurn,
+                });
+            }
             let has_more = messages.len() > limit;
             messages.truncate(limit);
             let page = StoreReadyMessagePage {
@@ -1902,7 +1898,7 @@ impl SessionStore for SqliteStore {
                     "SELECT durable_seq, control_seq, inbox_paused,
                        EXISTS(SELECT 1 FROM open_turns WHERE session_id = ?1),
                        EXISTS(SELECT 1 FROM active_activations WHERE session_id = ?1),
-                       NOT inbox_paused AND EXISTS(SELECT 1 FROM ready_messages WHERE session_id = ?1)
+                       NOT inbox_paused AND EXISTS(SELECT 1 FROM pending_messages WHERE ready_control_seq IS NOT NULL AND session_id = ?1)
                      FROM sessions
                      WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)",
                     [id.as_str()],
@@ -1994,7 +1990,7 @@ impl SessionStore for SqliteStore {
                     .map_err(sql_error)?;
                 let mut statement = transaction
                     .prepare(
-                        "SELECT message_id, delivery, target, bound_turn_id,
+                        "SELECT message_id, delivery, ready_control_seq IS NOT NULL, bound_turn_id,
                                 accepted_control_seq,
                                 (message_source IN ('completion', 'program') OR delivery = 'steer' AND bound_turn_id IS NOT NULL),
                                 queue_slot_id, queue_timestamp_ms, queue_control_seq, message_source, has_turn_options
@@ -2015,7 +2011,7 @@ impl SessionStore for SqliteStore {
                             Ok((
                                 bounded_text(row, 0, 256)?,
                                 bounded_text(row, 1, 16)?,
-                                bounded_text(row, 2, 16)?,
+                                row.get::<_, bool>(2)?,
                                 optional_text(row, 3, 256)?,
                                 row.get::<_, i64>(4)?,
                                 row.get::<_, bool>(5)?,
@@ -2061,11 +2057,7 @@ impl SessionStore for SqliteStore {
                             "steer" => MessageDelivery::Steer,
                             _ => return Err(StoreError::Corrupt("invalid inspected delivery".into())),
                         },
-                        target: match target.as_str() {
-                            "next_turn" => MessageTarget::NextTurn,
-                            "next_step" => MessageTarget::NextStep,
-                            _ => return Err(StoreError::Corrupt("invalid inspected target".into())),
-                        },
+                        target: super::append::mailbox_target(target),
                         bound_turn_id: bound
                             .map(TurnId::new)
                             .transpose()
@@ -2148,7 +2140,7 @@ impl SessionStore for SqliteStore {
                         CASE WHEN ?2 THEN EXISTS (
                             SELECT 1 FROM pending_messages m
                             WHERE m.session_id = s.session_id
-                              AND m.target = 'next_turn'
+                              AND m.ready_control_seq IS NOT NULL
                               AND m.message_source != 'continuation'
                         ) ELSE 0 END
                      FROM sessions s
@@ -2199,10 +2191,10 @@ impl SessionStore for SqliteStore {
                 };
                 let mut statement = transaction
                     .prepare(&format!(
-                        "SELECT m.message_id, m.target, m.accepted_control_seq, m.message_source
+                        "SELECT m.message_id, m.ready_control_seq IS NOT NULL, m.accepted_control_seq, m.message_source
                          FROM pending_messages AS m
                          WHERE m.session_id = ?1
-                           AND (?2 OR m.target = 'next_step' OR m.message_id = ?3 {siblings_filter})
+                           AND (?2 OR m.ready_control_seq IS NULL OR m.message_id = ?3 {siblings_filter})
                          ORDER BY m.accepted_control_seq LIMIT ?5"
                     ))
                     .map_err(sql_error)?;
@@ -2236,20 +2228,12 @@ impl SessionStore for SqliteStore {
                 .map_err(sql_error)?;
                 while let Some(row) = rows.next().map_err(sql_error)? {
                     let id = bounded_text(row, 0, 256).map_err(sql_error)?;
-                    let target = crate::text::borrowed_text(row, 1, 16).map_err(sql_error)?;
+                    let ready = row.get(1).map_err(sql_error)?;
                     let source = crate::text::borrowed_text(row, 3, 16).map_err(sql_error)?;
                     pending.push(StoreSelectedMessage {
                         message_id: MessageId::new(id)
                             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        target: match target {
-                            "next_step" => MessageTarget::NextStep,
-                            "next_turn" => MessageTarget::NextTurn,
-                            _ => {
-                                return Err(StoreError::Corrupt(
-                                    "invalid mailbox message target".into(),
-                                ));
-                            }
-                        },
+                        target: super::append::mailbox_target(ready),
                         accepted_control_seq: decode_u64(
                             "message acceptance",
                             row.get(2).map_err(sql_error)?,
@@ -2375,9 +2359,9 @@ impl SessionStore for SqliteStore {
                 .query_row(
                     "SELECT s.durable_seq, s.control_seq, COUNT(m.session_id), s.inbox_paused,
                             (SELECT message_source FROM pending_messages
-                             WHERE session_id = ?1 AND target = 'next_step'
+                             WHERE session_id = ?1 AND ready_control_seq IS NULL
                              ORDER BY accepted_control_seq LIMIT 1),
-                            COUNT(*) FILTER (WHERE m.message_source = 'command' AND m.delivery = 'next_step' AND m.target = 'next_step')
+                            COUNT(*) FILTER (WHERE m.message_source = 'command' AND m.delivery = 'next_step' AND m.ready_control_seq IS NULL)
                      FROM sessions s LEFT JOIN pending_messages m ON m.session_id = s.session_id
                      WHERE s.session_id = ?1 AND s.session_id NOT IN (SELECT session_id FROM session_tombstones)
                      GROUP BY s.session_id",
@@ -2401,7 +2385,7 @@ impl SessionStore for SqliteStore {
                     "SELECT message_id, message_source = 'continuation' FROM pending_messages
                      WHERE session_id = ?1
                        AND (message_source = 'continuation' OR
-                            (target = 'next_step' AND
+                            (ready_control_seq IS NULL AND
                              (message_source IN ('completion', 'program') OR delivery = 'steer' AND bound_turn_id IS NOT NULL)))
                      ORDER BY accepted_control_seq LIMIT ?2",
                 )
@@ -3175,16 +3159,9 @@ impl StoreInner {
             }
         }
         cold_validation::check()?;
-        #[cfg(test)]
-        validation::READY_ROWS.set(0);
         #[cfg(any(test, feature = "test-support"))]
         let _observer = validation::ControlObserver::enter(self.control_decodes.clone());
-        let result = validate_session(&self.root, connection, session_id);
-        #[cfg(test)]
-        self.ready_rows_decoded
-            .fetch_add(validation::READY_ROWS.get() as u64, Ordering::Relaxed);
-        result?;
-        Ok(())
+        validate_session(&self.root, connection, session_id).map(|_| ())
     }
 
     pub(super) fn touch_validated_session(&self, session_id: &SessionId) -> bool {
@@ -3248,7 +3225,7 @@ pub(super) fn read_agent_subtree(
                session.control_seq,
                EXISTS(SELECT 1 FROM open_turns WHERE session_id = subtree.session_id),
                EXISTS(SELECT 1 FROM active_activations WHERE session_id = subtree.session_id),
-               NOT session.inbox_paused AND EXISTS(SELECT 1 FROM ready_messages WHERE session_id = subtree.session_id),
+               NOT session.inbox_paused AND EXISTS(SELECT 1 FROM pending_messages WHERE ready_control_seq IS NOT NULL AND session_id = subtree.session_id),
                CASE WHEN subtree.session_id = ?1 THEN
                  EXISTS(SELECT 1 FROM subtree ancestry WHERE ancestry.session_id = node.parent_session_id)
                  ELSE 0 END,

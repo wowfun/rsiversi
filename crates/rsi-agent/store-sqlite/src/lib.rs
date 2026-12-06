@@ -80,7 +80,7 @@ const MAXIMUM_ORPHANED_CAS_STAGING_FILES: usize = 64;
 const VALIDATED_SESSION_CACHE_CAPACITY: usize = 256;
 const FORK_BOUNDARY_CACHE_CAPACITY: usize = 256;
 
-const EXPECTED_TABLES: [(&str, &str); 15] = [
+const EXPECTED_TABLES: [(&str, &str); 14] = [
     (
         "sessions",
         "CREATE TABLE sessions (session_id TEXT PRIMARY KEY NOT NULL, created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0), header_json TEXT NOT NULL, prompt_title TEXT CHECK (octet_length(prompt_title) BETWEEN 1 AND 40), coordinates_key TEXT NOT NULL, last_activity_ms INTEGER NOT NULL CHECK (last_activity_ms >= created_at_ms), durable_seq INTEGER NOT NULL CHECK (durable_seq >= 0), fact_prefix_sha256 TEXT NOT NULL, control_seq INTEGER NOT NULL CHECK (control_seq >= 0), inbox_paused INTEGER NOT NULL DEFAULT 0 CHECK (inbox_paused IN (0, 1)), directory_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (directory_control_seq >= 0), working_directory TEXT, last_settled_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_settled_control_seq >= 0 AND last_settled_control_seq <= control_seq), log_bytes INTEGER NOT NULL DEFAULT 0 CHECK (log_bytes >= 0), session_index BLOB NOT NULL DEFAULT X'', tail_frame BLOB, ckpt_gen INTEGER NOT NULL DEFAULT 0 CHECK (ckpt_gen >= 0), ckpt_header_fingerprint TEXT, ckpt_through_seq INTEGER CHECK (ckpt_through_seq > 0), ckpt_fact_prefix_sha256 TEXT, ckpt_encoded_bytes INTEGER CHECK (ckpt_encoded_bytes > 0), ckpt_uncompressed_bytes INTEGER CHECK (ckpt_uncompressed_bytes > ckpt_encoded_bytes), CHECK ((ckpt_gen = 0) = (ckpt_through_seq IS NULL)), CHECK ((ckpt_through_seq IS NULL) = (ckpt_header_fingerprint IS NULL AND ckpt_fact_prefix_sha256 IS NULL AND ckpt_encoded_bytes IS NULL))) STRICT, WITHOUT ROWID",
@@ -95,11 +95,7 @@ const EXPECTED_TABLES: [(&str, &str); 15] = [
     ),
     (
         "pending_messages",
-        "CREATE TABLE pending_messages (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, message_id TEXT NOT NULL, accepted_control_seq INTEGER NOT NULL CHECK (accepted_control_seq > 0), root_session_id TEXT NOT NULL, message_source TEXT NOT NULL, command_key TEXT, target TEXT NOT NULL CHECK (target IN ('next_turn', 'next_step')), delivery TEXT NOT NULL CHECK (delivery IN ('next_turn', 'next_step', 'steer')), bound_turn_id TEXT, accepted_timestamp_ms INTEGER NOT NULL CHECK (accepted_timestamp_ms > 0), queue_slot_id TEXT NOT NULL, queue_timestamp_ms INTEGER NOT NULL CHECK (queue_timestamp_ms > 0), queue_control_seq INTEGER NOT NULL CHECK (queue_control_seq > 0 AND queue_control_seq <= accepted_control_seq), has_turn_options INTEGER NOT NULL CHECK (has_turn_options IN (0, 1)), PRIMARY KEY (session_id, message_id), UNIQUE (session_id, accepted_control_seq)) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "ready_messages",
-        "CREATE TABLE ready_messages (root_session_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, message_id TEXT NOT NULL, ready_control_seq INTEGER NOT NULL CHECK (ready_control_seq > 0), timestamp_ms INTEGER NOT NULL CHECK (timestamp_ms > 0), PRIMARY KEY (session_id, message_id), UNIQUE (session_id, ready_control_seq)) STRICT, WITHOUT ROWID",
+        "CREATE TABLE pending_messages (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, message_id TEXT NOT NULL, accepted_control_seq INTEGER NOT NULL CHECK (accepted_control_seq > 0), root_session_id TEXT NOT NULL, message_source TEXT NOT NULL, command_key TEXT, ready_control_seq INTEGER CHECK (ready_control_seq > 0), ready_timestamp_ms INTEGER CHECK (ready_timestamp_ms > 0) CHECK ((ready_control_seq IS NULL) = (ready_timestamp_ms IS NULL)), delivery TEXT NOT NULL CHECK (delivery IN ('next_turn', 'next_step', 'steer')), bound_turn_id TEXT, accepted_timestamp_ms INTEGER NOT NULL CHECK (accepted_timestamp_ms > 0), queue_slot_id TEXT NOT NULL, queue_timestamp_ms INTEGER NOT NULL CHECK (queue_timestamp_ms > 0), queue_control_seq INTEGER NOT NULL CHECK (queue_control_seq > 0 AND queue_control_seq <= accepted_control_seq), has_turn_options INTEGER NOT NULL CHECK (has_turn_options IN (0, 1)), PRIMARY KEY (session_id, message_id), UNIQUE (session_id, accepted_control_seq)) STRICT, WITHOUT ROWID",
     ),
     (
         "agent_nodes",
@@ -143,7 +139,7 @@ const EXPECTED_TABLES: [(&str, &str); 15] = [
     ),
 ];
 
-const EXPECTED_INDEXES: [(&str, &str); 18] = [
+const EXPECTED_INDEXES: [(&str, &str); 19] = [
     (
         "purge_operations_pending",
         "CREATE INDEX purge_operations_pending ON purge_operations(operation_id) WHERE complete=0",
@@ -205,8 +201,12 @@ const EXPECTED_INDEXES: [(&str, &str); 18] = [
         "CREATE INDEX active_activations_by_parent ON active_activations (parent_session_id, session_id) WHERE completion_reserved_bytes IS NOT NULL",
     ),
     (
+        "ready_messages_by_sequence",
+        "CREATE UNIQUE INDEX ready_messages_by_sequence ON pending_messages (session_id, ready_control_seq) WHERE ready_control_seq IS NOT NULL",
+    ),
+    (
         "ready_messages_by_root",
-        "CREATE INDEX ready_messages_by_root ON ready_messages (root_session_id, timestamp_ms, session_id, ready_control_seq)",
+        "CREATE INDEX ready_messages_by_root ON pending_messages (root_session_id, ready_timestamp_ms, session_id, ready_control_seq) WHERE ready_control_seq IS NOT NULL",
     ),
     (
         "agent_nodes_by_parent",
@@ -307,8 +307,6 @@ struct StoreInner {
     cold_validation: cold_validation::ColdValidation,
     #[cfg(any(test, feature = "test-support"))]
     validation_vm_steps: Arc<AtomicU64>,
-    #[cfg(test)]
-    ready_rows_decoded: AtomicU64,
     pins: Mutex<BTreeMap<SessionId, std::sync::Weak<preparation::PinnedProof>>>,
     pin_admission: Arc<Semaphore>,
     #[cfg(test)]
@@ -716,8 +714,6 @@ impl SqliteStore {
                 cold_validation: cold_validation::ColdValidation::default(),
                 #[cfg(any(test, feature = "test-support"))]
                 validation_vm_steps: Arc::new(AtomicU64::new(0)),
-                #[cfg(test)]
-                ready_rows_decoded: AtomicU64::new(0),
                 pins: Mutex::new(BTreeMap::new()),
                 pin_admission: Arc::new(Semaphore::new(VALIDATED_SESSION_CACHE_CAPACITY)),
                 #[cfg(test)]
@@ -1076,8 +1072,8 @@ mod window;
 use text::{bounded_text, optional_text};
 
 use append::{
-    append_facts, apply_atomic_sqlite_append, decode_ready_message, message_target_name,
-    validate_sqlite_activation_guards, validate_sqlite_quiescence_guard,
+    append_facts, apply_atomic_sqlite_append, validate_sqlite_activation_guards,
+    validate_sqlite_quiescence_guard,
 };
 use cas::{
     decode_context_checkpoint, decode_json, decode_projected_json, decode_sha256, decode_u64,

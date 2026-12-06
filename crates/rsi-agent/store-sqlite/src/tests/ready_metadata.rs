@@ -110,7 +110,6 @@ async fn inspection_rejects_corrupt_scalar_text_without_filtering_pending_messag
     for corruption in [
         "UPDATE pending_messages SET message_id = printf('%1000000s', '') WHERE message_id = 'message-2'",
         "UPDATE pending_messages SET delivery = printf('%1000000s', '') WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET target = CAST(X'ff' AS TEXT) WHERE message_id = 'message-2'",
         "UPDATE pending_messages SET bound_turn_id = printf('%1000000s', '') WHERE message_id = 'message-2'",
     ] {
         let root = private_tempdir();
@@ -140,14 +139,38 @@ async fn inspection_rejects_corrupt_scalar_text_without_filtering_pending_messag
 }
 
 #[tokio::test]
-async fn ready_projection_bounds_source_and_rejects_corrupt_lookahead_without_filtering() {
+async fn replay_rejects_missing_misrouted_or_reordered_mailbox_entries() {
     for corruption in [
         "DELETE FROM pending_messages WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET root_session_id = 'other-root' WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET ready_timestamp_ms = NULL, ready_control_seq = NULL WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET ready_timestamp_ms = 99 WHERE message_id = 'message-2'",
+    ] {
+        let root = private_tempdir();
+        let store = SqliteStore::open(root.path()).unwrap();
+        ready_fixture(&store).await;
+        drop(store);
+        Connection::open(root.path().join("sessions.sqlite3"))
+            .unwrap()
+            .execute_batch(corruption)
+            .unwrap();
+        assert!(
+            matches!(
+                SqliteStore::verify(root.path()),
+                Err(StoreError::Corrupt(_))
+            ),
+            "{corruption}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ready_projection_bounds_source_and_rejects_corrupt_lookahead_without_filtering() {
+    for corruption in [
         "UPDATE pending_messages SET message_source = 'unknown' WHERE message_id = 'message-2'",
         "UPDATE pending_messages SET message_source = printf('%1000000s', '') WHERE message_id = 'message-2'",
         "UPDATE pending_messages SET message_source = CAST(X'ff' AS TEXT) WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET root_session_id = 'other-root' WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET target = 'next_step' WHERE message_id = 'message-2'",
+        "UPDATE pending_messages SET ready_control_seq = -1 WHERE message_id = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();

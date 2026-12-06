@@ -90,7 +90,7 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
     )
     .unwrap();
     let base_state = session_log::load_any_session_log_state(writer, &id).unwrap();
-    validation::validate_indexed_message(root.path(), writer, &id, &base_state, &expected).unwrap();
+    validation::validate_indexed_message(writer, &id, &base_state, &expected, None).unwrap();
     for case in 0..13_u8 {
         let mut mutated = base_state.clone();
         let settled = &mut mutated.index.settled_messages[0];
@@ -98,7 +98,7 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
             0 => settled.message_id = "different".into(),
             1 => settled.message_source = "application".into(),
             2 => settled.root_session_id = "foreign".into(),
-            3 => settled.target = "next_step".into(),
+            3 => settled.target = MessageTarget::NextStep,
             4 => settled.accepted_control_seq = 3,
             5 => settled.delivery = "next_step".into(),
             6 => settled.bound_turn_id = Some("other-turn".into()),
@@ -111,7 +111,7 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
         }
         assert!(
             matches!(
-                validation::validate_indexed_message(root.path(), writer, &id, &mutated, &expected),
+                validation::validate_indexed_message(writer, &id, &mutated, &expected, None),
                 Err(StoreError::Corrupt(_))
             ),
             "case {case}"
@@ -130,7 +130,9 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
     for change in [
         "message_source = 'application'",
         "root_session_id = 'foreign'",
-        "target = 'next_step'",
+        "ready_control_seq = NULL, ready_timestamp_ms = NULL",
+        "ready_timestamp_ms = 17",
+        "ready_control_seq = 18",
         "accepted_control_seq = 3",
         "delivery = 'next_step'",
         "bound_turn_id = 'other-turn'",
@@ -152,11 +154,11 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
         assert!(
             matches!(
                 validation::validate_indexed_message(
-                    root.path(),
                     &transaction,
                     &id,
                     &base_state,
                     &pending_expected,
+                    None,
                 ),
                 Err(StoreError::Corrupt(_))
             ),
@@ -167,7 +169,7 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
     let mut oversized = expected;
     oversized.encoded_message_bytes = MAXIMUM_STORE_MAILBOX_PAGE_BYTES + 1;
     assert!(matches!(
-        validation::validate_indexed_message(root.path(), writer, &id, &base_state, &oversized),
+        validation::validate_indexed_message(writer, &id, &base_state, &oversized, None),
         Err(StoreError::Corrupt(_))
     ));
 }

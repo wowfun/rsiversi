@@ -47,7 +47,7 @@ Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory
 without a Store is rejected.
 
-Schema 67 uses a hybrid durable layout combining concatenated checksummed
+Schema 68 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints
 (`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`) and a slim `512 B`-page
@@ -78,7 +78,7 @@ data and newly created shard directory entries before their byte offsets or
 checkpoint generations commit in SQLite; aborted transactions and exclusive
 reopen reconcile any uncommitted log suffix from `sessions/staging`. Active
 cross-Session scheduling tables (`open_turns`, `pending_messages`,
-`ready_messages`, `active_activations`, `active_programs`, `domain_heads`,
+`active_activations`, `active_programs`, `domain_heads`,
 `agent_nodes`) hold only live operational rows. Per-Session active boundaries,
 recent mailbox metadata, Domain versions and frame-offset directories live in a
 bounded compressed `session_index` blob on `sessions` (`16 MiB` raw / `2 MiB`
@@ -431,7 +431,9 @@ and nondecreasing Fact anchors within the durable Fact watermark; it does not
 prescan the control stream for counts or anchors. It checks the
 terminal control marker against its indexed Turn and Fact sequence and reconstructs
 the mailbox, active activations and bounded domain heads. The reconstructed
-pending messages also supply the expected ready rows in message-ID order. Domain
+pending messages supply the expected ready cursor for each live mailbox row.
+Once those rows match, checking for one extra row after the expected page
+detects surplus entries even in an oversized damaged mailbox. Domain
 version/request membership and exact canonical update positions are verified in
 that same pass. Domain indexes retain positions and derived capacity metadata;
 only controls contain the authoritative complete state. Queue receipt indexes
@@ -562,18 +564,20 @@ and continuation SQL. A continuation keeps the complete cursor tuple as an
 index range constraint rather than hiding it behind a nullable `OR` predicate.
 Ready-root pages seek one distinct root at a time inside one deferred reader
 transaction, reusing prepared statements for at most the page limit plus lookahead.
-Each continuation seeks the covering `ready_messages_by_root` index with
-`root_session_id > cursor`; `ready_messages` is a materialized table. Its default
+Each continuation seeks the partial `ready_messages_by_root` index on
+`pending_messages` with `root_session_id > cursor`. A next-Step row has no
+ready cursor. A next-Turn row stores the ready timestamp and control sequence.
+Initial delivery and promoted steering keep the original queue slot order.
+Other eligible promotions take their promotion order. Claim and discard remove
+the mailbox row and its index entry in one delete. The index's default
 SQLite BINARY collation agrees with Rust's byte ordering of validated identifiers.
 One foreground reader remains held for this bounded page; the other can serve
 an independent read. The contract does not promise a wall-clock latency bound.
 Duplicate messages do not determine selection work, with or without statistics.
-Ready rows store their root, owner, message ID and ready ordering. Membership
-implies a next-Turn target. Ready pages join the pending mailbox by its complete
-primary key and require the same root and a next-Turn target. Pending and
-settled message projections derive the wake flag from the resolved target,
-including after promotion.
-They reject missing or inconsistent projections without decoding message bodies. Waiting
+Ready pages read bounded message source metadata directly from the mailbox row.
+Pending and settled message projections derive the wake flag from the resolved
+target, including after promotion. Settled JSON stores the protocol's target
+enum, decoded once when the index is loaded. Waiting
 pages use a partial Session-id index containing only waiting activations, so
 unrelated running or parked activations do not determine page work.
 Each immutable CAS candidate is hashed once under bounded publication admission;

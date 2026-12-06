@@ -643,7 +643,6 @@ const MAXIMUM_BATCH_PAYLOAD: i64 = 64 * 1024 * 1024 + 256 + 2 * 64;
 
 const ACTIVE_SECONDARY_TABLES: &[(&str, &str)] = &[
     ("domain_heads", "domain_id"),
-    ("ready_messages", "message_id"),
     ("pending_messages", "message_id"),
     ("active_programs", "run_id"),
     ("active_activations", ""),

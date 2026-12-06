@@ -257,7 +257,6 @@ impl Drop for ControlObserver {
 }
 #[cfg(test)]
 thread_local! {
-    pub(super) static READY_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static CONTROL_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static HEADER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -749,7 +748,6 @@ pub(super) fn session_id_page(
 
 #[derive(Default)]
 struct MailboxProjection {
-    accepted_messages: u64,
     settled_checked: usize,
     expected_messages: BTreeMap<MessageId, PendingReplay>,
 }
@@ -772,7 +770,6 @@ impl MailboxProjection {
     ) -> Result<()> {
         let session_id = header.session_id();
         let Self {
-            accepted_messages,
             settled_checked,
             expected_messages,
         } = self;
@@ -794,7 +791,7 @@ impl MailboxProjection {
                     reason: MessageDiscardReason::Replaced,
                     control_seq: record.seq(),
                 };
-                validate_indexed_message(root, connection, session_id, state, &predecessor)?;
+                validate_indexed_message(connection, session_id, state, &predecessor, None)?;
                 *settled_checked += 1;
             }
             AgentControlRecordBody::MessageAccepted {
@@ -814,9 +811,6 @@ impl MailboxProjection {
                         "canonical Agent message names a foreign root".into(),
                     ));
                 }
-                *accepted_messages = accepted_messages.checked_add(1).ok_or_else(|| {
-                    StoreError::Corrupt("canonical mailbox count overflowed".into())
-                })?;
                 if expected_messages
                     .insert(
                         message.message_id.clone(),
@@ -843,6 +837,13 @@ impl MailboxProjection {
                 {
                     return Err(StoreError::Corrupt(
                         "canonical controls repeat a mailbox message identity".into(),
+                    ));
+                }
+                if expected_messages.len()
+                    > rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
+                {
+                    return Err(StoreError::Corrupt(
+                        "canonical pending mailbox exceeds its count bound".into(),
                     ));
                 }
             }
@@ -927,55 +928,48 @@ impl MailboxProjection {
                 .remove(message_id)
                 .expect("validated closing message")
                 .message;
-            validate_indexed_message(root, connection, session_id, state, &expected)?;
+            validate_indexed_message(connection, session_id, state, &expected, None)?;
             *settled_checked += 1;
-        }
-        if expected_messages.len() > rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES {
-            return Err(StoreError::Corrupt(
-                "canonical pending mailbox exceeds its count bound".into(),
-            ));
         }
         Ok(())
     }
 
     fn finish(
         self,
-        root: &Path,
         connection: &Connection,
         selected: &SessionId,
         state: &SessionLogState,
     ) -> Result<()> {
         let Self {
-            accepted_messages,
             settled_checked,
             expected_messages,
         } = self;
 
         for pending in expected_messages.values() {
-            validate_indexed_message(root, connection, selected, state, &pending.message)?;
+            validate_indexed_message(
+                connection,
+                selected,
+                state,
+                &pending.message,
+                pending.ready_order,
+            )?;
         }
         if state.index.settled_messages.len() != settled_checked {
             return Err(StoreError::Corrupt(
                 "settled mailbox index cardinality differs from canonical controls".into(),
             ));
         }
-        let pending_count = connection
-            .query_row(
-                "SELECT COUNT(*) FROM pending_messages WHERE session_id = ?1",
-                [selected.as_str()],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(sql_error)
-            .and_then(|count| decode_u64("indexed pending mailbox count", count))?;
-        let total = pending_count
-            .checked_add(state.index.settled_messages.len() as u64)
-            .ok_or_else(|| StoreError::Corrupt("mailbox count overflow".into()))?;
-        if total != accepted_messages {
+        let pending = i64::try_from(expected_messages.len()).expect("bounded pending mailbox");
+        let surplus = connection
+            .prepare("SELECT 1 FROM pending_messages WHERE session_id = ?1 LIMIT 1 OFFSET ?2")
+            .and_then(|mut rows| rows.exists(params![selected.as_str(), pending]))
+            .map_err(sql_error)?;
+        if surplus {
             return Err(StoreError::Corrupt(
                 "mailbox index cardinality differs from canonical controls".into(),
             ));
         }
-        validate_ready_messages(connection, selected, &expected_messages)
+        Ok(())
     }
 }
 
@@ -993,11 +987,11 @@ pub(super) fn read_indexed_agent_message(
 }
 
 pub(super) fn validate_indexed_message(
-    _root: &Path,
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
     expected: &StoreAgentMessage,
+    ready_order: Option<(u64, u64)>,
 ) -> Result<()> {
     if expected.encoded_message_bytes > MAXIMUM_STORE_MAILBOX_PAGE_BYTES {
         return Err(StoreError::Corrupt(
@@ -1015,9 +1009,18 @@ pub(super) fn validate_indexed_message(
     let expected_has_options =
         expected.message.options != rsi_agent_session_protocol::MessageOptions::default();
     if matches!(expected.state, StoreAgentMessageState::Pending) {
+        let (timestamp, seq) = expected
+            .wake_required
+            .then(|| {
+                ready_order.unwrap_or((
+                    expected.queue_slot.timestamp_ms,
+                    expected.queue_slot.control_seq,
+                ))
+            })
+            .unzip();
         let matches: Option<bool> = connection
             .query_row(
-                "SELECT message_source = ?3 AND root_session_id = ?4 AND target = ?5
+                "SELECT message_source = ?3 AND root_session_id = ?4 AND ready_control_seq IS ?5 AND ready_timestamp_ms IS ?15
                     AND accepted_control_seq = ?6
                     AND delivery = ?7 AND bound_turn_id IS ?8
                     AND accepted_timestamp_ms = ?9 AND queue_slot_id = ?10
@@ -1029,7 +1032,7 @@ pub(super) fn validate_indexed_message(
                     expected.message.message_id.as_str(),
                     super::append::message_source_name(&expected.message.source),
                     expected.root_session_id.as_str(),
-                    message_target_name(expected.target),
+                    seq.map(|seq| sqlite_u64("ready control", seq)).transpose()?,
                     sqlite_u64("acceptance control", expected.accepted_control_seq)?,
                     super::append::message_delivery_name(expected.delivery),
                     expected.bound_turn_id.as_ref().map(TurnId::as_str),
@@ -1039,6 +1042,7 @@ pub(super) fn validate_indexed_message(
                     sqlite_u64("queue control", expected.queue_slot.control_seq)?,
                     expected_has_options,
                     command_key,
+                    timestamp.map(|ms| sqlite_u64("ready timestamp", ms)).transpose()?,
                 ],
                 |row| row.get(0),
             )
@@ -1102,7 +1106,7 @@ pub(super) fn validate_indexed_message(
         || settled.root_session_id != expected.root_session_id.as_str()
         || settled.message_source != super::append::message_source_name(&expected.message.source)
         || settled.has_turn_options != expected_has_options
-        || settled.target != message_target_name(expected.target)
+        || settled.target != expected.target
     {
         return Err(StoreError::Corrupt(
             "mailbox settled projection differs from canonical controls".into(),
@@ -1594,51 +1598,6 @@ fn validate_canonical_fact_prefix(
     Ok(activity.latest())
 }
 
-fn validate_ready_messages(
-    connection: &Connection,
-    selected: &SessionId,
-    pending: &BTreeMap<MessageId, PendingReplay>,
-) -> Result<()> {
-    let mut statement = connection
-        .prepare(
-            "SELECT message_id, root_session_id, timestamp_ms, ready_control_seq
-             FROM ready_messages WHERE session_id = ?1 ORDER BY message_id COLLATE BINARY LIMIT ?2",
-        )
-        .map_err(sql_error)?;
-    let limit = i64::try_from(pending.len() + 1).expect("pending mailbox is bounded");
-    let mut rows = statement
-        .query(params![selected.as_str(), limit])
-        .map_err(sql_error)?;
-    let mut expected = pending
-        .iter()
-        .filter(|(_, entry)| entry.message.wake_required);
-    let mismatch = || {
-        StoreError::Corrupt("ready-message index differs from the canonical control streams".into())
-    };
-    while let Some(row) = rows.next().map_err(sql_error)? {
-        #[cfg(test)]
-        READY_ROWS.set(READY_ROWS.get() + 1);
-        let (id, entry) = expected.next().ok_or_else(mismatch)?;
-        let message = &entry.message;
-        let (timestamp, seq) = entry.ready_order.unwrap_or((
-            message.queue_slot.timestamp_ms,
-            message.queue_slot.control_seq,
-        ));
-        if super::text::borrowed_text(row, 0, 256).map_err(sql_error)? != id.as_str()
-            || super::text::borrowed_text(row, 1, 256).map_err(sql_error)?
-                != message.root_session_id.as_str()
-            || decode_u64("ready timestamp", row.get(2).map_err(sql_error)?)? != timestamp
-            || decode_u64("ready control sequence", row.get(3).map_err(sql_error)?)? != seq
-        {
-            return Err(mismatch());
-        }
-    }
-    if expected.next().is_some() {
-        return Err(mismatch());
-    }
-    Ok(())
-}
-
 /// Canonical replay results consumed by online projection and offline audit.
 #[derive(Debug)]
 pub(super) struct ControlReplaySummary {
@@ -1885,7 +1844,7 @@ fn validate_agent_indexes_observed(
             "message feedback index count differs".into(),
         ));
     }
-    mailbox.finish(root, connection, selected, state)?;
+    mailbox.finish(connection, selected, state)?;
     activation.finish(connection, selected)?;
     domains.finish(connection, selected, &state.index)?;
     programs.finish(connection, selected, state)?;

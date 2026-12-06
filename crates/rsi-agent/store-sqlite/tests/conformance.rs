@@ -673,7 +673,7 @@ async fn ready_membership_implies_next_turn_and_rejects_a_nonwaking_pending_mess
         .unwrap();
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     for (table, redundant) in [
-        ("ready_messages", "target"),
+        ("pending_messages", "target"),
         ("pending_messages", "wake_required"),
     ] {
         let present: bool = connection
@@ -696,18 +696,24 @@ async fn ready_membership_implies_next_turn_and_rejects_a_nonwaking_pending_mess
             .messages
             .is_empty()
     );
-    connection
-        .execute(
-            "INSERT INTO ready_messages
-                 (root_session_id, session_id, message_id, ready_control_seq, timestamp_ms)
-             VALUES (?1, ?1, ?2, 1, 1)",
-            rusqlite::params![session.as_str(), message.as_str()],
-        )
-        .unwrap();
-    assert!(matches!(
-        store.list_ready_messages(&session, None, 1).await,
-        Err(StoreError::Corrupt(_))
-    ));
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'ready_messages'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert!(connection.execute(
+        "UPDATE pending_messages SET ready_control_seq = 1 WHERE session_id = ?1 AND message_id = ?2",
+        rusqlite::params![session.as_str(), message.as_str()],
+    ).is_err());
+    connection.execute(
+        "UPDATE pending_messages SET ready_control_seq = 1, ready_timestamp_ms = 1 WHERE session_id = ?1 AND message_id = ?2",
+        rusqlite::params![session.as_str(), message.as_str()],
+    ).unwrap();
     drop(connection);
     drop(store);
     assert!(matches!(
@@ -1393,7 +1399,7 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
         .execute_batch(&format!(
             "PRAGMA ignore_check_constraints = ON;
              UPDATE pending_messages
-             SET message_source = 'completion', target = 'next_step'
+             SET message_source = 'completion', ready_control_seq = NULL, ready_timestamp_ms = NULL
              WHERE session_id = '{session}';
 
              WITH RECURSIVE counter(value) AS (
@@ -1401,14 +1407,13 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
              )
              INSERT INTO pending_messages
                  (session_id, message_id, accepted_control_seq, root_session_id,
-                  message_source, target,
+                  message_source,
                   delivery, bound_turn_id, accepted_timestamp_ms, queue_slot_id, queue_timestamp_ms, queue_control_seq, has_turn_options)
              SELECT '{session}',
                     CASE WHEN value = {corrupt_count}
                          THEN printf('%.*c', 257, 'x')
                          ELSE printf('completion-%03d', value) END,
                     value, '{session}', 'completion',
-                    'next_step',
                     'next_step', NULL, 1, printf('completion-slot-%03d', value), 1, value, 0
              FROM counter;",
             session = session.as_str(),
@@ -1446,12 +1451,6 @@ fn verify_rejects_a_fabricated_claim_for_a_never_claimed_message() {
     drop(store);
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    connection
-        .execute(
-            "DELETE FROM ready_messages WHERE session_id = ?1",
-            [session.as_str()],
-        )
-        .unwrap();
     connection
         .execute(
             "DELETE FROM pending_messages WHERE session_id = ?1 AND message_id = ?2",
@@ -2028,7 +2027,7 @@ async fn a_missing_fork_terminal_digest_is_corruption() {
 
 #[tokio::test]
 async fn cold_control_reads_and_unguarded_commits_reject_missing_mailbox_indexes() {
-    for table in ["pending_messages", "ready_messages", "active_activations"] {
+    for table in ["pending_messages", "active_activations"] {
         let root = tempfile::tempdir().unwrap();
         let session = SessionId::new("missing-mailbox-index").unwrap();
         let store = SqliteStore::open(root.path()).unwrap();
