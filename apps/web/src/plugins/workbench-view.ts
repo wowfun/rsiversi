@@ -38,6 +38,7 @@ import {
   type BrowserExportWritable,
   type ConversationEntry,
   type SandboxMode,
+  type WorkbenchModelState,
   type WorkspaceItem,
 } from "../models/session-store.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
@@ -1361,33 +1362,40 @@ export function mountWorkbenchApp(
   const renderDurableRows = makeTranscriptRows();
   const renderLiveRows = makeTranscriptRows();
 
-  const renderTranscript = (prepended = false) => {
-    const state = controller.store.getSnapshot();
-    const locale = localeStore.getSnapshot();
-    const nearBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 48;
-    const anchor = prepended ? transcript.querySelector<HTMLElement>("[data-entry-id]") : null;
-    const anchorTop = anchor?.getBoundingClientRect().top;
-    const previousHeight = prepended ? transcript.scrollHeight : 0;
-    const transferFocus = doc.activeElement === earlierHistory && state.earlierHistoryBefore === null;
-    earlierHistory.hidden = state.earlierHistoryBefore === null;
-    earlierHistory.setAttribute("aria-disabled", String(state.loadingEarlierHistory));
-    earlierHistory.textContent = t("history.earlier");
-    const modeChanged = previousTranscriptMode !== state.viewMode;
-    const localeChanged = previousTranscriptLocale !== locale;
+  const syncHistoryControls = (state: WorkbenchModelState) => {
+    const hideEarlier = state.earlierHistoryBefore === null;
+    const transferFocus = hideEarlier && doc.activeElement === earlierHistory;
+    earlierHistory.hidden = hideEarlier;
+    earlierHistory.ariaDisabled = String(state.loadingEarlierHistory);
     trajectoryTools.hidden = !state.activeSessionId || state.viewMode !== "trajectory";
     if (trajectoryTools.hidden && trajectoryFilter.value) {
       trajectoryFilter.value = "";
       trajectoryQuery = undefined;
     }
+    if (transferFocus) transcript.focus({preventScroll:true});
+  };
+
+  const renderTranscript = (prepended = false, controlsChanged = false) => {
+    const state = controller.store.getSnapshot();
+    const locale = localeStore.getSnapshot();
+    const nearBottom = !prepended && transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 48;
+    const anchor = prepended ? transcript.querySelector<HTMLElement>("[data-entry-id]") : null;
+    const anchorTop = anchor?.getBoundingClientRect().top;
+    const previousHeight = prepended ? transcript.scrollHeight : 0;
+    if (controlsChanged) syncHistoryControls(state);
+    const modeChanged = previousTranscriptMode !== state.viewMode;
+    const localeChanged = previousTranscriptLocale !== locale;
     if (localeChanged) {
+      earlierHistory.textContent = t("history.earlier");
       trajectoryFilter.placeholder = t("trajectory.filter");
       trajectoryFilter.setAttribute("aria-label", trajectoryFilter.placeholder);
     }
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
     const inherited = renderInheritedRows(state.inheritedEntries, state.viewMode, modeChanged, localeChanged, trajectoryQuery);
-    inheritedDivider.hidden = !inherited;
-    if (localeChanged || !inheritedCaption.lastElementChild!.textContent) {
+    const hideDivider = inherited === 0;
+    if (inheritedDivider.hidden !== hideDivider) inheritedDivider.hidden = hideDivider;
+    if (localeChanged) {
       inheritedCaption.lastElementChild!.textContent = t("history.inherited");
       inheritedDivider.setAttribute("aria-label", t("history.inherited"));
     }
@@ -1420,7 +1428,6 @@ export function mountWorkbenchApp(
           ? anchor.getBoundingClientRect().top - anchorTop : transcript.scrollHeight - previousHeight;
       } else if (!trajectoryQuery && nearBottom) transcript.scrollTop = transcript.scrollHeight;
     }
-    if (transferFocus) transcript.focus({ preventScroll: true });
     heroMark.show(empty && !state.activeSessionId && !mainArea.hidden);
   };
   trajectoryFilter.addEventListener("input", () => {
@@ -1752,19 +1759,19 @@ export function mountWorkbenchApp(
     if (next.lastError !== prevModel.lastError) {
       renderErrorBanner();
     }
+    const historyControlsChanged = sessionChanged || next.viewMode !== prevModel.viewMode ||
+      next.loadingEarlierHistory !== prevModel.loadingEarlierHistory || next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
     if (
-      sessionChanged ||
-      next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
+      historyControlsChanged || next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
       next.liveEntries !== prevModel.liveEntries ||
-      next.loadingEarlierHistory !== prevModel.loadingEarlierHistory ||
-      next.earlierHistoryBefore !== prevModel.earlierHistoryBefore ||
-      next.viewMode !== prevModel.viewMode ||
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.activeWorkspace !== prevModel.activeWorkspace
     ) {
-      renderTranscript(!sessionChanged && prevModel.loadingEarlierHistory && (next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries) &&
-        next.earlierHistoryBefore !== prevModel.earlierHistoryBefore);
+      const prepended = !sessionChanged && prevModel.loadingEarlierHistory &&
+        (next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries) &&
+        next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
+      renderTranscript(prepended, historyControlsChanged);
     }
     if (
       sessionChanged ||
@@ -2042,7 +2049,7 @@ export function mountWorkbenchApp(
   renderAttachments();
   showComposerSlots(slots.activeSessionId);
   renderErrorBanner();
-  renderTranscript();
+  renderTranscript(false, true);
   sessionSurfacesView.sync();
   renderInteractions();
   renderRightDock();

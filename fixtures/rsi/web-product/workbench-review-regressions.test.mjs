@@ -2618,6 +2618,10 @@ async function checkStreamingMarkdown(page) {
       return document.querySelector('[data-entry-id="stream-markdown"] .rsi-entry-body');
     }
     const initial = show(prefix);
+    const controls = new MutationObserver(() => {});
+    for (const element of document.querySelectorAll('[data-action="earlier-history"], .rsi-inherited-divider, .rsi-trajectory-filter')) {
+      controls.observe(element, {attributes:true, childList:true, subtree:true, characterData:true});
+    }
     const heading = initial.firstElementChild;
     const copy = initial.querySelector('button');
     copy.focus();
@@ -2663,11 +2667,13 @@ async function checkStreamingMarkdown(page) {
       }
     }
     const fenceStable = {fenceReplacements, copies};
+    const controlMutations = controls.takeRecords().length;
+    controls.disconnect();
     store.setState(state => ({...state, liveEntries:[]}));
-    return {replaced, focused, copied, sameAfterReasoning, mismatch, reset, fenceStable};
+    return {replaced, focused, copied, sameAfterReasoning, mismatch, reset, fenceStable, controlMutations};
   });
   assert.deepEqual(observed,{replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true,
-    fenceStable:{fenceReplacements:0,copies:Array(7).fill(true)}});
+    fenceStable:{fenceReplacements:0,copies:Array(7).fill(true)}, controlMutations:0});
 }
 
 async function checkCodeBlockLayout(page) {

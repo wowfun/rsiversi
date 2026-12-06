@@ -169,7 +169,8 @@ While it is being sent the choices are disabled. A rejected answer leaves the
 feedback editable. A replaced review opens with its own text and controls.
 The conversation opens at its latest fact page. Load earlier messages reads
 the preceding page and preserves the reader's position, selected session
-and live turn. An older tool intent can name a result on the following page.
+and live turn. Streaming a reply leaves the history controls and inherited
+history separator in place. An older tool intent can name a result on the following page.
 Matching a conversation to the workspace selector uses its registered
 identity or its original directory on the same execution target. A working
 directory change affects the displayed path. Equal path strings on different
