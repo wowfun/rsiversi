@@ -1,5 +1,5 @@
 /**
- * Exact TypeScript implementation of RSIversi's `ModelLiveDecoder`, `ModelPrefixDecoder`,
+ * TypeScript implementation of RSIversi's live and settled model prefix decoders,
  * compact binary `LanguageEvent` decoder, and `LiveTurnReconciler`
  * (`crates/rsi-agent/turn-protocol/src/model_live.rs` and `crates/rsi-agent/session-protocol/src/model_attempt.rs`).
  */
@@ -236,9 +236,7 @@ class PrefixAccumulator {
       }
       this.#eventCount += 1;
     }
-    return [...this.#blocks.values()]
-      .sort((a, b) => a.index - b.index)
-      .map(b => ({ ...b }));
+    return [...this.#blocks.values()].sort((a, b) => a.index - b.index);
   }
 
   decodeToExpectedEvents(expectedEvents: number): {
@@ -254,23 +252,35 @@ class PrefixAccumulator {
     }
     return {
       eventCount: this.#eventCount,
-      blocks,
+      blocks: blocks.map(block => ({ ...block })),
       encodedBytes: computeEncodedLengthFromRaw(this.#totalRawBytes),
     };
   }
 }
 
-export class ModelPrefixDecoder {
-  readonly #acc = new PrefixAccumulator();
-
-  appendChunk(b64Chunk: string): void {
-    if (b64Chunk.length > 192 * 1024) throw new Error("Model evidence block exceeds 192 KiB");
-    this.#acc.appendPage(decodeBase64Strict(b64Chunk));
+function appendTranscriptText(message: {text: string; reasoning: string}, blocks: readonly DecodedLiveBlock[]) {
+  for (const block of blocks) {
+    if (block.kind === "text") message.text += block.text;
+    else if (block.kind === "reasoning") message.reasoning += block.text;
   }
+}
 
-  blocks(): DecodedLiveBlock[] {
-    return this.#acc.decodeAvailableBlocks();
+export function decodeSettledAttempt(attempt: unknown): { text: string; reasoning: string } {
+  const message = {text: "", reasoning: ""};
+  const chunks = (attempt as { chunks?: unknown } | null)?.chunks;
+  if (!Array.isArray(chunks) || !chunks.length) return message;
+  const prefix = new PrefixAccumulator();
+  try {
+    for (const chunk of chunks) {
+      if (typeof chunk !== "string") continue;
+      if (chunk.length > 192 * 1024) return message;
+      prefix.appendPage(decodeBase64Strict(chunk));
+    }
+    appendTranscriptText(message, prefix.decodeAvailableBlocks());
+  } catch {
+    // An unreadable durable prefix has no transcript text.
   }
+  return message;
 }
 
 function sameIdentity(
@@ -452,13 +462,8 @@ export class LiveTurnReconciler {
       if (current) current.committedAt = committedAt;
       return;
     }
-    let text = "";
-    let reasoning = "";
-    for (const block of snapshot.blocks) {
-      if (block.kind === "text") text += block.text;
-      else if (block.kind === "reasoning") reasoning += block.text;
-    }
-    const message = {effectId:snapshot.effect_id, turnId:snapshot.turn_id, text, reasoning};
+    const message = {effectId:snapshot.effect_id, turnId:snapshot.turn_id, text:"", reasoning:""};
+    appendTranscriptText(message, snapshot.blocks);
     this.#liveByEffect.set(snapshot.effect_id, {message, committedAt});
   }
 

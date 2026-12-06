@@ -12,7 +12,7 @@ import { publishFileAttachment, type PublishedFileRef } from "../kernel/streamin
 import {
   LiveTurnReconciler,
   ModelLiveDecoder,
-  ModelPrefixDecoder,
+  decodeSettledAttempt,
   type ModelLivePage,
 } from "./model-live.ts";
 import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
@@ -344,34 +344,6 @@ const utf8Encoder = new TextEncoder();
 
 export function computeWorkspaceKey({location, path}: WorkspaceCoordinates): Promise<string> {
   return sha256Hex(utf8Encoder.encode(location.kind === "ssh" ? `ssh\0${location.target}\0${path}` : path));
-}
-
-function decodeSettledAttempt(attempt: unknown): { text: string; reasoning: string } {
-  const chunks = (attempt as { chunks?: unknown })?.chunks;
-  if (!Array.isArray(chunks) || chunks.length === 0) {
-    return { text: "", reasoning: "" };
-  }
-  const decoder = new ModelPrefixDecoder();
-  try {
-    for (let i = 0; i < chunks.length; i += 1) {
-      const chunkStr = chunks[i];
-      if (typeof chunkStr === "string") {
-        decoder.appendChunk(chunkStr);
-      }
-    }
-    const blocks = decoder.blocks();
-    const text = blocks
-      .filter(b => b.kind === "text")
-      .map(b => b.text)
-      .join("");
-    const reasoning = blocks
-      .filter(b => b.kind === "reasoning")
-      .map(b => b.text)
-      .join("");
-    return { text, reasoning };
-  } catch {
-    return { text: "", reasoning: "" };
-  }
 }
 
 function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummary | undefined {

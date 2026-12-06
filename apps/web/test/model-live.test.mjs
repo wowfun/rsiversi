@@ -6,6 +6,7 @@ import {
   RAW_CHUNK_BYTES,
   computeEncodedLengthFromRaw,
   decodeBase64Strict,
+  decodeSettledAttempt,
 } from "../src/models/model-live.ts";
 
 const utf8Encoder = new TextEncoder();
@@ -150,6 +151,23 @@ function buildModelLivePages({
   return pages;
 }
 
+test("settled and live transcripts project mixed blocks in index order", () => {
+  const events = [
+    [4,{type:"text",text:"second"}], [1,{type:"reasoning",text:"why"}],
+    [2,{type:"tool_arguments",arguments:"hidden argument"}], [0,{type:"text",text:"first "}],
+  ].map(([index,delta]) => ({elapsedMs:0,event:{type:"content_delta",index,delta}}));
+  const raw = encodeCompactModelEvents(events);
+  const parts = [raw.subarray(0,3), raw.subarray(3)].map(bytes => Buffer.from(bytes).toString("base64"));
+  const expected = {text:"first second",reasoning:"why"};
+  assert.deepEqual(decodeSettledAttempt({chunks:parts}),expected);
+  assert.deepEqual(decodeSettledAttempt({chunks:[...parts,"invalid"]}),{text:"",reasoning:""});
+  const [page] = buildModelLivePages({session_id:"s",turn_id:"t",effect_id:"e",revision:1,
+    offset:0,status:{state:"streaming"},rawPrefix:raw,eventCount:events.length});
+  const reconciler = new LiveTurnReconciler();
+  reconciler.applyLiveSnapshot(new ModelLiveDecoder().push(...page));
+  assert.deepEqual(reconciler.visibleLiveMessages(),[{effectId:"e",turnId:"t",...expected}]);
+});
+
 test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and reconciles Committed/Abandoned with zero drop or ghosting", () => {
   const decoder = new ModelLiveDecoder();
   const reconciler = new LiveTurnReconciler();
@@ -258,6 +276,8 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
     }
   }
   assert.ok(snap2);
+  assert.equal(snap1.blocks[1].text, "Hello, world! ");
+  assert.equal(snap1.blocks[1].finished, false);
   const expectedFullText = `Hello, world! ${largeDelta}`;
   reconciler.applyLiveSnapshot(snap2);
   assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
