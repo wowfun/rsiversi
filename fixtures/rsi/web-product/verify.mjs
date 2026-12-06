@@ -25,7 +25,7 @@ const assets = process.env.RSI_WEB_ASSETS ?? paired.assets;
 const binary = process.env.RSI_WEB_BINARY ?? paired.binary;
 assert(binary && assets, 'Supply RSI_WEB_BINARY and RSI_WEB_ASSETS from one paired publication');
 const selectedBrowsers = browserNames(process.env.RSI_WEB_BROWSER);
-await writeFile(join(report, 'binary.json'), JSON.stringify({ source: binary, sha256: paired.sha256 }));
+await writeFile(join(report, 'binary.json'), JSON.stringify({ source: binary, sha256: await paired.sha256() }));
 
 await writeFile(join(report, 'pairing.json'), JSON.stringify(await verifyPairing(binary, assets), null, 2));
 await writeFile(

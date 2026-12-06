@@ -21,7 +21,7 @@ assert(report && process.env.RSI_TEST_NODE, 'new report and explicit RSI_TEST_NO
 await mkdir(report, { recursive: false });
 const binary = process.env.RSI_WEB_BINARY ?? paired.binary;
 const assets = process.env.RSI_WEB_ASSETS ?? paired.assets;
-await writeFile(join(report, 'binary.json'), JSON.stringify({ sha256: paired.sha256 }));
+await writeFile(join(report, 'binary.json'), JSON.stringify({ sha256: await paired.sha256() }));
 
 const results = [];
 for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {

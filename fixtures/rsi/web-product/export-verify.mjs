@@ -22,7 +22,7 @@ const assets = process.env.RSI_WEB_ASSETS ?? paired.assets;
 const binary = process.env.RSI_WEB_BINARY ?? paired.binary;
 assert(report && assets && binary, 'explicit isolated inputs required');
 await mkdir(report, { recursive: true });
-await writeFile(join(report, 'binary.json'), JSON.stringify({ sha256: paired.sha256 }));
+await writeFile(join(report, 'binary.json'), JSON.stringify({ sha256: await paired.sha256() }));
 
 for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   if (!browserNames(process.env.RSI_WEB_BROWSER).includes(name)) continue;

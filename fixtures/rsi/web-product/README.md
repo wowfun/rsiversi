@@ -14,7 +14,9 @@ isolated temporary Service Host homes in Chromium.
   readiness. A standalone launcher can be supplied without a receipt. Missing
   entry documents and invalid optional receipts must still fail startup.
   When a launcher includes a receipt, the fixture also checks its family
-  format and the integrity of its declared files.
+  format and the integrity of its declared files. The fixture reads the
+  executable for SHA-256 only when the receipt declares its digest or an
+  evidence report records it. Both consumers share one calculation.
 - **Local Launch & Recovery (`local-launch.mjs`)**:
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
   fragment stripping before `/document/` navigation, `HttpOnly` cookie session reuse,

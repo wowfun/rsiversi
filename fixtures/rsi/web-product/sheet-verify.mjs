@@ -198,7 +198,7 @@ async function exercise(engine, name, locale) {
       assert.match(policy, /sandbox allow-scripts(?:;|$)/);
     }
     await writeFile(join(directory,'result.json'), JSON.stringify({browser:browser.version(), locale,
-      sha256:paired.sha256, parserRequests, startupParserRequests:0, visibleCells, totalCells:2002 * 12,
+      sha256:await paired.sha256(), parserRequests, startupParserRequests:0, visibleCells, totalCells:2002 * 12,
       selection:{visibleCells:cells,detached},
       hiddenDimensions:{xlsx:'A2:C4',xls:'A2:D4'},
       formats:['csv','tsv','xls','xlsx'], policy:policies[0], modelRequestsDuringPreview:0}, null, 2));

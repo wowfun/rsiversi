@@ -5,6 +5,27 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { verifyPairedBundle } from './paired-bundle.mjs';
+
+test('explicit fixture reads executable content only for a receipt or evidence', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'rsi-fixture-digest-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = 'fixture-executable';
+  const binary = join(root, name);
+  const selected = {binary, assets:root, name};
+  for (const receipt of [null, {format:2, kind:'web', artifacts:{}}]) {
+    if (receipt) await writeFile(join(root, 'receipt.json'), JSON.stringify(receipt));
+    const paired = await verifyPairedBundle(selected);
+    await writeFile(binary, 'evidence');
+    const first = paired.sha256();
+    assert.equal(paired.sha256(), first);
+    assert.equal(await first, createHash('sha256').update('evidence').digest('hex'));
+    await rm(binary);
+    assert.equal(await paired.sha256(), await first);
+  }
+  await writeFile(join(root, 'receipt.json'), '');
+  await assert.rejects(verifyPairedBundle(selected), SyntaxError);
+});
 
 test('paired fixture reader accepts only the publisher identifier grammar', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rsi-publication-record-'));
@@ -31,7 +52,7 @@ test('paired fixture reader accepts only the publisher identifier grammar', asyn
     await selectPairedBundle(overrides);
     const conflicting=join(root,'another-bundle');await mkdir(join(conflicting,'assets'),{recursive:true});await writeFile(join(conflicting,name),binary);
     await assert.rejects(selectPairedBundle({...overrides,RSI_PAIRED_BUNDLE:conflicting}),/Conflicting/);
-    assert.equal((await verify()).sha256, createHash('sha256').update(binary).digest('hex'));
+    assert.equal(await (await verify()).sha256(), createHash('sha256').update(binary).digest('hex'));
     await writeFile(join(bundle, name), 'tampered');
     await assert.rejects(verify(), /binary digest differs/);
     await writeFile(join(bundle, name), binary);
