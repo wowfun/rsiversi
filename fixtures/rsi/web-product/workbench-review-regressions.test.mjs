@@ -722,8 +722,10 @@ window.__E2E__ = {
       const visible = () => [...group.querySelectorAll('[data-session-id]')].map(button => button.dataset.sessionId);
       const firstPage = visible();
       const more = group.querySelector('[data-action="more-in-workspace"]');
+      const firstRows = Array.from(group.querySelectorAll('[data-session-id]'));
       more?.click();
       const secondPage = visible();
+      const retainedRows = firstRows.filter(row => group.contains(row)).length;
       const pageFocus = document.activeElement?.dataset.sessionId;
       const row = group.querySelector('[data-session-id="directory-2999"]');
       row.focus();
@@ -738,8 +740,12 @@ window.__E2E__ = {
         sameFocus:document.activeElement === row, sameScroll:directory.scrollTop === before,
         online:document.querySelector('.rsi-status-dot').classList.contains('is-online')};
       observer.disconnect();
+      for (let start = 10; start < 50; start += 5) more.click();
+      const throughAttention = visible();
+      const attentionKept = group.contains(firstRows.find(button => button.dataset.sessionId === 'directory-49'));
       controller.store.setState(() => previous);
-      return {...result, expectedOnline:!previous.connected, firstPage, secondPage, pageFocus};
+      return {...result, expectedOnline:!previous.connected, firstPage, secondPage, pageFocus, retainedRows,
+        throughAttention, attentionKept};
     });
     console.info('workspace reconnect', JSON.stringify({rows:reconnect.rows, mutations:reconnect.mutations,
       elapsed:reconnect.elapsed, sameFocus:reconnect.sameFocus, sameScroll:reconnect.sameScroll}));
@@ -749,6 +755,9 @@ window.__E2E__ = {
     const important = [49,2998,2999];
     const rowIds = indices => indices.map(index => 'directory-'+index);
     assert.equal(reconnect.firstPage.length, 8);
+    assert.equal(reconnect.retainedRows, reconnect.firstPage.length);
+    assert(reconnect.attentionKept);
+    assert.deepEqual(reconnect.throughAttention, rowIds([...Array.from({length:50}, (_, i) => i),2998,2999]));
     assert.deepEqual(reconnect.firstPage, rowIds([0,1,2,3,4,...important]));
     assert.deepEqual(reconnect.secondPage, rowIds([0,1,2,3,4,5,6,7,8,9,...important]));
     assert.equal(reconnect.pageFocus, 'directory-5');

@@ -239,7 +239,9 @@ rows in their tooltip and accessible description.
 Connection changes update the status indicator in place and preserve focus
 and scroll in the workspace list. Opening a conversation reveals its row. Pins remain available after a reload
 and unregistered conversations remain accessible in their own group. Folding
-and paging a group are local to the open document.
+and paging a group are local to the open document. Showing more titles retains
+the existing rows and their actions, inserts newly exposed sessions in directory
+order and moves keyboard focus to the first newly exposed title.
 
 Search conversations opens from the sidebar or its keyboard shortcut.
 An empty search shows the loaded directory in order. Typing filters recent
