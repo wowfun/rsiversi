@@ -62,7 +62,10 @@ paths, traversal above its root, ambiguous separators and missing documents fail
 before composition. Bundle loading uses the same ordered compiler, Rhai engine,
 patch rules and rebuild budgets as native files. The complete retained bundle
 also obeys document, source-count and aggregate-byte limits, including unused
-documents. Native file opening and watching are excluded from browser builds.
+documents. Admission validates UTF-8 and document identities once. A compiler
+with tighter limits checks the retained sizes before executing the selected
+root. Reading a bundle document borrows the admitted text. Native file opening
+and watching are excluded from browser builds.
 
 Filesystem environments freeze absolute config, data, state, cache and tmp roots.
 Rhai exposes all five under `paths`; each participates in the source digest.

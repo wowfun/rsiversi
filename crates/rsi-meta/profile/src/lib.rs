@@ -13,6 +13,7 @@ use rsi_meta::{ConfigValue, InstanceId, PluginId};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,8 @@ pub use bundle::ProfileBundle;
 mod native_source;
 #[cfg(not(target_family = "wasm"))]
 use native_source::{SourceStamp, read_profile_source, read_profile_source_with_stamp};
+#[cfg(target_family = "wasm")]
+type SourceStamp = ();
 
 pub use control::{
     ProfileAttempt, ProfileAttemptOrigin, ProfileAttemptOutcome, ProfileBootstrap, ProfileControl,
@@ -820,7 +823,7 @@ impl ProfileCompiler {
         state.origins = origins;
         state.root_source = root_source;
         if let ProgramRoot::Bundle(bundle) = &program.root {
-            bundle.validate(&self.limits)?;
+            bundle.check_limits(&self.limits)?;
             state.bundle = Some(bundle);
         }
         for fragment in &program.linked {
@@ -1271,59 +1274,55 @@ impl<'a> CompileState<'a> {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    fn load_source(&self, requested: &Path) -> Result<(PathBuf, Arc<[u8]>, Option<SourceStamp>)> {
-        let (canonical, bytes, stamp): (PathBuf, Arc<[u8]>, Option<SourceStamp>) =
-            if let Some(bundle) = self.bundle {
-                let (c, b) = bundle.read(requested)?;
-                (c, b, None)
-            } else {
-                let (canonical, bytes, stamp) = read_profile_source_with_stamp(
-                    requested,
-                    self.compiler.limits.maximum_document_bytes,
-                )
-                .map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::InvalidData {
-                        ProfileError::CapacityExceeded {
-                            resource: "document bytes",
-                            maximum: self.compiler.limits.maximum_document_bytes,
-                        }
-                    } else {
-                        ProfileError::Source {
-                            message: bound_message(
-                                format!("cannot read required source: {error}"),
-                                self.compiler.limits.maximum_identifier_bytes,
-                            ),
-                        }
-                    }
-                })?;
-                (canonical, bytes.into(), Some(stamp))
-            };
-        // Only the root is substituted; recursive includes retain their real
-        // sources and still hit cycle detection against this canonical path.
-        if self.include_stack.is_empty()
-            && let Some(root_override) = self.root_source
-        {
-            return Ok((canonical, Arc::from(root_override), None));
+    fn load_source(
+        &self,
+        requested: &Path,
+    ) -> Result<(PathBuf, Cow<'a, str>, Option<SourceStamp>)> {
+        if let Some(bundle) = self.bundle {
+            return Ok((
+                requested.to_owned(),
+                Cow::Borrowed(bundle.read(requested)?),
+                None,
+            ));
         }
-        Ok((canonical, bytes, stamp))
-    }
+        #[cfg(target_family = "wasm")]
+        return Err(ProfileError::Source {
+            message: "native Profile sources are unavailable".into(),
+        });
 
-    #[cfg(target_family = "wasm")]
-    fn load_source(&self, requested: &Path) -> Result<(PathBuf, Arc<[u8]>, Option<()>)> {
-        let (canonical, bytes): (PathBuf, Arc<[u8]>) = if let Some(bundle) = self.bundle {
-            bundle.read(requested)?
-        } else {
-            return Err(ProfileError::Source {
-                message: "native Profile sources are unavailable".into(),
-            });
-        };
-        let bytes = if self.include_stack.is_empty() {
-            self.root_source.map_or(bytes, Arc::from)
-        } else {
-            bytes
-        };
-        Ok((canonical, bytes, None))
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let (canonical, bytes, stamp) = read_profile_source_with_stamp(
+                requested,
+                self.compiler.limits.maximum_document_bytes,
+            )
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::InvalidData {
+                    ProfileError::CapacityExceeded {
+                        resource: "document bytes",
+                        maximum: self.compiler.limits.maximum_document_bytes,
+                    }
+                } else {
+                    ProfileError::Source {
+                        message: bound_message(
+                            format!("cannot read required source: {error}"),
+                            self.compiler.limits.maximum_identifier_bytes,
+                        ),
+                    }
+                }
+            })?;
+            let invalid_utf8 = || ProfileError::Source {
+                message: "required source is not UTF-8".into(),
+            };
+            if self.include_stack.is_empty()
+                && let Some(edit) = self.root_source
+            {
+                let text = std::str::from_utf8(edit).map_err(|_| invalid_utf8())?;
+                return Ok((canonical, Cow::Borrowed(text), None));
+            }
+            let text = String::from_utf8(bytes).map_err(|_| invalid_utf8())?;
+            Ok((canonical, Cow::Owned(text), Some(stamp)))
+        }
     }
 
     fn enter_layer(&mut self, layer: impl FnOnce() -> ProfileLayer) {
@@ -1340,7 +1339,8 @@ impl<'a> CompileState<'a> {
                 maximum: self.compiler.limits.maximum_include_depth,
             });
         }
-        let (canonical, bytes, stamp) = self.load_source(requested)?;
+        let (canonical, source, stamp) = self.load_source(requested)?;
+        let bytes = source.as_bytes();
         if self.include_stack.contains(&canonical) {
             return Err(ProfileError::IncludeCycle { path: canonical });
         }
@@ -1372,12 +1372,10 @@ impl<'a> CompileState<'a> {
                 maximum: self.compiler.limits.maximum_source_bytes,
             });
         }
-        let source = std::str::from_utf8(&bytes).map_err(|_| ProfileError::Source {
-            message: "required source is not UTF-8".to_owned(),
-        })?;
-        let document = toml::from_str::<RawDocument>(source).map_err(|_| ProfileError::Source {
-            message: "invalid Profile TOML document".to_owned(),
-        })?;
+        let document =
+            toml::from_str::<RawDocument>(&source).map_err(|_| ProfileError::Source {
+                message: "invalid Profile TOML document".to_owned(),
+            })?;
         if document.format != PROFILE_FORMAT {
             return Err(ProfileError::UnsupportedFormat {
                 format: document.format,
@@ -1388,11 +1386,11 @@ impl<'a> CompileState<'a> {
             b"source-path",
             canonical.as_os_str().as_encoded_bytes(),
         );
-        digest_component(&mut self.digest, b"source-bytes", &bytes);
+        digest_component(&mut self.digest, b"source-bytes", bytes);
         if self.bundle.is_none() {
             self.source_paths
                 .insert(requested.to_owned(), canonical.clone());
-            let fingerprint: [u8; 32] = Sha256::digest(&bytes).into();
+            let fingerprint: [u8; 32] = Sha256::digest(bytes).into();
             if let Some(previous) = self
                 .source_fingerprints
                 .insert(canonical.clone(), fingerprint)

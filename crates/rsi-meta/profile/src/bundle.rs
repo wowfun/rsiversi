@@ -7,7 +7,15 @@ use std::sync::Arc;
 #[derive(Clone, PartialEq)]
 pub struct ProfileBundle {
     root: String,
-    documents: Arc<BTreeMap<String, Arc<[u8]>>>,
+    sources: Arc<BundleSources>,
+}
+
+#[derive(Default, PartialEq)]
+struct BundleSources {
+    documents: BTreeMap<String, Box<str>>,
+    total_bytes: usize,
+    longest_document: usize,
+    longest_id: usize,
 }
 
 impl std::fmt::Debug for ProfileBundle {
@@ -15,7 +23,7 @@ impl std::fmt::Debug for ProfileBundle {
         formatter
             .debug_struct("ProfileBundle")
             .field("root", &self.root)
-            .field("documents", &self.documents.keys())
+            .field("documents", &self.sources.documents.keys())
             .finish_non_exhaustive()
     }
 }
@@ -27,22 +35,44 @@ impl ProfileBundle {
         documents: BTreeMap<String, Vec<u8>>,
         limits: &ProfileLimits,
     ) -> Result<Self> {
-        let root = root.into();
-        validate_documents(
-            &root,
-            documents
-                .iter()
-                .map(|(id, bytes)| (id.as_str(), bytes.as_slice())),
-            limits,
+        limits.validate()?;
+        check_size(
+            "bundle sources",
+            documents.len(),
+            limits.maximum_source_files,
         )?;
+        let mut sources = BundleSources::default();
+        for (id, bytes) in documents {
+            if id.is_empty()
+                || id.len() > limits.maximum_identifier_bytes
+                || id.contains(['\\', ':'])
+                || id.chars().any(char::is_control)
+                || id.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                return Err(invalid_path());
+            }
+            if bytes.len() > limits.maximum_source_bytes - sources.total_bytes {
+                return Err(ProfileError::CapacityExceeded {
+                    resource: "bundle bytes",
+                    maximum: limits.maximum_source_bytes,
+                });
+            }
+            check_size("document bytes", bytes.len(), limits.maximum_document_bytes)?;
+            sources.total_bytes += bytes.len();
+            sources.longest_document = sources.longest_document.max(bytes.len());
+            sources.longest_id = sources.longest_id.max(id.len());
+            let text = String::from_utf8(bytes).map_err(|_| ProfileError::Source {
+                message: "bundle source is not UTF-8".into(),
+            })?;
+            sources.documents.insert(id, text.into_boxed_str());
+        }
+        let root = root.into();
+        if !sources.documents.contains_key(&root) {
+            return Err(missing_root());
+        }
         Ok(Self {
             root,
-            documents: Arc::new(
-                documents
-                    .into_iter()
-                    .map(|(id, bytes)| (id, bytes.into()))
-                    .collect(),
-            ),
+            sources: Arc::new(sources),
         })
     }
 
@@ -53,39 +83,56 @@ impl ProfileBundle {
 
     /// Original UTF-8 source of the selected member.
     pub fn root_document(&self) -> &str {
-        std::str::from_utf8(&self.documents[&self.root])
-            .expect("bundle documents contain validated UTF-8")
+        &self.sources.documents[&self.root]
     }
 
     /// Selects a member as the root while sharing all immutable source bytes.
     pub fn with_root(&self, root: String) -> Result<Self> {
-        if !self.documents.contains_key(&root) {
-            return Err(ProfileError::Source {
-                message: "bundle root is absent".into(),
-            });
+        if !self.sources.documents.contains_key(&root) {
+            return Err(missing_root());
         }
         Ok(Self {
             root,
-            documents: self.documents.clone(),
+            sources: self.sources.clone(),
         })
     }
 
-    pub(super) fn validate(&self, limits: &ProfileLimits) -> Result<()> {
-        validate_documents(
-            &self.root,
-            self.documents
-                .iter()
-                .map(|(id, bytes)| (id.as_str(), bytes.as_ref())),
-            limits,
+    pub(super) fn check_limits(&self, limits: &ProfileLimits) -> Result<()> {
+        if self.sources.longest_id > limits.maximum_identifier_bytes {
+            return Err(invalid_path());
+        }
+        check_size(
+            "bundle sources",
+            self.sources.documents.len(),
+            limits.maximum_source_files,
+        )?;
+        check_size(
+            "bundle bytes",
+            self.sources.total_bytes,
+            limits.maximum_source_bytes,
+        )?;
+        check_size(
+            "document bytes",
+            self.sources.longest_document,
+            limits.maximum_document_bytes,
         )
     }
 
-    pub(super) fn read(&self, requested: &Path) -> Result<(PathBuf, Arc<[u8]>)> {
+    pub(super) fn read(&self, requested: &Path) -> Result<&str> {
         let id = requested.to_str().ok_or_else(invalid_path)?;
-        let bytes = self.documents.get(id).ok_or_else(|| ProfileError::Source {
-            message: "required bundle document is absent".into(),
-        })?;
-        Ok((PathBuf::from(id), bytes.clone()))
+        self.sources
+            .documents
+            .get(id)
+            .map(AsRef::as_ref)
+            .ok_or_else(|| ProfileError::Source {
+                message: "required bundle document is absent".into(),
+            })
+    }
+}
+
+fn missing_root() -> ProfileError {
+    ProfileError::Source {
+        message: "bundle root is absent".into(),
     }
 }
 
@@ -95,52 +142,9 @@ fn invalid_path() -> ProfileError {
     }
 }
 
-fn validate_documents<'a>(
-    root: &str,
-    documents: impl Iterator<Item = (&'a str, &'a [u8])>,
-    limits: &ProfileLimits,
-) -> Result<()> {
-    limits.validate()?;
-    let mut count = 0_usize;
-    let mut total = 0_usize;
-    let mut found_root = false;
-    for (id, bytes) in documents {
-        if id.is_empty()
-            || id.len() > limits.maximum_identifier_bytes
-            || id.contains(['\\', ':'])
-            || id.chars().any(char::is_control)
-            || id.split('/').any(|part| matches!(part, "" | "." | ".."))
-        {
-            return Err(invalid_path());
-        }
-        count = count.checked_add(1).ok_or(ProfileError::CapacityExceeded {
-            resource: "bundle sources",
-            maximum: limits.maximum_source_files,
-        })?;
-        total = total
-            .checked_add(bytes.len())
-            .ok_or(ProfileError::CapacityExceeded {
-                resource: "bundle bytes",
-                maximum: limits.maximum_source_bytes,
-            })?;
-        for (actual, maximum, resource) in [
-            (count, limits.maximum_source_files, "bundle sources"),
-            (total, limits.maximum_source_bytes, "bundle bytes"),
-            (bytes.len(), limits.maximum_document_bytes, "document bytes"),
-        ] {
-            if actual > maximum {
-                return Err(ProfileError::CapacityExceeded { resource, maximum });
-            }
-        }
-        std::str::from_utf8(bytes).map_err(|_| ProfileError::Source {
-            message: "bundle source is not UTF-8".into(),
-        })?;
-        found_root |= id == root;
-    }
-    if !found_root {
-        return Err(ProfileError::Source {
-            message: "bundle root is absent".into(),
-        });
+fn check_size(resource: &'static str, size: usize, maximum: usize) -> Result<()> {
+    if size > maximum {
+        return Err(ProfileError::CapacityExceeded { resource, maximum });
     }
     Ok(())
 }

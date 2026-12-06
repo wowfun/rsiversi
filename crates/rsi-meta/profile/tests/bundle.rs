@@ -84,22 +84,75 @@ fn bundle_rejects_missing_sources_cycles_and_escape_before_composition() {
 }
 
 #[test]
-fn unused_bundle_documents_are_bounded_before_retention() {
+fn unused_bundle_documents_must_be_bounded_utf8() {
     let limits = ProfileLimits {
         maximum_document_bytes: 16,
         ..ProfileLimits::default()
     };
-    assert!(
-        ProfileBundle::new(
-            "root.toml",
-            BTreeMap::from([
-                ("root.toml".into(), b"format = 1".to_vec()),
-                ("unused.toml".into(), vec![b' '; 17]),
-            ]),
-            &limits
+    for invalid in [vec![b' '; 17], vec![0xff]] {
+        assert!(
+            ProfileBundle::new(
+                "root.toml",
+                BTreeMap::from([
+                    ("root.toml".into(), b"format = 1".to_vec()),
+                    ("unused.toml".into(), invalid),
+                ]),
+                &limits
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn a_stricter_compiler_accounts_for_unused_immutable_sources() {
+    let original = ProfileLimits::default();
+    let bundle = ProfileBundle::new(
+        "root",
+        BTreeMap::from([
+            ("root".into(), b"format=1".to_vec()),
+            ("unused-document".into(), vec![b' '; 48]),
+        ]),
+        &original,
+    )
+    .unwrap();
+    let program = ProfileProgram::from_bundle(bundle);
+    let compile = |limits| {
+        ProfileCompiler::new(
+            ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+            limits,
         )
-        .is_err()
-    );
+        .compile(&program)
+    };
+    for limits in [
+        ProfileLimits {
+            maximum_source_files: 1,
+            ..original.clone()
+        },
+        ProfileLimits {
+            maximum_document_bytes: 47,
+            ..original.clone()
+        },
+        ProfileLimits {
+            maximum_source_bytes: 55,
+            maximum_document_bytes: 48,
+            ..original.clone()
+        },
+        ProfileLimits {
+            maximum_identifier_bytes: 14,
+            ..original.clone()
+        },
+    ] {
+        assert!(compile(limits).is_err());
+    }
+    let exact = ProfileLimits {
+        maximum_source_files: 2,
+        maximum_document_bytes: 48,
+        maximum_source_bytes: 56,
+        maximum_identifier_bytes: 15,
+        ..original
+    };
+    assert!(compile(exact).is_ok());
 }
 
 #[test]
