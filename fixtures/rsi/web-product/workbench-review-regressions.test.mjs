@@ -2351,6 +2351,15 @@ async function checkSettingsSections(page, name) {
   await opener.click();
   const dialog = page.getByRole('dialog');
   const general = dialog.getByRole('tab').first();
+  const viewport = page.viewportSize();
+  for (const [width, rows] of [[390, 3], [640, 1]]) {
+    await page.setViewportSize({width, height:viewport.height});
+    const positions = await dialog.locator('.rsi-theme-choices label').evaluateAll(labels =>
+      labels.map(el => el.getBoundingClientRect().top));
+    assert.equal(positions.length, 3);
+    assert.equal(new Set(positions).size, rows, `appearance rows at ${width}px`);
+  }
+  await page.setViewportSize(viewport);
   const interaction = dialog.locator('[data-slot="settings.general.group.interaction.item"]');
   assert.equal(await interaction.locator('#rsi-edit-shortcuts').count(), 1);
   await page.evaluate(() => {

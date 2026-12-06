@@ -76,6 +76,7 @@ function languageRow(host: HTMLElement) {
 }
 
 function appearanceRow(host: HTMLElement) {
+  host.className = "rsi-appearance-row";
   const doc = host.ownerDocument;
   const themes = doc.createElement("fieldset");
   const legend = doc.createElement("legend");

@@ -458,6 +458,8 @@ preview. The editor rereads the source after a partial or uncertain save.
 Returning to the conversation preserves
 its draft and open inspector. The sidebar Settings action and keyboard shortcut
 open General with the local language, appearance, font size and shortcut preferences.
+The three appearance options share a row when their group is at least 360 CSS
+pixels wide and stack vertically in narrower groups.
 Conversation text uses 10–22 px (default 14). An adjacent disclosure exposes
 inline code, code blocks, diffs and tool output at 10–16 px (default 11), and
 terminal output at 10–20 px (default 13).
