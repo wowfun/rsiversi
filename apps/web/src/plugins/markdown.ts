@@ -30,7 +30,7 @@ export function renderedMarkdownPrefix(container: Element, limit: number): strin
   let previousBlock: Element | null = null;
   let text = "";
   for (let node = walker.nextNode(); node && text.length < limit; node = walker.nextNode()) {
-    const block = node.parentElement?.closest("p, li, pre, h2, h3, h4, h5");
+    const block = node.parentElement?.closest("p, li, th, td, pre, h2, h3, h4, h5");
     if (!block) continue;
     if (previousBlock && previousBlock !== block) text += " ";
     text += (node as Text).substringData(0, limit - text.length);
@@ -97,6 +97,64 @@ interface MarkdownTail {
   offset: number;
   after: ChildNode | null;
   fence?: OpenFence;
+  headerStart?: number;
+  table?: OpenTable;
+}
+
+interface OpenTable {
+  body: HTMLTableSectionElement;
+  align: string[];
+  partialRow?: HTMLTableRowElement;
+}
+
+function tableCells(line: string, columns = Infinity): string[] {
+  const source = line.trim();
+  const cells: string[] = [];
+  let start = source.startsWith("|") ? 1 : 0;
+  for (let i = start; i < source.length; i++) {
+    if (source[i] === "\\") i++;
+    else if (source[i] === "|") {
+      cells.push(source.slice(start, i).trim().replaceAll("\\|", "|"));
+      if (cells.length === columns) return cells;
+      start = i + 1;
+    }
+  }
+  if (start < source.length || !cells.length) cells.push(source.slice(start).trim().replaceAll("\\|", "|"));
+  return cells;
+}
+
+function tableRow(section: HTMLTableSectionElement, tag: "th" | "td", cells: string[], align: string[]) {
+  const doc = section.ownerDocument;
+  const row = section.insertRow();
+  for (let i = 0; i < align.length; i++) {
+    const cell = doc.createElement(tag);
+    if (tag === "th") cell.scope = "col";
+    if (align[i]) cell.className = "rsi-md-align-" + align[i];
+    const text = cells[i];
+    if (text) appendInlineTokens(cell, text, doc);
+    row.append(cell);
+  }
+  return row;
+}
+
+function openTable(header: Element, source: string, delimiter: string): OpenTable | undefined {
+  const markers = tableCells(delimiter);
+  if (!markers.every(cell => /^:?-+:?$/.test(cell))) return;
+  const cells = tableCells(source);
+  if (cells.length !== markers.length) return;
+  const align = markers.map(cell => {
+    if (cell.startsWith(":")) return cell.endsWith(":") ? "center" : "left";
+    return cell.endsWith(":") ? "right" : "";
+  });
+  const doc = header.ownerDocument;
+  const wrapper = doc.createElement("div");
+  wrapper.className = "rsi-md-table";
+  if (cells.length >= 4) wrapper.tabIndex = 0;
+  const table = doc.createElement("table");
+  tableRow(table.createTHead(), "th", cells, align);
+  wrapper.append(table);
+  header.replaceWith(wrapper);
+  return { body: table.createTBody(), align };
 }
 
 function openFence(
@@ -159,6 +217,8 @@ export function streamMarkdown(container: HTMLElement, onCopyCode: (code: string
       tail.offset = 0;
       tail.after = null;
       tail.fence = undefined;
+      tail.table = undefined;
+      tail.headerStart = undefined;
     }
     previous = markdown;
     if (tail.after) {
@@ -183,6 +243,9 @@ function appendMarkdown(
     tail.fence = undefined;
   }
   let currentList: HTMLUListElement | null = null;
+  let headerStart = tail?.headerStart;
+  let table = tail?.table;
+  table?.partialRow?.remove();
 
   const flushList = () => {
     if (currentList) {
@@ -195,11 +258,44 @@ function appendMarkdown(
     if (tail && !currentList) {
       tail.offset = start;
       tail.after = container.lastChild;
+      tail.headerStart = headerStart;
+      tail.table = table;
     }
+    const lineStart = start;
     const lf = markdown.indexOf("\n", start);
     const end = lf < 0 ? markdown.length : lf;
     const line = markdown.slice(start, lf > start && markdown[lf - 1] === "\r" ? lf - 1 : end);
     start = end + 1;
+    if (table) {
+      const content = line.trim();
+      if (!content && lf < 0) break;
+      if (content && !/^ {0,3}(?:```|~~~|#{1,6}(?:\s|$)|>|(?:[-*+]|1[.)])\s|(?:-\s*){3,}$|(?:\*\s*){3,}$|(?:_\s*){3,}$)/.test(line)) {
+        const row = tableRow(table.body, "td", tableCells(line, table.align.length), table.align);
+        table.partialRow = lf < 0 && tail ? row : undefined;
+        continue;
+      }
+      table = undefined;
+      if (tail && lf >= 0) tail.table = undefined;
+    }
+    if (headerStart !== undefined && /^[ \t]*[|:-][|:\- \t\r]*$/.test(line)) {
+      const source = markdown.slice(headerStart, lineStart);
+      if (line.includes("|") || line.includes(":") || source.includes("|")) {
+        const header = container.lastElementChild!;
+        const before = header.previousSibling;
+        table = openTable(header, source, line);
+        if (table) {
+          if (tail && lf < 0) {
+            // A partial delimiter can acquire another column and invalidate this table.
+            tail.offset = headerStart;
+            tail.after = before;
+            tail.headerStart = undefined;
+          }
+          headerStart = undefined;
+          continue;
+        }
+      }
+    }
+    headerStart = undefined;
     if (line.startsWith("```")) {
       flushList();
       if (lf < 0) break;
@@ -245,6 +341,7 @@ function appendMarkdown(
     const p = doc.createElement("p");
     appendInlineTokens(p, line, doc);
     container.appendChild(p);
+    headerStart = lineStart;
   }
 
   flushList();

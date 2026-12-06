@@ -2695,7 +2695,7 @@ https://operator:${password}@example.invalid  `;
 
 async function checkStreamingMarkdown(page) {
   const observed = await page.evaluate(async () => {
-    const {renderSafeMarkdown} = await import('/document/assets/plugins/markdown.js');
+    const {renderSafeMarkdown, renderedMarkdownPrefix} = await import('/document/assets/plugins/markdown.js');
     const store = window.__E2E__.controller.store;
     const prefix = '# Heading\r\n\n```js\r\nanswer()\r\n```\r\n';
     function show(text, reasoning = '') {
@@ -2754,13 +2754,51 @@ async function checkStreamingMarkdown(page) {
       }
     }
     const fenceStable = {fenceReplacements, copies};
+    const header = 'Name | State | Left | Right\r\n:--- | :--: | --- | ---:\r\n';
+    const firstRow = '[One](https://example.invalid/) | **ready** | `a\\|b` | 12\r\n';
+    let tableSource = '';
+    let firstLink;
+    let newLinks = 0;
+    for (const char of header + firstRow + '| Two |\\| |\r\nThree | done | A | B | extra\n') {
+      tableSource += char;
+      const live = show(tableSource);
+      renderSafeMarkdown(fresh, tableSource, () => {});
+      if (fresh.innerHTML !== live.innerHTML) mismatch ??= tableSource;
+      if (tableSource === header + firstRow) {
+        firstLink = live.querySelector('td a');
+        firstLink?.focus();
+      } else if (firstLink && (firstLink !== live.querySelector('td a') || firstLink !== document.activeElement)) newLinks++;
+    }
+    const table = show(tableSource).querySelector('table');
+    const tableResult = table && {
+      heads: [...table.querySelectorAll('th')].map(th => [th.scope, getComputedStyle(th).textAlign]),
+      rows: [...table.tBodies[0].rows].map(row => [...row.cells].map(cell => cell.textContent)),
+      preview: renderedMarkdownPrefix(table, 25), wideFocusable: table.parentElement.tabIndex === 0,
+      focused: firstLink === document.activeElement, newLinks,
+    };
+    const ended = show(tableSource + '# Next').lastElementChild?.textContent;
+    const invalid = !show('One | Two\n--- | --- | ---\nA | B').querySelector('table');
+    for (const source of ['First\n| :- |\nonly\n\nNext', 'A | B\n-|:-:\n1\n> quoted',
+      'A | B\n-|-\n#literal | B\n---\n', '- item\nFirst | Second\n-|:-\nA | B']) {
+      for (let i = 1; i <= source.length; i++) {
+        const prefix = source.slice(0, i);
+        renderSafeMarkdown(fresh, prefix, () => {});
+        if (show(prefix).innerHTML !== fresh.innerHTML) mismatch ??= prefix;
+      }
+    }
+    const quoted = show('A | B\n-|-\nx | y\n> quote');
+    const endsAtQuote = quoted.querySelectorAll('tbody tr').length === 1 && quoted.lastElementChild.textContent === '> quote';
     const controlMutations = controls.takeRecords().length;
     controls.disconnect();
     store.setState(state => ({...state, liveEntries:[]}));
-    return {replaced, focused, copied, sameAfterReasoning, mismatch, reset, fenceStable, controlMutations};
+    return {replaced, focused, copied, sameAfterReasoning, mismatch, reset, fenceStable, tableResult, ended, invalid, endsAtQuote, controlMutations};
   });
   assert.deepEqual(observed,{replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true,
-    fenceStable:{fenceReplacements:0,copies:Array(7).fill(true)}, controlMutations:0});
+    fenceStable:{fenceReplacements:0,copies:Array(7).fill(true)}, tableResult:{
+      heads:[['col','left'],['col','center'],['col','start'],['col','right']],
+      rows:[['One','ready','a|b','12'],['Two','|','',''],['Three','done','A','B']],
+      preview:'Name State Left Right One',wideFocusable:true,focused:true,newLinks:0,
+    }, ended:'Next',invalid:true,endsAtQuote:true,controlMutations:0});
 }
 
 async function checkCodeBlockLayout(page) {

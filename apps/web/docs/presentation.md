@@ -31,6 +31,10 @@ Fenced code groups its language label and copy button in a header above the
 snippet. Once the opening line ends, the source and Copy control stay mounted
 as the code arrives and when the fence closes. Copy uses the code displayed at
 activation. Long labels and source lines fit the transcript on a phone.
+Pipe tables use column headers and delimiter alignment. Rows accept the same
+inline content as paragraphs. While a reply grows, completed rows and their
+links stay mounted. Tables with four or more columns scroll horizontally
+inside the message and can be reached by keyboard.
 
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
 as a rail. Below 768 pixels it opens over the conversation as a drawer.
