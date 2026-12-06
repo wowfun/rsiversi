@@ -7,7 +7,7 @@ import {
   mountSandboxEsmSurface,
 } from "../kernel/plugin-sandbox-host.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
-import { themeStore } from "../kernel/theme.ts";
+import { resolveEffectiveTheme } from "../kernel/theme.ts";
 import type {
   HistoricalSurfaceSummary,
   LoadedWorkspacePluginWire,
@@ -22,16 +22,6 @@ import type {
 const MAXIMUM_INTERPOLATED_ACTION_CHARS = 65_536;
 export const SESSION_SURFACE_PLUGIN_ID = "session-surface";
 export const WORKSPACE_SURFACE_PLUGIN_ID = "workspace-plugin";
-
-export function resolveEffectiveTheme(): "light" | "dark" {
-  const pref = themeStore.getSnapshot().preference;
-  if (pref === "dark") return "dark";
-  if (pref === "light") return "light";
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
-  return "light";
-}
 
 export interface SurfaceActionDeps {
   controller: WorkbenchController;

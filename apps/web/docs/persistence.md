@@ -5,8 +5,10 @@ for theme and locale, one origin-private file for custom shortcuts), creates zer
 journals (`0 B` IndexedDB storage), and never retains API credentials or full
 exported Session transcripts in client state.
 
-Changing the theme preference writes it once. Applying the current theme,
-including a system appearance change, only updates the document.
+The appearance record stores explicit color and font-size overrides. Restoring
+the last default removes the record. Loading preferences and following a system
+color change only update the document. Existing records with explicit sizes
+retain their in-range integer values.
 
 The origin-private file `rsi-shortcuts.json` maps changed command IDs to key
 combinations. An empty string leaves a command unassigned and accessible from

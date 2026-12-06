@@ -800,7 +800,7 @@ window.__E2E__ = {
     await page.setViewportSize({ width: 390, height: 844 });
 
     const writes = await page.evaluate(async () => {
-      const { bindSystemThemeListener, setThemePreference } = await import('/document/assets/kernel/theme.js');
+      const { bindSystemThemeListener, setThemePreference, setFontSize } = await import('/document/assets/kernel/theme.js');
       const stop = bindSystemThemeListener();
       let writes = 0;
       const original = Storage.prototype.setItem;
@@ -811,14 +811,27 @@ window.__E2E__ = {
       try {
         setThemePreference('dark');
         setThemePreference('dark');
-        return { writes, theme: document.documentElement.dataset.theme };
+        const palette = JSON.parse(localStorage.getItem('rsi.web.theme'));
+        setFontSize('fontSize',20);
+        setFontSize('fontSize',20);
+        setFontSize('codeFontSize',15);
+        setFontSize('terminalFontSize',19);
+        const sample = document.createElement('div');
+        sample.innerHTML = '<div class="rsi-entry-body"><code class="rsi-md-inline-code"></code></div><div class="rsi-md-codeblock"><pre></pre></div><div class="rsi-tool-result"><pre></pre></div><pre class="rsi-terminal-view"></pre>';
+        document.body.append(sample);
+        const pixels = [document.body,...sample.querySelectorAll('.rsi-entry-body,code,pre')].map(el => getComputedStyle(el).fontSize);
+        sample.remove();
+        return {writes, palette, pixels, theme: document.documentElement.dataset.theme};
       } finally {
         Storage.prototype.setItem = original;
+        setFontSize('fontSize',14);
+        setFontSize('codeFontSize',11);
+        setFontSize('terminalFontSize',13);
         setThemePreference('system');
         stop();
       }
     });
-    assert.deepEqual(writes, { writes: 1, theme: 'dark' });
+    assert.deepEqual(writes, {writes:4,palette:{preference:'dark'},pixels:['14px','20px','15px','15px','15px','19px'],theme:'dark'});
 
     const prompt = page.locator('.rsi-composer-input');
     await prompt.fill('Review @cost');

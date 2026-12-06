@@ -78,7 +78,7 @@ try {
   await second.screenshot({path:join(report,'provider-model-editor-390.png')});
   assert(await second.locator('.rsi-settings-panel').evaluate(el => el.scrollWidth <= el.clientWidth));
   await second.locator('[data-settings-tab="general"]').click();
-  await second.getByLabel('界面语言',{exact:true}).selectOption('en');
+  await second.getByLabel('语言',{exact:true}).selectOption('en');
   await second.getByRole('tab',{name:'Models & Access',exact:true}).click();
   assert.equal(await second.locator('.rsi-receipt-list > :first-child').innerText(),'Default conversation model saved.');
   await second.locator('[data-action="close-settings"]').click();

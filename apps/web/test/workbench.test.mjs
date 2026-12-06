@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
 import test from "node:test";
+
 import { compileOwnedWorkbenchAssets } from "../scripts/build-workbench.mjs";
 import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
 import { t } from "../src/kernel/i18n.ts";
@@ -21,6 +22,33 @@ import {
   stripTerminalAnsiChunk,
 } from "../src/models/session-store.ts";
 import { sanitizeLinkHref } from "../src/plugins/markdown.ts";
+
+test("appearance preferences preserve existing sizes and store only overrides", async () => {
+  const saved = { preference: "system", fontSize: 18, codeFontSize: 12, terminalFontSize: 25 };
+  let record = JSON.stringify(saved);
+  const writes = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: () => record,
+    setItem: (key, value) => { assert.equal(key, "rsi.web.theme"); writes.push(value); record = value; },
+    removeItem: key => { assert.equal(key, "rsi.web.theme"); writes.push(null); record = null; },
+  } });
+  try {
+    const {themeStore, setFontSize, setThemePreference} = await import("../src/kernel/theme.ts?existing-preferences");
+    assert.deepEqual(themeStore.getSnapshot(), {fontSize:18, codeFontSize:12});
+    setFontSize("terminalFontSize", 13.5);
+    setFontSize("codeFontSize", 12);
+    assert.deepEqual(writes, []);
+    setFontSize("codeFontSize", 11);
+    setThemePreference("dark");
+    setThemePreference("system");
+    setFontSize("fontSize", 14);
+    assert.deepEqual(writes.map(value => JSON.parse(value)), [{fontSize:18}, {fontSize:18, preference:"dark"}, {fontSize:18}, null]);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete globalThis.localStorage;
+  }
+});
 
 test("owned workbench compiles deterministically into open ES modules", async () => {
   const filesA = await compileOwnedWorkbenchAssets();

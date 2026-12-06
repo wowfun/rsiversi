@@ -1840,9 +1840,12 @@ export function mountWorkbenchApp(
     settingsDialog.rerender();
   });
 
+  let surfaceAppearance = themeStore.getSnapshot().preference;
   const unsubTheme = themeStore.subscribe(() => {
+    const next = themeStore.getSnapshot().preference;
+    if (next === surfaceAppearance) return;
+    surfaceAppearance = next;
     sessionSurfacesView.sync();
-    settingsDialog.rerender("general");
   });
 
   readPluginTabs();

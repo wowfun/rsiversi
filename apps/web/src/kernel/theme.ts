@@ -1,107 +1,91 @@
 import { createStore } from "./store.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
+export const FONT_SIZES = {
+  fontSize: { min: 10, max: 22, initial: 14, css: "--rsi-font-size" },
+  codeFontSize: { min: 10, max: 16, initial: 11, css: "--rsi-code-font-size" },
+  terminalFontSize: { min: 10, max: 20, initial: 13, css: "--rsi-terminal-font-size" },
+} as const;
+export type FontSizeKey = keyof typeof FONT_SIZES;
+const fontKeys = Object.keys(FONT_SIZES) as FontSizeKey[];
+type ThemeSettings = Partial<Record<FontSizeKey, number>> & { preference?: "light" | "dark" };
+const storageKey = "rsi.web.theme";
 
-export interface ThemeSettings {
-  preference: ThemePreference;
-  fontSize: number;
-  codeFontSize: number;
-  terminalFontSize: number;
+function validSize(key: FontSizeKey, value: unknown): value is number {
+  const { min, max } = FONT_SIZES[key];
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
 
-const THEME_STORAGE_KEY = "rsi.web.theme";
-
-export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
-  preference: "system",
-  fontSize: 14,
-  codeFontSize: 12,
-  terminalFontSize: 13,
-};
-
-function loadInitialThemeSettings(): ThemeSettings {
+function readSettings(): ThemeSettings {
+  const settings: ThemeSettings = {};
   try {
-    if (typeof localStorage === "undefined") return DEFAULT_THEME_SETTINGS;
-    const raw = localStorage.getItem(THEME_STORAGE_KEY);
-    if (!raw) return DEFAULT_THEME_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<ThemeSettings>;
-    const pref =
-      parsed.preference === "light" || parsed.preference === "dark" || parsed.preference === "system"
-        ? parsed.preference
-        : DEFAULT_THEME_SETTINGS.preference;
-    return {
-      preference: pref,
-      fontSize: typeof parsed.fontSize === "number" ? parsed.fontSize : DEFAULT_THEME_SETTINGS.fontSize,
-      codeFontSize:
-        typeof parsed.codeFontSize === "number"
-          ? parsed.codeFontSize
-          : DEFAULT_THEME_SETTINGS.codeFontSize,
-      terminalFontSize:
-        typeof parsed.terminalFontSize === "number"
-          ? parsed.terminalFontSize
-          : DEFAULT_THEME_SETTINGS.terminalFontSize,
-    };
-  } catch {
-    return DEFAULT_THEME_SETTINGS;
-  }
-}
-
-function persistThemeSettings(settings: ThemeSettings): void {
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(settings));
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return settings;
+    const saved = JSON.parse(raw);
+    if (saved.preference === "dark" || saved.preference === "light") settings.preference = saved.preference;
+    for (const key of fontKeys) {
+      const size = saved[key];
+      if (validSize(key, size) && size !== FONT_SIZES[key].initial) settings[key] = size;
     }
-  } catch {
-    // Ignore restricted storage contexts.
-  }
+  } catch { /* Storage may be unavailable. */ }
+  return settings;
 }
 
-export const themeStore = createStore<ThemeSettings>(loadInitialThemeSettings());
+export const themeStore = createStore(readSettings());
 
-export function setThemePreference(preference: ThemePreference): void {
-  themeStore.setState(prev => {
-    if (prev.preference === preference) return prev;
-    const next = { ...prev, preference };
-    persistThemeSettings(next);
-    return next;
-  });
+function setOverride<K extends keyof ThemeSettings>(key: K, value: ThemeSettings[K]) {
+  const current = themeStore.getSnapshot();
+  if (current[key] === value) return;
+  const next = { ...current };
+  if (value === undefined) delete next[key];
+  else next[key] = value;
+  try {
+    if (Object.keys(next).length) localStorage.setItem(storageKey, JSON.stringify(next));
+    else localStorage.removeItem(storageKey);
+  } catch { /* The preference still applies to this document. */ }
+  themeStore.setState(next);
 }
 
-export function resolveEffectiveTheme(pref: ThemePreference): "light" | "dark" {
-  if (pref === "light" || pref === "dark") return pref;
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
-  return "dark";
+export function setThemePreference(preference: ThemePreference = "system"): void {
+  setOverride("preference", preference === "system" ? undefined : preference);
 }
 
-export function applyThemeToDocument(settings: ThemeSettings = themeStore.getSnapshot()): void {
-  if (typeof document === "undefined") return;
-  const effective = resolveEffectiveTheme(settings.preference);
-  const root = document.documentElement;
-  root.dataset.theme = effective;
-  root.style.setProperty("--rsi-font-size", `${Math.min(24, Math.max(11, settings.fontSize))}px`);
-  root.style.setProperty("--rsi-code-font-size", `${Math.min(22, Math.max(10, settings.codeFontSize))}px`);
-  root.style.setProperty(
-    "--rsi-terminal-font-size",
-    `${Math.min(22, Math.max(10, settings.terminalFontSize))}px`,
-  );
+export function setFontSize(key: FontSizeKey, size: number): boolean {
+  if (!validSize(key, size)) return false;
+  setOverride(key, size === FONT_SIZES[key].initial ? undefined : size);
+  return true;
+}
+
+export function resolveEffectiveTheme(): "light" | "dark" {
+  return themeStore.getSnapshot().preference ??
+    (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 }
 
 export function bindSystemThemeListener(): () => void {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return () => {};
-  }
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
   const media = window.matchMedia("(prefers-color-scheme: dark)");
-  const onChange = () => {
-    if (themeStore.getSnapshot().preference === "system") {
-      applyThemeToDocument();
-    }
+  const root = document.documentElement;
+  let previous: ThemeSettings | undefined;
+  const applyColor = () => {
+    root.dataset.theme = themeStore.getSnapshot().preference ?? (media.matches ? "dark" : "light");
   };
-  media.addEventListener("change", onChange);
-  const unsub = themeStore.subscribe(() => applyThemeToDocument());
-  applyThemeToDocument();
+  const apply = () => {
+    const settings = themeStore.getSnapshot();
+    if (!previous || settings.preference !== previous.preference) applyColor();
+    for (const key of fontKeys) {
+      if (settings[key] === previous?.[key]) continue;
+      const size = settings[key];
+      if (size === undefined) root.style.removeProperty(FONT_SIZES[key].css);
+      else root.style.setProperty(FONT_SIZES[key].css, size + "px");
+    }
+    previous = settings;
+  };
+  const systemChanged = () => { if (!themeStore.getSnapshot().preference) applyColor(); };
+  media.addEventListener("change", systemChanged);
+  const unsubscribe = themeStore.subscribe(apply);
+  apply();
   return () => {
-    media.removeEventListener("change", onChange);
-    unsub();
+    media.removeEventListener("change", systemChanged);
+    unsubscribe();
   };
 }

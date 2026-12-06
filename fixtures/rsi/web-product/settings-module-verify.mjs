@@ -162,6 +162,28 @@ try {
     assert(await dialog.locator('#rsi-theme-dark').evaluate(el => el.checked && el === document.activeElement));
     await page.keyboard.press('ArrowRight');
     assert(await systemTheme.isChecked());
+    const textSize = dialog.getByRole('spinbutton', {name:locale === 'en' ? 'Font size' : '字号',exact:true});
+    const moreFonts = dialog.getByRole('button', {name:locale === 'en' ? 'More font settings' : '更多字体设置'});
+    assert.equal(await textSize.inputValue(),'14');
+    await moreFonts.press('Enter');
+    const codeSize = dialog.getByRole('spinbutton', {name:locale === 'en' ? 'Code font size' : '代码字号',exact:true});
+    const terminalSize = dialog.getByRole('spinbutton', {name:locale === 'en' ? 'Terminal font size' : '终端字号',exact:true});
+    assert.equal(await codeSize.inputValue(),'11');
+    assert.equal(await terminalSize.inputValue(),'13');
+    await textSize.press('ArrowUp');
+    await codeSize.press('ArrowUp');
+    await terminalSize.press('ArrowDown');
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('rsi.web.theme'))),
+      {fontSize:15,codeFontSize:12,terminalFontSize:12});
+    await terminalSize.fill('21');
+    await terminalSize.press('Tab');
+    assert.equal(await terminalSize.inputValue(),'12');
+    await page.screenshot({path:join(report,locale+'-font-sizes.png')});
+    await textSize.press('ArrowDown');
+    await codeSize.press('ArrowDown');
+    await terminalSize.press('ArrowUp');
+    assert.equal(await page.evaluate(() => localStorage.getItem('rsi.web.theme')),null);
+    assert.equal(await moreFonts.getAttribute('aria-expanded'),'true');
     await page.setViewportSize({width:390,height:844});
     await page.waitForFunction(() => document.querySelector('.rsi-settings-tabs').ariaOrientation === 'horizontal');
     assert.deepEqual(await dialog.boundingBox(), {x:0,y:0,width:390,height:844});
