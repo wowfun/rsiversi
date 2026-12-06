@@ -7277,6 +7277,7 @@ dependencies = [
  "rsi-session-protocol",
  "rsi-storage",
  "rsi-storage-domain",
+ "rsi-storage-json",
  "rsi-storage-testkit",
  "rsi-workspace-protocol",
  "schemars 1.2.2",

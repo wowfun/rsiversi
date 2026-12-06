@@ -1,7 +1,6 @@
 use super::{
-    ApiError, Document, Domain, DomainSpec, MetadataSize, NAVIGATION_STORAGE_VERSION, Result,
-    Schema, SessionId, StoredMetadata, WorkspaceAccount, WorkspaceId, metadata_bytes,
-    storage_error,
+    ApiError, Counts, Document, Domain, DomainSpec, NAVIGATION_STORAGE_VERSION, Result, Schema,
+    SessionId, StoredMetadata, WorkspaceAccount, WorkspaceId, storage_error,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -19,9 +18,7 @@ pub(super) fn domain_spec(backend: String) -> DomainSpec {
         backend,
         version: NAVIGATION_STORAGE_VERSION,
         maximum_records: 8192 * 2 + 1,
-        // Keep the existing logical document limit. Table address prefixes and
-        // the global wrapper consume additional backend accounting bytes.
-        maximum_bytes: 8 * 1024 * 1024 + 8192 * (b"metadata/".len() + b"orders/".len()) + 128,
+        maximum_bytes: 8_519_808,
         ..DomainSpec::default()
     }
 }
@@ -76,7 +73,7 @@ pub(super) fn load_document(domain: &Domain) -> Result<Document> {
 /// atomic durable batch. Unrelated records are neither copied nor encoded here.
 pub(super) struct DocumentChange {
     pub revision: u64,
-    pub accounting: MetadataSize,
+    pub counts: Counts,
     pub records: Vec<(SessionId, Option<StoredMetadata>)>,
     pub orders: Vec<(WorkspaceId, Option<WorkspaceAccount>)>,
 }
@@ -98,7 +95,7 @@ impl DocumentChange {
             }
         }
         document.revision = self.revision;
-        document.accounting = Some(self.accounting);
+        document.counts = self.counts;
     }
 
     pub fn purge(
@@ -108,9 +105,7 @@ impl DocumentChange {
         let removed: HashSet<_> = targets.iter().map(|target| &target.session_id).collect();
         let mut change = Self {
             revision: document.revision,
-            accounting: document
-                .accounting
-                .expect("validated navigation accounting"),
+            counts: document.counts,
             records: Vec::new(),
             orders: Vec::new(),
         };
@@ -128,16 +123,11 @@ impl DocumentChange {
                 updated_at_ms: super::workspace_account::account_time()?,
                 members,
             };
-            change.set_account(document, id.clone(), Some(account))?;
+            change.set_account(document, id.clone(), Some(account));
         }
         for id in removed {
             if let Some(previous) = document.records.get(id) {
-                change.accounting.records = change
-                    .accounting
-                    .records
-                    .without_entry(metadata_bytes(id, previous)?)
-                    .map_err(storage_error)?;
-                change.accounting.pins -= usize::from(previous.pinned);
+                change.counts.pins -= usize::from(previous.pinned);
                 change.records.push((id.clone(), None));
             }
         }
@@ -150,7 +140,6 @@ impl DocumentChange {
             .revision
             .checked_add((change.records.len() + change.orders.len()) as u64)
             .ok_or_else(|| ApiError::Invalid("navigation revision exhausted".into()))?;
-        change.accounting.check(change.revision)?;
         Ok(Some(change))
     }
 }
@@ -162,16 +151,10 @@ impl Document {
         id: &SessionId,
         metadata: &rsi_navigation_api::SessionMetadata,
     ) -> Result<()> {
-        if self.accounting.is_none() {
-            self.validate()?;
-        }
         self.project_metadata(id, metadata)?.apply(self);
         Ok(())
     }
     pub(super) fn edit_order(&mut self, id: &WorkspaceId, members: Vec<SessionId>) -> Result<()> {
-        if self.accounting.is_none() {
-            self.validate()?;
-        }
         self.project_orders(vec![(id.clone(), Some(members))])?
             .apply(self);
         Ok(())

@@ -129,7 +129,7 @@ async fn archive_selection_includes_both_partitions_only_when_requested() {
     let owner = owner().await;
     owner.state.lock().unwrap().document = Arc::new(Document {
         workspace_orders: BTreeMap::new(),
-        accounting: None,
+        counts: Counts::default(),
         revision: 1,
         records: [
             (
@@ -978,7 +978,7 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
     let owner = owner_with_store(store.clone()).await;
     owner.state.lock().unwrap().document = Arc::new(Document {
         workspace_orders: BTreeMap::new(),
-        accounting: None,
+        counts: Counts::default(),
         revision: 1,
         records: [(
             SessionId::new("row-065").unwrap(),
@@ -1093,7 +1093,7 @@ fn metadata_bounds_reject_durable_and_external_oversize_or_control_titles() {
     assert!(
         Document {
             workspace_orders: BTreeMap::new(),
-            accounting: None,
+            counts: Counts::default(),
             revision: 1,
             records
         }
@@ -1115,7 +1115,7 @@ async fn pins_without_authorizable_headers_are_hidden_and_metadata_is_retained()
         .into();
     owner.state.lock().unwrap().document = Arc::new(Document {
         workspace_orders: BTreeMap::new(),
-        accounting: None,
+        counts: Counts::default(),
         revision: 7,
         records,
     });
@@ -1232,7 +1232,7 @@ async fn pinned_summaries_preserve_sorted_order_without_attaching_sessions() {
     let owner = owner().await;
     owner.state.lock().unwrap().document = Arc::new(Document {
         workspace_orders: BTreeMap::new(),
-        accounting: None,
+        counts: Counts::default(),
         revision: 1,
         records: (1..=64)
             .map(|id| {
@@ -1700,7 +1700,7 @@ async fn missing_unpinned_metadata_can_be_cleared_with_revision_cas() {
     let missing = SessionId::new("gone").unwrap();
     owner.state.lock().unwrap().document = Arc::new(Document {
         workspace_orders: BTreeMap::new(),
-        accounting: None,
+        counts: Counts::default(),
         revision: 7,
         records: [(
             missing.clone(),
@@ -1927,7 +1927,7 @@ async fn hidden_sessions(owner: &Navigation) -> Vec<SessionId> {
 }
 
 #[test]
-fn metadata_incremental_sizes_match_the_durable_wrapper_through_edits() {
+fn edits_preserve_pin_limits_and_revision_on_rejection() {
     let mut document = Document {
         workspace_orders: BTreeMap::new(),
         revision: 8,
@@ -1948,20 +1948,10 @@ fn metadata_incremental_sizes_match_the_durable_wrapper_through_edits() {
         document
             .edit(&SessionId::new(id).unwrap(), &metadata)
             .unwrap();
-        let accounting = document.accounting.unwrap();
         assert_eq!(
-            accounting.records.bytes(),
-            serde_json::to_vec(&document.records).unwrap().len()
-        );
-        assert_eq!(accounting.records.records(), document.records.len());
-        assert_eq!(
-            accounting.pins,
+            document.counts.pins,
             document.records.values().filter(|row| row.pinned).count()
         );
-        let expected = serde_json::to_vec(&serde_json::json!({"metadata": &document}))
-            .unwrap()
-            .len();
-        assert_eq!(expected, accounting.bytes(document.revision));
     }
     let pinned = SessionMetadata {
         pinned: true,
@@ -1988,7 +1978,7 @@ fn metadata_incremental_sizes_match_the_durable_wrapper_through_edits() {
             )
             .is_err()
     );
-    assert_eq!(document.accounting.unwrap().pins, 64);
+    assert_eq!(document.counts.pins, 64);
 }
 
 #[derive(Debug)]
@@ -2420,7 +2410,7 @@ async fn purge_cleanup_requires_completion_preserves_other_records_and_retries_c
             },
         )]
         .into(),
-        accounting: None,
+        counts: Counts::default(),
         revision: 7,
         records: [
             (selected.clone(), metadata.clone().into()),

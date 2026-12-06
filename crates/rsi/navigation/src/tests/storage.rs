@@ -199,3 +199,96 @@ async fn one_metadata_edit_commits_two_records_and_preserves_old_snapshots() {
     }
     owner.close().await;
 }
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn navigation_reopens_full_membership_within_the_domain_byte_limit() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("navigation");
+    let metadata = SessionMetadata {
+        title: Some("\"".repeat(256)),
+        ..Default::default()
+    };
+    for seed in [true, false] {
+        let runtime = Runtime::default();
+        for (name, factory, config) in [
+            (
+                "storage",
+                Arc::new(rsi_storage::StorageFactory) as Arc<dyn PluginFactory>,
+                ConfigValue::Null,
+            ),
+            (
+                "json",
+                Arc::new(rsi_storage_json::JsonStorageFactory),
+                serde_json::json!({"name":"json","path":path}),
+            ),
+            (
+                "domain",
+                Arc::new(rsi_storage_domain::DomainFactory),
+                ConfigValue::Null,
+            ),
+        ] {
+            runtime
+                .root()
+                .apply(
+                    ResolvedFactory::linked(name, "test", UpdateMode::Replayable, factory),
+                    config,
+                )
+                .await
+                .unwrap();
+        }
+        let domain = runtime
+            .root()
+            .lookup_local::<DomainFacilityContract>()
+            .unwrap()
+            .open(domain_spec("json".into()), domain_schema().unwrap())
+            .await
+            .unwrap();
+        if seed {
+            let records = domain.table::<StoredMetadata>("metadata").unwrap();
+            let orders = domain.table::<WorkspaceAccount>("orders").unwrap();
+            let mut changes = vec![
+                domain
+                    .global::<Revision>()
+                    .unwrap()
+                    .change(Revision { revision: 8192 })
+                    .unwrap(),
+            ];
+            for group in 0..64 {
+                let mut members = Vec::with_capacity(128);
+                for n in 0..128 {
+                    let id = SessionId::new(format!("{:0231}", group * 128 + n)).unwrap();
+                    changes.push(
+                        records
+                            .put_change(id.as_str(), metadata.clone().into())
+                            .unwrap(),
+                    );
+                    members.push(id);
+                }
+                changes.push(
+                    orders
+                        .put_change(
+                            &format!("{group:064}"),
+                            WorkspaceAccount {
+                                updated_at_ms: 1,
+                                members,
+                            },
+                        )
+                        .unwrap(),
+                );
+            }
+            domain.batch(changes).await.unwrap();
+        } else {
+            let reopened = load_document(&domain).unwrap();
+            assert_eq!(reopened.records.len(), 8192);
+            assert_eq!(reopened.workspace_orders.len(), 64);
+            assert_eq!(reopened.counts.order_members, 8192);
+            assert!(
+                reopened
+                    .project_metadata(&SessionId::new("extra").unwrap(), &metadata)
+                    .is_err()
+            );
+        }
+        domain.close().await;
+    }
+}

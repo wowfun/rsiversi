@@ -30,7 +30,7 @@ Unattached identities remain available through authorized global and exact reads
 A single coordinate can therefore contribute both registered and unattached rows.
 
 The Navigation writer commits membership and order changes before publication.
-It retains at most 8,192 references within the existing 8 MiB document bound.
+It retains at most 8,192 workspace Session references.
 A newly registered Workspace has no account row until its first member is
 attached. Removing its last member retains the Workspace's latest account
 change time and an empty list. That record contains no removed Session ID.
@@ -71,12 +71,10 @@ reloads durable truth; a known pre-commit failure leaves admission available.
 This ordinary Host plugin joins durable Session summaries with navigation
 metadata. Domain schema 3 stores a global revision, a `metadata` table and an
 `orders` table. It requires atomic batches (SQLite or single JSON); per-record
-JSON is refused before activation. At most 8,192 title/archive records and 8,192
-order references fit within the same logical 8 MiB document bound, including
-record wrappers. Cold loading validates durable bounds once; every mutation
-validates its projected accounting before writing.
-Cold validation seeds exact record-object byte and pin counts. An edit measures
-only the old and new entry and projects the revision envelope before publication.
+JSON is refused before activation. The Domain enforces the 8,519,808-byte
+limit on its stored records. Navigation admits at most 8,192 metadata records,
+8,192 order references and 64 pinned Sessions. Cold loading validates the
+stored rows and seeds the pin and membership counts for subsequent edits.
 Only affected records and the revision are encoded and committed in one batch.
 Directory observers receive a coalesced notification after the updated metadata
 is visible. Archive observers wake only when archive membership changes.

@@ -1,7 +1,6 @@
 use super::{
-    ApiError, Arc, BoxFuture, CallOrigin, Document, DocumentChange, MetadataSize, Navigation,
-    Result, SessionId, WorkspaceAccount, WorkspaceError, WorkspaceId, encoded_entry_bytes,
-    storage_error,
+    ApiError, Arc, BoxFuture, CallOrigin, Document, DocumentChange, Navigation, Result, SessionId,
+    WorkspaceAccount, WorkspaceError, WorkspaceId,
 };
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
@@ -32,18 +31,6 @@ pub enum WorkspaceMoveOutcome {
     InvalidMember,
 }
 
-fn order_bytes(id: &WorkspaceId, account: &WorkspaceAccount) -> Result<usize> {
-    let members = &account.members;
-    // SessionId admits unescaped ASCII. Count the brackets, string quotes and separators.
-    let strings: usize = members.iter().map(|id| id.as_str().len() + 2).sum();
-    let bytes = br#"{"updated_at_ms":,"members":[]}"#.len()
-        + account.updated_at_ms.checked_ilog10().unwrap_or(0) as usize
-        + 1
-        + strings
-        + members.len().saturating_sub(1);
-    encoded_entry_bytes(id.as_str(), bytes).map_err(storage_error)
-}
-
 impl Document {
     pub(super) fn membership(
         &self,
@@ -56,9 +43,9 @@ impl Document {
                 .is_some_and(|account| account.members.contains(session))
         })
     }
-    pub(super) fn validate_orders(&self, accounting: &mut MetadataSize) -> Result<()> {
+    pub(super) fn validate_orders(&self) -> Result<usize> {
         let mut known = HashSet::new();
-        for (id, order) in &self.workspace_orders {
+        for order in self.workspace_orders.values() {
             if order.updated_at_ms > rsi_workspace_protocol::MAXIMUM_WORKSPACE_TIMESTAMP_MS
                 || order.members.iter().any(|id| !known.insert(id))
             {
@@ -66,13 +53,13 @@ impl Document {
                     "invalid Workspace Session account order".into(),
                 ));
             }
-            accounting.order_members += order.members.len();
-            accounting.orders = accounting
-                .orders
-                .with_entry(None, order_bytes(id, order)?)
-                .map_err(storage_error)?;
+            if known.len() > 8192 {
+                return Err(ApiError::Invalid(
+                    "at most 8192 workspace order references".into(),
+                ));
+            }
         }
-        Ok(())
+        Ok(known.len())
     }
 
     pub(super) fn project_orders(
@@ -85,7 +72,7 @@ impl Document {
             .ok_or_else(|| ApiError::Invalid("navigation revision exhausted".into()))?;
         let mut change = DocumentChange {
             revision,
-            accounting: self.accounting.expect("validated metadata accounting"),
+            counts: self.counts,
             records: vec![],
             orders: Vec::with_capacity(changes.len()),
         };
@@ -97,9 +84,13 @@ impl Document {
                 }),
                 None => None,
             };
-            change.set_account(self, id, account)?;
+            change.set_account(self, id, account);
         }
-        change.accounting.check(revision)?;
+        if change.counts.order_members > 8192 {
+            return Err(ApiError::Invalid(
+                "at most 8192 workspace order references".into(),
+            ));
+        }
         Ok(change)
     }
 }
@@ -119,26 +110,11 @@ impl DocumentChange {
         document: &Document,
         id: WorkspaceId,
         account: Option<WorkspaceAccount>,
-    ) -> Result<()> {
+    ) {
         let previous = document.workspace_orders.get(&id);
-        let previous_bytes = previous.map(|row| order_bytes(&id, row)).transpose()?;
-        self.accounting.order_members -= previous.map_or(0, |row| row.members.len());
-        if let Some(next) = &account {
-            self.accounting.order_members += next.members.len();
-            self.accounting.orders = self
-                .accounting
-                .orders
-                .with_entry(previous_bytes, order_bytes(&id, next)?)
-                .map_err(storage_error)?;
-        } else if let Some(bytes) = previous_bytes {
-            self.accounting.orders = self
-                .accounting
-                .orders
-                .without_entry(bytes)
-                .map_err(storage_error)?;
-        }
+        self.counts.order_members -= previous.map_or(0, |row| row.members.len());
+        self.counts.order_members += account.as_ref().map_or(0, |row| row.members.len());
         self.orders.push((id, account));
-        Ok(())
     }
 }
 

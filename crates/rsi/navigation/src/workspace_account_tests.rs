@@ -424,7 +424,7 @@ async fn workspace_account_commit_failure_and_concurrent_moves_preserve_publishe
 }
 
 #[test]
-fn workspace_account_document_bounds_and_accounting_match_serialized_bytes() {
+fn workspace_orders_preserve_membership_bounds_through_edits() {
     let a = fixture_workspace_id(
         &ExecutionCoordinates::new(rsi_agent_session_protocol::ExecutionLocation::Local, "/a")
             .unwrap(),
@@ -446,26 +446,13 @@ fn workspace_account_document_bounds_and_accounting_match_serialized_bytes() {
         vec![],
     ] {
         document.edit_order(&a, ids).unwrap();
-        let accounting = document.accounting.unwrap();
         assert_eq!(
-            accounting.orders.bytes(),
-            serde_json::to_vec(&document.workspace_orders)
-                .unwrap()
-                .len()
-        );
-        assert_eq!(
-            accounting.order_members,
+            document.counts.order_members,
             document
                 .workspace_orders
                 .values()
                 .map(|row| row.members.len())
                 .sum::<usize>()
-        );
-        assert_eq!(
-            serde_json::to_vec(&serde_json::json!({"metadata":&document}))
-                .unwrap()
-                .len(),
-            accounting.bytes(document.revision)
         );
     }
     let row = |members| WorkspaceAccount {

@@ -18,7 +18,6 @@ use rsi_navigation_api::{
     revision,
 };
 use rsi_session_protocol::SessionError;
-use rsi_storage::{RecordObjectSize, encoded_entry_bytes};
 use rsi_storage_domain::storage_error;
 use rsi_storage_domain::{Domain, DomainFacilityContract, DomainSpec, Schema};
 use rsi_workspace_protocol::{
@@ -46,15 +45,15 @@ pub use workspace_account::{WorkspaceCatalogMetadata, WorkspaceMoveOutcome};
 /// Durable navigation payload version; retained corpora gate encoding changes.
 pub const NAVIGATION_STORAGE_VERSION: u32 = 3;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(test, derive(Serialize, Deserialize), serde(deny_unknown_fields))]
 struct Document {
     revision: u64,
     records: BTreeMap<SessionId, StoredMetadata>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, serde(default, skip_serializing_if = "BTreeMap::is_empty"))]
     workspace_orders: BTreeMap<WorkspaceId, WorkspaceAccount>,
-    #[serde(skip)]
-    accounting: Option<MetadataSize>,
+    #[cfg_attr(test, serde(skip))]
+    counts: Counts,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,54 +84,17 @@ impl std::ops::Deref for StoredMetadata {
     }
 }
 #[derive(Clone, Copy, Debug, Default)]
-struct MetadataSize {
-    records: RecordObjectSize,
-    orders: RecordObjectSize,
+struct Counts {
     order_members: usize,
     pins: usize,
 }
-impl MetadataSize {
-    fn bytes(self, revision: u64) -> usize {
-        b"{\"metadata\":{\"revision\":,\"records\":}}".len()
-            + revision.to_string().len()
-            + self.records.bytes()
-            + if self.orders.records() == 0 {
-                0
-            } else {
-                b",\"workspace_orders\":".len() + self.orders.bytes()
-            }
-    }
-    fn check(self, revision: u64) -> Result<()> {
-        if self.pins > 64 {
-            return Err(ApiError::Invalid(
-                "at most 64 sessions may be pinned".into(),
-            ));
-        }
-        // The Domain record wrapper is intentional: it counts toward the 8 MiB bound.
-        if self.records.records() > 8192
-            || self.order_members > 8192
-            || self.bytes(revision) > 8 * 1024 * 1024
-        {
-            return Err(ApiError::Invalid(
-                "navigation metadata exceeds 8192 records/order references or 8 MiB".into(),
-            ));
-        }
-        Ok(())
-    }
-}
-fn metadata_bytes(id: &SessionId, metadata: &StoredMetadata) -> Result<usize> {
-    encoded_entry_bytes(
-        id.as_str(),
-        serde_json::to_vec(metadata)
-            .map_err(|_| ApiError::Invalid("invalid navigation metadata".into()))?
-            .len(),
-    )
-    .map_err(storage_error)
-}
 impl Document {
     fn validate(&mut self) -> Result<()> {
-        let mut accounting = MetadataSize::default();
-        for (id, record) in &self.records {
+        if self.records.len() > 8192 {
+            return Err(ApiError::Invalid("at most 8192 navigation records".into()));
+        }
+        let mut pins = 0;
+        for record in self.records.values() {
             record.validate()?;
             if record
                 .partition_revision
@@ -142,15 +104,17 @@ impl Document {
                     "invalid stored partition revision".into(),
                 ));
             }
-            accounting.records = accounting
-                .records
-                .with_entry(None, metadata_bytes(id, record)?)
-                .map_err(storage_error)?;
-            accounting.pins += usize::from(record.pinned);
+            pins += usize::from(record.pinned);
         }
-        self.validate_orders(&mut accounting)?;
-        accounting.check(self.revision)?;
-        self.accounting = Some(accounting);
+        if pins > 64 {
+            return Err(ApiError::Invalid(
+                "at most 64 sessions may be pinned".into(),
+            ));
+        }
+        self.counts = Counts {
+            pins,
+            order_members: self.validate_orders()?,
+        };
         Ok(())
     }
     fn project_metadata(
@@ -158,13 +122,24 @@ impl Document {
         session: &SessionId,
         metadata: &SessionMetadata,
     ) -> Result<DocumentChange> {
-        let mut accounting = self.accounting.expect("validated metadata accounting");
+        let mut counts = self.counts;
         let previous = self.records.get(session);
         let revision = self
             .revision
             .checked_add(1)
             .ok_or_else(|| ApiError::Invalid("navigation revision exhausted".into()))?;
-        let stored = StoredMetadata {
+        let remove = *metadata == SessionMetadata::default();
+        if !remove && previous.is_none() && self.records.len() == 8192 {
+            return Err(ApiError::Invalid("at most 8192 navigation records".into()));
+        }
+        counts.pins = counts.pins + usize::from(metadata.pinned)
+            - usize::from(previous.is_some_and(|row| row.pinned));
+        if counts.pins > 64 {
+            return Err(ApiError::Invalid(
+                "at most 64 sessions may be pinned".into(),
+            ));
+        }
+        let stored = (!remove).then(|| StoredMetadata {
             partition_revision: if metadata.pinned || metadata.archived {
                 previous
                     .filter(|row| {
@@ -175,31 +150,11 @@ impl Document {
                 None
             },
             metadata: metadata.clone(),
-        };
-        let previous_bytes = previous
-            .map(|old| metadata_bytes(session, old))
-            .transpose()?;
-        accounting.pins -= usize::from(previous.is_some_and(|old| old.pinned));
-        let remove = *metadata == SessionMetadata::default();
-        if remove {
-            if let Some(bytes) = previous_bytes {
-                accounting.records = accounting
-                    .records
-                    .without_entry(bytes)
-                    .map_err(storage_error)?;
-            }
-        } else {
-            accounting.records = accounting
-                .records
-                .with_entry(previous_bytes, metadata_bytes(session, &stored)?)
-                .map_err(storage_error)?;
-            accounting.pins += usize::from(metadata.pinned);
-        }
-        accounting.check(revision)?;
+        });
         Ok(DocumentChange {
             revision,
-            accounting,
-            records: vec![(session.clone(), (!remove).then_some(stored))],
+            counts,
+            records: vec![(session.clone(), stored)],
             orders: vec![],
         })
     }

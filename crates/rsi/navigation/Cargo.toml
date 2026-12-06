@@ -36,6 +36,7 @@ sha2.workspace = true
 jsonschema.workspace = true
 schemars.workspace = true
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
+rsi-storage-json = { path = "../../rsi-storage/json" }
 rsi-storage-testkit = { path = "../../rsi-storage/testkit" }
 rsi-agent-store-sqlite = { path = "../../rsi-agent/store-sqlite" }
 tempfile.workspace = true
