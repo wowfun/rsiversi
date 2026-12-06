@@ -711,6 +711,11 @@ pub struct ProfileCompiler {
 }
 
 impl ProfileCompiler {
+    /// Frozen input limits for callers presenting source documents to this compiler.
+    pub fn limits(&self) -> &ProfileLimits {
+        &self.limits
+    }
+
     /// Fingerprints frozen declarations without requiring a selected root.
     pub fn frozen_source_digest(
         &self,

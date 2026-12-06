@@ -257,6 +257,13 @@ async fn roster_bounds_all_examined_directory_entries() {
     for index in 0..=MAX_ROSTER_ROWS {
         fs::write(root.join(format!(".ignored-{index}")), "residue\n").unwrap();
     }
+    write_preset(&root, "standard", Some("format=1\n"), None);
+    write_preset(
+        &root,
+        "missing-source",
+        None,
+        Some("name='Missing source'\n"),
+    );
     let catalog = AgentPresetCatalog::new(
         AgentPresetCatalogConfig::new(AgentPresetId::new("standard").unwrap())
             .with_system_root(&root),
@@ -269,6 +276,25 @@ async fn roster_bounds_all_examined_directory_entries() {
             maximum: MAX_ROSTER_ROWS,
         })
     ));
+    for origins in [false, true] {
+        let selected = catalog
+            .inspect(&AgentPresetId::new("standard").unwrap(), origins)
+            .await
+            .unwrap();
+        assert!(selected.preset.is_default);
+        assert_eq!(selected.content.as_deref(), Some("format=1\n"));
+        assert_eq!(selected.origins.is_some(), origins);
+        let broken = catalog
+            .inspect(&AgentPresetId::new("missing-source").unwrap(), origins)
+            .await
+            .unwrap();
+        assert!(matches!(
+            broken.preset.health,
+            AgentPresetHealth::Broken { .. }
+        ));
+        assert_eq!(broken.preset.name.as_deref(), Some("Missing source"));
+        assert!(broken.content.is_none() && broken.origins.is_none());
+    }
 }
 
 fn write_preset(root: &Path, id: &str, composition: Option<&str>, metadata: Option<&str>) {

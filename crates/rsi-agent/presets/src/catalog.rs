@@ -3,6 +3,7 @@ use crate::{AgentPresetId, AgentPresetProfileCompiler, PresetError, Result, clea
 use async_trait::async_trait;
 use rsi_meta_profile::{ProfileBundle, ProfileCandidate, ProfileProgram};
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -258,6 +259,17 @@ pub struct AgentPresetDocument {
     pub description: Option<String>,
 }
 
+/// One selected roster row and the source details available for it.
+#[derive(Clone, Debug)]
+pub struct AgentPresetInspection {
+    /// Metadata and current health of the winning source.
+    pub preset: AgentPresetRow,
+    /// Exact source text when healthy.
+    pub content: Option<String>,
+    /// Effective source layers when requested for a healthy preset.
+    pub origins: Option<rsi_meta_profile::ProfileOrigins>,
+}
+
 /// User-default persistence adapter supplied by the owning application.
 #[async_trait]
 pub trait AgentPresetDefaultStore: std::fmt::Debug + Send + Sync + 'static {
@@ -328,6 +340,24 @@ impl RootSpec {
             None => read_metadata(&directory.join(METADATA_FILE)),
         }
     }
+
+    fn row(
+        &self,
+        id: AgentPresetId,
+        default: &AgentPresetId,
+        metadata: Metadata,
+        health: AgentPresetHealth,
+    ) -> AgentPresetRow {
+        AgentPresetRow {
+            is_default: id == *default,
+            id,
+            source: self.source,
+            trust: self.trust,
+            name: metadata.name,
+            description: metadata.description,
+            health,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -353,6 +383,34 @@ struct ResolvedPreset<'a> {
 }
 
 impl ResolvedPreset<'_> {
+    fn read_content(&self, maximum: u64) -> Result<Cow<'_, str>> {
+        match &self.root.package {
+            Some(package) => Ok(Cow::Borrowed(package.source.bundle.root_document())),
+            None => read_utf8_regular(
+                &self.path.join(COMPOSITION_FILE),
+                maximum,
+                "read composition",
+            )
+            .map(Cow::Owned),
+        }
+    }
+
+    fn checked_content(&self, content: Cow<'_, str>, maximum: u64) -> Result<String> {
+        if let Cow::Owned(original) = &content
+            && read_utf8_regular(
+                &self.path.join(COMPOSITION_FILE),
+                maximum,
+                "re-read composition",
+            )? != *original
+        {
+            return Err(PresetError::BrokenPreset {
+                id: self.id.as_str().to_owned(),
+                reason: "composition changed while it was compiled".into(),
+            });
+        }
+        Ok(content.into_owned())
+    }
+
     fn location(self) -> Result<PathBuf> {
         if let Some(package) = &self.root.package {
             (package.source.publish)()?;
@@ -525,16 +583,9 @@ impl AgentPresetCatalog {
                     return;
                 }
                 let metadata = root.metadata(path);
-                let row = AgentPresetRow {
-                    is_default: id == default,
-                    id,
-                    source: root.source,
-                    trust: root.trust,
-                    name: metadata.name,
-                    description: metadata.description,
-                    health: self.composition_health(root, path),
-                };
-                presets.push((metadata.order.unwrap_or(i64::MAX), row));
+                let order = metadata.order.unwrap_or(i64::MAX);
+                let row = root.row(id, &default, metadata, self.composition_health(root, path));
+                presets.push((order, row));
             })?;
             presets[start..].sort_unstable_by(|(left_order, left), (right_order, right)| {
                 left_order
@@ -586,72 +637,69 @@ impl AgentPresetCatalog {
     }
 
     fn document_at(&self, preset: ResolvedPreset<'_>) -> Result<AgentPresetDocument> {
-        self.read_document(preset, |preset| {
+        let maximum = self.compiler.document_byte_limit();
+        let content = preset.read_content(maximum)?;
+        preset
+            .root
+            .compile(&preset.path, &self.compiler)
+            .map_err(|reason| PresetError::BrokenPreset {
+                id: preset.id.as_str().to_owned(),
+                reason,
+            })?;
+        let content = preset.checked_content(content, maximum)?;
+        let metadata = preset.root.metadata(&preset.path);
+        Ok(AgentPresetDocument {
+            id: preset.id,
+            source: preset.root.source,
+            trust: preset.root.trust,
+            content,
+            name: metadata.name,
+            description: metadata.description,
+        })
+    }
+
+    /// Inspects only the requested preset, including its health when it cannot compile.
+    ///
+    /// # Errors
+    /// Returns discovery, default-store or source-read failures. A changing
+    /// source cannot supply successful document text.
+    pub async fn inspect(
+        &self,
+        id: &AgentPresetId,
+        include_origins: bool,
+    ) -> Result<AgentPresetInspection> {
+        let preset = self.resolve_selected(id)?;
+        let default = self.default_id().await?;
+        // Keep the initial text across preflight to detect an authored edit.
+        // An invalid program still supplies its compiler diagnostic when its file is absent.
+        let maximum = self.compiler.document_byte_limit();
+        let initial = preset.read_content(maximum);
+        let inspection = if include_origins {
+            let program = match &preset.root.package {
+                Some(package) => ProfileProgram::from_bundle(package.source.bundle.clone()),
+                None => ProfileProgram::from_file(preset.path.join(COMPOSITION_FILE)),
+            };
+            self.compiler.origins(&program).map(Some)
+        } else {
             preset
                 .root
                 .compile(&preset.path, &self.compiler)
-                .map(|_| ())
-        })
-        .map(|(document, ())| document)
-    }
-
-    /// Reads the selected preset text and its effective source layers together.
-    ///
-    /// # Errors
-    /// Rejects a missing, changing, unreadable or invalid preset.
-    pub fn inspect_document(
-        &self,
-        id: &AgentPresetId,
-    ) -> Result<(AgentPresetDocument, rsi_meta_profile::ProfileOrigins)> {
-        self.read_document(self.resolve_selected(id)?, |preset| {
-            match &preset.root.package {
-                Some(package) => self
-                    .compiler
-                    .origins(&ProfileProgram::from_bundle(package.source.bundle.clone())),
-                None => self.compiler.origins(&ProfileProgram::from_file(
-                    preset.path.join(COMPOSITION_FILE),
-                )),
-            }
-        })
-    }
-
-    fn read_document<T>(
-        &self,
-        preset: ResolvedPreset<'_>,
-        compile: impl FnOnce(&ResolvedPreset<'_>) -> std::result::Result<T, String>,
-    ) -> Result<(AgentPresetDocument, T)> {
-        let inspect = || {
-            compile(&preset).map_err(|reason| PresetError::BrokenPreset {
-                id: preset.id.as_str().to_owned(),
-                reason,
-            })
+                .map(|_| None)
         };
-        let (content, inspection) = if let Some(package) = &preset.root.package {
-            (package.source.bundle.root_document().to_owned(), inspect()?)
-        } else {
-            let path = preset.path.join(COMPOSITION_FILE);
-            let content = read_utf8_regular(&path, MAX_COPY_BYTES, "read composition")?;
-            let inspection = inspect()?;
-            if read_utf8_regular(&path, MAX_COPY_BYTES, "re-read composition")? != content {
-                return Err(PresetError::BrokenPreset {
-                    id: preset.id.as_str().to_owned(),
-                    reason: "composition changed while it was compiled".into(),
-                });
-            }
-            (content, inspection)
+        let (health, content, origins) = match (inspection, initial) {
+            (Ok(origins), initial) => (
+                AgentPresetHealth::Healthy,
+                Some(preset.checked_content(initial?, maximum)?),
+                origins,
+            ),
+            (Err(reason), _) => (AgentPresetHealth::Broken { reason }, None, None),
         };
         let metadata = preset.root.metadata(&preset.path);
-        Ok((
-            AgentPresetDocument {
-                id: preset.id,
-                source: preset.root.source,
-                trust: preset.root.trust,
-                content,
-                name: metadata.name,
-                description: metadata.description,
-            },
-            inspection,
-        ))
+        Ok(AgentPresetInspection {
+            preset: preset.root.row(preset.id, &default, metadata, health),
+            content,
+            origins,
+        })
     }
 
     /// Rebuilds one selected preset into a pure Profile candidate.

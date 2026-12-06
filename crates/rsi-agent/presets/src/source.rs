@@ -108,6 +108,12 @@ pub struct AgentPresetProfileCompiler {
 }
 
 impl AgentPresetProfileCompiler {
+    pub(crate) fn document_byte_limit(&self) -> u64 {
+        u64::try_from(self.compiler.limits().maximum_document_bytes)
+            .unwrap_or(u64::MAX)
+            .min(crate::MAX_COPY_BYTES)
+    }
+
     /// Freezes one Profile compiler and the exact enabled-contribution allowlist.
     pub fn new<I, S>(compiler: ProfileCompiler, allowed_plugins: I) -> Self
     where

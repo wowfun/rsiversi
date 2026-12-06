@@ -511,50 +511,20 @@ pub(super) async fn show_agent_preset(
     output: ManagementOutput,
     id: AgentPresetId,
 ) -> rsi::Result<()> {
-    let roster = catalog.roster().await.map_err(preset_management_error)?;
-    let available = roster
-        .presets
-        .iter()
-        .map(|row| row.id.as_str().to_owned())
-        .collect::<Vec<_>>();
-    let row = roster
-        .presets
-        .into_iter()
-        .find(|row| row.id == id)
-        .ok_or_else(|| {
-            preset_management_error(PresetError::PresetNotFound {
-                id: id.as_str().to_owned(),
-                available,
-            })
-        })?;
-    let (composition, origins) = match (&row.health, output) {
-        (AgentPresetHealth::Healthy, ManagementOutput::Json) => {
-            let (doc, origins) = catalog
-                .inspect_document(&id)
-                .map_err(preset_management_error)?;
-            (Some(doc.content), Some(origins))
-        }
-        (AgentPresetHealth::Healthy, ManagementOutput::Text) => (
-            Some(
-                catalog
-                    .document(&id)
-                    .map_err(preset_management_error)?
-                    .content,
-            ),
-            None,
-        ),
-        _ => (None, None),
-    };
-    let preset = PresetOutput::from(row);
+    let inspection = catalog
+        .inspect(&id, matches!(output, ManagementOutput::Json))
+        .await
+        .map_err(preset_management_error)?;
+    let preset = PresetOutput::from(inspection.preset);
     match output {
         ManagementOutput::Json => write_json(&ShowOutput {
             version: 1,
             kind: "agent_preset",
             preset,
-            origins,
-            composition,
+            origins: inspection.origins,
+            composition: inspection.content,
         }),
-        ManagementOutput::Text => write_show_text(&preset, composition.as_deref()),
+        ManagementOutput::Text => write_show_text(&preset, inspection.content.as_deref()),
     }
 }
 

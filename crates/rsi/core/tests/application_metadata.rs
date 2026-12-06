@@ -134,8 +134,13 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
         &catalog.compile_shared(&workflow).unwrap()
     ));
     assert!(first.watch_paths().is_empty());
-    let (document, origins) = catalog.inspect_document(&workflow).unwrap();
-    assert!(document.content.contains("../standard/agent.profile.toml"));
+    let view = catalog.inspect(&workflow, true).await.unwrap();
+    let origins = view.origins.unwrap();
+    assert!(
+        view.content
+            .unwrap()
+            .contains("../standard/agent.profile.toml")
+    );
     assert!(
         origins
             .layers

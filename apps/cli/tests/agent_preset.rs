@@ -638,6 +638,13 @@ fn built_binary_lists_shows_and_resolves_paths_in_text_and_single_document_json(
     assert!(text.contains("*\tstandard\tsystem\tsystem\thealthy\t"));
     assert!(text.contains("\tminimal\tconfigured\tsystem\thealthy\t"));
 
+    for n in 0..rsi_agent_presets::MAX_ROSTER_ROWS {
+        fs::create_dir(fixture.configured.join(format!("other-{n}"))).unwrap();
+    }
+    let over_limit = fixture.command(&["agent-preset", "list"]);
+    assert!(!over_limit.status.success());
+    assert!(String::from_utf8_lossy(&over_limit.stderr).contains("256 rows"));
+
     let shown =
         json_output(fixture.command(&["agent-preset", "show", "minimal", "--output", "json"]));
     assert_eq!(shown["type"], "agent_preset");

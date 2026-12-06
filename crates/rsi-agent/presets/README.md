@@ -32,6 +32,11 @@ sibling directory. Selection probes only the exact `<root>/<id>` path in the
 configured roots. A presence and health lookup examines the winning
 composition directly, including when the catalog exceeds the roster limit.
 Display metadata is read for roster and document presentation.
+Single-preset inspection reads display metadata and the composition of the
+winning ID only. Source-text reads use the selected compiler's document limit
+within the catalog's copy-size ceiling. Inspection reports an invalid composition as a broken row and can
+include source layers for a healthy one. The roster limit applies to listing
+and missing-ID suggestions.
 A failed generation selection enumerates bounded valid directory IDs for its
 diagnostic. `compile` compiles the selected source once,
 while `document` returns bounded text only when the root document remains
