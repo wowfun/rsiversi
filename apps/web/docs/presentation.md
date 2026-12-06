@@ -315,6 +315,9 @@ inspector fetches the parser on its first spreadsheet and reuses those bytes
 until the inspector closes. Each preview releases its worker after decoding.
 Keyboard and pointer selection within the viewport preserve the visible cells.
 The grid exposes the active cell address and selected range to assistive technology.
+Workbook-hidden rows and columns stay out of the grid, navigation and clipboard.
+Visible cells keep their worksheet addresses. If a worksheet has no visible cells,
+the preview explains this and still allows switching worksheets.
 XLSX worksheets, number formats and shared strings are located through their
 package relationships. The grid shows cell data and keeps external references
 offline. A workbook may span up to 250,000 cells.

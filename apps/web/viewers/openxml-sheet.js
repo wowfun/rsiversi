@@ -1,6 +1,7 @@
 import { unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
 import { SSF, utils } from "xlsx/xlsx.mjs";
+import { addVisibility, hiddenRuns, isHidden } from "./workbook-layout.js";
 
 const maxMarkup = 64 * 1024 * 1024;
 const maxDisplayChars = 32 * 1024 * 1024;
@@ -138,6 +139,8 @@ export function readOpenXml(bytes, maxCells) {
     if (!rel) throw new Error("invalid");
     if (rel.kind !== "worksheet") return;
     const sheet = {name:attrs.name.value, height:1, columns:1, rows:[]};
+    const hiddenRows = [], columnRanges = [];
+    let columnsHidden, rowHidden = false;
     let row = -1, column = -1, cell, field, inData = false, phonetic = false;
     function include(r, c) {
       sheet.height = Math.max(sheet.height, r + 1);
@@ -148,19 +151,35 @@ export function readOpenXml(bytes, maxCells) {
     xml(parts, rel.path, el => {
       if (!spreadsheetNamespace.test(el.uri)) return;
       const attr = el.attributes;
-      if (el.local === "sheetData") inData = true;
+      if (el.local === "col" && ["1","true"].includes(attr.hidden?.value)) {
+        const start = Number(attr.min?.value), end = Number(attr.max?.value);
+        if (!(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end >= start)) throw new Error("invalid");
+        columnRanges.push([start - 1, end - 1]);
+      }
+      if (el.local === "sheetData") {
+        inData = true;
+        if (columnRanges.length) columnsHidden = hiddenRuns(columnRanges);
+      }
       if (el.local === "mergeCell") {
         const {e} = utils.decode_range(attr.ref.value);
         include(e.r, e.c);
       }
       if (!inData) return;
       switch (el.local) {
-        case "row": row = attr.r ? Number(attr.r.value) - 1 : row + 1; column = -1; include(row, 0); break;
+        case "row":
+          row = attr.r ? Number(attr.r.value) - 1 : row + 1;
+          column = -1;
+          include(row, 0);
+          rowHidden = ["1","true"].includes(attr.hidden?.value);
+          if (rowHidden) hiddenRows.push([row, row]);
+          break;
         case "c": {
           const pos = attr.r ? utils.decode_cell(attr.r.value) : {r:row, c:column + 1};
           include(pos.r, pos.c);
           column = pos.c;
-          cell = {row:pos.r, type:attr.t?.value ?? "n", style:Number(attr.s?.value ?? 0), formula:""};
+          if (!rowHidden && !(columnsHidden && isHidden(columnsHidden, column))) {
+            cell = {row:pos.r, type:attr.t?.value ?? "n", style:Number(attr.s?.value ?? 0), formula:""};
+          }
           break;
         }
         case "rPh": phonetic = true; break;
@@ -184,6 +203,8 @@ export function readOpenXml(bytes, maxCells) {
     }, chunk => { if (cell && field) cell[field] += chunk; });
     area += sheet.height * sheet.columns;
     if (area > maxCells) throw new Error("large");
+    if (hiddenRows.length) addVisibility(sheet, "rowJumps", sheet.height, hiddenRuns(hiddenRows));
+    if (columnsHidden) addVisibility(sheet, "columnJumps", sheet.columns, columnsHidden);
     sheets.push(sheet);
   });
   if (!sheets.length) throw new Error("invalid");

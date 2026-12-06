@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { strToU8, zipSync } from "fflate";
 import { utils, write } from "xlsx/xlsx.mjs";
@@ -44,6 +45,15 @@ test("Open XML resolves namespaced relationships, relocated parts and CDATA", ()
   assert.deepEqual(decode("xlsx", zipSync(parts)).sheets,
     [{name:"统计", rows:[["值<&","3.50",{text:"57",formula:"=1+2"},"=SUM(B1:C1)",
       {text:"",formula:'=""'},{text:"FALSE",formula:"=TRUE()"}]], height:1, columns:6}]);
+  parts["data/grid.xml"] = strToU8(source.replace('<sheetData>',
+    '<cols><col min="3" max="4" hidden="1"/><col min="2" max="3" hidden="true"/>' +
+    '<col min="6" max="16384" hidden="1"/></cols><sheetData>').replace('</sheetData>',
+    '<row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>Hidden</t></is></c></row></sheetData>'));
+  const hidden = decode("xlsx", zipSync(parts)).sheets[0];
+  assert.deepEqual(hidden.columnJumps, [[1,3],[2,4]]);
+  assert.deepEqual(hidden.rowJumps, [[1,1]]);
+  assert.deepEqual(Object.keys(hidden.rows[0]), ["0","4"]);
+  assert.equal(hidden.rows[1], undefined);
   parts["data/grid.xml"] = strToU8(source.replace('r="D1"', 'r="D90000"'));
   assert.deepEqual(decode("xlsx", zipSync(parts)), {error:"large"});
 });
@@ -63,5 +73,22 @@ test("binary Excel preserves display formats and visible worksheet order", () =>
     assert.deepEqual(decode(format, bytes).sheets,
       [{name:"库存", rows:[["货号","价格"],["0007",{text:"1.20",formula:"=1+2"}]], height:2, columns:2}]);
   }
+  sheet["!cols"] = [{hidden:true}];
+  for (const format of ["xls","xlsx"]) {
+    const [visible] = decode(format, write(book, {bookType:format, type:"buffer"})).sheets;
+    assert.deepEqual(visible.columnJumps, [[0,1]]);
+    assert.equal(visible.rows[1][0], undefined);
+    assert.deepEqual(visible.rows[1][1], {text:"1.20",formula:"=1+2"});
+  }
   assert.deepEqual(decode("xls", strToU8("Item,Amount")), {error:"invalid"});
+});
+
+test("BIFF8 worker omits hidden row and column records from its response", () => {
+  const bytes = readFileSync(new URL("./fixtures/hidden-dimensions.xls", import.meta.url));
+  const [sheet] = decode("xls", bytes).sheets;
+  assert.deepEqual(sheet.rowJumps, [[0,1],[1,2]]);
+  assert.deepEqual(sheet.columnJumps, [[1,2]]);
+  assert.deepEqual(Object.keys(sheet.rows), ["1","3","4"]);
+  assert.deepEqual(Object.keys(sheet.rows[1]), ["0","3"]);
+  assert.equal(sheet.rows[3][3], "4D");
 });

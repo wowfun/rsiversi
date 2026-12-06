@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
@@ -20,12 +20,22 @@ async function writeSamples(workspace) {
   inventory.C2.f = '1+2';
   inventory.C2.bf = [7, 0, 0x1e, 1, 0, 0x1e, 2, 0, 0x03]; // BIFF8 encoding of 1+2
   utils.book_append_sheet(book, inventory, 'Inventory');
-  utils.book_append_sheet(book, utils.aoa_to_sheet([['批次', '月份'], ['A-001', '十二月']]), 'Summary');
+  const summary = utils.aoa_to_sheet([['批次', 'Internal header', '月份'], ['A-001', 'Internal number', '十二月'],
+    ['Hidden row', 10, 11], ['Z-002', 12, '一月']]);
+  summary['!cols'] = [{}, {hidden:true}];
+  summary['!rows'] = [{}, {}, {hidden:true}];
+  utils.book_append_sheet(book, summary, 'Summary');
+  const empty = utils.aoa_to_sheet([['Hidden column']]);
+  empty['!cols'] = [{hidden:true}];
+  utils.book_append_sheet(book, empty, 'Empty');
   utils.book_append_sheet(book, utils.aoa_to_sheet([['Hidden']]), 'Internal');
   utils.book_set_sheet_visibility(book, 'Internal', 1);
   for (const format of ['xls', 'xlsx']) {
     await writeFile(join(workspace, 'stock.' + format), write(book, { type:'buffer', bookType:format }));
   }
+  // xlwt wrote this BIFF8 file, including the ROW records omitted by our worksheet writer.
+  await copyFile(new URL('../../../apps/web/test/fixtures/hidden-dimensions.xls', import.meta.url),
+    join(workspace, 'hidden.xls'));
   const rows = Array.from({length:2000}, (_, i) => 'A-' + i + ',Ontario,2,North,Oak,5,4,1,2,5,3,' + i);
   await writeFile(join(workspace, 'orders.csv'), ['Order,Province,Stock,Site,Item,Mon,Tue,Wed,Thu,Fri,Sat,Sun',
     '"first ""order""","line one\nline two",0007,<b>North</b>'].concat(rows).join('\n'));
@@ -95,7 +105,7 @@ async function exercise(engine, name, locale) {
       await open('stock.' + format);
       assert.equal(await grid.getAttribute('aria-label'), 'Inventory');
       const selector = frame.getByRole('combobox');
-      assert.deepEqual(await selector.locator('option').allTextContents(), ['Inventory', 'Summary']);
+      assert.deepEqual(await selector.locator('option').allTextContents(), ['Inventory', 'Summary', 'Empty']);
       assert.deepEqual(await frame.locator('[data-row="1"]').allTextContents(), ['0007', '3.50', '57']);
       await grid.getByRole('gridcell', {name:'57', exact:true}).click();
       assert.equal(await frame.locator('output').innerText(), '=1+2');
@@ -103,8 +113,33 @@ async function exercise(engine, name, locale) {
       if (format === 'xlsx') await page.screenshot({path:join(directory,'formula.png')});
       await selector.selectOption({ label:'Summary' });
       await frame.getByRole('gridcell', {name:'十二月'}).waitFor();
+      assert.equal(await grid.getByRole('columnheader', {name:'B',exact:true}).count(), 0);
+      await grid.press('ArrowDown');
+      await grid.press('Shift+ArrowRight');
+      assert.equal(await grid.getAttribute('aria-activedescendant'), 'C2');
+      assert.equal(await copySelection(grid), 'A-001\t十二月');
+      // SheetJS emits hidden column metadata for both formats and row records for XLSX.
+      if (format === 'xlsx') {
+        await grid.press('Shift+ArrowDown');
+        assert.equal(await grid.getAttribute('aria-activedescendant'), 'C4');
+        assert.equal(await copySelection(grid), 'A-001\t十二月\nZ-002\t一月');
+        assert.equal(await grid.getByRole('rowheader', {name:'3',exact:true}).count(), 0);
+        await page.screenshot({path:join(directory,'hidden-dimensions.png')});
+      }
+      await selector.selectOption({label:'Empty'});
+      await frame.locator('output').filter({hasText:locale === 'en' ? 'no visible cells' : '没有可见单元格'}).waitFor();
+      assert.equal(await grid.getByRole('gridcell').count(), 0);
+      await selector.selectOption({label:'Inventory'});
+      await frame.locator('#A1').waitFor();
       await close.click();
     }
+    await open('hidden.xls');
+    await frame.locator('#A2').waitFor();
+    await grid.press('Shift+ArrowRight');
+    await grid.press('Shift+ArrowDown');
+    assert.equal(await grid.getAttribute('aria-activedescendant'), 'D4');
+    assert.equal(await copySelection(grid), '2A\t2D\n4A\t4D');
+    await close.click();
     await open('orders.csv');
     assert.equal(await grid.getAttribute('aria-rowcount'), '2003');
     assert.equal(await grid.getAttribute('aria-colcount'), '13');
@@ -156,7 +191,7 @@ async function exercise(engine, name, locale) {
     assert.equal(service.provider.requests.length, 1);
     assert.deepEqual(errors, []);
     assert.equal(parserRequests, 2);
-    assert.equal(policies.length, 6);
+    assert.equal(policies.length, 7);
     for (const policy of policies) {
       assert.match(policy, /worker-src blob:/);
       assert.match(policy, /connect-src 'none'/);
@@ -165,6 +200,7 @@ async function exercise(engine, name, locale) {
     await writeFile(join(directory,'result.json'), JSON.stringify({browser:browser.version(), locale,
       sha256:paired.sha256, parserRequests, startupParserRequests:0, visibleCells, totalCells:2002 * 12,
       selection:{visibleCells:cells,detached},
+      hiddenDimensions:{xlsx:'A2:C4',xls:'A2:D4'},
       formats:['csv','tsv','xls','xlsx'], policy:policies[0], modelRequestsDuringPreview:0}, null, 2));
   } catch (error) {
     await recordTaskFailure(page, directory, {error:String(error), errors, policies, parserRequests,

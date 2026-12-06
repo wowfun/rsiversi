@@ -1,9 +1,9 @@
 const labels = {
   en: { sheet: "Worksheet", loading: "Opening spreadsheet…", encoding: "Save the file as UTF-8 or BOM-marked UTF-16 and try again.",
     large: "The workbook exceeds the preview size limit.", invalid: "The file could not be read as a spreadsheet.",
-    timeout: "The spreadsheet took too long to open." },
+    timeout: "The spreadsheet took too long to open.", empty: "This worksheet has no visible cells." },
   "zh-CN": { sheet: "工作表", loading: "正在打开电子表格…", encoding: "请将文件另存为 UTF-8 或带 BOM 的 UTF-16 后重试。",
-    large: "工作簿超过预览大小限制。", invalid: "无法将此文件读取为电子表格。", timeout: "打开电子表格超时。" },
+    large: "工作簿超过预览大小限制。", invalid: "无法将此文件读取为电子表格。", timeout: "打开电子表格超时。", empty: "此工作表没有可见单元格。" },
 };
 
 function node(tag, className, text) {
@@ -21,6 +21,17 @@ function columnName(index) {
   return name;
 }
 
+function worksheetIndex(index, jumps) {
+  if (!jumps) return index;
+  let low = 0, high = jumps.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (jumps[middle][0] <= index) low = middle + 1;
+    else high = middle;
+  }
+  return low ? index + jumps[low - 1][1] : index;
+}
+
 function mountSheet(sheets, strings) {
   document.body.className = "sheet";
   const toolbar = node("div", "sheet-toolbar");
@@ -34,7 +45,7 @@ function mountSheet(sheets, strings) {
   toolbar.append(address, value);
   document.body.replaceChildren(toolbar, grid);
   const rowHeight = 28, columnWidth = 112, gutter = 52;
-  let sheet, row = 0, col = 0, anchorRow = 0, anchorCol = 0, scheduled = 0;
+  let sheet, height, columns, row = 0, col = 0, anchorRow = 0, anchorCol = 0, scheduled = 0;
 
   function gridText(r, c) {
     const cell = sheet.rows[r]?.[c];
@@ -66,23 +77,25 @@ function mountSheet(sheets, strings) {
   function draw() {
     scheduled = 0;
     const startCol = Math.max(0, Math.floor(grid.scrollLeft / columnWidth));
-    const endCol = Math.min(sheet.columns, Math.ceil((grid.scrollLeft + grid.clientWidth) / columnWidth));
+    const endCol = Math.min(columns, Math.ceil((grid.scrollLeft + grid.clientWidth) / columnWidth));
     const startRow = Math.max(1, Math.floor(grid.scrollTop / rowHeight));
-    const endRow = Math.min(sheet.height, Math.ceil((grid.scrollTop + grid.clientHeight) / rowHeight));
+    const endRow = Math.min(height, Math.ceil((grid.scrollTop + grid.clientHeight) / rowHeight));
     const visible = document.createDocumentFragment();
     function drawRow(r) {
       const header = r === -1;
+      const sourceRow = header ? -1 : worksheetIndex(r, sheet.rowJumps);
       const line = node("div", header ? "row letters" : r === 0 ? "row frozen" : "row");
       line.setAttribute("role", "row");
-      line.setAttribute("aria-rowindex", String(r + 2));
+      line.setAttribute("aria-rowindex", String(sourceRow + 2));
       if (r > 0) line.style.top = (r + 1) * rowHeight + "px";
-      const index = node("span", "cell index", header ? "" : r + 1);
+      const index = node("span", "cell index", header ? "" : sourceRow + 1);
       index.setAttribute("role", header ? "columnheader" : "rowheader");
       line.append(index);
       for (let c = startCol; c < endCol; c++) {
-        const cell = node("span", "cell", header ? columnName(c) : gridText(r, c));
+        const sourceCol = worksheetIndex(c, sheet.columnJumps);
+        const cell = node("span", "cell", header ? columnName(sourceCol) : gridText(sourceRow, sourceCol));
         cell.setAttribute("role", header ? "columnheader" : "gridcell");
-        cell.setAttribute("aria-colindex", String(c + 2));
+        cell.setAttribute("aria-colindex", String(sourceCol + 2));
         cell.style.left = gutter + c * columnWidth + "px";
         if (!header) {
           cell.dataset.row = r;
@@ -93,7 +106,7 @@ function mountSheet(sheets, strings) {
       visible.append(line);
     }
     drawRow(-1);
-    drawRow(0);
+    if (height) drawRow(0);
     for (let r = startRow; r < endRow; r++) drawRow(r);
     canvas.replaceChildren(visible);
     highlight(row !== anchorRow || col !== anchorCol);
@@ -102,31 +115,45 @@ function mountSheet(sheets, strings) {
   function redraw() {
     if (!scheduled) scheduled = requestAnimationFrame(draw);
   }
-  function select(r, c, extend) {
-    const hadRange = row !== anchorRow || col !== anchorCol;
-    row = Math.min(sheet.height - 1, Math.max(0, r));
-    col = Math.min(sheet.columns - 1, Math.max(0, c));
-    if (!extend) { anchorRow = row; anchorCol = col; }
-    address.textContent = columnName(col) + (row + 1);
-    const cell = sheet.rows[row]?.[col];
+  function describeSelection() {
+    if (!height || !columns) {
+      address.textContent = "";
+      value.textContent = strings.empty;
+      return;
+    }
+    const sourceRow = worksheetIndex(row, sheet.rowJumps), sourceCol = worksheetIndex(col, sheet.columnJumps);
+    address.textContent = columnName(sourceCol) + (sourceRow + 1);
+    const cell = sheet.rows[sourceRow]?.[sourceCol];
     value.textContent = cell?.formula ?? cell ?? "";
+  }
+  function select(r, c, extend) {
+    if (!height || !columns) return;
+    const hadRange = row !== anchorRow || col !== anchorCol;
+    row = Math.min(height - 1, Math.max(0, r));
+    col = Math.min(columns - 1, Math.max(0, c));
+    if (!extend) { anchorRow = row; anchorCol = col; }
+    describeSelection();
     const left = col * columnWidth, top = (row + 1) * rowHeight;
     if (left < grid.scrollLeft) grid.scrollLeft = left;
     else if (left + columnWidth + gutter > grid.scrollLeft + grid.clientWidth) grid.scrollLeft = left + columnWidth + gutter - grid.clientWidth;
     if (row && top < grid.scrollTop + 2 * rowHeight) grid.scrollTop = top - 2 * rowHeight;
     else if (top + rowHeight > grid.scrollTop + grid.clientHeight) grid.scrollTop = top + rowHeight - grid.clientHeight;
-    if (!scheduled) highlight(extend || hadRange);
+    highlight(extend || hadRange);
   }
   function display(index) {
     sheet = sheets[index];
+    height = sheet.height - (sheet.rowJumps?.at(-1)[1] ?? 0);
+    columns = sheet.columns - (sheet.columnJumps?.at(-1)[1] ?? 0);
     grid.setAttribute("aria-label", sheet.name);
     grid.setAttribute("aria-rowcount", String(sheet.height + 1));
     grid.setAttribute("aria-colcount", String(sheet.columns + 1));
-    canvas.style.height = (sheet.height + 1) * rowHeight + "px";
-    canvas.style.width = gutter + sheet.columns * columnWidth + "px";
+    canvas.style.height = (height + 1) * rowHeight + "px";
+    canvas.style.width = gutter + columns * columnWidth + "px";
     grid.scrollTo(0, 0);
-    redraw();
-    select(0, 0, false);
+    row = col = anchorRow = anchorCol = 0;
+    describeSelection();
+    if (scheduled) cancelAnimationFrame(scheduled);
+    draw();
   }
   if (sheets.length > 1) {
     const tabs = node("select");
@@ -149,11 +176,11 @@ function mountSheet(sheets, strings) {
     const end = event.ctrlKey || event.metaKey;
     switch (event.key) {
       case "ArrowUp": r = end ? 0 : r - 1; break;
-      case "ArrowDown": r = end ? sheet.height - 1 : r + 1; break;
+      case "ArrowDown": r = end ? height - 1 : r + 1; break;
       case "ArrowLeft": c = end ? 0 : c - 1; break;
-      case "ArrowRight": c = end ? sheet.columns - 1 : c + 1; break;
+      case "ArrowRight": c = end ? columns - 1 : c + 1; break;
       case "Home": c = 0; if (end) r = 0; break;
-      case "End": c = sheet.columns - 1; if (end) r = sheet.height - 1; break;
+      case "End": c = columns - 1; if (end) r = height - 1; break;
       case "PageUp": r -= Math.max(1, Math.floor(grid.clientHeight / rowHeight) - 2); break;
       case "PageDown": r += Math.max(1, Math.floor(grid.clientHeight / rowHeight) - 2); break;
       default: return;
@@ -163,13 +190,14 @@ function mountSheet(sheets, strings) {
   });
   document.addEventListener("copy", event => {
     // Firefox targets the body when a focused grid has no native text selection.
-    if (document.activeElement !== grid || !event.clipboardData) return;
+    if (!height || !columns || document.activeElement !== grid || !event.clipboardData) return;
     const lines = [];
     const range = row !== anchorRow || col !== anchorCol;
     for (let r = Math.min(row, anchorRow); r <= Math.max(row, anchorRow); r++) {
       const fields = [];
+      const sourceRow = worksheetIndex(r, sheet.rowJumps);
       for (let c = Math.min(col, anchorCol); c <= Math.max(col, anchorCol); c++) {
-        const text = gridText(r, c);
+        const text = gridText(sourceRow, worksheetIndex(c, sheet.columnJumps));
         fields.push(range && /["\t\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text);
       }
       lines.push(fields.join("\t"));

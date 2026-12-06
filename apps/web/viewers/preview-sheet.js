@@ -1,6 +1,7 @@
 import Papa from "papaparse";
 import { read, utils } from "xlsx/xlsx.mjs";
 import { readOpenXml, workbookCells } from "./openxml-sheet.js";
+import { addVisibility, hiddenRuns } from "./workbook-layout.js";
 
 const maxCells = 250_000;
 
@@ -28,7 +29,7 @@ function legacyWorkbook(bytes) {
   // The general reader also accepts HTML and text. XLS inputs are OLE or BIFF.
   const ole = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((v, i) => bytes[i] === v);
   if (!ole && !(bytes[0] === 9 && [0, 2, 4, 8].includes(bytes[1]))) throw new Error("invalid");
-  const book = read(bytes, { type: "array", dense: true, cellHTML: false, bookVBA: false });
+  const book = read(bytes, { type: "array", dense: true, cellStyles: true, cellHTML: false, bookVBA: false });
   let area = 0;
   const previewCell = workbookCells();
   const sheets = [];
@@ -40,17 +41,26 @@ function legacyWorkbook(bytes) {
     area += height * columns;
     if (!Number.isSafeInteger(area) || height < 1 || columns < 1 || area > maxCells) throw new Error("large");
     const rows = [];
+    const result = { name, rows, height, columns };
+    const rowInfo = sheet["!rows"], colInfo = sheet["!cols"];
+    for (const [key, size, info] of [["rowJumps", height, rowInfo], ["columnJumps", columns, colInfo]]) {
+      if (!info) continue;
+      const ranges = [];
+      info.forEach((entry, i) => { if (entry?.hidden) ranges.push([i,i]); });
+      addVisibility(result, key, size, hiddenRuns(ranges));
+    }
     sheet["!data"]?.forEach((row, r) => {
       if (r >= height || row.length > columns) throw new Error("invalid");
+      if (rowInfo?.[r]?.hidden) return;
       const values = [];
       row.forEach((cell, c) => {
-        if (!cell || cell.t === "z") return;
+        if (!cell || cell.t === "z" || colInfo?.[c]?.hidden) return;
         const text = cell.f && cell.v == null ? undefined : cell.w ?? utils.format_cell(cell);
         values[c] = previewCell(text, cell.f);
       });
       rows[r] = values;
     });
-    sheets.push({ name, rows, height, columns });
+    sheets.push(result);
   }
   if (!sheets.length) throw new Error("invalid");
   return sheets;
