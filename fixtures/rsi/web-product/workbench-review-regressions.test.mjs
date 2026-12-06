@@ -2458,18 +2458,30 @@ async function checkSettingsSections(page, name) {
   await page.setViewportSize(viewport);
   const interaction = dialog.locator('[data-slot="settings.general.group.interaction.item"]');
   assert.equal(await interaction.locator('#rsi-edit-shortcuts').count(), 1);
-  const updatesHeading = dialog.locator('#rsi-preferences-updates');
-  assert.equal(await updatesHeading.isVisible(), false);
+  const optionalGroups = ['display','notifications','data','updates'];
+  const names = name === 'Notebook'
+    ? ['Chat experience','Notifications','Data management','Version and updates']
+    : ['会话偏好','通知','数据管理','版本与更新'];
+  const visibleGroups = () => dialog.getByRole('region').evaluateAll(regions =>
+    regions.map(region => region.querySelector('h4')?.textContent).filter(label => label));
+  const originalGroups = await visibleGroups();
+  assert.deepEqual(originalGroups.filter(label => names.includes(label)), []);
+  await page.evaluate(groups => {
+    window.__settingsRows = new Map();
+    const plugin = window.__E2E__.app.slots.forGeneration('targeted@1','targeted');
+    for (const id of groups) plugin.register({slot:'settings.general.group.' + id + '.item', id, order:10,
+      render(host) { window.__settingsRows.set(id,host); }});
+  }, optionalGroups);
+  assert.deepEqual(await visibleGroups(), originalGroups, 'empty plugin rows must keep their groups hidden');
   await page.evaluate(() => {
-    window.__removeUpdateRow = window.__E2E__.app.slots.forGeneration('updates@1','updates').register({
-      slot:'settings.general.group.updates.item', id:'channel', order:10,
-      render(host) { host.textContent = 'Update channel'; },
-    });
+    for (const [id,host] of window.__settingsRows) host.textContent = id;
   });
-  assert(await updatesHeading.isVisible());
-  assert(await dialog.getByText('Update channel', {exact:true}).isVisible());
-  await page.evaluate(() => window.__removeUpdateRow());
-  assert.equal(await updatesHeading.isVisible(), false);
+  assert.deepEqual((await visibleGroups()).filter(label => names.includes(label)), names);
+  for (const [i,id] of optionalGroups.entries()) {
+    assert(await dialog.getByRole('region', {name:names[i],exact:true}).getByText(id, {exact:true}).isVisible());
+  }
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('targeted@1'));
+  assert.deepEqual(await visibleGroups(), originalGroups);
   await page.evaluate(() => {
     const slots = window.__E2E__.app.slots.forGeneration('preferences@1', 'preferences');
     window.__preferencesProbe = {slots};

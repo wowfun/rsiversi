@@ -36,6 +36,7 @@ const source = `export function activate({slots}) {
     host.append(button);
   }
   const bottom = slots.register({id:'edit-note', order:0, slot:'shell.bottom', render:renderEditorButton});
+  const dataAction = slots.register({id:'edit-note-data', order:0, slot:'settings.general.group.data.item', render:renderEditorButton});
   const headerAction = slots.register({id:'edit-from-header', order:0, slot:'settings.action', render:renderEditorButton});
   const overlay = slots.register({id:'editor', order:0, slot:'shell.overlay', render(host) {
     const dialog = document.createElement('dialog');
@@ -114,7 +115,7 @@ const source = `export function activate({slots}) {
     button.onclick = () => dismissTip();
     host.append(button);
   }});
-  return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); preference(); heading(); closeLabel(); headerAction(); bottom(); };
+  return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); preference(); heading(); closeLabel(); headerAction(); dataAction(); bottom(); };
 }`;
 
 let service, browser;
@@ -160,6 +161,13 @@ try {
     assert(await general.evaluate(el => el === document.activeElement));
     assert.equal(await general.getAttribute('aria-selected'), 'true');
     assert.equal(await list.getAttribute('aria-orientation'), 'vertical');
+    const data = dialog.getByRole('region', {name:locale === 'en' ? 'Data management' : '数据管理'});
+    const editData = data.getByRole('button', {name:locale === 'en' ? 'Edit note' : '编辑笔记'});
+    await editData.press('Enter');
+    const dataEditor = page.getByRole('dialog', {name:locale === 'en' ? 'Edit note' : '编辑笔记', exact:true});
+    await dataEditor.getByRole('button').click();
+    assert(await editData.evaluate(el => el === document.activeElement));
+    await page.screenshot({path:join(report,locale+'-data-group.png')});
     const prefix = dialog.getByRole('textbox', {name:locale === 'en' ? 'Note prefix' : '笔记前缀'});
     await prefix.fill('Work');
     assert(await prefix.evaluate(input => {

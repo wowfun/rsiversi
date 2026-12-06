@@ -27,6 +27,7 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
   function group(id: string, order: number, label: string, items: SlotName) {
     return builtins.register({slot:"settings.general.group", id, order, render(host) {
       const doc = host.ownerDocument;
+      host.className = "rsi-preferences-group";
       const section = doc.createElement("section");
       const title = doc.createElement("h4");
       title.className = "rsi-preferences-title";
@@ -42,7 +43,10 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
   }
   const registrations = [
     group("preferences", 10, "settings.preferences", "settings.general.item"),
+    group("display", 20, "settings.display", "settings.general.group.display.item"),
     group("interaction", 30, "settings.interaction", "settings.general.group.interaction.item"),
+    group("notifications", 40, "settings.notifications", "settings.general.group.notifications.item"),
+    group("data", 50, "settings.data", "settings.general.group.data.item"),
     group("updates", 60, "settings.updates", "settings.general.group.updates.item"),
     builtins.register({slot:"settings.general.item", id:"language", order:0, render:languageRow}),
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:appearanceRow}),

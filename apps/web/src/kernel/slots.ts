@@ -16,7 +16,10 @@ export type SlotName =
   | "settings.close"
   | "settings.general.group"
   | "settings.general.item"
+  | "settings.general.group.display.item"
   | "settings.general.group.interaction.item"
+  | "settings.general.group.notifications.item"
+  | "settings.general.group.data.item"
   | "settings.general.group.updates.item"
   | "settings.section";
 

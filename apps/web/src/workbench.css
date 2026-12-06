@@ -1467,7 +1467,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 
 .rsi-settings-title { margin: 10px 0 14px; font-size: 18px; line-height: 26px; font-weight: 500; }
 .rsi-settings-groups { display: grid; gap: 28px; }
-.rsi-settings-groups > div:has(> section > .rsi-preferences[hidden]) { display: none; }
+.rsi-preferences-group:not(:has(> section > .rsi-preferences > :not(:empty))) { display: none; }
 .rsi-client-version { padding-block: 16px; line-height: 22px; overflow-wrap: anywhere; }
 .rsi-preferences-title { margin: 0 0 10px; font-size: 13px; line-height: 22px; font-weight: 500; }
 .rsi-preferences {

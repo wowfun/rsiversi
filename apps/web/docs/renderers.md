@@ -38,12 +38,14 @@ contribution leaves. The Settings keyboard command remains available.
 General Settings renders the ordered root list `settings.general.group`.
 Each group supplies its visible heading and body. The Preferences group hosts
 `settings.general.item`, with language at order 0, appearance at 10 and font
-sizes at 11. Interaction and shortcuts hosts
-`settings.general.group.interaction.item`, with keyboard shortcuts at 20.
-Version and updates hosts `settings.general.group.updates.item` at group
-order 60. Packaged clients show their embedded Web release version at row
-order 101. Builds without a version omit that row. Empty built-in groups
-have no visible heading or card.
+sizes at 11. The following groups accept rows at
+`settings.general.group.<group>.item`. Chat experience (`display`, 20)
+precedes Interaction and shortcuts (`interaction`, 30), Notifications
+(`notifications`, 40), Data management (`data`, 50) and Version and updates
+(`updates`, 60). Keyboard shortcuts use row order 20. Packaged clients show
+their embedded Web release version at row order 101. Builds without a
+version omit that row. Built-in headings and cards appear when a row
+renders content and disappear when their last row becomes empty.
 Contributions mount while General is visible. Adding or removing a peer
 preserves the other controls, focus and unsaved input. Leaving General
 releases its groups and rows.
