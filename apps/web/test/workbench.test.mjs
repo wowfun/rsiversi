@@ -927,6 +927,31 @@ test("an inconclusive message status preserves the original ID for an explicit r
   }
 });
 
+test("uncertain submissions keep the original message only for matching attachment references", async () => {
+  const inputs = [];
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {}, close() {},
+    async call(path, {input}) {
+      if (path.includes("/session/submit/")) {
+        inputs.push(input);
+        if (inputs.length < 3) throw new MuxCallError("outcome_unknown", "Reply lost");
+      }
+      return {};
+    },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true}));
+  const media = controller.store.getSnapshot().draft.media;
+  const file = {id:"a".repeat(64), name:"first.txt", bytes:3};
+  for (const name of [file.name, file.name, "renamed.txt"]) {
+    media.setState({files:[{...file, name}], uploading:0});
+    await controller.submitPrompt("Check");
+  }
+  assert.deepEqual(inputs[1], inputs[0]);
+  assert.notEqual(inputs[2].message_id, inputs[0].message_id);
+  assert.deepEqual(inputs[2].content[1].file, {...file, name:"renamed.txt"});
+  controller.dispose();
+});
+
 test("a recent-page refresh follows the saved directory without resetting a running turn", async () => {
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},

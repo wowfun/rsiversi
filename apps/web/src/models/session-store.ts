@@ -1921,7 +1921,10 @@ export class WorkbenchController {
 
     const retry = draft.retry;
     const sameMessage = retry && retry.text === text && retry.files.length === attachments.length &&
-      retry.files.every((file, i) => file.id === attachments[i]!.id);
+      retry.files.every((file, i) => {
+        const current = attachments[i]!;
+        return file === current || (file.id === current.id && file.name === current.name && file.bytes === current.bytes);
+      });
     const override = sameMessage ? retry.override : snap.turnModelOverride;
     let input: UncertainSubmission["input"];
     if (sameMessage) {
@@ -1929,7 +1932,7 @@ export class WorkbenchController {
     } else {
       const content: Array<Record<string, unknown>> = [];
       if (hasText) content.push({kind:"text", text});
-      for (const {id, name, bytes} of attachments) content.push({kind:"file", file:{id, name, bytes}});
+      for (const file of attachments) content.push({kind:"file", file});
       input = {
         origin: "user", delivery, message_id: `msg_${randomHex(16)}`, content,
         model: override?.model ?? null, reasoning_effort: override?.reasoning_effort ?? null,

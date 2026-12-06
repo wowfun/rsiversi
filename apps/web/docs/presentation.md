@@ -118,7 +118,9 @@ It takes turn activity from the Host's history and live observations. A rejected
 message leaves the current turn's controls available. While a turn is active
 the primary Send control describes its delivery. The other
 delivery is available to touch and keyboard users. Repeating an uncertain send
-with the same draft retains its original delivery and call settings.
+with the same text and ordered file references retains its original message ID,
+delivery and call settings. Renaming an attachment starts a new message even
+when its contents are identical.
 The composer places attachment and permission controls at the start of the
 toolbar, with model selection and Send at the end. Its compact icon buttons
 have localized accessible names. Send becomes available when the draft has
