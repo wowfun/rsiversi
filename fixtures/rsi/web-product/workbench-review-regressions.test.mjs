@@ -614,6 +614,7 @@ window.__E2E__ = {
     await checkToolApproval(page, locale);
     await checkClosedReview(page, locale);
     await checkUserMessage(page, locale);
+    await checkStreamingMarkdown(page);
     await checkAnswerActions(page, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
@@ -2540,6 +2541,46 @@ https://operator:${password}@example.invalid  `;
   await article.locator('.rsi-copy-message').click();
   assert.equal(await page.evaluate(() => window.__E2E__.copied), text);
   await page.locator('textarea[name="prompt"]').focus();
+}
+
+async function checkStreamingMarkdown(page) {
+  const observed = await page.evaluate(async () => {
+    const {renderSafeMarkdown} = await import('/document/assets/plugins/markdown.js');
+    const store = window.__E2E__.controller.store;
+    const prefix = '# Heading\r\n\n```js\r\nanswer()\r\n```\r\n';
+    function show(text, reasoning = '') {
+      store.setState(state => ({...state, viewMode:'chat', liveEntries:[
+        {id:'stream-markdown',role:'assistant',streaming:true,text,reasoning},
+      ]}));
+      return document.querySelector('[data-entry-id="stream-markdown"] .rsi-entry-body');
+    }
+    const initial = show(prefix);
+    const heading = initial.firstElementChild;
+    const copy = initial.querySelector('button');
+    copy.focus();
+    let replaced = 0;
+    let mismatch = null;
+    let text = prefix;
+    const fresh = document.createElement('div');
+    for (const char of '- **one**\r\n- two\n\nRead [this](https://example.invalid/)\n```\npartial\n```') {
+      text += char;
+      const body = show(text);
+      renderSafeMarkdown(fresh,text,() => {});
+      if (body.innerHTML !== fresh.innerHTML) mismatch ??= text;
+      if (body.firstElementChild !== heading) replaced++;
+    }
+    const focused = document.activeElement === copy;
+    if (focused) copy.click();
+    const copied = window.__E2E__.copied;
+    const previous = show(text).lastElementChild;
+    const sameAfterReasoning = show(text,'new reasoning').lastElementChild === previous;
+    const rewritten = 'Corrected snapshot\n\n- replacement';
+    renderSafeMarkdown(fresh,rewritten,() => {});
+    const reset = show(rewritten).innerHTML === fresh.innerHTML;
+    store.setState(state => ({...state, liveEntries:[]}));
+    return {replaced, focused, copied, sameAfterReasoning, mismatch, reset};
+  });
+  assert.deepEqual(observed,{replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true});
 }
 
 async function checkAnswerActions(page, locale) {

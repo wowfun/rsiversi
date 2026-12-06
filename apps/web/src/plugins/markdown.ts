@@ -83,9 +83,35 @@ export function renderSafeMarkdown(
   markdown: string,
   onCopyCode?: (code: string) => void,
 ): void {
-  const doc = container.ownerDocument;
   container.replaceChildren();
-  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  appendMarkdown(container, markdown, onCopyCode);
+}
+
+/** Keep completed blocks mounted while the current reply grows. */
+export function streamMarkdown(container: HTMLElement, onCopyCode: (code: string) => void) {
+  const tail = { offset: 0, after: null as ChildNode | null };
+  let previous = "";
+  return (markdown: string) => {
+    if (markdown === previous) return;
+    if (!markdown.startsWith(previous)) {
+      tail.offset = 0;
+      tail.after = null;
+    }
+    previous = markdown;
+    if (tail.after) {
+      while (container.lastChild !== tail.after) container.lastChild!.remove();
+    } else {
+      container.replaceChildren();
+    }
+    appendMarkdown(container, markdown, onCopyCode, tail);
+  };
+}
+
+function appendMarkdown(
+  container: HTMLElement, markdown: string, onCopyCode?: (code: string) => void,
+  tail?: { offset: number; after: ChildNode | null },
+) {
+  const doc = container.ownerDocument;
   let inFence = false;
   let fenceLang = "";
   let fenceLines: string[] = [];
@@ -98,7 +124,15 @@ export function renderSafeMarkdown(
     }
   };
 
-  for (const line of lines) {
+  for (let start = tail?.offset ?? 0; start <= markdown.length;) {
+    if (tail && !inFence && !currentList) {
+      tail.offset = start;
+      tail.after = container.lastChild;
+    }
+    const lf = markdown.indexOf("\n", start);
+    const end = lf < 0 ? markdown.length : lf;
+    const line = markdown.slice(start, lf > start && markdown[lf - 1] === "\r" ? lf - 1 : end);
+    start = end + 1;
     if (line.startsWith("```")) {
       flushList();
       if (!inFence) {

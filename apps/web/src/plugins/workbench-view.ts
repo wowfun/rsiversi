@@ -43,7 +43,7 @@ import {
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
-import { renderedMarkdownPrefix, renderSafeMarkdown } from "./markdown.ts";
+import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { openMessageFeedback } from "./message-feedback.ts";
 import {
   createSessionSurfacesCoordinator,
@@ -1157,12 +1157,20 @@ export function mountWorkbenchApp(
     article.prepend(toggle);
   };
 
+  type TranscriptRow = { el: HTMLElement; entry: ConversationEntry; stream?: ReturnType<typeof streamMarkdown> };
+  const copyCode = (code: string) => void bridge.copyText(code);
   const buildOrUpdateArticle = (
-    existing: HTMLElement | null,
+    row: TranscriptRow,
     entry: ConversationEntry,
     viewMode: "chat" | "trajectory",
-  ): HTMLElement => {
-    const article = existing ?? doc.createElement("article");
+    localeChanged = false,
+  ) => {
+    const streaming = viewMode === "chat" && entry.role === "assistant" && entry.streaming && !entry.previewOnly;
+    if (row.stream && streaming && !localeChanged && row.entry.turnId === entry.turnId) {
+      row.stream(entry.text);
+      return;
+    }
+    const article = row.el;
     article.className = `rsi-entry rsi-entry-${entry.role}`;
     article.dataset.entryId = entry.id;
     if (entry.turnId) {
@@ -1171,10 +1179,19 @@ export function mountWorkbenchApp(
       delete article.dataset.turnId;
     }
 
+    if (streaming) {
+      const body = doc.createElement("div");
+      body.className = "rsi-entry-body";
+      article.replaceChildren(body);
+      row.stream = streamMarkdown(body, copyCode);
+      row.stream(entry.text);
+      return;
+    }
+    row.stream = undefined;
     const prevDetails = article.querySelector("details.rsi-reasoning") as HTMLDetailsElement | null;
     const wasOpen = prevDetails?.open ?? false;
     const toolWasOpen = article.querySelector<HTMLDetailsElement>(".rsi-tool-result")?.open ?? false;
-    const focusedAction = existing?.contains(doc.activeElement)
+    const focusedAction = article.contains(doc.activeElement)
       ? (doc.activeElement as HTMLElement).dataset.messageAction : undefined;
     const record = article.firstElementChild;
     const toggle = record instanceof HTMLButtonElement && record.className === "rsi-record-toggle" ? record : undefined;
@@ -1221,7 +1238,7 @@ export function mountWorkbenchApp(
       result.append(summary, pre);
       body.append(result);
     } else {
-      renderSafeMarkdown(body, entry.text, code => void bridge.copyText(code));
+      renderSafeMarkdown(body, entry.text, copyCode);
     }
 
     if (entry.previewOnly) {
@@ -1264,14 +1281,13 @@ export function mountWorkbenchApp(
       article.querySelector<HTMLElement>(`[data-message-action="${CSS.escape(focusedAction)}"]`)?.focus({ preventScroll: true });
     }
 
-    return article;
   };
 
   const makeTranscriptRows = () => {
     const root = doc.createElement("div");
     root.className = "rsi-transcript-rows";
     transcript.append(root);
-    const reconciledEntries = new Map<string, { el: HTMLElement; entry: ConversationEntry }>();
+    const reconciledEntries = new Map<string, TranscriptRow>();
     let previous: ConversationEntry[] | undefined;
     let previousQuery: RegExp | undefined;
     let visible = 0;
@@ -1309,15 +1325,17 @@ export function mountWorkbenchApp(
         let el: HTMLElement;
         if (existing) {
           el = existing.el;
-          if (changed || localeChanged || (modeChanged && entry.reasoning)) {
-            buildOrUpdateArticle(el, entry, mode);
+          if (changed || localeChanged || (modeChanged && (entry.reasoning || entry.streaming))) {
+            buildOrUpdateArticle(existing, entry, mode, localeChanged);
             existing.entry = entry;
           } else if (modeChanged && mode === "trajectory" && !el.firstElementChild?.classList.contains("rsi-record-toggle")) {
             addRecordToggle(el, entry);
           }
         } else {
-          el = buildOrUpdateArticle(null, entry, mode);
-          reconciledEntries.set(entry.id, { el, entry });
+          el = doc.createElement("article");
+          const row = { el, entry };
+          buildOrUpdateArticle(row, entry, mode);
+          reconciledEntries.set(entry.id, row);
         }
         if (filterChanged || (query && changed)) visible += filterRow(el, entry, query);
         else if (query && !el.hidden) visible++;
