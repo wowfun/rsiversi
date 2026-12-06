@@ -98,7 +98,8 @@ assembles already built artifacts (`web` packages root launcher files under
 `assets/` and recursive `document/` workbench ES modules/styles under
 `workbench/` as `web_assets` exports). Output must be new. The manifest validator accepts the same payload-tree, process and importer export
 kinds as PackageStore. The store owns descriptor parsing and exact path admission.
-Payloads are hashed and copied in 64 KiB chunks, then verified before the manifest is written. The package
+Assembly reads each source once, hashing its 64 KiB chunks as it copies them.
+It checks the copied bytes against that digest before writing the manifest. The package
 owner's disk bounds cover unstripped debug binaries without making them buffer
 sizes. `RSI_RELEASE_VERSION` labels the package. Requirements come from the
 artifact's actual wire contracts, not a native build family.

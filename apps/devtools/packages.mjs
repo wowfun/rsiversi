@@ -9,39 +9,22 @@ import {fileURLToPath} from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const maximumFileBytes = 4 * 1024 ** 3, maximumStoreBytes = 16 * 1024 ** 3;
-async function copyPayload(source, destination, executable) {
-  const input = await open(source,constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const output = await open(destination,'wx',executable ? 0o700 : 0o600);
-    try {
-      let copied = 0;
-      for await (const chunk of input.createReadStream({autoClose:false,highWaterMark:64*1024})) {
-        copied += chunk.length;
-        if (copied > maximumFileBytes) throw new Error('Package file exceeds capacity');
-        let offset = 0;
-        while (offset < chunk.length) {
-          const {bytesWritten} = await output.write(chunk,offset,chunk.length-offset);
-          if (!bytesWritten) throw new Error('Package copy made no progress');
-          offset += bytesWritten;
-        }
-      }
-      await output.sync();
-    } finally { await output.close(); }
-  } finally { await input.close(); }
-}
-async function fileDigest(path, limit = maximumFileBytes) {
-  const before = await lstat(path);
-  if (!before.isFile() || before.isSymbolicLink() || before.size > limit) throw new Error(`Invalid bounded file: ${path}`);
+async function fileDigest(path, limit, before, output) {
+  before ??= await lstat(path);
+  if (!before.isFile() || before.size > limit) throw new Error(`Invalid bounded file: ${path}`);
   const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = await file.stat();
-    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) throw new Error('Package input changed');
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino ||
+        opened.size !== before.size || opened.mtimeMs !== before.mtimeMs || opened.ctimeMs !== before.ctimeMs)
+      throw new Error('Package input changed');
     const digest = createHash('sha256');
     let bytes = 0;
     for await (const chunk of file.createReadStream({autoClose:false,highWaterMark:64*1024})) {
       bytes += chunk.length;
       if (bytes > limit) throw new Error('Package file exceeds capacity');
       digest.update(chunk);
+      if (output) await output.writeFile(chunk);
     }
     const after = await file.stat();
     if (bytes !== opened.size || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs)
@@ -157,7 +140,7 @@ export function webRequirements() {
   return dirs.map(descriptor).sort((a,b) => a.name.localeCompare(b.name));
 }
 
-async function collectRegularTree(rootDir, currentDir, prefix, copies) {
+async function collectRegularTree(currentDir, prefix, copies) {
   const entries = (await readdir(currentDir)).sort();
   for (const name of entries) {
     if (name.startsWith('.')) continue;
@@ -168,9 +151,9 @@ async function collectRegularTree(rootDir, currentDir, prefix, copies) {
     }
     const rel = prefix ? `${prefix}/${name}` : name;
     if (info.isDirectory()) {
-      await collectRegularTree(rootDir, fullPath, rel, copies);
+      await collectRegularTree(fullPath, rel, copies);
     } else if (info.isFile()) {
-      copies.push([fullPath, `workbench/${rel}`, false]);
+      copies.push({source:fullPath, path:`workbench/${rel}`, executable:false, info});
       if (copies.length > 4096) throw new Error('Invalid Web bundle: exceeds 4096 files');
     } else {
       throw new Error(`Invalid Web bundle entry: ${fullPath}`);
@@ -226,10 +209,10 @@ export async function assemble(kind, output, input, uninstaller) {
       if (!info.isFile() || info.isSymbolicLink()) {
         throw new Error(`Invalid Web bundle root entry: ${name}`);
       }
-      copies.push([fullPath, `assets/${name}`, false]);
+      copies.push({source:fullPath, path:`assets/${name}`, executable:false, info});
     }
-    await collectRegularTree(docRoot, docRoot, '', copies);
-    if (!copies.some(([, dest]) => dest === 'workbench/index.html')) {
+    await collectRegularTree(docRoot, '', copies);
+    if (!copies.some(file => file.path === 'workbench/index.html')) {
       throw new Error('Invalid Web bundle: missing workbench runtime index.html');
     }
     manifest.exports.web = {kind:'web_assets',path:'assets'};
@@ -237,12 +220,13 @@ export async function assemble(kind, output, input, uninstaller) {
     manifest.requires = webRequirements();
   } else {
     const filename = `${kind === 'core' ? 'rsi' : `rsi-${kind}`}${process.platform === 'win32' ? '.exe' : ''}`;
-    copies.push([input, filename, true]);
+    copies.push({source:input, path:filename, executable:true});
     manifest.exports[kind] = {kind:'executable',path:filename};
     if (kind === 'core') {
       const tool = `rsi-uninstall${process.platform === 'win32' ? '.exe' : ''}`;
       const launcher = process.platform === 'win32' ? 'uninstall.ps1' : 'uninstall.sh';
-      copies.push([uninstaller, tool, true], [join(root, 'scripts', launcher), launcher, process.platform !== 'win32']);
+      copies.push({source:uninstaller, path:tool, executable:true},
+        {source:join(root,'scripts',launcher), path:launcher, executable:process.platform !== 'win32'});
       manifest.exports.uninstaller = {kind:'executable',path:tool};
     }
     if (kind === 'ssh-helper') manifest.requires.push(descriptor('crates/rsi-ssh/protocol'));
@@ -252,19 +236,26 @@ export async function assemble(kind, output, input, uninstaller) {
   }
   let total = 0;
   // All inputs are inspected before creating the new output directory.
-  for (const [source,path,executable] of copies) {
+  for (const file of copies) {
+    const {source,path} = file;
     if (!portable(path)) throw new Error(`Invalid package path: ${path}`);
-    if (kind === 'ssh-helper' && (await lstat(source)).size > 128 * 1024 * 1024)
+    const info = file.info ??= await lstat(source);
+    if (!info.isFile() || info.size > maximumFileBytes) throw new Error(`Invalid bounded file: ${source}`);
+    if (kind === 'ssh-helper' && info.size > 128 * 1024 * 1024)
       throw new Error('SSH helper exceeds its 128 MiB transport bound; use a release build or an explicitly stripped artifact');
-    const content = await fileDigest(source);
-    total += content.bytes;
+    total += info.size;
     if (total > maximumStoreBytes) throw new Error('Package exceeds capacity');
-    manifest.files.push({path,...content,executable});
   }
   await mkdir(output); // Never reuse an existing publication.
-  for (const [source,path,executable] of copies) {
-    await mkdir(dirname(join(output,path)),{recursive:true});
-    await copyPayload(source,join(output,path),executable);
+  for (const {source,path,executable,info} of copies) {
+    const to = join(output,path);
+    await mkdir(dirname(to),{recursive:true});
+    const payload = await open(to,'wx',executable ? 0o700 : 0o600);
+    try {
+      const content = await fileDigest(source, info.size, info, payload);
+      await payload.sync();
+      manifest.files.push({path,...content,executable});
+    } finally { await payload.close(); }
   }
   // Recheck copied bytes: a producer changing its output during assembly fails.
   await verifyFiles(output,manifest);

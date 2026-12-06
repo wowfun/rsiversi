@@ -52,8 +52,13 @@ test('Desktop publication remains independent when Web is updated', async () => 
     await writeFile(join(directory,'asset'),content);
     const web = {format:2,name:'web',target:'portable',version:'1',files:[file],dependencies:[],exports:{},requires:[]};
     await writeFile(join(directory,'package.json'),JSON.stringify(web));
-    await writeFile(join(root,'desktop-input'),'native');
+    const payload = Buffer.concat([Buffer.alloc(64 * 1024, 1), Buffer.alloc(64 * 1024, 2), Buffer.from('end')]);
+    await writeFile(join(root,'desktop-input'),payload);
     const desktop = await assemble('desktop',join(root,'desktop'),join(root,'desktop-input'));
+    const [published] = desktop.files;
+    assert.equal(published.bytes, payload.length);
+    assert.equal(published.digest, createHash('sha256').update(payload).digest('hex'));
+    assert.deepEqual(await readFile(join(root,'desktop',published.path)),payload);
     assert.equal(desktop.requires[0].name,'rsi.web.control');
     assert.deepEqual(desktop.dependencies,[]);
     web.version = '2';
