@@ -1122,13 +1122,11 @@ impl Driver {
                         || stop.is_cancelled())
                         && should_retry(snapshot, error, number) =>
                 {
+                    let (effect_id, sample) = next_effect_id_with_sample().map_err(fatal)?;
                     Some(rsi_agent_session_protocol::ScheduledModelRetry {
-                        effect_id: next_effect_id().map_err(fatal)?,
+                        effect_id,
                         number: number + 1,
-                        delay_ms: retry_delay(snapshot, error, number)
-                            .as_millis()
-                            .try_into()
-                            .expect("retry policy bounds delay"),
+                        delay_ms: retry_delay_ms(&snapshot.retry_policy, error, number, sample),
                     })
                 }
                 _ => None,

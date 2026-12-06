@@ -326,6 +326,8 @@ The executor delegates all prompt reconstruction and compaction to
 pre-terminal finalizers run before the sole terminal Fact.
 On an eligible provider failure the executor records the chosen delay and next
 effect identity with the failed attempt and flushes before starting its timer.
+Local backoff uses an independent jitter sample from the new effect's random
+identity. A provider-specified retry delay is used exactly.
 A failed flush ends the attempt path. Cancellation interrupts the wait. A new
 intent and start are required to establish that the scheduled attempt ran.
 

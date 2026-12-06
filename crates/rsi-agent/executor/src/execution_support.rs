@@ -213,11 +213,19 @@ pub(super) fn prepare_tool_effect(
 }
 
 pub(super) fn next_effect_id() -> Result<EffectId> {
+    next_effect_id_with_sample().map(|(id, _)| id)
+}
+
+pub(super) fn next_effect_id_with_sample() -> Result<(EffectId, u32)> {
     let mut entropy = [0_u8; 16];
     getrandom::fill(&mut entropy)
         .map_err(|error| ExecutorError::Invalid(format!("OS entropy failed: {error}")))?;
-    EffectId::new(format!("effect-{:032x}", u128::from_le_bytes(entropy)))
-        .map_err(|error| ExecutorError::Invalid(error.to_string()))
+    let id = EffectId::new(format!("effect-{:032x}", u128::from_le_bytes(entropy)))
+        .map_err(|error| ExecutorError::Invalid(error.to_string()))?;
+    Ok((
+        id,
+        u32::from_le_bytes([entropy[0], entropy[1], entropy[2], entropy[3]]),
+    ))
 }
 
 pub(super) fn should_retry(
@@ -235,35 +243,22 @@ pub(super) fn should_retry(
             .is_none_or(|delay| delay <= snapshot.retry_policy.max_delay_ms())
 }
 
-pub(super) fn retry_delay(
-    snapshot: &PreparedCallSnapshot,
+pub(super) fn retry_delay_ms(
+    policy: &rsi_ai_protocol::RetryPolicy,
     error: &rsi_ai_protocol::AiError,
     attempt: u8,
-) -> Duration {
-    let policy = &snapshot.retry_policy;
+    sample: u32,
+) -> u64 {
     if let Some(delay) = error.retry_after_ms() {
-        return Duration::from_millis(delay);
+        return delay;
     }
-    let multiplier = 1_u64 << u32::from(attempt.min(16));
-    let exponential = policy
-        .initial_delay_ms()
-        .saturating_mul(multiplier)
-        .min(policy.max_delay_ms());
-    let base = exponential;
-    let spread = base.saturating_mul(u64::from(policy.jitter_per_mille())) / 1_000;
-    let seed = u64::from_str_radix(snapshot.request_sha256.get(..16).unwrap_or("0"), 16)
-        .unwrap_or(0)
-        ^ u64::from(attempt);
-    let sampled = if spread == 0 {
-        0
-    } else {
-        seed % spread.saturating_mul(2).saturating_add(1)
-    };
-    Duration::from_millis(
-        base.saturating_sub(spread)
-            .saturating_add(sampled)
-            .min(policy.max_delay_ms()),
-    )
+    // The admitted policy permits up to 16 retries, 60,000 ms and 100% jitter.
+    let base = (policy.initial_delay_ms() << attempt).min(policy.max_delay_ms());
+    let spread = base * u64::from(policy.jitter_per_mille()) / 1_000;
+    if spread == 0 {
+        return base;
+    }
+    (base - spread + u64::from(sample) % (2 * spread + 1)).min(policy.max_delay_ms())
 }
 
 pub(super) struct CombinedCancellation {

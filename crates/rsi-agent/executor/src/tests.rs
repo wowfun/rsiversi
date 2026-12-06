@@ -1642,6 +1642,17 @@ fn language_regeneration_has_five_retries_and_bounded_truthful_dispatch_policy()
     )
     .unwrap()
     .with_language_regeneration();
+    let failure = AiError::new(
+        ErrorKind::Server,
+        ErrorPhase::Stream,
+        DispatchStatus::Dispatched,
+        "fixture",
+    )
+    .unwrap();
+    assert_eq!(
+        [0, 50, 100].map(|sample| retry_delay_ms(&snapshot.retry_policy, &failure, 0, sample)),
+        [450, 500, 550]
+    );
     for dispatch in [
         DispatchStatus::NotStarted,
         DispatchStatus::NotDispatched,
@@ -1658,12 +1669,14 @@ fn language_regeneration_has_five_retries_and_bounded_truthful_dispatch_policy()
             let error = AiError::new(kind, ErrorPhase::Stream, dispatch, "fixture").unwrap();
             for attempt in 0..5 {
                 assert!(should_retry(&snapshot, &error, attempt));
-                assert!(retry_delay(&snapshot, &error, attempt) <= Duration::from_secs(10));
+                assert!(
+                    retry_delay_ms(&snapshot.retry_policy, &error, attempt, u32::MAX) <= 10_000
+                );
             }
             assert!(!should_retry(&snapshot, &error, 5));
             let exact = error.clone().with_retry_after_ms(10_000);
             assert!(should_retry(&snapshot, &exact, 0));
-            assert_eq!(retry_delay(&snapshot, &exact, 0), Duration::from_secs(10));
+            assert_eq!(retry_delay_ms(&snapshot.retry_policy, &exact, 0, 0), 10_000);
             assert!(!should_retry(
                 &snapshot,
                 &error.clone().with_retry_after_ms(10_001),
