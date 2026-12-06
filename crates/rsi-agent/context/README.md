@@ -34,8 +34,8 @@ Session, resolves the final decision from that exact set, and drops consumed
 claims even when the decision enters nothing or rejects. A pending capture borrows
 that retained set; it does not reread history per message. Checkpoints retain
 unprepared claims separately from entered model history. A turn with no pending
-claims or tool batches omits the corresponding fields. The v26 fold refuses v24
-and v25 checkpoints cleanly so callers rebuild from canonical Facts. Builder
+claims or tool batches omits the corresponding fields. An older private
+checkpoint is rebuilt from canonical Facts. Builder
 2.19.0 binds explicit prompt ownership, retained runtime-context positions, and
 latched pressure-gated Tool-result pruning.
 
@@ -252,8 +252,8 @@ back to `CanonicalPruned` in at most one additional serialization pass without
 mutating durable semantic state from transient request options. Both missing-usage
 and retention-ceiling `pruning_latch` transitions are also reconstructed at
 durable `ModelIntent` and `ModelAttemptSettled` (`Conversation`) boundaries, and
-`pruning_latch` plus `peak_input_tokens` persist in `SemanticState`
-(`CONTEXT_CHECKPOINT_VERSION = 26`), resetting only on summary/checkpoint
+`pruning_latch` plus `peak_input_tokens` persist in `SemanticState`,
+resetting only on summary/checkpoint
 installation or `ModelRef` change so live execution, checkpoint restoration, and
 cold Fact replay remain byte-for-byte identical without threshold oscillation
 (`71k -> 63k -> 73k` remains latched).
@@ -355,7 +355,8 @@ Header decoding and checkpoint/builder admission retain their own validation.
 frames the builder identity, Header fingerprint, limits, cursor position, pending
 tool context and provider payload. Restore checks the metadata against the
 current Session and the caller's expected position before decoding pending tool
-context or opening the provider. The provider cursor must report the same
+context or opening the provider. This envelope owns the Header and limits
+binding for the default projection. The provider cursor must report the same
 position before it replaces the current cursor. Replacement retains the
 existing builder and immutable Header.
 Providers own their payload schema. Private encoding revisions preserve the
@@ -368,8 +369,8 @@ directly into that allocation. A claim-filtered sequence hole is invalid for a
 checkpoint. An otherwise eligible prefix with an unsettled model intent
 reports `CheckpointPendingModel` so optional writers can defer it until
 settlement. The projection retains entered nonterminal
-turns and their lifecycle state. Restore checks the schema, header, limits and
-semantic positions, then reconstructs message accounting. The Store separately
+turns and their lifecycle state. The default provider checks its private schema,
+cursor and semantic positions, then reconstructs message accounting. The Store separately
 records the Fact-prefix identity used by the executor. A well-formed edit to
 cached message text can affect the restored projection. Replay from canonical
 Facts regenerates it.

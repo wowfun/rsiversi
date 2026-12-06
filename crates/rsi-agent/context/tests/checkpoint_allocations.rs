@@ -186,7 +186,11 @@ fn assert_checkpoint_contract(bytes: &[u8]) {
     assert_eq!(metadata["builder"]["semantic_version"], "2.19.0");
     let payload = &bytes[prefix + 4 + metadata_len..];
     let decoded: serde_json::Value = serde_json::from_slice(payload).unwrap();
-    assert_eq!(decoded["version"], 26);
+    assert_eq!(decoded["version"], 27);
+    assert!(metadata["header_fingerprint"].is_string());
+    assert!(metadata["limits"].is_object());
+    assert!(decoded.get("header_fingerprint").is_none());
+    assert!(decoded.get("retention_limits").is_none());
     assert!(decoded.get("omitted_turns").is_none());
     assert!(decoded["semantic"].is_object());
     assert!(decoded["semantic"].get("last_region").is_none());

@@ -356,7 +356,10 @@ fn selected_builder_matches_fold_and_restores_only_its_bound_cache() {
             rsi_agent_context::ContextBudget::default(),
         )
         .unwrap();
+        let before = builder.opened.load(Ordering::SeqCst);
         assert!(wrong.restore(&checkpoint).is_err());
+        assert_eq!(builder.opened.load(Ordering::SeqCst), before);
+        assert_eq!(wrong.position().through_seq, 0);
     }
     let mut corrupt = checkpoint.to_vec();
     let last = corrupt.len() - 1;

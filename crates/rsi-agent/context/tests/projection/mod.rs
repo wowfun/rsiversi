@@ -1311,7 +1311,7 @@ fn checkpoint_capacity_refusal_preserves_prefix_and_exact_credit_follows_last_sl
     clippy::too_many_lines,
     reason = "one complete checkpoint corruption matrix preserves the prior cursor"
 )]
-fn checkpoint_rejects_active_assembler_corruption_and_identity_mismatch() {
+fn default_payload_rejects_active_assemblers_corruption_and_obsolete_formats() {
     let limits = ContextLimits::default();
     let mut empty_turn = ContextFold::with_limits(
         header("system"),
@@ -1402,24 +1402,6 @@ fn checkpoint_rejects_active_assembler_corruption_and_identity_mismatch() {
         ]))
         .unwrap();
     let bytes = complete.checkpoint_bytes().unwrap();
-    assert!(
-        ContextFold::from_checkpoint(
-            header("different"),
-            limits,
-            &bytes,
-            rsi_agent_context::ContextBudget::default()
-        )
-        .is_err()
-    );
-    assert!(
-        ContextFold::from_checkpoint(
-            header("system"),
-            ContextLimits::new(limits.max_messages - 1, limits.max_bytes).unwrap(),
-            &bytes,
-            rsi_agent_context::ContextBudget::default()
-        )
-        .is_err()
-    );
     let mut corrupt = bytes.to_vec();
     corrupt.truncate(corrupt.len() - 1);
     assert!(
@@ -1443,7 +1425,7 @@ fn checkpoint_rejects_active_assembler_corruption_and_identity_mismatch() {
             .entry("batches")
             .or_insert_with(|| serde_json::json!({}));
     }
-    for retired_version in [23, 24, 25] {
+    for retired_version in [23, 24, 25, 26] {
         stale["version"] = retired_version.into();
         assert!(
             ContextFold::from_checkpoint(

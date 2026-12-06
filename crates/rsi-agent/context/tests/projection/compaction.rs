@@ -3520,8 +3520,8 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
     let latched_wire = serde_json::to_string(req_after_63k.messages()).unwrap();
     assert!(latched_wire.contains("middle pruned"));
 
-    let v26_ckpt = state.checkpoint().unwrap();
-    let mut restored = state.restored(&v26_ckpt).unwrap();
+    let checkpoint = state.checkpoint().unwrap();
+    let mut restored = state.restored(&checkpoint).unwrap();
     let ContextPreparation::Request(restored_req) =
         restored.prepare(options.clone(), &model, &prof).unwrap()
     else {
@@ -3558,18 +3558,18 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
             .contains("middle pruned")
     );
 
-    // 2. v24 and v25 checkpoints are cleanly refused without mutating the live cursor.
+    // 2. Prior payload versions are refused without mutating the live cursor.
     let magic = b"rsi-agent-model-context-v7\0";
     let meta_len =
-        u32::from_le_bytes(v26_ckpt[magic.len()..magic.len() + 4].try_into().unwrap()) as usize;
+        u32::from_le_bytes(checkpoint[magic.len()..magic.len() + 4].try_into().unwrap()) as usize;
     let payload_offset = magic.len() + 4 + meta_len;
     let mut payload_json: serde_json::Value =
-        serde_json::from_slice(&v26_ckpt[payload_offset..]).unwrap();
-    assert_eq!(payload_json["version"], 26);
+        serde_json::from_slice(&checkpoint[payload_offset..]).unwrap();
+    assert_eq!(payload_json["version"], 27);
     let pos_before = state.position();
-    for legacy_version in [24_u32, 25_u32] {
+    for legacy_version in [24_u32, 25_u32, 26_u32] {
         payload_json["version"] = json!(legacy_version);
-        let mut legacy_envelope = v26_ckpt[..payload_offset].to_vec();
+        let mut legacy_envelope = checkpoint[..payload_offset].to_vec();
         legacy_envelope.extend_from_slice(&serde_json::to_vec(&payload_json).unwrap());
         assert!(state.restore(&legacy_envelope).is_err());
         assert_eq!(state.position(), pos_before);

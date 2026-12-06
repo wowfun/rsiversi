@@ -55,7 +55,7 @@ pub const MAXIMUM_CONTEXT_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum encoded Context-owned checkpoint bytes.
 pub const MAXIMUM_CONTEXT_CHECKPOINT_BYTES: usize =
     rsi_agent_session_protocol::MAXIMUM_CONTEXT_CHECKPOINT_BYTES;
-const CONTEXT_CHECKPOINT_VERSION: u32 = 26;
+const CONTEXT_CHECKPOINT_VERSION: u32 = 27;
 
 /// Explicit compaction limits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -199,10 +199,8 @@ struct PendingModel {
 struct ContextCheckpointPayload {
     step_prompt: rsi_agent_session_protocol::StepPrompt,
     version: u32,
-    header_fingerprint: String,
     through_seq: u64,
     fact_prefix_sha256: String,
-    retention_limits: ContextLimits,
     turns: Vec<CheckpointTurn>,
     semantic: compaction::SemanticState,
 }
@@ -227,10 +225,8 @@ struct CheckpointTurn {
 struct ContextCheckpointPayloadRef<'a> {
     step_prompt: &'a rsi_agent_session_protocol::StepPrompt,
     version: u32,
-    header_fingerprint: &'a str,
     through_seq: u64,
     fact_prefix_sha256: &'a str,
-    retention_limits: ContextLimits,
     turns: Vec<CheckpointTurnRef<'a>>,
     semantic: &'a compaction::SemanticState,
 }
@@ -608,7 +604,6 @@ impl ContextFold {
     /// Encodes a versioned checkpoint for an exact prefix without a pending model intent.
     pub fn checkpoint_bytes(&self) -> Result<rsi_api_protocol::RetainedBytes> {
         self.ensure_usable()?;
-        let retention_limits = self.retention_limits;
         if self.through_seq == 0 || !self.checkpointable_prefix {
             return Err(ContextError::Invalid(
                 "checkpoint requires a nonempty exact prefix".into(),
@@ -617,19 +612,13 @@ impl ContextFold {
         if !self.pending_models.is_empty() {
             return Err(ContextError::CheckpointPendingModel);
         }
-        let header_fingerprint = self
-            .header
-            .fingerprint()
-            .map_err(|error| ContextError::Invalid(error.to_string()))?;
         let fact_prefix_sha256 = self.fact_prefix_sha256();
         let payload = ContextCheckpointPayloadRef {
             step_prompt: &self.step_prompt,
             version: CONTEXT_CHECKPOINT_VERSION,
             semantic: self.semantic(),
-            header_fingerprint: &header_fingerprint,
             through_seq: self.through_seq,
             fact_prefix_sha256: &fact_prefix_sha256,
-            retention_limits,
             turns: self
                 .turns
                 .iter()
@@ -659,7 +648,7 @@ impl ContextFold {
             .map_err(|e| ContextError::Invalid(e.to_string()))
     }
 
-    /// Restores a checkpoint only when its schema, header, and limits match.
+    /// Decodes the default payload after the envelope matched this Header and limits.
     pub fn from_checkpoint(
         header: SessionHeader,
         limits: ContextLimits,
@@ -667,7 +656,6 @@ impl ContextFold {
         budget: ContextBudget,
     ) -> Result<Self> {
         let _restore = budget.reserve(bytes.len().checked_mul(3).ok_or(ContextError::Capacity)?)?;
-        ContextLimits::new(limits.max_messages, limits.max_bytes)?;
         if bytes.is_empty() || bytes.len() > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
             return Err(ContextError::Invalid(
                 "checkpoint bytes are empty or exceed their absolute bound".into(),
@@ -679,16 +667,9 @@ impl ContextFold {
             "checkpoint Fact-prefix digest",
             &checkpoint.fact_prefix_sha256,
         )?;
-        if checkpoint.version != CONTEXT_CHECKPOINT_VERSION
-            || checkpoint.through_seq == 0
-            || checkpoint.retention_limits != limits
-            || checkpoint.header_fingerprint
-                != header
-                    .fingerprint()
-                    .map_err(|error| ContextError::Invalid(error.to_string()))?
-        {
+        if checkpoint.version != CONTEXT_CHECKPOINT_VERSION || checkpoint.through_seq == 0 {
             return Err(ContextError::Invalid(
-                "checkpoint version, header, cursor, or limits do not match".into(),
+                "invalid checkpoint version or cursor".into(),
             ));
         }
         let mut fold = Self::with_semantic(header, limits, budget, checkpoint.semantic)?;
