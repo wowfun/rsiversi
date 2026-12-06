@@ -57,10 +57,14 @@ struct PublicationGuard {
     namespace: String,
     recovery: Reconciliation,
     armed: bool,
-    in_flight: Option<InFlightCommit>,
-    write: Option<tokio::sync::OwnedMutexGuard<()>>,
+    _in_flight: Option<InFlightCommit>,
+    _write: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 impl PublicationGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
     fn uncertain(&mut self) {
         let mut inner = self
             .state
@@ -162,7 +166,7 @@ struct NamespaceState {
     base: Value,
     metadata: SettingsMetadata,
     validator: Arc<dyn rsi_settings_protocol::SettingsValidator>,
-    in_flight: usize,
+    writing: bool,
     retiring: bool,
 }
 
@@ -193,7 +197,6 @@ struct Scope {
 struct InFlightCommit {
     state: Arc<ServiceState>,
     namespace: String,
-    registration: u64,
 }
 
 impl Drop for InFlightCommit {
@@ -204,15 +207,12 @@ impl Drop for InFlightCommit {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let remove = inner
+            let entry = inner
                 .namespaces
                 .get_mut(&self.namespace)
-                .filter(|entry| entry.registration == self.registration)
-                .is_some_and(|entry| {
-                    entry.in_flight = entry.in_flight.saturating_sub(1);
-                    entry.retiring && entry.in_flight == 0
-                });
-            if remove {
+                .expect("in-flight Settings registration");
+            entry.writing = false;
+            if entry.retiring {
                 inner.namespaces.remove(&self.namespace)
             } else {
                 None
@@ -353,7 +353,7 @@ impl Service {
         spec: &SettingsSpec,
         migration: &dyn rsi_settings_protocol::SettingsMigration,
         mut raw: Option<Value>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<(Option<Value>, Value)> {
         for attempt in 0..3 {
             let replacement = migration.migrate(raw.as_ref())?;
             if let Some(value) = &replacement {
@@ -363,7 +363,7 @@ impl Service {
             validate_section(&resolved)?;
             spec.validator.validate(&resolved)?;
             if replacement == raw {
-                return Ok(replacement);
+                return Ok((replacement, resolved));
             }
             if !self.provider.writable() {
                 return Err(SettingsError::ReadOnly);
@@ -378,24 +378,24 @@ impl Service {
                     version: None,
                 },
                 armed: true,
-                in_flight: None,
-                write: None,
+                _in_flight: None,
+                _write: None,
             };
             let result = self
                 .provider
                 .compare_and_set(&spec.namespace, raw.as_ref(), replacement.as_ref())
                 .await;
-            if matches!(result, Err(SettingsError::OutcomeUnknown(_))) {
+            if let Err(error @ SettingsError::OutcomeUnknown(_)) = result {
                 publication.uncertain();
                 let _ = reconcile(&self.state, self.provider.as_ref(), &spec.namespace).await;
-                return result;
+                return Err(error);
             }
-            publication.armed = false;
+            publication.disarm();
             match result {
                 Err(SettingsError::ConcurrentDocumentChange) if attempt < 2 => {
                     raw = self.provider.load().await?.remove(&spec.namespace);
                 }
-                result => return result,
+                result => return result.map(|()| (replacement, resolved)),
             }
         }
         unreachable!("last CAS attempt returns its result")
@@ -458,25 +458,23 @@ impl Settings for Service {
                 state: service.state.clone(),
                 namespace: spec.namespace.clone(),
             };
-            let committed = service
+            let (raw, resolved) = service
                 .migrate_section(&spec, migration.as_ref(), raw)
                 .await?;
-            {
-                let mut state = service
-                    .state
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                match committed {
-                    Some(value) => {
-                        state.raw.insert(spec.namespace.clone(), value);
-                    }
-                    None => {
-                        state.raw.remove(&spec.namespace);
-                    }
+            let mut state = service
+                .state
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match raw {
+                Some(value) => {
+                    state.raw.insert(spec.namespace.clone(), value);
+                }
+                None => {
+                    state.raw.remove(&spec.namespace);
                 }
             }
-            service.register_inner(spec, true)
+            service.publish_registration(spec, resolved, state)
         })
         .await
         .map_err(|error| {
@@ -485,7 +483,31 @@ impl Settings for Service {
     }
 
     fn register(&self, spec: SettingsSpec) -> Result<SettingsRegistration> {
-        self.register_inner(spec, false)
+        validate_spec(&spec)?;
+        let state = self
+            .state
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        check_namespace_vacant(&state, &spec.namespace)?;
+        let raw = state.raw.get(&spec.namespace).cloned();
+        drop(state);
+        if let Some(raw) = &raw {
+            validate_section(raw)?;
+        }
+        let resolved = resolve(&spec.defaults, &spec.base, raw.as_ref());
+        validate_section(&resolved)?;
+        spec.validator.validate(&resolved)?;
+        let state = self
+            .state
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        check_namespace_vacant(&state, &spec.namespace)?;
+        if state.raw.get(&spec.namespace) != raw.as_ref() {
+            return Err(SettingsError::StaleRegistration(spec.namespace));
+        }
+        self.publish_registration(spec, resolved, state)
     }
 }
 
@@ -512,34 +534,12 @@ fn validate_spec(spec: &SettingsSpec) -> Result<()> {
 }
 
 impl Service {
-    fn register_inner(&self, spec: SettingsSpec, migrating: bool) -> Result<SettingsRegistration> {
-        validate_namespace(&spec.namespace)?;
-        validate_section(&spec.defaults)?;
-        validate_section(&spec.base)?;
-        spec.metadata.validate()?;
-        let state = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        check_namespace_vacant(&state, &spec.namespace, migrating)?;
-        let raw = state.raw.get(&spec.namespace).cloned();
-        drop(state);
-        if let Some(raw) = &raw {
-            validate_section(raw)?;
-        }
-        let resolved = resolve(&spec.defaults, &spec.base, raw.as_ref());
-        validate_section(&resolved)?;
-        spec.validator.validate(&resolved)?;
-        let mut state = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        check_namespace_vacant(&state, &spec.namespace, migrating)?;
-        if state.raw.get(&spec.namespace) != raw.as_ref() {
-            return Err(SettingsError::StaleRegistration(spec.namespace));
-        }
+    fn publish_registration(
+        &self,
+        spec: SettingsSpec,
+        resolved: Value,
+        mut state: std::sync::MutexGuard<'_, ServiceInner>,
+    ) -> Result<SettingsRegistration> {
         state.next_registration = state
             .next_registration
             .checked_add(1)
@@ -562,10 +562,11 @@ impl Service {
                 base: spec.base,
                 metadata: spec.metadata,
                 validator: spec.validator,
-                in_flight: 0,
+                writing: false,
                 retiring: false,
             },
         );
+        drop(state);
         let namespace = spec.namespace;
         let weak = Arc::downgrade(&self.state);
         let scope: Arc<dyn SettingsScope> = Arc::new(Scope {
@@ -588,12 +589,12 @@ impl Service {
                     .get_mut(&namespace)
                     .filter(|entry| entry.registration == registration)
                 {
-                    if entry.in_flight == 0 {
-                        inner.namespaces.remove(&namespace)
-                    } else {
+                    if entry.writing {
                         entry.retiring = true;
                         entry.wake_readers();
                         None
+                    } else {
+                        inner.namespaces.remove(&namespace)
                     }
                 } else {
                     None
@@ -605,11 +606,9 @@ impl Service {
     }
 }
 
-fn check_namespace_vacant(state: &ServiceInner, namespace: &str, migrating: bool) -> Result<()> {
+fn check_namespace_vacant(state: &ServiceInner, namespace: &str) -> Result<()> {
     require_reconciled(state, namespace)?;
-    if state.namespaces.contains_key(namespace)
-        || (!migrating && state.migrations.contains(namespace))
-    {
+    if state.namespaces.contains_key(namespace) || state.migrations.contains(namespace) {
         Err(SettingsError::DuplicateNamespace(namespace.to_owned()))
     } else {
         Ok(())
@@ -766,15 +765,7 @@ impl Scope {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = active_entry_mut(&mut inner, &self.namespace, self.registration)?;
-            if entry.revision != expected_revision {
-                return Err(SettingsError::Conflict {
-                    expected: expected_revision,
-                    actual: entry.revision,
-                });
-            }
-            entry.in_flight = entry.in_flight.checked_add(1).ok_or_else(|| {
-                SettingsError::InvalidInput("settings operation count exhausted".into())
-            })?;
+            entry.writing = true;
         }
         let provider = Arc::clone(&self.provider);
         let namespace = self.namespace.clone();
@@ -789,36 +780,47 @@ impl Scope {
                 version: Some((registration, expected_revision + 1)),
             },
             armed: false,
-            in_flight: Some(InFlightCommit {
+            _in_flight: Some(InFlightCommit {
                 state: Arc::clone(&state),
                 namespace: namespace.clone(),
-                registration,
             }),
-            write: Some(write_guard),
+            _write: Some(write_guard),
         };
         tokio::spawn(async move {
             publication.armed = true;
-            let committed = provider
+            let result = provider
                 .compare_and_set(&namespace, raw.as_ref(), replacement.as_ref())
                 .await;
-            if matches!(committed, Err(SettingsError::OutcomeUnknown(_))) {
-                publication.uncertain();
-                let _ = reconcile(&state, provider.as_ref(), &namespace).await;
-                drop(publication.in_flight.take());
-                drop(publication.write.take());
-                return Err(committed.unwrap_err());
+            if let Err(error) = result {
+                if matches!(error, SettingsError::OutcomeUnknown(_)) {
+                    publication.uncertain();
+                    let _ = reconcile(&state, provider.as_ref(), &namespace).await;
+                }
+                publication.disarm();
+                return Err(error);
             }
-            let result = publish_settings_commit(
-                &state,
-                &namespace,
-                registration,
-                expected_revision,
-                committed,
-                &mut publication,
-            );
-            drop(publication.in_flight.take());
-            drop(publication.write.take());
-            result
+            let mut inner = state
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match replacement {
+                Some(value) => {
+                    inner.raw.insert(namespace.clone(), value);
+                }
+                None => {
+                    inner.raw.remove(&namespace);
+                }
+            }
+            // The in-flight commit retains the registration and the write lock owns its revision.
+            let entry = inner
+                .namespaces
+                .get_mut(&namespace)
+                .expect("in-flight Settings registration");
+            entry.resolved = resolved;
+            entry.revision = expected_revision + 1;
+            entry.wake_readers();
+            publication.disarm();
+            Ok(entry.snapshot())
         })
         .await
         .map_err(|error| {
@@ -851,57 +853,6 @@ fn active_entry_mut<'a>(
         .get_mut(namespace)
         .filter(|entry| entry.registration == registration && !entry.retiring)
         .ok_or_else(|| SettingsError::StaleRegistration(namespace.to_owned()))
-}
-
-fn publish_settings_commit(
-    state: &ServiceState,
-    namespace: &str,
-    registration: u64,
-    expected_revision: u64,
-    committed: Result<Option<Value>>,
-    publication: &mut PublicationGuard,
-) -> Result<SettingsSnapshot> {
-    let mut inner = state
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    publication.armed = false;
-    if let Ok(committed) = &committed {
-        match committed {
-            Some(value) => {
-                inner.raw.insert(namespace.to_owned(), value.clone());
-            }
-            None => {
-                inner.raw.remove(namespace);
-            }
-        }
-    }
-
-    match inner
-        .namespaces
-        .get_mut(namespace)
-        .filter(|entry| entry.registration == registration)
-    {
-        Some(entry) => match committed {
-            Ok(committed) => {
-                if entry.revision == expected_revision {
-                    entry.revision = expected_revision
-                        .checked_add(1)
-                        .expect("write admission checked revision capacity");
-                    entry.resolved = resolve(&entry.defaults, &entry.base, committed.as_ref());
-                    entry.wake_readers();
-                    Ok(entry.snapshot())
-                } else {
-                    Err(SettingsError::Conflict {
-                        expected: expected_revision,
-                        actual: entry.revision,
-                    })
-                }
-            }
-            Err(error) => Err(error),
-        },
-        None => Err(SettingsError::StaleRegistration(namespace.to_owned())),
-    }
 }
 
 fn resolve(defaults: &Value, base: &Value, user: Option<&Value>) -> Value {

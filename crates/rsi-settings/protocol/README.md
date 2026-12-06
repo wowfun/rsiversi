@@ -10,6 +10,9 @@ its original registration identity: retirement makes it stale even if a new
 owner registers the same name. Reads and CAS writes share the owner's validator
 and last committed value.
 
+Provider CAS acknowledges that the exact proposed section was persisted.
+Removing the section and storing a JSON null are distinct operations.
+
 A scope can wait for its revision to change. An initial read returns the
 current revision. A waiter observes a newer commit, a required recovery, or
 registration retirement. Repeated changes may coalesce before the consumer

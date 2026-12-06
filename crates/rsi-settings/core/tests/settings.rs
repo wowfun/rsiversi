@@ -38,7 +38,7 @@ impl SettingsProvider for PausingProvider {
         namespace: &str,
         expected: Option<&Value>,
         replacement: Option<&Value>,
-    ) -> SettingsResult<Option<Value>> {
+    ) -> SettingsResult<()> {
         use std::sync::atomic::Ordering;
         self.attempts.fetch_add(1, Ordering::SeqCst);
         if self
@@ -64,7 +64,7 @@ impl SettingsProvider for PausingProvider {
         }
         self.committed.notify_one();
         self.release.notified().await;
-        Ok(self.document.lock().unwrap().get(namespace).cloned())
+        Ok(())
     }
 }
 
@@ -112,7 +112,7 @@ impl SettingsProvider for PanickingProvider {
         _namespace: &str,
         _expected: Option<&Value>,
         _replacement: Option<&Value>,
-    ) -> SettingsResult<Option<Value>> {
+    ) -> SettingsResult<()> {
         panic!("fixture provider panic")
     }
 }
@@ -814,9 +814,17 @@ async fn migration_reloads_competing_host_values_without_overwriting_unrelated_s
             .unwrap()
             .insert("other".into(), json!({"model":"foreign"}));
         provider.release.notify_one();
+        let validated = Arc::new(Mutex::new(Vec::new()));
+        let mut migration_spec = spec();
+        let owner_validator = migration_spec.validator;
+        let seen = validated.clone();
+        migration_spec.validator = Arc::new(ValidateWith(move |value: &Value| {
+            seen.lock().unwrap().push(value["model"].clone());
+            owner_validator.validate(value)
+        }));
         let registration = registry
             .register_migrating(
-                spec(),
+                migration_spec,
                 Arc::new(rsi_settings_protocol::MigrateWith(|raw: Option<&Value>| {
                     let mut value = raw.cloned().unwrap_or_else(|| json!({"model":"default"}));
                     value["migrated"] = json!(true);
@@ -830,6 +838,10 @@ async fn migration_reloads_competing_host_values_without_overwriting_unrelated_s
             json!({"model":"external","migrated":true})
         );
         assert_eq!(other.scope.get().unwrap(), before);
+        assert_eq!(
+            *validated.lock().unwrap(),
+            [json!("default"), json!("external")]
+        );
         assert_eq!(
             provider.document.lock().unwrap()["other"],
             json!({"model":"foreign"})

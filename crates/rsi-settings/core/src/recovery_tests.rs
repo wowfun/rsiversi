@@ -25,7 +25,7 @@ impl SettingsProvider for Provider {
         namespace: &str,
         expected: Option<&Value>,
         replacement: Option<&Value>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<()> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         let mut raw = self.raw.lock().unwrap();
         assert_eq!(raw.get(namespace), expected);

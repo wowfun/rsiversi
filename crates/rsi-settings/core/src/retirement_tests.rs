@@ -10,12 +10,7 @@ impl SettingsProvider for Provider {
     async fn load(&self) -> Result<SettingsDocument> {
         unreachable!()
     }
-    async fn compare_and_set(
-        &self,
-        _: &str,
-        _: Option<&Value>,
-        _: Option<&Value>,
-    ) -> Result<Option<Value>> {
+    async fn compare_and_set(&self, _: &str, _: Option<&Value>, _: Option<&Value>) -> Result<()> {
         unreachable!()
     }
 }
@@ -94,11 +89,8 @@ fn validator_destruction_can_withdraw_a_child_after_immediate_or_deferred_retire
                 }),
             )
         };
-        let child = service.register_inner(spec("child", None), false).unwrap();
-        let parent = service
-            .register_inner(spec("parent", Some(child.lease)), false)
-            .unwrap();
-        let registration = service.state.inner.lock().unwrap().namespaces["parent"].registration;
+        let child = service.register(spec("child", None)).unwrap();
+        let parent = service.register(spec("parent", Some(child.lease))).unwrap();
         if retained_commit {
             service
                 .state
@@ -108,7 +100,7 @@ fn validator_destruction_can_withdraw_a_child_after_immediate_or_deferred_retire
                 .namespaces
                 .get_mut("parent")
                 .unwrap()
-                .in_flight = 1;
+                .writing = true;
         }
         drop(parent.lease);
         if retained_commit {
@@ -116,7 +108,6 @@ fn validator_destruction_can_withdraw_a_child_after_immediate_or_deferred_retire
             drop(InFlightCommit {
                 state: service.state.clone(),
                 namespace: "parent".into(),
-                registration,
             });
         }
         assert!(unlocked.load(Ordering::SeqCst));
@@ -166,15 +157,12 @@ fn registration_validator_can_withdraw_a_dependency_and_cannot_publish_a_stale_r
     for replace_raw in [false, true] {
         let service = service();
         let child = service
-            .register_inner(
-                fixture_spec("child", callback(&service, None, false)),
-                false,
-            )
+            .register(fixture_spec("child", callback(&service, None, false)))
             .unwrap();
-        let result = service.register_inner(
-            fixture_spec("parent", callback(&service, Some(child.lease), replace_raw)),
-            false,
-        );
+        let result = service.register(fixture_spec(
+            "parent",
+            callback(&service, Some(child.lease), replace_raw),
+        ));
         assert!(
             !service
                 .state
@@ -202,10 +190,7 @@ fn registration_validator_can_withdraw_a_dependency_and_cannot_publish_a_stale_r
 async fn an_exhausted_revision_is_rejected_before_the_durable_provider_or_raw_cache_changes() {
     let service = service();
     let registered = service
-        .register_inner(
-            fixture_spec("parent", callback(&service, None, false)),
-            false,
-        )
+        .register(fixture_spec("parent", callback(&service, None, false)))
         .unwrap();
     service
         .state

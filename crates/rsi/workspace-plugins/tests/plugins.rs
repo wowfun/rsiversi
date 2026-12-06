@@ -298,7 +298,7 @@ impl SettingsProvider for DurableTestSettingsProvider {
         namespace: &str,
         expected: Option<&serde_json::Value>,
         replacement: Option<&serde_json::Value>,
-    ) -> rsi_settings_protocol::Result<Option<serde_json::Value>> {
+    ) -> rsi_settings_protocol::Result<()> {
         let mut doc = self.document.lock().unwrap();
         if doc.get(namespace) != expected {
             return Err(SettingsError::ConcurrentDocumentChange);
@@ -311,7 +311,7 @@ impl SettingsProvider for DurableTestSettingsProvider {
                 doc.remove(namespace);
             }
         }
-        Ok(doc.get(namespace).cloned())
+        Ok(())
     }
 }
 
