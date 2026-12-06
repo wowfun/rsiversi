@@ -1843,6 +1843,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-composer, .rsi-entry-user { outline: 1px solid CanvasText; }
 }
 
+.rsi-preset-roster { display: grid; gap: 12px; padding: 0; margin: 16px 0; list-style: none; }
+.rsi-preset-roster li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 16px; border: 1px solid var(--rsi-border); border-radius: 12px; }
+.rsi-preset-roster p { flex-basis: 100%; margin: 0; }
+.rsi-preset-roster code { font-family: var(--rsi-code-font); color: var(--rsi-text-muted); }
+.rsi-preset-document,
 .rsi-feedback,
 .rsi-history-search,
 .rsi-workspace-picker {
@@ -1853,7 +1858,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   width: min(420px, calc(100vw - 32px));
   padding: 20px;
 }
-.rsi-history-search::backdrop, .rsi-workspace-picker::backdrop, .rsi-feedback::backdrop { background: #0006; }
+.rsi-history-search::backdrop, .rsi-workspace-picker::backdrop, .rsi-feedback::backdrop, .rsi-preset-document::backdrop { background: #0006; }
+.rsi-preset-document { width: min(680px, calc(100% - 32px)); max-height: 85dvh; overscroll-behavior: contain; }
+.rsi-preset-document[open] { display: flex; flex-direction: column; gap: 12px; }
+.rsi-preset-document header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; }
+.rsi-preset-document h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.rsi-preset-document pre { margin: 0; min-height: 0; overflow: auto; font: var(--rsi-code-font-size) / 1.5 var(--rsi-code-font); white-space: pre-wrap; overflow-wrap: anywhere; }
 .rsi-shortcuts {
   width: min(480px, calc(100% - 48px));
   height: min(600px, calc(100dvh - 108px));

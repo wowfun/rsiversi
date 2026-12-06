@@ -2,6 +2,7 @@ import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
+import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { fileCompletion } from "./file-completion.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
 import { sidebarPanels } from "./sidebar-panels.ts";
@@ -539,6 +540,16 @@ export function mountWorkbenchApp(
   shortcutButton.className = "rsi-btn";
   shortcutButton.onclick = toggleShortcuts;
   const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton);
+  let removePresetSettings: (() => void) | undefined;
+  function syncPresetSettings() {
+    if (controller.setup.store.getSnapshot().allowed) {
+      removePresetSettings = registerPresetSettings(slots, controller.setup);
+    } else {
+      removePresetSettings?.();
+      removePresetSettings = undefined;
+    }
+  }
+  syncPresetSettings();
   const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
@@ -1823,6 +1834,7 @@ export function mountWorkbenchApp(
   const unsubSetup = controller.setup.store.subscribe(() => {
     const nextSetup = controller.setup.store.getSnapshot();
     if (nextSetup.allowed !== prevSetup.allowed) {
+      syncPresetSettings();
       preset.sync();
       sessionSurfacesView.sync();
     }
@@ -1857,6 +1869,7 @@ export function mountWorkbenchApp(
   });
 
   const unsubLocale = localeStore.subscribe(() => {
+    syncPresetSettings();
     preset.sync();
     panels.localize();
     renderBlankWorkspaceOptions();
@@ -2070,6 +2083,7 @@ export function mountWorkbenchApp(
       suggestions.close();
       settingsDialog.close();
       removePluginSettingsLink();
+      removePresetSettings?.();
       removeGeneralSettings();
       pluginWorkspace?.dispose();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();

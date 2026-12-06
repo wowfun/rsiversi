@@ -311,6 +311,10 @@ const mockMux = {
         {id:"broken",name:null,description:null,is_default:false,broken:"Invalid preset source"},
       ]};
     }
+    if (path.includes("agent-presets/document/1")) {
+      if (window.__E2E__.presetRead) await window.__E2E__.presetRead.promise;
+      return {id:req.id, format:"toml", content:"# notebook <b>literal text</b>"};
+    }
     if (path.includes("configuration/plugins/3")) {
       const start = req.offset;
       const size = Math.min(req.limit, 33 - start);
@@ -2366,6 +2370,30 @@ async function checkSettingsSections(page, name) {
   const dialog = page.getByRole('dialog');
   const general = dialog.getByRole('tab').first();
   const close = dialog.locator('[data-action="close-settings"]');
+  const presetTab = dialog.getByRole('tab', {name:name === 'Notebook' ? 'Agent presets' : 'Agent 预设', exact:true});
+  await presetTab.click();
+  const cards = dialog.locator('.rsi-preset-roster li');
+  assert.equal(await cards.count(), 3);
+  assert.equal(await cards.last().getByRole('button').count(), 0);
+  assert.match(await cards.last().innerText(), /Invalid preset source/);
+  const inspect = cards.nth(1).getByRole('button');
+  await inspect.press('Enter');
+  const reader = page.locator('.rsi-preset-document');
+  assert.equal(await reader.locator('pre').textContent(), '# notebook <b>literal text</b>');
+  assert.equal(await reader.locator('pre b').count(), 0);
+  await page.keyboard.press('Escape');
+  assert(await inspect.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => { window.__E2E__.presetRead = Promise.withResolvers(); });
+  await inspect.click();
+  await reader.waitFor();
+  await page.evaluate(() => { window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:false})); });
+  assert.equal(await presetTab.count(), 0);
+  assert.equal(await general.getAttribute('aria-selected'), 'true');
+  await page.evaluate(() => {
+    window.__E2E__.presetRead.resolve();
+    window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:true}));
+  });
+  assert.equal(await reader.count(), 0);
   const actionName = name === 'Notebook' ? 'Open notebook' : '打开笔记本';
   await page.evaluate(label => {
     const registrar = window.__E2E__.app.slots.forGeneration('notebook-header@1', 'notebook');
@@ -2440,7 +2468,7 @@ async function checkSettingsSections(page, name) {
     const registrar = window.__E2E__.app.slots.forGeneration('notebook@1', 'notebook');
     const state = window.__settingsProbe = {mounts:0, cleanups:0};
     function register(title) {
-      return registrar.register({slot:'settings.section', id:'models', title, order:1, render(el, ctx) {
+      return registrar.register({slot:'settings.section', id:'models', title, order:100, render(el, ctx) {
         if (ctx.sessionId !== null) throw Error('Expected a root settings section');
         state.mounts++;
         const input = document.createElement('input');
@@ -2469,7 +2497,7 @@ async function checkSettingsSections(page, name) {
     total: tabs.length,
     focused: document.activeElement === selected,
     panelLabel: document.getElementById(selected.getAttribute('aria-controls')).getAttribute('aria-labelledby') === selected.id,
-  }), originalTabs), {retained:3, total:3, focused:true, panelLabel:true});
+  }), originalTabs), {retained:4, total:4, focused:true, panelLabel:true});
   await originalTabs.dispose();
   assert(await tab.evaluate(el => document.activeElement === el));
   const input = dialog.getByRole('textbox', {name, exact:true});

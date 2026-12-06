@@ -81,6 +81,12 @@ workspace's private draft holds the choice until creation, including across
 workspace switches. The default choice lets the Host resolve its current
 default at creation. Broken entries show the Host diagnostic. A staged choice
 can be cleared if catalog access changes. A fork inherits its source preset.
+Devices with configuration access can also browse Agent presets in Settings.
+Opening that section reads the current Host roster, including its default and
+diagnostics. View configuration reads only the selected preset and opens its
+native TOML as selectable text. The source scrolls beneath its title and
+Close button. Escape returns to the card. Leaving the
+section or losing access closes the reader and retires the outstanding reads.
 The column follows the available pane width when the sidebar or inspector
 changes size. The blank heading identifies the developer preview. Its logo
 wraps above the title when the two no longer fit together. A short draft

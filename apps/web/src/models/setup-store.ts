@@ -446,6 +446,12 @@ export class SetupController {
     );
   }
 
+  readPresetDocument(id: string, signal: AbortSignal) {
+    return this.mux.call<{content: string}>(
+      `/api/v2/${CONFIG_API}/agent-presets/document/1/read`, {id}, signal,
+    );
+  }
+
   readProfilePage(profile: string | null, after: string | null, signal: AbortSignal) {
     return this.mux.call<ProfileCatalogPage>(
       `/api/v2/${CONFIG_API}/profile-leaves/catalog/3/read`, {profile, after}, signal,
