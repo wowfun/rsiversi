@@ -144,6 +144,16 @@ async fn batch_capacity_preserves_full_replacement_and_bounds_missing_deletions(
         4
     );
     let before = domain.snapshot().unwrap().revision();
+    for middle in [None, Some("unwritten")] {
+        let mut repeated = vec![table.put_change("new-b", json!(5)).unwrap()];
+        if let Some(key) = middle {
+            repeated.push(table.delete_change(key).unwrap());
+        }
+        repeated.push(table.delete_change("new-b").unwrap());
+        assert!(matches!(domain.batch(repeated).await,
+            Err(StorageError::InvalidInput(message)) if message.contains("duplicate batch address")));
+    }
+    assert_eq!(domain.snapshot().unwrap().revision(), before);
     let changes = (0..5)
         .map(|key| rsi_storage_domain::Change::delete(address(&format!("missing-{key}"))))
         .collect();

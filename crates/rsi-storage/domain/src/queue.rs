@@ -4,7 +4,7 @@ use crate::{
 };
 use rsi_storage::{Address, DomainRecordAccounting, KvBackend, KvUnit, Mutation, UnitDescriptor};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt,
     sync::{
         Arc, Mutex, Weak,
@@ -435,7 +435,6 @@ fn admit_changes(
     owner: &Authority,
     changes: &mut Vec<Change>,
 ) -> Result<(DomainRecordAccounting, u64)> {
-    let mut unique = BTreeSet::new();
     let (snapshot, mut projected) = {
         let state = owner
             .loaded()
@@ -447,9 +446,6 @@ fn admit_changes(
     {
         for change in changes.iter() {
             let codec = owner.schema.codec(&change.address)?;
-            if !unique.insert(&change.address) {
-                return Err(StorageError::InvalidInput("duplicate batch address".into()));
-            }
             let previous = snapshot
                 .record(&change.address)
                 .map(|record| change.address.raw_entry_bytes(record.encoded_len))

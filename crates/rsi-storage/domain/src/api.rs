@@ -140,6 +140,19 @@ impl Domain {
     pub async fn batch(&self, changes: Vec<Change>) -> Result<usize, StorageError> {
         self.spec().admit_batch_size(changes.len())?;
         let admission = self.authority.admit().await?;
+        let repeated = match changes.as_slice() {
+            [] | [_] => false,
+            [a, b] => a.address == b.address,
+            batch => {
+                let mut addresses = BTreeSet::new();
+                batch
+                    .iter()
+                    .any(|change| !addresses.insert(&change.address))
+            }
+        };
+        if repeated {
+            return Err(StorageError::InvalidInput("duplicate batch address".into()));
+        }
         Ok(self
             .authority
             .submit(Operation::Changes(changes), admission)

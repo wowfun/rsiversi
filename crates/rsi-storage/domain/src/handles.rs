@@ -62,7 +62,10 @@ impl<T: Serialize + Send + Sync + 'static> Table<T> {
     }
     /// Removes an existing record; a missing key causes no write or event.
     pub async fn delete(&self, key: &str) -> Result<bool> {
-        Ok(self.delete_many([key]).await? != 0)
+        let admission = self.domain.authority.admit().await?;
+        let operation = Operation::Changes(vec![self.delete_change(key)?]);
+        let receipt = self.domain.authority.submit(operation, admission).await?;
+        Ok(receipt.changed != 0)
     }
     /// Removes distinct present keys in one queue slot.
     pub async fn delete_many<'a>(&self, keys: impl IntoIterator<Item = &'a str>) -> Result<usize> {

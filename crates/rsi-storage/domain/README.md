@@ -30,6 +30,8 @@ ownership through durability, in-memory publication and event emission even if
 the requester is cancelled. Update closures are synchronous pure transforms of
 the value current at their queue slot; missing records reject without a write.
 Delete-many deduplicates keys, ignores missing records and uses one queue slot.
+An explicit batch rejects repeated addresses before submission. Table and global
+writes submit their single address directly.
 Atomic batches are available only when the backend supplies that capability.
 The domain applies exact record and encoded-byte bounds before durable work.
 A batch has at most twice the declared record capacity, allowing a complete
