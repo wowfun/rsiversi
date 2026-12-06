@@ -304,20 +304,23 @@ test('manual receipt connection submits JSON receipt and verifies HttpOnly sessi
   const {connectWithDeviceReceipt} = await import('./workbench-browser.mjs');
   const actions = [];
   const page = {
-    goto: async origin => actions.push(['goto', origin]),
+    goto: async (origin, options) => actions.push(['goto', origin, options.waitUntil]),
     locator: selector => ({
-      waitFor: async () => actions.push(['visible', selector]),
       fill: async value => actions.push(['fill', selector, value]),
-      click: async () => actions.push(['click', selector]),
+      click: async options => actions.push(['click', selector, options.noWaitAfter]),
     }),
-    waitForURL: async predicate => {
+    waitForURL: async (predicate, options) => {
       assert.equal(predicate(new URL('https://127.0.0.1:8443/document/')), true);
-      actions.push(['url', '/document/']);
+      actions.push(['url', '/document/', options.waitUntil]);
     },
-    url: () => 'https://127.0.0.1:8443/document/',
+    url: () => 'https://127.0.0.1:8443/',
     waitForFunction: async () => actions.push(['mounted']),
     evaluate: async () => '',
   };
   await connectWithDeviceReceipt(page, 'https://127.0.0.1:8443', { id: 'device', token: 'secret' });
-  assert.deepEqual(actions.map(row => row[0]), ['goto', 'visible', 'fill', 'click', 'url', 'mounted']);
+  assert.deepEqual(actions, [
+    ['goto', 'https://127.0.0.1:8443', 'commit'],
+    ['fill', '#receipt', '{"id":"device","token":"secret"}'],
+    ['click', '#connect-button', true], ['url', '/document/', 'commit'], ['mounted'],
+  ]);
 });

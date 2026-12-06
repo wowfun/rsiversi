@@ -63,18 +63,16 @@ export async function openBrowserPage(
 
 export async function waitForWorkbench(page) {
   if (!new URL(page.url()).pathname.startsWith('/document/')) {
-    await page.waitForURL(url => url.pathname.startsWith('/document/'));
+    await page.waitForURL(url => url.pathname.startsWith('/document/'), {waitUntil: 'commit'});
   }
   await page.waitForFunction(() => Boolean(document.querySelector('#root')?.childElementCount));
 }
 
 export async function connectWithDeviceReceipt(page, origin, receipt) {
   hostEpochs.delete(page);
-  await page.goto(origin);
-  await page.locator('#receipt').waitFor({ state: 'visible' });
+  await page.goto(origin, {waitUntil: 'commit'});
   await page.locator('#receipt').fill(typeof receipt === 'string' ? receipt : JSON.stringify(receipt));
-  await page.locator('#connect-button').click();
-  await page.waitForURL(url => url.pathname.startsWith('/document/'));
+  await page.locator('#connect-button').click({noWaitAfter: true});
   await waitForWorkbench(page);
   const jsCookie = await page.evaluate(() => document.cookie);
   assert(!jsCookie.includes('rsi_session'), 'HttpOnly session cookie must not be visible to document.cookie');
@@ -82,8 +80,7 @@ export async function connectWithDeviceReceipt(page, origin, receipt) {
 
 export async function connectWithLocalLaunch(page, launchUrl) {
   hostEpochs.delete(page);
-  await page.goto(launchUrl);
-  await page.waitForURL(url => url.pathname.startsWith('/document/'));
+  await page.goto(launchUrl, {waitUntil: 'commit'});
   await waitForWorkbench(page);
 }
 

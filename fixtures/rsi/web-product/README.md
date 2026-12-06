@@ -21,7 +21,8 @@ isolated temporary Service Host homes in Chromium.
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
   fragment stripping before `/document/` navigation, `HttpOnly` cookie session reuse,
   actionable `#recovery-panel` guidance on `401` / `409` / `429`, and device-receipt
-  fallback login (`POST /api/v2/login`).
+  fallback login (`POST /api/v2/login`). Login probes continue when the workbench
+  document has committed and its root has mounted, including while images load.
 - **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `workbench-browser.mjs`)**:
   Exercises device-receipt login on a TLS listener, responsive desktop (`1440×900`)
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
