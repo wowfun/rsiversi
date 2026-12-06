@@ -163,7 +163,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   container.replaceChildren(header, bar, notice, content);
 
   let stopProfile: (() => void) | undefined;
-  let selected: PluginTab = "installed";
+  let workspaceNeedsRender = false;
   let installedPage: HostPluginPage | null = null;
   const panels = new Map<PluginTab, HTMLElement>();
 
@@ -234,7 +234,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }
 
   function select(tab: PluginTab) {
-    selected = tab;
     notice.hidden = true;
     for (const button of bar.querySelectorAll<HTMLButtonElement>("button")) {
       const active = button.dataset.pluginTab === tab;
@@ -243,7 +242,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     for (const [name, panel] of panels) panel.hidden = name !== tab;
     const panel = panels.get(tab)!;
-    if (panel.hasChildNodes()) return;
+    if (panel.hasChildNodes()) {
+      if (tab === "workspace" && workspaceNeedsRender) updateWorkspace();
+      return;
+    }
     if (tab === "installed") void loadInventory(panel, 0);
     if (tab === "workspace") {
       renderWorkspace(panel, controller);
@@ -273,6 +275,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   function updateWorkspace() {
     const panel = panels.get("workspace");
     if (!panel?.hasChildNodes()) return;
+    workspaceNeedsRender = panel.hidden === true;
+    if (workspaceNeedsRender) return;
     const focus = panel.contains(doc.activeElement) ? doc.activeElement as HTMLElement : null;
     const action = focus?.dataset.action;
     const rowId = focus?.closest<HTMLElement>("[data-workspace-plugin-id]")?.dataset.workspacePluginId;

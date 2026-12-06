@@ -175,6 +175,8 @@ The Local workspace's subscription delivers its initial plugin inventory and
 later changes. If observation is unavailable, the workbench reads the inventory
 once. Opening the plugin inventory or choosing Rescan checks the files on disk.
 A newer observed inventory supersedes an outstanding read for that workspace.
+While another Plugins tab is selected, inventory changes update the model.
+Returning to Workspace displays the latest inventory and preserves tab focus.
 Successful approval changes and graduations reach every open workbench through
 that subscription. A disconnected editor reads back its own changes.
 

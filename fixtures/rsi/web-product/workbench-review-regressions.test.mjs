@@ -2607,7 +2607,29 @@ async function checkPlugins(page, locale, compact) {
 
     assert.equal(await profileReads(), reads);
     await workspace.press('End');
-    assert.equal(await page.locator('[data-plugin-tab="profile"]').getAttribute('aria-selected'), 'true');
+    const profileTab = page.locator('[data-plugin-tab="profile"]');
+    assert.equal(await profileTab.getAttribute('aria-selected'), 'true');
+    const workspaceReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/workspace-plugins/list/')).length);
+    const readsBeforeReturn = await workspaceReads();
+    await page.evaluate(() => {
+      const {controller, streams} = window.__E2E__;
+      const watch = [...streams.values()].find(s => s.path.includes('/workspace-plugins/observe/'));
+      const {workspacePlugins} = controller.store.getSnapshot();
+      const panel = document.getElementById('rsi-plugins-workspace');
+      const original = panel.firstElementChild;
+      for (const title of ['First update', 'Latest update']) {
+        watch.handlers.onItem({workspace_id:watch.req.workspace_id, plugins:workspacePlugins.map(p => ({...p, title}))});
+      }
+      if (panel.firstElementChild !== original) throw new Error('Hidden Workspace tab rebuilt its inventory');
+    });
+    await profileTab.press('ArrowLeft');
+    await main.getByText('Latest update (ws_card_a)', {exact:true}).waitFor();
+    assert.equal(await workspace.evaluate(el => document.activeElement === el), true);
+    assert.equal(await workspaceReads(), readsBeforeReturn);
+    await main.locator('[data-action="rescan-workspace-plugins"]').click();
+    await main.getByText('Workspace A Card (ws_card_a)', {exact:true}).waitFor();
+    assert.equal(await workspaceReads(), readsBeforeReturn + 1);
+    await workspace.press('End');
     const profile = main.getByRole('combobox');
     await page.waitForFunction(() => typeof window.__E2E__.finishAlpha === 'function', undefined, {timeout:5000});
     await profile.selectOption('beta', {timeout:5000});
