@@ -11,6 +11,11 @@
   --rsi-font-size: 14px;
   --rsi-code-font-size: 11px;
   --rsi-terminal-font-size: 13px;
+  --rsi-system-fonts: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --rsi-mono-fonts: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --rsi-text-font: var(--rsi-system-fonts);
+  --rsi-code-font: var(--rsi-mono-fonts);
+  --rsi-terminal-font: var(--rsi-mono-fonts);
   --rsi-bg: light-dark(#fff, #151517);
   --rsi-surface: light-dark(#fff, #232324);
   --rsi-surface-muted: light-dark(#ebeff2, #2c2c2e);
@@ -57,7 +62,7 @@ body,
   overflow-x: hidden;
   background: var(--rsi-bg);
   color: var(--rsi-text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--rsi-text-font);
   font-size: 14px;
   line-height: 1.5;
 }
@@ -1290,13 +1295,15 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-md-codeblock pre,
 .rsi-diff-lines,
 .rsi-terminal-view {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   overflow-x: auto;
   margin: 0;
   padding: 8px;
 }
-.rsi-md-codeblock pre, .rsi-md-inline-code, .rsi-diff-lines, .rsi-tool-result pre { font-size: var(--rsi-code-font-size); }
-.rsi-terminal-view { font-size: var(--rsi-terminal-font-size); }
+.rsi-md-codeblock pre, .rsi-md-inline-code, .rsi-diff-lines, .rsi-tool-result pre {
+  font-family: var(--rsi-code-font); font-size: var(--rsi-code-font-size);
+}
+.rsi-md-codeblock pre code, .rsi-surface-code code { font: inherit; }
+.rsi-terminal-view { font-family: var(--rsi-terminal-font); font-size: var(--rsi-terminal-font-size); }
 
 .rsi-md-codeblock {
   margin-block: 16px;
@@ -1320,7 +1327,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--rsi-code-font);
 }
 .rsi-md-codebar .rsi-copy-code {
   flex: none;
@@ -1486,6 +1493,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   background: var(--rsi-settings-fill); border: 1px solid transparent; border-radius: 8px;
 }
 .rsi-font-row > span { color: var(--rsi-text-muted); }
+#rsi-font-list-help { display: block; color: var(--rsi-text-muted); border-top: 1px solid var(--rsi-border); padding-top: 12px; }
+.rsi-font-family-row { display: grid; gap: 6px; padding-block: 12px; }
+.rsi-font-family-row input {
+  width: 100%; min-width: 0; min-height: 36px; padding-inline: 12px; font: inherit; color: inherit;
+  background: var(--rsi-settings-fill); border: 1px solid transparent; border-radius: 8px;
+}
 .rsi-font-toggle { width: 32px; height: 36px; color: var(--rsi-text-muted); background: transparent; border: 0; cursor: pointer; }
 .rsi-font-toggle::before { content: ""; display: inline-block; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
 .rsi-font-toggle[aria-expanded=true]::before { transform: rotate(225deg); }
@@ -1532,7 +1545,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 @media (pointer: coarse) {
   .rsi-settings-navigation button { min-height: 44px; }
-  .rsi-font-row input, .rsi-font-toggle { min-height: 44px; }
+  .rsi-font-row input, .rsi-font-family-row input, .rsi-font-toggle { min-height: 44px; }
   .rsi-font-toggle { width: 44px; }
 }
 
@@ -1740,7 +1753,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   border-radius: 8px;
   background: var(--rsi-surface-muted);
   border: 1px solid var(--rsi-border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--rsi-code-font);
   font-size: var(--rsi-code-font-size);
   overflow-x: auto;
   white-space: pre-wrap;
@@ -1764,7 +1777,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 .rsi-surface-field-value {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--rsi-code-font);
   font-size: 0.88rem;
   overflow-wrap: anywhere;
 }

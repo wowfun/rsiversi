@@ -1,6 +1,6 @@
 import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
-import { FONT_SIZES, setFontSize, setThemePreference, themeStore, type FontSizeKey } from "../kernel/theme.ts";
+import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, setFontFamily, setFontSize, setThemePreference, themeStore, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 
@@ -107,7 +107,30 @@ function appearanceRow(host: HTMLElement) {
 function fontSizeRow(host: HTMLElement) {
   const doc = host.ownerDocument;
   let settings = themeStore.getSnapshot();
-  const sizes = new Map<FontSizeKey, HTMLInputElement>();
+  const fields = new Map<FontSizeKey | FontFamilyKey, HTMLInputElement>();
+  function familyRow(key: FontFamilyKey) {
+    const row = doc.createElement("div");
+    row.className = "rsi-font-family-row";
+    const input = doc.createElement("input");
+    const label = doc.createElement("label");
+    input.id = label.htmlFor = "rsi-setting-" + key;
+    label.textContent = t("settings." + key);
+    input.maxLength = FONT_FAMILY_INPUT_LENGTH;
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.placeholder = t("settings.defaultFont");
+    input.value = settings[key] ?? "";
+    input.setAttribute("aria-describedby", "rsi-font-list-help");
+    input.onblur = () => {
+      if (input.value !== (settings[key] ?? "")) input.value = setFontFamily(key, input.value);
+    };
+    input.onkeydown = event => {
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) input.blur();
+    };
+    fields.set(key, input);
+    row.append(label, input);
+    return row;
+  }
   function sizeRow(key: FontSizeKey) {
     const spec = FONT_SIZES[key];
     const row = doc.createElement("div");
@@ -119,6 +142,7 @@ function fontSizeRow(host: HTMLElement) {
     input.type = "number";
     input.min = String(spec.min);
     input.max = String(spec.max);
+    input.defaultValue = String(spec.initial);
     input.valueAsNumber = settings[key] ?? spec.initial;
     input.addEventListener("change", () => {
       if (!setFontSize(key, input.valueAsNumber)) input.valueAsNumber = settings[key] ?? spec.initial;
@@ -132,7 +156,7 @@ function fontSizeRow(host: HTMLElement) {
     const unit = doc.createElement("span");
     unit.textContent = "px";
     row.append(text, input, unit);
-    sizes.set(key, input);
+    fields.set(key, input);
     return row;
   }
   const textSize = sizeRow("fontSize");
@@ -147,15 +171,21 @@ function fontSizeRow(host: HTMLElement) {
   toggle.setAttribute("aria-expanded", "false");
   toggle.onclick = () => {
     expanded.hidden = !expanded.hidden;
-    if (!expanded.hidden && !expanded.hasChildNodes()) expanded.append(sizeRow("codeFontSize"), sizeRow("terminalFontSize"));
+    if (!expanded.hidden && !expanded.hasChildNodes()) {
+      const help = doc.createElement("small");
+      help.id = "rsi-font-list-help";
+      help.textContent = t("settings.fontListHelp");
+      expanded.append(help, familyRow("textFontFamily"), familyRow("codeFontFamily"), sizeRow("codeFontSize"),
+        familyRow("terminalFontFamily"), sizeRow("terminalFontSize"));
+    }
     toggle.setAttribute("aria-expanded", String(!expanded.hidden));
   };
   textSize.append(toggle);
   host.append(textSize, expanded);
   return themeStore.subscribe(() => {
     const next = themeStore.getSnapshot();
-    for (const [key, input] of sizes) {
-      if (next[key] !== settings[key]) input.valueAsNumber = next[key] ?? FONT_SIZES[key].initial;
+    for (const [key, input] of fields) {
+      if (next[key] !== settings[key]) input.value = String(next[key] ?? input.defaultValue);
     }
     settings = next;
   });

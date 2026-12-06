@@ -34,7 +34,7 @@ test("appearance preferences preserve existing sizes and store only overrides", 
     removeItem: key => { assert.equal(key, "rsi.web.theme"); writes.push(null); record = null; },
   } });
   try {
-    const {themeStore, setFontSize, setThemePreference} = await import("../src/kernel/theme.ts?existing-preferences");
+    const {themeStore, setFontFamily, setFontSize, setThemePreference} = await import("../src/kernel/theme.ts?existing-preferences");
     assert.deepEqual(themeStore.getSnapshot(), {fontSize:18, codeFontSize:12});
     setFontSize("terminalFontSize", 13.5);
     setFontSize("codeFontSize", 12);
@@ -44,6 +44,18 @@ test("appearance preferences preserve existing sizes and store only overrides", 
     setThemePreference("system");
     setFontSize("fontSize", 14);
     assert.deepEqual(writes.map(value => JSON.parse(value)), [{fontSize:18}, {fontSize:18, preference:"dark"}, {fontSize:18}, null]);
+    const names = setFontFamily("codeFontFamily", "  Fira   Code, '宋体' , monospace, ");
+    assert.equal(names, '"Fira Code", "宋体", monospace');
+    const longest = Array(100).fill("A").join(",");
+    const list = setFontFamily("textFontFamily", longest);
+    const count = writes.length;
+    setFontFamily("codeFontFamily", names);
+    assert.equal(writes.length, count);
+    const restored = await import("../src/kernel/theme.ts?restored-families");
+    assert.deepEqual(restored.themeStore.getSnapshot(), {codeFontFamily:names, textFontFamily:list});
+    setFontFamily("codeFontFamily", "");
+    setFontFamily("textFontFamily", " , , ");
+    assert.equal(record, null);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else delete globalThis.localStorage;

@@ -475,6 +475,12 @@ pixels wide and stack vertically in narrower groups.
 Conversation text uses 10–22 px (default 14). An adjacent disclosure exposes
 inline code, code blocks, diffs and tool output at 10–16 px (default 11), and
 terminal output at 10–20 px (default 13).
+The disclosure also accepts a comma-separated list of local font families for
+interface and conversation text, code, and terminal output. Enter or leaving
+the field applies the list. Enter during IME composition keeps the editor
+active. Each list precedes the role's built-in fallback fonts. Clearing a
+field restores those defaults and removes that override from local appearance
+preferences.
 Each size affects its own content. Workbench controls keep their normal size. The
 composer's model configuration action opens Models directly. Provider settings
 are read when Models is selected. On wide screens the Settings panel has a

@@ -197,6 +197,34 @@ try {
     await terminalSize.press('Tab');
     assert.equal(await terminalSize.inputValue(),'12');
     await page.screenshot({path:join(report,locale+'-font-sizes.png')});
+    const family = dialog.getByRole('textbox', {name:locale === 'en' ? 'Text font' : '正文字体',exact:true});
+    const codeFamily = dialog.getByRole('textbox', {name:locale === 'en' ? 'Code font' : '代码字体',exact:true});
+    const terminalFamily = dialog.getByRole('textbox', {name:locale === 'en' ? 'Terminal font' : '终端字体',exact:true});
+    await family.fill('Georgia, serif');
+    await family.dispatchEvent('keydown',{key:'Enter',isComposing:true});
+    assert(await family.evaluate(el => el === document.activeElement));
+    await family.press('Enter');
+    await codeFamily.fill('Fira Code, monospace');
+    await codeFamily.press('Tab');
+    await terminalFamily.fill('Consolas');
+    await terminalFamily.press('Enter');
+    assert.equal(await family.inputValue(), '"Georgia", serif');
+    const styles = await page.evaluate(() => {
+      const sample = document.createElement('div');
+      sample.innerHTML = '<div class="rsi-md-codeblock"><pre><code></code></pre></div><pre class="rsi-terminal-view"></pre>';
+      document.body.append(sample);
+      const result = [document.body, ...sample.querySelectorAll('code,.rsi-terminal-view')].map(el => getComputedStyle(el).fontFamily);
+      sample.remove();
+      return result;
+    });
+    assert.match(styles[0], /^"?Georgia"?, serif, .*sans-serif$/);
+    assert.match(styles[1], /^"Fira Code", monospace, .*monospace$/);
+    assert.match(styles[2], /^"?Consolas"?, .*monospace$/);
+    await page.screenshot({path:join(report,locale+'-font-families.png')});
+    for (const field of [family,codeFamily,terminalFamily]) {
+      await field.fill('');
+      await field.press('Tab');
+    }
     await textSize.press('ArrowDown');
     await codeSize.press('ArrowDown');
     await terminalSize.press('ArrowUp');

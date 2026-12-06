@@ -8,8 +8,28 @@ export const FONT_SIZES = {
 } as const;
 export type FontSizeKey = keyof typeof FONT_SIZES;
 const fontKeys = Object.keys(FONT_SIZES) as FontSizeKey[];
-type ThemeSettings = Partial<Record<FontSizeKey, number>> & { preference?: "light" | "dark" };
+const FONT_FAMILIES = {
+  textFontFamily: "--rsi-text-font",
+  codeFontFamily: "--rsi-code-font",
+  terminalFontFamily: "--rsi-terminal-font",
+} as const;
+export type FontFamilyKey = keyof typeof FONT_FAMILIES;
+const familyKeys = Object.keys(FONT_FAMILIES) as FontFamilyKey[];
+export const FONT_FAMILY_INPUT_LENGTH = 200;
+type ThemeSettings = Partial<Record<FontSizeKey, number> & Record<FontFamilyKey, string>> & { preference?: "light" | "dark" };
 const storageKey = "rsi.web.theme";
+const genericFamily = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|ui-rounded|emoji|math|fangsong|-apple-system|blinkmacsystemfont)$/i;
+
+function fontFamilies(value: string): string {
+  let list = "";
+  for (const part of value.split(",")) {
+    const name = part.replace(/["'\\<>\u0000-\u001f\u007f]/gu, "").trim().replace(/\s+/gu, " ");
+    if (!name) continue;
+    if (list) list += ", ";
+    list += genericFamily.test(name) ? name : '"' + name + '"';
+  }
+  return list;
+}
 
 function validSize(key: FontSizeKey, value: unknown): value is number {
   const { min, max } = FONT_SIZES[key];
@@ -26,6 +46,13 @@ function readSettings(): ThemeSettings {
     for (const key of fontKeys) {
       const size = saved[key];
       if (validSize(key, size) && size !== FONT_SIZES[key].initial) settings[key] = size;
+    }
+    for (const key of familyKeys) {
+      const value = saved[key];
+      // Quoting and spacing can expand a 200-character edit in storage.
+      if (typeof value !== "string" || value.length > 3 * FONT_FAMILY_INPUT_LENGTH) continue;
+      const family = fontFamilies(value);
+      if (family) settings[key] = family;
     }
   } catch { /* Storage may be unavailable. */ }
   return settings;
@@ -56,6 +83,12 @@ export function setFontSize(key: FontSizeKey, size: number): boolean {
   return true;
 }
 
+export function setFontFamily(key: FontFamilyKey, input: string): string {
+  const family = fontFamilies(input);
+  setOverride(key, family || undefined);
+  return family;
+}
+
 export function resolveEffectiveTheme(): "light" | "dark" {
   return themeStore.getSnapshot().preference ??
     (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
@@ -77,6 +110,15 @@ export function bindSystemThemeListener(): () => void {
       const size = settings[key];
       if (size === undefined) root.style.removeProperty(FONT_SIZES[key].css);
       else root.style.setProperty(FONT_SIZES[key].css, size + "px");
+    }
+    for (const key of familyKeys) {
+      if (settings[key] === previous?.[key]) continue;
+      const family = settings[key];
+      if (family) {
+        const fallback = key === "textFontFamily" ? "--rsi-system-fonts" : "--rsi-mono-fonts";
+        root.style.setProperty(FONT_FAMILIES[key], family + ", var(" + fallback + ")");
+      }
+      else root.style.removeProperty(FONT_FAMILIES[key]);
     }
     previous = settings;
   };
