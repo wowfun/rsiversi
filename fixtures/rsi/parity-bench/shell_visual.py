@@ -59,7 +59,7 @@ def benchmark(directory, reference, binary, assets, screenshots, surface="blank"
             if native["id"] != baseline["id"]:
                 raise ValueError("Capture configurations differ")
             paired.append(compare(captures, native, baseline))
-        workload = {"blank": "idle_shell_visual", "shortcuts": "shortcuts_visual", "sidebar-more": "sidebar_more_visual"}[surface]
+        workload = {"blank": "idle_shell_visual", "shortcuts": "shortcuts_visual", "settings": "settings_visual", "sidebar-more": "sidebar_more_visual"}[surface]
         return {"workload": workload, "platform": sys.platform,
                 "browser": runs["native"]["browser"], "target_ratio": 0.05, "views": paired,
                 "passed": all(view["passed"] for view in paired)}

@@ -65,16 +65,25 @@ try {
             assert.ok(distinctGlyphs, 'Chinese glyphs look identical in the composer font. Install a Simplified Chinese font.');
           }
           let overlay;
+          if (compact && (surface === 'settings' || surface === 'sidebar-more')) {
+            const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
+              : page.getByRole('button', {name: locale === 'en' ? 'Open sidebar' : '打开侧边栏', exact:true});
+            await toggle.click();
+          }
           if (surface === 'shortcuts') {
             await page.keyboard.press('Control+/');
             overlay = page.getByRole('dialog', { name: /shortcuts|快捷键/i });
             await overlay.waitFor();
-          } else if (surface === 'sidebar-more') {
-            if (compact) {
-              const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
-                : page.getByRole('button', {name: locale === 'en' ? 'Open sidebar' : '打开侧边栏', exact:true});
-              await toggle.click();
+          } else if (surface === 'settings') {
+            if (native) {
+              await page.locator('[data-action="open-settings"]').click();
+            } else {
+              await page.getByRole('button', {name:locale === 'en' ? 'Account menu' : '账号菜单', exact:true}).click();
+              await page.getByRole('menuitem', {name:locale === 'en' ? /^Settings\b/ : /^设置/}).click();
             }
+            overlay = page.getByRole('dialog', {name:/^(Settings|设置中心|设置)$/});
+            await overlay.getByRole('button', {name:/^(Close|关闭)$/}).waitFor();
+          } else if (surface === 'sidebar-more') {
             const panel = native ? (locale === 'en' ? 'Scheduled reminders' : '计划提醒')
               : (locale === 'en' ? 'Automation tasks' : '自动化任务');
             const unpin = native ? page.locator('[data-action="pin-schedules"]')

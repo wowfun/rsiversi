@@ -57,6 +57,10 @@ with Ctrl+/ and compare it across the same matrix. The dialog capture includes
 the backdrop and all visible controls. Brand masks apply outside the two dialog
 bounds so a covered logo cannot mask differences in the controls.
 
+Use `--shell-visual settings` to open Settings from the sidebar, including
+from the drawer on phones. It compares the initially selected section and
+its surrounding dialog across the same matrix.
+
 Use `--shell-visual sidebar-more` to unpin the scheduling panel and open More
 in each product. Phone captures include the open drawer. The comparison
 includes the entire popup and checks that it contains the hidden panel.
