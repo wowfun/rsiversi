@@ -600,9 +600,12 @@ test("confirmed submissions keep the observed durable header and reattach after 
   const attachmentCount = () => calls.filter(c => c.path.includes("/session/attach/")).length;
   await controller.submitPrompt("Second turn");
   assert.equal(attachmentCount(), 0);
-  assert.deepEqual(calls[0].req.target, {session_id:"session",header_key:key});
+  assert.equal(calls[0].req.target, "session");
+  await controller.cancelActiveTurn();
+  assert.equal(calls.find(c => c.path.includes("/cancel/")).req.target, "session");
   controller.store.setState(s => ({...s, sessionCommandRevision:{kind:"draft", revision:1}}));
   await controller.submitPrompt("Promote this draft");
+  assert.equal(calls.filter(c => c.path.includes("/submit/")).at(-1).req.target, "session");
   assert.equal(attachmentCount(), 1);
 });
 
@@ -691,7 +694,7 @@ test("a lost submit receipt recovers the accepted conversation in one history re
         }
         if (path.includes("/message-status/")) {
           assert.equal(input, messageId);
-          assert.deepEqual(target, kind === "domain" ? {session_id:"session",header_key:key} : "session");
+          assert.equal(target, "session");
           return {target, body:{session_id:"session", message_id:messageId}};
         }
         if (path.includes("/history/")) {

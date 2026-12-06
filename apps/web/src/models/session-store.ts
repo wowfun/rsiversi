@@ -1956,15 +1956,11 @@ export class WorkbenchController {
       }));
     }
 
-    const target = activeHeaderKey
-      ? { session_id: activeSessionId, header_key: activeHeaderKey }
-      : activeSessionId;
-
     const override = snap.turnModelOverride;
 
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/submit/8/mutation`, {
-        target,
+        target: activeSessionId,
         input: {
           origin: "user",
           delivery: "steer",
@@ -2003,7 +1999,7 @@ export class WorkbenchController {
       if (err instanceof MuxCallError && (err.kind === "outcome_unknown" ||
         (err.kind === "domain" && (err.detail as {code?: string} | null)?.code === "message_outcome_unknown"))) {
         const status = await this.mux.call<{body: {session_id: string; message_id: string} | null}>(
-          `/api/v2/${SESSION_API}/session/message-status/4/read`, {target, input:messageId},
+          `/api/v2/${SESSION_API}/session/message-status/4/read`, {target:activeSessionId, input:messageId},
         ).catch(() => null);
         if (status?.body?.message_id === messageId && status.body.session_id === activeSessionId) {
           draft.retry = null;
@@ -2031,11 +2027,11 @@ export class WorkbenchController {
   }
 
   async cancelActiveTurn(): Promise<void> {
-    const { activeSessionId, activeHeaderKey } = this.store.getSnapshot();
+    const { activeSessionId } = this.store.getSnapshot();
     if (!activeSessionId) return;
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/cancel/5/mutation`, {
-        target: activeHeaderKey ? {session_id:activeSessionId, header_key:activeHeaderKey} : activeSessionId,
+        target: activeSessionId,
         input: {
           target: { kind: "session", id: { keep_inbox: true } },
           reason: "user",
