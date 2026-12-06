@@ -467,7 +467,8 @@ sessions with open turns, and creation-time-ordered recent-session enumeration
 are cursor-paginated with protocol-owned count and byte limits. Backward reads
 take an exclusive sequence cursor and still return Facts in ascending sequence
 order; a nonempty page ends at `before_seq - 1`, while only cursor one may
-produce an empty page. The recent-session cursor is the exact descending
+produce an empty page. Each backward page also reports the durable control
+watermark from the same read snapshot as its Fact tail. The recent-session cursor is the exact descending
 `(created_at_ms, session_id)` key; lexical enumeration remains the recovery
 contract and is not reused for presentation. Startup recovery uses the
 open-session index, so closed historical sessions do not impose Store calls or

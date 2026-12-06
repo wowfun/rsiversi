@@ -533,7 +533,7 @@ async fn finite_reads_reject_foreign_cursors_discontinuous_history_and_wrong_err
         Err(SessionError::Api(ApiError::Invalid(_)))
     ));
     remote.reply(&envelope(
-        json!({"before_seq":6,"durable_seq":5,"has_more":true,"facts":[fact(3),fact(5)]}),
+        json!({"before_seq":6,"durable_control_seq":3,"durable_seq":5,"has_more":true,"facts":[fact(3),fact(5)]}),
     ));
     assert!(matches!(
         handle.history_before(Some(6), 3).await,

@@ -379,7 +379,7 @@ impl Operation {
             Self::SurfaceObserve | Self::ModelObserve => 3,
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
-            Self::History => 9,
+            Self::History => 10,
             Self::Submit => 8,
             Self::ReadMessage => 7,
             Self::ExecuteCommand

@@ -1237,6 +1237,7 @@ impl SessionStore for MemoryStore {
         facts.reverse();
         let has_more = facts.first().is_some_and(|fact| fact.seq() > 1);
         let page = StoreBackwardFactPage {
+            durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
             before_seq,
             facts,
             durable_seq,

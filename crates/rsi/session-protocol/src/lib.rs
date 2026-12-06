@@ -8,7 +8,7 @@ use async_trait::async_trait;
 pub use rsi_agent_session_protocol::SessionId;
 use rsi_agent_session_protocol::{
     AgentMessage, AgentPresetId, CancelReason, FrozenAgentSettings,
-    MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS, MessageId, SessionFact, SessionHeader, TurnId,
+    MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS, MessageId, SessionHeader, TurnId,
 };
 use rsi_agent_turn_protocol::{
     CancelResult, CancelTarget, MessageReceipt, ObservationCursor, SessionObservation,
@@ -481,18 +481,7 @@ impl From<SubmittedTurn> for TurnReceipt {
 }
 
 /// One bounded ascending page immediately before an exclusive cursor.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionHistoryPage {
-    /// Effective exclusive cursor used by the Store.
-    pub before_seq: u64,
-    /// Contiguous Facts in ascending sequence order.
-    pub facts: Vec<SessionFact>,
-    /// Exact durable tail at read time.
-    pub durable_seq: u64,
-    /// Whether an earlier page exists.
-    pub has_more: bool,
-}
+pub use rsi_agent_store_protocol::StoreBackwardFactPage as SessionHistoryPage;
 
 /// Exclusive position inside one immutable ancestor interval, numbered newest first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]

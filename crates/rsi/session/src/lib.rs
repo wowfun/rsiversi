@@ -2605,14 +2605,14 @@ impl SessionHandle for LocalSessionHandle {
             }
             if !self.reconcile_fresh_read().await? {
                 return Ok(SessionHistoryPage {
+                    durable_control_seq: 0,
                     before_seq: 1,
                     facts: Vec::new(),
                     durable_seq: 0,
                     has_more: false,
                 });
             }
-            let page = self
-                .store
+            self.store
                 .read_facts_before(
                     self.session_id(),
                     exclusive_before_seq.unwrap_or(0),
@@ -2620,13 +2620,7 @@ impl SessionHandle for LocalSessionHandle {
                     rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
                 )
                 .await
-                .map_err(map_store_error)?;
-            Ok(SessionHistoryPage {
-                before_seq: page.before_seq,
-                facts: page.facts,
-                durable_seq: page.durable_seq,
-                has_more: page.has_more,
-            })
+                .map_err(map_store_error)
         })
         .await
     }

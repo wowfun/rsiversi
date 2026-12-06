@@ -607,6 +607,7 @@ mod tests {
     #[test]
     fn full_native_history_page_keeps_the_maximum_fact_and_a_valid_backward_cursor() {
         let page = bound_history(rsi_session_protocol::SessionHistoryPage {
+            durable_control_seq: 741,
             before_seq: 3,
             durable_seq: 2,
             has_more: false,
@@ -615,6 +616,7 @@ mod tests {
                 sized_fact(2, 36 * 1024 * 1024),
             ],
         });
+        assert_eq!(page.durable_control_seq, 741);
         assert_eq!(page.facts.len(), 1);
         assert_eq!(page.facts[0].seq(), 2);
         assert_eq!(
@@ -622,24 +624,13 @@ mod tests {
             rsi_agent_session_protocol::MAXIMUM_SESSION_FACT_BYTES
         );
         assert!(page.has_more);
-        let checked = rsi_agent_store_protocol::StoreBackwardFactPage {
-            before_seq: page.before_seq,
-            durable_seq: page.durable_seq,
-            has_more: page.has_more,
-            facts: page.facts,
-        };
-        checked.validate().unwrap();
+        page.validate().unwrap();
         let budget = rsi_api_protocol::ByteBudget::default();
         let encoded = budget
             .encode(
                 &HandleReply {
                     target: rsi_agent_session_protocol::SessionId::new("session").unwrap(),
-                    body: rsi_session_protocol::SessionHistoryPage {
-                        before_seq: checked.before_seq,
-                        durable_seq: checked.durable_seq,
-                        has_more: checked.has_more,
-                        facts: checked.facts,
-                    },
+                    body: page,
                 },
                 wire::LARGE_REPLY,
             )

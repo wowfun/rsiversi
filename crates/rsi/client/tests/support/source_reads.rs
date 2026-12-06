@@ -36,6 +36,7 @@ impl Scenario {
         }
         if let Some(fact) = self.fact.lock().unwrap().as_ref() {
             return Ok(rsi_session_protocol::SessionHistoryPage {
+                durable_control_seq: 0,
                 before_seq: before.unwrap_or(u64::MAX),
                 durable_seq: fact.seq(),
                 has_more: true,
@@ -44,6 +45,7 @@ impl Scenario {
         }
         let seq = self.seq.load(Ordering::SeqCst);
         Ok(rsi_session_protocol::SessionHistoryPage {
+            durable_control_seq: 0,
             before_seq: before.unwrap_or(u64::MAX),
             facts: vec![
                 SessionFact::new(

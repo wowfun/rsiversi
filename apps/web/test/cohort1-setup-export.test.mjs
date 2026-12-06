@@ -148,27 +148,30 @@ test("the picker reads one model snapshot and preserves its selection across cat
   assert.deepEqual(sessionReads,["model-selection/1/read"]);
 });
 
-test("control replay keeps the latest model predecessor without waking views", async () => {
+test("history resumes both streams and later controls advance the model predecessor without waking views", async () => {
   let observe, expected;
   const modelRead = Promise.withResolvers();
   const selection = {model:{deployment:"lab",model:"chat"},reasoning_effort:null};
   const controller = new WorkbenchController({
     connected:true, onStatusChange() {}, close() {},
     async call(path, req) {
-      if (path.includes("/session/history/")) return {target:req.target,body:{facts:[],durable_seq:0}};
+      if (path.includes("/session/history/")) return {target:req.target,body:{facts:[],durable_control_seq:8,durable_seq:13}};
       if (path.includes("/model-selection/")) return modelRead.promise;
       if (path.includes("/select-model/")) expected = req.input.expected_revision;
       return {};
     },
-    subscribe(path, _, handlers) {
-      if (path.includes("/session/observe/")) observe = handlers.onItem;
+    subscribe(path, {input}, handlers) {
+      if (path.includes("/session/observe/")) {
+        assert.deepEqual(input, {control_seq:8,fact_seq:13});
+        observe = handlers.onItem;
+      }
       return () => {};
     },
   });
   await controller.selectSession("here");
   let publications = 0;
   const unsubscribe = controller.store.subscribe(() => publications++);
-  for (let seq = 1; seq <= 240; seq++) {
+  for (let seq = 9; seq <= 240; seq++) {
     observe({body:{kind:"control", record:{seq}, durable_control_seq:240}});
   }
   unsubscribe();
@@ -197,7 +200,7 @@ test("late model-selection replies belong to their original conversation", async
         return reply.promise;
       }
       if (path.includes("command-status")) return {body:{request_id:requestId,command:"rsi.model-selection.command"}};
-      if (path.includes("session/history")) return {target:payload.target, body:{facts:[],durable_seq:0,has_more:false}};
+      if (path.includes("session/history")) return {target:payload.target, body:{facts:[],durable_control_seq:0, durable_seq:0,has_more:false}};
       if (path.includes("session/model-selection")) return {body:{
         revision:{kind:"durable",control_seq:9},
         current_model:{selection:payload.target==="old"?oldModel:nextModel,availability:{status:"unavailable",reason:"offline"}},
@@ -499,7 +502,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     let sink = Promise.withResolvers();
     let streamEnded = false;
 
-    client.subscribe("/api/v2/rsi-session-api/52/session/export/2/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/53/session/export/2/stream", {}, {
       onItem: async item => {
         trace.push(`start:${item.seq}`);
         if (item.seq === 1 || item.seq === 5) await sink.promise;
