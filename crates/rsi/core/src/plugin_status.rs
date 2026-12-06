@@ -42,14 +42,13 @@ impl PluginStatusSource for Source {
     async fn plugins(
         &self,
         origin: rsi_api_protocol::CallOrigin,
-        request: PluginStatusRequest,
+        request: &PluginStatusRequest,
     ) -> Result<PluginStatusPage> {
-        request.validate()?;
         match &request.target {
-            PluginStatusTarget::Host => self.host_plugins(&request),
-            PluginStatusTarget::Preset { id } => self.preset_plugins(&request, id).await,
+            PluginStatusTarget::Host => self.host_plugins(request),
+            PluginStatusTarget::Preset { id } => self.preset_plugins(request, id).await,
             PluginStatusTarget::Session { target } => {
-                self.session_plugins(origin, &request, target).await
+                self.session_plugins(origin, request, target).await
             }
         }
     }
@@ -122,7 +121,7 @@ impl Source {
             .take(request.limit)
             .collect();
         let next = request.offset + plugins.len();
-        let page = PluginStatusPage {
+        Ok(PluginStatusPage {
             context: PluginStatusContext::default(),
             desired_revision: snapshot.revision().to_string(),
             observed_revision: status.revision().to_string(),
@@ -143,9 +142,7 @@ impl Source {
             total,
             next_offset: (next < total).then_some(next),
             plugins,
-        };
-        page.validate(request)?;
-        Ok(page)
+        })
     }
 }
 
@@ -153,7 +150,7 @@ impl Source {
     async fn preset_plugins(
         &self,
         request: &PluginStatusRequest,
-        id: &str,
+        id: &rsi_agent_presets::AgentPresetId,
     ) -> Result<PluginStatusPage> {
         let source = self
             .context
@@ -161,38 +158,30 @@ impl Source {
             .ok_or(ApiError::Unavailable)?
             .snapshot()
             .map_err(|_| ApiError::Unavailable)?;
-        let id = rsi_agent_presets::AgentPresetId::new(id)
-            .map_err(|_| ApiError::Invalid("Invalid preset target".into()))?;
-        let roster = source
-            .presets()
-            .roster()
-            .await
-            .map_err(|_| ApiError::Unavailable)?;
-        let row = roster
-            .presets
-            .iter()
-            .find(|row| row.id == id)
-            .ok_or(ApiError::Unavailable)?;
+        let id = id.clone();
+        let (root, compiled) = tokio::task::spawn_blocking(move || {
+            let preview = source.presets().preview(&id).ok()??;
+            let compiled = preview.candidate.and_then(|candidate| {
+                let manifest = source.manifest(&candidate.snapshot()).ok()?;
+                Some((candidate.source_digest().to_owned(), manifest))
+            });
+            Some((preview.source, compiled))
+        })
+        .await
+        .map_err(|_| ApiError::Unavailable)?
+        .ok_or(ApiError::Unavailable)?;
         let mut page = empty_page(request);
-        page.context.preset_source = Some(match row.source {
+        page.context.preset_source = Some(match root {
             rsi_agent_presets::AgentPresetSource::System => PluginPresetSource::System,
             rsi_agent_presets::AgentPresetSource::Configured => PluginPresetSource::Configured,
             rsi_agent_presets::AgentPresetSource::User => PluginPresetSource::User,
         });
-        let compiled = tokio::task::spawn_blocking(move || {
-            let candidate = source.presets().compile(&id).ok()?;
-            let manifest = source.manifest(&candidate.snapshot()).ok()?;
-            Some((candidate.source_digest().to_owned(), manifest))
-        })
-        .await
-        .map_err(|_| ApiError::Unavailable)?;
         if let Some((digest, manifest)) = compiled {
             page.context.source_digest = Some(digest);
             populate(&mut page, request, &manifest, false);
         } else {
             page.context.availability = PluginAvailability::Unavailable;
         }
-        page.validate(request)?;
         Ok(page)
     }
 
@@ -245,7 +234,6 @@ impl Source {
         if lease.is_retiring() {
             return Err(ApiError::Unavailable);
         }
-        page.validate(request)?;
         Ok(page)
     }
 }

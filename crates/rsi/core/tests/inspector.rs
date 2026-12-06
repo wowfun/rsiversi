@@ -230,7 +230,7 @@ async fn assert_preset_and_resident_views(
     let count = prepares.load(Ordering::SeqCst);
     let preview = PluginStatusRequest {
         target: PluginStatusTarget::Preset {
-            id: "inspect".into(),
+            id: AgentPresetId::new("inspect").unwrap(),
         },
         ..Default::default()
     };
@@ -309,6 +309,30 @@ async fn assert_preset_and_resident_views(
         assert!(!bytes.contains("do-not-serialize-agent-config"));
         assert!(!bytes.contains(root.to_str().unwrap()));
     }
+    let presets = root.join("config/agent-presets");
+    for index in 0..=256 {
+        std::fs::create_dir(presets.join(format!("unrelated-{index}"))).unwrap();
+    }
+    let inspect = |id| PluginStatusRequest {
+        target: PluginStatusTarget::Preset {
+            id: AgentPresetId::new(id).unwrap(),
+        },
+        ..Default::default()
+    };
+    let selected = client.plugins(inspect("inspect")).await.unwrap();
+    assert!(
+        selected
+            .plugins
+            .iter()
+            .any(|row| row.instance == "source-b")
+    );
+    let broken = client.plugins(inspect("unrelated-0")).await.unwrap();
+    assert_eq!(broken.context.availability, PluginAvailability::Unavailable);
+    assert_eq!(
+        broken.context.preset_source,
+        Some(rsi_configuration_api::PluginPresetSource::User)
+    );
+    assert!(client.plugins(inspect("absent-preset")).await.is_err());
     let wrong = SessionId::new("absent-session").unwrap();
     assert!(
         client

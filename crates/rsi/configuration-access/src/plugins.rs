@@ -17,9 +17,7 @@ pub fn register_plugin_status(
             async move {
                 request.validate()?;
                 let _lease = owner.admit(&context.origin)?;
-                let page = source
-                    .plugins(context.origin.clone(), request.clone())
-                    .await?;
+                let page = source.plugins(context.origin, &request).await?;
                 page.validate(&request).map_err(|_| ApiError::Unavailable)?;
                 Ok(Ok::<_, Never>(page))
             }

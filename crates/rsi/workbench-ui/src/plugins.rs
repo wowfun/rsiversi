@@ -333,7 +333,6 @@ impl PluginsFeature {
                     None,
                 ),
                 PluginsCommand::Select { target } => {
-                    target.validate().map_err(error)?;
                     let mut state = owner.state.lock().expect("plugin view poisoned");
                     state.target = target.clone();
                     state.page = None;

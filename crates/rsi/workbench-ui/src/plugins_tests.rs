@@ -417,7 +417,7 @@ async fn abandoned_exa_write_holds_admission_clears_observation_and_is_not_repla
 #[tokio::test]
 async fn selected_source_survives_refresh_and_digest_changes_fence_pagination() {
     let target = PluginStatusTarget::Preset {
-        id: "review".into(),
+        id: rsi_agent_session_protocol::AgentPresetId::new("review").unwrap(),
     };
     let mut first = page(0, "0");
     first.context.target = target.clone();

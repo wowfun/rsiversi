@@ -608,7 +608,7 @@ impl rsi_configuration_api::PluginStatusSource for BlockingPlugins {
     async fn plugins(
         &self,
         origin: rsi_api_protocol::CallOrigin,
-        request: rsi_configuration_api::PluginStatusRequest,
+        request: &rsi_configuration_api::PluginStatusRequest,
     ) -> Result<rsi_configuration_api::PluginStatusPage> {
         use rsi_configuration_api::{PluginHealth, PluginStatusPage, PluginWatcher};
         assert!(
@@ -668,14 +668,15 @@ async fn plugin_read_checks_real_grant_and_holds_revocation_until_observation_fi
         .lookup_local::<ApiDispatchContract>()
         .unwrap();
     let spec = ConfigurationOperation::Plugins.spec();
-    let input = || {
+    let page_input = |target: serde_json::Value, limit: usize| {
         ByteBudget::default()
             .encode(
-                &json!({"target":{"kind":"host"},"offset":0,"limit":32}),
+                &json!({"target":target,"offset":0,"limit":limit}),
                 spec.maximum_request_bytes,
             )
             .unwrap()
     };
+    let input = || page_input(json!({"kind":"host"}), 32);
     let call = dispatch.admit(&spec.call(), origin.clone()).unwrap();
     assert!(matches!(
         call.invoke(input()).await,
@@ -692,7 +693,7 @@ async fn plugin_read_checks_real_grant_and_holds_revocation_until_observation_fi
     let waiter = tokio::spawn(async move { call.invoke(bytes).await });
     source.entered.acquire().await.unwrap().forget();
     let revoke = owner
-        .set_grant(&CallOrigin::Local, registered.record.id, "1", false)
+        .set_grant(&CallOrigin::Local, registered.record.id.clone(), "1", false)
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while owner.allowed(&origin).unwrap() {
@@ -716,12 +717,31 @@ async fn plugin_read_checks_real_grant_and_holds_revocation_until_observation_fi
         serde_json::from_slice(message.json.as_ref()).unwrap();
     assert_eq!(page.observed_revision, "7");
     assert_eq!(revoke.await.unwrap().revision, "2");
-    let call = dispatch.admit(&spec.call(), origin).unwrap();
+    let call = dispatch.admit(&spec.call(), origin.clone()).unwrap();
     assert!(matches!(
         call.invoke(input()).await,
         Err(ApiError::Unauthorized)
     ));
     assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+    owner
+        .set_grant(&CallOrigin::Local, registered.record.id, "2", true)
+        .unwrap()
+        .await
+        .unwrap();
+    let call = dispatch.admit(&spec.call(), origin.clone()).unwrap();
+    assert!(matches!(
+        call.invoke(page_input(json!({"kind":"host"}), 65)).await,
+        Err(ApiError::Invalid(_))
+    ));
+    assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+    let call = dispatch.admit(&spec.call(), origin).unwrap();
+    // This observer always returns a Host page, including for a valid preset request.
+    assert!(matches!(
+        call.invoke(page_input(json!({"kind":"preset","id":"workflow"}), 32))
+            .await,
+        Err(ApiError::Unavailable)
+    ));
+    assert_eq!(source.reads.load(Ordering::SeqCst), 2);
     registration.close().await;
     owner.close().await;
     devices.close().await;

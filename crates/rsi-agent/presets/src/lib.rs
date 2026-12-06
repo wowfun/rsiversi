@@ -25,9 +25,9 @@ fn clean_metadata_text(value: Option<String>) -> Option<String> {
 pub use catalog::{
     AgentPresetCatalog, AgentPresetCatalogConfig, AgentPresetDefaultStore, AgentPresetDocument,
     AgentPresetHealth, AgentPresetInspection, AgentPresetLaunchIdentity, AgentPresetLaunchRoot,
-    AgentPresetRoot, AgentPresetRoster, AgentPresetRow, AgentPresetSource, AgentPresetTrust,
-    COMPOSITION_FILE, MAX_COPY_BYTES, MAX_COPY_DEPTH, MAX_COPY_ENTRIES, MAX_METADATA_BYTES,
-    MAX_ROOTS, MAX_ROSTER_ROWS, METADATA_FILE, PackagedAgentPreset,
+    AgentPresetPreview, AgentPresetRoot, AgentPresetRoster, AgentPresetRow, AgentPresetSource,
+    AgentPresetTrust, COMPOSITION_FILE, MAX_COPY_BYTES, MAX_COPY_DEPTH, MAX_COPY_ENTRIES,
+    MAX_METADATA_BYTES, MAX_ROOTS, MAX_ROSTER_ROWS, METADATA_FILE, PackagedAgentPreset,
 };
 #[cfg(unix)]
 pub use owned_root::{OwnedPresetRoot, open_existing_preset_root, open_or_create_preset_root};

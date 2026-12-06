@@ -270,6 +270,15 @@ pub struct AgentPresetInspection {
     pub origins: Option<rsi_meta_profile::ProfileOrigins>,
 }
 
+/// Winning root and optional compiled Profile for a plugin preview.
+#[derive(Debug)]
+pub struct AgentPresetPreview {
+    /// Root class also available when compilation fails.
+    pub source: AgentPresetSource,
+    /// Current program when the selected source compiles.
+    pub candidate: Option<Arc<ProfileCandidate>>,
+}
+
 /// User-default persistence adapter supplied by the owning application.
 #[async_trait]
 pub trait AgentPresetDefaultStore: std::fmt::Debug + Send + Sync + 'static {
@@ -733,6 +742,17 @@ impl AgentPresetCatalog {
         self.find_selected(id)?
             .map(|preset| self.compile_at(id, preset))
             .transpose()
+    }
+
+    /// Previews one ID without reading display metadata or enumerating siblings.
+    ///
+    /// # Errors
+    /// Returns a discovery error if the requested path cannot be inspected.
+    pub fn preview(&self, id: &AgentPresetId) -> Result<Option<AgentPresetPreview>> {
+        Ok(self.find_selected(id)?.map(|selected| AgentPresetPreview {
+            source: selected.root.source,
+            candidate: selected.root.compile(&selected.path, &self.compiler).ok(),
+        }))
     }
 
     fn compile_at(

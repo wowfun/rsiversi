@@ -39,9 +39,13 @@ policy belong to the [configuration owner](../configuration-access/README.md).
 
 `configuration/plugins/3` is a separate grant-gated read. Its explicit target is
 Host observations, a current preset preview, or a Session's resident generation.
-Preset compilation is pure; Session reads validate the Header correlation and
-the actual ingress caller's execution-location access in addition to the
-configuration grant. The source receives that origin without Local substitution.
+The preset target carries a logical preset ID. A preview selects and compiles
+its winning source directly, including when an unrelated preset is broken or
+the roster is full. A broken winner reports its root class and unavailable
+status. Session reads use the Session ID and enforce the actual ingress
+caller's execution-location access in addition to the configuration grant.
+The source receives that origin and borrows the admitted request. The client
+checks the result against its original request when it decodes the reply.
 Session reads peek at residency without pinning, preparing or building a generation. A cold
 Session reports `not_resident`; it is never presented as the current preset.
 Pages contain at most

@@ -772,7 +772,7 @@ async fn plugin_inspection_opens_the_current_session_preset() {
                 .any(|(_, action)| matches!(
                     action, Action::Plugins(rsi_workbench_ui::PluginsCommand::Select {
                         target: rsi_configuration_api::PluginStatusTarget::Preset { id },
-                    }) if id == &expected
+                    }) if id.as_str() == expected
                 ))
         );
     }

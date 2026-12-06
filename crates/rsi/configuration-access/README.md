@@ -41,6 +41,8 @@ admission and holds its lease through source observation. Ungranted or revoked
 origins fail before the source runs. Grant revocation and owner retirement drain
 these reads along with admitted configuration writes. Its response contains only
 the closed redacted Configuration API projection; inspector.* remains Local.
+The handler checks page bounds before calling the source and checks the
+returned page against that request before serializing it for the caller.
 
 The same plugin exposes redacted credential status and separately receipted
 set/unset operations for the three closed managed provider owner identities.

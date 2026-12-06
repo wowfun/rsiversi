@@ -25,7 +25,6 @@ impl Default for PluginStatusRequest {
 impl PluginStatusRequest {
     /// Checks bounds before any source observation.
     pub fn validate(&self) -> Result<()> {
-        self.target.validate()?;
         if self.offset > 8192 || !(1..=64).contains(&self.limit) {
             return Err(ApiError::Invalid(
                 "Invalid plugin status page bounds".into(),
@@ -44,27 +43,13 @@ pub enum PluginStatusTarget {
     /// Pure current source preview for one logical preset.
     Preset {
         /// Validated logical preset identity.
-        id: String,
+        id: rsi_agent_session_protocol::AgentPresetId,
     },
     /// Current resident generation for the Session.
     Session {
         /// Correlation validated by the product Session read owner.
         target: rsi_session_protocol::SessionId,
     },
-}
-impl PluginStatusTarget {
-    /// Checks all external identifiers before reading any source.
-    pub fn validate(&self) -> Result<()> {
-        match self {
-            Self::Host | Self::Session { .. } => Ok(()),
-            Self::Preset { id }
-                if rsi_agent_session_protocol::AgentPresetId::new(id.as_str()).is_ok() =>
-            {
-                Ok(())
-            }
-            Self::Preset { .. } => Err(ApiError::Invalid("Invalid preset target".into())),
-        }
-    }
 }
 /// Closed source availability; absence never triggers a generation build.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -362,9 +347,8 @@ fn identifier(value: &str) -> bool {
             .any(|ch| ch.is_whitespace() || ch.is_control())
 }
 impl PluginStatusPage {
-    /// Validates bounds, exact progress and redacted field identities.
+    /// Validates bounds, exact progress and redacted field identities against an admitted request.
     pub fn validate(&self, request: &PluginStatusRequest) -> Result<()> {
-        request.validate()?;
         revision(&self.desired_revision)?;
         revision(&self.observed_revision)?;
         if let Some(attempt) = &self.last_attempt {
@@ -417,11 +401,11 @@ impl PluginStatusPage {
 /// Host-owned finite observation source, invoked only under configuration admission.
 #[async_trait::async_trait]
 pub trait PluginStatusSource: std::fmt::Debug + Send + Sync + 'static {
-    /// Produces one redacted page without preparing or executing a plugin.
+    /// Produces one redacted page for a bounds-checked request without preparing a plugin.
     async fn plugins(
         &self,
         origin: rsi_api_protocol::CallOrigin,
-        request: PluginStatusRequest,
+        request: &PluginStatusRequest,
     ) -> Result<PluginStatusPage>;
 }
 impl ConfigurationClient {
@@ -437,6 +421,13 @@ impl ConfigurationClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preset_targets_decode_at_the_id_boundary() {
+        let raw = |id: &str| serde_json::json!({"kind":"preset", "id":id});
+        let target: PluginStatusTarget = serde_json::from_value(raw("workflow")).unwrap();
+        assert_eq!(serde_json::to_value(target).unwrap(), raw("workflow"));
+        assert!(serde_json::from_value::<PluginStatusTarget>(raw("../workflow")).is_err());
+    }
     #[test]
     fn partial_update_has_a_primary_failure_without_claiming_compensation() {
         let mut attempt = PluginUpdateAttempt {

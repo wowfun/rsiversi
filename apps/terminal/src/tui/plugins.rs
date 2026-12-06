@@ -50,7 +50,7 @@ impl State {
                     id: projections
                         .and_then(|view| view.snapshot().selected_preset())
                         .unwrap_or_else(|| self.header.agent_preset_id())
-                        .to_string(),
+                        .clone(),
                 },
             }),
         ));

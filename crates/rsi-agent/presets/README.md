@@ -31,6 +31,8 @@ id/directory pair; an exact pair never discovers or grants System trust to a
 sibling directory. Selection probes only the exact `<root>/<id>` path in the
 configured roots. A presence and health lookup examines the winning
 composition directly, including when the catalog exceeds the roster limit.
+Plugin previews use that same selection to obtain the winning root class and
+compiled Profile. A broken source retains its class in the preview.
 Display metadata is read for roster and document presentation.
 Single-preset inspection reads display metadata and the composition of the
 winning ID only. Source-text reads use the selected compiler's document limit
