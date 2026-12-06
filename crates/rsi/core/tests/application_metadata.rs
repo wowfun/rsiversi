@@ -136,17 +136,17 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
     assert!(first.watch_paths().is_empty());
     let view = catalog.inspect(&workflow, true).await.unwrap();
     let origins = view.origins.unwrap();
-    assert!(
-        view.content
-            .unwrap()
-            .contains("../standard/agent.profile.toml")
+    assert_eq!(
+        origins.layers,
+        [rsi_meta_profile::ProfileLayer::Bundle(
+            "workflow/agent.profile.toml".into()
+        )]
     );
     assert!(
-        origins
-            .layers
-            .contains(&rsi_meta_profile::ProfileLayer::Bundle(
-                "standard/agent.profile.toml".into()
-            ))
+        first
+            .leaves()
+            .iter()
+            .any(|leaf| leaf.plugin().as_str() == "rsi.agent.program.tools")
     );
     let replacement = rsi_agent_presets::AgentPresetProfileCompiler::new(
         rsi_meta_profile::ProfileCompiler::new(
@@ -180,6 +180,13 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
         !paths.cache().exists(),
         "preview never materializes presets"
     );
+    let copy = rsi_agent_presets::AgentPresetId::new("my-workflow").unwrap();
+    catalog.copy(&workflow, copy.clone(), None).await.unwrap();
+    assert_eq!(
+        catalog.document(&copy).unwrap().content,
+        view.content.unwrap()
+    );
+    assert_eq!(catalog.compile(&copy).unwrap().leaves(), first.leaves());
     assert!(manager.shutdown().await.is_clean());
 }
 

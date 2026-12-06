@@ -156,6 +156,10 @@ The product compiles shipped Agent presets from an immutable Profile bundle.
 The public presets precede configured and writable user roots. The private ACP
 preset can include the same standard profile without appearing in the roster.
 Listing, inspection and session startup read shipped definitions in memory.
+The shipped Workflow document contains the complete Standard declaration followed
+by the patch enabling Program tools. The package assembles it at build time.
+Copying Workflow into an empty user root preserves that declaration and its
+enabled contributions without dependencies on adjacent preset directories.
 An explicit filesystem location or copy of a shipped preset publishes its
 sources in the digest-addressed cache. Unix publication uses
 no-follow directory descriptors. It accepts an operating-system alias only in
