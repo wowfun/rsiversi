@@ -326,7 +326,9 @@ Forward Fact windows use indexed logical lengths to select up to 256 coordinates
 within the caller's byte budget. A Fact that exceeds the entire budget is
 reported by sequence and length. Suffix reads walk lengths backward and return
 the admitted contiguous range in ascending order. Both paths select and decode
-in one snapshot, skipping unselected bodies within shared frames.
+in one snapshot, skipping unselected bodies within shared frames. Contiguous
+Fact and control reads stop at the requested row count without opening the
+next index page. Turn-filtered reads can look ahead to report another match.
 
 CAS reads check the reference length against database metadata and enforce that
 exact length as the physical file-read ceiling before allocating file contents.

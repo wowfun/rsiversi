@@ -846,8 +846,6 @@ impl SessionStore for SqliteStore {
                         "Fact cursor exceeds the durable tail".into(),
                     ));
                 }
-                let _ = i64::try_from(limit)
-                    .map_err(|_| StoreError::Invalid("read limit exceeds SQLite".into()))?;
                 if state.index.fact_count()? != durable_seq {
                     return Err(StoreError::Corrupt("missing canonical Fact".into()));
                 }
@@ -861,11 +859,8 @@ impl SessionStore for SqliteStore {
                         &state.index,
                         &mut cache,
                         after_seq + 1,
-                        durable_seq,
+                        durable_seq.min(after_seq + limit as u64),
                         |seq, meta| {
-                            if admitted.len() == limit {
-                                return Ok(ControlFlow::Break(()));
-                            }
                             let encoded_len = meta.logical_bytes();
                             if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
                                 return Err(StoreError::Corrupt(
@@ -948,8 +943,6 @@ impl SessionStore for SqliteStore {
                     "control cursor exceeds the durable tail".into(),
                 ));
             }
-            let _ = i64::try_from(limit)
-                .map_err(|_| StoreError::Invalid("read limit exceeds SQLite".into()))?;
             if state.index.control_count()? != durable_seq {
                 return Err(StoreError::Corrupt("missing canonical control".into()));
             }
@@ -975,11 +968,8 @@ impl SessionStore for SqliteStore {
                     &state.index,
                     &mut cache,
                     after_seq + 1,
-                    durable_seq,
+                    durable_seq.min(after_seq + limit as u64),
                     |seq, meta| {
-                        if admitted.len() == limit {
-                            return Ok(ControlFlow::Break(()));
-                        }
                         let encoded_len = meta.encoded_bytes();
                         if encoded_len == 0 || encoded_len > MAXIMUM_STORE_CONTROL_PAGE_BYTES {
                             return Err(StoreError::Corrupt(
@@ -1062,15 +1052,13 @@ impl SessionStore for SqliteStore {
                     "backward Fact cursor exceeds one past the durable tail".into(),
                 ));
             }
-            let _ = i64::try_from(limit)
-                .map_err(|_| StoreError::Invalid("read limit exceeds SQLite".into()))?;
             if state.index.fact_count()? != durable_seq {
                 return Err(StoreError::Corrupt("missing canonical Fact".into()));
             }
             let mut cache = PagedIndexCache::default();
             let mut admitted = Vec::new();
             let mut encoded_bytes = 0_usize;
-            if before_seq > 1 && limit > 0 {
+            if before_seq > 1 {
                 visit_fact_metas_backward(
                     &transaction,
                     &session_id,
@@ -1078,9 +1066,6 @@ impl SessionStore for SqliteStore {
                     &mut cache,
                     before_seq - 1,
                     |seq, meta| {
-                        if admitted.len() >= limit {
-                            return Ok(ControlFlow::Break(()));
-                        }
                         let encoded_len = meta.logical_bytes();
                         if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
                             return Err(StoreError::Corrupt(
@@ -1095,7 +1080,11 @@ impl SessionStore for SqliteStore {
                         }
                         encoded_bytes = projected;
                         admitted.push(seq);
-                        Ok(ControlFlow::Continue(()))
+                        Ok(if admitted.len() == limit {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        })
                     },
                 )?;
             }
@@ -1162,8 +1151,6 @@ impl SessionStore for SqliteStore {
                     turn: turn_id.to_string(),
                 });
             };
-            let _ = i64::try_from(limit + 1)
-                .map_err(|_| StoreError::Invalid("turn read limit exceeds SQLite".into()))?;
             let end = turn.terminal_seq.unwrap_or(durable_seq);
             let start = (after_seq + 1).max(turn.accepted_seq);
             let mut cache = PagedIndexCache::default();

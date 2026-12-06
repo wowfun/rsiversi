@@ -28,21 +28,11 @@ impl SqliteStore {
             if state.index.fact_count()? != through_seq {
                 return Err(StoreError::Corrupt("missing canonical suffix Fact".into()));
             }
-            let digest = if state.fact_prefix_sha256.len() == 64 {
-                state.fact_prefix_sha256.clone()
-            } else {
-                String::new()
-            };
-            let mut suffix = StoreFactSuffix {
-                through_seq,
-                fact_prefix_sha256: digest,
-                facts: Vec::new(),
-                encoded_bytes: 0,
-                byte_limited: false,
-            };
+            let mut encoded_bytes = 0;
+            let mut byte_limited = false;
             let mut cache = PagedIndexCache::default();
             let mut admitted = Vec::new();
-            if through_seq > 0 && limit > 0 {
+            if through_seq > 0 {
                 visit_fact_metas_backward(
                     &transaction,
                     &session_id,
@@ -50,45 +40,44 @@ impl SqliteStore {
                     &mut cache,
                     through_seq,
                     |seq, meta| {
-                        if admitted.len() >= limit {
-                            return Ok(ControlFlow::Break(()));
-                        }
                         let length = meta.logical_bytes();
                         if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
                             return Err(StoreError::Corrupt(
                                 "Fact exceeds durable byte bound".into(),
                             ));
                         }
-                        if length > maximum_bytes - suffix.encoded_bytes {
-                            suffix.byte_limited = true;
+                        if length > maximum_bytes - encoded_bytes {
+                            byte_limited = true;
                             return Ok(ControlFlow::Break(()));
                         }
-                        suffix.encoded_bytes += length;
-                        admitted.push((seq, length));
-                        Ok(ControlFlow::Continue(()))
+                        encoded_bytes += length;
+                        admitted.push(seq);
+                        Ok(if admitted.len() == limit {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        })
                     },
                 )?;
             }
-            if !admitted.is_empty() {
-                admitted.reverse();
-                let seqs: Vec<u64> = admitted.iter().map(|&(seq, _)| seq).collect();
-                let facts = session_log::read_facts_admitted(
-                    &root,
-                    &transaction,
-                    &session_id,
-                    &state,
-                    &mut cache,
-                    &seqs,
-                )?;
-                for ((seq, length), fact) in admitted.into_iter().zip(facts) {
-                    #[cfg(any(test, feature = "test-support"))]
-                    materializations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if fact.encoded_len() != length || fact.seq() != seq {
-                        return Err(StoreError::Corrupt("noncanonical suffix Fact".into()));
-                    }
-                    suffix.facts.push(fact);
-                }
-            }
+            admitted.reverse();
+            let facts = session_log::read_facts_admitted(
+                &root,
+                &transaction,
+                &session_id,
+                &state,
+                &mut cache,
+                &admitted,
+            )?;
+            #[cfg(any(test, feature = "test-support"))]
+            materializations.fetch_add(facts.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            let suffix = StoreFactSuffix {
+                through_seq,
+                fact_prefix_sha256: state.fact_prefix_sha256,
+                facts,
+                encoded_bytes,
+                byte_limited,
+            };
             suffix.validate(limit, maximum_bytes)?;
             transaction.commit().map_err(sql_error)?;
             Ok(suffix)

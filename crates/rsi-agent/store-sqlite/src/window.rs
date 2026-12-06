@@ -51,11 +51,8 @@ impl SqliteStore {
                     &state.index,
                     &mut cache,
                     after_seq + 1,
-                    durable_seq,
+                    durable_seq.min(after_seq + limit as u64),
                     |seq, meta| {
-                        if admitted.len() + window.omitted.len() == limit {
-                            return Ok(ControlFlow::Break(()));
-                        }
                         let length = meta.logical_bytes();
                         if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
                             return Err(StoreError::Corrupt(
@@ -72,32 +69,26 @@ impl SqliteStore {
                                 return Ok(ControlFlow::Break(()));
                             }
                             window.encoded_bytes += length;
-                            admitted.push((seq, length));
+                            admitted.push(seq);
                         }
                         window.through_seq = seq;
                         Ok(ControlFlow::Continue(()))
                     },
                 )?;
             }
-            if !admitted.is_empty() {
-                let seqs: Vec<u64> = admitted.iter().map(|&(seq, _)| seq).collect();
-                let facts = session_log::read_facts_admitted(
-                    &root,
-                    &transaction,
-                    &session_id,
-                    &state,
-                    &mut cache,
-                    &seqs,
-                )?;
-                for ((seq, length), fact) in admitted.into_iter().zip(facts) {
-                    #[cfg(any(test, feature = "test-support"))]
-                    materializations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if fact.seq() != seq || fact.encoded_len() != length {
-                        return Err(StoreError::Corrupt("noncanonical window Fact".into()));
-                    }
-                    window.facts.push(fact);
-                }
-            }
+            window.facts = session_log::read_facts_admitted(
+                &root,
+                &transaction,
+                &session_id,
+                &state,
+                &mut cache,
+                &admitted,
+            )?;
+            #[cfg(any(test, feature = "test-support"))]
+            materializations.fetch_add(
+                window.facts.len() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             window.validate(limit, maximum_bytes)?;
             transaction.commit().map_err(sql_error)?;
             Ok(window)

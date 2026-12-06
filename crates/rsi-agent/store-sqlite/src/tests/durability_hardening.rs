@@ -495,6 +495,61 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
     assert_eq!(boundary.effective_turns, 0);
     assert_eq!(boundary.resolved_terminal_seq, 0);
     assert_eq!(store.inner.fact_materializations.load(Ordering::SeqCst), 0);
+
+    // A one-row read ending on an index-page boundary needs only the selected page.
+    let end: i64 = Connection::open(root.path().join("sessions.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT end_fact_seq FROM session_index_pages WHERE session_id=?1 AND first_fact_seq>0 ORDER BY page_seq LIMIT 1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let end = u64::try_from(end).unwrap();
+    static SCANNED_PAGES: AtomicU64 = AtomicU64::new(0);
+    trace_readers(
+        &store,
+        TraceEventCodes::SQLITE_TRACE_ROW,
+        Some(|event| {
+            if let TraceEvent::Row(statement) = event
+                && statement.sql().contains("FROM session_index_pages")
+                && statement.sql().contains("ORDER BY page_seq")
+            {
+                SCANNED_PAGES.fetch_add(1, Ordering::Relaxed);
+            }
+        }),
+    );
+    let bytes = rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES;
+    assert_eq!(
+        store
+            .read_facts(&id, end - 1, 1, bytes)
+            .await
+            .unwrap()
+            .facts[0]
+            .seq(),
+        end
+    );
+    let forward = SCANNED_PAGES.swap(0, Ordering::Relaxed);
+    assert_eq!(
+        store
+            .read_fact_window(&id, end - 1, 1, bytes)
+            .await
+            .unwrap()
+            .through_seq,
+        end
+    );
+    let window = SCANNED_PAGES.swap(0, Ordering::Relaxed);
+    assert_eq!(
+        store
+            .read_facts_before(&id, end + 2, 1, bytes)
+            .await
+            .unwrap()
+            .facts[0]
+            .seq(),
+        end + 1
+    );
+    let backward = SCANNED_PAGES.load(Ordering::Relaxed);
+    assert_eq!([forward, window, backward], [1, 1, 1]);
 }
 
 /// R7: `backup_closed_store` produces a complete verifiable Store copy including `.log.zst`,
