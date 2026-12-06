@@ -2461,6 +2461,18 @@ async function checkUserMessage(page, locale) {
   const prefix = locale === 'en' ? 'Review the sample credentials' : '请检查示例凭据';
   const sample = 'ghp_' + 'a'.repeat(36);
   const password = 'example-password';
+  await page.evaluate(text => {
+    window.__E2E__.controller.store.setState(s => ({
+      ...s, entries: [{id:'masked-only', role:'user', text}],
+    }));
+  }, sample);
+  const only = page.locator('[data-entry-id="masked-only"] .rsi-entry-body');
+  assert.equal(await only.evaluate(body => [...body.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).length), 0);
+  const reveal = only.getByRole('button');
+  await reveal.press('Enter');
+  assert.equal(await only.textContent(), sample);
+  await reveal.press('Enter');
+  assert.equal((await only.textContent()).includes(sample), false);
   const text = `  ${prefix}
 ${sample}
 https://operator:${password}@example.invalid  `;

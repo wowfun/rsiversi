@@ -350,7 +350,8 @@ for the current window.
 Sent user text masks recognized provider tokens, private keys and passwords
 in connection URLs. Each value can be revealed independently. Copy message
 and model submission preserve the original text. The display mask is local
-to the rendered message.
+to the rendered message. A reveal control reads its original range from
+the message when activated.
 
 Trajectory shows each completed tool by name and exposes its returned data
 in an expandable result. Expanding a result preserves the current scroll
