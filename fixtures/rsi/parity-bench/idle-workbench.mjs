@@ -2,7 +2,8 @@
 export async function openIdleWorkbench(page, url, native, firstVisit) {
   await page.goto(url, {waitUntil:'domcontentloaded'})
     .catch(error => {
-      const reason = error.name === 'TimeoutError' ? 'timeout' : /net::ERR_[A-Z0-9_]+/.exec(error.message)?.[0] ?? 'request failed';
+      const reason = page.isClosed() ? 'page closed' : error.name === 'TimeoutError'
+        ? 'timeout' : /net::ERR_[A-Z0-9_]+/.exec(error.message)?.[0] ?? 'request failed';
       throw Error(`Shell navigation failed (${reason})`);
     });
   if (!native) {

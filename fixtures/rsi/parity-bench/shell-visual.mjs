@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { launchBrowserOptions } from '../web-product/workbench-browser.mjs';
+import { finishFixture } from '../web-product/cleanup.mjs';
 import { launchShell } from './shell-process.mjs';
 import { openIdleWorkbench } from './idle-workbench.mjs';
 
@@ -22,6 +23,7 @@ function pixelRects(locator) {
 }
 
 let browser;
+let failure;
 try {
   const ticket = await shell.ticket;
   browser = await chromium.launch(launchBrowserOptions());
@@ -32,13 +34,14 @@ try {
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
       for (const density of [1, 2]) {
         const compact = viewport.width === 390;
-        const context = await browser.newContext({
-          locale, viewport, deviceScaleFactor: density, isMobile: compact, hasTouch: compact,
-          colorScheme: 'light', reducedMotion: 'reduce',
-        });
-        const page = await context.newPage();
         const name = `${locale}-${viewport.width}x${viewport.height}-${density}x`;
+        let page;
         try {
+          const context = await browser.newContext({
+            locale, viewport, deviceScaleFactor: density, isMobile: compact, hasTouch: compact,
+            colorScheme: 'light', reducedMotion: 'reduce',
+          });
+          page = await context.newPage();
           if (cookies) await context.addCookies(cookies);
           const {composer, workspace} = await openIdleWorkbench(page, workbench ?? ticket, native, !views.length);
           if (native && !cookies) {
@@ -113,16 +116,20 @@ try {
             await page.screenshot({ path: join(output, id + '.png'), animations: 'disabled' });
             views.push({ id, locale, language, viewport, density, theme, masks, dialogs, workspace });
           }
-        } catch (error) {
-          await page.screenshot({ path: join(output, name + '-failure.png'), timeout: 5000 }).catch(() => {});
-          throw Error(`${product} ${name} (Host: ${shell.child.exitCode ?? shell.child.signalCode ?? 'running'}): ${error.message}`);
-        } finally {
           await context.close();
+        } catch (error) {
+          if (page && !page.isClosed()) {
+            await page.screenshot({path:join(output, name + '-failure.png'), timeout:5000}).catch(() => {});
+          }
+          throw Error(`${product} ${name} (Host: ${shell.child.exitCode ?? shell.child.signalCode ?? 'running'}): ${error.message}`);
         }
       }
     }
   }
   console.log(JSON.stringify({ browser: browser.version(), views }));
+} catch (error) {
+  failure = error;
+  throw error;
 } finally {
-  try { await browser?.close(); } finally { await shell.close(); }
+  await finishFixture(failure, () => browser?.close(), () => shell.close());
 }

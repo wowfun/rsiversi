@@ -11,7 +11,9 @@ plan target returns a failing exit status.
 Use `--reference PATH` for a native-filesystem build. When the repository's
 reference checkout is present, the alternate build must use the same commit.
 Shell navigation failures report the timeout or network error without the launch
-URL. With `--screenshots`, the visual runner also tries to capture the failing view.
+URL. The visual runner keeps the product and view on capture errors, including
+when the browser exits during that view. With `--screenshots`, it also tries
+to capture the failing view.
 
 The runner owns the reference checkout location. The process launcher owns
 the external process's home override and launch announcement. Those two
