@@ -12,6 +12,7 @@ export type SlotName =
   | "sidebar.right.tab"
   | "settings.header"
   | "settings.action"
+  | "settings.navigation.action"
   | "settings.close"
   | "settings.general.group"
   | "settings.general.item"

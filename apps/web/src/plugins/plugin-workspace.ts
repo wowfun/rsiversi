@@ -1,9 +1,26 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
+import type { SlotRegistry } from "../kernel/slots.ts";
 import { icon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { HOST_PLUGIN_PAGE_SIZE, type HostPluginPage } from "../models/setup-store.ts";
+
+export function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
+  return slots.forGeneration("rsi.plugins", "rsi.plugins").register({
+    slot: "settings.navigation.action", id: "plugins", order: 15,
+    render(host) {
+      const doc = host.ownerDocument;
+      const button = doc.createElement("button");
+      button.type = "button";
+      const label = doc.createTextNode(t("nav.plugins"));
+      button.append(icon(doc, "plugins"), label);
+      button.addEventListener("click", open);
+      host.append(button);
+      return localeStore.subscribe(() => { label.data = t("nav.plugins"); });
+    },
+  });
+}
 
 function renderWorkspace(panel: HTMLElement, controller: WorkbenchController) {
   const doc = panel.ownerDocument;
@@ -321,11 +338,14 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     if (installedPage && installed) showInventory(installed, installedPage);
     updateWorkspace();
   });
-  return () => {
-    stopModel();
-    stopSetup();
-    stopProfile?.();
-    stopLocale();
-    container.replaceChildren();
+  return {
+    showInstalled: () => select("installed"),
+    dispose() {
+      stopModel();
+      stopSetup();
+      stopProfile?.();
+      stopLocale();
+      container.replaceChildren();
+    },
   };
 }

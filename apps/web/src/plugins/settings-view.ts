@@ -148,7 +148,7 @@ export function createSettingsDialogController(
 
   const close = () => {
     if (!view) return;
-    const {dialogEl, labels, showActions, rail, orientTabs} = view;
+    const {dialogEl, labels, actionLists, rail, orientTabs} = view;
     view = undefined;
     rail.removeEventListener("change", orientTabs);
     unsubscribeSections?.();
@@ -166,7 +166,7 @@ export function createSettingsDialogController(
     dialogEl.close();
     dialogEl.remove();
     releaseSection?.();
-    showActions(undefined);
+    for (const show of actionLists) show(undefined);
     for (const label of labels) label.show(false);
     if (!view) onAfterClose?.();
   };
@@ -1002,14 +1002,19 @@ export function createSettingsDialogController(
       singleRootSlot(slots, "settings.close", closeLabel, closeText),
     ];
     const actions = doc.createElement("div");
-    const showActions = slotList<true>(actions, slots, "settings.action", (item, host) => {
+    const navigationActions = doc.createElement("div");
+    const mountAction = (item: RegisteredSlotContribution, host: HTMLElement) => {
       const release = slots.mountContribution(item, host, `settings-action:${item.pluginId}:${item.id}`, undefined, "root");
       return () => {
         const focused = host.contains(doc.activeElement);
         release();
         if (focused && dialogEl.open) topCloseBtnEl.focus();
       };
-    });
+    };
+    const actionLists = [
+      slotList<true>(actions, slots, "settings.action", mountAction),
+      slotList<true>(navigationActions, slots, "settings.navigation.action", mountAction),
+    ];
     modalHeader.append(actions, topCloseBtnEl);
 
     const tabsBarEl = tabList(doc);
@@ -1020,19 +1025,22 @@ export function createSettingsDialogController(
     orientTabs();
     rail.addEventListener("change", orientTabs);
 
+    const navigation = doc.createElement("div");
+    navigation.className = "rsi-settings-navigation";
+    navigation.append(tabsBarEl, navigationActions);
     const panelEl = doc.createElement("div");
     panelEl.className = "rsi-settings-panel";
     panelEl.setAttribute("role", "tabpanel");
     panelEl.id = "rsi-settings-panel";
 
-    dialogEl.append(headingEl, modalHeader, tabsBarEl, panelEl);
+    dialogEl.append(headingEl, modalHeader, navigation, panelEl);
     shell.append(dialogEl);
     // The workbench handles Escape after the IME finishes with the key.
     dialogEl.addEventListener("cancel", event => event.preventDefault());
     dialogEl.addEventListener("close", () => {
       if (view?.dialogEl === dialogEl) close();
     }, {once:true});
-    return {dialogEl, labels, actions, showActions, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl, rail, orientTabs};
+    return {dialogEl, labels, actions, actionLists, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl, rail, orientTabs};
   }
 
   const rerender = (navigationOnly = false) => {
@@ -1181,8 +1189,10 @@ export function createSettingsDialogController(
         if (current !== view) return;
         label.show(true);
       }
-      if (current !== view) return;
-      current.showActions(true);
+      for (const show of current.actionLists) {
+        if (current !== view) return;
+        show(true);
+      }
       if (current !== view) return;
       if (current.dialogEl.open) current.topCloseBtnEl.focus();
       else current.dialogEl.showModal();

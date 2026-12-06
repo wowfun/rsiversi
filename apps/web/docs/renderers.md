@@ -52,7 +52,9 @@ accessible, non-interactive content. The localized defaults return when the
 contributions leave, and closing Settings releases both mounts.
 
 The ordered root list `settings.action` holds header controls before Close.
-Actions stay mounted across section changes. Each contribution owns its
+`settings.navigation.action` holds controls after the settings tabs for
+navigating to other workbench pages. Both sets of actions stay mounted
+across section changes. Each contribution owns its
 accessible name and operation. Removing a focused action returns focus to
 Close. Closing Settings releases the actions.
 

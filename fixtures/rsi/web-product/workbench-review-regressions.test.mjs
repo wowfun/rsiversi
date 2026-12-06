@@ -2783,7 +2783,21 @@ async function checkPlugins(page, locale, compact) {
     const navigation = compact ? null : await page.locator('.rsi-pane-left').evaluateHandle(el => [
       el.querySelector('[data-action="search-history"]'), ...el.querySelectorAll('[data-action="select-workspace"]'),
     ]);
-    await opener.click();
+    if (compact) {
+      const inventoryReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/configuration/plugins/')).length);
+      const unopened = await inventoryReads();
+      await page.locator('[data-action="open-settings"]').click();
+      const dialog = page.getByRole('dialog');
+      const activeTab = dialog.locator('[role="tab"][aria-selected="true"]');
+      await activeTab.press('Tab');
+      const link = dialog.getByRole('button', {name:locale === 'en' ? 'Plugins' : '插件', exact:true});
+      assert(await link.evaluate(el => el === document.activeElement));
+      assert.equal(await inventoryReads(), unopened);
+      await link.press('Enter');
+      await dialog.waitFor({state:'detached'});
+    } else {
+      await opener.click();
+    }
     const main = page.getByRole('main', {name: locale === 'en' ? 'Plugins' : '插件', exact:true});
     await main.waitFor();
     if (navigation) assert(await navigation.evaluate(rows => rows.length > 1 && rows.every(row => row?.isConnected)));

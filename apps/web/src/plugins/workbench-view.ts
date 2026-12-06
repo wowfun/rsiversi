@@ -10,7 +10,7 @@ import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
 import { renderReviewLines } from "./review-lines.ts";
 import { mountWorkspaceFiles } from "./workspace-files.ts";
-import { mountPluginWorkspace } from "./plugin-workspace.ts";
+import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-workspace.ts";
 import { openHistorySearch } from "./history-search.ts";
 import { openRenameSession } from "./rename-session.ts";
 import { createArchiveAction } from "./archive-session.ts";
@@ -126,7 +126,7 @@ export function mountWorkbenchApp(
   pluginArea.className = "rsi-pane-main rsi-plugins";
   pluginArea.setAttribute("aria-labelledby", "rsi-plugins-title");
   pluginArea.hidden = true;
-  let disposePlugins: (() => void) | undefined;
+  let pluginWorkspace: ReturnType<typeof mountPluginWorkspace> | undefined;
 
   const rightAside = doc.createElement("aside");
   rightAside.id = "rsi-inspector";
@@ -545,6 +545,11 @@ export function mountWorkbenchApp(
     else if (pluginArea.hidden) promptInput.focus();
     else pluginArea.querySelector<HTMLElement>("h1")?.focus();
   });
+  const removePluginSettingsLink = registerPluginSettingsLink(slots, () => {
+    settingsDialog.close();
+    pluginWorkspace?.showInstalled();
+    openPlugins();
+  });
 
   modelButton.addEventListener("click", () => {
     if (modelButton.popoverTargetElement) return;
@@ -559,8 +564,8 @@ export function mountWorkbenchApp(
 
   function showConversation(focus = false) {
     if (pluginArea.hidden) return;
-    disposePlugins?.();
-    disposePlugins = undefined;
+    pluginWorkspace?.dispose();
+    pluginWorkspace = undefined;
     pluginArea.hidden = true;
     mainArea.hidden = false;
     heroMark.show(mainArea.classList.contains("rsi-new-conversation"));
@@ -583,7 +588,7 @@ export function mountWorkbenchApp(
     panels.plugins.setAttribute("aria-current", "page");
     workspaceBrowser.updateSelection();
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-    disposePlugins = mountPluginWorkspace(pluginArea, controller, () => showConversation(true));
+    pluginWorkspace = mountPluginWorkspace(pluginArea, controller, () => showConversation(true));
   }
   function startSession() {
     showConversation();
@@ -2064,8 +2069,9 @@ export function mountWorkbenchApp(
       if (preset.menu.matches(":popover-open")) preset.menu.hidePopover();
       suggestions.close();
       settingsDialog.close();
+      removePluginSettingsLink();
       removeGeneralSettings();
-      disposePlugins?.();
+      pluginWorkspace?.dispose();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();
       readPane?.dispose();

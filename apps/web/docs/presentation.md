@@ -456,7 +456,9 @@ Replacing the selected registration opens its replacement. Removing it returns
 to General. Closing Settings releases the panel and returns focus to
 the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
-Plugins opens a main-panel workspace from the sidebar or rail. Its Installed
+The Plugins button follows the tab list in Settings. Tab reaches it and
+Enter or Space opens the Installed page. Arrow keys stay within the settings
+tabs. Plugins also opens a main-panel workspace from the sidebar or rail. Its Installed
 view pages through Host inventory. Workspace shows the selected workspace's
 plugin declarations and approval controls. Host profile loads the editable
 profile and its leaves when selected. More profiles and leaves are loaded on
