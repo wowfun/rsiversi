@@ -63,6 +63,8 @@ uninstaller and package behavior suites against isolated prefixes and homes.
 
 `node apps/devtools/build.mjs core|web|desktop|ssh-helper ABSOLUTE_PACKAGE
 [--debug] [--replace]` builds one independent package.
+For Web it embeds the package version in the workbench document so General
+Settings can show which client the user opened.
 All native builds use the ordinary shared Cargo target directory. Web builds its
 static zero-WASM workbench bundle; it does not build or replace the native core. Desktop
 checks the loaded Web document bridge before opening its window. Web is installed

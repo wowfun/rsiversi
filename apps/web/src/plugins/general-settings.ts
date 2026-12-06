@@ -43,6 +43,7 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
   const registrations = [
     group("preferences", 10, "settings.preferences", "settings.general.item"),
     group("interaction", 30, "settings.interaction", "settings.general.group.interaction.item"),
+    group("updates", 60, "settings.updates", "settings.general.group.updates.item"),
     builtins.register({slot:"settings.general.item", id:"language", order:0, render:languageRow}),
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:appearanceRow}),
     builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:fontSizeRow}),
@@ -51,6 +52,13 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
       host.append(shortcuts);
     }}),
   ];
+  const version = shortcuts.ownerDocument.documentElement.dataset.rsiVersion;
+  if (version) registrations.push(builtins.register({
+    slot:"settings.general.group.updates.item", id:"current-version", order:101, render(host) {
+      host.className = "rsi-client-version";
+      host.textContent = t("settings.clientVersion", {version});
+    },
+  }));
   return () => { for (const remove of registrations) remove(); };
 }
 

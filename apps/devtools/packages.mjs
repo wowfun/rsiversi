@@ -7,6 +7,7 @@ import {resolve, dirname, join, relative, isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+export const localPackageVersion = '0.0.1-local';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const maximumFileBytes = 4 * 1024 ** 3, maximumStoreBytes = 16 * 1024 ** 3;
 async function fileDigest(path, limit, before, output) {
@@ -177,7 +178,7 @@ export async function assemble(kind, output, input, uninstaller) {
     throw new Error('core assembly requires an absolute uninstaller input; other packages accept one input');
   if (kind === 'ssh-helper' && process.platform !== 'linux') throw new Error('SSH helper publication requires Linux');
   if (!platforms.has(process.platform) || !architectures.has(process.arch)) throw new Error('Unsupported native target');
-  const version = process.env.RSI_RELEASE_VERSION ?? '0.0.1-local';
+  const version = process.env.RSI_RELEASE_VERSION ?? localPackageVersion;
   if (!/^[!-~]{1,128}$/.test(version)) throw new Error('Invalid package version');
   const manifest = {format:2,name:kind,version,target:kind === 'web' ? 'portable' : target,
     dependencies:[],files:[],exports:{},requires:[]};

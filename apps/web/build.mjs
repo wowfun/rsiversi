@@ -27,7 +27,9 @@ await copyFile(join(source, "app.js"), join(output, "app.js"));
 await copyFile(join(source, "launcher.css"), join(output, "launcher.css"));
 await copyFile(join(source, "public/logo.svg"), join(output, "logo.svg"));
 
-const wbReport = await writeOwnedWorkbenchToDirectory(output, { minify: profile === "release" });
+const wbReport = await writeOwnedWorkbenchToDirectory(output, {
+  minify: profile === "release", releaseVersion: process.env.RSI_RELEASE_VERSION,
+});
 
 console.log(
   JSON.stringify({

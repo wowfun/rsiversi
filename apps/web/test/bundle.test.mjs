@@ -38,8 +38,9 @@ test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft sto
 });
 
 test("release workbench loads one JavaScript shell and stylesheet with source maps", async () => {
-  const files = await compileOwnedWorkbenchAssets({ minify: true });
+  const files = await compileOwnedWorkbenchAssets({ minify: true, releaseVersion: '1.2.3+"test&<build' });
   assert.ok(files.has("index.html"));
+  assert.match(files.get("index.html").toString(), /data-rsi-version="1\.2\.3\+&quot;test&amp;&lt;build"/);
   assert.ok(files.has("assets/workbench.css"));
   assert.deepEqual([...files.keys()].filter(path => path.endsWith(".js")).sort(), [
     "assets/preview-sheet.js", "assets/workbench.js",
@@ -59,6 +60,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
     assert.equal(report.fileCount, files.size);
     assert.ok(report.uncompressedBytes > 0);
     assert.equal((await stat(join(out, "document/index.html"))).isFile(), true);
+    assert.doesNotMatch(await readFile(join(out, "document/index.html"), "utf8"), /data-rsi-version/);
     assert.equal((await stat(join(out, "document/assets/workbench.js"))).isFile(), true);
   } finally {
     await rm(out, { recursive: true, force: true });

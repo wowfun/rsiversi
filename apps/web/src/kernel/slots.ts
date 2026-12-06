@@ -17,6 +17,7 @@ export type SlotName =
   | "settings.general.group"
   | "settings.general.item"
   | "settings.general.group.interaction.item"
+  | "settings.general.group.updates.item"
   | "settings.section";
 
 export interface SlotRenderContext {

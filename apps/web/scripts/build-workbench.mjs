@@ -55,7 +55,7 @@ async function buildWithNativeStrip(srcRoot) {
   };
 }
 
-export async function compileOwnedWorkbenchAssets({ minify = false } = {}) {
+export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersion } = {}) {
   const srcRoot = join(webDir, "src");
   const cssRelPath = "assets/workbench.css";
 
@@ -111,7 +111,9 @@ export async function compileOwnedWorkbenchAssets({ minify = false } = {}) {
 
   const indexHtml = [
     "<!doctype html>",
-    '<html lang="en">',
+    releaseVersion
+      ? `<html lang="en" data-rsi-version="${releaseVersion.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}">`
+      : '<html lang="en">',
     "<head>",
     '  <meta charset="utf-8">',
     '  <meta name="viewport" content="width=device-width, initial-scale=1">',

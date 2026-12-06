@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, lstat, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assemble } from './packages.mjs';
+import { assemble, localPackageVersion } from './packages.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const usage = 'Usage: node apps/devtools/build.mjs core|web|desktop|ssh-helper ABSOLUTE_PACKAGE [--debug] [--replace]';
@@ -73,6 +73,7 @@ export async function build(options) {
   try {
     temporary = await mkdtemp(join(dirname(output), '.rsi-package-build-'));
     if (kind === 'web') {
+      environment.RSI_RELEASE_VERSION ??= localPackageVersion;
       input = join(temporary, 'assets');
       await mkdir(input);
       await run(process.execPath, [join(root, 'apps/web/build.mjs'), input, ...(debug ? ['--dev'] : [])], environment);

@@ -2454,6 +2454,18 @@ async function checkSettingsSections(page, name) {
   await page.setViewportSize(viewport);
   const interaction = dialog.locator('[data-slot="settings.general.group.interaction.item"]');
   assert.equal(await interaction.locator('#rsi-edit-shortcuts').count(), 1);
+  const updatesHeading = dialog.locator('#rsi-preferences-updates');
+  assert.equal(await updatesHeading.isVisible(), false);
+  await page.evaluate(() => {
+    window.__removeUpdateRow = window.__E2E__.app.slots.forGeneration('updates@1','updates').register({
+      slot:'settings.general.group.updates.item', id:'channel', order:10,
+      render(host) { host.textContent = 'Update channel'; },
+    });
+  });
+  assert(await updatesHeading.isVisible());
+  assert(await dialog.getByText('Update channel', {exact:true}).isVisible());
+  await page.evaluate(() => window.__removeUpdateRow());
+  assert.equal(await updatesHeading.isVisible(), false);
   await page.evaluate(() => {
     const slots = window.__E2E__.app.slots.forGeneration('preferences@1', 'preferences');
     window.__preferencesProbe = {slots};
