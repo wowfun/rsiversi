@@ -81,7 +81,9 @@ turn loop also reports submit calls and subsequent attachment reads through
 the last settled answer. Failed native runs capture the page before Host
 shutdown and preserve the scenario error if cleanup also fails.
 The native fixture also opens an explicit shared blank. The reference
-starts in its default workspace. Native state and reference session storage
+starts in its selected New Session row. During preparation the reference can
+replace its initial draft as that session loads. The fixture restores an empty
+draft before sending the first prompt once. Native state and reference session storage
 are reported separately from each product's managed home total. The
 native home total includes the fixture's provider Profile and the four
 managed config, data, state and cache roots. The stopped state

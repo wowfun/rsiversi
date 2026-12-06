@@ -9,6 +9,7 @@ import { finishFixture } from '../web-product/cleanup.mjs';
 import { connectWithLocalLaunch, launchBrowserOptions, protocols, readSessionHistory,
   registerWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
+import { fillReferenceSeed } from './idle-workbench.mjs';
 import { launchShell } from './shell-process.mjs';
 import { measureConversationOpen, measureTrajectorySwitch } from './conversation-open.mjs';
 import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
@@ -120,21 +121,23 @@ async function referenceCorpus(page) {
         throw new Error(error.message.replaceAll(link, '[launch link]'));
       }
       await page.getByRole('button', { name: 'Continue', exact: true }).click();
-      const editor = page.locator('[contenteditable="true"]').first();
+      const editor = page.locator('[data-composer-input][contenteditable="true"]');
+      const send = page.getByRole('button', { name: 'Send message', exact: true });
       const onboarding = page.getByRole('heading', { name: 'Get started' });
       await onboarding.or(editor).first().waitFor();
       if (await onboarding.isVisible()) await page.getByRole('button', { name: 'Close', exact: true }).click();
-      await page.getByText('Default workspace', { exact: true }).first().waitFor();
+      const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
+      await selected.getByText('New Session', { exact: true }).waitFor();
       if (!measureTiming) await privateDraft(editor, home);
       for (const prompt of prompts) {
-        await editor.fill(prompt);
-        await page.getByRole('button', { name: 'Send message', exact: true }).click();
+        if (prompt === prompts[0]) await fillReferenceSeed(editor, send, prompt);
+        else await editor.fill(prompt);
+        await send.click();
         await page.getByText('Reviewed: ' + prompt, { exact: true }).last().waitFor();
       }
       assert.deepEqual([...new Set(provider.requests.filter(prompt => prompts.includes(prompt)))], prompts);
       const seedRequests = provider.requests.length;
       if (measureOpen) {
-        const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
         const id = await selected.getAttribute('data-row-key');
         const row = page.locator('[data-row-key=' + JSON.stringify(id) + ']');
         open_ms = await measureConversationOpen(page, row, 'Reviewed: ' + prompts.at(-1),

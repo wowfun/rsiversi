@@ -1,3 +1,17 @@
+import assert from 'node:assert/strict';
+import { waitUntil } from '../web-product/service.mjs';
+
+export async function fillReferenceSeed(editor, send, text) {
+  await editor.fill(text);
+  await waitUntil(async () => {
+    const draft = (await editor.innerText()).trim();
+    if (draft === text) return send.isEnabled();
+    assert.equal(draft, '', 'reference changed the unsent seed');
+    await editor.fill(text);
+    return false;
+  }, 'reference seed ready to send');
+}
+
 /** Open the first-use workbench with its workspace restored in the current browser context. */
 export async function openIdleWorkbench(page, url, native, firstVisit) {
   await page.goto(url, {waitUntil:'domcontentloaded'})

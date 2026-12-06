@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openIdleWorkbench } from './idle-workbench.mjs';
+import { fillReferenceSeed, openIdleWorkbench } from './idle-workbench.mjs';
+
+test('reference preparation restores a discarded seed without submitting it', async () => {
+  const fills = [];
+  let draft;
+  const editor = {
+    fill: async value => { fills.push(value); draft = fills.length === 1 ? '' : value; },
+    innerText: async () => draft,
+  };
+  await fillReferenceSeed(editor, {isEnabled: async () => Boolean(draft)}, 'first turn');
+  assert.deepEqual(fills, ['first turn', 'first turn']);
+});
 
 test('navigation failures preserve the reason without recording the launch ticket', async () => {
   const url = 'http://localhost/?token=fixture-ticket';

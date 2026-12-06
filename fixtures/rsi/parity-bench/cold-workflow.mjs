@@ -3,10 +3,11 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
-import { startService, waitUntil } from '../web-product/service.mjs';
+import { startService } from '../web-product/service.mjs';
 import { chooseConversationAction, launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { instrumentBrowserOperations } from './browser-operations.mjs';
+import { fillReferenceSeed } from './idle-workbench.mjs';
 import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -50,17 +51,9 @@ function stop() {
 }
 async function submit(text) {
   const input = editor();
-  await input.fill(text);
   const send = native ? page.locator('[data-action="send-prompt"]') : page.getByRole('button',{name:'Send message',exact:true});
-  if (!native && text === seed) {
-    await waitUntil(async () => {
-      const draft = (await input.innerText()).trim();
-      if (draft === text) return send.isEnabled();
-      assert.equal(draft, '', 'reference changed the unsent seed');
-      await input.fill(text);
-      return false;
-    }, 'reference seed ready to send');
-  }
+  if (!native && text === seed) await fillReferenceSeed(input, send, text);
+  else await input.fill(text);
   await send.click();
 }
 async function mark(stage) {
