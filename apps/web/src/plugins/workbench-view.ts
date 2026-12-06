@@ -587,7 +587,8 @@ export function mountWorkbenchApp(
   }
   function startSession() {
     showConversation();
-    if (controller.store.getSnapshot().activeWorkspaceId) void controller.createSession();
+    const workspace = controller.store.getSnapshot().activeWorkspaceId;
+    if (workspace) void controller.startNewSession(workspace);
     else openWorkspacePicker(shell, controller, "create");
   }
   function openSettings() {

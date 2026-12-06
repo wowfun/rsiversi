@@ -130,7 +130,7 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
       if (!dialog.open) return;
       controller.selectWorkspace(id, conversation === "recent" ? "recent" : "blank");
       dialog.close();
-      if (conversation === "create") await controller.createSession(id);
+      if (conversation === "create") await controller.startNewSession(id);
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : String(error);
     } finally {

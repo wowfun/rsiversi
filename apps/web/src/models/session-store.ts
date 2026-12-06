@@ -1263,6 +1263,24 @@ export class WorkbenchController {
     return null;
   }
 
+  async startNewSession(workspaceId: string): Promise<void> {
+    const current = this.store.getSnapshot();
+    if (current.activeSessionId || current.activeWorkspaceId !== workspaceId) {
+      this.selectWorkspace(workspaceId, "blank");
+    }
+    const draft = this.store.getSnapshot().draft;
+    if (draft.creating) return;
+    const sessionId = await this.#materializeDraft(workspaceId, draft);
+    if (sessionId && this.store.getSnapshot().activeSessionId === sessionId && !draft.submitting) {
+      await this.selectSession(sessionId);
+    }
+  }
+
+  #materializeDraft(workspaceId: string | undefined, draft: ComposerDraft): Promise<string | null> {
+    return draft.creating ??= this.createSession(workspaceId, undefined, draft)
+      .finally(() => { draft.creating = null; });
+  }
+
   async createSession(
     workspaceIdOverride?: string,
     fork?: ConversationFork | null,
@@ -1873,9 +1891,7 @@ export class WorkbenchController {
     const draft = snap.draft;
     let { activeSessionId, historyLoaded } = snap;
     if (!activeSessionId) {
-      draft.creating ??= this.createSession(snap.activeWorkspaceId ?? undefined, undefined, draft);
-      activeSessionId = await draft.creating;
-      draft.creating = null;
+      activeSessionId = await this.#materializeDraft(snap.activeWorkspaceId ?? undefined, draft);
       const current = this.store.getSnapshot();
       if (!activeSessionId || current.draft !== draft || current.activeSessionId !== activeSessionId) {
         if (attachments.length) draft.media.setState(s => ({...s, files: [...attachments, ...s.files]}));

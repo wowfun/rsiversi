@@ -635,8 +635,9 @@ test("attached submissions use only the session ID across draft promotion", asyn
   assert.equal(attachmentCount(), 0);
 });
 
-test("a new composer submits by ID before opening history and keeps its message visible until history arrives", async () => {
+async function verifyFirstSend(openNewSession) {
   const calls = [];
+  const creation = Promise.withResolvers();
   const history = Promise.withResolvers();
   const reading = Promise.withResolvers();
   let id;
@@ -649,6 +650,7 @@ test("a new composer submits by ID before opening history and keeps its message 
       calls.push(op);
       if (op === "create") {
         id = request.session_id;
+        await creation.promise;
         return {creation:request, draft:{revision:0, header:{session_id:id, creation_cwd:"/ws"}}};
       }
       if (op === "submit") {
@@ -666,7 +668,10 @@ test("a new composer submits by ID before opening history and keeps its message 
   });
   controller.store.setState(s => ({...s, activeWorkspaceId:"ws"}));
   const draft = controller.store.getSnapshot().draft;
+  const opening = openNewSession ? controller.startNewSession("ws") : undefined;
   const sending = controller.submitPrompt("First message");
+  creation.resolve();
+  await opening;
   await reading.promise;
   assert.deepEqual(calls, ["create", "submit", "history"]);
   assert.equal(controller.store.getSnapshot().draft, draft);
@@ -678,6 +683,34 @@ test("a new composer submits by ID before opening history and keeps its message 
   assert.deepEqual(await sending, {});
   assert.deepEqual(controller.store.getSnapshot().entries, [echo]);
   controller.dispose();
+}
+
+test("a new composer submits by ID before opening history and keeps its message visible until history arrives", () => verifyFirstSend(false));
+test("a first send during New Session joins the pending creation and opens history once", () => verifyFirstSend(true));
+
+test("leaving a pending New Session keeps the edited draft with its workspace", async () => {
+  const creation = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    async call(path, request) {
+      assert.match(path, /session\/create\//);
+      await creation.promise;
+      return {creation:request, draft:{revision:0, header:{session_id:request.session_id, creation_cwd:"/a"}}};
+    },
+  });
+  controller.refreshWorkspacePlugins = async () => {};
+  const workspaces = ["a", "b"].map(id => ({id, name:id, path:"/"+id, location:{kind:"local"}}));
+  controller.store.setState(s => ({...s, workspaces}));
+  controller.selectWorkspace("a", "blank");
+  const opening = controller.startNewSession("a");
+  controller.store.getSnapshot().draft.text = "Typed during creation";
+  controller.selectWorkspace("b", "blank");
+  creation.resolve();
+  await opening;
+  assert.equal(controller.store.getSnapshot().activeWorkspaceId, "b");
+  assert.equal(controller.store.getSnapshot().draft.text, "");
+  controller.selectWorkspace("a", "blank");
+  assert.equal(controller.store.getSnapshot().draft.text, "Typed during creation");
 });
 
 test("a late create failure returns the first prompt and its error to the originating workspace", async () => {

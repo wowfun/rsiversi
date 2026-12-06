@@ -259,7 +259,11 @@ keeps its error and prompt in the originating workspace draft. Creating a
 session binds its sidebar draft to the requested session and workspace. Its search path comes
 from the returned Header even if the user has switched workspaces. A manual
 fork must match the requested source and Turn boundary before it can appear.
-Sending a first message carries the workspace draft into its new session.
+New Session opens the workspace composer immediately and carries its text,
+attachments and subsequent edits into the new Session. A first send while
+creation is pending joins the same request. Switching away keeps the prior
+conversation's composer. Sending directly from a workspace draft also carries
+it into its new Session.
 The composer submits to the newly created Session ID and opens history and
 subscriptions after acceptance. Stop can address the new session while its
 history is opening. Editors of a shared draft submit to its current preset.
