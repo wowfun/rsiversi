@@ -21,7 +21,6 @@ use rsi_agent_session_protocol::{
     ReferenceSuffix, ReferenceTextPage, SessionFact, SessionFactBody, SessionHeader, TurnId,
 };
 use rsi_agent_store_protocol::{CasObjectRef, PreparedCasObject, SessionStore, StoreError};
-use sha2::{Digest as _, Sha256};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -384,20 +383,9 @@ async fn load(
                 .clone()
         };
         let bytes = store
-            .read_cas(
-                &CasObjectRef {
-                    sha256: reference.snapshot.sha256.clone(),
-                    byte_len: reference.snapshot.byte_len,
-                },
-                admission.into(),
-            )
+            .read_cas(publication.reference(), admission.into())
             .await?;
         check(stop)?;
-        if bytes.len() as u64 != reference.snapshot.byte_len
-            || hex::encode(Sha256::digest(&bytes)) != reference.snapshot.sha256
-        {
-            return Err(invalid("reference CAS identity mismatch"));
-        }
         let envelope: ReferenceSnapshotEnvelope =
             serde_json::from_slice(&bytes).map_err(invalid)?;
         envelope.validate().map_err(invalid)?;

@@ -53,8 +53,8 @@ External and durable envelopes retain complete validation at their read boundary
 The owner retains the two most recently verified immutable CAS envelopes. Cache
 hits still check the exact snapshot length, target Header, metadata and preview;
 current publication ownership is reacquired from bounded Store metadata even on
-cache hits; payload reads, hashing and decoding are reused. Uncached payloads still
-receive complete byte integrity and envelope validation. Eviction affects no durable state.
+cache hits. On a miss the Store verifies the retained object's length and digest.
+The reference owner decodes those bytes and validates the envelope. Eviction affects no durable state.
 Two cached envelopes and at most two admitted workers bound decoded retention.
 
 One service generation admits two finite workers. A dropped or timed-out waiter

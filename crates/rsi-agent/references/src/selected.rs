@@ -3,11 +3,11 @@ use super::{
     MAXIMUM_REFERENCE_PREVIEW_BYTES, MAXIMUM_REFERENCE_SCAN_BYTES, MAXIMUM_REFERENCE_TEXT_BYTES,
     ModelEventPurpose, ReferenceBinding, ReferenceCapture, ReferenceMetadata,
     ReferenceSnapshotEnvelope, ReferenceSnapshotRef, ReferenceSource, References, Result,
-    SessionFact, SessionFactBody, SessionHeader, SessionStore, Sha256, check, export, invalid,
+    SessionFact, SessionFactBody, SessionHeader, SessionStore, check, export, invalid,
 };
 use rsi_agent_session_protocol::{ReferenceContentKind, ReferenceRecord, ReferenceSelection};
 use rsi_ai_protocol::{ContentDelta, LanguageEvent};
-use sha2::Digest as _;
+use sha2::{Digest as _, Sha256};
 
 /// Borrowed explicit text export; no provider inputs, reasoning or raw Tool JSON.
 #[derive(Debug)]

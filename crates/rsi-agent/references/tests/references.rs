@@ -863,6 +863,20 @@ async fn verified_reference_retains_sqlite_publication_after_capture_owner_close
     owner.release_pending(target.session_id(), &duplicate.snapshot);
     owner.close().await;
     let owner = References::new(store.clone(), runtime.execution().clone());
+    let payload = root.path().join("cas").join(&frozen.snapshot.sha256);
+    let original = std::fs::read_to_string(&payload).unwrap();
+    let changed = original.replace("reference proof", "Reference proof");
+    assert_ne!(original, changed);
+    std::fs::write(&payload, changed).unwrap();
+    assert!(matches!(
+        owner
+            .verify(target.clone(), frozen.clone(), CancellationToken::new())
+            .await,
+        Err(rsi_agent_references::ReferenceError::Store(
+            rsi_agent_store_protocol::StoreError::Corrupt(_)
+        ))
+    ));
+    std::fs::write(&payload, original).unwrap();
     let publication = owner
         .verify(target.clone(), frozen.clone(), CancellationToken::new())
         .await
