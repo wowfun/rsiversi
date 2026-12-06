@@ -62,8 +62,9 @@ in each product. Phone captures include the open drawer. The comparison
 includes the entire popup and checks that it contains the hidden panel.
 
 Use `--session-storage --binary PATH --assets DIRECTORY` to measure 45
-submitted prompts in each product. Both browsers use the same prompt and
-reply text and local streaming providers. The report records requests,
+submitted prompts in each product. Each CLI starts its Host and prints a local
+launch link. Both browsers use the same prompt and reply text
+with local streaming providers. The report records requests,
 allocated file bytes before and after typing an unsent draft, live and
 stopped storage, and the native SQLite columns after clean shutdown. The native
 turn loop also reports submit calls and subsequent attachment reads through
@@ -72,8 +73,8 @@ shutdown and preserve the scenario error if cleanup also fails.
 The native fixture also opens an explicit shared blank. The reference
 starts in its default workspace. Native state and reference session storage
 are reported separately from each product's managed home total. The
-native home total includes the fixture's provider and application Profiles
-and the four managed config, data, state and cache roots. The stopped state
+native home total includes the fixture's provider Profile and the four
+managed config, data, state and cache roots. The stopped state
 subtotal includes the session database, compression logs, Base domains and
 checkpoints. The report checks both the 60,000-byte ceiling and the
 reference's allocated home total.

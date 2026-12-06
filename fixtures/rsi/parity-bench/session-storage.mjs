@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startService } from '../web-product/service.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
-import { connectWithDeviceReceipt, launchBrowserOptions, protocols, readSessionHistory,
+import { connectWithLocalLaunch, launchBrowserOptions, protocols, readSessionHistory,
   registerWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { launchShell } from './shell-process.mjs';
@@ -38,7 +38,7 @@ async function privateDraft(editor, root) {
 }
 
 async function nativeCorpus(page) {
-  const service = await startService({ binary, assets, report, foregroundHost: true });
+  const service = await startService({ binary, assets, report, localWeb: true });
   const root = dirname(service.workspace);
   let finished = false;
   let failure;
@@ -56,7 +56,7 @@ async function nativeCorpus(page) {
     }
   }));
   try {
-    await connectWithDeviceReceipt(page, service.origin, service.register('Session storage measurement'));
+    await connectWithLocalLaunch(page, service.launchUrl);
     const workspace = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);

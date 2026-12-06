@@ -147,6 +147,7 @@ test("renderer watch uses ordinary Web launch and a disjoint relative package re
     let config;
     service = await startService({binary:'fixture', assets, report:directory, watchAssets:true,
       configure(value) { config=value.config; }});
+    await assert.rejects(access(join(config, 'application-profiles/browser-fixture')), {code:'ENOENT'});
     assert.equal(service.origin,'http://127.0.0.1:43210');
     assert.equal(new URL(service.launchUrl).hash,'#rsi-launch=fixture-43210');
     await service.restart();

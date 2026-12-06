@@ -273,21 +273,27 @@ export async function startService({ binary, assets, report, configure, registra
       if(!$owner.Equals($identity)){$acl.SetOwner($identity)}
       [System.IO.Directory]::SetAccessControl($directory,$acl)
     `],{env:{...process.env,RSI_FIXTURE_DIRECTORY:config}});
-    const host = join(config, "host-profiles/fixture"); const application = join(config, "application-profiles/browser-fixture");
-    await mkdir(host, { recursive: true }); await mkdir(application, { recursive: true });
+    const host = join(config, "host-profiles/fixture");
+    await mkdir(host, { recursive: true });
     await writeFile(join(config, "rsi.toml"), "format = 1\n[service]\nkind = 'catalog'\nid = 'fixture'\n");
     await writeFile(join(config, "settings.json"), JSON.stringify({ "rsi.agent": { default_model: { deployment: "fixture", model: "fixture-model" } } }));
     await writeFile(join(host, "host.profile.toml"), `format = 1\n[[steps]]\nkind = "plugin"\nid = "provider"\nplugin = "rsi.ai.provider.openai-compatible"\n[steps.config]\ndeployment = "fixture"\nendpoint = "${provider.origin}"\npath = "/v1/chat/completions"\nallow_image_input = true\ncredential = { owner = "rsi.ai.provider.openai-compatible", slot = "default" }\n[steps.config.language_models.fixture-model]\ncontext_window_tokens = 128000\ndefault_output_reserve_tokens = 4096\nmax_output_reserve_tokens = 16384\n[steps.config.reasoning_efforts.fixture-model]\nsupported = ["low", "high"]\ndefault = "low"\n`);
-    let assetConfig = `directory = ${JSON.stringify(assets)}`;
-    if (embedded) {
-      const receipt = await readFile(join(assets, "rsi-build.json"), "utf8").then(JSON.parse, () => null);
-      if (receipt?.document?.files) {
-        assetConfig += `, files = ${JSON.stringify(Object.keys(receipt.document.files))}`;
+    const localLauncher = watchAssets || localWeb;
+    if (!localLauncher) {
+      const application = join(config, "application-profiles/browser-fixture");
+      await mkdir(application, {recursive:true});
+      let assetStep = "";
+      if (embedded) {
+        let assetConfig = `directory = ${JSON.stringify(assets)}`;
+        const receipt = await readFile(join(assets, "rsi-build.json"), "utf8").then(JSON.parse, () => null);
+        if (receipt?.document?.files) {
+          assetConfig += `, files = ${JSON.stringify(Object.keys(receipt.document.files))}`;
+        }
+        assetStep = `[[steps]]\nkind = "plugin"\nid = "assets"\nplugin = "rsi.web.assets"\nconfig = { ${assetConfig} }\n`;
       }
+      const servePlugin = embedded ? "fixture.browser.serve" : "rsi.application.serve";
+      await writeFile(join(application, "application.profile.toml"), `format = 1\n[[steps]]\nkind = "plugin"\nid = "service"\nplugin = "rsi.application.service"\nconfig = { host_profile = "fixture" }\n${assetStep}[[steps]]\nkind = "plugin"\nid = "http"\nplugin = "${servePlugin}"\n`);
     }
-    const assetStep = embedded ? `[[steps]]\nkind = "plugin"\nid = "assets"\nplugin = "rsi.web.assets"\nconfig = { ${assetConfig} }\n` : "";
-    const servePlugin = embedded ? "fixture.browser.serve" : "rsi.application.serve";
-    await writeFile(join(application, "application.profile.toml"), `format = 1\n[[steps]]\nkind = "plugin"\nid = "service"\nplugin = "rsi.application.service"\nconfig = { host_profile = "fixture" }\n${assetStep}[[steps]]\nkind = "plugin"\nid = "http"\nplugin = "${servePlugin}"\n`);
     await configure?.({ config, workspace, run, provider });
     if(process.platform==='win32') {
       const context={user_instruction_file:join(config,'AGENTS.md'),user_agent_roots:[join(config,'agents')],user_skill_roots:[join(config,'skills')]};
@@ -299,7 +305,6 @@ export async function startService({ binary, assets, report, configure, registra
       await writeFile(join(devices, 'application.profile.toml'), `format = 1\n[[steps]]\nkind = "plugin"\nid = "connection"\nplugin = "rsi.application.connection"\nconfig = { host_profile = "fixture" }\n[[steps]]\nkind = "plugin"\nid = "application"\nplugin = "rsi.application.devices"\n`);
       if(registrationLabel !== undefined) registration = register(registrationLabel);
     }
-    const localLauncher = watchAssets || localWeb;
     let origin, launchUrl, argumentsValue;
     if (localLauncher) {
       argumentsValue = [...(watchAssets ? ["--watch"] : []), "web", "--port", "0", "--no-open", ...(watchAssets ? [] : ["--assets",assets])];
