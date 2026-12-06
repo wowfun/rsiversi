@@ -372,11 +372,19 @@ fn deserialization_enforces_tool_message_and_request_semantics() {
         .as_array_mut()
         .unwrap()
         .push(duplicate);
-    assert!(serde_json::from_value::<Message>(invalid_message).is_err());
+    assert!(serde_json::from_value::<Message>(invalid_message.clone()).is_err());
 
     let request =
         LanguageRequest::new(vec![Message::assistant(vec![call("one")]).unwrap(), result]).unwrap();
     let mut invalid_request = serde_json::to_value(request).unwrap();
+    let mut malformed_message_request = invalid_request.clone();
+    malformed_message_request["messages"][1] = invalid_message;
+    let error = serde_json::from_value::<LanguageRequest>(malformed_message_request).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("a tool message must contain exactly one tool result")
+    );
     invalid_request["messages"]
         .as_array_mut()
         .unwrap()

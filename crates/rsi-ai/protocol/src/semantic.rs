@@ -1306,6 +1306,9 @@ impl<'de> Deserialize<'de> for LanguageRequest {
             retention: None,
         };
         request
+            .validate_messages()
+            .map_err(serde::de::Error::custom)?;
+        request
             .refresh_weight()
             .map(|()| request)
             .map_err(serde::de::Error::custom)
@@ -1476,17 +1479,20 @@ impl LanguageRequest {
 
     /// Revalidates deserialized request structure, relationships, and aggregate bounds.
     pub fn validate(&self) -> Result<(), SemanticError> {
-        self.validated_weight().map(|_| ())
+        for message in self.messages() {
+            message.validate()?;
+        }
+        self.validate_messages()?;
+        self.validate_controls_and_weight().map(|_| ())
     }
 
     fn refresh_weight(&mut self) -> Result<(), SemanticError> {
-        let weight = self.validated_weight()?;
+        let weight = self.validate_controls_and_weight()?;
         std::sync::Arc::make_mut(&mut self.data).encoded_weight = weight;
         Ok(())
     }
 
-    fn validated_weight(&self) -> Result<usize, SemanticError> {
-        self.validate_messages()?;
+    fn validate_controls_and_weight(&self) -> Result<usize, SemanticError> {
         self.data.settings.validate()?;
         validate_tools(&self.data.tools, &self.data.tool_choice)?;
         validate_hosted_tools(&self.data.hosted_tools)?;
@@ -1502,9 +1508,6 @@ impl LanguageRequest {
                 "messages",
                 format!("must contain 1..={MAX_MESSAGES} messages"),
             ));
-        }
-        for message in &self.data.messages {
-            message.validate()?;
         }
         validate_language_media(&self.data.messages)?;
         let mut calls = BTreeSet::new();

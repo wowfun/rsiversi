@@ -24,6 +24,11 @@ events and results, strict assemblers, safe provider errors, locator-free media
 descriptors, and prepared-call facts. Exact request JSON shapes live in
 the [product schemas](../../../schemas/rsi-ai/README.md); aggregate and temporal
 invariants remain enforced by this package.
+Message construction and decoding validate the role and every content block.
+Assembling or decoding a Language request checks the messages' aggregate limits
+and Tool call relationships once. Changing request options reuses those checked
+messages and checks the new controls and total size. An explicit `LanguageRequest::validate`
+also rechecks the individual messages.
 Nested Tool results admit the Tools protocol's complete content array plus one
 text block for retention notices. Outer message, media and request byte limits
 remain independent; Context never drops legal images to make room for a notice.
