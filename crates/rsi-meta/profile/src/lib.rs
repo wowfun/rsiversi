@@ -819,7 +819,11 @@ impl ProfileCompiler {
     ) -> Result<ProfileCandidate> {
         validate_limits(&self.limits)?;
         self.validate_environment()?;
-        let mut state = CompileState::new(self, source_hasher(&self.environment));
+        let mut state = CompileState::new(
+            self,
+            source_hasher(&self.environment),
+            program.source_watch.can_watch(),
+        );
         state.origins = origins;
         state.root_source = root_source;
         if let ProgramRoot::Bundle(bundle) = &program.root {
@@ -872,11 +876,7 @@ impl ProfileCompiler {
             state.charge_step()?;
             state.execute_public_patch(patch)?;
         }
-        let mut candidate = state.finish()?;
-        if !program.source_watch.can_watch() {
-            candidate.watch_paths.clear();
-        }
-        Ok(candidate)
+        state.finish()
     }
 
     fn validate_environment(&self) -> Result<()> {
@@ -1075,20 +1075,18 @@ struct CompileState<'a> {
     compiler: &'a ProfileCompiler,
     bundle: Option<&'a ProfileBundle>,
     root_source: Option<&'a [u8]>,
-    seen_sources: BTreeSet<PathBuf>,
+    watch_sources: bool,
     tree: Vec<TreeNode>,
     instance_ids: HashSet<String>,
     node_count: usize,
     live_config_bytes: std::cell::Cell<usize>,
     expression_engine: std::cell::OnceCell<Engine>,
-    watch_paths: BTreeSet<PathBuf>,
     source_fingerprints: BTreeMap<PathBuf, [u8; 32]>,
     #[cfg(not(target_family = "wasm"))]
     source_stamps: BTreeMap<PathBuf, SourceStamp>,
     source_paths: BTreeMap<PathBuf, PathBuf>,
     include_stack: Vec<PathBuf>,
     source_bytes: usize,
-    source_files: usize,
     steps: usize,
     digest: Sha256,
 }
@@ -1248,27 +1246,25 @@ fn hash_isolation(digest: &mut Sha256, isolation: &IsolationSpec) {
 }
 
 impl<'a> CompileState<'a> {
-    fn new(compiler: &'a ProfileCompiler, digest: Sha256) -> Self {
+    fn new(compiler: &'a ProfileCompiler, digest: Sha256, watch_sources: bool) -> Self {
         Self {
             compiler,
             bundle: None,
             root_source: None,
             origins: None,
             current_layer: 0,
-            seen_sources: BTreeSet::new(),
+            watch_sources,
             tree: Vec::new(),
             instance_ids: HashSet::new(),
             node_count: 0,
             live_config_bytes: std::cell::Cell::new(0),
             expression_engine: std::cell::OnceCell::new(),
-            watch_paths: BTreeSet::new(),
             source_fingerprints: BTreeMap::new(),
             #[cfg(not(target_family = "wasm"))]
             source_stamps: BTreeMap::new(),
             source_paths: BTreeMap::new(),
             include_stack: Vec::new(),
             source_bytes: 0,
-            source_files: 0,
             steps: 0,
             digest,
         }
@@ -1344,20 +1340,13 @@ impl<'a> CompileState<'a> {
         if self.include_stack.contains(&canonical) {
             return Err(ProfileError::IncludeCycle { path: canonical });
         }
-        if self.seen_sources.insert(canonical.clone()) {
-            self.source_files =
-                self.source_files
-                    .checked_add(1)
-                    .ok_or(ProfileError::CapacityExceeded {
-                        resource: "source files",
-                        maximum: self.compiler.limits.maximum_source_files,
-                    })?;
-            if self.source_files > self.compiler.limits.maximum_source_files {
-                return Err(ProfileError::CapacityExceeded {
-                    resource: "source files",
-                    maximum: self.compiler.limits.maximum_source_files,
-                });
-            }
+        if self.source_fingerprints.len() == self.compiler.limits.maximum_source_files
+            && !self.source_fingerprints.contains_key(&canonical)
+        {
+            return Err(ProfileError::CapacityExceeded {
+                resource: "source files",
+                maximum: self.compiler.limits.maximum_source_files,
+            });
         }
         self.source_bytes =
             self.source_bytes
@@ -1401,12 +1390,13 @@ impl<'a> CompileState<'a> {
                 });
             }
             #[cfg(not(target_family = "wasm"))]
-            if let Some(stamp) = stamp {
+            if self.watch_sources
+                && let Some(stamp) = stamp
+            {
                 self.source_stamps.insert(canonical.clone(), stamp);
             }
             #[cfg(target_family = "wasm")]
             let _ = stamp;
-            self.watch_paths.insert(canonical.clone());
         }
         self.include_stack.push(canonical.clone());
         let parent_layer = self.current_layer;
@@ -2079,7 +2069,11 @@ impl<'a> CompileState<'a> {
         Ok(ProfileCandidate {
             leaves,
             tree: self.tree,
-            watch_paths: self.watch_paths.into_iter().collect(),
+            watch_paths: if self.watch_sources {
+                self.source_fingerprints.keys().cloned().collect()
+            } else {
+                Vec::new()
+            },
             source_fingerprints: self.source_fingerprints,
             #[cfg(not(target_family = "wasm"))]
             source_stamps: self.source_stamps,

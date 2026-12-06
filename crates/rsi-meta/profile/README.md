@@ -78,6 +78,10 @@ empty `paths` map, and the absence participates in the source digest. Browser
 callers do not supply invented native directories. Immutable bundles install no
 file watcher; manual reload rechecks the same immutable program.
 
+The source-file limit counts distinct canonical inputs. A repeated include
+still executes in order and contributes its bytes on each read. Native
+observation uses those same input identities once each, in sorted order.
+
 Native embedders can select `ProfileProgram::with_source_watch(false)` to compile
 a file and its includes without starting either source-observation worker. Explicit reload
 still reads the same source program and preserves all parser/admission limits.

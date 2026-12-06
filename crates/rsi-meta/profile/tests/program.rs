@@ -229,18 +229,30 @@ fn source_observation_can_be_disabled_without_disabling_explicit_reload() {
     let child = temp.path().join("child.toml");
     std::fs::write(
         &root,
-        "format=1\n[[steps]]\nkind='include'\npath='child.toml'\n",
+        "format=1\n[[steps]]\nkind='include'\npath='child.toml'\n[[steps]]\nkind='include'\npath='child.toml'\n",
     )
     .unwrap();
     std::fs::write(&child, "format=1\n").unwrap();
-    let compiler = ProfileCompiler::new(environment(temp.path()), ProfileLimits::default());
+    let compiler = ProfileCompiler::new(
+        environment(temp.path()),
+        ProfileLimits {
+            maximum_source_files: 2,
+            ..ProfileLimits::default()
+        },
+    );
     let watched = ProfileProgram::from_file(&root);
     let manual = watched.clone().with_source_watch(false);
     let before = compiler.compile(&manual).unwrap();
     assert!(before.watch_paths().is_empty());
     let child_identity = std::fs::canonicalize(&child).unwrap();
     assert!(before.source_fingerprint(&child_identity).is_some());
-    assert_eq!(compiler.compile(&watched).unwrap().watch_paths().len(), 2);
+    assert_eq!(
+        compiler.compile(&watched).unwrap().watch_paths(),
+        [
+            child_identity.clone(),
+            std::fs::canonicalize(&root).unwrap()
+        ]
+    );
     std::fs::write(&child, "format=1\n# explicit next source\n").unwrap();
     let after = compiler.compile(&manual).unwrap();
     assert_ne!(before.source_digest(), after.source_digest());
