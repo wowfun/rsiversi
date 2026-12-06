@@ -948,7 +948,7 @@ export function createSettingsDialogController(
           }
           if (draft === d) {
             draft = null;
-            rerender();
+            if (activeTab === "models") rerender();
           }
         })();
       });

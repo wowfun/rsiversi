@@ -452,6 +452,8 @@ between visible controls, including a collapsed disclosure's summary.
 Settings lists root `settings.section` contributions after the built-in tabs.
 A section owns its visible panel and receives a close action for that mount.
 Background updates and changes to other sections preserve its form and focus.
+Finishing a provider save refreshes the model editor only while Models is
+visible. An open General disclosure keeps its input and keyboard focus.
 Replacing the selected registration opens its replacement. Removing it returns
 to General. Closing Settings releases the panel and returns focus to
 the opener. Arrow keys, Home and End navigate the tab list. Selecting a

@@ -329,6 +329,7 @@ const mockMux = {
     }
     if (path.includes("providers/replace/1")) {
       if (window.__E2E__.rejectProvider) throw Error("Provider revision conflict");
+      if (window.__E2E__.providerSave) await window.__E2E__.providerSave.promise;
       return {
         desired_revision: "2",
         applied_revision: "2",
@@ -1594,7 +1595,20 @@ window.__E2E__ = {
     await page.locator('[data-action="add-model-row"]').click();
     await page.locator('#rsi-model-id-1').fill('__proto__');
     await page.locator('#rsi-prov-endpoint').fill('https://api.deepseek.com/');
+    await page.evaluate(() => { window.__E2E__.providerSave = Promise.withResolvers(); });
     await page.locator('button[data-action="save-provider"]').click();
+    await page.locator('[data-settings-tab="general"]').click();
+    await page.locator('.rsi-font-toggle').click();
+    const fontDraft = page.locator('#rsi-setting-textFontFamily');
+    await fontDraft.fill('Uncommitted font');
+    const fontEditor = await fontDraft.elementHandle();
+    await page.evaluate(() => { window.__E2E__.providerSave.resolve(); delete window.__E2E__.providerSave; });
+    await page.waitForFunction(() => window.__E2E__.rpcLog.some(c => c.path.includes('provider-credentials/set/2'))
+      && !window.__E2E__.controller.setup.store.getSnapshot().busyOperation);
+    assert.deepEqual(await fontEditor.evaluate(el => [el.isConnected, el === document.activeElement, el.value]),
+      [true, true, 'Uncommitted font'], 'a completed model save preserves the open General editor');
+    await fontEditor.dispose();
+    await page.locator('[data-settings-tab="models"]').click();
     await page.locator('[data-section="provider-editor"]').waitFor({state:'hidden'});
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog
       .filter(c => /providers\/replace|provider-credentials\/set/.test(c.path))
