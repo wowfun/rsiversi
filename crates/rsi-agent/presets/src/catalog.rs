@@ -5,7 +5,7 @@ use rsi_meta_profile::{ProfileBundle, ProfileCandidate, ProfileProgram};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -394,7 +394,18 @@ struct ResolvedPreset<'a> {
 impl ResolvedPreset<'_> {
     fn read_content(&self, maximum: u64) -> Result<Cow<'_, str>> {
         match &self.root.package {
-            Some(package) => Ok(Cow::Borrowed(package.source.bundle.root_document())),
+            Some(package) => {
+                let content = package.source.bundle.root_document();
+                if content.len() as u64 > maximum {
+                    return Err(PresetError::BrokenPreset {
+                        id: self.id.as_str().to_owned(),
+                        reason: format!(
+                            "the composition file {COMPOSITION_FILE} exceeds {maximum} bytes"
+                        ),
+                    });
+                }
+                Ok(Cow::Borrowed(content))
+            }
             None => read_utf8_regular(
                 &self.path.join(COMPOSITION_FILE),
                 maximum,
@@ -625,12 +636,11 @@ impl AgentPresetCatalog {
         }
     }
 
-    /// Reads one healthy preset's exact bounded Profile source.
+    /// Reads one preset's exact bounded root text without compiling it.
     ///
     /// # Errors
     ///
-    /// Returns an error when `id` is absent or broken, or its bounded file
-    /// changes while it is read.
+    /// Returns an error when the preset is missing or its bounded source cannot be read.
     pub fn document(&self, id: &AgentPresetId) -> Result<AgentPresetDocument> {
         self.document_at(self.resolve_selected(id)?)
     }
@@ -638,7 +648,7 @@ impl AgentPresetCatalog {
     /// Reads the winning document, returning absence without listing available presets.
     ///
     /// # Errors
-    /// Rejects an unreadable root or a broken or changing document.
+    /// Rejects unreadable roots and files outside the document's type and byte bounds.
     pub fn document_if_present(&self, id: &AgentPresetId) -> Result<Option<AgentPresetDocument>> {
         self.find_selected(id)?
             .map(|preset| self.document_at(preset))
@@ -646,16 +656,9 @@ impl AgentPresetCatalog {
     }
 
     fn document_at(&self, preset: ResolvedPreset<'_>) -> Result<AgentPresetDocument> {
-        let maximum = self.compiler.document_byte_limit();
-        let content = preset.read_content(maximum)?;
-        preset
-            .root
-            .compile(&preset.path, &self.compiler)
-            .map_err(|reason| PresetError::BrokenPreset {
-                id: preset.id.as_str().to_owned(),
-                reason,
-            })?;
-        let content = preset.checked_content(content, maximum)?;
+        let content = preset
+            .read_content(self.compiler.document_byte_limit())?
+            .into_owned();
         let metadata = preset.root.metadata(&preset.path);
         Ok(AgentPresetDocument {
             id: preset.id,
@@ -1112,11 +1115,21 @@ fn read_utf8_regular(path: &Path, maximum: u64, operation: &'static str) -> Resu
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
             Mode::empty(),
         )
-        .map(File::from)
+        .map(fs::File::from)
         .map_err(|error| io_error(operation, path, error))?
     };
-    #[cfg(not(unix))]
-    let file = File::open(path).map_err(|error| io_error(operation, path, error))?;
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|error| io_error(operation, path, error))?
+    };
+    #[cfg(not(any(unix, windows)))]
+    let file = fs::File::open(path).map_err(|error| io_error(operation, path, error))?;
     let opened = file
         .metadata()
         .map_err(|error| io_error(operation, path, error))?;

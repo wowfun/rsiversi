@@ -15,7 +15,7 @@ pub enum AgentPresetsOperation {
     List,
     /// Identity and compilation health for an explicit preset or the default.
     Resolve,
-    /// Exact native source of one healthy preset.
+    /// Exact root source for viewing a preset.
     Document,
 }
 impl AgentPresetsOperation {
@@ -123,7 +123,7 @@ pub struct AgentPresetDocumentRequest {
 pub enum AgentPresetDocumentError {
     /// No root supplied the requested identity.
     NotFound,
-    /// The winning source could not be compiled or read consistently.
+    /// The winning source could not be read as bounded UTF-8 text.
     Broken {
         /// Safe diagnostic from the owning catalog.
         reason: String,

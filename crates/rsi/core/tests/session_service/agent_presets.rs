@@ -53,10 +53,10 @@ async fn preset_catalog_reads_observe_source_edits_and_distinguish_missing_from_
             .broken
             .is_some()
     );
-    assert!(matches!(
-        client.document(&id).await.unwrap(),
-        Err(AgentPresetDocumentError::Broken { .. })
-    ));
+    assert_eq!(
+        client.document(&id).await.unwrap().unwrap().content,
+        "invalid TOML"
+    );
     // Repair the same winning entry without restarting or refreshing a shadow catalog.
     let content = include_str!("../../presets/standard/agent.profile.toml");
     std::fs::write(&path, content).unwrap();

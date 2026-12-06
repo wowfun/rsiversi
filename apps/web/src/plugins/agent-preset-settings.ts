@@ -86,15 +86,13 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
             info.textContent = text;
             card.append(info);
           }
-          if (!row.broken) {
-            const view = doc.createElement("button");
-            view.type = "button";
-            view.className = "rsi-btn";
-            view.textContent = t("preset.view");
-            view.setAttribute("aria-label", view.textContent + " · " + name);
-            view.onclick = () => void openDocument(row.id, name);
-            card.append(view);
-          }
+          const view = doc.createElement("button");
+          view.type = "button";
+          view.className = "rsi-btn";
+          view.textContent = t("preset.view");
+          view.setAttribute("aria-label", view.textContent + " · " + name);
+          view.onclick = () => void openDocument(row.id, name);
+          card.append(view);
           roster.append(card);
         }
       }, error => {

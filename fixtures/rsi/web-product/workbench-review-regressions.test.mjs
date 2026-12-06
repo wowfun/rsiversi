@@ -313,7 +313,7 @@ const mockMux = {
     }
     if (path.includes("agent-presets/document/1")) {
       if (window.__E2E__.presetRead) await window.__E2E__.presetRead.promise;
-      return {id:req.id, format:"toml", content:"# notebook <b>literal text</b>"};
+      return {id:req.id, format:"toml", content:req.id === "broken" ? "invalid = [<b>" : "# notebook <b>literal text</b>"};
     }
     if (path.includes("configuration/plugins/3")) {
       const start = req.offset;
@@ -2374,11 +2374,16 @@ async function checkSettingsSections(page, name) {
   await presetTab.click();
   const cards = dialog.locator('.rsi-preset-roster li');
   assert.equal(await cards.count(), 3);
-  assert.equal(await cards.last().getByRole('button').count(), 0);
   assert.match(await cards.last().innerText(), /Invalid preset source/);
+  const reader = page.locator('.rsi-preset-document');
+  const broken = cards.last().getByRole('button');
+  await broken.click();
+  assert.equal(await reader.locator('pre').textContent(), 'invalid = [<b>');
+  assert.equal(await reader.locator('b').count(), 0);
+  await page.keyboard.press('Escape');
+  assert(await broken.evaluate(el => el === document.activeElement));
   const inspect = cards.nth(1).getByRole('button');
   await inspect.press('Enter');
-  const reader = page.locator('.rsi-preset-document');
   assert.equal(await reader.locator('pre').textContent(), '# notebook <b>literal text</b>');
   assert.equal(await reader.locator('pre b').count(), 0);
   await page.keyboard.press('Escape');

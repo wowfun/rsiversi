@@ -41,8 +41,10 @@ include source layers for a healthy one. The roster limit applies to listing
 and missing-ID suggestions.
 A failed generation selection enumerates bounded valid directory IDs for its
 diagnostic. `compile` compiles the selected source once,
-while `document` returns bounded text only when the root document remains
-byte-identical across its selected-source preflight. The application injects one `AgentPresetProfileCompiler`
+while `document` reads the winning root's bounded UTF-8 text without evaluating
+the Profile or its includes. A readable invalid Profile can be inspected in the
+viewer. Inspection checks the displayed text against the source used to
+determine its health. The application injects one `AgentPresetProfileCompiler`
 whose frozen paths, platform, defines, limits, and Agent-only contribution-id
 allowlist are shared by roster preflight and generation compilation. The
 allowlist is not the Host factory catalog and contains no executable factory. A

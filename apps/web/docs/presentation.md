@@ -84,7 +84,8 @@ can be cleared if catalog access changes. A fork inherits its source preset.
 Devices with configuration access can also browse Agent presets in Settings.
 Opening that section reads the current Host roster, including its default and
 diagnostics. View configuration reads only the selected preset and opens its
-native TOML as selectable text. The source scrolls beneath its title and
+native TOML as selectable text, including a readable source with a catalog
+diagnostic. The source scrolls beneath its title and
 Close button. Escape returns to the card. Leaving the
 section or losing access closes the reader and retires the outstanding reads.
 The column follows the available pane width when the sidebar or inspector

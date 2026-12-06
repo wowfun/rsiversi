@@ -486,10 +486,61 @@ async fn roster_keeps_invalid_profile_syntax_visible_but_broken() {
     };
     assert!(!reason.contains("secret-parser-input"));
     assert!(!reason.contains(temporary.path().to_string_lossy().as_ref()));
+    let id = &roster.presets[0].id;
+    assert_eq!(
+        catalog.document(id).unwrap().content,
+        fs::read_to_string(system.join("broken").join(COMPOSITION_FILE)).unwrap()
+    );
     assert!(matches!(
-        catalog.document(&roster.presets[0].id),
+        catalog.compile(id),
         Err(PresetError::BrokenPreset { .. })
     ));
+}
+
+#[test]
+fn viewing_packaged_source_uses_the_current_document_limit_without_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let id = AgentPresetId::new("packaged").unwrap();
+    let source = b"format = 1\n";
+    let bundle = rsi_meta_profile::ProfileBundle::new(
+        COMPOSITION_FILE,
+        BTreeMap::from([(COMPOSITION_FILE.to_owned(), source.to_vec())]),
+        &ProfileLimits::default(),
+    )
+    .unwrap();
+    let catalog = PresetCatalog::new(
+        AgentPresetCatalogConfig::new(id.clone()).with_packaged_preset(
+            id.clone(),
+            root.path().join("packaged"),
+            Arc::new(rsi_agent_presets::PackagedAgentPreset {
+                bundle,
+                metadata: "",
+                publish: Arc::new(|| panic!("publishing a read-only preset")),
+            }),
+        ),
+        test_compiler(),
+    )
+    .unwrap();
+    for limit in [source.len(), source.len() - 1] {
+        let catalog = catalog
+            .clone()
+            .with_compiler(AgentPresetProfileCompiler::new(
+                ProfileCompiler::new(
+                    ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+                    ProfileLimits {
+                        maximum_document_bytes: limit,
+                        ..ProfileLimits::default()
+                    },
+                ),
+                Vec::<String>::new(),
+            ));
+        let document = catalog.document(&id);
+        if limit == source.len() {
+            assert_eq!(document.unwrap().content.as_bytes(), source);
+        } else {
+            assert!(matches!(document, Err(PresetError::BrokenPreset { .. })));
+        }
+    }
 }
 
 #[tokio::test]
@@ -571,12 +622,13 @@ async fn roster_preflights_semantics_includes_and_the_frozen_environment() {
         assert!(reason.len() <= MAX_PROFILE_HEALTH_REASON_BYTES);
         assert!(!reason.contains("secret"));
         assert!(!reason.contains(temporary.path().to_string_lossy().as_ref()));
+        assert_eq!(
+            catalog.document(&row.id).unwrap().content,
+            fs::read_to_string(system.join(id).join(COMPOSITION_FILE)).unwrap()
+        );
         assert!(matches!(
-            catalog.document(&row.id),
-            Err(PresetError::BrokenPreset {
-                id: broken_id,
-                reason: document_reason,
-            }) if broken_id == id && document_reason == *reason
+            catalog.compile(&row.id),
+            Err(PresetError::BrokenPreset { .. })
         ));
     }
     let healthy = roster
