@@ -2071,6 +2071,12 @@ async function checkSidebarPanels(context, origin, locale) {
       const probe = window.__panelAction;
       probe.removePeer = window.__E2E__.app.slots.register({pluginId:'peer', id:'open', order:0,
         slot:'sidebar.panellist.actions', render(host, ctx) {
+          for (let i = 0; i < 24; ++i) {
+            const action = document.createElement('button');
+            action.setAttribute('role', 'menuitem');
+            action.textContent = 'Plugin action ' + i;
+            host.append(action);
+          }
           const button = document.createElement('button');
           button.setAttribute('role', 'menuitem');
           button.textContent = 'Open reminders';
@@ -2080,6 +2086,14 @@ async function checkSidebarPanels(context, origin, locale) {
       });
     });
     assert(await focused(togglePin), 'adding an earlier menu action kept the focused item mounted');
+    await page.setViewportSize({width:390, height:430});
+    await page.keyboard.press('Home');
+    await page.keyboard.press('End');
+    assert(await togglePin.evaluate(button => {
+      const box = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    }), 'the last contributed action must stay reachable after shrinking the viewport');
+    await page.setViewportSize({width:390, height:844});
     await page.keyboard.press('Escape');
     assert(await focused(more));
     assert.deepEqual(await page.evaluate(() => {

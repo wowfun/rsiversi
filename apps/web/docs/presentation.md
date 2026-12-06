@@ -45,7 +45,8 @@ Escape returns focus to More. The launcher stays highlighted while the menu
 is open, including when focus or the pointer moves into the menu. Its panel
 grid and plus glyph distinguishes it from the conversation actions menu.
 The More popup opens 4 pixels from its button and uses 288 pixels of width
-where the viewport allows. A divider groups hidden launchers above the
+where the viewport allows. When contributed actions exceed the available height,
+the menu scrolls within the viewport, including after a resize. A divider groups hidden launchers above the
 plugin actions. Its translucent surface keeps the menu text legible over
 the sidebar. Pointer rows use the compact sidebar layout. Touch targets for
 launchers, menu actions and pin controls are at least 44 CSS pixels high.

@@ -575,7 +575,6 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-inspector-choices button { text-align: start; }
 .rsi-conversation-identity ~ .rsi-inspector-choices:popover-open { top: 84px; }
 .rsi-panel-choices:popover-open {
-  inset: min(calc(var(--panel-top, 0px) + 4px), max(0px, 100dvh - 10rem)) auto auto var(--panel-left, 0px);
   width: 288px;
   max-width: calc(100vw - 24px);
   padding: 4px;
@@ -604,6 +603,13 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 }
 @media (prefers-reduced-transparency: reduce) {
   .rsi-panel-choices:popover-open { background: var(--rsi-surface); backdrop-filter: none; }
+}
+@supports not (position-area: bottom) {
+  .rsi-panel-choices:popover-open {
+    --menu-top: min(calc(var(--panel-top) + 4px), max(0px, 100dvh - 10rem));
+    inset: var(--menu-top) auto auto var(--panel-left);
+    max-height: calc(100dvh - var(--menu-top) - 12px);
+  }
 }
 @supports (position-area: bottom) {
   .rsi-panel-choices:popover-open {
