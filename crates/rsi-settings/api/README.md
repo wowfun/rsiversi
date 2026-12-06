@@ -1,6 +1,6 @@
 # rsi-settings-api
 
-Wire version 4 distinguishes namespace `recovery_required` from ordinary
+The wire distinguishes namespace `recovery_required` from ordinary
 failures. An uncertain mutation maps to API `OutcomeUnknown`; prepublication I/O
 maps to `Unavailable`. Refresh uses the existing read operation to reconcile
 visible state; it does not acknowledge the failed mutation as durable.
@@ -8,11 +8,12 @@ visible state; it does not acknowledge the failed mutation as durable.
 The [Settings contract](../protocol/README.md) owns the shared domain types and semantics.
 
 Ordinary endpoint and client plugins expose the registered-namespace
-`SettingsAccess` contract through versioned list, describe, read, replace, set-fields and clear operations.
+`SettingsAccess` contract through versioned list, describe, read, observe, replace, set-fields and clear operations.
 They do not expose registration, validators, raw documents or unregistered
 sections. Namespaces and section values retain their protocol-owned bounds.
 Finite requests and snapshots use at most 8 MiB including envelope metadata;
-the actual section remains limited to 4 MiB. All operations use the Data lane.
+the actual section remains limited to 4 MiB. The authenticated `settings/observe/1`
+subscription carries one snapshot per item. All finite operations use the Data lane.
 
 All three writes carry both registration identity and revision. Successful
 responses must retain that identity and advance the revision exactly once.

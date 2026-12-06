@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use async_trait::async_trait;
+use futures_util::TryStreamExt;
 use rsi_api_protocol::{
     ApiClient, ApiClientContract, ApiDispatch, ApiDispatchContract, ApiError, ApiOutput,
     ByteBudget, CallOrigin, ConnectionDescription, EndpointId, HostEpoch, OperationClass,
@@ -275,6 +276,12 @@ async fn native_file_and_namespace_api_preserve_cas_last_good_state_and_scope_id
     );
     let description = assert_discovery(access.as_ref()).await;
     let initial = access.read("ui").await.unwrap();
+    assert!(matches!(
+        access.observe("hidden").await,
+        Err(SettingsError::UnknownNamespace(_))
+    ));
+    let mut observed = access.observe("ui").await.unwrap();
+    assert_eq!(observed.try_next().await.unwrap().unwrap(), initial);
     assert_eq!(description.version, initial.version());
     assert_eq!(initial.revision, 0);
     let updated = access
@@ -288,6 +295,7 @@ async fn native_file_and_namespace_api_preserve_cas_last_good_state_and_scope_id
     assert_eq!(updated.scope_id, initial.scope_id);
     assert_eq!(updated.revision, 1);
     assert_eq!(updated.value["large"].as_u64(), Some(u64::MAX));
+    assert_eq!(observed.try_next().await.unwrap().unwrap(), updated);
     assert!(matches!(
         access.clear("ui", &initial.version()).await,
         Err(SettingsError::Conflict {
@@ -305,12 +313,17 @@ async fn native_file_and_namespace_api_preserve_cas_last_good_state_and_scope_id
     let cleared = access.clear("ui", &updated.version()).await.unwrap();
     assert_eq!(cleared.value, json!({"enabled":true}));
     assert_eq!(cleared.revision, 2);
+    assert_eq!(observed.try_next().await.unwrap().unwrap(), cleared);
     drop(registration.lease);
     assert!(matches!(
         access.read("ui").await,
         Err(SettingsError::UnknownNamespace(_))
     ));
     let replacement = settings.register(spec()).unwrap();
+    assert!(matches!(
+        observed.try_next().await,
+        Err(SettingsError::StaleRegistration(_))
+    ));
     let fresh = access.read("ui").await.unwrap();
     assert_ne!(fresh.scope_id, initial.scope_id);
     assert_eq!(fresh.revision, 0);

@@ -14,6 +14,8 @@ pub enum Operation {
     Describe,
     /// Read operation.
     Read,
+    /// Observe the active namespace registration.
+    Observe,
     /// Replace operation.
     Replace,
     /// Set individual top-level fields.
@@ -23,10 +25,11 @@ pub enum Operation {
 }
 impl Operation {
     /// All operation identities owned by this protocol.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::List,
         Self::Describe,
         Self::Read,
+        Self::Observe,
         Self::Replace,
         Self::SetFields,
         Self::Clear,
@@ -40,6 +43,7 @@ impl Operation {
             Self::List => ("list", OperationEffect::Read),
             Self::Describe => ("describe", OperationEffect::Read),
             Self::Read => ("read", OperationEffect::Read),
+            Self::Observe => ("observe", OperationEffect::Read),
             Self::Replace => ("replace", OperationEffect::Mutation),
             Self::SetFields => ("set_fields", OperationEffect::Mutation),
             Self::Clear => ("clear", OperationEffect::Mutation),
@@ -47,7 +51,11 @@ impl Operation {
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
             id: OperationId::new("settings", name, 1).expect("constant operation"),
-            class: OperationClass::Data,
+            class: if matches!(self, Self::Observe) {
+                OperationClass::Subscription
+            } else {
+                OperationClass::Data
+            },
             effect,
             access: rsi_api_protocol::OperationAccess::Authenticated,
             encoding: RequestEncoding::Json,
@@ -108,29 +116,33 @@ pub(crate) enum Failure {
 pub(crate) fn result<T>(
     result: rsi_settings_protocol::Result<T>,
 ) -> rsi_api_protocol::Result<std::result::Result<T, Failure>> {
-    Ok(match result {
-        Ok(snapshot) => Ok(snapshot),
-        Err(error) => Err(match error {
-            SettingsError::Api(error) => return Err(error),
-            SettingsError::Unsupported(_) => Failure::Unsupported,
-            SettingsError::UnknownNamespace(_) => Failure::UnknownNamespace,
-            SettingsError::InvalidInput(_) => Failure::InvalidInput,
-            SettingsError::StaleRegistration(_) => Failure::StaleRegistration,
-            SettingsError::Conflict { expected, actual } => Failure::Conflict { expected, actual },
-            SettingsError::ConcurrentDocumentChange => Failure::ConcurrentDocumentChange,
-            SettingsError::ReadOnly => Failure::ReadOnly,
-            SettingsError::Corrupt(_) => Failure::Corrupt,
-            SettingsError::RecoveryRequired(_) => Failure::RecoveryRequired,
-            SettingsError::OutcomeUnknown(_) => return Err(ApiError::OutcomeUnknown),
-            SettingsError::Io(_) => {
-                return Err(ApiError::Unavailable);
-            }
-            SettingsError::DuplicateNamespace(_) => {
-                return Err(ApiError::Backend(
-                    "settings provider or commit task failed".into(),
-                ));
-            }
-        }),
+    match result {
+        Ok(snapshot) => Ok(Ok(snapshot)),
+        Err(error) => failure(error).map(Err),
+    }
+}
+
+pub(crate) fn failure(error: SettingsError) -> rsi_api_protocol::Result<Failure> {
+    Ok(match error {
+        SettingsError::Api(error) => return Err(error),
+        SettingsError::Unsupported(_) => Failure::Unsupported,
+        SettingsError::UnknownNamespace(_) => Failure::UnknownNamespace,
+        SettingsError::InvalidInput(_) => Failure::InvalidInput,
+        SettingsError::StaleRegistration(_) => Failure::StaleRegistration,
+        SettingsError::Conflict { expected, actual } => Failure::Conflict { expected, actual },
+        SettingsError::ConcurrentDocumentChange => Failure::ConcurrentDocumentChange,
+        SettingsError::ReadOnly => Failure::ReadOnly,
+        SettingsError::Corrupt(_) => Failure::Corrupt,
+        SettingsError::RecoveryRequired(_) => Failure::RecoveryRequired,
+        SettingsError::OutcomeUnknown(_) => return Err(ApiError::OutcomeUnknown),
+        SettingsError::Io(_) => {
+            return Err(ApiError::Unavailable);
+        }
+        SettingsError::DuplicateNamespace(_) => {
+            return Err(ApiError::Backend(
+                "settings provider or commit task failed".into(),
+            ));
+        }
     })
 }
 impl Failure {

@@ -749,6 +749,12 @@ mod tests {
     }
     #[async_trait::async_trait]
     impl SettingsAccess for Settings {
+        async fn observe(
+            &self,
+            _: &str,
+        ) -> rsi_settings_protocol::Result<rsi_settings_protocol::SettingsObservation> {
+            unreachable!()
+        }
         async fn set_fields(
             &self,
             _: &str,

@@ -304,6 +304,18 @@ impl SettingsAccess for Service {
         let scope = self.resolve_scope(namespace, Some(expected))?;
         scope.replace(expected.revision, value).await
     }
+    async fn observe(&self, namespace: &str) -> Result<rsi_settings_protocol::SettingsObservation> {
+        let scope = self.resolve_scope(namespace, None)?;
+        reconcile_pending(&self.state, self.provider.as_ref(), namespace).await?;
+        Ok(Box::pin(futures_util::stream::try_unfold(
+            (scope, None),
+            |(scope, after)| async move {
+                let snapshot = scope.when_changed(after, NamespaceState::snapshot).await?;
+                let revision = snapshot.revision;
+                Ok(Some((snapshot, (scope, Some(revision)))))
+            },
+        )))
+    }
     async fn clear(&self, namespace: &str, expected: &SettingsVersion) -> Result<SettingsSnapshot> {
         let scope = self.resolve_scope(namespace, Some(expected))?;
         scope.clear(expected.revision).await
@@ -604,9 +616,12 @@ fn check_namespace_vacant(state: &ServiceInner, namespace: &str, migrating: bool
     }
 }
 
-#[async_trait]
-impl SettingsScope for Scope {
-    async fn wait_for_revision(&self, after: Option<u64>) -> Result<u64> {
+impl Scope {
+    async fn when_changed<T>(
+        &self,
+        after: Option<u64>,
+        project: impl Fn(&NamespaceState) -> T,
+    ) -> Result<T> {
         loop {
             let mut receiver = {
                 let state = self
@@ -619,7 +634,7 @@ impl SettingsScope for Scope {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let entry = active_entry_mut(&mut inner, &self.namespace, self.registration)?;
                 if after != Some(entry.revision) {
-                    return Ok(entry.revision);
+                    return Ok(project(entry));
                 }
                 entry
                     .changes
@@ -629,6 +644,13 @@ impl SettingsScope for Scope {
             // Removal closes the channel. Rechecking the scope also covers retirement and recovery.
             let _ = receiver.changed().await;
         }
+    }
+}
+
+#[async_trait]
+impl SettingsScope for Scope {
+    async fn wait_for_revision(&self, after: Option<u64>) -> Result<u64> {
+        self.when_changed(after, |entry| entry.revision).await
     }
 
     fn get(&self) -> Result<SettingsSnapshot> {

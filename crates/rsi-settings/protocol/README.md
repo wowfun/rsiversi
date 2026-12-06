@@ -32,12 +32,16 @@ admission; provider and registry suites cover the stateful uses of those pure
 validators.
 
 `SettingsAccess` is the asynchronous namespace projection for clients. It exposes
-list, describe, read, replace and clear for registered namespaces, with no registration
+list, describe, read, observe, replace, set-fields and clear for registered namespaces, with no registration
 or raw-document access. A snapshot includes an opaque registration identity and
 a revision. Remote writes compare both: the identity changes on re-registration
 and service restart, so revision zero from an old owner cannot authorize a write
 to a new owner. Native `SettingsScope` already carries that identity implicitly;
 its revision-only methods retain their generation fence.
+An observation yields the current resolved snapshot followed by changes to that
+registration. A slow observer may skip intermediate revisions. Retirement or a
+failed publication requiring recovery ends the observation. Opening a fresh
+observation binds the currently registered namespace.
 The registered scope can inspect its own stored section or one top-level field
 at a specific version. This lets its owner distinguish an explicit override
 from an inherited value and preserve other user fields during an edit.

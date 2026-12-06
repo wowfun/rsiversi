@@ -1,6 +1,7 @@
 use crate::wire::{Clear, Failure, List, Operation, Read, Replace, SetFields};
 use async_trait::async_trait;
-use rsi_api_protocol::{ApiClient, ApiClientContract, ApiError, call_json};
+use futures_util::TryStreamExt;
+use rsi_api_protocol::{ApiClient, ApiClientContract, ApiError, ApiOutput, call_json};
 use rsi_meta::{ActivationPlan, ConfigValue, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{
     Result, SettingsAccess, SettingsAccessContract, SettingsDescription, SettingsError,
@@ -101,6 +102,43 @@ impl SettingsAccess for SettingsClient {
             },
         )
         .await
+    }
+    async fn observe(&self, namespace: &str) -> Result<rsi_settings_protocol::SettingsObservation> {
+        validate_namespace(namespace)?;
+        let spec = Operation::Observe.spec();
+        let input = self
+            .api
+            .input_budget(spec.class)
+            .encode(
+                &Read {
+                    namespace: namespace.into(),
+                },
+                spec.maximum_request_bytes,
+            )
+            .map_err(SettingsError::Api)?;
+        let namespace = namespace.to_owned();
+        let failure = move |error| match error {
+            ApiError::Domain(bytes) => match serde_json::from_slice::<Failure>(bytes.as_bytes()) {
+                Ok(reason) => reason.into_error(&namespace, None),
+                Err(_) => SettingsError::Api(ApiError::Invalid("invalid Settings failure".into())),
+            },
+            error => SettingsError::Api(error),
+        };
+        let ApiOutput::Stream(items) = self.api.call(&spec, input).await.map_err(&failure)? else {
+            return Err(SettingsError::Api(ApiError::CallShapeMismatch));
+        };
+        let snapshots = items.map_err(failure).and_then(|item| async move {
+            let malformed =
+                || SettingsError::Api(ApiError::Invalid("invalid Settings snapshot".into()));
+            if item.binary.is_some() {
+                return Err(malformed());
+            }
+            let snapshot: SettingsSnapshot =
+                serde_json::from_slice(item.json.as_bytes()).map_err(|_| malformed())?;
+            validate_section(&snapshot.value).map_err(|_| malformed())?;
+            Ok(snapshot)
+        });
+        Ok(Box::pin(snapshots))
     }
     async fn replace(
         &self,

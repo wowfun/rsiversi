@@ -1,7 +1,11 @@
 use crate::SettingsMutation;
 use crate::wire::{Clear, List, Operation, Read, Replace, SetFields, result};
 use async_trait::async_trait;
-use rsi_api_protocol::{ApiRegistrar, ApiRegistrarContract, ApiRegistration, json_handler};
+use futures_util::StreamExt;
+use rsi_api_protocol::{
+    ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistrarContract,
+    ApiRegistration, ApiResponseCapacity, RetainedBytes, json_handler,
+};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{SettingsAccess, SettingsAccessContract};
 use std::sync::Arc;
@@ -43,6 +47,9 @@ impl SettingsApi {
                 async move { result(service.read(&input.namespace).await) }
             }),
         )?);
+        let service = settings.clone();
+        registrations
+            .push(registrar.register(Operation::Observe.spec(), Arc::new(Observe(service)))?);
         let service = settings.clone();
         let replace_policy = policy.clone();
         registrations.push(registrar.register(
@@ -108,6 +115,43 @@ impl SettingsApi {
     pub async fn close(self) {
         futures_util::future::join_all(self.registrations.into_iter().map(ApiRegistration::close))
             .await;
+    }
+}
+
+#[derive(Debug)]
+struct Observe(Arc<dyn SettingsAccess>);
+
+#[async_trait]
+impl ApiHandler for Observe {
+    async fn invoke(
+        &self,
+        _: ApiContext,
+        input: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> rsi_api_protocol::Result<ApiOutput> {
+        let ApiResponseCapacity::Subscription { budget, maximum } = output else {
+            return Err(ApiError::CallShapeMismatch);
+        };
+        let request: Read = serde_json::from_slice(input.as_bytes())
+            .map_err(|_| ApiError::Invalid("invalid Settings observation".into()))?;
+        let encode_error = |error| {
+            crate::wire::failure(error)
+                .and_then(|reason| budget.encode(&reason, maximum))
+                .map_or_else(|error| error, ApiError::Domain)
+        };
+        let source = self
+            .0
+            .observe(&request.namespace)
+            .await
+            .map_err(encode_error)?;
+        let items = source.map(move |snapshot| {
+            let json = match crate::wire::result(snapshot)? {
+                Ok(snapshot) => budget.encode(&snapshot, maximum)?,
+                Err(reason) => return Err(ApiError::Domain(budget.encode(&reason, maximum)?)),
+            };
+            Ok(ApiMessage { json, binary: None })
+        });
+        Ok(ApiOutput::Stream(Box::pin(items)))
     }
 }
 

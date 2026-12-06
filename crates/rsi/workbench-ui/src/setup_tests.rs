@@ -88,6 +88,12 @@ impl DefaultSettings {
 }
 #[async_trait::async_trait]
 impl SettingsAccess for DefaultSettings {
+    async fn observe(
+        &self,
+        _: &str,
+    ) -> rsi_settings_protocol::Result<rsi_settings_protocol::SettingsObservation> {
+        unreachable!()
+    }
     async fn list(&self, _: Option<&str>, _: usize) -> rsi_settings_protocol::Result<SettingsPage> {
         unreachable!()
     }
@@ -334,6 +340,12 @@ async fn confirmed_composer_selections_queue_in_order_and_keep_other_settings() 
 struct NoSettings(AtomicUsize);
 #[async_trait::async_trait]
 impl SettingsAccess for NoSettings {
+    async fn observe(
+        &self,
+        _: &str,
+    ) -> rsi_settings_protocol::Result<rsi_settings_protocol::SettingsObservation> {
+        unreachable!()
+    }
     async fn set_fields(
         &self,
         _: &str,

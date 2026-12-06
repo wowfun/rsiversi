@@ -233,6 +233,9 @@ impl SettingsSnapshot {
     }
 }
 
+/// Current and subsequent snapshots for one registration, up to its retirement.
+pub type SettingsObservation = futures_util::stream::BoxStream<'static, Result<SettingsSnapshot>>;
+
 /// Asynchronous client access to registered namespaces without registration authority.
 #[async_trait]
 pub trait SettingsAccess: fmt::Debug + Send + Sync + 'static {
@@ -242,6 +245,8 @@ pub trait SettingsAccess: fmt::Debug + Send + Sync + 'static {
     async fn describe(&self, namespace: &str) -> Result<SettingsDescription>;
     /// Reads one currently registered namespace projection.
     async fn read(&self, namespace: &str) -> Result<SettingsSnapshot>;
+    /// Observes the current snapshot and subsequent changes to this registration.
+    async fn observe(&self, namespace: &str) -> Result<SettingsObservation>;
     /// Replaces that namespace under registration and revision CAS.
     async fn replace(
         &self,
