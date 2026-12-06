@@ -1137,7 +1137,8 @@ async fn late_child_failure_is_observed_and_its_diagnostic_is_bounded() {
     assert!(status.diagnostic().unwrap().len() <= 8);
     assert_eq!(status.observed()[0].state(), &ProfileInstanceState::Failed);
     assert_eq!(control.status().health(), ProfileHealth::Degraded);
-    assert_eq!(control.status().diagnostic(), status.diagnostic());
+    assert_eq!(control.status(), status);
+    assert!(!changes.has_changed().unwrap());
     let _ = runtime.shutdown().await;
 }
 

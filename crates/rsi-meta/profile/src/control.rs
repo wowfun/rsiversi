@@ -952,8 +952,8 @@ impl Controller {
     }
 
     fn status(&self) -> ProfileStatus {
-        self.refresh_observed();
-        self.status_tx.borrow().clone()
+        self.refresh_observed()
+            .unwrap_or_else(|| self.status_tx.borrow().clone())
     }
 
     fn snapshot(&self) -> ProfileSnapshot {
@@ -1575,15 +1575,13 @@ impl Controller {
         false
     }
 
-    fn refresh_observed(&self) {
+    fn refresh_observed(&self) -> Option<ProfileStatus> {
         let mut state = self.state.lock().expect("Profile state poisoned");
-        let Some(state) = state.as_mut() else {
-            return;
-        };
+        let state = state.as_mut()?;
         if state.health == ProfileHealth::Converging {
-            return;
+            return None;
         }
-        self.publish_locked_state(state);
+        Some(self.publish_locked_state(state))
     }
 
     fn publish_locked_state(&self, state: &mut ControllerState) -> ProfileStatus {
@@ -1759,7 +1757,7 @@ impl Controller {
                 .into_iter()
                 .map(|handle| handle.subscribe())
                 .collect::<Vec<_>>();
-            self.refresh_observed();
+            let _ = self.refresh_observed();
             let mut subscriptions = receivers
                 .into_iter()
                 .map(next_child_change)
@@ -1777,7 +1775,7 @@ impl Controller {
                             while let Some(Some(change)) = subscriptions.next().now_or_never() {
                                 ready.push(change);
                             }
-                            self.refresh_observed();
+                            let _ = self.refresh_observed();
                             for (receiver, open) in ready {
                                 if open { subscriptions.push(next_child_change(receiver)); }
                             }

@@ -9,6 +9,10 @@ Frozen source fingerprinting encodes the environment, fragments and launch
 patches without evaluating expressions or resolving patch targets. Compilation
 of the complete selected program owns those semantic checks.
 
+Reading live status returns the snapshot produced by that observation. During
+convergence it returns the last published status. Reading unchanged observations
+retains their revision and leaves subscribers asleep.
+
 Child lifecycle observation drains the currently ready subscription batch before
 publishing one aggregate snapshot. It rearms each child once after publication and
 yields between batches, with stop and membership changes taking precedence.
