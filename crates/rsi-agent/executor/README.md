@@ -416,7 +416,10 @@ writer coalesces the latest request per Session while preserving FIFO across
 Sessions, incrementally rebuilds from the last
 valid cache, encodes queued-turn state, and performs the optional Store write
 outside the turn-critical path. A request that restores a cache already at the
-durable end finishes without encoding or writing it again. Cache read, validation, rebuild, and write
+durable end finishes without encoding or writing it again. If a later Turn has
+already started a model request, the default builder defers the optional cache
+until the model settles. This ordinary overlap produces no failure diagnostic.
+Cache read, validation, rebuild, and write
 failures fall back to canonical Fact replay. Restore also falls back when the
 checkpoint reaches the claimed turn's acceptance sequence, preserving the
 Kernel's filtered claim horizon. The scheduler retains at most 256 pending

@@ -670,8 +670,12 @@ impl TurnExecution for FullBeforePublish {
 }
 
 pub(super) fn claim() -> (TurnClaim, SessionFact) {
+    claim_turn("turn-terminal-retry")
+}
+
+fn claim_turn(id: &str) -> (TurnClaim, SessionFact) {
     let session_id = SessionId::new("session-terminal-retry").unwrap();
-    let turn_id = TurnId::new("turn-terminal-retry").unwrap();
+    let turn_id = TurnId::new(id).unwrap();
     let header = SessionHeader::new_local(
         session_id.clone(),
         1,
@@ -1837,6 +1841,41 @@ async fn checkpoint_writer_preserves_failure_phase_and_declines() {
             "fault {fault}"
         );
         assert!(fixture.writes.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn checkpoint_writer_skips_an_unsettled_model_in_the_following_turn() {
+    let (prior, _) = claim_turn("prior-turn");
+    let (next, model_facts) = completed_model_with_tool_call();
+    let request = CheckpointRequest::new(
+        prior.clone(),
+        ContextLimits::default(),
+        context_pin(),
+        rsi_agent_context::ContextBudget::default(),
+    );
+    let mut facts = completed_turn_facts(prior.turn_id().clone(), "prior task");
+    facts.push(Arc::new(
+        SessionFact::new(4, 4, model_facts[0].body().clone()).unwrap(),
+    ));
+    facts.push(Arc::new(entered_input_fact(next.turn_id().clone(), 5, 4)));
+    for fact in &model_facts[1..] {
+        let seq = fact.seq() + 4;
+        facts.push(Arc::new(
+            SessionFact::new(seq, seq, fact.body().clone()).unwrap(),
+        ));
+    }
+
+    for (tail, expected_writes) in [(7, 0), (8, 1)] {
+        let fixture = Arc::new(CheckpointFixture {
+            facts: facts[..tail].to_vec(),
+            fork_facts: vec![],
+            writes: Mutex::new(vec![]),
+            fault: 0,
+        });
+        let turns: Arc<dyn TurnExecution> = fixture.clone();
+        checkpoint::save_checkpoint(&turns, &request).await.unwrap();
+        assert_eq!(fixture.writes.lock().unwrap().len(), expected_writes);
     }
 }
 

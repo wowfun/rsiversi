@@ -1372,7 +1372,10 @@ fn checkpoint_rejects_active_assembler_corruption_and_identity_mismatch() {
             },
         ]))
         .unwrap();
-    assert!(active.checkpoint_bytes().is_err());
+    assert!(matches!(
+        active.checkpoint_bytes(),
+        Err(ContextError::CheckpointPendingModel)
+    ));
 
     let turn = TurnId::new("turn-complete").unwrap();
     let mut complete = ContextFold::with_limits(
@@ -1491,7 +1494,10 @@ fn checkpoint_rejects_a_claim_filtered_sequence_hole() {
     )
     .unwrap();
     fold.apply_page(&visible, 3).unwrap();
-    assert!(fold.checkpoint_bytes().is_err());
+    assert!(matches!(
+        fold.checkpoint_bytes(),
+        Err(ContextError::Invalid(_))
+    ));
 }
 
 #[test]

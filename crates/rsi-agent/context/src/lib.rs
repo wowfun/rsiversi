@@ -609,10 +609,13 @@ impl ContextFold {
     pub fn checkpoint_bytes(&self) -> Result<rsi_api_protocol::RetainedBytes> {
         self.ensure_usable()?;
         let retention_limits = self.retention_limits;
-        if self.through_seq == 0 || !self.checkpointable_prefix || !self.pending_models.is_empty() {
+        if self.through_seq == 0 || !self.checkpointable_prefix {
             return Err(ContextError::Invalid(
-                "checkpoint requires a nonempty exact prefix without a pending model intent".into(),
+                "checkpoint requires a nonempty exact prefix".into(),
             ));
+        }
+        if !self.pending_models.is_empty() {
+            return Err(ContextError::CheckpointPendingModel);
         }
         let header_fingerprint = self
             .header
@@ -1737,6 +1740,9 @@ fn encoded_message_bytes(message: &Message) -> Result<usize> {
 /// Closed context projection failure taxonomy.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum ContextError {
+    /// The exact prefix includes a model intent awaiting settlement.
+    #[error("checkpoint deferred until the pending model settles")]
+    CheckpointPendingModel,
     /// Shared retained and temporary Context credit is unavailable.
     #[error("shared Agent context capacity is exhausted")]
     Capacity,

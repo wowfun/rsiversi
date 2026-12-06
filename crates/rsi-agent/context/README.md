@@ -364,8 +364,10 @@ current cursor intact and permits rebuilding from canonical Facts.
 
 The default provider encodes an exact Fact prefix as a versioned JSON projection.
 It measures the borrowed projection to reserve its encoded size, then serializes
-directly into that allocation. A claim-filtered sequence hole or pending
-model intent prevents checkpointing. The projection retains entered nonterminal
+directly into that allocation. A claim-filtered sequence hole is invalid for a
+checkpoint. An otherwise eligible prefix with an unsettled model intent
+reports `CheckpointPendingModel` so optional writers can defer it until
+settlement. The projection retains entered nonterminal
 turns and their lifecycle state. Restore checks the schema, header, limits and
 semantic positions, then reconstructs message accounting. The Store separately
 records the Fact-prefix identity used by the executor. A well-formed edit to

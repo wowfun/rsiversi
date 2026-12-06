@@ -353,7 +353,8 @@ fn compaction_failure(error: &rsi_agent_context::ContextError) -> DriveFailure {
     let code = match error {
         rsi_agent_context::ContextError::Capacity => "context.capacity",
         rsi_agent_context::ContextError::TooLarge => "context.limit",
-        rsi_agent_context::ContextError::Invalid(_) => "context.compaction_failed",
+        rsi_agent_context::ContextError::Invalid(_)
+        | rsi_agent_context::ContextError::CheckpointPendingModel => "context.compaction_failed",
     };
     failed(code, error.to_string())
 }
