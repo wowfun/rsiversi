@@ -99,8 +99,7 @@ impl<T: Serialize + Send + Sync + 'static> Table<T> {
         let operation = Operation::Update(
             self.address.with_key(key)?,
             Box::new(move |current: &Record| {
-                let current = current.get::<T>()?;
-                PendingRecord::new(transform(current.as_ref())?)
+                PendingRecord::new(transform(current.declared_value())?)
             }),
         );
         self.domain
@@ -138,14 +137,14 @@ impl<T> Clone for TableSnapshot<T> {
 }
 
 impl<T: Send + Sync + 'static> TableSnapshot<T> {
-    /// Iterates the stable table without cloning the record map or its values.
+    /// Borrows keys and values from this stable table.
     ///
     /// # Panics
     /// Panics if an internal record does not match its declared table codec.
-    pub fn entries(&self) -> impl Iterator<Item = (&str, Arc<T>)> {
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &T)> {
         self.records
             .iter()
-            .map(|(key, record)| (key.as_str(), record.get().expect("declared table codec")))
+            .map(|(key, record)| (key.as_str(), record.declared_value()))
     }
     /// Stable key iteration without constructing typed value handles.
     pub fn keys(&self) -> impl Iterator<Item = &str> {

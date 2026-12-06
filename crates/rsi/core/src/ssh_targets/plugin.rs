@@ -69,7 +69,7 @@ impl PluginFactory for Factory {
             if key != record.candidate.target.as_str() {
                 return Err(unavailable());
             }
-            records.insert(record.candidate.target.clone(), (*record).clone());
+            records.insert(record.candidate.target.clone(), record.clone());
         }
         let description = plan.local::<rsi_api_protocol::ConnectionDescriptionContract>()?;
         let owner = Arc::new(Manager {

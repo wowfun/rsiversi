@@ -15,7 +15,8 @@ Reads perform no I/O and check retained generation health. Global set returns
 the shared committed value so a consumer can publish its accompanying cache
 without copying the business document. Retaining a table snapshot across writes
 requires copying that table's key map on its next mutation; values remain shared.
-Release old snapshots when their stable view is no longer needed.
+Table iteration borrows keys and values from that stable snapshot. An individual
+get shares the record independently of the snapshot's lifetime.
 Domain record/byte admission precedes
 business deserialization; rejected oversized records never invoke their codec.
 

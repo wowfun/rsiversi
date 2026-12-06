@@ -59,7 +59,7 @@ fn rows(domain: &Domain) -> BTreeMap<String, Value> {
         .snapshot()
         .unwrap()
         .entries()
-        .map(|(key, value)| (key.to_owned(), value.as_ref().clone()))
+        .map(|(key, value)| (key.to_owned(), value.clone()))
         .collect()
 }
 

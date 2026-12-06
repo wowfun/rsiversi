@@ -42,6 +42,9 @@ impl PendingRecord {
 }
 
 impl Record {
+    pub(crate) fn declared_value<T: Send + Sync + 'static>(&self) -> &T {
+        self.value.downcast_ref().expect("declared table codec")
+    }
     /// Shares the immutable typed value after checking its declaration's type.
     pub fn get<T: Send + Sync + 'static>(&self) -> Result<Arc<T>> {
         Arc::clone(&self.value).downcast().map_err(|_| {

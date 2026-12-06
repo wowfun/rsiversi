@@ -61,12 +61,12 @@ pub(super) fn load_document(domain: &Domain) -> Result<Document> {
     for (key, value) in records.entries() {
         let key = SessionId::new(key)
             .map_err(|_| ApiError::Invalid("invalid metadata identity".into()))?;
-        document.records.insert(key, (*value).clone());
+        document.records.insert(key, value.clone());
     }
     for (key, value) in orders.entries() {
         let key = WorkspaceId::parse(key)
             .map_err(|_| ApiError::Invalid("invalid account identity".into()))?;
-        document.workspace_orders.insert(key, (*value).clone());
+        document.workspace_orders.insert(key, value.clone());
     }
     document.validate()?;
     Ok(document)
