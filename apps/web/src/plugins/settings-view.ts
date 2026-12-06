@@ -1056,17 +1056,16 @@ export function createSettingsDialogController(
       headingText.data = t("settings.title");
       closeText.data = t("settings.close");
     }
-    if (sections !== navSections || navLocale !== locale || navSelected !== activeTab) {
+    if (sections !== navSections || navLocale !== locale) {
       tabsBarEl.replaceChildren();
       const appendTab = (id: Tab, title: string) => {
         const tabBtn = doc.createElement("button");
         tabBtn.type = "button";
         tabBtn.setAttribute("role", "tab");
-        tabBtn.setAttribute("aria-selected", String(activeTab === id));
+        tabBtn.setAttribute("aria-selected", "false");
         tabBtn.setAttribute("aria-controls", panelEl.id);
-        tabBtn.tabIndex = activeTab === id ? 0 : -1;
+        tabBtn.tabIndex = -1;
         tabBtn.id = "rsi-settings-tab-" + tabsBarEl.childElementCount;
-        if (activeTab === id) panelEl.setAttribute("aria-labelledby", tabBtn.id);
         tabBtn.dataset.settingsTab = typeof id === "string" ? id : id.id;
         if (typeof id === "string") tabBtn.append(icon(doc, id === "general" ? "settings" : "models"));
         tabBtn.append(title);
@@ -1084,6 +1083,19 @@ export function createSettingsDialogController(
       for (const section of sections) appendTab(section, section.title ?? section.id);
       navSections = sections;
       navLocale = locale;
+      navSelected = undefined;
+    }
+    if (navSelected !== activeTab) {
+      const previous = tabsBarEl.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+      if (previous) {
+        previous.tabIndex = -1;
+        previous.setAttribute("aria-selected", "false");
+      }
+      const index = activeTab === "general" ? 0 : activeTab === "models" ? 1 : 2 + sections.indexOf(activeTab);
+      const selected = tabsBarEl.children[index] as HTMLButtonElement;
+      selected.tabIndex = 0;
+      selected.setAttribute("aria-selected", "true");
+      panelEl.setAttribute("aria-labelledby", selected.id);
       navSelected = activeTab;
     }
 

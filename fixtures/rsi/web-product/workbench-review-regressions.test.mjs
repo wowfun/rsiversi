@@ -2402,8 +2402,16 @@ async function checkSettingsSections(page, name) {
     key:'End', isComposing:true, cancelable:true, bubbles:true,
   }))));
   assert.equal(await general.getAttribute('aria-selected'), 'true');
+  const originalTabs = await dialog.getByRole('tablist').evaluateHandle(list => Array.from(list.children));
   await general.press('End');
   assert.equal(await tab.getAttribute('aria-selected'), 'true');
+  assert.deepEqual(await tab.evaluate((selected, tabs) => ({
+    retained: tabs.filter((el, i) => el === selected.parentElement.children[i]).length,
+    total: tabs.length,
+    focused: document.activeElement === selected,
+    panelLabel: document.getElementById(selected.getAttribute('aria-controls')).getAttribute('aria-labelledby') === selected.id,
+  }), originalTabs), {retained:3, total:3, focused:true, panelLabel:true});
+  await originalTabs.dispose();
   assert(await tab.evaluate(el => document.activeElement === el));
   const input = dialog.getByRole('textbox', {name, exact:true});
   await input.fill('Local draft');

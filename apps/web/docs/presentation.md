@@ -443,7 +443,8 @@ A section owns its visible panel and receives a close action for that mount.
 Background updates and changes to other sections preserve its form and focus.
 Replacing the selected registration opens its replacement. Removing it returns
 to General. Closing Settings releases the panel and returns focus to
-the opener. Arrow keys, Home and End navigate the tab list.
+the opener. Arrow keys, Home and End navigate the tab list. Selecting a
+section keeps the tab buttons mounted and moves keyboard focus with selection.
 Plugins opens a main-panel workspace from the sidebar or rail. Its Installed
 view pages through Host inventory. Workspace shows the selected workspace's
 plugin declarations and approval controls. Host profile loads the editable
