@@ -456,6 +456,8 @@ Replacing the selected registration opens its replacement. Removing it returns
 to General. Closing Settings releases the panel and returns focus to
 the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
+On phones the settings navigation scrolls horizontally. Tabs and actions
+keep separate hit targets with at least four CSS pixels between them.
 The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the Installed page. Arrow keys stay within the settings
 tabs. Plugins also opens a main-panel workspace from the sidebar or rail. Its Installed

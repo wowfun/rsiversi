@@ -2385,8 +2385,11 @@ async function checkSettingsSections(page, name) {
   }), [1, 1, null, false]);
   await originalAction.dispose();
   const viewport = page.viewportSize();
-  for (const [width, rows] of [[390, 3], [640, 1]]) {
+  for (const [width, rows] of [[320, 3], [390, 3], [640, 1]]) {
     await page.setViewportSize({width, height:viewport.height});
+    const gaps = await dialog.locator('.rsi-settings-navigation button').evaluateAll(buttons =>
+      buttons.slice(1).map((button, i) => button.getBoundingClientRect().left - buttons[i].getBoundingClientRect().right));
+    assert(gaps.length >= 2 && gaps.every(gap => gap >= 4), `settings target gaps at ${width}px: ${gaps}`);
     const positions = await dialog.locator('.rsi-theme-choices label').evaluateAll(labels =>
       labels.map(el => el.getBoundingClientRect().top));
     assert.equal(positions.length, 3);

@@ -1522,9 +1522,13 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-modal > h2 { padding: 22px 0 0 16px; }
   .rsi-modal-header { padding: 14px 8px 0; }
   .rsi-settings-navigation { flex-direction: row; padding: 12px 16px 14px; }
-  .rsi-settings-navigation > :not([hidden]) { flex: auto; }
+  .rsi-settings-navigation > :not([hidden]), .rsi-settings-navigation [data-slot] > span { flex: 1 0 auto; }
   .rsi-settings-navigation button { flex: 1 0 auto; min-width: 108px; justify-content: center; }
   .rsi-settings-panel { padding: 0 16px 24px; }
+}
+@media (max-width: 767px) and (pointer: coarse) {
+  .rsi-modal-header { padding-block-start: 12px; }
+  .rsi-settings-navigation { padding-block: 4px 10px; }
 }
 @media (pointer: coarse) {
   .rsi-settings-navigation button { min-height: 44px; }
