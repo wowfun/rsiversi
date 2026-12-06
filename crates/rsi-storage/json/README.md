@@ -78,4 +78,6 @@ Directory creation syncs ancestor entries, including interrupted earlier creates
 Each atomic file writer owns parent creation and its ancestor sync; callers check
 layout identities without repeating directory publication. Quarantine still syncs
 both the source and destination directories after a move.
-Reopening validated files syncs their parents before admitting recovered state.
+The first validated single-file document in a backend generation syncs the
+shared root before recovery. That flush covers every existing entry in the
+root. Per-record recovery syncs each affected directory.

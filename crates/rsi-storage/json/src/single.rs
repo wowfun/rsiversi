@@ -8,6 +8,7 @@ use serde::{
     ser::SerializeSeq,
 };
 use serde_json::value::RawValue;
+use std::sync::atomic::Ordering;
 
 #[derive(Serialize)]
 pub(super) struct Document<'a> {
@@ -77,7 +78,7 @@ pub(super) fn load(
 ) -> Result<(UnitSnapshot, UnitState), StorageError> {
     let mut snapshot = UnitSnapshot::default();
     let mut size = DomainRecordAccounting::default();
-    if let Some(bytes) = read_optional(path, owner.backend.config.maximum_document_bytes)? {
+    if let Some(bytes) = read_optional(path, owner.backend.root.maximum_document_bytes)? {
         let input: Input<'_> = serde_json::from_slice(&bytes).map_err(corrupt)?;
         if input.format != JSON_STORAGE_FORMAT {
             return Err(corrupt("unsupported JSON storage format"));
@@ -101,7 +102,13 @@ pub(super) fn load(
                 return Err(corrupt("duplicate stored address"));
             }
         }
-        sync_parent_directory(path.parent().expect("unit path has backend root"))?;
+        // Opens and writes share the backend operation slot.
+        let root = &owner.backend.root;
+        if !root.single_documents_recovered.load(Ordering::Relaxed) {
+            sync_parent_directory(&root.path)?;
+            root.single_documents_recovered
+                .store(true, Ordering::Relaxed);
+        }
     }
     let state = UnitState::Single {
         path: path.to_owned(),
@@ -151,7 +158,7 @@ where
     }
     let result = persist(
         path,
-        owner.backend.config.maximum_document_bytes,
+        owner.backend.root.maximum_document_bytes,
         &Document {
             format: JSON_STORAGE_FORMAT,
             unit: owner.descriptor.name(),

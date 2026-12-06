@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -75,32 +75,42 @@ impl JsonStorageConfig {
 }
 #[derive(Clone, Debug)]
 struct JsonBackend {
-    config: Arc<JsonStorageConfig>,
+    root: Arc<JsonRoot>,
     operation: Arc<BackendOperations>,
     units: Arc<UnitNames>,
+}
+#[derive(Debug)]
+struct JsonRoot {
+    path: PathBuf,
+    maximum_document_bytes: usize,
+    single_documents_recovered: AtomicBool,
     #[cfg(windows)]
-    namespace: Arc<std::sync::OnceLock<rsi_files_native_fs::NamespaceLease>>,
+    namespace: std::sync::OnceLock<rsi_files_native_fs::NamespaceLease>,
 }
 impl JsonBackend {
     fn open(config: JsonStorageConfig) -> Result<Self, StorageError> {
         config.validate()?;
         directory_exists(&config.path)?;
         Ok(Self {
-            config: Arc::new(config),
+            root: Arc::new(JsonRoot {
+                path: config.path,
+                maximum_document_bytes: config.maximum_document_bytes,
+                single_documents_recovered: AtomicBool::new(false),
+                #[cfg(windows)]
+                namespace: Default::default(),
+            }),
             operation: Arc::default(),
             units: Arc::default(),
-            #[cfg(windows)]
-            namespace: Arc::default(),
         })
     }
 
     #[cfg(windows)]
     fn pin_root(&self, create: bool) -> Result<(), StorageError> {
-        if self.namespace.get().is_none() {
+        if self.root.namespace.get().is_none() {
             let root = if create {
-                io::publication_directory(&self.config.path)?
+                io::publication_directory(&self.root.path)?
             } else {
-                match rsi_files_native_fs::open_absolute_directory_no_follow(&self.config.path) {
+                match rsi_files_native_fs::open_absolute_directory_no_follow(&self.root.path) {
                     Ok(root) => root,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
                     Err(error) => return Err(io_error(error)),
@@ -108,7 +118,7 @@ impl JsonBackend {
             };
             let pin = root.pin_namespace().map_err(io_error)?;
             // The backend operation slot serializes every opener and publisher.
-            let _ = self.namespace.set(pin);
+            let _ = self.root.namespace.set(pin);
         }
         Ok(())
     }
@@ -138,8 +148,8 @@ impl KvBackend for JsonBackend {
                 #[cfg(windows)]
                 retained.backend.pin_root(false)?;
                 let id = hash(retained.descriptor.name().as_bytes());
-                let single = retained.backend.config.path.join(format!("{id}.json"));
-                let records = retained.backend.config.path.join(id);
+                let single = retained.backend.root.path.join(format!("{id}.json"));
+                let records = retained.backend.root.path.join(id);
                 match retained.descriptor.layout() {
                     Layout::Single => {
                         if directory_exists(&records)? {

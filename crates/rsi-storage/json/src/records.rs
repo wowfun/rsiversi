@@ -145,7 +145,7 @@ fn load_record(
     path: &Path,
     table: Option<&str>,
 ) -> Result<(Address, EncodedValue), RecordError> {
-    let bytes = read_optional(path, owner.backend.config.maximum_document_bytes)?
+    let bytes = read_optional(path, owner.backend.root.maximum_document_bytes)?
         .ok_or_else(|| corrupt("record disappeared during open"))?;
     let input: Input<'_> = serde_json::from_slice(&bytes).map_err(|error| {
         if matches!(
@@ -192,7 +192,7 @@ fn residue(name: &std::ffi::OsStr) -> bool {
     })
 }
 fn materialize(owner: &UnitOwner, root: &Path) -> Result<(), StorageError> {
-    directory_exists(&owner.backend.config.path)?;
+    directory_exists(&owner.backend.root.path)?;
     directory_exists(root)?;
     let identity = root.join("unit.json");
     if !identity.try_exists().map_err(io_error)? {
@@ -239,7 +239,7 @@ pub(super) fn write(
         let path = record_path(root, &change.address);
         atomic_write(
             &path,
-            owner.backend.config.maximum_document_bytes,
+            owner.backend.root.maximum_document_bytes,
             &Output {
                 format: JSON_STORAGE_FORMAT,
                 unit: owner.descriptor.name(),
@@ -270,7 +270,7 @@ pub(super) fn write(
 // full-body copy. Both source and quarantine names are durable before omission.
 #[cfg(any(unix, windows))]
 pub(super) fn backup(owner: &UnitOwner, path: &Path) -> Result<PathBuf, StorageError> {
-    let directory = owner.backend.config.path.join(".quarantine");
+    let directory = owner.backend.root.path.join(".quarantine");
     let handle = io::publication_directory(&directory)?;
     let (name, file) = io::create_temporary_file(&handle, "record")?;
     let backup = directory.join(name);

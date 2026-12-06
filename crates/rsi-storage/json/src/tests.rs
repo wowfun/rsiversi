@@ -72,6 +72,46 @@ fn byte_limit_and_underlying_invalid_input_are_distinct() {
 mod native {
     use super::*;
 
+    #[tokio::test]
+    async fn single_units_reopen_together_across_backend_generations() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(directory.path().join("single-recovery-root"));
+        let unit = |name: &str| {
+            UnitDescriptor::new(
+                name.into(),
+                1,
+                Default::default(),
+                spec(Layout::Single, 1).tables().clone(),
+                true,
+                Layout::Single,
+            )
+            .unwrap()
+        };
+        {
+            let writer = JsonBackend::open(config.clone()).unwrap();
+            for name in ["first", "second"] {
+                let opened = writer.open(unit(name)).await.unwrap();
+                opened
+                    .unit
+                    .write(vec![change("k", Some(json!(name)))])
+                    .await
+                    .unwrap();
+            }
+        }
+        for _ in 0..2 {
+            let reader = JsonBackend::open(config.clone()).unwrap();
+            for name in ["first", "second", "first", "second"] {
+                let opened = reader.open(unit(name)).await.unwrap();
+                assert_eq!(
+                    opened.snapshot.records[&Address::record("rows", "k").unwrap()]
+                        .decode::<String>()
+                        .unwrap(),
+                    name
+                );
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn unix_rejects_documents_writable_by_other_users_without_changing_them() {
@@ -315,7 +355,7 @@ mod native {
         let (_, state) = single::load(
             &owner,
             &backend
-                .config
+                .root
                 .path
                 .join(format!("{}.json", hash(descriptor.name().as_bytes()))),
         )
@@ -515,7 +555,7 @@ mod native {
                 .write(vec![change("missing", None)])
                 .await
                 .unwrap();
-            assert!(!backend.config.path.exists());
+            assert!(!backend.root.path.exists());
             opened
                 .unit
                 .write(vec![change("a", Some(json!(true)))])
@@ -532,10 +572,10 @@ mod native {
             )
             .unwrap();
             let path = if layout == Layout::Single {
-                backend.config.path.join(format!("{}.json", hash(b"unit")))
+                backend.root.path.join(format!("{}.json", hash(b"unit")))
             } else {
                 records::record_path(
-                    &backend.config.path.join(hash(b"unit")),
+                    &backend.root.path.join(hash(b"unit")),
                     &Address::record("rows", "a").unwrap(),
                 )
             };
@@ -592,7 +632,7 @@ mod native {
             .unwrap();
         drop(opened);
         let path = records::record_path(
-            &backend.config.path.join(hash(b"unit")),
+            &backend.root.path.join(hash(b"unit")),
             &Address::record("rows", "bad").unwrap(),
         );
         fs::write(&path, b"{broken").unwrap();
@@ -622,7 +662,7 @@ mod native {
             assert_eq!(fs::read_to_string(&path).unwrap(), bad);
         }
         fs::write(&path, &valid).unwrap();
-        let global = backend.config.path.join(hash(b"unit")).join("global.json");
+        let global = backend.root.path.join(hash(b"unit")).join("global.json");
         fs::rename(&path, &global).unwrap();
         assert!(matches!(
             backend.open(disposable).await,
@@ -630,7 +670,7 @@ mod native {
         ));
         assert_eq!(fs::read_to_string(global).unwrap(), valid);
         assert_eq!(
-            fs::read_dir(backend.config.path.join(".quarantine"))
+            fs::read_dir(backend.root.path.join(".quarantine"))
                 .unwrap()
                 .count(),
             1
@@ -640,7 +680,7 @@ mod native {
     async fn interrupted_empty_materialization_can_be_opened_without_importing_records() {
         let root = tempfile::tempdir().unwrap();
         let backend = JsonBackend::open(config(root.path().join("storage"))).unwrap();
-        let unit_root = backend.config.path.join(hash(b"unit"));
+        let unit_root = backend.root.path.join(hash(b"unit"));
         io::publication_directory(&unit_root).unwrap();
         fs::write(unit_root.join(".unit.json.1.1.tmp"), b"incomplete").unwrap();
         let opened = backend.open(spec(Layout::PerRecord, 1)).await.unwrap();
