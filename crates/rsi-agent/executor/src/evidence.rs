@@ -205,14 +205,7 @@ mod tests {
 
     #[test]
     fn inter_session_eviction_keeps_missing_sections_inline_and_repopulates_them() {
-        let context = rsi_ai_testkit::language_context(
-            "fixture",
-            "fixture",
-            "model",
-            None,
-            Arc::new(rsi_ai_testkit::InMemoryMediaResolver::default()),
-            0,
-        );
+        let context = rsi_ai_testkit::language_context("fixture", "fixture", "model", None, None);
         let request = LanguageRequest::new(vec![
             rsi_ai_protocol::Message::user(vec![MessageContent::Text { text: "x".into() }])
                 .unwrap(),
@@ -279,14 +272,7 @@ mod tests {
 
     #[test]
     fn oversized_optional_evidence_is_omitted_at_capture() {
-        let context = rsi_ai_testkit::language_context(
-            "fixture",
-            "fixture",
-            "model",
-            None,
-            Arc::new(rsi_ai_testkit::InMemoryMediaResolver::default()),
-            0,
-        );
+        let context = rsi_ai_testkit::language_context("fixture", "fixture", "model", None, None);
         let capture = Capture {
             configuration: serde_json::json!({}),
             system: "s".repeat(rsi_agent_session_protocol::MAXIMUM_REQUEST_EVIDENCE_BYTES),

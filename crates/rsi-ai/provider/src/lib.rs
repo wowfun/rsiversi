@@ -58,8 +58,7 @@ pub struct PrepareContext {
     snapshot: PreparedCallSnapshot,
     origin: rsi_ai_protocol::LanguageCallOrigin,
     credential: Option<ResolvedCredential>,
-    media: Arc<dyn MediaResolver>,
-    resolved_media: Arc<MediaResolutions>,
+    media: Option<Arc<MediaResolutions>>,
     files: Option<Arc<dyn FileRead>>,
 }
 
@@ -138,17 +137,26 @@ impl MediaResolutionState {
 }
 
 struct MediaResolutions {
+    reader: Arc<dyn MediaResolver>,
     state: Mutex<MediaResolutionState>,
     admission_units: u32,
     semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl MediaResolutions {
-    fn new(media_admission_bytes: u64) -> Result<Self, ProviderSdkError> {
-        Self::new_with_semaphore(media_admission_bytes, Arc::clone(&MEDIA_RESIDENT_ADMISSION))
+    fn new(
+        reader: Arc<dyn MediaResolver>,
+        media_admission_bytes: u64,
+    ) -> Result<Self, ProviderSdkError> {
+        Self::new_with_semaphore(
+            reader,
+            media_admission_bytes,
+            Arc::clone(&MEDIA_RESIDENT_ADMISSION),
+        )
     }
 
     fn new_with_semaphore(
+        reader: Arc<dyn MediaResolver>,
         media_admission_bytes: u64,
         semaphore: Arc<tokio::sync::Semaphore>,
     ) -> Result<Self, ProviderSdkError> {
@@ -162,17 +170,14 @@ impl MediaResolutions {
             )
         })?;
         Ok(Self {
+            reader,
             state: Mutex::default(),
             admission_units,
             semaphore,
         })
     }
 
-    fn for_descriptor<'a>(
-        &'a self,
-        descriptor: &'a MediaDescriptor,
-        media: &Arc<dyn MediaResolver>,
-    ) -> MediaResolution<'a> {
+    fn for_descriptor<'a>(&'a self, descriptor: &'a MediaDescriptor) -> MediaResolution<'a> {
         let mut state = self
             .state
             .lock()
@@ -188,7 +193,7 @@ impl MediaResolutions {
             None => {
                 let admission = state.admission(&self.semaphore, self.admission_units);
                 let key = descriptor.clone();
-                let media = Arc::clone(media);
+                let media = Arc::clone(&self.reader);
                 let future: AdapterFuture<Result<ValidatedMedia, AiError>> = Box::pin(async move {
                     let permit = admission.clone().await;
                     let bytes = media.read(key.clone(), AbortSignal::new()).await?;
@@ -328,8 +333,7 @@ impl PrepareContext {
     pub fn new(
         snapshot: PreparedCallSnapshot,
         credential: Option<ResolvedCredential>,
-        media: Arc<dyn MediaResolver>,
-        media_admission_bytes: u64,
+        media: Option<(Arc<dyn MediaResolver>, u64)>,
     ) -> Result<Self, ProviderSdkError> {
         snapshot.validate().map_err(|error| {
             ProviderSdkError::new("provider.invalid_prepare_context", error.to_string())
@@ -338,8 +342,9 @@ impl PrepareContext {
             snapshot,
             origin: rsi_ai_protocol::LanguageCallOrigin::default(),
             credential,
-            media,
-            resolved_media: Arc::new(MediaResolutions::new(media_admission_bytes)?),
+            media: media
+                .map(|(reader, bytes)| MediaResolutions::new(reader, bytes).map(Arc::new))
+                .transpose()?,
             files: None,
         })
     }
@@ -383,9 +388,9 @@ impl PrepareContext {
 
     /// Releases successful media bodies after the adapter's final resolution.
     pub fn release_resolved_media(&self) {
+        let Some(media) = &self.media else { return };
         let retired = std::mem::take(
-            &mut *self
-                .resolved_media
+            &mut *media
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -399,7 +404,20 @@ impl PrepareContext {
         descriptor: &MediaDescriptor,
         abort: AbortSignal,
     ) -> Result<bytes::Bytes, AiError> {
-        let resolution = self.resolved_media.for_descriptor(descriptor, &self.media);
+        let Some(media) = &self.media else {
+            return Err(if abort.is_aborted() {
+                media_waiter_cancelled()
+            } else {
+                AiError::new(
+                    ErrorKind::Artifact,
+                    ErrorPhase::Send,
+                    DispatchStatus::NotDispatched,
+                    "no media resolver is configured",
+                )
+                .expect("static media resolver failure is valid")
+            });
+        };
+        let resolution = media.for_descriptor(descriptor);
         let waiter = match resolution {
             MediaResolution::Pending(waiter) => waiter,
             MediaResolution::Ready(bytes) => return Ok(bytes),
@@ -424,7 +442,7 @@ impl fmt::Debug for PrepareContext {
                     .as_ref()
                     .map(|credential| &credential.source),
             )
-            .field("media", &self.media)
+            .field("media", &self.media.as_ref().map(|media| &media.reader))
             .finish_non_exhaustive()
     }
 }
@@ -437,28 +455,6 @@ pub trait MediaResolver: fmt::Debug + Send + Sync {
         descriptor: MediaDescriptor,
         abort: AbortSignal,
     ) -> AdapterFuture<Result<bytes::Bytes, AiError>>;
-}
-
-/// Default resolver used when a router call has no durable Media reader.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MissingMediaResolver;
-
-impl MediaResolver for MissingMediaResolver {
-    fn read(
-        &self,
-        _descriptor: MediaDescriptor,
-        _abort: AbortSignal,
-    ) -> AdapterFuture<Result<bytes::Bytes, AiError>> {
-        Box::pin(async {
-            Err(AiError::new(
-                ErrorKind::Artifact,
-                ErrorPhase::Send,
-                DispatchStatus::NotDispatched,
-                "no media resolver is configured",
-            )
-            .expect("static media resolver failure is valid"))
-        })
-    }
 }
 
 /// Adapter from the durable Base Media read contract to provider-author media resolution.
@@ -1075,20 +1071,21 @@ fn validate_id(field: &str, value: &str) -> Result<(), ProviderSdkError> {
 mod tests {
     use super::*;
 
+    #[derive(Debug, Default)]
+    struct Resolver(std::sync::atomic::AtomicUsize);
+    impl MediaResolver for Resolver {
+        fn read(
+            &self,
+            _: MediaDescriptor,
+            _: AbortSignal,
+        ) -> AdapterFuture<Result<bytes::Bytes, AiError>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(bytes::Bytes::from_static(b"media")) })
+        }
+    }
+
     #[test]
     fn cancelled_last_waiter_keeps_queued_checksum_bytes_admitted() {
-        #[derive(Debug)]
-        struct Resolver(std::sync::atomic::AtomicUsize);
-        impl MediaResolver for Resolver {
-            fn read(
-                &self,
-                _: MediaDescriptor,
-                _: AbortSignal,
-            ) -> AdapterFuture<Result<bytes::Bytes, AiError>> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async { Ok(bytes::Bytes::from_static(b"media")) })
-            }
-        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .max_blocking_threads(1)
@@ -1112,10 +1109,10 @@ mod tests {
             .unwrap();
             let resolver = Arc::new(Resolver(std::sync::atomic::AtomicUsize::new(0)));
             let reader: Arc<dyn MediaResolver> = resolver.clone();
-            let first =
-                Arc::new(MediaResolutions::new_with_semaphore(5, semaphore.clone()).unwrap());
-            let MediaResolution::Pending(waiter) = first.for_descriptor(&descriptor, &reader)
-            else {
+            let first = Arc::new(
+                MediaResolutions::new_with_semaphore(reader.clone(), 5, semaphore.clone()).unwrap(),
+            );
+            let MediaResolution::Pending(waiter) = first.for_descriptor(&descriptor) else {
                 panic!("pending")
             };
             let mut future = Box::pin(waiter.flight.clone());
@@ -1125,10 +1122,10 @@ mod tests {
             drop(waiter);
             drop(first);
 
-            let second =
-                Arc::new(MediaResolutions::new_with_semaphore(5, semaphore.clone()).unwrap());
-            let MediaResolution::Pending(waiter) = second.for_descriptor(&descriptor, &reader)
-            else {
+            let second = Arc::new(
+                MediaResolutions::new_with_semaphore(reader, 5, semaphore.clone()).unwrap(),
+            );
+            let MediaResolution::Pending(waiter) = second.for_descriptor(&descriptor) else {
                 panic!("pending")
             };
             let mut future = Box::pin(waiter.flight.clone());
@@ -1158,11 +1155,13 @@ mod tests {
     async fn media_admission_waits_for_the_complete_request_weight() {
         let semaphore = Arc::new(tokio::sync::Semaphore::new(3));
         let mut first = MediaResolutions::new_with_semaphore(
+            Arc::new(Resolver::default()),
             2 * MEDIA_ADMISSION_UNIT_BYTES,
             Arc::clone(&semaphore),
         )
         .expect("first admission");
         let mut second = MediaResolutions::new_with_semaphore(
+            Arc::new(Resolver::default()),
             2 * MEDIA_ADMISSION_UNIT_BYTES,
             Arc::clone(&semaphore),
         )
@@ -1227,15 +1226,15 @@ mod tests {
                 retry_policy: RetryPolicy::default(),
             },
             credential: None,
-            media: Arc::new(MissingMediaResolver),
             files: None,
-            resolved_media: Arc::new(
+            media: Some(Arc::new(
                 MediaResolutions::new_with_semaphore(
+                    Arc::new(Resolver::default()),
                     MEDIA_ADMISSION_UNIT_BYTES,
                     Arc::clone(&semaphore),
                 )
                 .expect("abandoned admission"),
-            ),
+            )),
         };
         let mut waiter = Box::pin(context.resolve_media(&descriptor, AbortSignal::new()));
         assert!(futures_util::poll!(waiter.as_mut()).is_pending());

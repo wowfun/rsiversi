@@ -40,8 +40,10 @@ terminal success value. The caller must pass every event through the matching
 `LanguageAssembler` or `ImageAssembler` and finish that assembler before
 committing success; transport EOF alone is never success.
 
-One `PrepareContext` is constructed with the sum of its unique declared media
-bytes. Construction rejects a request above the 256 MiB process resident bound;
+A request with media constructs its `PrepareContext` with a reader and the
+sum of its unique declared media bytes. Text-only calls, generated images with
+no source image, and deferred status checks require no media cache or admission.
+Construction rejects a media request above the 256 MiB process resident bound;
 adapters access its media only through `resolve_media`, which retains admission
 and verifies the declared body. The context does not expose its raw resolver.
 The first Start-time resolution acquires that complete request weight atomically

@@ -12,8 +12,8 @@ use rsi_ai_protocol::{
 };
 use rsi_ai_provider::{
     AbortSignal, DurableMediaResolver, ImageAdapterStream, ImageRegistrar, ImageRegistrarContract,
-    MediaResolver, MissingMediaResolver, PrepareContext, Prepared, ProviderLease,
-    ProviderRegistration, ProviderSdkError, RegistrationGate, validate_media_admission_bytes,
+    MediaResolver, PrepareContext, Prepared, ProviderLease, ProviderRegistration, ProviderSdkError,
+    RegistrationGate, validate_media_admission_bytes,
 };
 use rsi_credentials_protocol::{CredentialsResolve, CredentialsResolveContract};
 use rsi_media_protocol::MediaReadContract;
@@ -110,16 +110,19 @@ impl Router {
             ),
             None => None,
         };
-        let media: Arc<dyn MediaResolver> = if !request.inputs().is_empty()
+        let media: Option<(Arc<dyn MediaResolver>, u64)> = if !request.inputs().is_empty()
             || request.mask().is_some()
         {
             let reader = self
                 .context
                 .lookup_local::<MediaReadContract>()
                 .ok_or_else(|| artifact("request references Media but rsi.media.read is absent"))?;
-            Arc::new(DurableMediaResolver::new(reader))
+            Some((
+                Arc::new(DurableMediaResolver::new(reader)),
+                media_admission_bytes,
+            ))
         } else {
-            Arc::new(MissingMediaResolver)
+            None
         };
         let snapshot = PreparedCallSnapshot {
             language_settings: None,
@@ -137,8 +140,7 @@ impl Router {
                 .map(|credential| credential.source.clone()),
             retry_policy: registration.retry_policy().clone(),
         };
-        PrepareContext::new(snapshot, credential, media, media_admission_bytes)
-            .map_err(|error| invalid(error.to_string()))
+        PrepareContext::new(snapshot, credential, media).map_err(|error| invalid(error.to_string()))
     }
 }
 

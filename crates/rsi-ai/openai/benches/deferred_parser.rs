@@ -15,8 +15,7 @@ use rsi_ai_protocol::{
     PreparedCallSnapshot, ProviderExtension, RetryPolicy,
 };
 use rsi_ai_provider::{
-    AbortSignal, DeferredLanguageCheckpoint, DeferredStatus, LanguageAdapter, MissingMediaResolver,
-    PrepareContext,
+    AbortSignal, DeferredLanguageCheckpoint, DeferredStatus, LanguageAdapter, PrepareContext,
 };
 use rsi_ai_transport::ReqwestTransport;
 use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
@@ -299,8 +298,7 @@ fn context() -> PrepareContext {
             secret: SecretValue::new("benchmark-secret").unwrap(),
             source: CredentialSource::Keyring,
         }),
-        Arc::new(MissingMediaResolver),
-        0,
+        None,
     )
     .expect("benchmark context")
 }

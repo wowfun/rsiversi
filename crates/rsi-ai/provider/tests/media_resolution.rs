@@ -9,9 +9,7 @@ use rsi_ai_protocol::{
     AiCapability, AiError, DispatchStatus, ErrorKind, ErrorPhase, MediaDescriptor, MediaKind,
     PreparedCallSnapshot, RetryPolicy,
 };
-use rsi_ai_provider::{
-    AbortSignal, AdapterFuture, MediaResolver, MissingMediaResolver, PrepareContext,
-};
+use rsi_ai_provider::{AbortSignal, AdapterFuture, MediaResolver, PrepareContext};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
@@ -64,7 +62,7 @@ fn file_handles_resolve_only_the_current_local_environment_without_reading_bytes
         0,
     )
     .unwrap();
-    let context = PrepareContext::new(snapshot(), None, Arc::new(MissingMediaResolver), 0).unwrap();
+    let context = PrepareContext::new(snapshot(), None, None).unwrap();
     assert!(
         context
             .file_handle(&file, true)
@@ -93,7 +91,7 @@ fn prepare_context_rejects_an_invalid_public_snapshot() {
     invalid.call_id.clear();
 
     assert!(
-        PrepareContext::new(invalid, None, Arc::new(MissingMediaResolver), 0).is_err(),
+        PrepareContext::new(invalid, None, None).is_err(),
         "provider context construction owns snapshot validation"
     );
 }
@@ -137,8 +135,12 @@ async fn identical_media_resolution_is_single_flight_within_one_prepared_call() 
         started: Arc::new(Semaphore::new(0)),
         release: Arc::new(Semaphore::new(0)),
     });
-    let context = PrepareContext::new(snapshot(), None, resolver.clone(), descriptor.byte_len())
-        .expect("context");
+    let context = PrepareContext::new(
+        snapshot(),
+        None,
+        Some((resolver.clone(), descriptor.byte_len())),
+    )
+    .expect("context");
 
     let first = tokio::spawn({
         let context = context.clone();
@@ -183,8 +185,12 @@ async fn a_waiter_can_cancel_without_waiting_for_the_shared_media_read() {
         started: Arc::new(Semaphore::new(0)),
         release: Arc::new(Semaphore::new(0)),
     });
-    let context = PrepareContext::new(snapshot(), None, resolver.clone(), descriptor.byte_len())
-        .expect("context");
+    let context = PrepareContext::new(
+        snapshot(),
+        None,
+        Some((resolver.clone(), descriptor.byte_len())),
+    )
+    .expect("context");
 
     let first = tokio::spawn({
         let context = context.clone();
@@ -228,8 +234,12 @@ async fn cancelling_the_first_waiter_does_not_cancel_the_shared_media_read() {
         started: Arc::new(Semaphore::new(0)),
         release: Arc::new(Semaphore::new(0)),
     });
-    let context = PrepareContext::new(snapshot(), None, resolver.clone(), descriptor.byte_len())
-        .expect("context");
+    let context = PrepareContext::new(
+        snapshot(),
+        None,
+        Some((resolver.clone(), descriptor.byte_len())),
+    )
+    .expect("context");
 
     let first_abort = AbortSignal::new();
     let first = tokio::spawn({
@@ -293,6 +303,46 @@ impl MediaResolver for FlakyResolver {
 }
 
 #[tokio::test]
+async fn absent_media_reports_cancellation_or_artifact_and_an_explicit_reader_still_runs() {
+    let body = bytes::Bytes::from_static(b"one image");
+    let key = descriptor(&body);
+    let context = PrepareContext::new(snapshot(), None, None).unwrap();
+    context.release_resolved_media();
+    let abort = AbortSignal::new();
+    let missing = context
+        .resolve_media(&key, abort.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (missing.kind(), missing.phase(), missing.dispatch_status()),
+        (
+            ErrorKind::Artifact,
+            ErrorPhase::Send,
+            DispatchStatus::NotDispatched
+        )
+    );
+    abort.abort();
+    assert_eq!(
+        context.resolve_media(&key, abort).await.unwrap_err().kind(),
+        ErrorKind::Cancelled
+    );
+
+    let reader = Arc::new(FlakyResolver {
+        body: body.clone(),
+        calls: AtomicUsize::new(1),
+    });
+    let context = PrepareContext::new(snapshot(), None, Some((reader.clone(), 0))).unwrap();
+    assert_eq!(
+        context
+            .resolve_media(&key, AbortSignal::new())
+            .await
+            .unwrap(),
+        body
+    );
+    assert_eq!(reader.calls.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
 async fn media_resolution_does_not_cache_failures_or_cross_prepared_calls() {
     let body: bytes::Bytes = bytes::Bytes::from(b"retry media".as_slice());
     let descriptor = descriptor(&body);
@@ -300,8 +350,12 @@ async fn media_resolution_does_not_cache_failures_or_cross_prepared_calls() {
         body,
         calls: AtomicUsize::new(0),
     });
-    let first_call = PrepareContext::new(snapshot(), None, resolver.clone(), descriptor.byte_len())
-        .expect("first context");
+    let first_call = PrepareContext::new(
+        snapshot(),
+        None,
+        Some((resolver.clone(), descriptor.byte_len())),
+    )
+    .expect("first context");
 
     assert!(
         first_call
@@ -314,9 +368,12 @@ async fn media_resolution_does_not_cache_failures_or_cross_prepared_calls() {
         .await
         .expect("failure is retried");
 
-    let second_call =
-        PrepareContext::new(snapshot(), None, resolver.clone(), descriptor.byte_len())
-            .expect("second context");
+    let second_call = PrepareContext::new(
+        snapshot(),
+        None,
+        Some((resolver.clone(), descriptor.byte_len())),
+    )
+    .expect("second context");
     second_call
         .resolve_media(&descriptor, AbortSignal::new())
         .await
@@ -332,8 +389,12 @@ async fn releasing_a_completed_media_cache_forces_a_fresh_read() {
         body,
         calls: AtomicUsize::new(1),
     });
-    let context = PrepareContext::new(snapshot(), None, resolver.clone(), descriptor.byte_len())
-        .expect("context");
+    let context = PrepareContext::new(
+        snapshot(),
+        None,
+        Some((resolver.clone(), descriptor.byte_len())),
+    )
+    .expect("context");
 
     context
         .resolve_media(&descriptor, AbortSignal::new())
@@ -358,7 +419,8 @@ async fn a_read_finishing_after_release_cannot_repopulate_the_cache() {
         started: Arc::new(Semaphore::new(0)),
         release: Arc::new(Semaphore::new(0)),
     });
-    let context = PrepareContext::new(snapshot(), None, resolver.clone(), key.byte_len()).unwrap();
+    let context =
+        PrepareContext::new(snapshot(), None, Some((resolver.clone(), key.byte_len()))).unwrap();
     let mut previous = Box::pin(context.resolve_media(&key, AbortSignal::new()));
     assert!(futures_util::poll!(previous.as_mut()).is_pending());
     context.release_resolved_media();
@@ -394,7 +456,7 @@ async fn media_resolution_rejects_declared_length_and_digest_mismatches() {
             calls: AtomicUsize::new(1),
         });
         let context =
-            PrepareContext::new(snapshot(), None, resolver, descriptor.byte_len()).unwrap();
+            PrepareContext::new(snapshot(), None, Some((resolver, descriptor.byte_len()))).unwrap();
         let error = context
             .resolve_media(&descriptor, AbortSignal::new())
             .await

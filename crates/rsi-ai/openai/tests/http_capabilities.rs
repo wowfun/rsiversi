@@ -59,8 +59,7 @@ fn context(
             secret: SecretValue::new("openai-secret").expect("secret"),
             source: CredentialSource::Keyring,
         }),
-        Arc::new(media),
-        media_admission_bytes,
+        Some((Arc::new(media), media_admission_bytes)),
     )
     .expect("test provider context")
 }
@@ -1133,8 +1132,7 @@ async fn retained_requests_translate_frozen_defaults_and_explicit_caps_without_r
                 secret: SecretValue::new("openai-secret").unwrap(),
                 source: CredentialSource::Keyring,
             }),
-            Arc::new(rsi_ai_provider::MissingMediaResolver),
-            0,
+            None,
         )
         .unwrap();
         let prepared = model

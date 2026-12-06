@@ -15,9 +15,9 @@ use rsi_ai_protocol::{
 };
 use rsi_ai_provider::{
     AbortSignal, DeferredLanguageAdapterHandle, DurableMediaResolver, LanguageAdapterStream,
-    LanguageRegistrar, LanguageRegistrarContract, MediaResolver, MissingMediaResolver,
-    PrepareContext, Prepared, ProviderLease, ProviderRegistration, ProviderSdkError,
-    RegistrationGate, validate_media_admission_bytes,
+    LanguageRegistrar, LanguageRegistrarContract, MediaResolver, PrepareContext, Prepared,
+    ProviderLease, ProviderRegistration, ProviderSdkError, RegistrationGate,
+    validate_media_admission_bytes,
 };
 use rsi_credentials_protocol::{CredentialsResolve, CredentialsResolveContract};
 use rsi_media_protocol::MediaReadContract;
@@ -119,14 +119,17 @@ impl Router {
             ),
             None => None,
         };
-        let media: Arc<dyn MediaResolver> = if media_admission_bytes > 0 {
+        let media: Option<(Arc<dyn MediaResolver>, u64)> = if media_admission_bytes > 0 {
             let reader = self
                 .context
                 .lookup_local::<MediaReadContract>()
                 .ok_or_else(|| artifact("request references Media but rsi.media.read is absent"))?;
-            Arc::new(DurableMediaResolver::new(reader))
+            Some((
+                Arc::new(DurableMediaResolver::new(reader)),
+                media_admission_bytes,
+            ))
         } else {
-            Arc::new(MissingMediaResolver)
+            None
         };
         let snapshot = PreparedCallSnapshot {
             language_settings: Some(
@@ -150,7 +153,7 @@ impl Router {
                 .map(|credential| credential.source.clone()),
             retry_policy: registration.retry_policy().clone(),
         };
-        let context = PrepareContext::new(snapshot, credential, media, media_admission_bytes)
+        let context = PrepareContext::new(snapshot, credential, media)
             .map_err(|error| invalid(error.to_string()))?
             .with_files(
                 self.context
@@ -197,13 +200,8 @@ impl Router {
                 "deferred checkpoint credential source does not match the active route",
             ));
         }
-        PrepareContext::new(
-            snapshot.clone(),
-            credential,
-            Arc::new(MissingMediaResolver),
-            0,
-        )
-        .map_err(|error| invalid(error.to_string()))
+        PrepareContext::new(snapshot.clone(), credential, None)
+            .map_err(|error| invalid(error.to_string()))
     }
 }
 

@@ -5,7 +5,7 @@ use rsi_ai_deepseek::{DeepSeekAdapter, DeepSeekConfig, DeepSeekProtocol};
 use rsi_ai_protocol::{
     LanguageModelLimits, LanguageRequest, LanguageSettings, Message, ReasoningEffortId,
 };
-use rsi_ai_provider::{LanguageAdapter, MissingMediaResolver};
+use rsi_ai_provider::LanguageAdapter;
 use rsi_ai_testkit::{complete_language, language_context};
 use rsi_ai_transport::ReqwestTransport;
 use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
@@ -95,8 +95,7 @@ fn context(model: &str) -> rsi_ai_provider::PrepareContext {
             secret: SecretValue::new("test").expect("secret"),
             source: CredentialSource::Keyring,
         }),
-        Arc::new(MissingMediaResolver),
-        0,
+        None,
     )
 }
 

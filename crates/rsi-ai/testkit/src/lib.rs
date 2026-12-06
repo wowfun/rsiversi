@@ -73,8 +73,7 @@ pub fn language_context(
     provider_family: impl Into<String>,
     model: impl Into<String>,
     credential: Option<ResolvedCredential>,
-    media: Arc<dyn MediaResolver>,
-    media_admission_bytes: u64,
+    media: Option<(Arc<dyn MediaResolver>, u64)>,
 ) -> PrepareContext {
     PrepareContext::new(
         PreparedCallSnapshot {
@@ -93,7 +92,6 @@ pub fn language_context(
         },
         credential,
         media,
-        media_admission_bytes,
     )
     .expect("static scripted provider context is valid")
 }

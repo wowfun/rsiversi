@@ -19,7 +19,7 @@ use rsi_ai_protocol::{
     LanguageSettings, MAX_CONTENT_BLOCKS, MediaDescriptor, MediaKind, Message, MessageContent,
     ReasoningEffortId, ResponseFormat, ToolCall, ToolCallKind,
 };
-use rsi_ai_provider::{AbortSignal, LanguageAdapter, MediaResolver, MissingMediaResolver};
+use rsi_ai_provider::{AbortSignal, LanguageAdapter};
 use rsi_ai_testkit::{InMemoryMediaResolver, complete_language, language_context};
 use rsi_ai_transport::ReqwestTransport;
 use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
@@ -65,7 +65,6 @@ async fn discovery_uses_the_same_version_base_as_inference() {
 async fn complete(
     adapter: &ChatCompletionsAdapter,
     request: LanguageRequest,
-    media: Arc<dyn MediaResolver>,
 ) -> Result<rsi_ai_protocol::LanguageOutput, rsi_ai_testkit::LanguageRunError> {
     complete_language(
         adapter,
@@ -74,8 +73,7 @@ async fn complete(
             "openai-compatible",
             "fixture-model",
             Some(credential()),
-            media,
-            0,
+            None,
         ),
         "fixture-model",
         request,
@@ -186,7 +184,6 @@ async fn generic_chat_preserves_the_distinct_developer_role_by_default() {
             Message::user_text("Continue").unwrap(),
         ])
         .unwrap(),
-        Arc::new(MissingMediaResolver),
     )
     .await
     .unwrap();
@@ -221,7 +218,6 @@ async fn file_input_becomes_an_explicit_handle_without_upload_or_media_admission
     complete(
         &adapter,
         LanguageRequest::new(vec![Message::user(vec![block]).unwrap()]).unwrap(),
-        Arc::new(MissingMediaResolver),
     )
     .await
     .unwrap();
@@ -256,8 +252,7 @@ async fn chat_stream_rejects_tool_state_before_exceeding_content_bounds() {
                 "openai-compatible",
                 "fixture-model",
                 Some(credential()),
-                Arc::new(MissingMediaResolver),
-                0,
+                None,
             ),
             "fixture-model".into(),
             LanguageRequest::new(vec![Message::user_text("hello").unwrap()]).unwrap(),
@@ -308,7 +303,7 @@ async fn chat_prepare_rejects_freeform_calls_retained_in_history() {
         .expect("tool result"),
     ])
     .expect("request");
-    let error = complete(&adapter, request, Arc::new(MissingMediaResolver))
+    let error = complete(&adapter, request)
         .await
         .expect_err("freeform history must fail before provider I/O");
     let provider = error.provider_error().expect("structured provider error");
@@ -344,7 +339,7 @@ async fn chat_prepare_rejects_nonadjacent_tool_results() {
     ])
     .expect("provider-neutral history");
 
-    let error = complete(&adapter, request, Arc::new(MissingMediaResolver))
+    let error = complete(&adapter, request)
         .await
         .expect_err("Chat history must fail before provider I/O");
     let provider = error.provider_error().expect("structured provider error");
@@ -412,8 +407,7 @@ async fn chat_adapter_preserves_reasoning_tools_usage_and_redacts_auth() {
             "openai-compatible",
             "deepseek-reasoner",
             Some(credential()),
-            Arc::new(media),
-            4,
+            Some((Arc::new(media), 4)),
         ),
         "deepseek-reasoner",
         LanguageRequest::new(vec![
@@ -589,9 +583,7 @@ async fn thinking_switch_uses_the_configured_alias_and_is_opt_in() {
             .unwrap()
             .with_settings(settings)
             .unwrap();
-        complete(&adapter, request, Arc::new(MissingMediaResolver))
-            .await
-            .unwrap();
+        complete(&adapter, request).await.unwrap();
         let (_, body) = capture.0.lock().unwrap().take().unwrap();
         assert_eq!(body["thinking"]["type"].as_str(), thinking);
         assert_eq!(body["reasoning_effort"].as_str(), wire_effort);
@@ -634,8 +626,7 @@ async fn retained_requests_translate_frozen_defaults_and_explicit_caps_without_r
             "openai-compatible",
             "fixture-model",
             Some(credential()),
-            Arc::new(MissingMediaResolver),
-            0,
+            None,
         );
         let mut snapshot = base.snapshot().clone();
         snapshot.language_settings = Some(
@@ -649,13 +640,8 @@ async fn retained_requests_translate_frozen_defaults_and_explicit_caps_without_r
             )
             .unwrap(),
         );
-        let context = rsi_ai_provider::PrepareContext::new(
-            snapshot,
-            Some(credential()),
-            Arc::new(MissingMediaResolver),
-            0,
-        )
-        .unwrap();
+        let context =
+            rsi_ai_provider::PrepareContext::new(snapshot, Some(credential()), None).unwrap();
         let prepared = adapter
             .prepare(context, "fixture-model".into(), request)
             .await
@@ -744,7 +730,6 @@ async fn cumulative_and_repeated_usage_snapshots_emit_once_per_request_and_rejec
     let out1 = complete(
         &adapter,
         LanguageRequest::new(vec![Message::user_text("r1").unwrap()]).unwrap(),
-        Arc::new(MissingMediaResolver),
     )
     .await
     .unwrap();
@@ -757,7 +742,6 @@ async fn cumulative_and_repeated_usage_snapshots_emit_once_per_request_and_rejec
     let out2 = complete(
         &adapter,
         LanguageRequest::new(vec![Message::user_text("r2").unwrap()]).unwrap(),
-        Arc::new(MissingMediaResolver),
     )
     .await
     .unwrap();
@@ -775,7 +759,6 @@ async fn cumulative_and_repeated_usage_snapshots_emit_once_per_request_and_rejec
     let err3 = complete(
         &adapter,
         LanguageRequest::new(vec![Message::user_text("r3").unwrap()]).unwrap(),
-        Arc::new(MissingMediaResolver),
     )
     .await
     .unwrap_err();
@@ -789,8 +772,7 @@ async fn cumulative_and_repeated_usage_snapshots_emit_once_per_request_and_rejec
                 "openai-compatible",
                 "fixture-model",
                 Some(credential()),
-                Arc::new(MissingMediaResolver),
-                0,
+                None,
             ),
             "fixture-model".into(),
             LanguageRequest::new(vec![Message::user_text("r4").unwrap()]).unwrap(),

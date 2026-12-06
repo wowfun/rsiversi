@@ -1,7 +1,6 @@
 use super::*;
 use crate::{DeepSeekAdapter, DeepSeekConfig, DeepSeekProtocol};
 use rsi_ai_protocol::{DispatchStatus, ErrorKind, LanguageModelLimits, LanguageRequest, Message};
-use rsi_ai_provider::MissingMediaResolver;
 use rsi_ai_testkit::{complete_language, language_context};
 use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
 use rsi_meta::{
@@ -275,8 +274,7 @@ async fn either_protocol_confirms_at_headers_and_preserves_the_pending_prefix_af
                     secret: SecretValue::new("loopback").unwrap(),
                     source: CredentialSource::Keyring,
                 }),
-                Arc::new(MissingMediaResolver),
-                0,
+                None,
             )
             .with_origin(LanguageCallOrigin {
                 active_session: true,

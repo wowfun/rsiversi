@@ -2,7 +2,6 @@ use std::{sync::Arc, time::Duration};
 
 use rsi_ai_deepseek::{DeepSeekAdapter, DeepSeekConfig};
 use rsi_ai_protocol::{LanguageModelLimits, LanguageRequest, LanguageSettings, Message};
-use rsi_ai_provider::MissingMediaResolver;
 use rsi_ai_testkit::{complete_language, language_context};
 use rsi_ai_transport::ReqwestTransport;
 use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
@@ -55,8 +54,7 @@ async fn deepseek_streams_a_real_completion() {
                         variable: "DEEPSEEK_API_KEY".into(),
                     },
                 }),
-                Arc::new(MissingMediaResolver),
-                0,
+                None,
             ),
             &model,
             request,
@@ -144,8 +142,7 @@ async fn deepseek_effort_modes_are_accepted_on_both_protocols() {
                                 variable: "DEEPSEEK_API_KEY".into(),
                             },
                         }),
-                        Arc::new(MissingMediaResolver),
-                        0,
+                        None,
                     ),
                     &model,
                     request,

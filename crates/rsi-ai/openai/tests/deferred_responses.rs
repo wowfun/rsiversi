@@ -18,8 +18,7 @@ use rsi_ai_protocol::{
     MAX_CONTENT_BLOCKS, Message, PreparedCallSnapshot, RetryPolicy,
 };
 use rsi_ai_provider::{
-    AbortSignal, DeferredLanguageCheckpoint, DeferredStatus, LanguageAdapter, MissingMediaResolver,
-    PrepareContext,
+    AbortSignal, DeferredLanguageCheckpoint, DeferredStatus, LanguageAdapter, PrepareContext,
 };
 use rsi_ai_transport::ReqwestTransport;
 use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
@@ -189,8 +188,7 @@ fn context() -> PrepareContext {
             secret: SecretValue::new("openai-secret").expect("secret"),
             source: CredentialSource::Keyring,
         }),
-        Arc::new(MissingMediaResolver),
-        0,
+        None,
     )
     .expect("test provider context")
 }
