@@ -440,7 +440,10 @@ export function mountWorkbenchApp(
   const updateSendButton = () => {
     sendBtn.disabled = !/\S/.test(promptInput.value) && controller.store.getSnapshot().draft.media.getSnapshot().files.length === 0;
   };
+  let recalledSeq: number | undefined;
+  let replacingPrompt = false;
   const edited = () => {
+    recalledSeq = undefined;
     controller.store.getSnapshot().draft.text = promptInput.value;
     updateSendButton();
   };
@@ -453,9 +456,45 @@ export function mountWorkbenchApp(
   };
   promptInput.addEventListener("input", event => {
     edited();
-    if ((event as InputEvent).isComposing) suggestions.close();
+    if (replacingPrompt || (event as InputEvent).isComposing) suggestions.close();
     else void suggestions.refresh();
   });
+  function recallPrompt(older: boolean): boolean {
+    const {activeSessionId, draft, entries} = controller.store.getSnapshot();
+    const value = promptInput.value;
+    if (!activeSessionId || draft.submitting || promptInput.selectionStart !== value.length ||
+        promptInput.selectionEnd !== value.length || (recalledSeq === undefined && (value !== "" || !older))) return false;
+    const start = recalledSeq === undefined ? entries.length : entries.findIndex(row => row.factSeq === recalledSeq);
+    if (start < 0) return false;
+    const current = entries[start];
+    const currentText = current?.promptText ?? current?.text;
+    const step = older ? -1 : 1;
+    let text = "";
+    let seq: number | undefined;
+    for (let i = start + step; i >= 0 && i < entries.length; i += step) {
+      const row = entries[i]!;
+      if (row.role !== "user" || row.factSeq === undefined) continue;
+      const prompt = row.promptText ?? row.text;
+      if (prompt === currentText || !/\S/.test(prompt)) continue;
+      text = prompt;
+      seq = row.factSeq;
+      break;
+    }
+    if (older && seq === undefined) return false;
+    // Browser editing commands preserve the textarea's native undo stack.
+    promptInput.select();
+    replacingPrompt = true;
+    try {
+      if (!doc.execCommand(text ? "insertText" : "delete", false, text)) {
+        promptInput.setSelectionRange(value.length, value.length);
+        return false;
+      }
+      recalledSeq = seq;
+      return true;
+    } finally {
+      replacingPrompt = false;
+    }
+  }
   composerForm.addEventListener("submit", ev => {
     ev.preventDefault();
     const toSend = promptInput.value;
@@ -1739,9 +1778,10 @@ export function mountWorkbenchApp(
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
-    if (sessionChanged) suggestions.close();
     if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
+      suggestions.close();
+      recalledSeq = undefined;
       trajectoryFilter.value = "";
       trajectoryQuery = undefined;
       if (modelScope === "turn") {
@@ -2047,7 +2087,17 @@ export function mountWorkbenchApp(
         return;
       }
       if (suggestions.keyDown(ev)) return;
-      shortcuts.handleKeyDown(ev);
+      if (target === promptInput && (ev.key === "ArrowUp" || ev.key === "ArrowDown") &&
+          !ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey && recallPrompt(ev.key === "ArrowUp")) {
+        ev.preventDefault();
+        return;
+      }
+      if (shortcuts.handleKeyDown(ev)) return;
+      if (target === promptInput && ev.code === "KeyZ") {
+        const chord = shortcuts.recorded(ev);
+        if ((chord === "Mod+KeyZ" || chord === "Mod+Shift+KeyZ") &&
+            doc.execCommand(ev.shiftKey ? "redo" : "undo")) ev.preventDefault();
+      }
     };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };

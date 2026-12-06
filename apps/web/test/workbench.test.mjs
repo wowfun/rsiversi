@@ -1469,6 +1469,14 @@ test("human claims in one turn resolve only their own optimistic message", async
   claim(2, {type:"human",message_id:"alpha"}, "the same text");
   claim(3, {type:"human",message_id:"beta"}, "the same text");
   assert.deepEqual(ids(), ["user-2","user-3"]);
+  const file = {type:"file", file:{name:"map.png"}};
+  for (const [seq, content] of [[4, [file]], [5, [{type:"text",text:"left "}, file, {type:"text",text:"right"}]]]) {
+    publish({body:{kind:"fact", durable_fact_seq:seq, fact:{seq, type:"input_message_claimed",
+      turn_id:"one-turn", source:{type:"human",message_id:"mixed-"+seq}, content}}});
+  }
+  assert.deepEqual(controller.store.getSnapshot().entries.slice(2).map(e => [e.text,e.promptText]), [
+    ["[map.png]", ""], ["left \n[map.png]\nright", "left right"],
+  ]);
 });
 
 test("earlier history joins split turns and tools without losing a concurrent live update", async () => {

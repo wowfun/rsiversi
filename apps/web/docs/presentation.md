@@ -291,6 +291,14 @@ Tab or a click inserts the displayed path literally and preserves the rest
 of the draft. Escape dismisses the suggestions. IME composition keeps its
 own editing keys.
 
+With an empty composer, Up recalls the most recent human prompt in the
+loaded conversation. At the end of a recalled prompt, Up moves older and
+Down moves newer, returning to the empty draft after the newest prompt.
+Recall joins the original text blocks, skips attachment-only and blank
+messages, and folds consecutive identical prompts. Undo and Redo use the
+composer's native editing history for each step.
+Editing the recalled text ends browsing. File suggestions take precedence.
+
 File suggestions and upload receipts update their own composer controls.
 They preserve keyboard focus and the options in an open model or permission
 selector. Changing the right dock also preserves these composer controls.

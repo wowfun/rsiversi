@@ -205,6 +205,7 @@ export interface ConversationEntry {
   previewOnly?: boolean;
   feedbackVersion?: number;
   text: string;
+  promptText?: string;
   reasoning?: string;
   toolName?: string;
   toolResult?: Record<string, unknown>;
@@ -406,10 +407,12 @@ function projectConversationFact(
     if (source?.type === "human") {
       messageId = source.message_id;
       const textParts: string[] = [];
+      let promptText = "";
       for (const block of factBody.content as Array<Record<string, unknown>>) {
         const blockType = block?.type ?? block?.kind;
         if (blockType === "text" && typeof block.text === "string") {
           textParts.push(block.text);
+          promptText += block.text;
         } else if (blockType === "file") {
           const fileObj = (block.file ?? block) as Record<string, unknown>;
           const fileName = String(fileObj.name ?? fileObj.filename ?? "attachment");
@@ -424,6 +427,7 @@ function projectConversationFact(
           turnId,
           factSeq: seq,
           text: joined,
+          ...(promptText !== joined && {promptText}),
         };
       }
     }

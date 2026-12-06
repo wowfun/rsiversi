@@ -618,6 +618,7 @@ window.__E2E__ = {
     });
     await checkToolApproval(page, locale);
     await checkClosedReview(page, locale);
+    await checkPromptRecall(page);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
     await checkCodeBlockLayout(page);
@@ -2586,6 +2587,63 @@ async function checkSettingsSections(page, name) {
   assert(await opener.evaluate(el => document.activeElement === el));
   assert.equal(await page.evaluate(() => window.__settingsProbe.cleanups), 3);
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('notebook@1'));
+}
+
+async function checkPromptRecall(page) {
+  const input = page.locator('textarea[name="prompt"]');
+  await input.fill('');
+  const rpcCount = await page.evaluate(() => {
+    const {controller,rpcLog} = window.__E2E__;
+    controller.store.setState(s => ({...s, entries:[
+      {id:'one', factSeq:1, role:'user', text:'Oldest'},
+      {id:'two', factSeq:2, role:'user', text:'[map.png]\nLine 1\nLine 2', promptText:'Line 1\nLine 2'},
+      {id:'three', factSeq:3, role:'assistant', text:'Response'},
+      {id:'four', factSeq:4, role:'user', text:'Line 1\nLine 2'},
+      {id:'five', factSeq:5, role:'user', text:'[image.png]', promptText:''},
+      {id:'six', factSeq:6, role:'user', text:'  '},
+      {id:'seven', role:'user', text:'Sending'},
+    ]}));
+    return rpcLog.length;
+  });
+  await input.focus();
+  await input.dispatchEvent('keydown', {key:'ArrowUp', isComposing:true});
+  await input.dispatchEvent('keydown', {key:'ArrowUp', keyCode:229});
+  await input.press('Shift+ArrowUp');
+  await input.press('ArrowDown');
+  assert.equal(await input.inputValue(), '');
+  await input.press('ArrowUp');
+  assert.equal(await input.inputValue(), 'Line 1\nLine 2');
+  await input.evaluate(el => el.setSelectionRange(1, 4));
+  await input.press('ArrowUp');
+  assert.equal(await input.inputValue(), 'Line 1\nLine 2');
+  await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
+  await input.press('ArrowUp');
+  assert.equal(await input.inputValue(), 'Oldest');
+  await input.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+  assert.equal(await input.inputValue(), 'Line 1\nLine 2');
+  await input.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z');
+  assert.equal(await input.inputValue(), 'Oldest');
+  await input.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+  assert.equal(await input.inputValue(), 'Line 1\nLine 2');
+  await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
+  await input.press('ArrowDown');
+  assert.equal(await input.inputValue(), 'Line 1\nLine 2', 'undo ends browsing');
+  await input.fill('');
+  await input.press('ArrowUp');
+  await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+    entries:[...s.entries, {id:'eight', factSeq:8, role:'user', text:'Newly arrived'}],
+  })));
+  await input.press('ArrowDown');
+  assert.equal(await input.inputValue(), 'Newly arrived');
+  await input.press('ArrowDown');
+  assert.equal(await input.inputValue(), '');
+  await input.press('ArrowUp');
+  await input.press('End');
+  await input.press('!');
+  await input.press('ArrowUp');
+  assert.equal(await input.inputValue(), 'Newly arrived!');
+  assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.length), rpcCount);
+  await input.fill('');
 }
 
 async function checkUserMessage(page, locale) {
