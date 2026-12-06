@@ -91,7 +91,13 @@ test("an unavailable plugin observer falls back once and reconnects to the selec
   let status, observer, reads = 0, subscriptions = 0, closes = 0;
   const mux = {
     connected:false, close() {}, onStatusChange(handler) { status = handler; },
-    subscribe(_path, _request, handlers) { subscriptions++; observer = handlers; return () => { closes++; }; },
+    subscribe(path, _request, handlers) {
+      if (path.includes("/settings/observe/")) return () => {};
+      assert.ok(path.includes("/workspace-plugins/observe/"));
+      subscriptions++;
+      observer = handlers;
+      return () => { closes++; };
+    },
     async call(path) {
       if (path.includes("/workspace/list/")) return {records:[
         {id, coordinates:{location:{kind:"local"}, path:"/repo"}},
