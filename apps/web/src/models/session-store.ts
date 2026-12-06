@@ -1193,22 +1193,38 @@ export class WorkbenchController {
   }
 
   async renameTarget(session: string, signal: AbortSignal, reload = false): Promise<RenameTarget> {
-    const row = this.store.getSnapshot().sessions.find(item => item.sessionId === session);
+    const view = this.store.getSnapshot();
+    const row = view.sessions.find(item => item.sessionId === session);
     if (row?.draftKind) throw Error(t("rename.unavailable"));
     if (!reload && row && this.#directoryRevision && !this.#recentRead) return {
       session, title:row.title ?? null,
     };
     const entry = await readNavigationEntry(this.mux, session, signal);
     if (!entry || entry.blank) throw Error(t("rename.unavailable"));
+    const current = this.store.getSnapshot();
+    if (current.sessions !== view.sessions || current.activeSummary !== view.activeSummary) {
+      const prior = row ?? (view.activeSummary?.sessionId === session ? view.activeSummary : undefined);
+      const latest = current.sessions.find(item => item.sessionId === session) ??
+        (current.activeSummary?.sessionId === session ? current.activeSummary : undefined);
+      if (latest && latest.title !== prior?.title) return {session, title:latest.title};
+    }
+    if (!signal.aborted) this.#showSessionTitle(session, entry.metadata.title);
     return {session, title:entry.metadata.title};
+  }
+
+  #showSessionTitle(session: string, title: string | null) {
+    const state = this.store.getSnapshot();
+    const index = state.sessions.findIndex(row => row.sessionId === session && row.title !== title);
+    const activeSummary = state.activeSessionId === session && state.activeSummary?.title !== title
+      ? {...state.activeSummary, sessionId:session, title} : state.activeSummary;
+    if (index < 0 && activeSummary === state.activeSummary) return;
+    const sessions = index < 0 ? state.sessions : state.sessions.with(index, {...state.sessions[index]!, title});
+    this.store.setState({...state, sessions, activeSummary});
   }
 
   async renameSession(target: RenameTarget, title: string) {
     await renameConversation(this.mux, target, title);
-    this.store.setState(s => ({
-      ...s, sessions: s.sessions.map(row => row.sessionId === target.session ? {...row, title} : row),
-      activeSummary: s.activeSessionId === target.session ? {...s.activeSummary, sessionId: target.session, title} : s.activeSummary,
-    }));
+    this.#showSessionTitle(target.session, title);
     if (this.#recentRead || this.store.getSnapshot().recentNext) void this.refreshRecentSessions();
   }
 

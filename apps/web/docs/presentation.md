@@ -363,8 +363,9 @@ In a conversation with at least one Turn, choosing its title or pressing the
 primary modifier with Alt+G opens the rename dialog. The dialog selects the
 current title. When the current directory has no usable row, the workbench reads
 the selected Session's summary by ID. Saving compares the title it displayed
-and preserves the current pin and archive settings. A competing title change leaves the draft open and
-requires a fresh view of the title before overwriting it.
+and preserves the current pin and archive settings. A competing title change
+leaves the draft open. Reloading the current title updates the editor, the
+listed Session and its heading. Cancelling the editor keeps that observed title.
 Fork session branches through the most recently ended Turn in the active
 conversation, including when a later Turn is still running. It uses the primary
 modifier with Shift+F in a browser and Alt+F on Desktop. Until a Turn ends,

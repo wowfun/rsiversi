@@ -901,6 +901,39 @@ test("a conversation outside the loaded pages uses exact metadata for renaming",
   assert.deepEqual(calls,[{operation:"summaries/6/read",request:{sessions:["older"]}}]);
 });
 
+test("reloading a peer's title updates the directory and heading without replaying a read", async () => {
+  const signal = new AbortController().signal;
+  const entry = {session:"A",metadata:{title:"Original",archived:false,pinned:false},path:"/repo",location:{kind:"local"}};
+  let exactReads = 0;
+  const late = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    onStatusChange:() => () => {},
+    async call(path) {
+      if (path.includes("/pinned/")) return {metadata_revision:"1",entries:[]};
+      if (path.includes("/query/")) return {metadata_revision:"1",entries:[entry],next:null};
+      if (path.includes("/rename/")) return "applied";
+      assert.match(path,/summaries\/6\/read$/);
+      if (++exactReads === 2) await late.promise;
+      return {metadata_revision:"2",entries:[{...entry,metadata:{...entry.metadata,title:"Peer"}}]};
+    },
+  });
+  controller.store.setState(s => ({...s,activeSessionId:"A"}));
+  await controller.refreshRecentSessions();
+  const names = () => {
+    const {sessions,activeSummary} = controller.store.getSnapshot();
+    return [sessions[0].title,activeSummary.title];
+  };
+  const target = await controller.renameTarget("A",signal,true);
+  assert.deepEqual(names(),["Peer","Peer"]);
+  assert.deepEqual(await controller.renameTarget("A",signal),target);
+  assert.equal(exactReads,1);
+  const pending = controller.renameTarget("A",signal,true);
+  await controller.renameSession(target,"Newer");
+  late.resolve();
+  assert.deepEqual(await pending,{session:"A",title:"Newer"});
+  assert.deepEqual(names(),["Newer","Newer"]);
+});
+
 test("loading another page cannot bind an old pin to a newer navigation revision", async () => {
   const pin = {session:"pin",metadata:{title:"Old pin",pinned:true,archived:false},path:"/repo",location:{kind:"local"}};
   const current = {...pin.metadata,title:"Unpinned",pinned:false};
