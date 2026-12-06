@@ -133,9 +133,9 @@ impl Definitions {
 }
 #[derive(Debug, Default)]
 struct MentionHistory(std::sync::Mutex<std::collections::VecDeque<MentionCursor>>);
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct MentionCursor {
-    header_key: String,
+    header: std::sync::Weak<SessionHeader>,
     turn: rsi_agent_session_protocol::TurnId,
     accepted: u64,
     through: u64,
@@ -147,23 +147,23 @@ impl MentionHistory {
         context: &ContributionContext,
         cancellation: CancellationToken,
     ) -> ContributionResult<Arc<BTreeSet<String>>> {
-        let header_key = context.header.fingerprint().map_err(error)?;
         let matches = |item: &MentionCursor| {
-            item.header_key == header_key
+            item.header.as_ptr() == Arc::as_ptr(&context.header)
                 && item.turn == context.turn_id
                 && item.accepted == context.accepted_fact_seq
         };
-        let previous = self
-            .0
-            .lock()
-            .expect("Agent mention cache")
-            .iter()
-            .find(|item| matches(item) && item.through <= context.horizon.fact_seq)
-            .cloned();
-        let (mut cursor, mut mentions) = previous.map_or_else(
-            || (context.accepted_fact_seq.saturating_sub(1), Arc::default()),
-            |item| (item.through, item.names),
-        );
+        let (mut cursor, mut mentions) = {
+            let cache = self.0.lock().expect("Agent mention cache");
+            match cache.iter().find(|item| matches(item)) {
+                Some(item) if item.through == context.horizon.fact_seq => {
+                    return Ok(item.names.clone());
+                }
+                Some(item) if item.through < context.horizon.fact_seq => {
+                    (item.through, item.names.clone())
+                }
+                _ => (context.accepted_fact_seq.saturating_sub(1), Arc::default()),
+            }
+        };
         if cursor > context.horizon.fact_seq {
             return Err(error("Agent acceptance exceeds its Fact horizon"));
         }
@@ -179,33 +179,22 @@ impl MentionHistory {
                 if fact.body().turn_id() != Some(&context.turn_id) {
                     continue;
                 }
-                let texts: Vec<&str> = match fact.body() {
-                    SessionFactBody::TurnAccepted { text, .. } => vec![text],
+                match fact.body() {
+                    SessionFactBody::TurnAccepted { text, .. } => {
+                        collect_mentions(&mut mentions, text)?
+                    }
                     SessionFactBody::InputMessageClaimed {
                         source: InputMessageSource::Human { .. },
                         content,
                         ..
-                    } => content
-                        .iter()
-                        .filter_map(|part| {
+                    } => {
+                        for part in content {
                             if let AgentMessageContent::Text { text } = part {
-                                Some(text.as_str())
-                            } else {
-                                None
+                                collect_mentions(&mut mentions, text)?;
                             }
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                for text in texts {
-                    for token in rsi_agent_workspace_context::skill_input::at_tokens(text) {
-                        if !mentions.contains(token.name) {
-                            Arc::make_mut(&mut mentions).insert(token.name.to_owned());
-                        }
-                        if mentions.len() > 4096 {
-                            return Err(ContributionError::Capacity);
                         }
                     }
+                    _ => {}
                 }
             }
             cursor = page.through_seq;
@@ -217,7 +206,7 @@ impl MentionHistory {
             cache.pop_front();
         }
         cache.push_back(MentionCursor {
-            header_key,
+            header: Arc::downgrade(&context.header),
             turn: context.turn_id.clone(),
             accepted: context.accepted_fact_seq,
             through: cursor,
@@ -225,6 +214,17 @@ impl MentionHistory {
         });
         Ok(mentions)
     }
+}
+fn collect_mentions(mentions: &mut Arc<BTreeSet<String>>, text: &str) -> ContributionResult<()> {
+    for token in rsi_agent_workspace_context::skill_input::at_tokens(text) {
+        if !mentions.contains(token.name) {
+            if mentions.len() == 4096 {
+                return Err(ContributionError::Capacity);
+            }
+            Arc::make_mut(mentions).insert(token.name.to_owned());
+        }
+    }
+    Ok(())
 }
 fn descriptor(entry: &WorkspaceAgentDefinition) -> SessionResourceDescriptor {
     SessionResourceDescriptor {
@@ -602,6 +602,16 @@ mod tests {
             assert!(Arc::ptr_eq(&cached, &repeated));
         }
         assert_eq!(*facts.0.lock().unwrap(), [0, 1, 2, 0]);
+        let previous_header = Arc::downgrade(&context.header);
+        context.header = Arc::new((*context.header).clone());
+        assert!(previous_header.upgrade().is_none());
+        let rescanned = definitions
+            .mentions
+            .read(&context, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(rescanned.contains("review"));
+        assert_eq!(*facts.0.lock().unwrap(), [0, 1, 2, 0, 0]);
         std::fs::write(
             &review,
             "---\ndescription: changed review description\n---\nPersona",

@@ -18,10 +18,11 @@ configured Tool names fail spawn. These restrictions do not grant permissions:
 the canonical workspace, Sandbox and approval policy retain parent inheritance.
 
 Direct Human mentions are scanned incrementally at the captured Fact horizon.
-A generation-local cache retains at most 32 Header/Turn cursors, each with at most
-4,096 distinct names; exceeding that bound returns Capacity. A horizon below the
-cached cursor, identity change or eviction rescans authoritative Facts. Cache hits
-share the immutable name set; a changed set is copied outside the cache lock.
+A generation-local cache holds up to 32 cursors keyed by the claim's shared
+Header allocation, Turn and acceptance sequence. It keeps a weak reference to
+the Header and up to 4,096 distinct names per cursor. A new Header allocation,
+an earlier horizon or eviction rescans authoritative Facts. Reading an unchanged
+horizon shares the immutable name set. New names are added outside the cache lock.
 No execution authority or durable state is inferred from this cache.
 Names are filtered against the freshly loaded catalog on every contribution.
 
