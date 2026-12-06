@@ -782,6 +782,10 @@ mod tests {
         let path = root.path().join("cache");
         let cache = Cache::open(path.clone()).await.unwrap();
         assert!(Cache::open(path.clone()).await.is_err());
+        cache
+            .run(CancellationToken::new(), |db| valid(&db.connection))
+            .await
+            .unwrap();
         cache.close().await;
         std::fs::write(path.join("history.sqlite3"), b"broken database").unwrap();
         let rebuilt = Cache::open(path.clone()).await.unwrap();
