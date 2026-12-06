@@ -115,7 +115,9 @@ the selected permission mode, model selection and Send on one row.
 The composer follows the [profile submission preferences](../../../crates/rsi/client-preferences/README.md).
 The workbench displays an optimistic message while submission is in flight.
 It takes turn activity from the Host's history and live observations. A rejected
-message leaves the current turn's controls available. While a turn is active
+message leaves the current turn's controls available. Stop requests cancellation
+and keeps queued input. The composer leaves its busy state when it observes the
+turn end. While a turn is active
 the primary Send control describes its delivery. The other
 delivery is available to touch and keyboard users. Repeating an uncertain send
 with the same text and ordered file references retains its original message ID,

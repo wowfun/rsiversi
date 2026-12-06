@@ -2711,6 +2711,15 @@ async function checkComposerSubmission(context, origin, locale) {
     const files = await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/session/submit/'))
       .req.input.content.filter(c => c.kind === 'file').map(c => c.file.name));
     assert.deepEqual(files, ['first.txt','second.txt']);
+    const stop = page.locator('[data-action=stop-turn]');
+    await stop.click();
+    assert(await stop.isVisible(), 'the request receipt has not ended the turn');
+    await page.evaluate(() => {
+      const obs = [...window.__E2E__.streams.values()].find(s => s.path.includes('/session/observe/'));
+      obs.handlers.onItem({target:obs.req.target,body:{kind:'fact',durable_fact_seq:2,
+        fact:{seq:2,body:{type:'turn_terminal',turn_id:'turn'}}}});
+    });
+    assert(await stop.isHidden());
   } finally {
     await page.close();
   }

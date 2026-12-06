@@ -986,6 +986,33 @@ test("a rejected message leaves the selected session's observed running state in
   }
 });
 
+test("a stop receipt keeps the observed turn active and a late rejection stays with its session", async () => {
+  const receipt = Promise.withResolvers();
+  let reply = receipt.promise;
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {}, close() {},
+    call(path, req) {
+      assert.ok(path.includes("/session/cancel/"));
+      assert.equal(req.target, "first");
+      assert.deepEqual(req.input.target, {kind:"session", id:{keep_inbox:true}});
+      return reply;
+    },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"first", activeSessionRunning:true}));
+  const pending = controller.cancelActiveTurn();
+  receipt.resolve({target:"first",body:{accepted:true, already_terminal:false}});
+  await pending;
+  assert.equal(controller.store.getSnapshot().activeSessionRunning, true);
+  const rejected = Promise.withResolvers();
+  reply = rejected.promise;
+  const late = controller.cancelActiveTurn();
+  controller.store.setState(s => ({...s, activeSessionId:"second"}));
+  rejected.reject(new MuxCallError("domain", "Stop failed on first"));
+  await late;
+  assert.equal(controller.store.getSnapshot().lastError, null);
+  controller.dispose();
+});
+
 test("an uncertain pin refreshes the directory without replaying or setting a display title", async () => {
   const writes = [];
   const entry = {session:"pinned",metadata:{title:"First prompt",pinned:true,archived:false},path:"/repo",location:{kind:"local"}};

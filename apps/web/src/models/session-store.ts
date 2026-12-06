@@ -2007,10 +2007,8 @@ export class WorkbenchController {
           reason: "user",
         },
       });
-      if (this.store.getSnapshot().activeSessionId !== activeSessionId) return;
-      this.#durableTurnRunning = false;
-      this.store.setState(s => ({ ...s, activeSessionRunning: false }));
     } catch (err) {
+      if (this.store.getSnapshot().activeSessionId !== activeSessionId) return;
       this.store.setState(s => ({
         ...s,
         lastError: String(err instanceof Error ? err.message : err),
