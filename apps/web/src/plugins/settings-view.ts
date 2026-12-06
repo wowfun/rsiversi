@@ -1,9 +1,10 @@
 import { tabList } from "../primitives/tab-list.ts";
+import { icon } from "../primitives/icon.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
-import { setThemePreference, themeStore, type ThemePreference } from "../kernel/theme.ts";
+import { setThemePreference, themeStore } from "../kernel/theme.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
   PROVIDER_OWNER_BY_KIND,
@@ -20,7 +21,7 @@ import {
   type ProviderKind,
 } from "../models/setup-store.ts";
 
-export type SettingsTabId = "models" | "appearance";
+export type SettingsTabId = "general" | "models";
 
 interface ModelRowDraft {
   id: string;
@@ -47,7 +48,7 @@ interface ProviderEditorDraft {
 }
 
 export interface SettingsDialogController {
-  open(): void;
+  open(tab?: SettingsTabId): void;
   close(): void;
   handleKeyDown(event: KeyboardEvent): void;
   rerender(tab?: SettingsTabId): void;
@@ -130,7 +131,7 @@ export function createSettingsDialogController(
 ): SettingsDialogController {
   let view: ReturnType<typeof createView> | undefined;
   type Tab = SettingsTabId | RegisteredSlotContribution;
-  let activeTab: Tab = "models";
+  let activeTab: Tab = "general";
   function refreshTab(tab: Tab) {
     if (tab === "models") void controller.setup.refreshProviderSettings();
   }
@@ -147,8 +148,9 @@ export function createSettingsDialogController(
 
   const close = () => {
     if (!view) return;
-    const {dialogEl, labels} = view;
+    const {dialogEl, labels, rail, orientTabs} = view;
     view = undefined;
+    rail.removeEventListener("change", orientTabs);
     unsubscribeSections?.();
     unsubscribeSections = undefined;
     mountedSection = undefined;
@@ -157,7 +159,7 @@ export function createSettingsDialogController(
     navSections = undefined;
     navLocale = undefined;
     navSelected = undefined;
-    activeTab = "models";
+    activeTab = "general";
     if (draft) draft.secret = "";
     pendingDelete = null;
     localValidationError = null;
@@ -972,40 +974,47 @@ export function createSettingsDialogController(
     }
   };
 
-  const renderAppearanceTab = (panel: HTMLElement) => {
+  const renderGeneralTab = (panel: HTMLElement) => {
+    const heading = doc.createElement("h3");
+    heading.className = "rsi-settings-title";
+    heading.textContent = t("settings.tab.general");
+    const preferences = doc.createElement("h4");
+    preferences.className = "rsi-preferences-title";
+    preferences.textContent = t("settings.preferences");
+    const group = doc.createElement("div");
+    group.className = "rsi-preferences";
     const langSelect = doc.createElement("select");
     langSelect.className = "rsi-select";
     for (const code of ["en", "zh-CN"] as LocaleCode[]) {
       const opt = doc.createElement("option");
       opt.value = code;
-      opt.textContent = code === "zh-CN" ? "简体中文 (zh-CN)" : "English (en)";
+      opt.textContent = code === "zh-CN" ? "简体中文" : "English";
       opt.selected = localeStore.getSnapshot() === code;
       langSelect.appendChild(opt);
     }
-    langSelect.addEventListener("change", () => {
-      setLocale(langSelect.value as LocaleCode);
-      rerender();
-    });
+    langSelect.addEventListener("change", () => setLocale(langSelect.value as LocaleCode));
 
-    const themeSelect = doc.createElement("select");
-    themeSelect.className = "rsi-select";
-    for (const pref of ["system", "light", "dark"] as ThemePreference[]) {
-      const opt = doc.createElement("option");
-      opt.value = pref;
-      opt.textContent = t(`settings.theme.${pref}`);
-      opt.selected = themeStore.getSnapshot().preference === pref;
-      themeSelect.appendChild(opt);
+    const themes = doc.createElement("fieldset");
+    const legend = doc.createElement("legend");
+    legend.textContent = t("settings.theme");
+    const choices = doc.createElement("div");
+    choices.className = "rsi-theme-choices";
+    const selected = themeStore.getSnapshot().preference;
+    for (const pref of ["light", "dark", "system"] as const) {
+      const label = doc.createElement("label");
+      const radio = doc.createElement("input");
+      radio.type = "radio";
+      radio.name = "rsi-theme";
+      radio.id = "rsi-theme-" + pref;
+      radio.checked = selected === pref;
+      radio.addEventListener("change", () => setThemePreference(pref));
+      label.append(radio, icon(doc, pref), t(`settings.theme.${pref}`));
+      choices.append(label);
     }
-    themeSelect.addEventListener("change", () => {
-      setThemePreference(themeSelect.value as ThemePreference);
-    });
-
+    themes.append(legend, choices);
+    group.append(makeField(doc, "rsi-setting-lang", t("settings.language"), langSelect), themes);
     shortcutButton.textContent = t("shortcuts.title");
-    panel.append(
-      makeField(doc, "rsi-setting-lang", t("settings.language"), langSelect),
-      makeField(doc, "rsi-setting-theme", t("settings.theme"), themeSelect),
-      shortcutButton,
-    );
+    panel.append(heading, preferences, group, shortcutButton);
   };
 
   function createView() {
@@ -1033,25 +1042,29 @@ export function createSettingsDialogController(
       singleRootSlot(slots, "settings.header", headingEl, headingText),
       singleRootSlot(slots, "settings.close", closeLabel, closeText),
     ];
-    modalHeader.append(headingEl, topCloseBtnEl);
+    modalHeader.append(topCloseBtnEl);
 
     const tabsBarEl = tabList(doc);
     tabsBarEl.className = "rsi-settings-tabs";
     tabsBarEl.setAttribute("aria-labelledby", headingEl.id);
+    const rail = window.matchMedia("(min-width: 768px)");
+    const orientTabs = () => { tabsBarEl.ariaOrientation = rail.matches ? "vertical" : "horizontal"; };
+    orientTabs();
+    rail.addEventListener("change", orientTabs);
 
     const panelEl = doc.createElement("div");
     panelEl.className = "rsi-settings-panel";
     panelEl.setAttribute("role", "tabpanel");
     panelEl.id = "rsi-settings-panel";
 
-    dialogEl.append(modalHeader, tabsBarEl, panelEl);
+    dialogEl.append(headingEl, modalHeader, tabsBarEl, panelEl);
     shell.append(dialogEl);
     // The workbench handles Escape after the IME finishes with the key.
     dialogEl.addEventListener("cancel", event => event.preventDefault());
     dialogEl.addEventListener("close", () => {
       if (view?.dialogEl === dialogEl) close();
     }, {once:true});
-    return {dialogEl, labels, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl};
+    return {dialogEl, labels, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl, rail, orientTabs};
   }
 
   const rerender = (navigationOnly = false) => {
@@ -1079,7 +1092,7 @@ export function createSettingsDialogController(
     const sections = slots.contributionsFor("settings.section");
     const previousTab = activeTab;
     if (typeof previousTab !== "string" && sections !== navSections && !sections.includes(previousTab)) {
-      activeTab = sections.find(s => s.pluginId === previousTab.pluginId && s.id === previousTab.id) ?? "models";
+      activeTab = sections.find(s => s.pluginId === previousTab.pluginId && s.id === previousTab.id) ?? "general";
     }
     const locale = localeStore.getSnapshot();
     if (navLocale !== locale) {
@@ -1098,8 +1111,8 @@ export function createSettingsDialogController(
         tabBtn.id = "rsi-settings-tab-" + tabsBarEl.childElementCount;
         if (activeTab === id) panelEl.setAttribute("aria-labelledby", tabBtn.id);
         tabBtn.dataset.settingsTab = typeof id === "string" ? id : id.id;
-        tabBtn.className = activeTab === id ? "rsi-seg-btn is-active" : "rsi-seg-btn";
-        tabBtn.textContent = title;
+        if (typeof id === "string") tabBtn.append(icon(doc, id === "general" ? "settings" : "models"));
+        tabBtn.append(title);
         tabBtn.addEventListener("click", () => {
           if (id === activeTab) return;
           activeTab = id;
@@ -1109,8 +1122,8 @@ export function createSettingsDialogController(
         });
         tabsBarEl.appendChild(tabBtn);
       };
+      appendTab("general", t("settings.tab.general"));
       appendTab("models", t("settings.tab.models"));
-      appendTab("appearance", t("settings.tab.appearance"));
       for (const section of sections) appendTab(section, section.title ?? section.id);
       navSections = sections;
       navLocale = locale;
@@ -1126,7 +1139,7 @@ export function createSettingsDialogController(
       if (panelEl !== view?.panelEl || activeTab !== selected) return;
       panelEl.replaceChildren();
       if (selected === "models") renderModelsTab(panelEl);
-      else if (selected === "appearance") renderAppearanceTab(panelEl);
+      else if (selected === "general") renderGeneralTab(panelEl);
       else {
         const host = doc.createElement("div");
         panelEl.append(host);
@@ -1174,10 +1187,10 @@ export function createSettingsDialogController(
   };
 
   return {
-    open() {
+    open(tab = "general") {
       const current = view ??= createView();
       unsubscribeSections ??= slots.subscribe("settings.section", () => rerender(true));
-      activeTab = "models";
+      activeTab = tab;
       localValidationError = null;
       rerender();
       for (const label of current.labels) {

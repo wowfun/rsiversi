@@ -150,7 +150,7 @@ try {
       await picker.waitFor({state:'detached'});
       await prompt.focus();
       await page.keyboard.press('Control+Alt+,');
-      await page.locator('[data-settings-tab="appearance"]').click();
+      await page.getByRole('tabpanel', {name:locale === 'en' ? 'General' : '通用设置'}).waitFor();
       const opener = page.getByRole('button',{name:title,exact:true});
       assert.equal(await opener.getAttribute('aria-keyshortcuts'),'Control+/');
       await opener.focus();

@@ -35,6 +35,7 @@ try {
   assert.equal(seeded.status, 200, seeded.rawText);
   for (const page of [first,second]) {
     await page.locator('[data-action="open-settings"]').click();
+    await page.locator('[data-settings-tab="models"]').click();
     await page.locator('[data-action="edit-provider-collaboration"]').click();
   }
   const winner = 'https://second-editor.invalid';
@@ -76,7 +77,7 @@ try {
   await second.getByRole('textbox',{name:'模型标识 2',exact:true}).scrollIntoViewIfNeeded();
   await second.screenshot({path:join(report,'provider-model-editor-390.png')});
   assert(await second.locator('.rsi-settings-panel').evaluate(el => el.scrollWidth <= el.clientWidth));
-  await second.locator('[data-settings-tab="appearance"]').click();
+  await second.locator('[data-settings-tab="general"]').click();
   await second.getByLabel('界面语言',{exact:true}).selectOption('en');
   await second.getByRole('tab',{name:'Models & Access',exact:true}).click();
   assert.equal(await second.locator('.rsi-receipt-list > :first-child').innerText(),'Default conversation model saved.');

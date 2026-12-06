@@ -86,6 +86,7 @@ try {
   await page.screenshot({path:join(report,'live-blank-workspace.png')});
   await input.fill('');
   await page.locator('[data-action="open-settings"]').click();
+  await page.locator('[data-settings-tab="models"]').click();
   await page.locator('#rsi-prov-family').selectOption('deepseek');
   await page.locator('#rsi-prov-deployment').fill('live-deepseek');
   await page.locator('#rsi-prov-endpoint').fill('https://api.deepseek.com');

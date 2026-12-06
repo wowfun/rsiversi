@@ -1,5 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg">
   <defs fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <g id="light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+    <path id="dark" d="M20.5 14.2A9 9 0 0 1 9.8 3.5a9 9 0 1 0 10.7 10.7Z"/>
+    <g id="system"><rect x="2.5" y="4" width="19" height="13.5" rx="2"/><path d="M12 18v2.5m-4 0h8"/></g>
+    <g id="models"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v12c0 4 16 4 16 0v-12m-16 6c0 4 16 4 16 0"/></g>
     <g id="clock"><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l4 2.5"/></g>
     <g id="sidebar"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></g>
     <g id="apps-add"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 17.5h7m-3.5-3.5v7"/></g>

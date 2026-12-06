@@ -357,8 +357,8 @@ modifier with Shift+F in a browser and Alt+F on Desktop. Until a Turn ends,
 the workbench explains why a branch is unavailable.
 The primary modifier with slash opens the keyboard shortcut reference, including
 from Settings. The effective shortcut closes the topmost shortcut dialog and
-returns focus to its opener. The recorder retains its own input. The Appearance
-button exposes the current binding to assistive technology and in its tooltip.
+returns focus to its opener. The recorder retains its own input. The shortcut
+button in General exposes the current binding to assistive technology and in its tooltip.
 Clearing the binding removes both indicators. The reference's labels and key combinations
 come from the commands registered in the current workbench. The search field
 receives focus on open and filters commands by label, displayed keys or alternate names.
@@ -444,11 +444,16 @@ request. Selecting a profile retires the previous leaf read and its edits.
 Saving uses the selected leaves' exact targets and the Host epoch from each
 preview. The editor rereads the source after a partial or uncertain save.
 Returning to the conversation preserves
-its draft and open inspector. Appearance uses local preferences.
-The settings header and tab controls stay visible while the selected panel scrolls.
+its draft and open inspector. The sidebar Settings action and keyboard shortcut
+open General with the local language, appearance and shortcut preferences. The
+composer's model configuration action opens Models directly. Provider settings
+are read when Models is selected. On wide screens the Settings panel has a
+vertical section rail and keeps its size as the selection changes. Below 768
+CSS pixels the dialog fills the viewport and the sections scroll horizontally.
+The header and section controls stay visible while the selected panel scrolls.
 Closing Settings returns focus to the current opener even if the session list refreshed.
 
-The Settings dialog (`Models & Access` and `Appearance`)
+The Models section
 drives revision-fenced [Configuration](../../../crates/rsi/configuration-api/README.md),
 [Settings](../../../crates/rsi-settings/api/README.md), and paginated `models/list/1`
 operations: credential writes wipe password inputs immediately before awaiting

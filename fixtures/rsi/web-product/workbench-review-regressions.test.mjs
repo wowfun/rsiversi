@@ -1520,6 +1520,10 @@ window.__E2E__ = {
       /providers\/read|provider-credentials\/status|configuration\/plugins/.test(path))), []);
     await page.locator('button[data-action="open-settings"]').click();
     await page.locator('dialog.rsi-modal[open]').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-settings-tab="general"]').getAttribute('aria-selected'), 'true');
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
+      /providers\/read|provider-credentials\/status/.test(path))), []);
+    await page.locator('[data-settings-tab="models"]').click();
 
     // Edit existing `deepseek-prod` deployment (`R10`)
     await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
@@ -2331,7 +2335,7 @@ async function checkSettingsSections(page, name) {
   const opener = page.locator('button[data-action="open-settings"]');
   await opener.click();
   const dialog = page.getByRole('dialog');
-  const models = dialog.getByRole('tab').first();
+  const general = dialog.getByRole('tab').first();
   await page.evaluate(name => {
     const registrar = window.__E2E__.app.slots.forGeneration('notebook@1', 'notebook');
     const state = window.__settingsProbe = {mounts:0, cleanups:0};
@@ -2352,12 +2356,12 @@ async function checkSettingsSections(page, name) {
   }, name);
   const tab = dialog.getByRole('tab', {name, exact:true});
   assert.equal(await tab.count(), 1, 'registered root settings section must appear in navigation');
-  await models.focus();
-  assert(await models.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+  await general.focus();
+  assert(await general.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
     key:'End', isComposing:true, cancelable:true, bubbles:true,
   }))));
-  assert.equal(await models.getAttribute('aria-selected'), 'true');
-  await models.press('End');
+  assert.equal(await general.getAttribute('aria-selected'), 'true');
+  await general.press('End');
   assert.equal(await tab.getAttribute('aria-selected'), 'true');
   assert(await tab.evaluate(el => document.activeElement === el));
   const input = dialog.getByRole('textbox', {name, exact:true});
@@ -2384,8 +2388,8 @@ async function checkSettingsSections(page, name) {
     return [s.mounts, s.cleanups, s.oldContext.isActionValid(), s.context.isActionValid()];
   }), [2, 1, false, true]);
   await page.evaluate(() => window.__settingsProbe.remove());
-  assert.equal(await models.getAttribute('aria-selected'), 'true');
-  assert(await models.evaluate(el => document.activeElement === el));
+  assert.equal(await general.getAttribute('aria-selected'), 'true');
+  assert(await general.evaluate(el => document.activeElement === el));
   await page.evaluate(name => window.__settingsProbe.register(name), name);
   await tab.click();
   await page.evaluate(() => window.__settingsProbe.context.props.close());

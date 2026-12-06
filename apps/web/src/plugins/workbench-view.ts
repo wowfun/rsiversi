@@ -546,12 +546,12 @@ export function mountWorkbenchApp(
   modelButton.addEventListener("click", () => {
     if (modelButton.popoverTargetElement) return;
     settingsOpener = "configure-models";
-    settingsDialog.open();
+    settingsDialog.open("models");
   });
   configureModelBtn.addEventListener("click", () => {
     modelMenu.hidePopover();
     settingsOpener = "model-options";
-    settingsDialog.open();
+    settingsDialog.open("models");
   });
 
   function showConversation(focus = false) {
@@ -1842,7 +1842,7 @@ export function mountWorkbenchApp(
 
   const unsubTheme = themeStore.subscribe(() => {
     sessionSurfacesView.sync();
-    settingsDialog.rerender("appearance");
+    settingsDialog.rerender("general");
   });
 
   readPluginTabs();
