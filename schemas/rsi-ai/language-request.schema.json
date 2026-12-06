@@ -6,8 +6,8 @@
   "additionalProperties": false,
   "required": ["messages", "tools", "tool_choice", "hosted_tools", "response_format", "settings", "extensions"],
   "properties": {
-    "messages": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/message"}},
-    "tools": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/tool"}},
+    "messages": {"type": "array", "minItems": 1, "maxItems": 16384, "items": {"$ref": "#/$defs/message"}},
+    "tools": {"type": "array", "maxItems": 1024, "items": {"$ref": "#/$defs/tool"}},
     "tool_choice": {"$ref": "#/$defs/tool_choice"},
     "hosted_tools": {"type": "array", "items": {"$ref": "#/$defs/hosted_tool"}},
     "response_format": {"$ref": "#/$defs/response_format"},

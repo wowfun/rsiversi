@@ -60,8 +60,15 @@ fn assert_contract<T: Serialize>(schema: &str, value: &T) {
 
 #[test]
 fn language_and_image_requests_match_their_closed_schemas() {
-    let language = LanguageRequest::new(vec![Message::user_text("hello").expect("message")])
+    let language = LanguageRequest::new(vec![Message::user_text("hello").expect("message"); 257])
         .expect("language")
+        .with_tools(
+            (0..129)
+                .map(|index| ToolDefinition::new(format!("tool{index}"), "", json!(true)).unwrap())
+                .collect(),
+            ToolChoice::Auto,
+        )
+        .expect("tool catalog")
         .with_settings(
             LanguageSettings::default()
                 .with_max_output_tokens(128)
