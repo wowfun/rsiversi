@@ -107,6 +107,9 @@ have localized accessible names. Send becomes available when the draft has
 text or an attached file. Once
 a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
+When a model attempt commits, its last visible text and reasoning stay mounted
+until the durable conversation record arrives. A commit marker without earlier
+output creates no row. Abandoning an attempt removes its live preview.
 Each accepted direct prompt and each claimed human mailbox message has its own
 row, including steering messages delivered during the same turn. A claim
 replaces the optimistic row for its message ID. Runtime and plugin context

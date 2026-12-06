@@ -262,6 +262,23 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
   reconciler.applyLiveSnapshot(snap2);
   assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
 
+  // The Host releases its retained prefix when it publishes the commit marker.
+  const handoff = new LiveTurnReconciler();
+  handoff.applyLiveSnapshot(snap2);
+  const [shown] = handoff.visibleLiveMessages();
+  const [marker] = buildModelLivePages({
+    session_id, turn_id, effect_id, revision:3, rawPrefix:new Uint8Array(), eventCount:0, offset:0,
+    status:{state:"committed", fact_seq:19},
+  });
+  const markerSnapshot = new ModelLiveDecoder().push(...marker);
+  handoff.applyLiveSnapshot(markerSnapshot);
+  assert.strictEqual(handoff.visibleLiveMessages()[0], shown);
+  const lateSubscriber = new LiveTurnReconciler();
+  lateSubscriber.applyLiveSnapshot(markerSnapshot);
+  assert.deepEqual(lateSubscriber.visibleLiveMessages(), []);
+  handoff.markDurableSettled(effect_id, 19);
+  assert.deepEqual(handoff.visibleLiveMessages(), []);
+
   // 3. Revision 3: Status-only transition to `Committed { fact_seq: 19 }` (0 new bytes, offset === rawRev2.byteLength).
   const pagesRev3 = buildModelLivePages({
     session_id,
