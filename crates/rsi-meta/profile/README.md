@@ -102,7 +102,9 @@ their descendants. Each lane accepts a fresh contract key string or
 `{ key = "contract.key", label = "shared-label" }`. A key occurs at most once
 per lane in a group. Contract keys and labels obey the identifier bound; the
 complete resulting tree has at most `maximum_isolation_bindings` declarations
-(16,384 by default), including disabled groups. Compiled leaves and target
+(16,384 by default), including disabled groups. After patches, only enabled
+branches contribute executable leaves. The full tree remains available for
+inspection and identity. Compiled leaves and target
 snapshots share immutable lane storage; fanout does not duplicate every key and
 label string per descendant.
 

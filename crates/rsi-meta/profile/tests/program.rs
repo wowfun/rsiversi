@@ -1093,6 +1093,42 @@ fn candidate_preview_reports_complete_tree_and_changes_without_configuration_val
 }
 
 #[test]
+fn patched_groups_project_only_enabled_paths_with_their_own_isolation() {
+    use rsi_meta_profile::IsolationSpec;
+
+    let temp = tempfile::tempdir().unwrap();
+    let compiler = ProfileCompiler::new(environment(temp.path()), ProfileLimits::default());
+    let leaf = |id| ProfileNode::Plugin(ProfileEntry::new(id, "test.plugin", Value::Null));
+    let outer = IsolationSpec::new(["outer.key".into()], [], []);
+    let inner = IsolationSpec::new([], ["inner.event".into()], []);
+    for enabled in [false, true] {
+        let branch = ProfileGroup::new("branch", [leaf("nested")]).isolation(inner.clone());
+        let root = ProfileGroup::new("root", [ProfileNode::Group(branch), leaf("sibling")])
+            .isolation(outer.clone());
+        let candidate = compiler
+            .compile(&ProfileProgram::from_profile(Profile::program([
+                ProfileStep::Node(ProfileNode::Group(root)),
+                ProfileStep::Patch(ProfilePatch::SetEnabled {
+                    target: "branch".into(),
+                    enabled,
+                }),
+            ])))
+            .unwrap();
+        let leaves = candidate.leaves();
+        assert_eq!(leaves.len(), if enabled { 2 } else { 1 });
+        if enabled {
+            assert_eq!(leaves[0].id().as_str(), "nested");
+            assert_eq!(leaves[0].groups(), &["root", "branch"]);
+            assert_eq!(leaves[0].isolations(), &[outer.clone(), inner.clone()]);
+        }
+        let sibling = leaves.last().unwrap();
+        assert_eq!(sibling.id().as_str(), "sibling");
+        assert_eq!(sibling.groups(), &["root"]);
+        assert_eq!(sibling.isolations(), std::slice::from_ref(&outer));
+    }
+}
+
+#[test]
 fn candidate_changes_distinguish_identity_placement_kind_and_isolation() {
     use rsi_meta_profile::{IsolationSpec, NodeChangeAspect as A, NodeChangeKind as K};
     let temp = tempfile::tempdir().unwrap();

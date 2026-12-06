@@ -2058,13 +2058,7 @@ impl<'a> CompileState<'a> {
             });
         }
         let mut leaves = Vec::new();
-        flatten_nodes(
-            &self.tree,
-            true,
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut leaves,
-        );
+        flatten_nodes(&self.tree, &mut Vec::new(), &mut leaves);
         let source_digest = hex_lower(self.digest.finalize().as_slice());
         Ok(ProfileCandidate {
             leaves,
@@ -2242,33 +2236,31 @@ fn validate_isolation(isolation: &IsolationSpec, state: &CompileState<'_>) -> Re
     Ok(())
 }
 
-fn flatten_nodes(
-    nodes: &[TreeNode],
-    inherited_enabled: bool,
-    groups: &mut Vec<String>,
-    isolations: &mut Vec<IsolationSpec>,
+fn flatten_nodes<'a>(
+    nodes: &'a [TreeNode],
+    ancestors: &mut Vec<&'a GroupNode>,
     leaves: &mut Vec<CandidateLeaf>,
 ) {
     for node in nodes {
         match node {
-            TreeNode::Group(group) => {
-                let enabled = inherited_enabled && group.enabled;
-                groups.push(group.id.clone());
-                isolations.push(group.isolation.clone());
-                flatten_nodes(&group.children, enabled, groups, isolations, leaves);
-                isolations.pop();
-                groups.pop();
+            TreeNode::Group(group) if group.enabled => {
+                ancestors.push(group);
+                flatten_nodes(&group.children, ancestors, leaves);
+                ancestors.pop();
             }
-            TreeNode::Plugin(plugin) if inherited_enabled && plugin.enabled => {
+            TreeNode::Plugin(plugin) if plugin.enabled => {
                 leaves.push(CandidateLeaf {
                     id: plugin.id.clone(),
                     plugin: plugin.plugin.clone(),
                     config: plugin.config.clone(),
-                    groups: groups.clone(),
-                    isolations: isolations.clone(),
+                    groups: ancestors.iter().map(|group| group.id.clone()).collect(),
+                    isolations: ancestors
+                        .iter()
+                        .map(|group| group.isolation.clone())
+                        .collect(),
                 });
             }
-            TreeNode::Plugin(_) => {}
+            TreeNode::Group(_) | TreeNode::Plugin(_) => {}
         }
     }
 }
