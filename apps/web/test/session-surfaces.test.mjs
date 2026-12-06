@@ -193,7 +193,7 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
   const controller = new WorkbenchController(mockMux);
 
   // Draft session fails initial observe/1 with NotFound, then re-subscribes once submitPrompt materializes!
-  await controller.selectSession("sess_draft_1", null);
+  await controller.selectSession("sess_draft_1");
   assert.equal(surfaceSubscriptions.length, 1);
   await controller.submitPrompt("Mount a live checklist");
   assert.equal(surfaceSubscriptions.length, 2);
@@ -218,7 +218,7 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
   assert.equal(controller.store.getSnapshot().liveSurfaces[0].surface_id, "first_turn_card");
 
   // Switching to a cold session clears liveSurfaces and projects read-only `historicalSurface` metadata onto tool entries!
-  await controller.selectSession("sess_cold", "b".repeat(64));
+  await controller.selectSession("sess_cold");
   assert.equal(controller.store.getSnapshot().liveSurfaces.length, 0);
   const toolEntries = controller.store
     .getSnapshot()

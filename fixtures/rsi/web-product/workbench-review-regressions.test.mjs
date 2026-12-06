@@ -500,7 +500,7 @@ const bridge = {
 const controller = new WorkbenchController(mockMux);
 const app = mountWorkbenchApp(document.getElementById("root"), { controller, slots, bridge });
 await controller.initialize();
-await controller.selectSession("sess_a", "a".repeat(64));
+await controller.selectSession("sess_a");
 
 window.__E2E__ = {
   wsA,
@@ -2003,7 +2003,7 @@ window.__E2E__ = {
     await picker.waitFor({state:'detached'});
     assert.equal(await compose.inputValue(), 'Keep my text while choosing a workspace');
     assert.equal(await choose.isVisible(), false);
-    await page.evaluate(() => window.__E2E__.controller.selectSession("paged-fixture", "a".repeat(64)));
+    await page.evaluate(() => window.__E2E__.controller.selectSession("paged-fixture"));
     const earlier = page.getByRole('button', {name:locale === 'en' ? 'Load earlier messages' : '加载更早的消息'});
     await earlier.scrollIntoViewIfNeeded();
     const firstCurrent = page.locator('[data-entry-id="user-33"]');

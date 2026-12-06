@@ -327,7 +327,7 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
 
   // 3. R4 + R5: `graduateSurfaceToWorkspace` sends `expected_revision` and `overwrite: false` by default,
   //    surfacing `conflict_exists` before an explicit second `overwrite: true` confirmation!
-  await controller.selectSession("sess_a1", "a".repeat(64));
+  await controller.selectSession("sess_a1");
   const firstGrad = await controller.graduateSurfaceToWorkspace("Agent-Card.1", 7);
   assert.deepEqual(firstGrad, { status: "conflict_exists", pluginId: "agent-card.1" });
   const gradCalls = calls.filter(
@@ -364,7 +364,7 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
 
   // 5. R7: Selecting a recent session belonging to Workspace B switches `activeWorkspaceId` to `wsB`,
   //    retires Workspace A's mounted plugins, and rejects cross-workspace `readWorkspaceText`!
-  await controller.selectSession("sess_b1", "b".repeat(64));
+  await controller.selectSession("sess_b1");
   await new Promise(r => setTimeout(r, 15));
   assert.equal(controller.store.getSnapshot().activeWorkspaceId, wsB);
   assert.equal(controller.store.getSnapshot().mountedWorkspacePlugins.length, 0);
