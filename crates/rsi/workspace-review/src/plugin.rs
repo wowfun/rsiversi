@@ -113,22 +113,22 @@ impl PluginFactory for WorkspaceReviewApiFactory {
                 external.clone(),
                 execution.clone(),
             );
-            let expected = spec.clone();
+            let expected = spec.id.name().to_owned();
             registrations.push(
                 registrar
                     .register(
                         spec,
                         json_handler(move |context, request: Request| {
-                            let (owner, store, workspaces, external, execution, expected) = (
+                            let matches = request.name() == expected;
+                            let (owner, store, workspaces, external, execution) = (
                                 owner.clone(),
                                 store.clone(),
                                 workspaces.clone(),
                                 external.clone(),
                                 execution.clone(),
-                                expected.clone(),
                             );
                             async move {
-                                if request.spec() != expected {
+                                if !matches {
                                     return Err(ApiError::Invalid(
                                         "review operation mismatch".into(),
                                     ));

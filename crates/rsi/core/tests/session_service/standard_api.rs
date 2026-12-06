@@ -1,4 +1,4 @@
-use super::{composition, fixture, host_profile};
+use super::{DaemonFixture, composition, fixture, host_profile};
 use rsi_ai_protocol::LanguageModels;
 use rsi_api_protocol::{
     ApiClient, ApiDispatchContract, ConnectionDescriptionContract, DeviceAdministrationContract,
@@ -882,4 +882,61 @@ async fn host_profile_patch_configures_the_shared_context_budget() {
                 && matches!(instance.state(), rsi_host::ProfileInstanceState::Active))
     );
     assert!(rejected.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn tagged_read_requests_match_the_registered_route() {
+    use rsi_api_protocol::{ApiError, ByteBudget, CallOrigin};
+    use serde_json::json;
+    use std::io::Write as _;
+
+    let fixture = fixture("http://127.0.0.1:1");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.profile)
+        .unwrap()
+        .write_all(b"\n[[steps]]\nkind='patch'\ntarget='automation'\nenabled=true\n")
+        .unwrap();
+    let daemon = DaemonFixture::new(&fixture).await;
+    let api = daemon.running.api_dispatch().unwrap();
+    for (operations, name, body) in [
+        (
+            rsi_history_api::operations(),
+            "query",
+            json!({
+                "operation":"progress","scope":{"kind":"accessible_host"},"after":null
+            }),
+        ),
+        (
+            rsi_workspace_review_api::operations(),
+            "list",
+            json!({
+                "operation":"latest","scope":{"workspace":"a".repeat(64),"conversation":{"kind":"native","id":"route-test"}}
+            }),
+        ),
+        (
+            rsi_automation_api::operations(),
+            "diagnostics",
+            json!({"operation":"status"}),
+        ),
+    ] {
+        let spec = operations
+            .into_iter()
+            .find(|op| op.id.name() == name)
+            .unwrap();
+        let input = ByteBudget::default()
+            .encode(&body, spec.maximum_request_bytes)
+            .unwrap();
+        let reply = api
+            .admit(&spec.call(), CallOrigin::Local)
+            .unwrap()
+            .invoke(input)
+            .await;
+        assert!(
+            matches!(reply, Err(ApiError::Invalid(reason)) if reason.contains("operation mismatch")),
+            "{name}"
+        );
+    }
+    drop(api);
+    daemon.shutdown().await;
 }

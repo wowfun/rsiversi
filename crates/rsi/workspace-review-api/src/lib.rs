@@ -269,14 +269,18 @@ impl Request {
         }
         Ok(())
     }
-    /// Exact advertised operation.
-    pub fn spec(&self) -> OperationSpec {
-        spec(match self {
+    /// Registered name selected by the wire request tag.
+    pub fn name(&self) -> &'static str {
+        match self {
             Self::Latest { .. } => "latest",
             Self::List { .. } => "list",
             Self::Files { .. } => "files",
             Self::Diff { .. } => "diff",
-        })
+        }
+    }
+    /// Exact advertised operation.
+    pub fn spec(&self) -> OperationSpec {
+        spec(self.name())
     }
 }
 /// Bounded response with explicit expiration instead of an empty diff.

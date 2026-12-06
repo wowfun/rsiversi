@@ -413,9 +413,9 @@ impl Request {
         }
         Ok(())
     }
-    /// Advertised wire operation including its effect classification.
-    pub fn spec(&self) -> OperationSpec {
-        operation_spec(match self {
+    /// Registered name selected by the wire request tag.
+    pub fn name(&self) -> &'static str {
+        match self {
             Self::Discover { .. } => "discover",
             Self::Query { .. } => "query",
             Self::Progress { .. } => "progress",
@@ -425,7 +425,11 @@ impl Request {
             Self::Read { .. } => "read",
             Self::Freeze { .. } => "freeze",
             Self::Rebuild { .. } => "rebuild",
-        })
+        }
+    }
+    /// Advertised wire operation including its effect classification.
+    pub fn spec(&self) -> OperationSpec {
+        operation_spec(self.name())
     }
 }
 /// Exact operation specifications for API registration and negotiation.

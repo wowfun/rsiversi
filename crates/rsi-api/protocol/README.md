@@ -20,6 +20,10 @@ escaping, extra segments and trailing slashes. An operation ID validates its
 names and version when constructed or deserialized. HTTP and browser transports
 share this codec.
 
+When a domain shares a tagged request enum across registered operations, the
+handler matches the decoded variant to its registered operation name. Access,
+effect, encoding and size limits belong to the registered descriptor.
+
 Domains that carry exact unsigned 64-bit coordinates as JSON strings share
 `parse_decimal_u64`. Its grammar admits `0` or a leading ASCII digit from 1
 to 9 followed by ASCII digits, up to `18446744073709551615`. Each domain

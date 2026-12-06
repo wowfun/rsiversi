@@ -101,16 +101,16 @@ impl PluginFactory for HistoryApiFactory {
         let mut registrations = Vec::new();
         for spec in rsi_history_api::operations() {
             let owner = owner.clone();
-            let expected = spec.clone();
+            let expected = spec.id.name().to_owned();
             registrations.push(
                 registrar
                     .register(
                         spec,
                         json_handler(move |context, request: Request| {
                             let owner = owner.clone();
-                            let expected = expected.clone();
+                            let matches = request.name() == expected;
                             async move {
-                                if request.spec() != expected {
+                                if !matches {
                                     return Err(invalid("history operation mismatch"));
                                 }
                                 owner

@@ -189,7 +189,7 @@ impl PluginFactory for AutomationFactory {
         for spec in rsi_automation_api::operations() {
             let owner = service.clone();
             let explorer = explorer.clone();
-            let expected = spec.clone();
+            let expected = spec.id.name().to_owned();
             registrations.lock().map_err(meta)?.push(
                 registrar
                     .register(
@@ -197,14 +197,13 @@ impl PluginFactory for AutomationFactory {
                         json_handler(move |context, request: Request| {
                             let owner = owner.clone();
                             let explorer = explorer.clone();
-                            let expected = expected.clone();
+                            let matches = request.name() == expected;
                             async move {
-                                if request.spec() != expected {
+                                if !matches {
                                     return Err(ApiError::Invalid(
                                         "Automation operation mismatch".into(),
                                     ));
                                 }
-                                request.validate()?;
                                 owner
                                     .api(context.origin, request, Some(explorer))
                                     .await
@@ -255,10 +254,10 @@ impl AutomationService {
         request: Request,
         explorer: Option<Arc<GoalExplorer>>,
     ) -> rsi_api_protocol::Result<Value> {
+        request.validate()?;
         if self.stop.is_cancelled() {
             return Err(ApiError::ShuttingDown);
         }
-        request.validate()?;
         match request {
             Request::Status => {
                 let catalog = if matches!(origin, CallOrigin::Local) {
