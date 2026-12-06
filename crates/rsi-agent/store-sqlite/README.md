@@ -88,7 +88,10 @@ recent mailbox metadata, Domain versions and frame-offset directories live in a
 bounded compressed `session_index` blob on `sessions` (`16 MiB` raw / `2 MiB`
 compressed symmetric admission), spilling immutable historical prefixes above
 `128 KiB` raw into `session_index_pages` so conversation length is not bounded
-by a single row. Header and execution-owner JSON projections check the stored
+by a single row. Spills move complete historical entries into a page and keep
+current activation controls in the live index. A history with no indexed
+activation controls needs no current-activation lookup to spill. Header and
+execution-owner JSON projections check the stored
 byte length in SQLite before returning the text for decoding. Page and frame
 admission validate physical extents before allocating buffers, and metadata
 batches read validated catalog scalars without

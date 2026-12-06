@@ -108,27 +108,6 @@ pub(super) struct SessionIndexPage {
     pub command_facts: Vec<IndexedCommandFact>,
 }
 
-impl SessionIndexPage {
-    fn is_empty_payload(&self) -> bool {
-        self.segments.is_empty()
-            && self.turns.is_empty()
-            && self.turn_model_effects.is_empty()
-            && self.conversation_intents.is_empty()
-            && self.compaction_intents.is_empty()
-            && self.settled_messages.is_empty()
-            && self.queue_mutations.is_empty()
-            && self.domain_versions.is_empty()
-            && self.domain_removals.is_empty()
-            && self.domain_memberships.is_empty()
-            && self.domain_requests.is_empty()
-            && self.generation_selections.is_empty()
-            && self.program_runs.is_empty()
-            && self.activation_controls.is_empty()
-            && self.message_feedback.is_empty()
-            && self.command_facts.is_empty()
-    }
-}
-
 pub(super) fn encode_index_page(page: &SessionIndexPage) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(page)
         .map_err(|error| StoreError::Invalid(format!("encoding session index page: {error}")))?;
@@ -202,27 +181,13 @@ pub(super) fn spill_and_encode_session_index(
         if json.len() <= threshold || index.segments.is_empty() {
             return super::session_log::encode_session_index_bytes(&json);
         }
-        let seg_cut = if index.segments.len() >= 2 {
-            (index.segments.len() * 3 / 4).max(1)
-        } else {
-            1
-        };
-        if !spill_one_page(tx, session_id, index, seg_cut)? {
-            return super::session_log::encode_session_index_bytes(&json);
-        }
+        spill_one_page(tx, session_id, index)?;
     }
 }
 
 #[allow(clippy::too_many_lines)]
-fn spill_one_page(
-    tx: &Connection,
-    session_id: &SessionId,
-    index: &mut SessionIndex,
-    seg_cut: usize,
-) -> Result<bool> {
-    if seg_cut == 0 || seg_cut > index.segments.len() {
-        return Ok(false);
-    }
+fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIndex) -> Result<()> {
+    let seg_cut = (index.segments.len() * 3 / 4).max(1);
     let prev_end_fact = index.base_fact_seq;
     let prev_end_control = index.base_control_seq;
     let spilled_segs: Vec<LogSegmentMeta> = index.segments.drain(..seg_cut).collect();
@@ -299,15 +264,10 @@ fn spill_one_page(
     let spilled_settled: Vec<SettledMessageEntry> =
         index.settled_messages.drain(..settled_cut).collect();
 
-    let mut spilled_queue = BTreeMap::new();
-    index.queue_mutations.retain(|op_id, &mut seq| {
-        if seq <= new_base_control {
-            spilled_queue.insert(op_id.clone(), seq);
-            false
-        } else {
-            true
-        }
-    });
+    let spilled_queue: BTreeMap<_, _> = index
+        .queue_mutations
+        .extract_if(.., |_, seq| *seq <= new_base_control)
+        .collect();
     index.spilled_queue_mutations = index
         .spilled_queue_mutations
         .saturating_add(spilled_queue.len() as u64);
@@ -384,26 +344,23 @@ fn spill_one_page(
         }
     }
 
-    let remaining_turn_ids: BTreeSet<&str> =
-        index.turns.iter().map(|t| t.turn_id.as_str()).collect();
-    let mut spilled_requests = BTreeMap::new();
-    let drainable_req_keys: Vec<String> = index
+    let remaining_turn_ids = std::cell::LazyCell::new(|| {
+        index
+            .turns
+            .iter()
+            .map(|turn| turn.turn_id.as_str())
+            .collect::<BTreeSet<_>>()
+    });
+    let spilled_requests = index
         .domain_requests
-        .iter()
-        .filter(|(_, req)| {
+        .extract_if(.., |_, req| {
             req.control_seq <= new_base_control
                 && req
                     .source_turn_id
                     .as_deref()
                     .is_none_or(|tid| !remaining_turn_ids.contains(tid))
         })
-        .map(|(k, _)| k.clone())
         .collect();
-    for key in drainable_req_keys {
-        if let Some(req) = index.domain_requests.remove(&key) {
-            spilled_requests.insert(key, req);
-        }
-    }
 
     let prog_cut = index
         .program_runs
@@ -412,43 +369,34 @@ fn spill_one_page(
         .count();
     let spilled_programs: Vec<IndexedProgramRun> = index.program_runs.drain(..prog_cut).collect();
 
-    let active_act: Option<String> = tx
-        .query_row(
-            "SELECT activation_id FROM active_activations WHERE session_id = ?1",
-            [session_id.as_str()],
-            |row| bounded_text(row, 0, 256),
-        )
-        .optional()
-        .map_err(sql_error)?;
-    let mut spilled_activations = BTreeMap::new();
-    let drainable_acts: Vec<String> = index
-        .activation_controls
-        .iter()
-        .filter(|(act_id, seqs)| {
-            active_act.as_deref() != Some(act_id.as_str())
-                && seqs.last().is_some_and(|&last| last <= new_base_control)
-        })
-        .map(|(k, _)| k.clone())
-        .collect();
-    for key in drainable_acts {
-        if let Some(seqs) = index.activation_controls.remove(&key) {
-            spilled_activations.insert(key, seqs);
-        }
-    }
+    let spilled_activations = if index.activation_controls.is_empty() {
+        BTreeMap::new()
+    } else {
+        let active: Option<String> = tx
+            .query_row(
+                "SELECT activation_id FROM active_activations WHERE session_id = ?1",
+                [session_id.as_str()],
+                |row| bounded_text(row, 0, 256),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        index
+            .activation_controls
+            .extract_if(.., |id, seqs| {
+                active.as_ref() != Some(id)
+                    && seqs.last().is_some_and(|&last| last <= new_base_control)
+            })
+            .collect()
+    };
 
     let mut spilled_feedback = BTreeMap::new();
-    let fb_keys: Vec<u64> = index.message_feedback.keys().copied().collect();
-    for key in fb_keys {
-        if let Some(seqs) = index.message_feedback.get_mut(&key) {
-            let cut = seqs.partition_point(|&seq| seq <= new_base_control);
-            if cut > 0 {
-                spilled_feedback.insert(key, seqs.drain(..cut).collect());
-            }
-            if seqs.is_empty() {
-                index.message_feedback.remove(&key);
-            }
+    index.message_feedback.retain(|&key, seqs| {
+        let cut = seqs.partition_point(|&seq| seq <= new_base_control);
+        if cut > 0 {
+            spilled_feedback.insert(key, seqs.drain(..cut).collect());
         }
-    }
+        !seqs.is_empty()
+    });
 
     let cmd_cut = index
         .command_facts
@@ -474,9 +422,6 @@ fn spill_one_page(
         message_feedback: spilled_feedback,
         command_facts: spilled_commands,
     };
-    if page.is_empty_payload() {
-        return Ok(false);
-    }
     let page_blob = encode_index_page(&page)?;
     let page_seq = index.page_count;
     tx.execute(
@@ -499,7 +444,7 @@ fn spill_one_page(
     index.page_count = page_seq
         .checked_add(1)
         .ok_or_else(|| StoreError::Invalid("session index page count overflow".into()))?;
-    Ok(true)
+    Ok(())
 }
 
 #[derive(Default)]

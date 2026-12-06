@@ -289,16 +289,75 @@ async fn rollback_and_crash_intents_reconcile_uncommitted_log_bytes_without_mask
     ));
 }
 
+#[tokio::test]
+async fn spilling_keeps_current_activation_turn_requests_and_feedback_suffix() {
+    use crate::session_index_pages::{decode_index_page, spill_and_encode_session_index};
+    use crate::session_log::SessionIndex;
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "spill-selection").await;
+    store.with_writer(move |db| {
+        db.execute(
+            "INSERT INTO active_activations(session_id, activation_id, phase) VALUES (?1, 'live', 'running')",
+            [id.as_str()],
+        ).unwrap();
+        let mut index: SessionIndex = serde_json::from_value(serde_json::json!({
+            "segments": [{"byte_offset": 1, "byte_len": 12, "raw_len": 20,
+                "first_fact_seq": 0, "first_control_seq": 1, "controls": [[0,10],[0,10]]}],
+            "turns": [{"turn_id":"present","accepted_seq":1}],
+            "activation_controls": {"live":[1],"old":[1,2],"future":[3]},
+            "domain_requests": {
+                "live":{"control_seq":1,"control_bytes":10,"source_turn_id":"present"},
+                "retired":{"control_seq":1,"control_bytes":10,"source_turn_id":"gone"},
+                "unbound":{"control_seq":2,"control_bytes":10},
+                "future":{"control_seq":3,"control_bytes":10}
+            },
+            "message_feedback":{"1":[1,3],"2":[2],"3":[3]}
+        })).unwrap();
+        // Cross the production spill threshold with ordinary queue identities.
+        index.queue_mutations = (0..8000).map(|i| (format!("queue-mutation-{i}"), 1)).collect();
+        index.queue_mutations.insert("pending".into(), 3);
+        spill_and_encode_session_index(db, &id, &mut index)?;
+        let bytes: Vec<u8> = db.query_row(
+            "SELECT page_blob FROM session_index_pages WHERE session_id=?1 AND page_seq=0",
+            [id.as_str()], |row| row.get(0),
+        ).unwrap();
+        let page = decode_index_page(&bytes)?;
+        assert_eq!(page.queue_mutations.len(), 8000);
+        assert_eq!(index.queue_mutations, BTreeMap::from([("pending".into(), 3)]));
+        assert_eq!(page.activation_controls, BTreeMap::from([("old".into(), vec![1, 2])]));
+        assert_eq!(index.activation_controls, BTreeMap::from([("future".into(), vec![3]), ("live".into(), vec![1])]));
+        assert_eq!(page.domain_requests.keys().map(String::as_str).collect::<Vec<_>>(), ["retired", "unbound"]);
+        assert_eq!(index.domain_requests.keys().map(String::as_str).collect::<Vec<_>>(), ["future", "live"]);
+        assert_eq!(page.message_feedback, BTreeMap::from([(1, vec![1]), (2, vec![2])]));
+        assert_eq!(index.message_feedback, BTreeMap::from([(1, vec![3]), (3, vec![3])]));
+        Ok(())
+    }).await.unwrap();
+}
+
 /// R6 + S10: Paged `session_index_pages` spills historical metadata cleanly, keeps `sessions.session_index`
 /// bounded across reopen/verify/fork, and `ForkTurnSelection::None` resolves without replaying history.
 #[tokio::test]
 async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_turn_scan() {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    static SPILL_ACTIVATION_LOOKUPS: AtomicU64 = AtomicU64::new(0);
     let root = private_tempdir();
     let header = test_header("paged-index-session");
     let id = header.session_id().clone();
     {
         let _spill_guard = TestSpillThresholdGuard::enter(id.as_str(), 2048);
         let store = SqliteStore::open(root.path()).unwrap();
+        store.with_writer(|connection| {
+            connection.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(|event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(statement, _) = event
+                    && statement.sql() == "SELECT activation_id FROM active_activations WHERE session_id = ?1"
+                {
+                    SPILL_ACTIVATION_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+                }
+            })).unwrap();
+            Ok(())
+        }).await.unwrap();
         let mut expected_seq = 0_u64;
         for turn_idx in 1..=24_u64 {
             let turn_id = TurnId::new(format!("turn-{turn_idx}")).unwrap();
@@ -362,12 +421,16 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
             spilled_pages >= 2,
             "expected historical index entries to spill into session_index_pages, got {spilled_pages}"
         );
+        assert_eq!(
+            SPILL_ACTIVATION_LOOKUPS.load(Ordering::Relaxed),
+            0,
+            "{spilled_pages} pages of history without activation controls"
+        );
     }
 
     SqliteStore::verify(root.path()).unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
     {
-        use rusqlite::trace::{TraceEvent, TraceEventCodes};
         static LOG_READS: AtomicU64 = AtomicU64::new(0);
         static PAGE_SCANS: AtomicU64 = AtomicU64::new(0);
         let mut connection = Connection::open_with_flags(
