@@ -295,39 +295,12 @@ pub struct CompactionBuilder {
 pub struct CompactionSource {
     /// Originating Session, including a selected fork parent.
     pub session: SessionId,
-    /// Turn whose visible Facts contribute to this digest.
+    /// Turn whose visible Facts occupy this interval.
     pub turn: TurnId,
     /// Exclusive source sequence start.
     pub after_seq: u64,
     /// Inclusive source sequence horizon.
     pub through_seq: u64,
-    /// SHA-256 chain of the selected Turn's canonical Facts in this interval.
-    #[serde(with = "source_digest")]
-    #[schemars(with = "String")]
-    pub facts_sha256: [u8; 32],
-}
-
-mod source_digest {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    pub(super) fn serialize<S: Serializer>(
-        digest: &[u8; 32],
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let mut encoded = [0; 64];
-        hex::encode_to_slice(digest, &mut encoded).expect("32 bytes fit 64 hex digits");
-        serializer.serialize_str(std::str::from_utf8(&encoded).expect("hex encodes ASCII"))
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<[u8; 32], D::Error> {
-        let encoded = String::deserialize(deserializer)?;
-        super::validate_sha256("compaction source", &encoded).map_err(D::Error::custom)?;
-        let mut digest = [0; 32];
-        hex::decode_to_slice(encoded, &mut digest).map_err(D::Error::custom)?;
-        Ok(digest)
-    }
 }
 
 /// Contiguous complete messages selected from one current projected Turn.

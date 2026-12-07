@@ -181,40 +181,33 @@ async fn damaged_store(
 
 #[tokio::test]
 async fn metadata_reads_use_the_header_while_execution_and_audit_check_streams() {
-    for (case, label) in [(0_u8, "Fact-prefix digest"), (1_u8, "control Fact anchors")] {
-        let (root, store, id) = damaged_store(|root, db, id| {
-            if case == 0 {
-                db.execute("UPDATE sessions SET fact_prefix_sha256 = 'bad'", [])
-                    .unwrap();
-            } else {
-                let (facts, mut controls) = load_raw_records(root, db, id);
-                controls[0].fact_seq = 3;
-                rewrite_raw_records(root, db, id, true, facts, controls);
-            }
-        })
-        .await;
-        let summary = store.session_summary(&id).await.unwrap();
-        assert_eq!(store.header(&id).await.unwrap(), summary.header);
-        let page = store
-            .list_recent_sessions(
-                &rsi_agent_store_protocol::ExecutionLocations::all(),
-                None,
-                1,
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(page.sessions, [summary]);
-        assert!(matches!(
-            store.prepare_session(&id).await,
-            Err(StoreError::Corrupt(message)) if message.contains(label)
-        ));
-        drop(store);
-        assert!(matches!(
-            SqliteStore::verify(root.path()),
-            Err(StoreError::Corrupt(message)) if message.contains(label)
-        ));
-    }
+    let (root, store, id) = damaged_store(|root, db, id| {
+        let (facts, mut controls) = load_raw_records(root, db, id);
+        controls[0].fact_seq = 3;
+        rewrite_raw_records(root, db, id, true, facts, controls);
+    })
+    .await;
+    let summary = store.session_summary(&id).await.unwrap();
+    assert_eq!(store.header(&id).await.unwrap(), summary.header);
+    let page = store
+        .list_recent_sessions(
+            &rsi_agent_store_protocol::ExecutionLocations::all(),
+            None,
+            1,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.sessions, [summary]);
+    assert!(matches!(
+        store.prepare_session(&id).await,
+        Err(StoreError::Corrupt(message)) if message.contains("control Fact anchors")
+    ));
+    drop(store);
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Corrupt(message)) if message.contains("control Fact anchors")
+    ));
 }
 
 #[tokio::test]

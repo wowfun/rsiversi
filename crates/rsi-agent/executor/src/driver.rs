@@ -2419,13 +2419,13 @@ impl Driver {
         let facts = receipt.facts();
         if facts
             .first()
-            .is_some_and(|fact| fact.seq() != fold.position().through_seq + 1)
+            .is_some_and(|fact| fact.seq() != fold.through_seq() + 1)
         {
             self.sync_fold(claim, fold).await?;
         }
         if let Some(unapplied) = facts
             .iter()
-            .position(|fact| fact.seq() > fold.position().through_seq)
+            .position(|fact| fact.seq() > fold.through_seq())
         {
             fold.ingest(ContextPage::Canonical(&facts[unapplied..]))
                 .map_err(|error| context_failure("context.incremental", &error))?;
@@ -2480,7 +2480,7 @@ impl Driver {
         fold: &mut ModelContextState,
     ) -> std::result::Result<(), DriveFailure> {
         loop {
-            let after_seq = fold.position().through_seq;
+            let after_seq = fold.through_seq();
             let page = self
                 .turns
                 .read_facts(

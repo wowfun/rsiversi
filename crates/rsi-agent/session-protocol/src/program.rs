@@ -16,7 +16,6 @@ pub const MAXIMUM_PROGRAM_SCRIPT_BYTES: usize = 64 * 1024;
 pub const MAXIMUM_PROGRAM_RESULT_BYTES: usize = 256 * 1024;
 /// Maximum continuation domains admitted by Program preparation.
 pub const MAXIMUM_PROGRAM_CONTINUATION_DOMAINS: usize = 64;
-const ZERO_SHA256: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// Maximum initial child admissions for one program run.
 pub const MAXIMUM_PROGRAM_CHILDREN: u32 = 128;
@@ -177,25 +176,18 @@ pub struct ProgramForkBoundary {
     pub requested_turns: ForkTurnSelection,
     pub resolved_after_seq: u64,
     pub resolved_terminal_seq: u64,
-    pub terminal_prefix_sha256: String,
     pub resolved_terminal_control_seq: u64,
     pub effective_turns: u64,
 }
 impl ProgramForkBoundary {
     /// Revalidates the same finite paired horizon used by ordinary forks.
     pub fn validate(&self) -> Result<()> {
-        self.requested_turns.validate()?;
-        validate_sha256("program fork Fact prefix", &self.terminal_prefix_sha256)?;
-        let empty = self.effective_turns == 0;
-        if empty != (self.resolved_after_seq == 0 && self.resolved_terminal_seq == 0)
-            || empty != (self.resolved_terminal_control_seq == 0)
-            || (!empty && self.resolved_after_seq >= self.resolved_terminal_seq)
-            || (matches!(self.requested_turns, ForkTurnSelection::None) && !empty)
-            || (empty && self.terminal_prefix_sha256 != ZERO_SHA256)
-        {
-            return Err(invalid("program fork horizon is inconsistent"));
-        }
-        Ok(())
+        self.requested_turns.validate_interval(
+            self.resolved_after_seq,
+            self.resolved_terminal_seq,
+            self.resolved_terminal_control_seq,
+            self.effective_turns,
+        )
     }
 }
 /// Immutable CAS binding for a script or final curated JSON result.

@@ -568,7 +568,6 @@ async fn spawn_rejects_the_two_hundred_fifty_seventh_tree_session() {
     let caller = control_tool_caller(&kernel, &root_claim).await;
     let parent_header = root_claim.header().clone();
     let parent_fingerprint = parent_header.fingerprint().unwrap();
-    let empty_fact_prefix = fact_prefix_sha256(std::iter::empty::<&SessionFact>()).unwrap();
     let sessions = (1..rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES)
         .map(|index| {
             let child_id = SessionId::new(format!("session-tree-capacity-child-{index}")).unwrap();
@@ -581,7 +580,6 @@ async fn spawn_rejects_the_two_hundred_fifty_seventh_tree_session() {
                     },
                     resolved_after_seq: 0,
                     resolved_terminal_seq: 0,
-                    terminal_prefix_sha256: empty_fact_prefix.clone(),
                     resolved_terminal_control_seq: 0,
                     requested_turns: ForkTurnSelection::None,
                     effective_turns: 0,

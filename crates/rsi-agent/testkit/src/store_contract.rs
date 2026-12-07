@@ -38,7 +38,7 @@ use super::{
     InputMessageSource, MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageId, MessageOptions, MessageTarget,
     SessionFact, SessionFactBody, SessionHeader, SessionId, SessionStore, StepId,
     StoreAgentMailboxSummary, StoreError, StoredContextCheckpoint, TurnId, TurnOutcome,
-    WriteContextCheckpoint, fact_prefix_sha256,
+    WriteContextCheckpoint,
 };
 use rsi_agent_store_protocol::{MailboxRead, StoreAgentMessageState};
 
@@ -536,11 +536,10 @@ pub async fn assert_mechanical_store_contract(
                 session_id: session_id.clone(),
                 expected_durable_seq: 3,
                 checkpoint: StoredContextCheckpoint {
-                    header_fingerprint: header.fingerprint().unwrap(),
+                    header_fingerprint: "b".repeat(64),
                     through_seq: 3,
-                    fact_prefix_sha256: "b".repeat(64),
                     bytes: rsi_api_protocol::ByteBudget::default()
-                        .copy(b"self-consistent-forged-checkpoint".as_slice())
+                        .copy(b"different-header-checkpoint".as_slice())
                         .unwrap(),
                 },
             })
@@ -562,7 +561,6 @@ pub async fn assert_mechanical_store_contract(
     let checkpoint = StoredContextCheckpoint {
         header_fingerprint: header.fingerprint().unwrap(),
         through_seq: 3,
-        fact_prefix_sha256: fact_prefix_sha256([&accepted, &event, &terminal]).unwrap(),
         bytes: rsi_api_protocol::ByteBudget::default()
             .copy(b"context-checkpoint-v2".as_slice())
             .unwrap(),
@@ -639,7 +637,6 @@ pub async fn assert_mechanical_store_contract(
     let replacement = StoredContextCheckpoint {
         header_fingerprint: header.fingerprint().unwrap(),
         through_seq: 3,
-        fact_prefix_sha256: fact_prefix_sha256([&accepted, &event, &terminal]).unwrap(),
         bytes: rsi_api_protocol::ByteBudget::default()
             .copy(b"context-checkpoint-v2-replacement".as_slice())
             .unwrap(),
@@ -667,7 +664,6 @@ pub async fn assert_mechanical_store_contract(
                 checkpoint: StoredContextCheckpoint {
                     header_fingerprint: header.fingerprint().unwrap(),
                     through_seq: 2,
-                    fact_prefix_sha256: "c".repeat(64),
                     bytes: rsi_api_protocol::ByteBudget::default()
                         .copy(b"stale-checkpoint-v2".as_slice())
                         .unwrap(),
@@ -1229,15 +1225,6 @@ pub async fn assert_mechanical_store_contract(
         AgentControlRecordBody::TurnBoundaryRecorded { terminal_fact_seq, .. }
             if *terminal_fact_seq == all.resolved_terminal_seq
     ));
-    assert_eq!(
-        all.terminal_prefix_sha256,
-        fact_prefix_sha256(
-            [accepted.clone(), event.clone(), terminal.clone()]
-                .iter()
-                .chain(message_facts.iter())
-        )
-        .unwrap()
-    );
 
     let child_origin = |task_name: &str| ForkOrigin {
         parent: rsi_agent_session_protocol::HistoryOrigin {
@@ -1248,7 +1235,6 @@ pub async fn assert_mechanical_store_contract(
             },
             resolved_after_seq: all.resolved_after_seq,
             resolved_terminal_seq: all.resolved_terminal_seq,
-            terminal_prefix_sha256: all.terminal_prefix_sha256.clone(),
             resolved_terminal_control_seq: all.resolved_terminal_control_seq,
             requested_turns: ForkTurnSelection::All,
             effective_turns: all.effective_turns,
@@ -1359,7 +1345,6 @@ pub async fn assert_mechanical_store_contract(
                     },
                     resolved_after_seq: 0,
                     resolved_terminal_seq: 0,
-                    terminal_prefix_sha256: "0".repeat(64),
                     resolved_terminal_control_seq: 0,
                     requested_turns: ForkTurnSelection::None,
                     effective_turns: 0,

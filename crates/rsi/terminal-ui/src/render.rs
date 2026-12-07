@@ -2057,7 +2057,6 @@ mod tests {
                         },
                         resolved_after_seq: 0,
                         resolved_terminal_seq: 0,
-                        terminal_prefix_sha256: "0".repeat(64),
                         resolved_terminal_control_seq: 0,
                         requested_turns: rsi_agent_session_protocol::ForkTurnSelection::None,
                         effective_turns: 0,

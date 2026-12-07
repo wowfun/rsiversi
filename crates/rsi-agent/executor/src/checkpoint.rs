@@ -340,11 +340,10 @@ async fn rebuild_context_checkpoint(
         Err(rsi_agent_context::ContextError::CheckpointPendingModel) => return Ok(None),
         Err(error) => return Err(context_outcome(&error)),
     };
-    let position = fold.position();
+    let through_seq = fold.through_seq();
     Ok(Some(ContextCheckpoint {
         header_fingerprint: fold.header_fingerprint().to_owned(),
-        through_seq: position.through_seq,
-        fact_prefix_sha256: position.fact_prefix_sha256(),
+        through_seq,
         bytes,
     }))
 }

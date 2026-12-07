@@ -801,7 +801,6 @@ fn fork_checkpoint_claim(parent_session_id: SessionId) -> TurnClaim {
             },
             resolved_after_seq: 0,
             resolved_terminal_seq: 3,
-            terminal_prefix_sha256: "b".repeat(64),
             resolved_terminal_control_seq: 1,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 1,
@@ -1105,7 +1104,7 @@ async fn checkpoint_writer_drains_a_coalesced_request_after_close() {
         1,
         "unchanged checkpoint was rewritten"
     );
-    fixture.writes.lock().unwrap()[0].fact_prefix_sha256 = "0".repeat(64);
+    fixture.writes.lock().unwrap()[0].header_fingerprint = "0".repeat(64);
     checkpoint::save_checkpoint(&turns, &request).await.unwrap();
     let writes = fixture.writes.lock().unwrap();
     assert_eq!(
@@ -1125,16 +1124,16 @@ async fn checkpoint_writer_drains_a_coalesced_request_after_close() {
     .unwrap();
     let pressure = budget.reserve(budget.maximum() - budget.used()).unwrap();
     let mut mismatched = repaired.clone();
-    mismatched.fact_prefix_sha256 = "0".repeat(64);
+    mismatched.through_seq += 1;
     assert!(!mismatched.restore_into(&mut restored).unwrap());
     assert!(matches!(
         repaired.restore_into(&mut restored),
         Err(rsi_agent_context::ContextError::Capacity)
     ));
-    assert_eq!(restored.position().through_seq, 0);
+    assert_eq!(restored.through_seq(), 0);
     drop(pressure);
     assert!(repaired.restore_into(&mut restored).unwrap());
-    assert_eq!(restored.position().through_seq, 3);
+    assert_eq!(restored.through_seq(), 3);
     let has_queued_input = |state: &mut ModelContextState| {
         serde_json::to_string(
             &state

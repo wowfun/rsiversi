@@ -989,7 +989,6 @@ impl TurnExecution for AgentKernel {
         Ok(checkpoint.map(|checkpoint| ContextCheckpoint {
             header_fingerprint: checkpoint.header_fingerprint,
             through_seq: checkpoint.through_seq,
-            fact_prefix_sha256: checkpoint.fact_prefix_sha256,
             bytes: checkpoint.bytes,
         }))
     }
@@ -1037,7 +1036,6 @@ impl TurnExecution for AgentKernel {
             checkpoint: StoredContextCheckpoint {
                 header_fingerprint: checkpoint.header_fingerprint,
                 through_seq: checkpoint.through_seq,
-                fact_prefix_sha256: checkpoint.fact_prefix_sha256,
                 bytes: checkpoint.bytes,
             },
         };

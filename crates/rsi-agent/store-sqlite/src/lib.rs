@@ -36,10 +36,9 @@ pub enum StoreOperation {
 }
 use rsi_agent_session_protocol::{
     ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageSource,
-    EMPTY_FACT_PREFIX_DIGEST, ForkTurnSelection, MAXIMUM_DURABLE_AGENT_TREE_NODES,
-    MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_SESSION_HEADER_BYTES, MessageDiscardReason, MessageId,
-    MessageTarget, SessionFact, SessionFactBody, SessionHeader, SessionId, StepId, TurnId,
-    advance_fact_prefix_digest,
+    ForkTurnSelection, MAXIMUM_DURABLE_AGENT_TREE_NODES, MAXIMUM_SESSION_FACT_BYTES,
+    MAXIMUM_SESSION_HEADER_BYTES, MessageDiscardReason, MessageId, MessageTarget, SessionFact,
+    SessionFactBody, SessionHeader, SessionId, StepId, TurnId,
 };
 use rsi_agent_store_protocol::{
     AGENT_STORE_SCHEMA_VERSION, AppendBatch, AppendCommit, AtomicAgentCommit,
@@ -83,7 +82,7 @@ const FORK_BOUNDARY_CACHE_CAPACITY: usize = 256;
 const EXPECTED_TABLES: [(&str, &str); 14] = [
     (
         "sessions",
-        "CREATE TABLE sessions (session_id TEXT PRIMARY KEY NOT NULL, created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0), header_json TEXT NOT NULL, prompt_title TEXT CHECK (octet_length(prompt_title) BETWEEN 1 AND 40), coordinates_key TEXT NOT NULL, last_activity_ms INTEGER NOT NULL CHECK (last_activity_ms >= created_at_ms), durable_seq INTEGER NOT NULL CHECK (durable_seq >= 0), fact_prefix_sha256 TEXT NOT NULL, control_seq INTEGER NOT NULL CHECK (control_seq >= 0), inbox_paused INTEGER NOT NULL DEFAULT 0 CHECK (inbox_paused IN (0, 1)), directory_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (directory_control_seq >= 0), working_directory TEXT, last_settled_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_settled_control_seq >= 0 AND last_settled_control_seq <= control_seq), log_bytes INTEGER NOT NULL DEFAULT 0 CHECK (log_bytes >= 0), session_index BLOB NOT NULL DEFAULT X'', tail_frame BLOB, ckpt_gen INTEGER NOT NULL DEFAULT 0 CHECK (ckpt_gen >= 0), ckpt_header_fingerprint TEXT, ckpt_through_seq INTEGER CHECK (ckpt_through_seq > 0), ckpt_fact_prefix_sha256 TEXT, ckpt_encoded_bytes INTEGER CHECK (ckpt_encoded_bytes > 0), ckpt_uncompressed_bytes INTEGER CHECK (ckpt_uncompressed_bytes > ckpt_encoded_bytes), CHECK ((ckpt_gen = 0) = (ckpt_through_seq IS NULL)), CHECK ((ckpt_through_seq IS NULL) = (ckpt_header_fingerprint IS NULL AND ckpt_fact_prefix_sha256 IS NULL AND ckpt_encoded_bytes IS NULL))) STRICT, WITHOUT ROWID",
+        "CREATE TABLE sessions (session_id TEXT PRIMARY KEY NOT NULL, created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0), header_json TEXT NOT NULL, prompt_title TEXT CHECK (octet_length(prompt_title) BETWEEN 1 AND 40), coordinates_key TEXT NOT NULL, last_activity_ms INTEGER NOT NULL CHECK (last_activity_ms >= created_at_ms), durable_seq INTEGER NOT NULL CHECK (durable_seq >= 0), control_seq INTEGER NOT NULL CHECK (control_seq >= 0), inbox_paused INTEGER NOT NULL DEFAULT 0 CHECK (inbox_paused IN (0, 1)), directory_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (directory_control_seq >= 0), working_directory TEXT, last_settled_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_settled_control_seq >= 0 AND last_settled_control_seq <= control_seq), log_bytes INTEGER NOT NULL DEFAULT 0 CHECK (log_bytes >= 0), session_index BLOB NOT NULL DEFAULT X'', tail_frame BLOB, ckpt_gen INTEGER NOT NULL DEFAULT 0 CHECK (ckpt_gen >= 0), ckpt_header_fingerprint TEXT, ckpt_through_seq INTEGER CHECK (ckpt_through_seq > 0), ckpt_encoded_bytes INTEGER CHECK (ckpt_encoded_bytes > 0), ckpt_uncompressed_bytes INTEGER CHECK (ckpt_uncompressed_bytes > ckpt_encoded_bytes), CHECK ((ckpt_gen = 0) = (ckpt_through_seq IS NULL)), CHECK ((ckpt_through_seq IS NULL) = (ckpt_header_fingerprint IS NULL AND ckpt_encoded_bytes IS NULL))) STRICT, WITHOUT ROWID",
     ),
     (
         "session_index_pages",
@@ -1075,8 +1074,8 @@ use append::{
     validate_sqlite_quiescence_guard,
 };
 use cas::{
-    decode_context_checkpoint, decode_json, decode_projected_json, decode_sha256, decode_u64,
-    encode_json, install_cas, io_error, sql_error, sqlite_u64, sync_directory, validate_sha256,
+    decode_context_checkpoint, decode_json, decode_projected_json, decode_u64, encode_json,
+    install_cas, io_error, sql_error, sqlite_u64, sync_directory, validate_sha256,
 };
 use filesystem::{
     acquire_writer_lock, configure_reader, configure_writer, prepare_cas_staging_directory,

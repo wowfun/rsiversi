@@ -1708,8 +1708,6 @@ pub struct ContextCheckpoint {
     pub header_fingerprint: String,
     /// Exact durable sequence folded into the checkpoint.
     pub through_seq: u64,
-    /// SHA-256 chain of the exact canonical Fact prefix folded by Context.
-    pub fact_prefix_sha256: String,
     /// Versioned Context-owned bytes.
     pub bytes: rsi_api_protocol::RetainedBytes,
 }
@@ -1724,10 +1722,7 @@ impl ContextCheckpoint {
         if state.header_fingerprint() != self.header_fingerprint {
             return Ok(false);
         }
-        match state.restore_if(&self.bytes, |position| {
-            position.through_seq == self.through_seq
-                && position.fact_prefix_sha256() == self.fact_prefix_sha256
-        }) {
+        match state.restore_if(&self.bytes, |through_seq| through_seq == self.through_seq) {
             Ok(()) => Ok(true),
             Err(error @ rsi_agent_context::ContextError::Capacity) => Err(error),
             Err(_) => Ok(false),

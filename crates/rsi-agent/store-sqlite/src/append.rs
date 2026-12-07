@@ -5,13 +5,12 @@ use super::session_log::{
 };
 use super::{
     ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageSource,
-    AppendBatch, AtomicAgentCommit, AtomicSessionAppend, Connection, EMPTY_FACT_PREFIX_DIGEST,
-    MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId,
-    MessageTarget, Path, Result, SessionFact, SessionFactBody, SessionHeader, SessionId, StepId,
-    StoreAgentMessage, StoreAgentMessageState, StoreAgentSubtreeSnapshot, StoreError,
-    StoreFactTurnRole, StoreSessionWatermarks, Transaction, TurnId, advance_fact_prefix_digest,
-    decode_sha256, decode_u64, encode_json, optional_text, params, read_session_header_row,
-    sql_error, sqlite_u64, validate_message_claim_fact,
+    AppendBatch, AtomicAgentCommit, AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES,
+    MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId, MessageTarget, Path, Result,
+    SessionFact, SessionFactBody, SessionHeader, SessionId, StepId, StoreAgentMessage,
+    StoreAgentMessageState, StoreAgentSubtreeSnapshot, StoreError, StoreFactTurnRole,
+    StoreSessionWatermarks, Transaction, TurnId, decode_u64, encode_json, optional_text, params,
+    read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -229,7 +228,6 @@ fn admit_session_append(
                 needs_prompt_title: true,
                 durable_seq: 0,
                 control_seq: 0,
-                fact_prefix_sha256: hex::encode(EMPTY_FACT_PREFIX_DIGEST),
                 log_bytes: 0,
                 index: SessionIndex::default(),
                 tail_frame: None,
@@ -269,7 +267,6 @@ pub(super) fn apply_atomic_sqlite_append(
         append.header.as_ref(),
         &references,
     )?;
-    let mut fact_digest = decode_sha256("Fact-prefix digest", &state.fact_prefix_sha256)?;
     let suffix = append.fact_suffix()?;
     let durable_fact_seq = suffix.last().map_or(
         append.expected_fact_seq,
@@ -341,32 +338,16 @@ pub(super) fn apply_atomic_sqlite_append(
         }
         references.fact(fact)?;
 
-        let (body, next_digest) =
-            if matches!(fact.body(), SessionFactBody::InputMessageClaimed { .. }) {
-                let next = advance_fact_prefix_digest(fact_digest, fact)
-                    .map_err(|error| StoreError::Invalid(error.to_string()))?;
-                let body = match item {
-                    rsi_agent_store_protocol::StoreFactAppend::Inline(caller) => {
-                        StagedFactBody::InlineClaim(caller)
-                    }
-                    rsi_agent_store_protocol::StoreFactAppend::Claimed(_) => {
-                        StagedFactBody::Encoded(session_log::claim_line(fact, acceptance)?)
-                    }
-                };
-                (body, next)
-            } else {
-                let (json, next) = session_log::fact_line_with_prefix(fact, fact_digest)?;
-                (StagedFactBody::Encoded(json), next)
-            };
-        fact_digest = next_digest;
+        let body = match item {
+            rsi_agent_store_protocol::StoreFactAppend::Inline(caller)
+                if matches!(fact.body(), SessionFactBody::InputMessageClaimed { .. }) =>
+            {
+                StagedFactBody::InlineClaim(caller)
+            }
+            _ => StagedFactBody::Encoded(session_log::fact_line(fact, acceptance)?),
+        };
 
-        let turn_ord = update_turn_index(
-            transaction,
-            &append.session_id,
-            &mut state.index,
-            fact,
-            Some(&fact_digest),
-        )?;
+        let turn_ord = update_turn_index(transaction, &append.session_id, &mut state.index, fact)?;
 
         if let Some(domain_facts) = &mut domain_facts {
             domain_facts.push(fact)?;
@@ -491,7 +472,7 @@ pub(super) fn apply_atomic_sqlite_append(
                     .ok()
                     .map(|idx| claimed_acceptances[idx].1);
                 meta.2 = acceptance.unwrap_or(0);
-                session_log::claim_line(fact, acceptance)?
+                session_log::fact_line(fact, acceptance)?
             }
         };
         all_records.push(RawLogRecord::fact(seq, meta, line));
@@ -522,19 +503,17 @@ pub(super) fn apply_atomic_sqlite_append(
         .execute(
             "UPDATE sessions
              SET durable_seq = ?1,
-                 fact_prefix_sha256 = ?2,
-                 control_seq = ?3,
-                 last_settled_control_seq = COALESCE(?7, last_settled_control_seq),
-                 directory_control_seq = COALESCE(?8, directory_control_seq),
-                 working_directory = COALESCE(?9, working_directory),
-                 log_bytes = ?10,
-                 session_index = ?11,
-                 tail_frame = ?12,
-                 prompt_title = COALESCE(?13, prompt_title)
-             WHERE session_id = ?4 AND durable_seq = ?5 AND control_seq = ?6",
+                 control_seq = ?2,
+                 last_settled_control_seq = COALESCE(?6, last_settled_control_seq),
+                 directory_control_seq = COALESCE(?7, directory_control_seq),
+                 working_directory = COALESCE(?8, working_directory),
+                 log_bytes = ?9,
+                 session_index = ?10,
+                 tail_frame = ?11,
+                 prompt_title = COALESCE(?12, prompt_title)
+             WHERE session_id = ?3 AND durable_seq = ?4 AND control_seq = ?5",
             params![
                 sqlite_u64("durable sequence", durable_fact_seq)?,
-                hex::encode(fact_digest),
                 sqlite_u64("control sequence", durable_control_seq)?,
                 append.session_id.as_str(),
                 sqlite_u64("expected sequence", append.expected_fact_seq)?,
@@ -1605,14 +1584,13 @@ pub(super) fn insert_session(
     transaction
         .execute(
             "INSERT INTO sessions
-                (session_id, created_at_ms, header_json, durable_seq, fact_prefix_sha256,
+                (session_id, created_at_ms, header_json, durable_seq,
                  control_seq, coordinates_key, last_activity_ms)
-             VALUES (?1, ?2, ?3, 0, ?4, 0, ?5, ?2)",
+             VALUES (?1, ?2, ?3, 0, 0, ?4, ?2)",
             params![
                 header.session_id().as_str(),
                 sqlite_u64("session creation timestamp", header.created_at_ms())?,
                 &header_json,
-                hex::encode(EMPTY_FACT_PREFIX_DIGEST),
                 super::activity::coordinates_key(header.coordinates())?,
             ],
         )
@@ -1693,7 +1671,6 @@ pub(super) fn update_turn_index(
     session_id: &SessionId,
     index: &mut SessionIndex,
     fact: &SessionFact,
-    terminal_digest: Option<&[u8; 32]>,
 ) -> Result<u32> {
     let Some((role, turn_id)) = rsi_agent_store_protocol::store_fact_turn_role(fact.body()) else {
         return Ok(FactEntryMeta::NO_TURN);
@@ -1729,7 +1706,6 @@ pub(super) fn update_turn_index(
                 turn_id: turn_id.to_string(),
                 accepted_seq: fact.seq(),
                 terminal_seq: None,
-                terminal_prefix_sha256: None,
                 terminal_control_seq: None,
                 model_effects: BTreeMap::new(),
                 has_spilled_effects: false,
@@ -1750,7 +1726,6 @@ pub(super) fn update_turn_index(
                 return Err(StoreError::Corrupt(role.rejected_message().into()));
             }
             entry.terminal_seq = Some(fact.seq());
-            entry.terminal_prefix_sha256 = terminal_digest.map(hex::encode);
             Ok(u32::try_from(ord).expect("bounded turn ordinal"))
         }
         StoreFactTurnRole::Event => {
@@ -1792,7 +1767,6 @@ pub(super) fn append_facts(
         batch.header.as_ref(),
         references,
     )?;
-    let mut fact_prefix_digest = decode_sha256("Fact-prefix digest", &state.fact_prefix_sha256)?;
     let mut seen_unopened_effects = BTreeSet::new();
     let mut records = Vec::with_capacity(batch.facts.len());
 
@@ -1815,10 +1789,8 @@ pub(super) fn append_facts(
             prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
         }
         references.fact(fact)?;
-        let (json, next) = session_log::fact_line_with_prefix(fact, fact_prefix_digest)?;
-        fact_prefix_digest = next;
-        let turn_ord =
-            update_turn_index(transaction, &batch.session_id, &mut state.index, fact, None)?;
+        let json = session_log::fact_line(fact, None)?;
+        let turn_ord = update_turn_index(transaction, &batch.session_id, &mut state.index, fact)?;
         let logical_bytes =
             u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
         records.push(RawLogRecord::fact(
@@ -1844,15 +1816,13 @@ pub(super) fn append_facts(
         .execute(
             "UPDATE sessions
              SET durable_seq = ?1,
-                 fact_prefix_sha256 = ?2,
-                 log_bytes = ?5,
-                 session_index = ?6,
-                 tail_frame = ?7,
-                 prompt_title = COALESCE(?8, prompt_title)
-             WHERE session_id = ?3 AND durable_seq = ?4",
+                 log_bytes = ?4,
+                 session_index = ?5,
+                 tail_frame = ?6,
+                 prompt_title = COALESCE(?7, prompt_title)
+             WHERE session_id = ?2 AND durable_seq = ?3",
             params![
                 sqlite_u64("durable sequence", durable_seq)?,
-                hex::encode(fact_prefix_digest),
                 batch.session_id.as_str(),
                 sqlite_u64("expected sequence", batch.expected_seq)?,
                 sqlite_u64("session log bytes", state.log_bytes)?,

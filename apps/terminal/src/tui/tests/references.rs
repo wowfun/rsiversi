@@ -25,7 +25,6 @@ pub(super) fn frozen(header: &SessionHeader) -> FrozenReference {
             capture: ReferenceCapture::Suffix {
                 interval: ReferenceSuffix {
                     through_seq: 2,
-                    fact_prefix_sha256: "c".repeat(64),
                     scanned_after_seq: 0,
                     retained_after_seq: 0,
                     retained_through_seq: 1,

@@ -1,19 +1,18 @@
 use super::{
     AgentControlRecord, AgentControlRecordBody, AppendBatch, AppendCommit, Arc, AtomicAgentCommit,
     AtomicAgentCommitResult, AtomicSessionAppend, BTreeMap, BTreeSet, CasObjectRef, Digest,
-    EMPTY_FACT_PREFIX_DIGEST, ForkTurnSelection, MAXIMUM_STORE_CAS_BYTES,
-    MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MemorySession, MemoryState, MemoryStore, MemoryTurnBoundary,
-    MessageId, MessageTarget, Ordering, Result, SessionFact, SessionHeader, SessionId,
-    SessionStore, Sha256, StoreActivationPhase, StoreActiveActivation, StoreAgentChild,
-    StoreAgentChildPage, StoreAgentDescendantStatus, StoreAgentMailbox, StoreAgentMailboxSummary,
-    StoreAgentMessage, StoreAgentMessageState, StoreAgentSessionStatus, StoreAgentSubtreeSnapshot,
-    StoreBackwardFactPage, StoreControlPage, StoreError, StoreFactPage, StoreFactTurnRole,
-    StoreForkBoundary, StoreOpenTurn, StoreOpenTurnPage, StoreReadyMessage,
-    StoreReadyMessageCursor, StoreReadyMessagePage, StoreReadyRootPage, StoreRecentSession,
-    StoreRecentSessionCursor, StoreRecentSessionPage, StoreSessionPage, StoreSessionWatermarks,
-    StoreTurnBoundary, StoreTurnFactPage, StoreWaitingActivationPage, StoredContextCheckpoint,
-    TurnId, WriteContextCheckpoint, advance_fact_prefix_digest, async_trait,
-    validate_message_claim_fact, validate_read_limit, validate_session_read_limit,
+    ForkTurnSelection, MAXIMUM_STORE_CAS_BYTES, MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MemorySession,
+    MemoryState, MemoryStore, MemoryTurnBoundary, MessageId, MessageTarget, Ordering, Result,
+    SessionFact, SessionHeader, SessionId, SessionStore, Sha256, StoreActivationPhase,
+    StoreActiveActivation, StoreAgentChild, StoreAgentChildPage, StoreAgentDescendantStatus,
+    StoreAgentMailbox, StoreAgentMailboxSummary, StoreAgentMessage, StoreAgentMessageState,
+    StoreAgentSessionStatus, StoreAgentSubtreeSnapshot, StoreBackwardFactPage, StoreControlPage,
+    StoreError, StoreFactPage, StoreFactTurnRole, StoreForkBoundary, StoreOpenTurn,
+    StoreOpenTurnPage, StoreReadyMessage, StoreReadyMessageCursor, StoreReadyMessagePage,
+    StoreReadyRootPage, StoreRecentSession, StoreRecentSessionCursor, StoreRecentSessionPage,
+    StoreSessionPage, StoreSessionWatermarks, StoreTurnBoundary, StoreTurnFactPage,
+    StoreWaitingActivationPage, StoredContextCheckpoint, TurnId, WriteContextCheckpoint,
+    async_trait, validate_message_claim_fact, validate_read_limit, validate_session_read_limit,
 };
 use rsi_agent_session_protocol::AgentMessageSource;
 use rsi_agent_session_protocol::SessionFactBody;
@@ -35,7 +34,6 @@ impl MemorySession {
             inbox_paused: false,
             working_directory: None,
             checkpoint: None,
-            fact_prefix_digest: EMPTY_FACT_PREFIX_DIGEST,
             facts: Vec::new(),
             turns: BTreeMap::new(),
             controls: Vec::new(),
@@ -592,7 +590,6 @@ impl SessionStore for MemoryStore {
             .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
         let mut suffix = rsi_agent_store_protocol::StoreFactSuffix {
             through_seq: session.facts.last().map_or(0, |fact| fact.seq()),
-            fact_prefix_sha256: hex::encode(session.fact_prefix_digest),
             facts: Vec::new(),
             encoded_bytes: 0,
             byte_limited: false,
@@ -670,12 +667,11 @@ impl SessionStore for MemoryStore {
                 });
             }
             session.admit_header(batch.header.as_ref())?;
-            let (turn_updates, fact_prefix_digest) = index_appended_turns(
+            let turn_updates = index_appended_turns(
                 &batch.session_id,
                 &session.facts,
                 &session.turns,
                 &batch.facts,
-                session.fact_prefix_digest,
             )?;
             let model_coordinates =
                 index_model_coordinates(&session.model_coordinates, &batch.facts)?;
@@ -687,7 +683,6 @@ impl SessionStore for MemoryStore {
             }
             session.facts.extend(batch.facts);
             session.turns.extend(turn_updates);
-            session.fact_prefix_digest = fact_prefix_digest;
             index_activity(&mut state, &batch.session_id, Some(previous));
             Ok(commit)
         } else {
@@ -704,13 +699,8 @@ impl SessionStore for MemoryStore {
                 .header
                 .ok_or_else(|| StoreError::NotFound(batch.session_id.as_str().to_owned()))?;
             validate_memory_agent_node(&state, &header)?;
-            let (turns, fact_prefix_digest) = index_appended_turns(
-                &batch.session_id,
-                &[],
-                &BTreeMap::new(),
-                &batch.facts,
-                EMPTY_FACT_PREFIX_DIGEST,
-            )?;
+            let turns =
+                index_appended_turns(&batch.session_id, &[], &BTreeMap::new(), &batch.facts)?;
             let model_coordinates = index_model_coordinates(&BTreeSet::new(), &batch.facts)?;
             state
                 .recent_sessions
@@ -724,7 +714,6 @@ impl SessionStore for MemoryStore {
                     model_coordinates,
                     facts: batch.facts,
                     turns,
-                    fact_prefix_digest,
                     ..MemorySession::blank(header)
                 },
             );
@@ -1443,20 +1432,6 @@ impl SessionStore for MemoryStore {
                 ));
             }
         }
-        let terminal_prefix_sha256 = selected.last().map_or_else(
-            || Ok(hex::encode(EMPTY_FACT_PREFIX_DIGEST)),
-            |(_, _, turn_id)| {
-                session
-                    .turns
-                    .get(*turn_id)
-                    .and_then(|turn| turn.terminal_prefix_sha256.clone())
-                    .ok_or_else(|| {
-                        StoreError::Corrupt(
-                            "completed in-memory Turn has no terminal-prefix digest".into(),
-                        )
-                    })
-            },
-        )?;
         let resolved_terminal_control_seq = selected.last().map_or_else(
             || Ok(0),
             |(_, _, turn_id)| {
@@ -1475,7 +1450,6 @@ impl SessionStore for MemoryStore {
             resolved_terminal_control_seq,
             resolved_after_seq,
             resolved_terminal_seq,
-            terminal_prefix_sha256,
             effective_turns: effective,
         })
     }
@@ -2174,11 +2148,6 @@ impl SessionStore for MemoryStore {
                 "checkpoint header fingerprint differs from the durable session".into(),
             ));
         }
-        if write.checkpoint.fact_prefix_sha256 != hex::encode(session.fact_prefix_digest) {
-            return Err(StoreError::Invalid(
-                "checkpoint Fact-prefix digest differs from the durable session".into(),
-            ));
-        }
         session.checkpoint = Some(write.checkpoint);
         Ok(())
     }
@@ -2475,12 +2444,11 @@ fn apply_atomic_memory_append(
                 actual: actual_control,
             });
         }
-        let (turn_updates, fact_digest) = index_appended_turns(
+        let turn_updates = index_appended_turns(
             &append.session_id,
             &session.facts,
             &session.turns,
             &append.facts,
-            session.fact_prefix_digest,
         )?;
         let model_coordinates = index_model_coordinates(&session.model_coordinates, &append.facts)?;
         session.last_activity_ms = session.last_activity_ms.max(activity);
@@ -2490,7 +2458,6 @@ fn apply_atomic_memory_append(
         }
         session.facts.extend(append.facts);
         session.turns.extend(turn_updates);
-        session.fact_prefix_digest = fact_digest;
         session.controls.extend(append.controls.clone());
         session.control_fact_cursors.extend(std::iter::repeat_n(
             session.facts.last().map_or(0, |fact| fact.seq()),
@@ -2501,13 +2468,7 @@ fn apply_atomic_memory_append(
             .header
             .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
         validate_memory_agent_node(state, &header)?;
-        let (turns, fact_digest) = index_appended_turns(
-            &append.session_id,
-            &[],
-            &BTreeMap::new(),
-            &append.facts,
-            EMPTY_FACT_PREFIX_DIGEST,
-        )?;
+        let turns = index_appended_turns(&append.session_id, &[], &BTreeMap::new(), &append.facts)?;
         let model_coordinates = index_model_coordinates(&BTreeSet::new(), &append.facts)?;
         state
             .recent_sessions
@@ -2528,7 +2489,6 @@ fn apply_atomic_memory_append(
                 ],
                 facts: append.facts,
                 turns,
-                fact_prefix_digest: fact_digest,
                 controls: append.controls.clone(),
                 ..MemorySession::blank(header)
             },
@@ -3395,8 +3355,7 @@ fn index_appended_turns(
     existing: &[Arc<SessionFact>],
     turns: &BTreeMap<TurnId, MemoryTurnBoundary>,
     facts: &[Arc<SessionFact>],
-    mut prefix_digest: [u8; 32],
-) -> Result<(BTreeMap<TurnId, MemoryTurnBoundary>, [u8; 32])> {
+) -> Result<BTreeMap<TurnId, MemoryTurnBoundary>> {
     let mut updates: BTreeMap<TurnId, MemoryTurnBoundary> = BTreeMap::new();
     for (index, fact) in facts.iter().enumerate() {
         if let SessionFactBody::ManualCompaction {
@@ -3421,8 +3380,6 @@ fn index_appended_turns(
                 ));
             }
         }
-        prefix_digest = advance_fact_prefix_digest(prefix_digest, fact)
-            .map_err(|error| StoreError::Invalid(error.to_string()))?;
         let Some((role, turn_id)) = rsi_agent_store_protocol::store_fact_turn_role(fact.body())
         else {
             continue;
@@ -3437,7 +3394,6 @@ fn index_appended_turns(
                     MemoryTurnBoundary {
                         accepted_seq: fact.seq(),
                         terminal_seq: None,
-                        terminal_prefix_sha256: None,
                         terminal_control_seq: None,
                     },
                 );
@@ -3455,7 +3411,6 @@ fn index_appended_turns(
                     return Err(StoreError::Corrupt(role.rejected_message().into()));
                 }
                 boundary.terminal_seq = Some(fact.seq());
-                boundary.terminal_prefix_sha256 = Some(hex::encode(prefix_digest));
             }
             StoreFactTurnRole::Event => {
                 if updates
@@ -3468,7 +3423,7 @@ fn index_appended_turns(
             }
         }
     }
-    Ok((updates, prefix_digest))
+    Ok(updates)
 }
 
 fn memory_agent_subtree(

@@ -39,7 +39,6 @@ async fn check_fork_binding(point: rsi_agent_session_protocol::ForkPoint) {
         point: point.clone(),
         resolved_after_seq: 0,
         resolved_terminal_seq: 0,
-        terminal_prefix_sha256: "0".repeat(64),
         resolved_terminal_control_seq: 0,
         requested_turns: ForkTurnSelection::None,
         effective_turns: 0,

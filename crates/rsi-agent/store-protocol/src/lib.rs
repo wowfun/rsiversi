@@ -91,7 +91,7 @@ pub fn validate_feedback_append(
 }
 
 /// Exact `SQLite` and in-memory Store schema version.
-pub const AGENT_STORE_SCHEMA_VERSION: u32 = 69;
+pub const AGENT_STORE_SCHEMA_VERSION: u32 = 70;
 /// Maximum Facts in one atomic append.
 pub const MAXIMUM_STORE_BATCH_FACTS: usize = 512;
 /// Maximum encoded bytes in one atomic append.
@@ -259,8 +259,6 @@ pub struct StoredContextCheckpoint {
     pub header_fingerprint: String,
     /// Exact durable session sequence folded into the checkpoint.
     pub through_seq: u64,
-    /// SHA-256 chain of the exact canonical Fact prefix folded by Context.
-    pub fact_prefix_sha256: String,
     /// Context-owned versioned bytes.
     pub bytes: rsi_api_protocol::RetainedBytes,
 }
@@ -276,16 +274,6 @@ impl StoredContextCheckpoint {
         {
             return Err(StoreError::Invalid(
                 "checkpoint header fingerprint must be lowercase SHA-256".into(),
-            ));
-        }
-        if self.fact_prefix_sha256.len() != 64
-            || !self
-                .fact_prefix_sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-        {
-            return Err(StoreError::Invalid(
-                "checkpoint Fact-prefix digest must be lowercase SHA-256".into(),
             ));
         }
         if self.through_seq == 0
@@ -1685,8 +1673,6 @@ pub struct StoreForkBoundary {
     pub resolved_after_seq: u64,
     /// Latest inherited terminal sequence, or zero for no inherited turns.
     pub resolved_terminal_seq: u64,
-    /// Fact-prefix digest at `resolved_terminal_seq`.
-    pub terminal_prefix_sha256: String,
     /// Exact canonical control horizon recorded with the selected terminal, or zero.
     pub resolved_terminal_control_seq: u64,
     /// Completed turns selected by the request.
@@ -2198,7 +2184,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
     /// Reads both durable cursors from one metadata snapshot without replaying history.
     async fn read_watermarks(&self, session_id: &SessionId) -> Result<StoreSessionWatermarks>;
 
-    /// Captures a canonical suffix and stored prefix digest in one read transaction.
+    /// Captures a canonical suffix and its Fact horizon in one read transaction.
     /// Like `read_facts`, this does not establish a Session validation proof.
     /// The first body and every later body must fit remaining bytes before copying.
     async fn read_fact_suffix(

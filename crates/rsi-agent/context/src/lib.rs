@@ -19,15 +19,15 @@ use turn_key::TurnKey;
 mod input;
 mod tool_context;
 pub use builder::{
-    ContextBuilderIdentity, ContextInit, ContextPage, ContextPosition, ContextPreparation,
-    ContextPreparationError, ModelContextBuilder, ModelContextBuilderContract, ModelContextCursor,
-    ModelContextState, RawContextPressure,
+    ContextBuilderIdentity, ContextInit, ContextPage, ContextPreparation, ContextPreparationError,
+    ModelContextBuilder, ModelContextBuilderContract, ModelContextCursor, ModelContextState,
+    RawContextPressure,
 };
 pub use default_provider::{DefaultContextBuilder, DefaultContextBuilderFactory};
 
 use rsi_agent_session_protocol::{
-    AgentMessageContent, EMPTY_FACT_PREFIX_DIGEST, EffectId, InputMessageSource, SessionFact,
-    SessionFactBody, SessionHeader, StepPrompt, TurnId, advance_fact_prefix_digest,
+    AgentMessageContent, EffectId, InputMessageSource, SessionFact, SessionFactBody, SessionHeader,
+    StepPrompt, TurnId,
 };
 #[cfg(test)]
 use rsi_ai_protocol::LanguageRequest;
@@ -55,7 +55,7 @@ pub const MAXIMUM_CONTEXT_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum encoded Context-owned checkpoint bytes.
 pub const MAXIMUM_CONTEXT_CHECKPOINT_BYTES: usize =
     rsi_agent_session_protocol::MAXIMUM_CONTEXT_CHECKPOINT_BYTES;
-const CONTEXT_CHECKPOINT_VERSION: u32 = 27;
+const CONTEXT_CHECKPOINT_VERSION: u32 = 28;
 
 /// Explicit compaction limits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -156,7 +156,6 @@ struct ContextFold {
     seed_through_seq: u64,
     seed_source: Option<(SessionHeader, ContextCredit)>,
     seed_sources: usize,
-    fact_prefix_digest: [u8; 32],
     checkpointable_prefix: bool,
     retention_limits: ContextLimits,
     turns: VecDeque<ProjectedTurn>,
@@ -200,7 +199,6 @@ struct ContextCheckpointPayload {
     step_prompt: rsi_agent_session_protocol::StepPrompt,
     version: u32,
     through_seq: u64,
-    fact_prefix_sha256: String,
     turns: Vec<CheckpointTurn>,
     semantic: compaction::SemanticState,
 }
@@ -226,7 +224,6 @@ struct ContextCheckpointPayloadRef<'a> {
     step_prompt: &'a rsi_agent_session_protocol::StepPrompt,
     version: u32,
     through_seq: u64,
-    fact_prefix_sha256: &'a str,
     turns: Vec<CheckpointTurnRef<'a>>,
     semantic: &'a compaction::SemanticState,
 }
@@ -356,7 +353,6 @@ impl ContextFold {
             seed_through_seq,
             seed_source: None,
             seed_sources: 0,
-            fact_prefix_digest: EMPTY_FACT_PREFIX_DIGEST,
             checkpointable_prefix: true,
             retention_limits: limits,
             turns: VecDeque::new(),
@@ -538,14 +534,13 @@ impl ContextFold {
         &mut self,
         fact: &SessionFact,
         source: &rsi_agent_session_protocol::SessionId,
-        prefix: Option<&mut [u8; 32]>,
     ) -> Result<()> {
         self.admit_fact(fact)?;
         self.ingesting_source = Some(source.clone());
         self.accounting_impact = AccountingImpact::Turns;
         let result = (|| {
             self.apply_body(fact)?;
-            let turn = self.semantic_mut().record(source, fact, prefix)?;
+            let turn = self.semantic_mut().record(source, fact)?;
             self.compact_retained()?;
             self.reaccount_fact(turn)
         })();
@@ -596,11 +591,6 @@ impl ContextFold {
         self.through_seq
     }
 
-    /// Returns the lowercase SHA-256 chain binding the exact applied Fact prefix.
-    pub fn fact_prefix_sha256(&self) -> String {
-        hex::encode(self.fact_prefix_digest)
-    }
-
     /// Encodes a versioned checkpoint for an exact prefix without a pending model intent.
     pub fn checkpoint_bytes(&self) -> Result<rsi_api_protocol::RetainedBytes> {
         self.ensure_usable()?;
@@ -612,13 +602,11 @@ impl ContextFold {
         if !self.pending_models.is_empty() {
             return Err(ContextError::CheckpointPendingModel);
         }
-        let fact_prefix_sha256 = self.fact_prefix_sha256();
         let payload = ContextCheckpointPayloadRef {
             step_prompt: &self.step_prompt,
             version: CONTEXT_CHECKPOINT_VERSION,
             semantic: self.semantic(),
             through_seq: self.through_seq,
-            fact_prefix_sha256: &fact_prefix_sha256,
             turns: self
                 .turns
                 .iter()
@@ -663,10 +651,6 @@ impl ContextFold {
         }
         let checkpoint: ContextCheckpointPayload = serde_json::from_slice(bytes)
             .map_err(|error| ContextError::Invalid(format!("invalid checkpoint: {error}")))?;
-        let fact_prefix_digest = decode_sha256(
-            "checkpoint Fact-prefix digest",
-            &checkpoint.fact_prefix_sha256,
-        )?;
         if checkpoint.version != CONTEXT_CHECKPOINT_VERSION || checkpoint.through_seq == 0 {
             return Err(ContextError::Invalid(
                 "invalid checkpoint version or cursor".into(),
@@ -679,7 +663,6 @@ impl ContextFold {
             .map_err(|error| ContextError::Invalid(error.to_string()))?;
         fold.set_step_prompt(&checkpoint.step_prompt)?;
         fold.through_seq = checkpoint.through_seq;
-        fold.fact_prefix_digest = fact_prefix_digest;
         fold.checkpointable_prefix = true;
         fold.restore_checkpoint_turns(checkpoint.turns)?;
         fold.validate_semantic()?;
@@ -779,11 +762,9 @@ impl ContextFold {
                     fact.seq()
                 )));
             }
-            let mut next_digest = self.fact_prefix_digest;
-            self.apply_admitted_fact(fact, &session, Some(&mut next_digest))?;
+            self.apply_admitted_fact(fact, &session)?;
             self.through_seq = fact.seq();
             self.seed_source = None;
-            self.fact_prefix_digest = next_digest;
             expected = expected
                 .checked_add(1)
                 .ok_or_else(|| ContextError::Invalid("Fact sequence exhausted".into()))?;
@@ -877,7 +858,7 @@ impl ContextFold {
                     fact.seq()
                 )));
             }
-            self.apply_admitted_fact(fact, &parent_session, None)?;
+            self.apply_admitted_fact(fact, &parent_session)?;
             self.seed_through_seq = fact.seq();
             expected = expected
                 .checked_add(1)
@@ -960,14 +941,12 @@ impl ContextFold {
                     "claim page Facts are not increasing within its watermark".into(),
                 ));
             }
-            let mut next_digest = self.fact_prefix_digest;
-            self.apply_admitted_fact(fact, &session, Some(&mut next_digest))?;
+            self.apply_admitted_fact(fact, &session)?;
             if fact.seq() != previous.saturating_add(1) {
                 self.checkpointable_prefix = false;
             }
             self.through_seq = fact.seq();
             self.seed_source = None;
-            self.fact_prefix_digest = next_digest;
             previous = fact.seq();
         }
         if through_seq != previous {
@@ -1545,11 +1524,6 @@ fn without_unscoped_provider_message(
     }
     Message::assistant(content)
         .map(|message| Some(Cow::Owned(message)))
-        .map_err(|error| ContextError::Invalid(error.to_string()))
-}
-
-fn advance_fact_prefix(previous: [u8; 32], fact: &SessionFact) -> Result<[u8; 32]> {
-    advance_fact_prefix_digest(previous, fact)
         .map_err(|error| ContextError::Invalid(error.to_string()))
 }
 

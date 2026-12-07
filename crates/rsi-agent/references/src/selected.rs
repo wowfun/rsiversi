@@ -109,7 +109,7 @@ fn envelope(
         .ok_or_else(|| invalid("selection must be within the original at UTF-8 boundaries"))?
         .to_owned();
     export::ValidatedEnvelope::new(ReferenceSnapshotEnvelope {
-        version: 2,
+        version: ReferenceSnapshotEnvelope::VERSION,
         metadata: ReferenceMetadata {
             source,
             target: ReferenceBinding {

@@ -405,8 +405,7 @@ async fn checkpoint_reads_share_backing_and_keep_independent_admission() {
             checkpoint: rsi_agent_store_protocol::StoredContextCheckpoint {
                 header_fingerprint: header.fingerprint().unwrap(),
                 through_seq: 1,
-                fact_prefix_sha256: rsi_agent_session_protocol::fact_prefix_sha256([&accepted])
-                    .unwrap(),
+
                 bytes,
             },
         })

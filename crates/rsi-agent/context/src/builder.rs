@@ -7,7 +7,7 @@ use rsi_meta::LocalContract;
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
 
-const MAGIC: &[u8] = b"rsi-agent-model-context-v7\0";
+const MAGIC: &[u8] = b"rsi-agent-model-context-v8\0";
 const MAXIMUM_METADATA_BYTES: usize = 2048;
 const RAW_MESSAGE_TARGET: usize = 1024;
 const RAW_BYTE_TARGET: usize = 8 * 1024 * 1024;
@@ -82,23 +82,6 @@ impl ContextBuilderIdentity {
     /// Returns the digest of the builder's normalized configuration.
     pub fn config_sha256(&self) -> &str {
         &self.config_sha256
-    }
-}
-
-/// Exact child Fact position; inherited fork Facts do not advance this position.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContextPosition {
-    /// Highest scanned child Fact sequence, including claim-hidden Facts.
-    pub through_seq: u64,
-    /// Rolling digest of the applied child Facts; only exact prefixes may checkpoint.
-    pub fact_prefix_digest: [u8; 32],
-}
-
-impl ContextPosition {
-    /// Returns the canonical lowercase hexadecimal prefix digest for Store metadata.
-    pub fn fact_prefix_sha256(&self) -> String {
-        hex::encode(self.fact_prefix_digest)
     }
 }
 
@@ -265,7 +248,7 @@ pub trait ModelContextCursor: fmt::Debug + Send + 'static {
     /// Encodes a bounded payload only for an exact checkpointable Fact prefix.
     fn checkpoint(&self) -> Result<rsi_api_protocol::RetainedBytes>;
     /// Returns the current child Fact position.
-    fn position(&self) -> ContextPosition;
+    fn through_seq(&self) -> u64;
 }
 
 /// Nominal Local contract for the generation's unique context builder.
@@ -297,7 +280,7 @@ struct Metadata {
     builder: ContextBuilderIdentity,
     header_fingerprint: String,
     limits: ContextLimits,
-    position: ContextPosition,
+    through_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_bytes: Option<std::num::NonZeroUsize>,
 }
@@ -446,14 +429,14 @@ impl ModelContextState {
         self.cursor.summary_installed(effect)
     }
     /// Returns the selected cursor's exact child position.
-    pub fn position(&self) -> ContextPosition {
-        self.cursor.position()
+    pub fn through_seq(&self) -> u64 {
+        self.cursor.through_seq()
     }
 
     /// Encodes the generic binding metadata and raw provider payload once.
     pub fn checkpoint(&self) -> Result<rsi_api_protocol::RetainedBytes> {
-        let position = self.position();
-        if position.through_seq == 0 {
+        let through_seq = self.through_seq();
+        if through_seq == 0 {
             return Err(invalid("checkpoint requires a nonempty prefix"));
         }
         let payload = self.cursor.checkpoint()?;
@@ -465,7 +448,7 @@ impl ModelContextState {
             builder: self.identity.clone(),
             header_fingerprint: self.header_fingerprint.clone(),
             limits: self.limits,
-            position,
+            through_seq,
             pending_bytes: std::num::NonZeroUsize::new(pending.len()),
         })
         .map_err(|error| invalid(&error.to_string()))?;
@@ -499,11 +482,7 @@ impl ModelContextState {
     }
 
     /// Checks the envelope position before opening a replacement provider cursor.
-    pub fn restore_if(
-        &mut self,
-        bytes: &[u8],
-        accepts: impl FnOnce(ContextPosition) -> bool,
-    ) -> Result<()> {
+    pub fn restore_if(&mut self, bytes: &[u8], accepts: impl FnOnce(u64) -> bool) -> Result<()> {
         let (cursor, pending) = self.checkpoint_cursor(bytes, accepts)?;
         self.cursor = cursor;
         self.pending = pending;
@@ -532,7 +511,7 @@ impl ModelContextState {
     fn checkpoint_cursor(
         &self,
         bytes: &[u8],
-        accepts: impl FnOnce(ContextPosition) -> bool,
+        accepts: impl FnOnce(u64) -> bool,
     ) -> Result<(Box<dyn ModelContextCursor>, crate::tool_context::Pending)> {
         if bytes.len() > MAXIMUM_CONTEXT_CHECKPOINT_BYTES {
             return Err(invalid("context checkpoint exceeds its byte bound"));
@@ -563,8 +542,8 @@ impl ModelContextState {
         if metadata.builder != self.identity
             || metadata.header_fingerprint != self.header_fingerprint
             || metadata.limits != self.limits
-            || metadata.position.through_seq == 0
-            || !accepts(metadata.position)
+            || metadata.through_seq == 0
+            || !accepts(metadata.through_seq)
         {
             return Err(invalid(
                 "context checkpoint builder, header, limits, or position mismatch",
@@ -585,7 +564,7 @@ impl ModelContextState {
             budget: self.budget.clone(),
             checkpoint: Some(payload),
         })?;
-        if cursor.position() != metadata.position {
+        if cursor.through_seq() != metadata.through_seq {
             return Err(invalid("restored cursor differs from checkpoint position"));
         }
         Ok((cursor, pending))

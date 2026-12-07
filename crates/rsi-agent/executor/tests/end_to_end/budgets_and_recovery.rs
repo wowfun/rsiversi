@@ -678,7 +678,7 @@ async fn checkpoint_after_a_later_acceptance_cannot_cross_the_claim_acceptance_f
     )
     .unwrap();
     loop {
-        let after_seq = fold.position().through_seq;
+        let after_seq = fold.through_seq();
         let page = execution
             .read_checkpoint_facts(
                 &first_claim,
@@ -693,15 +693,14 @@ async fn checkpoint_after_a_later_acceptance_cannot_cross_the_claim_acceptance_f
         }
         fold.ingest(ContextPage::Canonical(&page.facts)).unwrap();
     }
-    assert!(fold.position().through_seq >= third.accepted_seq);
+    assert!(fold.through_seq() >= third.accepted_seq);
     assert!(
         execution
             .write_context_checkpoint(
                 &first_claim,
                 ContextCheckpoint {
                     header_fingerprint: first_claim.header().fingerprint().unwrap(),
-                    through_seq: fold.position().through_seq,
-                    fact_prefix_sha256: fold.position().fact_prefix_sha256(),
+                    through_seq: fold.through_seq(),
                     bytes: fold.checkpoint().unwrap(),
                 },
             )
@@ -838,7 +837,6 @@ async fn context_checkpoint_reads_only_suffix_and_corruption_falls_back_equivale
             checkpoint: StoredContextCheckpoint {
                 header_fingerprint: second_checkpoint.header_fingerprint,
                 through_seq: second_checkpoint.through_seq,
-                fact_prefix_sha256: second_checkpoint.fact_prefix_sha256,
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(b"corrupt-context-checkpoint".as_slice())
                     .unwrap(),

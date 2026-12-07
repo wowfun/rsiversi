@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from session_api import boundary_evidence, canonical_trace, fact_chain, pressure_evidence
+from session_api import boundary_evidence, canonical_trace, pressure_evidence
 from session_fixture import BOUNDARY_MARKER, PRESSURE_TEXT, SUMMARY_FRAME, SUMMARY_TEXT
 from test_attempt import log
 
@@ -60,7 +60,6 @@ class PressureEvidence(unittest.TestCase):
                                     turn="older",
                                     after_seq=0,
                                     through_seq=1,
-                                    facts_sha256="pending",
                                 )
                             ],
                             selections=[dict(turn="older", first=0, count=1)],
@@ -96,9 +95,6 @@ class PressureEvidence(unittest.TestCase):
                 attempt=log(PRESSURE_TEXT),
             )
         ]
-        self.trace["facts"][0]["purpose"]["plan"]["sources"][0]["facts_sha256"] = (
-            fact_chain(source)
-        )
         self.trace["facts"] += source
         self.requests = [
             dict(
@@ -140,15 +136,15 @@ class PressureEvidence(unittest.TestCase):
         ]
         self.trace["facts"] += source
         plan = self.trace["facts"][0]["purpose"]["plan"]
-        plan["sources"][0].update(through_seq=4, facts_sha256=fact_chain(source))
+        plan["sources"][0]["through_seq"] = 4
         plan["selections"] = [dict(turn="older", first=1, count=1)]
         self.assertEqual(self.verify()[0]["verified_selected_answer"]["message_index"], 1)
 
-    def test_unrelated_selection_and_forged_source_digest_cannot_prove_removal(self):
+    def test_unrelated_selection_and_wrong_source_positions_cannot_prove_removal(self):
         plan = self.trace["facts"][0]["purpose"]["plan"]
         for container, field, value in [
             (plan["sources"][0], "turn", "unrelated"),
-            (plan["sources"][0], "facts_sha256", "f" * 64),
+            (plan["sources"][0], "through_seq", 2),
             (plan["selections"][0], "turn", "unrelated"),
             (plan["selections"][0], "first", 1),
         ]:

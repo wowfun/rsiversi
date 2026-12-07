@@ -2662,7 +2662,6 @@ fn test_child_header(parent: &SessionHeader, id: &str) -> SessionHeader {
                     },
                     resolved_after_seq: 0,
                     resolved_terminal_seq: 0,
-                    terminal_prefix_sha256: "0".repeat(64),
                     resolved_terminal_control_seq: 0,
                     requested_turns: rsi_agent_session_protocol::ForkTurnSelection::None,
                     effective_turns: 0,
@@ -3516,15 +3515,6 @@ async fn cancelled_checkpoint_read_keeps_deferred_admission_in_actual_worker() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let id = seed_session(&store, "checkpoint-worker-credit").await;
-    let page = store
-        .read_facts(
-            &id,
-            0,
-            1,
-            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-        )
-        .await
-        .unwrap();
     store
         .write_context_checkpoint(WriteContextCheckpoint {
             session_id: id.clone(),
@@ -3534,8 +3524,7 @@ async fn cancelled_checkpoint_read_keeps_deferred_admission_in_actual_worker() {
                     .fingerprint()
                     .unwrap(),
                 through_seq: 1,
-                fact_prefix_sha256: rsi_agent_session_protocol::fact_prefix_sha256(&page.facts)
-                    .unwrap(),
+
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(b"worker-checkpoint")
                     .unwrap(),
@@ -3738,15 +3727,6 @@ async fn queued_proof_reuses_subtree_validation_published_before_lane_admission(
 
 #[cfg(any(unix, windows))]
 async fn write_test_checkpoint(store: &SqliteStore, id: &SessionId, bytes: &[u8]) {
-    let facts = store
-        .read_facts(
-            id,
-            0,
-            1,
-            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-        )
-        .await
-        .unwrap();
     store
         .write_context_checkpoint(WriteContextCheckpoint {
             session_id: id.clone(),
@@ -3754,8 +3734,7 @@ async fn write_test_checkpoint(store: &SqliteStore, id: &SessionId, bytes: &[u8]
             checkpoint: StoredContextCheckpoint {
                 header_fingerprint: test_header(id.as_str()).fingerprint().unwrap(),
                 through_seq: 1,
-                fact_prefix_sha256: rsi_agent_session_protocol::fact_prefix_sha256(&facts.facts)
-                    .unwrap(),
+
                 bytes: rsi_api_protocol::ByteBudget::default().copy(bytes).unwrap(),
             },
         })
@@ -4779,8 +4758,7 @@ async fn closed_45_turn_session_store_root_stays_under_80_kib_budget() {
             checkpoint: StoredContextCheckpoint {
                 header_fingerprint: header.fingerprint().unwrap(),
                 through_seq: fact_seq,
-                fact_prefix_sha256: rsi_agent_session_protocol::fact_prefix_sha256(&page.facts)
-                    .unwrap(),
+
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(&serde_json::to_vec(&page.facts).unwrap())
                     .unwrap(),

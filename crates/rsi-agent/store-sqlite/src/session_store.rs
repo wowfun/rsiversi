@@ -1345,7 +1345,6 @@ impl SessionStore for SqliteStore {
                     resolved_terminal_control_seq: 0,
                     resolved_after_seq: 0,
                     resolved_terminal_seq: 0,
-                    terminal_prefix_sha256: hex::encode(EMPTY_FACT_PREFIX_DIGEST),
                     effective_turns: 0,
                 });
             }
@@ -1374,66 +1373,51 @@ impl SessionStore for SqliteStore {
                     .min(usize::try_from(count).unwrap_or(usize::MAX))
                     as u64,
             };
-            let (
-                resolved_after_seq,
-                resolved_terminal_seq,
-                terminal_prefix_sha256,
-                resolved_terminal_control_seq,
-            ) = if effective_turns == 0 {
-                (0, 0, hex::encode(EMPTY_FACT_PREFIX_DIGEST), 0)
-            } else {
-                let take_from = completed.len() - (effective_turns as usize);
-                let selected_turns = &completed[take_from..];
-                let first_accepted = selected_turns[0].accepted_seq;
-                let resolved_after_seq = first_accepted.checked_sub(1).ok_or_else(|| {
-                    StoreError::Corrupt("first inherited acceptance is zero".into())
-                })?;
-                let last_turn = selected_turns.last().expect("nonempty fork slice");
-                let resolved_terminal_seq = last_turn.terminal_seq.expect("completed turn");
-                let digest = last_turn
-                    .terminal_prefix_sha256
-                    .clone()
-                    .ok_or_else(|| StoreError::Corrupt("missing terminal digest".into()))?;
-                let control_seq = last_turn
-                    .terminal_control_seq
-                    .ok_or_else(|| StoreError::Corrupt("missing terminal control seq".into()))?;
+            let (resolved_after_seq, resolved_terminal_seq, resolved_terminal_control_seq) =
+                if effective_turns == 0 {
+                    (0, 0, 0)
+                } else {
+                    let take_from = completed.len() - (effective_turns as usize);
+                    let selected_turns = &completed[take_from..];
+                    let first_accepted = selected_turns[0].accepted_seq;
+                    let resolved_after_seq = first_accepted.checked_sub(1).ok_or_else(|| {
+                        StoreError::Corrupt("first inherited acceptance is zero".into())
+                    })?;
+                    let last_turn = selected_turns.last().expect("nonempty fork slice");
+                    let resolved_terminal_seq = last_turn.terminal_seq.expect("completed turn");
+                    let control_seq = last_turn.terminal_control_seq.ok_or_else(|| {
+                        StoreError::Corrupt("missing terminal control seq".into())
+                    })?;
 
-                let interval_turns = merged
-                    .turns
-                    .iter()
-                    .filter(|turn| {
-                        turn.accepted_seq > resolved_after_seq
-                            && turn.accepted_seq <= resolved_terminal_seq
-                    })
-                    .count() as u64;
-                let mut distinct_fact_turns = BTreeSet::new();
-                for seq in (resolved_after_seq + 1)..=resolved_terminal_seq {
-                    let (meta, _) = merged.locate_fact(seq)?;
-                    if let Some(ord) = meta.turn_ord() {
-                        distinct_fact_turns.insert(ord);
+                    let interval_turns = merged
+                        .turns
+                        .iter()
+                        .filter(|turn| {
+                            turn.accepted_seq > resolved_after_seq
+                                && turn.accepted_seq <= resolved_terminal_seq
+                        })
+                        .count() as u64;
+                    let mut distinct_fact_turns = BTreeSet::new();
+                    for seq in (resolved_after_seq + 1)..=resolved_terminal_seq {
+                        let (meta, _) = merged.locate_fact(seq)?;
+                        if let Some(ord) = meta.turn_ord() {
+                            distinct_fact_turns.insert(ord);
+                        }
                     }
-                }
-                if interval_turns != effective_turns
-                    || distinct_fact_turns.len() as u64 != effective_turns
-                {
-                    return Err(StoreError::Invalid(
+                    if interval_turns != effective_turns
+                        || distinct_fact_turns.len() as u64 != effective_turns
+                    {
+                        return Err(StoreError::Invalid(
                         "fork selection does not form a balanced contiguous completed-turn interval"
                             .into(),
                     ));
-                }
-                validate_sha256("terminal-prefix digest", &digest)?;
-                (
-                    resolved_after_seq,
-                    resolved_terminal_seq,
-                    digest,
-                    control_seq,
-                )
-            };
+                    }
+                    (resolved_after_seq, resolved_terminal_seq, control_seq)
+                };
             Ok(StoreForkBoundary {
                 resolved_terminal_control_seq,
                 resolved_after_seq,
                 resolved_terminal_seq,
-                terminal_prefix_sha256,
                 effective_turns,
             })
         };
@@ -2700,7 +2684,7 @@ impl SessionStore for SqliteStore {
             let projection = transaction
                 .prepare_cached(
                     "SELECT ckpt_gen, ckpt_header_fingerprint, ckpt_through_seq,
-                            ckpt_fact_prefix_sha256, ckpt_encoded_bytes, ckpt_uncompressed_bytes,
+                            ckpt_encoded_bytes, ckpt_uncompressed_bytes,
                             CASE WHEN ckpt_through_seq IS NOT NULL AND octet_length(header_json) <= ?2
                                  THEN header_json END,
                             durable_seq
@@ -2724,11 +2708,10 @@ impl SessionStore for SqliteStore {
                             Some((
                                 bounded_text(row, 1, 64)?,
                                 through_seq,
-                                bounded_text(row, 3, 64)?,
-                                row.get::<_, u32>(4)?,
-                                row.get::<_, Option<u32>>(5)?,
-                                optional_text(row, 6, MAXIMUM_SESSION_HEADER_BYTES)?,
-                                row.get::<_, i64>(7)?,
+                                row.get::<_, u32>(3)?,
+                                row.get::<_, Option<u32>>(4)?,
+                                optional_text(row, 5, MAXIMUM_SESSION_HEADER_BYTES)?,
+                                row.get::<_, i64>(6)?,
                             )),
                         ))
                     },
@@ -2745,7 +2728,6 @@ impl SessionStore for SqliteStore {
             let checkpoint = if let Some((
                 header_fingerprint,
                 through_seq,
-                fact_prefix_sha256,
                 encoded_len,
                 uncompressed_len,
                 header_json,
@@ -2781,7 +2763,6 @@ impl SessionStore for SqliteStore {
                     cas::ContextCheckpointProjection {
                         header_fingerprint,
                         through_seq,
-                        fact_prefix_sha256,
                         header_json,
                         durable_seq,
                     },
@@ -2811,10 +2792,10 @@ impl SessionStore for SqliteStore {
                 let transaction = sync
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
-                let (actual, fact_prefix_sha256, header_json, old_gen) =
+                let (actual, header_json, old_gen) =
                     transaction
                         .query_row(
-                            "SELECT durable_seq, fact_prefix_sha256,
+                            "SELECT durable_seq,
                                     CASE WHEN octet_length(header_json) <= ?2
                                          THEN header_json END,
                                     ckpt_gen
@@ -2828,19 +2809,17 @@ impl SessionStore for SqliteStore {
                             |row| {
                                 Ok((
                                     row.get::<_, i64>(0)?,
-                                    bounded_text(row, 1, 64)?,
-                                    optional_text(row, 2, MAXIMUM_SESSION_HEADER_BYTES)?,
-                                    row.get::<_, i64>(3)?,
+                                    optional_text(row, 1, MAXIMUM_SESSION_HEADER_BYTES)?,
+                                    row.get::<_, i64>(2)?,
                                 ))
                             },
                         )
                         .optional()
                         .map_err(sql_error)?
                         .ok_or_else(|| StoreError::NotFound(write.session_id.to_string()))
-                        .and_then(|(value, digest, header, ckpt_gen)| {
+                        .and_then(|(value, header, ckpt_gen)| {
                             Ok((
                                 decode_u64("durable sequence", value)?,
-                                digest,
                                 header,
                                 decode_u64("checkpoint generation", ckpt_gen)?,
                             ))
@@ -2865,12 +2844,6 @@ impl SessionStore for SqliteStore {
                         "checkpoint header fingerprint differs from the durable session".into(),
                     ));
                 }
-                validate_sha256("Fact-prefix digest", &fact_prefix_sha256)?;
-                if write.checkpoint.fact_prefix_sha256 != fact_prefix_sha256 {
-                    return Err(StoreError::Invalid(
-                        "checkpoint Fact-prefix digest differs from the durable session".into(),
-                    ));
-                }
                 let next_gen = old_gen
                     .checked_add(1)
                     .ok_or_else(|| StoreError::Invalid("checkpoint generation overflow".into()))?;
@@ -2887,16 +2860,14 @@ impl SessionStore for SqliteStore {
                              SET ckpt_gen = ?2,
                                  ckpt_header_fingerprint = ?3,
                                  ckpt_through_seq = ?4,
-                                 ckpt_fact_prefix_sha256 = ?5,
-                                 ckpt_encoded_bytes = ?6,
-                                 ckpt_uncompressed_bytes = ?7
+                                 ckpt_encoded_bytes = ?5,
+                                 ckpt_uncompressed_bytes = ?6
                              WHERE session_id = ?1",
                             params![
                                 write.session_id.as_str(),
                                 sqlite_u64("checkpoint generation", next_gen)?,
                                 write.checkpoint.header_fingerprint,
                                 sqlite_u64("checkpoint sequence", write.checkpoint.through_seq)?,
-                                write.checkpoint.fact_prefix_sha256,
                                 i64::from(encoded_len),
                                 uncompressed_len.map(i64::from),
                             ],

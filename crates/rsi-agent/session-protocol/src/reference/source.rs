@@ -164,8 +164,6 @@ pub struct ReferenceSuffix {
     #[serde(with = "decimal")]
     #[schemars(with = "String")]
     pub through_seq: u64,
-    /// Canonical prefix digest at the cutoff.
-    pub fact_prefix_sha256: String,
     /// Exclusive first scanned coordinate.
     #[serde(with = "decimal")]
     #[schemars(with = "String")]
@@ -185,7 +183,6 @@ pub struct ReferenceSuffix {
 }
 impl ReferenceSuffix {
     fn validate(&self) -> Result<()> {
-        validate_sha256("reference Fact prefix", &self.fact_prefix_sha256)?;
         if self.through_seq == 0
             || self.scanned_after_seq >= self.through_seq
             || self.through_seq - self.scanned_after_seq > MAXIMUM_REFERENCE_SCAN_FACTS as u64

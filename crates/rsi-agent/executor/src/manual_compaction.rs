@@ -66,7 +66,7 @@ impl ManualCompactor for Driver {
         self.load_claim(&claim, &mut fold, Some(checkpoint.through_seq))
             .await
             .map_err(drive_error)?;
-        if fold.position().through_seq != checkpoint.through_seq {
+        if fold.through_seq() != checkpoint.through_seq {
             return Err(invalid(
                 "plugin checkpoint prefix is beyond the current Session",
             ));
@@ -77,7 +77,7 @@ impl ManualCompactor for Driver {
         self.sync_fold(&claim, &mut fold)
             .await
             .map_err(drive_error)?;
-        let current = fold.position().through_seq;
+        let current = fold.through_seq();
         if current != checkpoint.through_seq
             && fold
                 .plugin_region_view(checkpoint.start, checkpoint.end)
@@ -252,7 +252,7 @@ impl ManualCompactor for Driver {
         self.load_claim(&claim, &mut fold, Some(region.through_seq))
             .await
             .map_err(drive_error)?;
-        if fold.position().through_seq != region.through_seq {
+        if fold.through_seq() != region.through_seq {
             return Err(invalid("compaction prefix is beyond the current Session"));
         }
         let options = self
@@ -276,7 +276,7 @@ impl ManualCompactor for Driver {
         self.sync_fold(&claim, &mut fold)
             .await
             .map_err(drive_error)?;
-        if fold.position().through_seq != region.through_seq {
+        if fold.through_seq() != region.through_seq {
             let original = planned.plan;
             drop(planned.request);
             planned = plan(&fold)?;

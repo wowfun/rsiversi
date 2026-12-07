@@ -23,7 +23,7 @@ async fn recorded_fact_reads_use_the_published_session_after_another_writer_chan
             "snapshot":{"capture_id":"capture","sha256":"a".repeat(64),"byte_len":512},
             "preview":"fact","metadata":{"target":target,"source":{"kind":"native","binding":target},
                 "text_bytes":4,"capture":{"kind":"suffix","interval":{
-                    "through_seq":"1","fact_prefix_sha256":"b".repeat(64),"scanned_after_seq":"0",
+                    "through_seq":"1","scanned_after_seq":"0",
                     "retained_after_seq":"0","retained_through_seq":"1","scanned_bytes":4,"omissions":[]
                 }}}
         }

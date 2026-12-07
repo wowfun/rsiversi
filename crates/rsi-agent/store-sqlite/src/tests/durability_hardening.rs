@@ -564,8 +564,6 @@ async fn closed_store_backup_copies_logs_checkpoints_and_cas_while_db_only_copy_
         let store = SqliteStore::open(root.path()).unwrap();
         let f1 = test_fact(1);
         let f2 = large_tool_result_fact(2, &turn, "eff-1", 40 * 1024);
-        let prefix =
-            rsi_agent_session_protocol::fact_prefix_sha256(&[f1.clone(), f2.clone()]).unwrap();
         store
             .append(AppendBatch {
                 session_id: id.clone(),
@@ -582,7 +580,6 @@ async fn closed_store_backup_copies_logs_checkpoints_and_cas_while_db_only_copy_
                 checkpoint: StoredContextCheckpoint {
                     header_fingerprint: header.fingerprint().unwrap(),
                     through_seq: 2,
-                    fact_prefix_sha256: prefix,
                     bytes: rsi_api_protocol::ByteBudget::default()
                         .copy(b"checkpoint-payload")
                         .unwrap(),
@@ -661,9 +658,6 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
         },
     )
     .unwrap();
-    let prefix_1 = rsi_agent_session_protocol::fact_prefix_sha256(&[f1.clone()]).unwrap();
-    let prefix_2 =
-        rsi_agent_session_protocol::fact_prefix_sha256(&[f1.clone(), f2.clone()]).unwrap();
 
     store
         .append(AppendBatch {
@@ -683,7 +677,6 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
             checkpoint: StoredContextCheckpoint {
                 header_fingerprint: header_target.fingerprint().unwrap(),
                 through_seq: 1,
-                fact_prefix_sha256: prefix_1,
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(b"ckpt-v1")
                     .unwrap(),
@@ -711,7 +704,6 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
             checkpoint: StoredContextCheckpoint {
                 header_fingerprint: header_target.fingerprint().unwrap(),
                 through_seq: 2,
-                fact_prefix_sha256: prefix_2,
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(b"ckpt-v2")
                     .unwrap(),

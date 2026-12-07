@@ -52,7 +52,6 @@ async fn fixture() -> (AgentKernel, SessionId) {
             checkpoint: rsi_agent_store_protocol::StoredContextCheckpoint {
                 header_fingerprint: header.fingerprint().unwrap(),
                 through_seq: 1,
-                fact_prefix_sha256: fact_prefix_sha256([&fact]).unwrap(),
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(b"checkpoint")
                     .unwrap(),

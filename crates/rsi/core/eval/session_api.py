@@ -223,17 +223,6 @@ def pressure_evidence(trace, requests, stages):
     return evidence
 
 
-def fact_chain(facts):
-    # session-protocol::advance_fact_prefix_digest, for the fixed JSON fixture.
-    digest = bytes(32)
-    for fact in facts:
-        encoded = json.dumps(fact, ensure_ascii=False, separators=(",", ":")).encode()
-        digest = hashlib.sha256(
-            b"rsi-agent-context-fact-prefix-v2\0" + digest + encoded
-        ).digest()
-    return digest.hex()
-
-
 def canonical_trace(root):
     trace = {"facts": [], "controls": []}
     with (root / "state/rsiversi/session-api-eval-trace.jsonl").open(encoding="utf-8") as captured:
@@ -265,10 +254,11 @@ def selected_pressure_answer(trace, plan, intent_seq):
         if (
             not facts
             or source["through_seq"] >= intent_seq
-            or fact_chain(facts) != source["facts_sha256"]
+            or facts[0]["seq"] != source["after_seq"] + 1
+            or facts[-1]["seq"] != source["through_seq"]
         ):
             raise ValueError(
-                "pressure source Fact chain differs from its frozen digest"
+                "pressure source does not cover its frozen Fact positions"
             )
         message_index = 0
         for fact in facts:
@@ -307,7 +297,7 @@ def selected_pressure_answer(trace, plan, intent_seq):
                             turn=source["turn"],
                             finished_seq=fact["seq"],
                             message_index=message_index,
-                            facts_sha256=source["facts_sha256"],
+                            through_seq=source["through_seq"],
                         )
                     message_index += 1
     raise ValueError("plan does not select the actual pressure answer")

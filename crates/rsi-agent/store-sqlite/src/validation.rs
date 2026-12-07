@@ -148,7 +148,6 @@ fn replay_session_controls(
     )
     .map_err(|error| StoreError::Corrupt(error.to_string()))?;
 
-    validate_sha256("Fact-prefix digest", &state.fact_prefix_sha256)?;
     if state.durable_seq != session.durable_fact_seq
         || state.index.fact_count()? != session.durable_fact_seq
     {
@@ -448,16 +447,11 @@ pub(super) fn validate_turn_index(
                 "turn index contains duplicate or out-of-range acceptance".into(),
             ));
         }
-        match (
-            turn.terminal_seq,
-            turn.terminal_prefix_sha256.as_deref(),
-            turn.terminal_control_seq,
-        ) {
-            (None, None, None) => {
+        match (turn.terminal_seq, turn.terminal_control_seq) {
+            (None, None) => {
                 expected_open.push((turn.accepted_seq, turn.turn_id.clone()));
             }
-            (Some(tseq), Some(digest), Some(cseq)) => {
-                validate_sha256("terminal-prefix digest", digest)?;
+            (Some(tseq), Some(cseq)) => {
                 if tseq <= turn.accepted_seq
                     || tseq > state.durable_seq
                     || cseq == 0

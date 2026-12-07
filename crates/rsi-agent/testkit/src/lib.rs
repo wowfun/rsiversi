@@ -7,10 +7,9 @@
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{
     ActivationId, ActivationOutcome, AgentControlRecord, AgentControlRecordBody, AgentMessage,
-    AgentMessageContent, AgentMessageSource, AgentPath, EMPTY_FACT_PREFIX_DIGEST, ForkOrigin,
-    ForkTurnSelection, InputMessageSource, MessageId, MessageOptions, MessageTarget, SessionFact,
-    SessionFactBody, SessionHeader, SessionId, StepId, TurnId, TurnOutcome,
-    advance_fact_prefix_digest, fact_prefix_sha256,
+    AgentMessageContent, AgentMessageSource, AgentPath, ForkOrigin, ForkTurnSelection,
+    InputMessageSource, MessageId, MessageOptions, MessageTarget, SessionFact, SessionFactBody,
+    SessionHeader, SessionId, StepId, TurnId, TurnOutcome,
 };
 use rsi_agent_store_protocol::{
     AgentActivationGuard, AppendBatch, AppendCommit, AtomicAgentCommit, AtomicAgentCommitResult,
@@ -85,7 +84,6 @@ struct MemorySession {
     header: SessionHeader,
     facts: Vec<Arc<SessionFact>>,
     turns: BTreeMap<TurnId, MemoryTurnBoundary>,
-    fact_prefix_digest: [u8; 32],
     checkpoint: Option<StoredContextCheckpoint>,
     controls: Vec<AgentControlRecord>,
     control_fact_cursors: Vec<u64>,
@@ -106,7 +104,6 @@ struct MemorySession {
 struct MemoryTurnBoundary {
     accepted_seq: u64,
     terminal_seq: Option<u64>,
-    terminal_prefix_sha256: Option<String>,
     terminal_control_seq: Option<u64>,
 }
 

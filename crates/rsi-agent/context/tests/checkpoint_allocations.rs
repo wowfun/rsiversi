@@ -154,7 +154,7 @@ fn full_builder_preserves_projected_messages_without_a_third_full_copy() {
         "full builder retained an avoidable complete checkpoint: {additional}"
     );
     let expected = summary_plan(&state);
-    let position = state.position();
+    let position = state.through_seq();
     drop(state);
     let mut restored = ModelContextState::open(
         Arc::new(DefaultContextBuilder::default()),
@@ -164,7 +164,7 @@ fn full_builder_preserves_projected_messages_without_a_third_full_copy() {
     )
     .unwrap();
     restored.restore(&bytes).unwrap();
-    assert_eq!(restored.position(), position);
+    assert_eq!(restored.through_seq(), position);
     let actual = assert_planning_allocations(&restored, bytes.len());
     assert_eq!(actual.plan, expected.plan);
     assert!(
@@ -177,16 +177,20 @@ fn full_builder_preserves_projected_messages_without_a_third_full_copy() {
 }
 
 fn assert_checkpoint_contract(bytes: &[u8]) {
-    let magic = b"rsi-agent-model-context-v7\0";
+    let magic = b"rsi-agent-model-context-v8\0";
     assert!(bytes.starts_with(magic));
     let prefix = magic.len();
     let metadata_len = u32::from_le_bytes(bytes[prefix..prefix + 4].try_into().unwrap()) as usize;
     let metadata: serde_json::Value =
         serde_json::from_slice(&bytes[prefix + 4..prefix + 4 + metadata_len]).unwrap();
-    assert_eq!(metadata["builder"]["semantic_version"], "2.19.0");
+    assert_eq!(metadata["builder"]["semantic_version"], "2.20.0");
     let payload = &bytes[prefix + 4 + metadata_len..];
     let decoded: serde_json::Value = serde_json::from_slice(payload).unwrap();
-    assert_eq!(decoded["version"], 27);
+    assert_eq!(decoded["version"], 28);
+    assert_eq!(
+        metadata["through_seq"].as_u64().unwrap(),
+        decoded["through_seq"]
+    );
     assert!(metadata["header_fingerprint"].is_string());
     assert!(metadata["limits"].is_object());
     assert!(decoded.get("header_fingerprint").is_none());
@@ -285,7 +289,7 @@ fn assert_installation_allocations(state: &mut ModelContextState) {
     use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
     let turn = TurnId::new("install-probe").unwrap();
     let effect = EffectId::new("install-summary").unwrap();
-    let mut sequence = state.position().through_seq + 1;
+    let mut sequence = state.through_seq() + 1;
     let mut ingest = |state: &mut ModelContextState, body| {
         let fact = Arc::new(SessionFact::new(sequence, 1, body).unwrap());
         sequence += 1;

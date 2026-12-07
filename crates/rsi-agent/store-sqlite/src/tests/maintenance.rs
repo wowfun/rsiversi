@@ -529,15 +529,6 @@ async fn maximum_checkpoint_purges_in_bounded_batches_and_offline_maintenance_re
         .targets
         .extend(seed(&store, "checkpoint-b", 1).await.targets);
     for (index, target) in request.targets.iter().enumerate() {
-        let facts = store
-            .read_facts(
-                &target.session_id,
-                0,
-                10,
-                rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-            )
-            .await
-            .unwrap();
         let length = if index == 0 {
             MAXIMUM_CONTEXT_CHECKPOINT_BYTES
         } else {
@@ -564,10 +555,7 @@ async fn maximum_checkpoint_purges_in_bounded_batches_and_offline_maintenance_re
                 checkpoint: StoredContextCheckpoint {
                     header_fingerprint: target.header_sha256.clone(),
                     through_seq: 2,
-                    fact_prefix_sha256: rsi_agent_session_protocol::fact_prefix_sha256(
-                        &facts.facts,
-                    )
-                    .unwrap(),
+
                     bytes: reservation.retain_vec(bytes).unwrap(),
                 },
             })
@@ -828,7 +816,6 @@ async fn purge_blockers_are_exact_and_refusals_do_not_latch_cached_proof_checks(
                 },
                 resolved_after_seq: 0,
                 resolved_terminal_seq: 0,
-                terminal_prefix_sha256: "0".repeat(64),
                 resolved_terminal_control_seq: 0,
                 requested_turns: ForkTurnSelection::None,
                 effective_turns: 0,
