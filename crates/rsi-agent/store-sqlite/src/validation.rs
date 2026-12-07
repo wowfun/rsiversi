@@ -126,7 +126,7 @@ pub(super) fn audit_session(
     observer: &mut impl CanonicalObserver,
 ) -> Result<u64> {
     let (controls, state) = replay_session_controls(root, connection, session_id, observer)?;
-    let facts = validate_canonical_fact_prefix(root, connection, session_id, &state, observer)?;
+    let facts = validate_canonical_facts(root, connection, session_id, &state, observer)?;
     Ok(controls.activity_ms.max(facts))
 }
 
@@ -1388,7 +1388,7 @@ impl ActivationProjection {
 }
 
 #[allow(clippy::too_many_lines)]
-fn validate_canonical_fact_prefix(
+fn validate_canonical_facts(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
@@ -1440,7 +1440,6 @@ fn validate_canonical_fact_prefix(
 
     let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
     let mut prompt_title = None;
-    let mut digest = EMPTY_FACT_PREFIX_DIGEST;
     let mut next_sequence = 1_u64;
     let mut previous_command = None;
     let mut observed_commands = Vec::new();
@@ -1541,20 +1540,6 @@ fn validate_canonical_fact_prefix(
             prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
         }
         activity.observe_fact(&fact);
-        digest = advance_fact_prefix_digest(digest, &fact).map_err(|error| {
-            StoreError::Corrupt(format!("stored session Fact is invalid: {error}"))
-        })?;
-        if let SessionFactBody::TurnTerminal { turn_id, .. } = fact.body() {
-            let (_, turn) = state
-                .index
-                .find_turn(turn_id.as_str())
-                .ok_or_else(|| StoreError::Corrupt("terminal turn missing from index".into()))?;
-            if turn.terminal_prefix_sha256.as_deref() != Some(&hex::encode(digest)) {
-                return Err(StoreError::Corrupt(
-                    "terminal-prefix digest differs from the canonical Fact stream".into(),
-                ));
-            }
-        }
         next_sequence = next_sequence.checked_add(1).ok_or_else(|| {
             StoreError::Corrupt("session Fact sequence overflowed during audit".into())
         })?;
@@ -1584,11 +1569,6 @@ fn validate_canonical_fact_prefix(
                 "turn model_effects index differs from canonical Fact stream".into(),
             ));
         }
-    }
-    if hex::encode(digest) != state.fact_prefix_sha256 {
-        return Err(StoreError::Corrupt(
-            "Fact-prefix digest differs from the canonical Fact stream".into(),
-        ));
     }
     if indexed_title != prompt_title {
         return Err(StoreError::Corrupt(

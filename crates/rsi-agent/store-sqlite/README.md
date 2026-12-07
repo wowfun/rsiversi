@@ -13,7 +13,9 @@ snapshot and keeps each selected Header's decode result in its own slot.
 Header reads and recent-session lists use the stored watermarks without
 reading the Fact-prefix digest. Session validation checks that digest's format and
 compares control positions and terminal markers with the replayed controls.
-Offline verification also compares the Fact digest with the replayed Facts.
+Offline verification replays the Fact records and checks their sequence,
+turn boundaries and derived indexes. A structurally valid edit to unindexed
+message text can pass this audit.
 
 Domain reads batch the distinct canonical control positions in one bounded SQL
 query, decoding each control once and retaining only selected snapshots. Both
@@ -489,8 +491,8 @@ Proofs obtained after applying a transaction enter the cache only after commit,
 so rollback cannot publish validation of discarded state.
 `SqliteStore::verify` is the
 explicit no-create full-store check for SQLite integrity, foreign keys, all
-bounded Headers, mechanical watermarks, recomputed canonical Fact-prefix
-digests, Fact/turn relationships, and per-root Agent-tree cardinality. The audit streams and validates every
+bounded Headers, mechanical watermarks, Fact/turn relationships, and
+per-root Agent-tree cardinality. The audit streams and validates every
 Fact body. Session enumeration retains at most 256 identities per keyset page.
 SQLite checks each identity's stored UTF-8 byte length before materializing its
 text; invalid identities fail the audit as corruption instead of being skipped,

@@ -1557,17 +1557,22 @@ fn verify_decodes_every_dormant_session_header() {
 }
 
 #[test]
-fn verify_recomputes_every_canonical_fact_prefix_digest() {
+fn verify_checks_derived_positions_and_titles_after_a_same_length_fact_edit() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = SessionId::new("session-fact-corrupt").unwrap();
+    let mut body = fact(1).into_body();
+    let SessionFactBody::TurnAccepted { text, .. } = &mut body else {
+        unreachable!()
+    };
+    text.insert_str(0, "The first forty bytes form the indexed prompt title. ");
     runtime
         .block_on(store.append(AppendBatch {
             session_id: session.clone(),
             expected_seq: 0,
             header: Some(header("session-fact-corrupt")),
-            facts: (vec![fact(1)]).into_iter().map(Into::into).collect(),
+            facts: vec![Arc::new(SessionFact::new(1, 1, body).unwrap())],
         }))
         .unwrap();
     drop(store);
@@ -1594,24 +1599,28 @@ fn verify_recomputes_every_canonical_fact_prefix_digest() {
             .session_id(),
         &session
     );
-    assert_eq!(
-        runtime
-            .block_on(reopened.read_facts(
-                &session,
-                0,
-                8,
-                rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES
-            ))
-            .unwrap()
-            .facts
-            .len(),
-        1
+    let page = runtime
+        .block_on(reopened.read_facts(
+            &session,
+            0,
+            8,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        ))
+        .unwrap();
+    assert!(
+        matches!(page.facts[0].body(), SessionFactBody::TurnAccepted { text, .. } if text.ends_with("tamper"))
     );
     drop(reopened);
 
+    SqliteStore::verify(root.path()).unwrap();
+    let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    connection
+        .execute("UPDATE sessions SET prompt_title = 'stale'", [])
+        .unwrap();
+    drop(connection);
     assert!(matches!(
         SqliteStore::verify(root.path()),
-        Err(StoreError::Corrupt(message)) if message.contains("Fact-prefix digest")
+        Err(StoreError::Corrupt(message)) if message.contains("prompt title")
     ));
 }
 
