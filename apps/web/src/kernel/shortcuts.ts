@@ -265,7 +265,7 @@ export class ShortcutRegistry {
   }
 
   handleKeyDown = (event: KeyboardEvent, dialog?: ShortcutDialog): boolean => {
-    if (!this.#ready) return false;
+    if (!this.#ready && (event.code || event.key) !== "Escape") return false;
     const target = event.target as HTMLElement | null;
     const inEditable = Boolean(
       target &&

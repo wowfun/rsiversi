@@ -46,6 +46,16 @@ async function verifyOpeningRead(browser, service) {
     await reader.waitForFunction(() => !!window.releaseShortcutRead);
     const openingLocks = await reader.evaluate(() => window.shortcutLocks);
     assert.equal(openingLocks, 0, 'an initial file read blocked other windows on the shortcut lock');
+    const desktop = reader.viewportSize();
+    await reader.setViewportSize({width:390, height:844});
+    const navigation = reader.locator('#rsi-navigation');
+    await reader.locator('main [data-action="toggle-navigation"]:visible').click();
+    assert(await navigation.isVisible());
+    await reader.keyboard.press('Control+/');
+    assert.equal(await reader.locator('dialog.rsi-shortcuts[open]').count(), 0);
+    await reader.keyboard.press('Escape');
+    assert(await navigation.isHidden(), 'fixed Escape should dismiss the drawer during the opening read');
+    await reader.setViewportSize(desktop);
     await binding.click();
     await writer.keyboard.press('Control+Alt+y');
     await binding.locator('kbd').filter({hasText:'Y'}).waitFor();

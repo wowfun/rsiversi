@@ -435,6 +435,8 @@ default model, the workbench directs the user to model settings.
 Choose anywhere on an editable command row to record a replacement or remove
 its binding. A pencil marks editable rows on touch devices, on hover and on
 keyboard focus. Reset restores the command's default.
+Escape dismisses an open navigation drawer while the browser is still reading
+custom shortcuts. Rebindable commands wait for the saved bindings.
 The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab
 navigation available. If another command already uses the recorded keys or a
