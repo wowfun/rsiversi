@@ -5,7 +5,7 @@ the shared Store conformance scenarios. `baseline.json` records format versions,
 the normalized SQLite schema digest and exact uncompressed file digests. Gzip
 retains the original bytes while keeping the repetitive corpus small. Verification works
 on temporary copies and compares Header, Fact and control re-encoding byte for
-byte; field order is significant for prefix digests.
+byte, including field order.
 
 Capture a new corpus explicitly with `RSI_PERSISTENCE_CAPTURE` pointing to a
 nonexistent directory and run `cargo test -p rsi-agent-store-sqlite --test

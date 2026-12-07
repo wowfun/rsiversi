@@ -12,7 +12,7 @@ use super::{
     filesystem, fs, io_error, params, sql_error, sqlite_u64,
 };
 use records::{FrameRecord, iter_frame_records};
-pub(super) use records::{RawLogRecord, claim_line, fact_line_with_prefix};
+pub(super) use records::{RawLogRecord, fact_line};
 use rsi_agent_session_protocol::{MessageDiscardReason, MessageTarget};
 use rsi_agent_store_protocol::StoreProgramHead;
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind};
@@ -152,8 +152,6 @@ pub(super) struct IndexedTurn {
     pub accepted_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_seq: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_prefix_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_control_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1114,7 +1112,6 @@ pub(super) struct SessionLogState {
     pub needs_prompt_title: bool,
     pub durable_seq: u64,
     pub control_seq: u64,
-    pub fact_prefix_sha256: String,
     pub log_bytes: u64,
     pub index: SessionIndex,
     pub tail_frame: Option<Vec<u8>>,
@@ -1150,7 +1147,6 @@ pub(super) fn query_session_log_state(
     check_head: impl FnOnce(u64, u64) -> Result<()>,
 ) -> Result<Option<SessionLogState>> {
     const SQL: &str = "SELECT durable_seq, control_seq,
-            CASE WHEN octet_length(fact_prefix_sha256) <= 64 THEN fact_prefix_sha256 END,
             log_bytes, CASE WHEN octet_length(session_index) <= ?2 THEN session_index END,
             tail_frame IS NOT NULL,
             CASE WHEN octet_length(tail_frame) <= ?3 THEN tail_frame END, prompt_title IS NULL
@@ -1174,7 +1170,7 @@ pub(super) fn query_session_log_state(
     let durable_seq = decode_u64("durable sequence", row.get(0).map_err(sql_error)?)?;
     let control_seq = decode_u64("control sequence", row.get(1).map_err(sql_error)?)?;
     check_head(durable_seq, control_seq)?;
-    let index = match row.get_ref(4).map_err(sql_error)? {
+    let index = match row.get_ref(3).map_err(sql_error)? {
         rusqlite::types::ValueRef::Blob(bytes) => decode_session_index(bytes)?,
         rusqlite::types::ValueRef::Null => {
             return Err(StoreError::Corrupt(
@@ -1183,20 +1179,16 @@ pub(super) fn query_session_log_state(
         }
         _ => return Err(StoreError::Corrupt("session_index is not BLOB".into())),
     };
-    let tail_frame = row.get::<_, Option<Vec<u8>>>(6).map_err(sql_error)?;
-    if tail_frame.is_none() && row.get::<_, bool>(5).map_err(sql_error)? {
+    let tail_frame = row.get::<_, Option<Vec<u8>>>(5).map_err(sql_error)?;
+    if tail_frame.is_none() && row.get::<_, bool>(4).map_err(sql_error)? {
         return Err(StoreError::Corrupt("tail_frame exceeds byte bound".into()));
     }
     validate_tail_meta(&index.tail, tail_frame.as_deref())?;
     Ok(Some(SessionLogState {
         durable_seq,
         control_seq,
-        fact_prefix_sha256: row
-            .get::<_, Option<String>>(2)
-            .map_err(sql_error)?
-            .ok_or_else(|| StoreError::Corrupt("Fact-prefix digest exceeds byte bound".into()))?,
-        log_bytes: decode_u64("session log byte watermark", row.get(3).map_err(sql_error)?)?,
-        needs_prompt_title: row.get(7).map_err(sql_error)?,
+        log_bytes: decode_u64("session log byte watermark", row.get(2).map_err(sql_error)?)?,
+        needs_prompt_title: row.get(6).map_err(sql_error)?,
         index,
         tail_frame,
     }))

@@ -15,7 +15,6 @@ use rsi_agent_session_protocol::{
     MAXIMUM_AGENT_DIAGNOSTIC_BYTES, MAXIMUM_FACTS_PER_READ, MAXIMUM_SESSION_FACT_BYTES,
     MAXIMUM_TURN_TEXT_BYTES, MessageId, MessageOptions, MessageTarget, SessionFact,
     SessionFactBody, SessionHeader, SessionId, StepId, TurnId, TurnOutcome, WaitResumeCause,
-    fact_prefix_sha256,
 };
 use rsi_agent_store_protocol::{
     AppendBatch, AppendCommit, CasObjectRef, MailboxRead, SessionStore, StoreActivationPhase,

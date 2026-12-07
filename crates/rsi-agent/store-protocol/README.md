@@ -107,7 +107,7 @@ control message to the model's conversation context.
 
 Fork boundary selection accepts a typed point before an invoking Turn or through
 an already terminal Turn. Both modes resolve the same balanced completed-Turn
-window, exact control horizon and Fact-prefix digest in one read snapshot. An open through-Turn
+window and paired Fact and control horizons in one read snapshot. An open through-Turn
 is rejected; selection never advances to a later terminal. Historical references
 and Agent-tree membership remain separate Store edges.
 
@@ -207,7 +207,7 @@ Exact message reads return only the selected indexed mailbox entry, including it
 terminal state. They validate it against the durable control tail in the same
 snapshot and never materialize or count unrelated pending message bodies.
 
-Finite suffix capture returns a read-time Fact horizon and prefix digest from
+Finite suffix capture returns a read-time Fact horizon from
 the same metadata snapshot as its bounded backward page. The caller supplies
 count and encoded-byte limits; providers check lengths before copying bodies,
 including the first body. An oversized last Fact yields an empty omitted suffix.
@@ -289,8 +289,8 @@ is rejected before mutation. Recovery repairs separate terminal boundaries in
 separate appends. This permits one exact Fact/control prefix pair for every
 completed historical Turn without inferring a control horizon from timestamps.
 
-The terminal index retains both sequences and the rolling Fact-prefix digest, derived
-only from canonical records. Fork boundary reads return that exact pair.
+The terminal index retains both sequences from canonical records. Fork boundary
+reads return that exact pair.
 `none` inherits neither prefix; `all` and `N` use the selected terminal's control
 horizon, so later idle commands cannot alter an already selected historical
 cut. Index and offline validation reject missing, mismatched or fabricated
@@ -323,8 +323,8 @@ pending mailbox merely to classify its selected message.
 
 With the Session validation proof warm, fork `none` does not query completed
 history, and fixed `Last(k)` selection visits only the bounded completed suffix.
-Invoking-Turn identity, the terminal Fact digest and the selected Fact interval are still
-validated. Cold canonical validation and work proportional to selected history
+The Store checks the invoking Turn identity and the selected Fact interval.
+Cold canonical validation and work proportional to selected history
 are outside that selection-work bound.
 
 This crate owns the mechanical durable seam for Agent sessions. A Store accepts
@@ -362,7 +362,6 @@ and read-time watermarks. Control anchors remain nondecreasing across the
 preceding cursor and within the page. These reads neither inspect unrelated history or derived indexes nor
 establish a Session proof. A malformed selected record fails; unrelated dormant
 corruption is left to explicit validation, indexed decisions and offline audit.
-The suffix digest is read-time metadata, not a recomputed prefix proof.
 A backend may cache successful proofs within its exclusive writer lifetime;
 metadata and canonical page reads neither fill nor touch that cache.
 
@@ -392,7 +391,7 @@ checks observe controls in sequence order, including slots released or consumed
 earlier in that append. Program graph counterparts are checked after all paired
 appends are installed. The Store maintains mechanical indexes with
 bounded query and atomic-update surfaces for ready messages, immutable
-parent-child lineage, terminal-prefix digests,
+parent-child lineage, terminal Fact and control positions,
 a byte-bounded prefix plus the exact pending-mailbox count and direct message
 status, and the one currently active activation per session. A lightweight
 mailbox summary returns the pending count, the count of non-waking injected
@@ -483,10 +482,8 @@ The row contains no duplicate identity or execution coordinates beside its Heade
 
 Context checkpoints are an optional cache, not canonical session state. The
 Store preserves at most 64 MiB of opaque Context-owned bytes with a header
-fingerprint, cursor, and lowercase SHA-256 digest of the folded Fact prefix, and
-installs them only when that cursor exactly equals the durable tail and both
-fingerprint and prefix digest equal Store-owned values derived from the
-canonical header and Fact log. A missing, stale, corrupt, or unsupported
+fingerprint and cursor. Installation requires the cursor to equal the durable
+tail and the fingerprint to match the canonical header. A missing, stale, corrupt, or unsupported
 checkpoint never changes Fact replay semantics.
 
 The Store also derives the latest instruction-baseline and skill-catalog

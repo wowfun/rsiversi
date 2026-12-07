@@ -105,7 +105,7 @@ pub(super) fn capture(
         omissions.push(ReferenceOmission::ContentBytes);
     }
     let envelope = ReferenceSnapshotEnvelope {
-        version: 2,
+        version: ReferenceSnapshotEnvelope::VERSION,
         metadata: ReferenceMetadata {
             source: ReferenceSource::Native {
                 binding: ReferenceBinding {
@@ -121,7 +121,6 @@ pub(super) fn capture(
             capture: ReferenceCapture::Suffix {
                 interval: ReferenceSuffix {
                     through_seq: suffix.through_seq,
-                    fact_prefix_sha256: suffix.fact_prefix_sha256.clone(),
                     scanned_after_seq: suffix.after_seq(),
                     retained_after_seq: retained_after,
                     retained_through_seq: retained_through,
@@ -258,7 +257,6 @@ mod tests {
             .collect();
         StoreFactSuffix {
             through_seq: after + facts.len() as u64,
-            fact_prefix_sha256: "a".repeat(64),
             encoded_bytes: facts.iter().map(SessionFact::encoded_len).sum(),
             facts,
             byte_limited: false,

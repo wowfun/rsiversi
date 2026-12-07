@@ -21,7 +21,7 @@ Durable format verification uses the actual serialization representation of
 The serialization-mode JSON schema is structural evidence, not a substitute for
 constructor validation. Custom serializers describe their emitted wire value;
 opaque JSON remains explicitly opaque. Retained writer bytes additionally guard
-field order and the exact Fact-prefix digest inputs. The
+field order. The
 [Store corpus](../store-sqlite/README.md) owns retained database replay and
 unsupported-version refusal. A format bump retains the previous corpus; a
 same-version change may add cases but must not refresh existing evidence.
@@ -302,13 +302,13 @@ These policy defaults do not admit any earlier Header format.
 
 Historical inheritance and execution ownership are distinct. A history origin
 binds one source Header, a `before_turn` or `through_turn` boundary, the selected
-completed local Turns, and the exact terminal control position and Fact-prefix digest. Agent spawn adds
+completed local Turns, and the exact terminal Fact and control positions. Agent spawn adds
 tree membership and a live creator's execution owner; a manual fork has historical
 origin only and starts an independent execution root. History links retain their
 source Session without becoming parent/child control authority. Full traversal is
 bounded to 32 source Headers; Last and None stop that traversal.
 
-Reference envelopes use version 2. Source identity distinguishes native Header
+Reference envelopes use version 3. A suffix records its source and exact Fact interval. Source identity distinguishes native Header
 bindings from observed product records; capture metadata distinguishes a bounded
 suffix from an exact selected record, content kind, range and cutoff. These are
 user-data provenance, never execution authority or evidence of an external agent's
@@ -505,7 +505,7 @@ Decoding never asks the reader's native filesystem whether that foreign path is
 absolute. This lexical validation grants no filesystem authority; the native
 Workspace, context and process owners validate the actual directory they use.
 
-Agent control records form a second append-only digest chain beside Facts.
+Agent control records form a second append-only sequence beside Facts.
 They own mailbox acceptance/claim/discard, activation and wait transitions,
 delivery-horizon promotion, completion reservations, and durable tree
 scheduling signals. A pending non-waking next-Step completion or bound human steer which survives
@@ -535,13 +535,12 @@ resource scope still derive from the parent.
 
 Fork lineage records the parent Header fingerprint, tree path, invoking Turn,
 resolved balanced completed-turn interval, and exact terminal Fact/control
-sequences and the Fact-prefix digest. The [Store contract](../store-protocol/README.md)
+sequences. The [Store contract](../store-protocol/README.md)
 owns their atomic correlation. Fork
 seeds retain provider replay events. The child has a new Session identity and
 never mutates or truncates its parent's log. An effective-turn count of zero is
-valid only for the empty interval with zero Fact/control cursors and the empty
-Fact-prefix digest. Every
-nonempty resolved interval retains at least one complete Turn.
+valid only for the empty interval with zero Fact/control cursors. Every nonempty
+resolved interval retains at least one complete Turn.
 
 Every header carries one required `AgentPresetId`. Its lowercase
 `[a-z0-9][a-z0-9-]*` grammar is also safe as a preset-directory segment, and
@@ -573,13 +572,9 @@ length for their 32 MiB limit and their enclosing Fact. In-process consumers
 use the Fact length for accounting and check sequence
 and aggregate bounds in the context of the destination page or batch.
 
-The protocol also owns the canonical rolling SHA-256 chain over serialized
-Facts. Context projection and Store append accounting share that algorithm but
-derive it independently from their own Fact inputs, so an opaque checkpoint
-cannot supply its own provenance proof.
-Compaction sources keep their per-Turn Fact digest as 32 bytes. Their wire
-and checkpoint field `facts_sha256` uses exactly 64 lowercase hexadecimal
-characters.
+Compaction identifies each source by its immutable Session, Turn, exclusive
+start and inclusive end Fact positions. Summary eligibility also binds the
+projected model view.
 
 Reference envelope admission allows six encoded bytes per text/preview byte plus
 16 KiB of provenance. This includes worst-case JSON control-character escaping;

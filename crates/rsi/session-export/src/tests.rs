@@ -579,7 +579,6 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
             },
             resolved_after_seq: boundary.resolved_after_seq,
             resolved_terminal_seq: boundary.resolved_terminal_seq,
-            terminal_prefix_sha256: boundary.terminal_prefix_sha256,
             resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
             requested_turns: ForkTurnSelection::All,
             effective_turns: boundary.effective_turns,
@@ -659,7 +658,6 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
                 effective_turns: boundary.effective_turns,
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,
-                terminal_prefix_sha256: boundary.terminal_prefix_sha256,
                 resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
             }
             .into(),
@@ -745,7 +743,6 @@ async fn inherited_last_request_does_not_replay_before_the_selected_interval() {
             },
             resolved_after_seq: boundary.resolved_after_seq,
             resolved_terminal_seq: boundary.resolved_terminal_seq,
-            terminal_prefix_sha256: boundary.terminal_prefix_sha256,
             resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
             requested_turns: selection,
             effective_turns: boundary.effective_turns,

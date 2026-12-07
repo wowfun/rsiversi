@@ -429,7 +429,9 @@ discoverable through that exact retry or ordinary Agent listing.
 Release or executor withdrawal closes that gate and defers claim retirement
 until the last accepted mutation completes, then clears its owner and requeues
 only nonterminal Turns. Terminal publication closes and drains the same gate
-before acquiring any submission admission. Drain uses the
+before acquiring any submission admission. Fact staging consumes its private
+copy of the Turn state. Once a terminal commits, the next queued Turn can use
+the released tree lane immediately. Drain uses the
 one-minute durability deadline and never forcibly releases accepted ownership.
 Before terminal admission, a rejected or abandoned attempt restores mutation
 admission after the last retained mutation drains, provided that the same claim

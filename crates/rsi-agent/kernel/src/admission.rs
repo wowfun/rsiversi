@@ -196,7 +196,7 @@ impl AgentKernel {
             ));
         }
         let facts =
-            ending::ending_facts(self, claim, &original, expected_fact_seq, proposed_outcome)?
+            ending::ending_facts(self, claim, original, expected_fact_seq, proposed_outcome)?
                 .into_iter()
                 .map(Arc::new)
                 .collect::<Vec<_>>();

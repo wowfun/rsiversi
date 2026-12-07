@@ -211,7 +211,6 @@ async fn unpublished_fork_exports_its_captured_prefix_without_creating_the_child
                 point,
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,
-                terminal_prefix_sha256: boundary.terminal_prefix_sha256,
                 resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
                 requested_turns: ForkTurnSelection::All,
                 effective_turns: boundary.effective_turns,
@@ -271,7 +270,7 @@ async fn producer_rejects_each_changed_inherited_binding_before_emitting_start()
         )
         .await
         .unwrap();
-    for field in 0..6 {
+    for field in 0..5 {
         let mut origin = ForkOrigin {
             parent: rsi_agent_session_protocol::HistoryOrigin {
                 parent_session_id: parent.session_id().clone(),
@@ -281,7 +280,6 @@ async fn producer_rejects_each_changed_inherited_binding_before_emitting_start()
                 },
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,
-                terminal_prefix_sha256: boundary.terminal_prefix_sha256.clone(),
                 resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
                 requested_turns: ForkTurnSelection::All,
                 effective_turns: boundary.effective_turns,
@@ -298,8 +296,7 @@ async fn producer_rejects_each_changed_inherited_binding_before_emitting_start()
             0 => history.parent_header_fingerprint = "b".repeat(64),
             1 => history.resolved_after_seq += 1,
             2 => history.resolved_terminal_seq += 1,
-            3 => history.terminal_prefix_sha256 = "b".repeat(64),
-            4 => history.resolved_terminal_control_seq += 1,
+            3 => history.resolved_terminal_control_seq += 1,
             _ => history.effective_turns += 1,
         }
         let child = parent

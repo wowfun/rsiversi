@@ -299,16 +299,8 @@ impl SemanticState {
         }
     }
 
-    pub fn record(
-        &mut self,
-        session: &SessionId,
-        fact: &SessionFact,
-        prefix: Option<&mut [u8; 32]>,
-    ) -> Result<Option<TurnKey>> {
+    pub fn record(&mut self, session: &SessionId, fact: &SessionFact) -> Result<Option<TurnKey>> {
         let Some(turn) = fact.body().turn_id() else {
-            if let Some(chain) = prefix {
-                *chain = crate::advance_fact_prefix(*chain, fact)?;
-            }
             return Ok(None);
         };
         let key = TurnKey::new(session, turn);
@@ -320,18 +312,7 @@ impl SemanticState {
                 turn: turn.clone(),
                 after_seq: fact.seq() - 1,
                 through_seq: fact.seq(),
-                facts_sha256: [0; 32],
             });
-        if let Some(chain) = prefix {
-            (*chain, source.facts_sha256) = rsi_agent_session_protocol::advance_fact_prefix_pair(
-                *chain,
-                source.facts_sha256,
-                fact,
-            )
-            .map_err(|error| ContextError::Invalid(error.to_string()))?;
-        } else {
-            source.facts_sha256 = crate::advance_fact_prefix(source.facts_sha256, fact)?;
-        }
         source.through_seq = fact.seq();
         if self.sources.len() > crate::MAXIMUM_CONTEXT_MESSAGES {
             return Err(ContextError::TooLarge);
@@ -1976,7 +1957,6 @@ mod view_tests {
                 turn: affected.turn.clone(),
                 after_seq: 0,
                 through_seq: 1,
-                facts_sha256: [0x11; 32],
             }],
             selections: vec![
                 CompactionSelection {

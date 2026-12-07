@@ -53,19 +53,7 @@ fn write_body(line: &mut Vec<u8>, body: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn fact_line_with_prefix(
-    fact: &SessionFact,
-    previous: [u8; 32],
-) -> Result<(Vec<u8>, [u8; 32])> {
-    let mut line = start_line(fact.seq(), None, fact.timestamp_ms(), fact.encoded_len());
-    let digest =
-        rsi_agent_session_protocol::write_fact_body_with_prefix_digest(previous, fact, &mut line)
-            .map_err(|error| StoreError::Invalid(error.to_string()))?;
-    line.extend_from_slice(b"}\n");
-    Ok((line, digest))
-}
-
-pub(crate) fn claim_line(fact: &SessionFact, acceptance: Option<u64>) -> Result<Vec<u8>> {
+pub(crate) fn fact_line(fact: &SessionFact, acceptance: Option<u64>) -> Result<Vec<u8>> {
     if let Some(accepted_control_seq) = acceptance {
         let SessionFactBody::InputMessageClaimed {
             turn_id, step_id, ..

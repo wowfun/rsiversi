@@ -148,7 +148,6 @@ impl LiveRun {
                 },
                 resolved_after_seq: fork.resolved_after_seq,
                 resolved_terminal_seq: fork.resolved_terminal_seq,
-                terminal_prefix_sha256: fork.terminal_prefix_sha256.clone(),
                 resolved_terminal_control_seq: fork.resolved_terminal_control_seq,
                 requested_turns: fork.requested_turns.clone(),
                 effective_turns: fork.effective_turns,

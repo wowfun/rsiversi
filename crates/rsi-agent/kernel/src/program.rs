@@ -96,7 +96,6 @@ impl AgentKernel {
                 requested_turns: request.fork_turns,
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,
-                terminal_prefix_sha256: boundary.terminal_prefix_sha256,
                 resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
                 effective_turns: boundary.effective_turns,
             },

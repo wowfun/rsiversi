@@ -380,7 +380,6 @@ pub(super) fn sync_directory(_path: &Path) -> Result<()> {
 pub(super) struct ContextCheckpointProjection {
     pub(super) header_fingerprint: String,
     pub(super) through_seq: i64,
-    pub(super) fact_prefix_sha256: String,
     pub(super) header_json: Option<String>,
     pub(super) durable_seq: i64,
 }
@@ -392,14 +391,12 @@ pub(super) fn decode_context_checkpoint(
     let ContextCheckpointProjection {
         header_fingerprint,
         through_seq,
-        fact_prefix_sha256,
         header_json,
         durable_seq,
     } = projection;
     let checkpoint = StoredContextCheckpoint {
         header_fingerprint,
         through_seq: decode_u64("checkpoint sequence", through_seq)?,
-        fact_prefix_sha256,
         bytes,
     };
     checkpoint

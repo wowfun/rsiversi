@@ -466,9 +466,8 @@ sequence; restore accepts only a checkpoint ending before that sequence, so a
 maintenance cache that already folded the claimed or later turns falls back to
 claim-filtered canonical replay.
 They are installed only behind the Kernel's terminal/durable-tail checks; cache
-misses and rejected writes are explicitly non-fatal. The seam carries the
-Context-computed Fact-prefix digest separately from the opaque bytes so restore
-can require both views to agree.
+misses and rejected writes are explicitly non-fatal. Restore checks the cursor
+in the opaque checkpoint against the position admitted by the Store.
 
 The Kernel-owned finalization registry accepts an exact-generation
 `RegistrationContext` and installs undo before publication. Loading registrations

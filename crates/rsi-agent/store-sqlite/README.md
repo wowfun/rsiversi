@@ -1,19 +1,18 @@
 # rsi-agent-store-sqlite
 
 Atomic Session appends check retirement once in the writer transaction. One
-indexed Session read supplies both expected-sequence comparisons and the
-Fact-prefix digest. A newly admitted Header starts with empty stream positions.
-An appended Fact advances the prefix using its full logical value, including
-mailbox claims stored as acceptance references. The same transaction indexes
+indexed Session read supplies both expected-sequence comparisons. A newly
+admitted Header starts with empty stream positions. The same transaction indexes
 only the durable references declared by the typed Header, Fact or control.
 
 Live summary and access reads select the Header and check retirement in the
 same indexed statement. An access batch reuses that statement inside one
 snapshot and keeps each selected Header's decode result in its own slot.
-Header reads and recent-session lists use the stored watermarks without
-reading the Fact-prefix digest. Session validation checks that digest's format and
+Header reads and recent-session lists use the stored watermarks. Session validation
 compares control positions and terminal markers with the replayed controls.
-Offline verification also compares the Fact digest with the replayed Facts.
+Offline verification replays the Fact records and checks their sequence,
+turn boundaries and derived indexes. A structurally valid edit to unindexed
+message text can pass this audit.
 
 Domain reads batch the distinct canonical control positions in one bounded SQL
 query, decoding each control once and retaining only selected snapshots. Both
@@ -435,7 +434,7 @@ as described by the validation failure contract below. Cold validation
 still runs before any indexed execution/history read. Kernel prepares a proof
 before admitting payload memory; a plain canonical page is not that proof.
 Every canonical terminal Fact must have the matching non-NULL terminal index
-Fact and control sequences and the Fact-prefix digest. The final control of each
+Fact and control sequences. The final control of each
 terminal commit is its exact `TurnBoundaryRecorded` marker. Missing terminal metadata is corruption in both
 online indexed reads and offline verification; it never describes an open Turn.
 The lazy
@@ -489,8 +488,8 @@ Proofs obtained after applying a transaction enter the cache only after commit,
 so rollback cannot publish validation of discarded state.
 `SqliteStore::verify` is the
 explicit no-create full-store check for SQLite integrity, foreign keys, all
-bounded Headers, mechanical watermarks, recomputed canonical Fact-prefix
-digests, Fact/turn relationships, and per-root Agent-tree cardinality. The audit streams and validates every
+bounded Headers, mechanical watermarks, Fact/turn relationships, and
+per-root Agent-tree cardinality. The audit streams and validates every
 Fact body. Session enumeration retains at most 256 identities per keyset page.
 SQLite checks each identity's stored UTF-8 byte length before materializing its
 text; invalid identities fail the audit as corruption instead of being skipped,
@@ -634,27 +633,23 @@ On Unix, owned Store and CAS directories are created and tightened to mode
 connection also opens the database with `SQLITE_OPEN_NOFOLLOW`, closing the
 final-component symlink window after the path precheck.
 
-The exact current schema stores immutable queue successors and a lifetime-retained queue operation index with individually bounded receipts. The format admits version 2 selected-reference envelopes and the current mandatory Agent-preset
-Header encoding, indexes Fact rows by turn, advances a Store-owned
-canonical Fact-prefix digest with every append, and tracks which accepted
+The exact current schema stores immutable queue successors and a lifetime-retained queue operation index with individually bounded receipts. The format admits version 3 selected-reference envelopes and the current mandatory Agent-preset
+Header encoding, indexes Fact rows by turn, and tracks which accepted
 turns do not yet have a terminal Fact. Agent-node root/path lookups have one
 schema-owned index, and mailbox rows project the validated message-source class
 needed by metadata-only completion-summary reads. Index maintenance is atomic with append;
 the Session row also retains the last `ActivationSettled` control sequence.
 Subtree snapshots capture it with the control tail, and cold control validation
 recomputes it in the existing single decode pass. Zero means no settlement.
-SQLite also stores one bounded opaque Context checkpoint and its Fact-prefix
-digest per session behind an exact durable-tail transaction, rejecting metadata
-that differs from the Store-owned header and prefix. It does not interpret
+SQLite stores one bounded opaque Context checkpoint per session. Its write
+transaction binds it to the immutable header and exact durable tail. It does not interpret
 checkpoint bytes, effect state, or choose a terminal outcome. Write-behind
 timing, interruption recovery, and turn state belong to the Kernel. See [the
 Agent architecture](../docs/architecture.md).
 
 Checkpoint reads reassert the stored header fingerprint against the immutable
 session header and reject a checkpoint cursor beyond the current durable tail.
-They cannot compare the checkpoint's prefix digest with the session's current
-tail digest after later Facts have been appended; Context remains responsible
-for binding and validating the opaque checkpoint bytes and their exact prefix.
+Context checks the cursor and validates the projection in the checkpoint bytes.
 
 Prepared operations retain real validation proofs independently of the evictable
 cache. At most 256 distinct Sessions are pinned at once; concurrent preparations

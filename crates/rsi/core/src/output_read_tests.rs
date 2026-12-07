@@ -331,10 +331,6 @@ async fn spill_survives_pruning_compaction_source_and_restart_then_expires_expli
                     },
                     resolved_after_seq: 0,
                     resolved_terminal_seq: history.facts.len() as u64,
-                    terminal_prefix_sha256: fact_prefix_sha256(
-                        history.facts.iter().map(Arc::as_ref),
-                    )
-                    .unwrap(),
                     resolved_terminal_control_seq: 1,
                     requested_turns: ForkTurnSelection::All,
                     effective_turns: 1,

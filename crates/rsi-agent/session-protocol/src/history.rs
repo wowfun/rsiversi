@@ -1,7 +1,7 @@
 //! Immutable history provenance, independent of Agent execution ownership.
 use crate::{
-    AgentPath, EMPTY_FACT_PREFIX_DIGEST, ForkTurnSelection, Result, SessionError, SessionId,
-    TurnId, validate_identifier, validate_sha256,
+    AgentPath, ForkTurnSelection, Result, SessionError, SessionId, TurnId, validate_identifier,
+    validate_sha256,
 };
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +44,7 @@ impl ForkPoint {
     }
 }
 
-/// Exact selected history with authenticated source Header and prefix bindings.
+/// Exact selected history with source Header, terminal Fact and control positions.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryOrigin {
@@ -58,8 +58,6 @@ pub struct HistoryOrigin {
     pub resolved_after_seq: u64,
     /// Last inherited terminal session sequence, or zero for `none`.
     pub resolved_terminal_seq: u64,
-    /// Canonical Fact-prefix digest at the resolved terminal sequence.
-    pub terminal_prefix_sha256: String,
     /// Exact canonical control horizon recorded with the selected terminal, or zero.
     pub resolved_terminal_control_seq: u64,
     /// Caller-requested selection.
@@ -71,40 +69,13 @@ pub struct HistoryOrigin {
 impl HistoryOrigin {
     /// Revalidates the immutable lineage boundary.
     pub fn validate(&self) -> Result<()> {
-        self.requested_turns.validate()?;
         validate_sha256("parent header fingerprint", &self.parent_header_fingerprint)?;
-        validate_sha256("fork terminal prefix", &self.terminal_prefix_sha256)?;
-        let cursors_empty = self.resolved_after_seq == 0 && self.resolved_terminal_seq == 0;
-        if (self.effective_turns == 0) != cursors_empty {
-            return Err(SessionError::Invalid(
-                "fork interval emptiness must match the effective turn count".into(),
-            ));
-        }
-        let empty = cursors_empty && self.effective_turns == 0;
-        if (self.resolved_terminal_control_seq == 0) != empty
-            || (empty && self.terminal_prefix_sha256 != hex::encode(EMPTY_FACT_PREFIX_DIGEST))
-        {
-            return Err(SessionError::Invalid(
-                "fork boundary requires an exact Fact/control pair".into(),
-            ));
-        }
-        if matches!(self.requested_turns, ForkTurnSelection::None) && !empty {
-            return Err(SessionError::Invalid(
-                "fork `none` selection must resolve to an empty parent prefix".into(),
-            ));
-        }
-        if self.resolved_terminal_seq == 0 && !empty {
-            return Err(SessionError::Invalid(
-                "fork effective turn count requires a terminal boundary".into(),
-            ));
-        }
-        if self.resolved_after_seq >= self.resolved_terminal_seq && self.resolved_terminal_seq != 0
-        {
-            return Err(SessionError::Invalid(
-                "fork inherited Fact interval must be nonempty and ordered".into(),
-            ));
-        }
-        Ok(())
+        self.requested_turns.validate_interval(
+            self.resolved_after_seq,
+            self.resolved_terminal_seq,
+            self.resolved_terminal_control_seq,
+            self.effective_turns,
+        )
     }
 }
 

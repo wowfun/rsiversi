@@ -1,8 +1,8 @@
 //! Ordinary provider preserving the existing `ContextFold` projection.
 
 use crate::{
-    ContextBuilderIdentity, ContextFold, ContextInit, ContextPage, ContextPosition,
-    ModelContextBuilder, ModelContextBuilderContract, ModelContextCursor, Result,
+    ContextBuilderIdentity, ContextFold, ContextInit, ContextPage, ModelContextBuilder,
+    ModelContextBuilderContract, ModelContextCursor, Result,
 };
 use async_trait::async_trait;
 use rsi_ai_protocol::{LanguageProfile, LanguageRequest, LanguageRequestOptions};
@@ -21,7 +21,7 @@ impl Default for DefaultContextBuilder {
         Self {
             identity: ContextBuilderIdentity::new(
                 "rsi.agent.context.default",
-                "2.19.0",
+                "2.20.0",
                 hex::encode(Sha256::digest(b"null")),
             )
             .expect("static builder identity is valid"),
@@ -124,11 +124,8 @@ impl ModelContextCursor for DefaultCursor {
     fn checkpoint(&self) -> Result<rsi_api_protocol::RetainedBytes> {
         self.fold.checkpoint_bytes()
     }
-    fn position(&self) -> ContextPosition {
-        ContextPosition {
-            through_seq: self.fold.through_seq(),
-            fact_prefix_digest: self.fold.fact_prefix_digest,
-        }
+    fn through_seq(&self) -> u64 {
+        self.fold.through_seq()
     }
 }
 

@@ -2185,7 +2185,6 @@ impl AgentKernel {
                 },
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,
-                terminal_prefix_sha256: boundary.terminal_prefix_sha256.clone(),
                 resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
                 requested_turns: request.fork_turns.clone(),
                 effective_turns: boundary.effective_turns,

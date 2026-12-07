@@ -147,7 +147,6 @@ fn inherited(parent: &SessionHeader, after: u64, terminal: u64) -> SessionHeader
                     },
                     resolved_after_seq: after,
                     resolved_terminal_seq: terminal,
-                    terminal_prefix_sha256: "a".repeat(64),
                     resolved_terminal_control_seq: 1,
                     requested_turns: ForkTurnSelection::All,
                     effective_turns: 1,
@@ -727,14 +726,14 @@ async fn observed_capture_never_claims_native_facts_and_checks_original_bytes() 
             .await
             .is_err()
     );
-    let mut old_envelope = serde_json::json!({"version":1,"metadata":frozen.metadata,"preview":"observed","text":"observed"});
+    let mut old_envelope = serde_json::json!({"version":2,"metadata":frozen.metadata,"preview":"observed","text":"observed"});
     assert!(
         serde_json::from_value::<ReferenceSnapshotEnvelope>(old_envelope.clone())
             .unwrap()
             .validate()
             .is_err()
     );
-    old_envelope["version"] = 2.into();
+    old_envelope["version"] = ReferenceSnapshotEnvelope::VERSION.into();
     serde_json::from_value::<ReferenceSnapshotEnvelope>(old_envelope)
         .unwrap()
         .validate()

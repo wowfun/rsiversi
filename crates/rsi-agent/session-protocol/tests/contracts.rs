@@ -22,43 +22,6 @@ fn cancellation_fact_preserves_hook_text_and_native_diagnostics() {
 }
 
 #[test]
-fn persisted_fact_json_matches_the_streamed_prefix_at_every_position() {
-    let mut prefix = EMPTY_FACT_PREFIX_DIGEST;
-    let texts = [
-        "换行\n\"".to_owned(),
-        "🙂".to_owned(),
-        "a".repeat(512),
-        "x\"".repeat(900),
-        "界".repeat(512),
-    ];
-    for (index, text) in texts.into_iter().enumerate() {
-        let seq = index + 1;
-        let fact: SessionFact = serde_json::from_value(json!({
-            "type":"cancel_requested", "seq":seq, "timestamp_ms":1,
-            "turn_id":"turn", "reason":{"kind":"hook","reason":text}
-        }))
-        .unwrap();
-        let mut line = b"existing prefix".to_vec();
-        let next = write_fact_body_with_prefix_digest(prefix, &fact, &mut line).unwrap();
-        assert_eq!(
-            &line[b"existing prefix".len()..],
-            serde_json::to_vec(fact.body()).unwrap()
-        );
-        assert_eq!(next, advance_fact_prefix_digest(prefix, &fact).unwrap());
-        assert_eq!(
-            advance_fact_prefix_pair(prefix, prefix, &fact).unwrap(),
-            (next, next)
-        );
-        let other = [0x1a; 32];
-        assert_eq!(
-            advance_fact_prefix_pair(prefix, other, &fact).unwrap(),
-            (next, advance_fact_prefix_digest(other, &fact).unwrap())
-        );
-        prefix = next;
-    }
-}
-
-#[test]
 fn automatic_compaction_installation_references_an_earlier_settlement() {
     let fact = SessionFact::new(
         11,
@@ -312,7 +275,6 @@ fn redirected_plugin_children_keep_the_creation_directory_across_nested_delegati
                 point: ForkPoint::before(&TurnId::new("turn").unwrap()),
                 resolved_after_seq: 0,
                 resolved_terminal_seq: 0,
-                terminal_prefix_sha256: "0".repeat(64),
                 resolved_terminal_control_seq: 0,
                 requested_turns: ForkTurnSelection::None,
                 effective_turns: 0,
@@ -400,7 +362,6 @@ fn protection_is_bounded_immutable_and_part_of_header_identity() {
             },
             resolved_after_seq: 0,
             resolved_terminal_seq: 0,
-            terminal_prefix_sha256: "0".repeat(64),
             resolved_terminal_control_seq: 0,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 0,
@@ -438,27 +399,17 @@ fn protection_is_bounded_immutable_and_part_of_header_identity() {
 }
 
 #[test]
-fn compaction_source_round_trips_its_canonical_digest_and_rejects_malformed_input() {
-    let mut wire = json!({"session":"session","turn":"turn","after_seq":0,"through_seq":1,
-        "facts_sha256":"0123456789abcdef".repeat(4)});
+fn compaction_source_records_only_its_session_turn_and_positions() {
+    let wire = json!({"session":"session","turn":"turn","after_seq":0,"through_seq":1});
     let source: CompactionSource = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(source).unwrap(), wire);
-    for invalid in [
-        "C".repeat(64),
-        "g".repeat(64),
-        "a".repeat(63),
-        "a".repeat(65),
-    ] {
-        wire["facts_sha256"] = json!(invalid);
-        assert!(serde_json::from_value::<CompactionSource>(wire.clone()).is_err());
-    }
 }
 
 #[test]
 fn compaction_plan_guards_are_enforced_when_decoding_durable_model_intents() {
     let plan = json!({
         "version":2,"session":"session","builder":{"id":"builder","semantic_version":"2.3.0","config_sha256":"a".repeat(64)},
-        "header_fingerprint":"b".repeat(64),"sources":[{"session":"session","turn":"old","after_seq":0,"through_seq":5,"facts_sha256":"c".repeat(64)}],
+        "header_fingerprint":"b".repeat(64),"sources":[{"session":"session","turn":"old","after_seq":0,"through_seq":5}],
         "selections":[{"session":"session","turn":"old","first":0,"count":1}],"prior":null,"trigger":{"kind":"canonical_limit"},
         "through_seq":5,"view_sha256":"d".repeat(64),"original_bytes":1000,"maximum_text_bytes":32768,"maximum_output_tokens":8192
     });
@@ -494,7 +445,6 @@ fn compaction_plan_guards_are_enforced_when_decoding_durable_model_intents() {
         ("/builder/config_sha256", json!("invalid")),
         ("/view_sha256", json!("invalid")),
         ("/sources/0/through_seq", json!(0)),
-        ("/sources/0/facts_sha256", json!("invalid")),
         ("/selections/0/count", json!(0)),
         ("/selections/0/first", json!(u32::MAX)),
         (
@@ -1222,7 +1172,6 @@ fn fork_selection_and_lineage_are_exact_and_tamper_evident() {
             },
             resolved_after_seq: 0,
             resolved_terminal_seq: 0,
-            terminal_prefix_sha256: "0".repeat(64),
             resolved_terminal_control_seq: 0,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 0,
@@ -1252,7 +1201,6 @@ fn fork_selection_and_lineage_are_exact_and_tamper_evident() {
             },
             resolved_after_seq: 0,
             resolved_terminal_seq: 7,
-            terminal_prefix_sha256: "b".repeat(64),
             resolved_terminal_control_seq: 1,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 2,
@@ -1280,7 +1228,7 @@ fn fork_selection_and_lineage_are_exact_and_tamper_evident() {
     previous_format["format_version"] = json!(7);
     assert!(serde_json::from_value::<SessionHeader>(previous_format).is_err());
     let mut encoded = serde_json::to_value(&child).unwrap();
-    encoded["fork_origin"]["origin"]["history"]["terminal_prefix_sha256"] = json!("not-a-digest");
+    encoded["fork_origin"]["origin"]["history"]["resolved_after_seq"] = json!(7);
     assert!(serde_json::from_value::<SessionHeader>(encoded).is_err());
 }
 
@@ -1295,7 +1243,6 @@ fn fork_lineage_rejects_nonempty_intervals_with_zero_effective_turns() {
             },
             resolved_after_seq: 0,
             resolved_terminal_seq: 7,
-            terminal_prefix_sha256: "11".repeat(32),
             resolved_terminal_control_seq: 1,
             requested_turns: ForkTurnSelection::All,
             effective_turns: 0,
@@ -1533,7 +1480,7 @@ fn reference_envelope_bound_admits_worst_case_json_escaping_and_rejects_excess()
         header_sha256: "a".repeat(64),
     };
     let envelope = ReferenceSnapshotEnvelope {
-        version: 2,
+        version: ReferenceSnapshotEnvelope::VERSION,
         metadata: ReferenceMetadata {
             source: ReferenceSource::Native {
                 binding: binding.clone(),
@@ -1543,7 +1490,6 @@ fn reference_envelope_bound_admits_worst_case_json_escaping_and_rejects_excess()
             capture: ReferenceCapture::Suffix {
                 interval: ReferenceSuffix {
                     through_seq: 1,
-                    fact_prefix_sha256: "b".repeat(64),
                     scanned_after_seq: 0,
                     retained_after_seq: 0,
                     retained_through_seq: 1,

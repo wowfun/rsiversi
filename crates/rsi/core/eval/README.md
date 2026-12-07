@@ -14,8 +14,7 @@ evidence, excluding the `session-api-eval` executable copy; the archive cannot
 restore that program for binary replay.
 The classifier compares the frozen objective, constraints and resolved Goal
 round maximum. The durable parent Turn count must fit that maximum. Model event
-diagnostics decode each bounded settlement without modifying canonical Facts or
-their source-chain digests; derived coordinates retain the Fact sequence, event
+diagnostics decode each bounded settlement. Derived coordinates retain the Fact sequence, event
 index and elapsed time.
 The Session API driver captures an inspected dual-watermark cut through its
 durable observation stream before disconnecting. It writes typed logical Facts
@@ -176,7 +175,7 @@ Report preservation is a runner policy: an existing output directory is
 rejected and prior reports are never rewritten by a new run. These files are
 not tamper-proof against their owning user or a compromised Host.
 
-Pressure evidence recomputes the selected source's canonical Fact chain and
+Pressure evidence checks the selected Turn's first and last Fact positions and
 requires its actual large Conversation answer to be inside a selected message
 range. This reconstruction is limited to the fixed single-Session fixture.
 The canonical view, prepared LanguageRequest and HTTP messages hashes describe

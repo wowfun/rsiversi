@@ -142,8 +142,8 @@ impl rsi_agent_context::ModelContextCursor for RejectingCursor {
     fn checkpoint(&self) -> rsi_agent_context::Result<rsi_api_protocol::RetainedBytes> {
         self.0.checkpoint()
     }
-    fn position(&self) -> rsi_agent_context::ContextPosition {
-        self.0.position()
+    fn through_seq(&self) -> u64 {
+        self.0.through_seq()
     }
 }
 

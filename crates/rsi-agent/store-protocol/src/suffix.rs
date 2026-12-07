@@ -9,8 +9,6 @@ pub const MAXIMUM_STORE_SUFFIX_FACTS: usize = 1024;
 pub struct StoreFactSuffix {
     /// Source Fact watermark captured before selecting rows.
     pub through_seq: u64,
-    /// Full canonical Fact-prefix digest at that watermark.
-    pub fact_prefix_sha256: String,
     /// Ascending contiguous suffix; empty when no first body fits.
     pub facts: Vec<SessionFact>,
     /// Exact aggregate canonical encoded Fact bytes copied.
@@ -36,7 +34,7 @@ impl StoreFactSuffix {
             .first()
             .map_or(self.through_seq, |fact| fact.seq() - 1)
     }
-    /// Revalidates count, bytes, cursor coverage and the fixed prefix digest.
+    /// Revalidates count, bytes and cursor coverage.
     pub fn validate(&self, limit: usize, maximum_bytes: usize) -> Result<()> {
         validate_suffix_limits(limit, maximum_bytes)?;
         if self.facts.len() > limit
@@ -52,11 +50,6 @@ impl StoreFactSuffix {
                 .is_some_and(|fact| fact.seq() != self.through_seq)
             || (self.facts.is_empty() && self.through_seq != 0 && !self.byte_limited)
             || (self.byte_limited && self.after_seq() == 0)
-            || self.fact_prefix_sha256.len() != 64
-            || !self
-                .fact_prefix_sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             return Err(StoreError::Corrupt("invalid bounded Fact suffix".into()));
         }

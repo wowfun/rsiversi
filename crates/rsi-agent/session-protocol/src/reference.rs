@@ -135,7 +135,7 @@ impl FrozenReference {
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReferenceSnapshotEnvelope {
-    /// Exact supported envelope version, two.
+    /// Exact envelope format version.
     pub version: u32,
     /// Source, target, horizon and retained interval.
     pub metadata: ReferenceMetadata,
@@ -145,6 +145,9 @@ pub struct ReferenceSnapshotEnvelope {
     pub text: String,
 }
 impl ReferenceSnapshotEnvelope {
+    /// Format for snapshots that identify source suffixes by position.
+    pub const VERSION: u32 = 3;
+
     /// Revalidates canonical payload bounds and exact preview binding.
     pub fn validate(&self) -> Result<()> {
         self.metadata.validate()?;
@@ -154,7 +157,7 @@ impl ReferenceSnapshotEnvelope {
             MAXIMUM_REFERENCE_TEXT_BYTES,
             false,
         )?;
-        if self.version != 2
+        if self.version != Self::VERSION
             || self.text.len() != self.metadata.text_bytes
             || self.preview
                 != self.text[..self

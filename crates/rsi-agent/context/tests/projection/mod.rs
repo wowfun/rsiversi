@@ -484,11 +484,6 @@ fn fork_header(system: &str, terminal_seq: u64, effective_turns: u64) -> Session
                     },
                     resolved_after_seq: 0,
                     resolved_terminal_seq: terminal_seq,
-                    terminal_prefix_sha256: if terminal_seq == 0 {
-                        "0".repeat(64)
-                    } else {
-                        "a".repeat(64)
-                    },
                     resolved_terminal_control_seq: effective_turns,
                     requested_turns: ForkTurnSelection::All,
                     effective_turns,
@@ -1285,7 +1280,6 @@ fn checkpoint_capacity_refusal_preserves_prefix_and_exact_credit_follows_last_sl
     let expected = fold.checkpoint_bytes().unwrap().as_bytes().to_vec();
     let retained = budget.used();
     let through_seq = fold.through_seq();
-    let digest = fold.fact_prefix_sha256();
     let mut pressure = budget
         .reserve(budget.maximum() - retained - expected.len() + 1)
         .unwrap();
@@ -1295,7 +1289,6 @@ fn checkpoint_capacity_refusal_preserves_prefix_and_exact_credit_follows_last_sl
     ));
     assert_eq!(budget.used(), retained + pressure.bytes());
     assert_eq!(fold.through_seq(), through_seq);
-    assert_eq!(fold.fact_prefix_sha256(), digest);
     pressure.resize(pressure.bytes() - 1).unwrap();
     let bytes = fold.checkpoint_bytes().unwrap();
     assert_eq!(bytes.as_bytes(), expected);
@@ -1726,13 +1719,11 @@ fn failed_fact_releases_workspace_and_fences_all_projection_entry_points() {
         };
         apply(&mut fold, &page[..1]).unwrap();
         let prefix_seq = fold.through_seq();
-        let prefix_digest = fold.fact_prefix_sha256();
         assert!(matches!(
             apply(&mut fold, &page[1..]),
             Err(ContextError::Invalid(_))
         ));
         assert_eq!(fold.through_seq(), prefix_seq);
-        assert_eq!(fold.fact_prefix_sha256(), prefix_digest);
         let after_failure = budget.used();
         assert!(!fold.summary_installed(&EffectId::new("missing-intent").unwrap()));
         assert_eq!(

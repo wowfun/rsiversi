@@ -1351,7 +1351,6 @@ async fn checkpoint_store_failure_remains_typed_at_the_execution_seam() {
                 ContextCheckpoint {
                     header_fingerprint: claim.header().fingerprint().unwrap(),
                     through_seq,
-                    fact_prefix_sha256: "0".repeat(64),
                     bytes: rsi_api_protocol::ByteBudget::default().copy(b"checkpoint".as_slice()).unwrap(),
                 },
             )
@@ -1406,15 +1405,6 @@ async fn tightened_store_read_budget_retains_small_checkpoint_maintenance_end_to
             .unwrap()
             .is_some()
     );
-    let durable = store
-        .read_facts(
-            claim.session_id(),
-            0,
-            MAXIMUM_FACTS_PER_READ,
-            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-        )
-        .await
-        .unwrap();
     assert!(
         kernel
             .write_context_checkpoint(
@@ -1422,7 +1412,6 @@ async fn tightened_store_read_budget_retains_small_checkpoint_maintenance_end_to
                 ContextCheckpoint {
                     header_fingerprint: claim.header().fingerprint().unwrap(),
                     through_seq,
-                    fact_prefix_sha256: fact_prefix_sha256(&durable.facts).unwrap(),
                     bytes: rsi_api_protocol::ByteBudget::default()
                         .copy(b"small-checkpoint".as_slice())
                         .unwrap(),

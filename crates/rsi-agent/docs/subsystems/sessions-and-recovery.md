@@ -11,9 +11,9 @@ history. Its CAS accepts immutable bounded bytes by digest and never treats a
 caller-provided path as owned data.
 Store open validates ownership and the exact schema without scanning dormant
 history. Metadata reads validate bounded Headers only. Explicit validation and
-execution/history access check one session's mechanical watermark,
-stored digest shape, and Fact/turn indexes; only the explicit offline verifier
-decodes every Fact and recomputes every canonical prefix digest.
+execution/history access check one session's mechanical watermarks and Fact/turn
+indexes. The explicit offline verifier decodes every Fact and checks the derived
+indexes against the log.
 
 Local projections may subscribe to edits of a named domain across Sessions.
 An edit above revision one, a possibly committed edit with a lost acknowledgement,

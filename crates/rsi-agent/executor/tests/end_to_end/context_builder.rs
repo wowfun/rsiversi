@@ -1,7 +1,7 @@
 use super::*;
 use rsi_agent_context::{
-    ContextBuilderIdentity, ContextInit, ContextPosition, DefaultContextBuilder,
-    ModelContextBuilder, ModelContextCursor,
+    ContextBuilderIdentity, ContextInit, DefaultContextBuilder, ModelContextBuilder,
+    ModelContextCursor,
 };
 
 #[derive(Debug)]
@@ -121,8 +121,8 @@ impl ModelContextCursor for SelectedCursor {
         bytes.extend_from_slice(&payload);
         Ok(reservation.retain_vec(bytes).unwrap())
     }
-    fn position(&self) -> ContextPosition {
-        self.inner.position()
+    fn through_seq(&self) -> u64 {
+        self.inner.through_seq()
     }
 }
 
@@ -283,7 +283,7 @@ async fn execution_and_delayed_checkpoint_keep_the_admitted_builder_after_catalo
     )
     .unwrap();
     context.restore(&checkpoint.bytes).unwrap();
-    assert_eq!(context.position().through_seq, checkpoint.through_seq);
+    assert_eq!(context.through_seq(), checkpoint.through_seq);
     let mut other = ModelContextState::open(
         replacement,
         stored_header,

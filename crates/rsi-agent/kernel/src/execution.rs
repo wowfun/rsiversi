@@ -989,7 +989,6 @@ impl TurnExecution for AgentKernel {
         Ok(checkpoint.map(|checkpoint| ContextCheckpoint {
             header_fingerprint: checkpoint.header_fingerprint,
             through_seq: checkpoint.through_seq,
-            fact_prefix_sha256: checkpoint.fact_prefix_sha256,
             bytes: checkpoint.bytes,
         }))
     }
@@ -1037,7 +1036,6 @@ impl TurnExecution for AgentKernel {
             checkpoint: StoredContextCheckpoint {
                 header_fingerprint: checkpoint.header_fingerprint,
                 through_seq: checkpoint.through_seq,
-                fact_prefix_sha256: checkpoint.fact_prefix_sha256,
                 bytes: checkpoint.bytes,
             },
         };
@@ -1224,11 +1222,10 @@ pub(super) struct StagedExecutionFacts {
 pub(super) fn stage_execution_facts(
     kernel: &AgentKernel,
     claim: &TurnClaim,
-    original: &TurnControl,
+    mut turn: TurnControl,
     base_seq: u64,
     bodies: Vec<SessionFactBody>,
 ) -> TurnResult<StagedExecutionFacts> {
-    let mut turn = clone_turn_control(original);
     let mut facts = Vec::with_capacity(bodies.len());
     let mut bytes = 0_usize;
     let mut next_seq = base_seq;
@@ -1361,7 +1358,7 @@ pub(super) fn try_publish_once(
         turn: mut staged,
         facts,
         bytes: added_bytes,
-    } = stage_execution_facts(kernel, claim, &original, base_seq, bodies)?;
+    } = stage_execution_facts(kernel, claim, original, base_seq, bodies)?;
     let mut state = lock_state(&kernel.inner);
     let turn = kernel.validate_claim(&state, claim)?;
     if !terminal_publication && turn_is_ending(turn) {

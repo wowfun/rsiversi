@@ -292,10 +292,7 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
         .await
         .unwrap()
         .facts;
-    assert_eq!(
-        boundary.terminal_prefix_sha256,
-        rsi_agent_session_protocol::fact_prefix_sha256(&facts).unwrap()
-    );
+    assert_eq!(boundary.resolved_terminal_seq, facts.last().unwrap().seq());
     let child = header
         .forked_independent(
             SessionId::new("selected-fork").unwrap(),
@@ -306,7 +303,6 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
                 point,
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,
-                terminal_prefix_sha256: boundary.terminal_prefix_sha256,
                 resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
                 requested_turns: ForkTurnSelection::Last(1),
                 effective_turns: boundary.effective_turns,

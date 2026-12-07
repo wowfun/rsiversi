@@ -92,10 +92,8 @@ impl ModelContextCursor for WrongPosition {
     fn checkpoint(&self) -> rsi_agent_context::Result<rsi_api_protocol::RetainedBytes> {
         self.0.checkpoint()
     }
-    fn position(&self) -> rsi_agent_context::ContextPosition {
-        let mut position = self.0.position();
-        position.through_seq += 1;
-        position
+    fn through_seq(&self) -> u64 {
+        self.0.through_seq() + 1
     }
 }
 
@@ -116,14 +114,14 @@ fn restored_provider_position_must_match_the_envelope_before_replacing_state() {
     state
         .ingest(ContextPage::Canonical(&complete_facts()))
         .unwrap();
-    let position = state.position();
+    let position = state.through_seq();
     let checkpoint = state.checkpoint().unwrap();
     assert!(state.restore_if(&checkpoint, |p| p != position).is_err());
     assert_eq!(provider.opened.load(Ordering::SeqCst), 1);
-    assert_eq!(state.position(), position);
+    assert_eq!(state.through_seq(), position);
     assert!(state.restore(&checkpoint).is_err());
     assert_eq!(provider.opened.load(Ordering::SeqCst), 2);
-    assert_eq!(state.position(), position);
+    assert_eq!(state.through_seq(), position);
 }
 
 #[test]
@@ -303,7 +301,7 @@ fn selected_builder_matches_fold_and_restores_only_its_bound_cache() {
     let header_id = restored.header().session_id().as_str().as_ptr();
     restored.restore(&checkpoint).unwrap();
     assert_eq!(restored.header().session_id().as_str().as_ptr(), header_id);
-    assert_eq!(restored.position(), state.position());
+    assert_eq!(restored.through_seq(), state.through_seq());
     assert_eq!(
         restored
             .build(
@@ -340,7 +338,7 @@ fn selected_builder_matches_fold_and_restores_only_its_bound_cache() {
             1,
             "mismatched bytes reached provider"
         );
-        assert_eq!(other_state.position().through_seq, 0);
+        assert_eq!(other_state.through_seq(), 0);
     }
     for (header, limits) in [
         (header("changed"), limits),
@@ -359,15 +357,15 @@ fn selected_builder_matches_fold_and_restores_only_its_bound_cache() {
         let before = builder.opened.load(Ordering::SeqCst);
         assert!(wrong.restore(&checkpoint).is_err());
         assert_eq!(builder.opened.load(Ordering::SeqCst), before);
-        assert_eq!(wrong.position().through_seq, 0);
+        assert_eq!(wrong.through_seq(), 0);
     }
     let mut corrupt = checkpoint.to_vec();
     let last = corrupt.len() - 1;
     corrupt[last] ^= 1;
     assert!(restored.restore(&corrupt).is_err());
     assert_eq!(
-        restored.position(),
-        state.position(),
+        restored.through_seq(),
+        state.through_seq(),
         "failed restore replaced live cursor"
     );
     assert!(
@@ -402,11 +400,7 @@ fn selected_cursor_retains_claim_holes_and_fork_seed_ownership() {
     assert!(child.ingest(ContextPage::FinishSeed).is_err());
     child.ingest(ContextPage::ForkSeed(&history[1..])).unwrap();
     child.ingest(ContextPage::FinishSeed).unwrap();
-    assert_eq!(
-        child.position().through_seq,
-        0,
-        "seed advanced child prefix"
-    );
+    assert_eq!(child.through_seq(), 0, "seed advanced child prefix");
     let model = ModelRef::new("deployment", "model").unwrap();
     assert!(
         serde_json::to_string(
@@ -435,10 +429,7 @@ fn selected_cursor_retains_claim_holes_and_fork_seed_ownership() {
             through_seq: history.last().unwrap().seq() + 1,
         })
         .unwrap();
-    assert_eq!(
-        claim.position().through_seq,
-        history.last().unwrap().seq() + 1
-    );
+    assert_eq!(claim.through_seq(), history.last().unwrap().seq() + 1);
     assert!(
         claim.checkpoint().is_err(),
         "filtered scan became canonical checkpoint"
@@ -459,7 +450,7 @@ fn shared_context_pressure_precedes_copy_and_keeps_parked_state_and_restore_sour
         .ingest(ContextPage::Canonical(&complete_facts()))
         .unwrap();
     let checkpoint = state.checkpoint().unwrap();
-    let position = state.position();
+    let position = state.through_seq();
     let retained = budget.used();
     let model = ModelRef::new("deployment", "model").unwrap();
     let hold = budget.reserve(budget.maximum() - retained).unwrap();
@@ -475,7 +466,7 @@ fn shared_context_pressure_precedes_copy_and_keeps_parked_state_and_restore_sour
         state.restore(&checkpoint),
         Err(rsi_agent_context::ContextError::Capacity)
     ));
-    assert_eq!(state.position(), position);
+    assert_eq!(state.through_seq(), position);
     assert_eq!(budget.used(), budget.maximum());
     drop(hold);
     let request = state
@@ -517,6 +508,7 @@ fn checkpoint_restore_needs_headroom_beyond_read_and_decode_and_preserves_old_st
     .unwrap();
     provider.apply(&history).unwrap();
     let decode_bytes = 3 * provider.checkpoint_bytes().unwrap().len();
+    let restore_bytes = decode_bytes + provider.budget.used();
     let mut state = ModelContextState::open(
         Arc::new(DefaultContextBuilder::default()),
         header("system"),
@@ -534,18 +526,17 @@ fn checkpoint_restore_needs_headroom_beyond_read_and_decode_and_preserves_old_st
         .unwrap();
     drop(checkpoint);
     let retained = budget.used();
-    let position = state.position();
+    let position = state.through_seq();
     let mut held = budget
-        .reserve(budget.maximum() - retained - decode_bytes)
+        .reserve(budget.maximum() - retained - (restore_bytes - 1))
         .unwrap();
     assert!(matches!(state.restore(&read), Err(ContextError::Capacity)));
-    assert_eq!(state.position(), position);
+    assert_eq!(state.through_seq(), position);
     assert_eq!(budget.used(), retained + held.bytes());
-    held.resize(budget.maximum() - retained - 3 * read.len())
-        .unwrap();
+    held.resize(held.bytes() - 1).unwrap();
     state.restore(&read).unwrap();
     drop(held);
-    assert_eq!(state.position(), position);
+    assert_eq!(state.through_seq(), position);
     assert_eq!(
         budget.used(),
         retained,

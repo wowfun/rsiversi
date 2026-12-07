@@ -142,7 +142,7 @@ pub use resource::{
 };
 
 /// Exact durable format accepted by this pre-release implementation.
-pub const SESSION_FORMAT_VERSION: u32 = 51;
+pub const SESSION_FORMAT_VERSION: u32 = 52;
 /// Maximum bytes in one session, turn, effect, profile, or error-code identity.
 pub const MAXIMUM_AGENT_IDENTIFIER_BYTES: usize = 256;
 /// Maximum bytes in one Agent preset directory-segment identity.
@@ -163,9 +163,6 @@ pub const MAXIMUM_SESSION_FACT_BYTES: usize = 36 * 1024 * 1024;
 pub const MAXIMUM_CONTEXT_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum Facts returned by one Store read.
 pub const MAXIMUM_FACTS_PER_READ: usize = 512;
-/// Empty predecessor for the canonical durable Fact-prefix digest chain.
-pub const EMPTY_FACT_PREFIX_DIGEST: [u8; 32] = [0; 32];
-const FACT_PREFIX_DOMAIN: &[u8] = b"rsi-agent-context-fact-prefix-v2\0";
 /// Maximum queued messages retained for one durable session.
 pub const MAXIMUM_PENDING_AGENT_MESSAGES: usize = 64;
 /// Maximum ordered content blocks retained by one Agent message.
@@ -357,6 +354,22 @@ impl ForkTurnSelection {
                         "fork_turns must be `none`, `all`, or a positive decimal u64".into(),
                     )
                 }),
+        }
+    }
+
+    fn validate_interval(&self, after: u64, terminal: u64, control: u64, turns: u64) -> Result<()> {
+        self.validate()?;
+        let valid = if turns == 0 {
+            after == 0 && terminal == 0 && control == 0
+        } else {
+            after < terminal && control != 0 && !matches!(self, Self::None)
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(SessionError::Invalid(
+                "inconsistent fork interval and terminal positions".into(),
+            ))
         }
     }
 }
@@ -3332,99 +3345,6 @@ impl SessionFact {
     pub fn into_body(self) -> SessionFactBody {
         self.body
     }
-}
-
-/// Advances the canonical digest chain by one validated Fact.
-pub fn advance_fact_prefix_digest(previous: [u8; 32], fact: &SessionFact) -> Result<[u8; 32]> {
-    hash_record(prefix_hasher(FACT_PREFIX_DOMAIN, previous), fact)
-}
-
-/// Advances two digest chains from one canonical Fact encoding.
-pub fn advance_fact_prefix_pair(
-    first: [u8; 32],
-    second: [u8; 32],
-    fact: &SessionFact,
-) -> Result<([u8; 32], [u8; 32])> {
-    if first == second {
-        let next = advance_fact_prefix_digest(first, fact)?;
-        return Ok((next, next));
-    }
-    struct Pair {
-        hashes: [Sha256; 2],
-        buffer: sha2::digest::block_buffer::EagerBuffer<sha2::digest::consts::U128>,
-    }
-    impl std::io::Write for Pair {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            // Batch the serializer's punctuation and escaped characters for both hashes.
-            self.buffer.digest_blocks(bytes, |blocks| {
-                for block in blocks {
-                    for hash in &mut self.hashes {
-                        hash.update(block);
-                    }
-                }
-            });
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut pair = Pair {
-        hashes: [first, second].map(|prefix| prefix_hasher(FACT_PREFIX_DOMAIN, prefix)),
-        buffer: Default::default(),
-    };
-    serde_json::to_writer(&mut pair, fact)
-        .map_err(|error| SessionError::Encoding(error.to_string()))?;
-    let [first, second] = pair
-        .hashes
-        .map(|hash| hash.chain_update(pair.buffer.get_data()).finalize().into());
-    Ok((first, second))
-}
-
-fn prefix_hasher(domain: &[u8], previous: [u8; 32]) -> Sha256 {
-    Sha256::new().chain_update(domain).chain_update(previous)
-}
-
-fn hash_record(mut digest: Sha256, record: &impl Serialize) -> Result<[u8; 32]> {
-    serde_json::to_writer(&mut digest, record)
-        .map_err(|error| SessionError::Encoding(error.to_string()))?;
-    Ok(digest.finalize().into())
-}
-
-/// Computes lowercase SHA-256 for one exact canonical Fact prefix.
-pub fn fact_prefix_sha256<'a>(facts: impl IntoIterator<Item = &'a SessionFact>) -> Result<String> {
-    let mut digest = EMPTY_FACT_PREFIX_DIGEST;
-    for fact in facts {
-        digest = advance_fact_prefix_digest(digest, fact)?;
-    }
-    Ok(hex::encode(digest))
-}
-
-/// Appends the Fact body as a compact JSON object and advances the canonical
-/// logical prefix using those same bytes.
-pub fn write_fact_body_with_prefix_digest(
-    previous: [u8; 32],
-    fact: &SessionFact,
-    output: &mut Vec<u8>,
-) -> Result<[u8; 32]> {
-    use std::io::Write as _;
-    let start = output.len();
-    if let Err(error) = serde_json::to_writer(&mut *output, fact.body()) {
-        output.truncate(start);
-        return Err(SessionError::Encoding(error.to_string()));
-    }
-    // SessionFact flattens its tagged body immediately after these two fields.
-    let mut hash = prefix_hasher(FACT_PREFIX_DOMAIN, previous);
-    write!(
-        hash,
-        "{{\"seq\":{},\"timestamp_ms\":{},",
-        fact.seq(),
-        fact.timestamp_ms()
-    )
-    .expect("digest accepts all bytes");
-    hash.update(&output[start + 1..]);
-    Ok(hash.finalize().into())
 }
 
 /// Counts compact UTF-8 JSON bytes of `value` without allocating a buffer.

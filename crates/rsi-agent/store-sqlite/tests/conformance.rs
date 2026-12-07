@@ -2,11 +2,10 @@
 
 use rsi_agent_session_protocol::{
     AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageContent,
-    AgentMessageSource, AgentPath, AgentPresetId, EMPTY_FACT_PREFIX_DIGEST, ForkOrigin,
-    ForkTurnSelection, FrozenAgentSettings, MAXIMUM_DURABLE_AGENT_TREE_NODES,
-    MAXIMUM_PENDING_AGENT_MESSAGES, MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_SESSION_HEADER_BYTES,
-    MessageDiscardReason, MessageId, MessageOptions, MessageTarget, SessionFact, SessionFactBody,
-    SessionHeader, SessionId, TurnId,
+    AgentMessageSource, AgentPath, AgentPresetId, ForkOrigin, ForkTurnSelection,
+    FrozenAgentSettings, MAXIMUM_DURABLE_AGENT_TREE_NODES, MAXIMUM_PENDING_AGENT_MESSAGES,
+    MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_SESSION_HEADER_BYTES, MessageDiscardReason, MessageId,
+    MessageOptions, MessageTarget, SessionFact, SessionFactBody, SessionHeader, SessionId, TurnId,
 };
 use rsi_agent_store_protocol::{
     AppendBatch, AtomicAgentCommit, AtomicSessionAppend, MAXIMUM_STORE_MAILBOX_PAGE_BYTES,
@@ -124,8 +123,7 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
         ("terminal-fields-null", true, true),
         ("missing-turn", true, true),
         ("terminal-sequence-mismatch", true, true),
-        ("terminal-digest-null", true, true),
-        ("open-with-digest", false, true),
+        ("open-with-terminal-control", false, true),
     ] {
         let root = tempfile::tempdir().unwrap();
         let session = SessionId::new(name).unwrap();
@@ -218,7 +216,6 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
                     log_tamper::mutate_index_json(&connection, name, |idx| {
                         let t = idx["turns"][0].as_object_mut().unwrap();
                         t.remove("terminal_seq");
-                        t.remove("terminal_prefix_sha256");
                     });
                 }
                 "missing-turn" => {
@@ -231,18 +228,9 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
                         idx["turns"][0]["terminal_seq"] = serde_json::json!(3);
                     });
                 }
-                "terminal-digest-null" => {
+                "open-with-terminal-control" => {
                     log_tamper::mutate_index_json(&connection, name, |idx| {
-                        idx["turns"][0]
-                            .as_object_mut()
-                            .unwrap()
-                            .remove("terminal_prefix_sha256");
-                    });
-                }
-                "open-with-digest" => {
-                    log_tamper::mutate_index_json(&connection, name, |idx| {
-                        idx["turns"][0]["terminal_prefix_sha256"] =
-                            serde_json::json!("0".repeat(64));
+                        idx["turns"][0]["terminal_control_seq"] = serde_json::json!(1);
                     });
                 }
                 _ => unreachable!(),
@@ -401,13 +389,12 @@ fn insert_agent_node_without_admission(database: &Path, header: &SessionHeader) 
         .execute(
             "INSERT INTO sessions
                  (session_id, created_at_ms, header_json, durable_seq,
-                  fact_prefix_sha256, control_seq, coordinates_key, last_activity_ms)
-             VALUES (?1, ?2, ?3, 0, ?4, 0, ?5, ?2)",
+                  control_seq, coordinates_key, last_activity_ms)
+             VALUES (?1, ?2, ?3, 0, 0, ?4, ?2)",
             rusqlite::params![
                 session_id.as_str(),
                 i64::try_from(header.created_at_ms()).unwrap(),
                 serde_json::to_string(header).unwrap(),
-                hex::encode(EMPTY_FACT_PREFIX_DIGEST),
                 serde_json::to_string(header.coordinates()).unwrap(),
             ],
         )
@@ -552,7 +539,6 @@ async fn durable_agent_tree_accepts_exactly_its_declared_node_bound() {
                         },
                         resolved_after_seq: 0,
                         resolved_terminal_seq: 0,
-                        terminal_prefix_sha256: "0".repeat(64),
                         resolved_terminal_control_seq: 0,
                         requested_turns: ForkTurnSelection::None,
                         effective_turns: 0,
@@ -1041,15 +1027,6 @@ async fn checkpoint_reads_reassert_immutable_session_metadata() {
             .unwrap()
             .is_none()
     );
-    let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let fact_prefix_sha256 = connection
-        .query_row(
-            "SELECT fact_prefix_sha256 FROM sessions WHERE session_id = ?1",
-            [session.as_str()],
-            |row| row.get::<_, String>(0),
-        )
-        .unwrap();
-    drop(connection);
     store
         .write_context_checkpoint(WriteContextCheckpoint {
             session_id: session.clone(),
@@ -1057,7 +1034,6 @@ async fn checkpoint_reads_reassert_immutable_session_metadata() {
             checkpoint: StoredContextCheckpoint {
                 header_fingerprint: session_header.fingerprint().unwrap(),
                 through_seq: 1,
-                fact_prefix_sha256,
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(&b"opaque"[..])
                     .unwrap(),
@@ -1557,17 +1533,22 @@ fn verify_decodes_every_dormant_session_header() {
 }
 
 #[test]
-fn verify_recomputes_every_canonical_fact_prefix_digest() {
+fn verify_checks_derived_positions_and_titles_after_a_same_length_fact_edit() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = SessionId::new("session-fact-corrupt").unwrap();
+    let mut body = fact(1).into_body();
+    let SessionFactBody::TurnAccepted { text, .. } = &mut body else {
+        unreachable!()
+    };
+    text.insert_str(0, "The first forty bytes form the indexed prompt title. ");
     runtime
         .block_on(store.append(AppendBatch {
             session_id: session.clone(),
             expected_seq: 0,
             header: Some(header("session-fact-corrupt")),
-            facts: (vec![fact(1)]).into_iter().map(Into::into).collect(),
+            facts: vec![Arc::new(SessionFact::new(1, 1, body).unwrap())],
         }))
         .unwrap();
     drop(store);
@@ -1594,24 +1575,28 @@ fn verify_recomputes_every_canonical_fact_prefix_digest() {
             .session_id(),
         &session
     );
-    assert_eq!(
-        runtime
-            .block_on(reopened.read_facts(
-                &session,
-                0,
-                8,
-                rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES
-            ))
-            .unwrap()
-            .facts
-            .len(),
-        1
+    let page = runtime
+        .block_on(reopened.read_facts(
+            &session,
+            0,
+            8,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        ))
+        .unwrap();
+    assert!(
+        matches!(page.facts[0].body(), SessionFactBody::TurnAccepted { text, .. } if text.ends_with("tamper"))
     );
     drop(reopened);
 
+    SqliteStore::verify(root.path()).unwrap();
+    let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    connection
+        .execute("UPDATE sessions SET prompt_title = 'stale'", [])
+        .unwrap();
+    drop(connection);
     assert!(matches!(
         SqliteStore::verify(root.path()),
-        Err(StoreError::Corrupt(message)) if message.contains("Fact-prefix digest")
+        Err(StoreError::Corrupt(message)) if message.contains("prompt title")
     ));
 }
 
@@ -1984,10 +1969,10 @@ async fn verification_derives_activation_lineage_from_the_immutable_header() {
 }
 
 #[tokio::test]
-async fn a_missing_fork_terminal_digest_is_corruption() {
+async fn a_missing_fork_terminal_control_position_is_corruption() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let session_id = SessionId::new("missing-terminal-digest").unwrap();
+    let session_id = SessionId::new("missing-terminal-control").unwrap();
     rsi_agent_testkit::append_history_fixture(
         &store,
         AppendBatch {
@@ -2006,9 +1991,7 @@ async fn a_missing_fork_terminal_digest_is_corruption() {
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     log_tamper::mutate_index_json(&connection, session_id.as_str(), |idx| {
         for turn in idx["turns"].as_array_mut().unwrap().iter_mut() {
-            turn.as_object_mut()
-                .unwrap()
-                .remove("terminal_prefix_sha256");
+            turn.as_object_mut().unwrap().remove("terminal_control_seq");
         }
     });
     drop(connection);

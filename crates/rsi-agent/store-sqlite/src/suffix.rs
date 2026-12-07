@@ -73,7 +73,6 @@ impl SqliteStore {
             materializations.fetch_add(facts.len() as u64, std::sync::atomic::Ordering::Relaxed);
             let suffix = StoreFactSuffix {
                 through_seq,
-                fact_prefix_sha256: state.fact_prefix_sha256,
                 facts,
                 encoded_bytes,
                 byte_limited,

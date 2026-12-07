@@ -5,17 +5,17 @@ use super::*;
 pub(super) fn ending_facts(
     kernel: &AgentKernel,
     claim: &TurnClaim,
-    original: &TurnControl,
+    original: TurnControl,
     base_seq: u64,
     proposed: &TurnOutcome,
 ) -> TurnResult<Vec<SessionFact>> {
-    let outcome = super::structured::completion_outcome(claim.header(), original, proposed);
+    let outcome = super::structured::completion_outcome(claim.header(), &original, proposed);
     let terminal = canonicalize_terminal(
         SessionFactBody::TurnTerminal {
             turn_id: claim.turn_id().clone(),
             outcome: outcome.clone(),
 
-            result: super::structured::result_reference(claim, original, &outcome),
+            result: super::structured::result_reference(claim, &original, &outcome),
         },
         original.cancel_requested,
     );
@@ -98,7 +98,7 @@ impl AgentKernel {
             }
             clone_turn_control(turn)
         };
-        let facts = ending_facts(self, claim, &original, live, outcome)?
+        let facts = ending_facts(self, claim, original, live, outcome)?
             .into_iter()
             .map(Arc::new)
             .collect::<Vec<_>>();

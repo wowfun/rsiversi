@@ -393,7 +393,7 @@ impl Driver {
         };
         let mut previous: Option<rsi_agent_session_protocol::StepInputDecision> = None;
         if stage == ContributionStage::BeforeStep
-            && !matches!(&snapshot, StepSnapshot::Callbacks(context) if context.horizon.fact_seq == fold.position().through_seq)
+            && !matches!(&snapshot, StepSnapshot::Callbacks(context) if context.horizon.fact_seq == fold.through_seq())
         {
             self.sync_fold(claim, fold).await?;
         }
@@ -637,7 +637,7 @@ impl Driver {
             let context = rsi_agent_composition_protocol::RequestInputContext {
                 turn_id: claim.turn_id(),
                 step_id: snapshot.step_id(),
-                fact_horizon: fold.position().through_seq,
+                fact_horizon: fold.through_seq(),
                 claims,
                 contributed: &facts,
                 trailing_facts: usize::from(selected.is_some()),

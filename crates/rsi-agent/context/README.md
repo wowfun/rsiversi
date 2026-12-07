@@ -36,7 +36,7 @@ that retained set; it does not reread history per message. Checkpoints retain
 unprepared claims separately from entered model history. A turn with no pending
 claims or tool batches omits the corresponding fields. An older private
 checkpoint is rebuilt from canonical Facts. Builder
-2.19.0 binds explicit prompt ownership, retained runtime-context positions, and
+2.20.0 binds explicit prompt ownership, retained runtime-context positions, and
 latched pressure-gated Tool-result pruning.
 
 Each retained Turn records the last entered PluginContext Fact timestamp per
@@ -171,7 +171,7 @@ Message capacity rejection cannot register a batch or settle a call without its
 message. An error after Fact workspace admission invalidates the cursor for
 further use: mutable projection, semantic state and pending intents are dropped,
 temporary credit is released, and only the immutable Header remains charged.
-Sequence and prefix-digest metadata retain the last successful prefix for diagnostics.
+The sequence retains the last successfully applied position for diagnostics.
 During replay the child Session and its Turn compaction source consume the
 same canonical Fact encoding. An inherited Fact advances its source alone.
 Further ingestion, projection, planning and checkpoint creation reject that
@@ -189,7 +189,7 @@ Raw Facts remain unchanged.
 
 Retention and emission are distinct. Each attempt supplies its target `ModelRef`
 and described `LanguageProfile` along with frozen Language request options to
-both `prepare` and `build`. Builder 2.19.0 emits
+both `prepare` and `build`. Builder 2.20.0 emits
 nested ToolResult images only when that profile positively declares image Tool
 results. No or Unknown uses deterministic descriptor text in the same block
 position, without reading Media or changing call IDs and error status. Ordinary
@@ -218,7 +218,7 @@ catalog. Those historical versions become ordinary summary candidates. Additive
 instructions stay protected until an explicit replacement of their source;
 instructions from other sources retain their protection.
 
-Builder 2.19.0 separates ordinary request emission (`PruneMode::Expanded` vs.
+Builder 2.20.0 separates ordinary request emission (`PruneMode::Expanded` vs.
 `PruneMode::CanonicalPruned`) from canonical compaction projection. The fold and its
 checkpoint retain the original projected messages. Below pressure, ordinary
 emission uses `PruneMode::Expanded`: historical Tool-result text stays intact
@@ -288,7 +288,7 @@ Planning and replay hash the borrowed semantic view directly into a counting
 SHA-256 writer, without copying unchanged messages or buffering their JSON.
 Provider-private reasoning is removed under the same projection rules as ordinary
 requests; the view bytes and durable digests remain identical.
-Stable message coordinates and raw Fact/source digests do not change. Equal identity,
+Message and source coordinates remain stable. Equal identity,
 prefix and position produce equal views; a child with additional input need not
 match its parent's former view. It does not relax raw materialization
 bounds. Older builder summaries and caches are ineligible under the new identity;
@@ -366,6 +366,8 @@ Providers own their payload schema. Private encoding revisions preserve the
 semantic identity recorded in compaction Facts. A rejected cache leaves the
 current cursor intact and permits rebuilding from canonical Facts.
 
+The cursor and checkpoint envelope expose the highest scanned child Fact sequence
+as `through_seq`. Inherited parent Facts leave this position unchanged.
 The default provider encodes an exact Fact prefix as a versioned JSON projection.
 It measures the borrowed projection to reserve its encoded size, then serializes
 directly into that allocation. A claim-filtered sequence hole is invalid for a
@@ -374,7 +376,7 @@ reports `CheckpointPendingModel` so optional writers can defer it until
 settlement. The projection retains entered nonterminal
 turns and their lifecycle state. The default provider checks its private schema,
 cursor and semantic positions, then reconstructs message accounting. The Store separately
-records the Fact-prefix identity used by the executor. A well-formed edit to
+records the session binding and Fact cursor used by the executor. A well-formed edit to
 cached message text can affect the restored projection. Replay from canonical
 Facts regenerates it.
 
@@ -407,7 +409,7 @@ Seed pages must begin immediately after `resolved_after_seq`, remain contiguous
 across page boundaries, and finish exactly at `resolved_terminal_seq` before
 the next source or child Facts may be projected. Each inherited interval contains only
 balanced completed turns at that boundary. The parent interval does not advance
-the child's Fact cursor or Fact-prefix digest.
+the child's Fact cursor.
 
 Checkpoint encoding writes through a private capped writer directly into its
 final envelope buffer. The complete envelope counts against the existing byte
@@ -425,8 +427,7 @@ map. Installation checks the current digest, stages replacements, verifies stric
 shrink, and completes fallible accounting before mutation. Metadata remaps then
 update only affected coordinates in place;
 unaffected message vectors, batches and accounting retain their existing ownership.
-Replay eligibility and view/source digests remain authoritative, with unchanged
-builder and checkpoint encodings.
+Replay checks source positions and the digest of the selected model view.
 
 Program-origin Tool intent/start/result records retain bounded provenance in the
 fold and checkpoint but create no provider ToolCall or ToolResult messages. Only

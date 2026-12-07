@@ -807,7 +807,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                     .execute(
                         "UPDATE sessions
                          SET ckpt_gen=0, ckpt_header_fingerprint=NULL, ckpt_through_seq=NULL,
-                             ckpt_fact_prefix_sha256=NULL, ckpt_encoded_bytes=NULL,
+                             ckpt_encoded_bytes=NULL,
                              ckpt_uncompressed_bytes=NULL
                          WHERE session_id=?1",
                         [&id_str],

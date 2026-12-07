@@ -69,7 +69,7 @@ fn runtime_context_is_remapped_or_removed_by_summary_and_checkpoint_replay() {
         assert_eq!(state.runtime_context(), Some("runtime snapshot"));
         let frozen = plan(&state);
         // A private cache encoding change must preserve durable summary eligibility.
-        assert_eq!(frozen.builder.semantic_version, "2.19.0");
+        assert_eq!(frozen.builder.semantic_version, "2.20.0");
         // A small recent tail retains the snapshot at index 1, which must move
         // to 0. A large tail makes both old messages eligible for summary.
         assert!(
@@ -1908,7 +1908,7 @@ fn invalid_stale_and_unsupported_summaries_are_inert_without_becoming_assistant_
             "builder" => frozen.builder.semantic_version = "99.0.0".into(),
             "view" => frozen.view_sha256 = "a".repeat(64),
             "unsupported" => frozen.version = 3,
-            "source" => frozen.sources[0].facts_sha256 = [0xaa; 32],
+            "source" => frozen.sources[0].turn = TurnId::new("unselected").unwrap(),
             "foreign_prior" => {
                 frozen.prior = Some(rsi_agent_session_protocol::CompactionPrior {
                     session: SessionId::new("unselected-parent").unwrap(),
@@ -2499,7 +2499,7 @@ fn semantic_materialization_ceiling_rejects_retention_before_planning() {
     append(&mut state, &mut history, vec![accepted("limit", "small")]);
     for index in 0..rsi_agent_context::MAXIMUM_CONTEXT_MESSAGES {
         let page = entered_facts_after(
-            state.position().through_seq,
+            state.through_seq(),
             vec![SessionFactBody::InputMessageClaimed {
                 turn_id: TurnId::new("limit").unwrap(),
                 step_id: StepId::new(format!("step-{index}")).unwrap(),
@@ -3325,9 +3325,9 @@ fn equal_turn_ids_keep_source_bindings_through_compaction_checkpoint_and_replay(
     missing_parent
         .sources
         .retain(|s| s.session == *child_header.session_id());
-    let mut changed_digest = planned.plan.clone();
-    changed_digest.sources[0].facts_sha256[0] ^= 1;
-    for invalid in [missing_parent, changed_digest] {
+    let mut changed_source = planned.plan.clone();
+    changed_source.sources[0].turn = TurnId::new("other-turn").unwrap();
+    for invalid in [missing_parent, changed_source] {
         let mut rejected = child.restored(&checkpoint).unwrap();
         append(
             &mut rejected,
@@ -3584,20 +3584,20 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
     );
 
     // 2. Prior payload versions are refused without mutating the live cursor.
-    let magic = b"rsi-agent-model-context-v7\0";
+    let magic = b"rsi-agent-model-context-v8\0";
     let meta_len =
         u32::from_le_bytes(checkpoint[magic.len()..magic.len() + 4].try_into().unwrap()) as usize;
     let payload_offset = magic.len() + 4 + meta_len;
     let mut payload_json: serde_json::Value =
         serde_json::from_slice(&checkpoint[payload_offset..]).unwrap();
-    assert_eq!(payload_json["version"], 27);
-    let pos_before = state.position();
+    assert_eq!(payload_json["version"], 28);
+    let pos_before = state.through_seq();
     for legacy_version in [24_u32, 25_u32, 26_u32] {
         payload_json["version"] = json!(legacy_version);
         let mut legacy_envelope = checkpoint[..payload_offset].to_vec();
         legacy_envelope.extend_from_slice(&serde_json::to_vec(&payload_json).unwrap());
         assert!(state.restore(&legacy_envelope).is_err());
-        assert_eq!(state.position(), pos_before);
+        assert_eq!(state.through_seq(), pos_before);
     }
 
     // 3. 1M-window model at ~4.5 MiB (> max_bytes / 2 = 4 MiB) keeps Expanded when reported usage < 70%,
