@@ -396,7 +396,8 @@ const mockMux = {
     if (path.includes("settings/set_fields/2")) {
       if (req.namespace === "rsi.client") {
         const value = composerSettings.value;
-        composerSettings = {...composerSettings, revision:composerSettings.revision + 1, value:{...value,[req.parent]:{...value[req.parent],...req.fields}}};
+        const patch = req.parent ? {[req.parent]:{...value[req.parent],...req.fields}} : req.fields;
+        composerSettings = {...composerSettings, revision:composerSettings.revision + 1, value:{...value,...patch}};
         return composerSettings;
       }
       return { scope_id: "f".repeat(32), revision: 4, value: req.fields };
@@ -2429,6 +2430,7 @@ async function checkSettingsSections(page, name) {
   assert.equal(await presetTab.count(), 0);
   assert.equal(await general.getAttribute('aria-selected'), 'true');
   assert(await page.locator('#rsi-theme-dark').isDisabled());
+  assert(await page.locator('#rsi-setting-lang').isDisabled());
   assert.equal(await page.locator('#rsi-setting-fontSize').isEditable(), false);
   await page.evaluate(() => {
     window.__E2E__.presetRead.resolve();
@@ -2436,8 +2438,25 @@ async function checkSettingsSections(page, name) {
   });
   assert.equal(await reader.count(), 0);
   const fonts = dialog.locator('.rsi-font-toggle');
+  const language = dialog.locator('#rsi-setting-lang');
+  const displayed = await page.locator('html').getAttribute('lang');
+  assert.equal(await language.inputValue(), '');
+  await language.selectOption(displayed);
+  await page.waitForFunction(tag => window.__E2E__.controller.preferences.store.getSnapshot().locale === tag, displayed);
+  assert.equal(await language.inputValue(), displayed);
+  assert.equal(await page.evaluate(() => localStorage.getItem('rsi.web.locale')), null);
   await fonts.click();
   const family = dialog.locator('#rsi-setting-textFontFamily');
+  await family.fill('Language change draft');
+  await family.evaluate(el => { window.__editingFamily = el; el.setSelectionRange(3, 9); });
+  await page.evaluate(other => window.__E2E__.controller.preferences.saveLocale(other), displayed === 'en' ? 'zh-CN' : 'en');
+  assert.deepEqual(await page.evaluate(() => {
+    const input = document.activeElement;
+    return [input === window.__editingFamily, input?.value, input?.selectionStart, input?.selectionEnd];
+  }), [true, 'Language change draft', 3, 9]);
+  assert.equal(await dialog.locator('label[for="rsi-setting-lang"]').textContent(), displayed === 'en' ? '语言' : 'Language');
+  await page.evaluate(tag => window.__E2E__.controller.preferences.saveLocale(tag), displayed);
+  await family.fill('');
   const saveFamily = value => page.evaluate(v => window.__E2E__.controller.preferences.save('appearance','text_font_family',v), value);
   await family.focus();
   await saveFamily('serif');

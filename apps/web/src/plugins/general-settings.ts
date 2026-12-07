@@ -1,10 +1,29 @@
-import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
+import { deviceLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
 import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, FONT_FAMILIES, fontFamilies, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import type { ComposerKeys } from "../models/client-preferences.ts";
+
+function applyLabel(el: HTMLElement, key: string) {
+  const version = key === "settings.clientVersion" && el.ownerDocument.documentElement.dataset.rsiVersion;
+  const text = version ? t(key, {version}) : t(key);
+  const attribute = el.dataset.settingLabelAttribute;
+  if (attribute === "placeholder" || attribute === "aria-label") el.setAttribute(attribute, text);
+  else el.textContent = text;
+}
+
+function settingLabel(el: HTMLElement, key: string, attribute?: "placeholder" | "aria-label") {
+  el.dataset.settingLabel = key;
+  if (attribute) el.dataset.settingLabelAttribute = attribute;
+  applyLabel(el, key);
+  return el;
+}
+
+export function localizeGeneralSettings(panel: HTMLElement) {
+  for (const el of panel.querySelectorAll<HTMLElement>("[data-setting-label]")) applyLabel(el, el.dataset.settingLabel!);
+}
 
 function mountList(container: HTMLElement, slots: SlotRegistry, name: SlotName) {
   const show = slotList<true>(container, slots, name, (item, host) =>
@@ -17,7 +36,7 @@ export function renderGeneralSettings(panel: HTMLElement, slots: SlotRegistry) {
   const doc = panel.ownerDocument;
   const title = doc.createElement("h3");
   title.className = "rsi-settings-title";
-  title.textContent = t("settings.tab.general");
+  settingLabel(title, "settings.tab.general");
   const groups = doc.createElement("div");
   groups.className = "rsi-settings-groups";
   panel.append(title, groups);
@@ -34,7 +53,7 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
       const title = doc.createElement("h4");
       title.className = "rsi-preferences-title";
       title.id = "rsi-preferences-" + id;
-      title.textContent = t(label);
+      settingLabel(title, label);
       const card = doc.createElement("div");
       card.className = "rsi-preferences";
       section.setAttribute("aria-labelledby", title.id);
@@ -50,7 +69,7 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
     group("notifications", 40, "settings.notifications", "settings.general.group.notifications.item"),
     group("data", 50, "settings.data", "settings.general.group.data.item"),
     group("updates", 60, "settings.updates", "settings.general.group.updates.item"),
-    builtins.register({slot:"settings.general.item", id:"language", order:0, render:languageRow}),
+    builtins.register({slot:"settings.general.item", id:"language", order:0, render:host => languageRow(host, controller)}),
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:host => appearanceRow(host, controller)}),
     builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:host => fontSizeRow(host, controller)}),
     composerSetting("submit_key", ["enter", "mod_enter"], 0),
@@ -61,9 +80,9 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
       const text = doc.createElement("div");
       const description = doc.createElement("p");
       description.id = "rsi-shortcuts-description";
-      description.textContent = t("shortcuts.description");
-      text.append(t("shortcuts.title"), description);
-      shortcuts.textContent = t("shortcuts.edit");
+      settingLabel(description, "shortcuts.description");
+      text.append(settingLabel(doc.createElement("span"), "shortcuts.title"), description);
+      settingLabel(shortcuts, "shortcuts.edit");
       shortcuts.setAttribute("aria-describedby", description.id);
       host.append(text, shortcuts);
     }}),
@@ -77,11 +96,11 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
       const select = doc.createElement("select");
       select.className = "rsi-select";
       label.htmlFor = select.id = "rsi-setting-" + key;
-      label.textContent = t("settings." + key);
+      settingLabel(label, "settings." + key);
       for (const value of values) {
         const option = doc.createElement("option");
         option.value = value;
-        option.textContent = t("settings." + value);
+        settingLabel(option, "settings." + value);
         select.append(option);
       }
       field.append(label, select);
@@ -107,31 +126,48 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
   if (version) registrations.push(builtins.register({
     slot:"settings.general.group.updates.item", id:"current-version", order:101, render(host) {
       host.className = "rsi-client-version";
-      host.textContent = t("settings.clientVersion", {version});
+      settingLabel(host, "settings.clientVersion");
     },
   }));
   return () => { for (const remove of registrations) remove(); };
 }
 
-function languageRow(host: HTMLElement) {
+function languageRow(host: HTMLElement, controller: WorkbenchController) {
   const doc = host.ownerDocument;
   const langSelect = doc.createElement("select");
   langSelect.className = "rsi-select";
-  for (const code of ["en", "zh-CN"] as LocaleCode[]) {
+  // A selected placeholder lets the user explicitly choose the device's current language.
+  const provisional = doc.createElement("option");
+  provisional.value = "";
+  provisional.hidden = provisional.disabled = true;
+  langSelect.append(provisional);
+  for (const code of ["en", "zh-CN"] as const) {
     const opt = doc.createElement("option");
     opt.value = code;
     opt.textContent = code === "zh-CN" ? "简体中文" : "English";
-    opt.selected = localeStore.getSnapshot() === code;
+    if (code === deviceLocale) provisional.textContent = opt.textContent;
     langSelect.appendChild(opt);
   }
-  langSelect.addEventListener("change", () => setLocale(langSelect.value as LocaleCode));
+  function sync() {
+    const {locale, version} = controller.preferences.store.getSnapshot();
+    langSelect.value = locale ?? "";
+    langSelect.disabled = !version || !controller.setup.store.getSnapshot().allowed;
+  }
+  langSelect.onchange = async () => {
+    await controller.preferences.saveLocale(langSelect.value as LocaleCode);
+    sync();
+  };
   const field = doc.createElement("div");
   field.className = "rsi-field";
   const label = doc.createElement("label");
   label.htmlFor = langSelect.id = "rsi-setting-lang";
-  label.textContent = t("settings.language");
+  settingLabel(label, "settings.language");
   field.append(label, langSelect);
   host.append(field);
+  sync();
+  const preferences = controller.preferences.store.subscribe(sync);
+  const access = controller.setup.store.subscribe(sync);
+  return () => { preferences(); access(); };
 }
 
 function appearanceRow(host: HTMLElement, controller: WorkbenchController) {
@@ -139,7 +175,7 @@ function appearanceRow(host: HTMLElement, controller: WorkbenchController) {
   const doc = host.ownerDocument;
   const themes = doc.createElement("fieldset");
   const legend = doc.createElement("legend");
-  legend.textContent = t("settings.theme");
+  settingLabel(legend, "settings.theme");
   const choices = doc.createElement("div");
   choices.className = "rsi-theme-choices";
   for (const pref of ["light", "dark", "system"] as const) {
@@ -152,7 +188,7 @@ function appearanceRow(host: HTMLElement, controller: WorkbenchController) {
       await controller.preferences.save("appearance", "theme", pref);
       sync();
     });
-    label.append(radio, icon(doc, pref), t(`settings.theme.${pref}`));
+    label.append(radio, icon(doc, pref), settingLabel(doc.createElement("span"), `settings.theme.${pref}`));
     choices.append(label);
   }
   themes.append(legend, choices);
@@ -181,11 +217,11 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
     const input = doc.createElement("input");
     const label = doc.createElement("label");
     input.id = label.htmlFor = "rsi-setting-" + key;
-    label.textContent = t("settings." + key);
+    settingLabel(label, "settings." + key);
     input.maxLength = FONT_FAMILY_INPUT_LENGTH;
     input.spellcheck = false;
     input.autocomplete = "off";
-    input.placeholder = t("settings.defaultFont");
+    settingLabel(input, "settings.defaultFont", "placeholder");
     const field = FONT_FAMILIES[key].field;
     input.defaultValue = settings[field];
     input.readOnly = locked;
@@ -211,7 +247,7 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
     const label = doc.createElement("label");
     const input = doc.createElement("input");
     input.id = label.htmlFor = "rsi-setting-" + key;
-    label.textContent = t("settings." + key);
+    settingLabel(label, "settings." + key);
     input.type = "number";
     input.min = String(spec.min);
     input.max = String(spec.max);
@@ -227,7 +263,7 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
     });
     const description = doc.createElement("small");
     description.id = input.id + "-help";
-    description.textContent = t("settings." + key + ".help");
+    settingLabel(description, "settings." + key + ".help");
     input.setAttribute("aria-describedby", description.id);
     const text = doc.createElement("div");
     text.append(label, description);
@@ -244,7 +280,7 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
   const toggle = doc.createElement("button");
   toggle.type = "button";
   toggle.className = "rsi-font-toggle";
-  toggle.setAttribute("aria-label", t("settings.fontMore"));
+  settingLabel(toggle, "settings.fontMore", "aria-label");
   toggle.setAttribute("aria-controls", expanded.id);
   toggle.setAttribute("aria-expanded", "false");
   toggle.onclick = () => {
@@ -252,7 +288,7 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
     if (!expanded.hidden && !expanded.hasChildNodes()) {
       const help = doc.createElement("small");
       help.id = "rsi-font-list-help";
-      help.textContent = t("settings.fontListHelp");
+      settingLabel(help, "settings.fontListHelp");
       expanded.append(help, familyRow("textFontFamily"), familyRow("codeFontFamily"), sizeRow("codeFontSize"),
         familyRow("terminalFontFamily"), sizeRow("terminalFontSize"));
     }

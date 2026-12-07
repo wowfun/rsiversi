@@ -2,8 +2,6 @@ import { createStore } from "./store.ts";
 
 export type LocaleCode = "en" | "zh-CN";
 
-const LOCALE_STORAGE_KEY = "rsi.web.locale";
-
 const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
   en: {
     "app.title": "RSIversi",
@@ -853,22 +851,17 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
   },
 };
 
-export function detectInitialLocale(navLang?: string): LocaleCode {
-  try {
-    if (!navLang && typeof localStorage !== "undefined") {
-      const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
-      if (saved === "en" || saved === "zh-CN") {
-        return saved;
-      }
-    }
-  } catch {
-    // Ignore restricted storage contexts.
+export function detectInitialLocale(languages: readonly string[]): LocaleCode {
+  for (const language of languages) {
+    if (/^zh(?:-|$)/i.test(language)) return "zh-CN";
+    if (/^en(?:-|$)/i.test(language)) return "en";
   }
-  const raw = navLang ?? (typeof navigator !== "undefined" ? navigator.language : "en");
-  return raw.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+  return "en";
 }
 
-export const localeStore = createStore<LocaleCode>(detectInitialLocale());
+export const deviceLocale = detectInitialLocale(globalThis.navigator?.languages?.length
+  ? navigator.languages : [globalThis.navigator?.language ?? "en"]);
+export const localeStore = createStore<LocaleCode>(deviceLocale);
 
 export const sandboxLabels = {
   "": "composer.sandbox.default",
@@ -882,17 +875,9 @@ if (typeof document !== "undefined") {
 }
 
 export function setLocale(code: LocaleCode): void {
+  if (code === localeStore.getSnapshot()) return;
+  if (typeof document !== "undefined") document.documentElement.lang = code;
   localeStore.setState(code);
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(LOCALE_STORAGE_KEY, code);
-    }
-  } catch {
-    // Ignore restricted storage contexts.
-  }
-  if (typeof document !== "undefined") {
-    document.documentElement.lang = code;
-  }
 }
 
 export function t(key: string, params?: Record<string, string | number>): string {

@@ -522,8 +522,11 @@ Saving uses the selected leaves' exact targets and the Host epoch from each
 preview. The editor rereads the source after a partial or uncertain save.
 Returning to the conversation preserves
 its draft and open inspector. The sidebar Settings action and keyboard shortcut
-open General with the device language and shortcuts and the Profile's shared
-appearance. All connected windows adopt an accepted theme or typography edit.
+open General with the device shortcuts and the Profile's language and appearance.
+All connected windows adopt an accepted language, theme or typography edit.
+Until a language is selected, each window follows its browser's ordered
+languages, falling back to English. A language change updates the open General
+panel in place, preserving expanded font controls, drafts, focus and selection.
 The served workbench uses the Profile color scheme before first paint and its
 font choices before mounting. Subsequent changes arrive on the same preference
 observation as composer settings.

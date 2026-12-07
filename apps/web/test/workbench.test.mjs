@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { compileOwnedWorkbenchAssets } from "../scripts/build-workbench.mjs";
 import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
-import { t } from "../src/kernel/i18n.ts";
+import { detectInitialLocale, t } from "../src/kernel/i18n.ts";
 import {
   MuxCallError,
   MuxClient,
@@ -83,6 +83,24 @@ test("rapid composer preference edits use the preceding accepted revision", asyn
   assert.deepEqual(prefs.store.getSnapshot().web, {submit_key:"mod_enter",busy_submit:"steer"});
 });
 
+test("automatic language follows supported browser choices and only an explicit selection writes the profile", async () => {
+  assert.equal(detectInitialLocale(["fr-FR","zh-TW","en-US"]), "zh-CN");
+  assert.equal(detectInitialLocale(["en-GB","zh-CN"]), "en");
+  assert.equal(detectInitialLocale(["fr-FR","zhx"]), "en");
+  const boot = {scope_id:"document",revision:0,value:{web:{submit_key:"enter",busy_submit:"queue"}}};
+  const writes = [];
+  const prefs = clientPreferences({async call(_path,request) {
+    writes.push(request);
+    return {...boot, revision:1, value:{...boot.value,...request.fields}};
+  }},assert.fail,boot);
+  assert.equal(prefs.store.getSnapshot().locale,null);
+  assert.equal(writes.length,0);
+  await prefs.saveLocale("en");
+  await prefs.saveLocale("en");
+  assert.deepEqual(writes.map(request => [request.parent,request.fields]),[[undefined,{locale:"en"}]]);
+  assert.equal(prefs.store.getSnapshot().locale,"en");
+});
+
 test("the served profile applies before connecting and its first observation causes no publication", () => {
   let observer;
   const boot = {scope_id:"document", revision:4, value:{web:{submit_key:"enter",busy_submit:"queue"},
@@ -148,7 +166,7 @@ test("profile changes update composer preferences and an old save cannot replace
   const defaults = {submit_key:"enter", busy_submit:"queue"};
   const accepted = (scope_id, revision, web) => ({scope_id, revision, value:{web}});
   prefs.connect();
-  assert.deepEqual(state(), {version:null, web:defaults, appearance:defaultAppearance});
+  assert.deepEqual(state(), {version:null, web:defaults, appearance:defaultAppearance,locale:null});
   subscriptions[0].onItem(accepted("first", 3, defaults));
   const saving = prefs.save("web", "busy_submit", "steer");
   await Promise.resolve();
@@ -166,14 +184,14 @@ test("profile changes update composer preferences and an old save cannot replace
   subscriptions[1].onItem(accepted("second", 0, defaults));
   writes[1].resolve(accepted("first", 6, changed));
   await lateSave;
-  assert.deepEqual(state(), {version:{scope_id:"second",revision:0}, web:defaults, appearance:defaultAppearance});
+  assert.deepEqual(state(), {version:{scope_id:"second",revision:0}, web:defaults, appearance:defaultAppearance,locale:null});
   const lost = prefs.save("web", "submit_key", "mod_enter");
   await Promise.resolve();
   writes[2].reject(new MuxCallError("outcome_unknown", "lost receipt"));
   await lost;
   assert.deepEqual(errors, ["lost receipt"]);
   subscriptions[2].onError(new MuxCallError("domain", "absent", {code:"unknown_namespace"}));
-  assert.deepEqual(state(), {version:null, web:defaults, appearance:defaultAppearance});
+  assert.deepEqual(state(), {version:null, web:defaults, appearance:defaultAppearance,locale:null});
   assert.equal(closed, 3);
   assert.equal(writes.length, 3);
 });

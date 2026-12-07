@@ -1,4 +1,4 @@
-import { t } from "../kernel/i18n.ts";
+import { t, type LocaleCode } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { createStore } from "../kernel/store.ts";
 import { defaultAppearance, fontSizeRoles, type Appearance } from "../kernel/theme.ts";
@@ -6,7 +6,8 @@ import { SETTINGS_API, type SettingsVersionWire } from "./setup-store.ts";
 
 export type ComposerKeys = {submit_key: "enter" | "mod_enter"; busy_submit: "queue" | "steer"};
 export type Delivery = "next_turn" | "steer";
-type Values = {web: ComposerKeys; appearance: Appearance};
+type Sections = {web: ComposerKeys; appearance: Appearance};
+type Values = Sections & {locale?: LocaleCode | null};
 export type ClientPreferenceSnapshot = SettingsVersionWire & {value: Values};
 const defaults: ComposerKeys = {submit_key: "enter", busy_submit: "queue"};
 const namespace = "rsi.client";
@@ -17,7 +18,7 @@ export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: bool
 }
 
 export function clientPreferences(mux: MuxClient, report: (error: string) => void, boot?: ClientPreferenceSnapshot) {
-  const initial = {web: defaults, appearance:defaultAppearance, version:null};
+  const initial = {web: defaults, appearance:defaultAppearance, locale:null, version:null};
   const store = createStore<Values & {version: SettingsVersionWire | null}>(initial);
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
@@ -31,7 +32,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     }
     const previous = store.getSnapshot().version;
     if (previous?.scope_id === snapshot.scope_id && previous.revision >= snapshot.revision) return;
-    store.setState({web, appearance:snapshot.value.appearance ?? defaultAppearance,
+    store.setState({web, appearance:snapshot.value.appearance ?? defaultAppearance, locale:snapshot.value.locale ?? null,
       version: {scope_id: snapshot.scope_id, revision: snapshot.revision}});
   }
   function disconnect() {
@@ -57,26 +58,29 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       onEnd() { disconnect(); report(t("settings.composerEnded")); },
     });
   }
-  function save<S extends keyof Values, K extends keyof Values[S]>(section: S, key: K, value: Values[S][K]) {
-    return edit(section, current => current[key] === value ? undefined : {[key]:value});
+  function save<S extends keyof Sections, K extends keyof Sections[S]>(section: S, key: K, value: Sections[S][K]) {
+    return edit(section, current => current[section][key] === value ? undefined : {[key]:value});
+  }
+  function saveLocale(locale: LocaleCode) {
+    return edit(undefined, current => current.locale === locale ? undefined : {locale});
   }
   function adjustFontSizes(delta: 1 | -1) {
-    return edit("appearance", current => {
+    return edit("appearance", ({appearance}) => {
       let fields: Record<string,number> | undefined;
       for (const {field,min,max} of fontSizeRoles) {
-        const value = Math.max(min, Math.min(max, current[field] + delta));
-        if (value !== current[field]) (fields ??= {})[field] = value;
+        const value = Math.max(min, Math.min(max, appearance[field] + delta));
+        if (value !== appearance[field]) (fields ??= {})[field] = value;
       }
       return fields;
     });
   }
-  function edit<S extends keyof Values>(section: S, changes: (current: Values[S]) => Record<string,unknown> | undefined) {
+  function edit(section: keyof Sections | undefined, changes: (current: Values) => Record<string,unknown> | undefined) {
     const scope = store.getSnapshot().version?.scope_id;
     return lastSave = lastSave.then(async () => {
       const current = store.getSnapshot();
       const {version} = current;
       if (!version || version.scope_id !== scope) return;
-      const fields = changes(current[section]);
+      const fields = changes(current);
       if (!fields) return;
       try {
         const snapshot = await mux.call<ClientPreferenceSnapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
@@ -90,5 +94,5 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     });
   }
   if (boot) adopt(boot);
-  return {store, connect, disconnect, save, adjustFontSizes};
+  return {store, connect, disconnect, save, saveLocale, adjustFontSizes};
 }

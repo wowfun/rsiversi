@@ -5,7 +5,7 @@ import { singleRootSlot } from "./single-root-slot.ts";
 import { slotList } from "./slot-list.ts";
 import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
-import { renderGeneralSettings } from "./general-settings.ts";
+import { localizeGeneralSettings, renderGeneralSettings } from "./general-settings.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
   PROVIDER_OWNER_BY_KIND,
@@ -139,7 +139,7 @@ export function createSettingsDialogController(
   let draft: ProviderEditorDraft | null = null;
   let pendingDelete: {name: string; revision: string} | null = null;
   let localValidationError: string | null = null;
-  let mountedSection: RegisteredSlotContribution | undefined;
+  let mountedSection: RegisteredSlotContribution | "general" | undefined;
   let unmountSection: (() => void) | undefined;
   let unsubscribeSections: (() => void) | undefined;
   let navSections: readonly RegisteredSlotContribution[] | undefined;
@@ -1073,6 +1073,7 @@ export function createSettingsDialogController(
     if (navLocale !== locale) {
       headingText.data = t("settings.title");
       closeText.data = t("settings.close");
+      if (activeTab === "general" && mountedSection === activeTab) localizeGeneralSettings(panelEl);
     }
     if (sections !== navSections || navLocale !== locale) {
       tabsBarEl.replaceChildren();
@@ -1121,7 +1122,7 @@ export function createSettingsDialogController(
       const selected = activeTab;
       const dispose = unmountSection;
       unmountSection = undefined;
-      mountedSection = typeof selected === "string" ? undefined : selected;
+      mountedSection = selected === "models" ? undefined : selected;
       dispose?.();
       if (panelEl !== view?.panelEl || activeTab !== selected) return;
       panelEl.replaceChildren();

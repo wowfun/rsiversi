@@ -1,14 +1,10 @@
 # Document persistence
 
-The browser document stores only lightweight client view preferences (`localStorage`
-for theme and locale, one origin-private file for custom shortcuts), creates zero IndexedDB draft
-journals (`0 B` IndexedDB storage), and never retains API credentials or full
-exported Session transcripts in client state.
-
-The appearance record stores explicit color and font-size overrides. Restoring
-the last default removes the record. Loading preferences and following a system
-color change only update the document. Existing records with explicit sizes
-retain their in-range integer values.
+The [Profile](../../../crates/rsi/client-preferences/README.md) owns language
+and appearance. The workbench reads neither preference from browser storage.
+The document keeps custom shortcuts in one origin-private file. It creates zero
+IndexedDB draft journals and retains no API credentials or full exported Session
+transcripts in client state.
 
 The origin-private file `rsi-shortcuts.json` maps changed command IDs to key
 combinations. An empty string leaves a command unassigned and accessible from

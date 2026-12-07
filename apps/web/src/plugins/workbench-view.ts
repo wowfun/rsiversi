@@ -29,7 +29,7 @@ import {
   truncateDockTabTitle,
   type RightDockTab,
 } from "../kernel/dockkit.ts";
-import { localeStore, sandboxLabels, t, type LocaleCode } from "../kernel/i18n.ts";
+import { deviceLocale, localeStore, sandboxLabels, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution } from "../kernel/slots.ts";
@@ -98,6 +98,8 @@ export function mountWorkbenchApp(
   const doc = root.ownerDocument;
   const boot = doc.documentElement.dataset.rsiPreferences;
   const controller = options?.controller ?? new WorkbenchController(undefined, boot ? JSON.parse(boot) : undefined);
+  const syncLocale = () => setLocale(controller.preferences.store.getSnapshot().locale ?? deviceLocale);
+  syncLocale();
   const slots = options?.slots ?? new SlotRegistry();
   const bridge = options?.bridge ?? new DesktopBridgeClient();
   controller.attachDesktopBridge(bridge);
@@ -1018,7 +1020,10 @@ export function mountWorkbenchApp(
     stopBtn.hidden = !busy;
     updateSendButton();
   };
-  const unsubComposer = controller.preferences.store.subscribe(renderSubmission);
+  const unsubComposer = controller.preferences.store.subscribe(() => {
+    syncLocale();
+    renderSubmission();
+  });
   const renderComposerLabels = () => {
     const state = controller.store.getSnapshot();
     autocompleteBox.setAttribute("aria-label", t("composer.fileSuggestions"));
