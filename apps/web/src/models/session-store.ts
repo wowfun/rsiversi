@@ -200,6 +200,7 @@ type InheritedMessage = {
 export interface ConversationEntry {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
+  timestampMs?: number;
   turnId?: string;
   effectId?: string;
   factSeq?: number;
@@ -475,6 +476,9 @@ function projectConversationFact(
     sawTurnTerminal = true;
   }
 
+  if (entry && entry.role !== "tool" && typeof factWrapper.timestamp_ms === "number") {
+    entry.timestampMs = factWrapper.timestamp_ms;
+  }
   return { sawTurnAccepted, sawTurnTerminal, kind, turnId, messageId, settledEffect, entry };
 }
 

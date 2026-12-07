@@ -638,9 +638,10 @@ window.__E2E__ = {
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
       const touchPage = await touch.newPage();
+      await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
-      await checkAnswerActions(touchPage, locale);
+      await checkAnswerActions(touchPage, locale, true);
       await checkPlugins(touchPage, locale, true);
       await touchPage.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
       const workspace = touchPage.getByRole('combobox', {name:locale === 'en' ? 'Choose workspace' : '选择工作区'});
@@ -2840,6 +2841,7 @@ async function checkUserMessage(page, locale) {
     }));
   }, sample);
   const only = page.locator('[data-entry-id="masked-only"] .rsi-entry-body');
+  assert.equal(await page.locator('[data-entry-id="masked-only"] time').count(), 0);
   assert.equal(await only.evaluate(body => [...body.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).length), 0);
   const reveal = only.getByRole('button');
   await reveal.press('Enter');
@@ -3079,18 +3081,32 @@ async function checkCodeBlockLayout(page) {
   assert(layout.gap >= 12 && layout.clippedLabel && layout.wrappedSource && layout.buttonFits && layout.copied, JSON.stringify(layout));
 }
 
-async function checkAnswerActions(page, locale) {
+async function checkAnswerActions(page, locale, crossMidnight = false) {
   const source = '**Answer** with [a link](https://example.invalid/)';
   await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
   await page.evaluate(source => window.__E2E__.controller.store.setState(state => ({
     ...state, entries: [
-      { id: 'answer-one', role: 'assistant', text: 'Earlier reply', factSeq: 2 },
-      { id: 'question-two', role: 'user', text: 'Follow-up' },
-      { id: 'answer-two', role: 'assistant', text: source, turnId: 'turn-two', factSeq: 5 },
+      { id: 'answer-one', role: 'assistant', text: 'Earlier reply', factSeq: 2,
+        timestampMs: new Date(2020, 1, 3, 9, 4).getTime() },
+      { id: 'question-two', role: 'user', text: 'Follow-up', timestampMs: new Date().setHours(10, 3, 0, 0) },
+      { id: 'answer-two', role: 'assistant', text: source, turnId: 'turn-two', factSeq: 5,
+        timestampMs: new Date().setHours(10, 5, 0, 0) },
     ],
   })), source);
   const old = page.locator('[data-entry-id="answer-one"]');
   const last = page.locator('[data-entry-id="answer-two"]');
+  const userTime = page.locator('[data-entry-id="question-two"] .rsi-entry-actions > time:first-child');
+  const answerTime = last.locator('.rsi-entry-actions > time:last-child');
+  assert.equal(await userTime.textContent(), '10:03');
+  assert.equal(await answerTime.textContent(), '10:05');
+  assert.equal(await old.locator('time').textContent(), locale === 'en' ? '2020-2-3 09:04' : '2020年2月3日 09:04');
+  if (crossMidnight) {
+    await page.clock.fastForward(61000);
+    assert.equal(await answerTime.textContent(), locale === 'en' ? '2026-12-31 10:05' : '2026年12月31日 10:05');
+    const bubble = await page.locator('[data-entry-id="question-two"] .rsi-entry-body').boundingBox();
+    const footer = await userTime.locator('..').boundingBox();
+    assert(bubble.width < footer.width && Math.abs(bubble.x + bubble.width - footer.x - footer.width) <= 1);
+  }
   const opacity = row => row.locator('.rsi-entry-actions').evaluate(node => getComputedStyle(node).opacity);
   await page.mouse.move(0, 0);
   const hover = await page.evaluate(() => matchMedia('(hover: hover)').matches);

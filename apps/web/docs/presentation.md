@@ -24,6 +24,12 @@ auto-opened) on unmount. While plugin generations overlap, the first
 contribution in slot order for each plugin and tab ID supplies both the menu
 label and panel. Releasing that registration reveals the next one.
 
+User messages show their source time before the copy action, below the bubble.
+Settled assistant replies show their time after the message actions. Messages
+without a source time omit the clock. In the device's time zone, today's messages
+show hours and minutes, older dates include the month and day, and dates from
+another year include the year. Open transcripts refresh at local midnight.
+
 While an assistant reply streams in Chat, completed Markdown blocks retain their
 DOM nodes and keyboard focus. A replacement snapshot may revise earlier text.
 Reasoning updates with the same visible text leave the message body untouched.

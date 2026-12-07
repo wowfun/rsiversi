@@ -925,16 +925,19 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-entry-user {
   align-self: flex-end;
   max-width: 80%;
-  padding: 10px 16px;
-  border-radius: 20px;
-  background: var(--rsi-bubble);
-  text-align: end;
 }
 
 .rsi-entry-body { font-size: var(--rsi-font-size); }
 .rsi-entry-user .rsi-entry-body {
   white-space: pre-wrap;
   text-align: start;
+}
+.rsi-transcript:not([aria-labelledby="rsi-tab-trajectory"]) .rsi-entry-user .rsi-entry-body {
+  width: fit-content;
+  margin-inline-start: auto;
+  padding: 10px 16px;
+  border-radius: 20px;
+  background: var(--rsi-bubble);
 }
 
 .rsi-mask-toggle {
@@ -955,6 +958,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   align-items: center;
   gap: 8px;
 }
+.rsi-entry-user > .rsi-entry-actions { justify-content: flex-end; }
+.rsi-entry-actions time { color: var(--rsi-text-muted); font-size: 0.85em; font-variant-numeric: tabular-nums; }
 .rsi-message-action {
   display: inline-grid;
   place-items: center;
@@ -973,7 +978,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-message-action:focus-visible { outline: 2px solid var(--rsi-accent); }
 @media (hover: hover) {
   .rsi-message-action:hover { background: var(--rsi-surface-muted); }
-  .rsi-entry-user:nth-last-child(n + 2 of .rsi-entry-user):not(:hover, :focus-within) > .rsi-copy-message,
+  .rsi-entry-user:nth-last-child(n + 2 of .rsi-entry-user):not(:hover, :focus-within) > .rsi-entry-actions,
   .rsi-entry-assistant:nth-last-child(n + 2 of .rsi-entry-assistant):not(:hover, :focus-within) > .rsi-entry-actions {
     opacity: 0;
   }
@@ -1871,7 +1876,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 @media (forced-colors: active) {
-  .rsi-composer, .rsi-entry-user { outline: 1px solid CanvasText; }
+  .rsi-composer, .rsi-entry-user .rsi-entry-body { outline: 1px solid CanvasText; }
 }
 
 .rsi-preset-roster { display: grid; gap: 12px; padding: 0; margin: 16px 0; list-style: none; }

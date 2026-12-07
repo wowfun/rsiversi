@@ -49,6 +49,7 @@ import { modelOption, selectedModel } from "./model-option.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { openMessageFeedback } from "./message-feedback.ts";
+import { transcriptClocks } from "./message-clock.ts";
 import {
   createSessionSurfacesCoordinator,
   renderHistoricalSurfaceEntry,
@@ -199,6 +200,7 @@ export function mountWorkbenchApp(
   errorBanner.hidden = true;
 
   const transcript = doc.createElement("section");
+  const clocks = transcriptClocks(transcript);
   transcript.id = "rsi-conversation-transcript";
   transcript.className = "rsi-transcript";
   transcript.setAttribute("aria-live", "polite");
@@ -1321,9 +1323,13 @@ export function mountWorkbenchApp(
     article.appendChild(body);
     if (entry.role === "user") {
       renderUserMessage(body, entry.text);
+      const actions = doc.createElement("div");
+      actions.className = "rsi-entry-actions";
+      clocks.append(actions, entry.timestampMs);
       const copy = messageAction("copy", t("message.copy"), () => void bridge.copyText(entry.text));
       copy.classList.add("rsi-copy-message");
-      article.append(copy);
+      actions.append(copy);
+      article.append(actions);
     } else if (entry.role === "tool") {
       const result = doc.createElement("details");
       result.className = "rsi-tool-result";
@@ -1379,6 +1385,7 @@ export function mountWorkbenchApp(
         actions.appendChild(forkBtn);
       }
 
+      clocks.append(actions, entry.timestampMs);
       article.appendChild(actions);
     }
     if (viewMode === "trajectory") addRecordToggle(article, entry, toggle);
@@ -2207,6 +2214,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      clocks.dispose();
       if (preset.menu.matches(":popover-open")) preset.menu.hidePopover();
       suggestions.close();
       settingsDialog.close();
