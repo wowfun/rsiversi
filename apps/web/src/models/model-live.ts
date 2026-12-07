@@ -101,14 +101,7 @@ function readVarint(bytes: Uint8Array, pos: number): { value: number; nextPos: n
 }
 
 export function computeEncodedLengthFromRaw(rawBytes: number): number {
-  if (rawBytes === 0) return 64 + 4096;
-  const fullChunks = Math.floor(rawBytes / RAW_CHUNK_BYTES);
-  const rem = rawBytes % RAW_CHUNK_BYTES;
-  let sum = fullChunks * (Math.ceil(RAW_CHUNK_BYTES / 3) * 4 + 3);
-  if (rem > 0) {
-    sum += Math.ceil(rem / 3) * 4 + 3;
-  }
-  return sum + 64 + 4096;
+  return Math.ceil(rawBytes / 3) * 4 + Math.ceil(rawBytes / RAW_CHUNK_BYTES) * 3 + 64 + 4096;
 }
 
 function applyJsonEvent(blocks: Map<number, DecodedLiveBlock>, ev: Record<string, unknown>): void {
@@ -162,17 +155,18 @@ class PrefixAccumulator {
     return this.#totalRawBytes;
   }
 
-  appendPage(chunk: Uint8Array): void {
-    if (chunk.byteLength === 0) return;
+  appendPage(chunk: Uint8Array, limit = MAXIMUM_MODEL_ATTEMPT_BYTES): number {
     if (chunk.byteLength > RAW_CHUNK_BYTES) {
       throw new Error("Noncanonical prefix page exceeds RAW_CHUNK_BYTES");
     }
     const nextTotal = this.#totalRawBytes + chunk.byteLength;
-    if (computeEncodedLengthFromRaw(nextTotal) - 4096 > STREAM_BYTES) {
+    const encodedBytes = computeEncodedLengthFromRaw(nextTotal);
+    if (encodedBytes > limit) {
       throw new Error("Model attempt prefix capacity exceeded");
     }
-    this.#pendingChunks.push(chunk);
+    if (chunk.byteLength) this.#pendingChunks.push(chunk);
     this.#totalRawBytes = nextTotal;
+    return encodedBytes;
   }
 
   #drainBuffer(): Uint8Array {
@@ -196,7 +190,7 @@ class PrefixAccumulator {
     return out;
   }
 
-  decodeAvailableBlocks(): DecodedLiveBlock[] {
+  decodeAvailableBlocks(): IterableIterator<DecodedLiveBlock> {
     const buf = this.#drainBuffer();
     let pos = 0;
     while (pos < buf.byteLength) {
@@ -239,26 +233,22 @@ class PrefixAccumulator {
       }
       this.#eventCount += 1;
     }
-    return [...this.#blocks.values()].sort((a, b) => a.index - b.index);
+    return this.#blocks.values();
   }
 
-  decodeToExpectedEvents(expectedEvents: number): {
-    eventCount: number;
-    blocks: DecodedLiveBlock[];
-    encodedBytes: number;
-  } {
+  snapshotBlocks(expectedEvents: number): DecodedLiveBlock[] {
     const blocks = this.decodeAvailableBlocks();
     if (this.#eventCount !== expectedEvents) {
       throw new Error(
         `Model prefix event count mismatch: decoded ${this.#eventCount}, expected ${expectedEvents}`,
       );
     }
-    return {
-      eventCount: this.#eventCount,
-      blocks: blocks.map(block => ({ ...block })),
-      encodedBytes: computeEncodedLengthFromRaw(this.#totalRawBytes),
-    };
+    return Array.from(blocks, block => ({...block})).sort(byBlockIndex);
   }
+}
+
+function byBlockIndex(a: DecodedLiveBlock, b: DecodedLiveBlock) {
+  return a.index - b.index;
 }
 
 function appendTranscriptText(message: {text: string; reasoning: string}, blocks: readonly DecodedLiveBlock[]) {
@@ -279,7 +269,7 @@ export function decodeSettledAttempt(attempt: unknown): { text: string; reasonin
       if (chunk.length > 192 * 1024) return message;
       prefix.appendPage(decodeBase64Strict(chunk));
     }
-    appendTranscriptText(message, prefix.decodeAvailableBlocks());
+    appendTranscriptText(message, Array.from(prefix.decodeAvailableBlocks()).sort(byBlockIndex));
   } catch {
     // An unreadable durable prefix has no transcript text.
   }
@@ -328,7 +318,7 @@ export class ModelLiveDecoder {
       page.count <= 0 ||
       page.count > 256 ||
       page.index !== this.#pages ||
-      page.encoded_bytes > MAXIMUM_MODEL_ATTEMPT_BYTES + 4096 ||
+      page.encoded_bytes > MAXIMUM_MODEL_ATTEMPT_BYTES ||
       (page.status.state === "committed" && page.status.fact_seq <= 0)
     ) {
       throw new Error("Invalid ModelLivePage bounds or sequence");
@@ -354,10 +344,6 @@ export class ModelLiveDecoder {
       }
     }
 
-    if (this.#prefix.rawLength + pageData.byteLength > page.encoded_bytes) {
-      throw new Error("Accumulated page data exceeds declared encoded_bytes");
-    }
-
     if (
       this.#header !== null &&
       (!sameIdentity(this.#header, page) ||
@@ -379,7 +365,7 @@ export class ModelLiveDecoder {
       throw new Error("Empty data page is only permitted on single-page snapshots");
     }
 
-    this.#prefix.appendPage(pageData);
+    const encodedBytes = this.#prefix.appendPage(pageData, page.encoded_bytes);
     this.#pages += 1;
     if (this.#pages !== this.#header.count) {
       return null;
@@ -389,10 +375,9 @@ export class ModelLiveDecoder {
     this.#header = null;
     this.#pages = 0;
 
-    const decoded = this.#prefix.decodeToExpectedEvents(completedHeader.events);
-    if (decoded.encodedBytes !== completedHeader.encoded_bytes) {
+    if (encodedBytes !== completedHeader.encoded_bytes) {
       throw new Error(
-        `Encoded byte reservation mismatch: computed ${decoded.encodedBytes}, header ${completedHeader.encoded_bytes}`,
+        `Encoded byte reservation mismatch: computed ${encodedBytes}, header ${completedHeader.encoded_bytes}`,
       );
     }
 
@@ -402,10 +387,10 @@ export class ModelLiveDecoder {
       effect_id: completedHeader.effect_id,
       purpose: completedHeader.purpose,
       revision: completedHeader.revision,
-      eventCount: decoded.eventCount,
-      blocks: decoded.blocks,
+      eventCount: completedHeader.events,
+      blocks: this.#prefix.snapshotBlocks(completedHeader.events),
       rawLength: this.#prefix.rawLength,
-      encodedBytes: decoded.encodedBytes,
+      encodedBytes,
       status: completedHeader.status,
     };
 

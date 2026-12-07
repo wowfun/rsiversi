@@ -441,6 +441,24 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
   decoder.finish();
 });
 
+test("live page admission uses the encoded prefix length and requires the final event count", () => {
+  const raw = new Uint8Array([0, 1, 0, 1, 65]);
+  const [first] = buildModelLivePages({session_id:"s", turn_id:"t", effect_id:"e", revision:1,
+    rawPrefix:raw, eventCount:1, offset:0, status:{state:"streaming"}});
+  const [header, bytes] = first;
+  assert.throws(() => new ModelLiveDecoder().push({...header, count:2, encoded_bytes:header.encoded_bytes-1},bytes), /capacity/);
+  assert.throws(() => new ModelLiveDecoder().push({...header, encoded_bytes:header.encoded_bytes+1},bytes), /reservation mismatch/);
+  assert.throws(() => new ModelLiveDecoder().push({...header, events:undefined},bytes), /event count/);
+  for (const size of [0, 1, 2, 3, RAW_CHUNK_BYTES-1, RAW_CHUNK_BYTES, RAW_CHUNK_BYTES+1]) {
+    let encoded = 64 + 4096;
+    for (let offset=0; offset<size; offset+=RAW_CHUNK_BYTES) {
+      const chunk = Buffer.alloc(Math.min(RAW_CHUNK_BYTES, size-offset));
+      encoded += chunk.toString("base64").length + 3;
+    }
+    assert.equal(computeEncodedLengthFromRaw(size), encoded);
+  }
+});
+
 test("ModelLiveDecoder rejects out-of-order pages, non-monotonic revisions, and truncated multi-page EOF", () => {
   const decoder = new ModelLiveDecoder();
   const events = [
