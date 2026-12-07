@@ -727,27 +727,22 @@ async fn checkpoint_after_a_later_acceptance_cannot_cross_the_claim_acceptance_f
         .await;
 
     for submitted in [&second, &third] {
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if let Some(outcome) = turns
-                    .outcome(&submitted.session_id, &submitted.turn_id)
-                    .await
-                    .unwrap()
-                {
-                    break outcome;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(outcome, TurnOutcome::Completed);
+        assert_eq!(
+            wait_for_outcome(&turns, submitted).await,
+            TurnOutcome::Completed
+        );
     }
     {
         let requests = fixture.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
         let second_request = serde_json::to_string(&requests[0]).unwrap();
         assert!(second_request.contains("second private"));
         assert!(!second_request.contains("third private"));
+        assert!(
+            serde_json::to_string(&requests[1])
+                .unwrap()
+                .contains("third private")
+        );
     }
     drop(execution);
     drop(turns);
