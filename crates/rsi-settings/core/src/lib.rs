@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{
     Result, Settings, SettingsAccess, SettingsAccessContract, SettingsContract,
-    SettingsDescription, SettingsDocument, SettingsError, SettingsLease, SettingsMetadata,
-    SettingsPage, SettingsProvider, SettingsProviderContract, SettingsRegistration, SettingsScope,
+    SettingsDescription, SettingsDocument, SettingsError, SettingsLease, SettingsPage,
+    SettingsProvider, SettingsProviderContract, SettingsRegistration, SettingsScope,
     SettingsScopeId, SettingsSnapshot, SettingsSpec, SettingsVersion, validate_namespace,
     validate_section, validate_settings_page,
 };
@@ -46,9 +46,7 @@ struct ServiceInner {
 
 #[derive(Clone, Debug)]
 struct Reconciliation {
-    defaults: Value,
-    base: Value,
-    validator: Arc<dyn rsi_settings_protocol::SettingsValidator>,
+    spec: Arc<SettingsSpec>,
     version: Option<(u64, u64)>,
 }
 
@@ -114,9 +112,7 @@ async fn reconcile(
     if let Some(raw) = &observed {
         validate_section(raw).map_err(|_| SettingsError::RecoveryRequired(namespace.into()))?;
     }
-    let resolved = resolve(&pending.defaults, &pending.base, observed.as_ref());
-    validate_section(&resolved)
-        .and_then(|_| pending.validator.validate(&resolved))
+    let resolved = resolve(&pending.spec, observed.as_ref())
         .map_err(|_| SettingsError::RecoveryRequired(namespace.into()))?;
     let removed = {
         let mut inner = state
@@ -162,10 +158,7 @@ struct NamespaceState {
     revision: u64,
     changes: Option<tokio::sync::watch::Sender<()>>,
     resolved: Value,
-    defaults: Value,
-    base: Value,
-    metadata: SettingsMetadata,
-    validator: Arc<dyn rsi_settings_protocol::SettingsValidator>,
+    spec: Arc<SettingsSpec>,
     writing: bool,
     retiring: bool,
 }
@@ -265,8 +258,8 @@ impl SettingsAccess for Service {
                 scope_id: entry.scope_id.clone(),
                 revision: entry.revision,
             },
-            defaults: entry.defaults.clone(),
-            metadata: entry.metadata.clone(),
+            defaults: entry.spec.defaults.clone(),
+            metadata: entry.spec.metadata.clone(),
             writable: self.provider.writable(),
         })
     }
@@ -363,7 +356,7 @@ impl SettingsAccess for Service {
 impl Service {
     async fn migrate_section(
         &self,
-        spec: &SettingsSpec,
+        spec: &Arc<SettingsSpec>,
         migration: &dyn rsi_settings_protocol::SettingsMigration,
         mut raw: Option<Value>,
     ) -> Result<(Option<Value>, Value)> {
@@ -372,9 +365,7 @@ impl Service {
             if let Some(value) = &replacement {
                 validate_section(value)?;
             }
-            let resolved = resolve(&spec.defaults, &spec.base, replacement.as_ref());
-            validate_section(&resolved)?;
-            spec.validator.validate(&resolved)?;
+            let resolved = resolve(spec, replacement.as_ref())?;
             if replacement == raw {
                 return Ok((replacement, resolved));
             }
@@ -385,9 +376,7 @@ impl Service {
                 state: Arc::clone(&self.state),
                 namespace: spec.namespace.clone(),
                 recovery: Reconciliation {
-                    defaults: spec.defaults.clone(),
-                    base: spec.base.clone(),
-                    validator: Arc::clone(&spec.validator),
+                    spec: Arc::clone(spec),
                     version: None,
                 },
                 armed: true,
@@ -451,6 +440,7 @@ impl Settings for Service {
     ) -> Result<SettingsRegistration> {
         validate_spec(&spec)?;
         let service = self.clone();
+        let spec = Arc::new(spec);
         tokio::spawn(async move {
             let _write = service.state.write_lock.clone().lock_owned().await;
             reconcile(&service.state, service.provider.as_ref(), &spec.namespace).await?;
@@ -463,7 +453,7 @@ impl Settings for Service {
                 if state.namespaces.contains_key(&spec.namespace)
                     || !state.migrations.insert(spec.namespace.clone())
                 {
-                    return Err(SettingsError::DuplicateNamespace(spec.namespace));
+                    return Err(SettingsError::DuplicateNamespace(spec.namespace.clone()));
                 }
                 state.raw.get(&spec.namespace).cloned()
             };
@@ -505,12 +495,7 @@ impl Settings for Service {
         check_namespace_vacant(&state, &spec.namespace)?;
         let raw = state.raw.get(&spec.namespace).cloned();
         drop(state);
-        if let Some(raw) = &raw {
-            validate_section(raw)?;
-        }
-        let resolved = resolve(&spec.defaults, &spec.base, raw.as_ref());
-        validate_section(&resolved)?;
-        spec.validator.validate(&resolved)?;
+        let resolved = resolve(&spec, raw.as_ref())?;
         let state = self
             .state
             .inner
@@ -520,7 +505,7 @@ impl Settings for Service {
         if state.raw.get(&spec.namespace) != raw.as_ref() {
             return Err(SettingsError::StaleRegistration(spec.namespace));
         }
-        self.publish_registration(spec, resolved, state)
+        self.publish_registration(Arc::new(spec), resolved, state)
     }
 }
 
@@ -549,7 +534,7 @@ fn validate_spec(spec: &SettingsSpec) -> Result<()> {
 impl Service {
     fn publish_registration(
         &self,
-        spec: SettingsSpec,
+        spec: Arc<SettingsSpec>,
         resolved: Value,
         mut state: std::sync::MutexGuard<'_, ServiceInner>,
     ) -> Result<SettingsRegistration> {
@@ -563,24 +548,21 @@ impl Service {
             SettingsError::Io(format!("settings registration entropy: {error}"))
         })?;
         let scope_id = SettingsScopeId::parse(hex::encode(entropy))?;
+        let namespace = spec.namespace.clone();
         state.namespaces.insert(
-            spec.namespace.clone(),
+            namespace.clone(),
             NamespaceState {
                 registration,
                 scope_id,
                 revision: 0,
                 changes: None,
                 resolved,
-                defaults: spec.defaults,
-                base: spec.base,
-                metadata: spec.metadata,
-                validator: spec.validator,
+                spec,
                 writing: false,
                 retiring: false,
             },
         );
         drop(state);
-        let namespace = spec.namespace;
         let weak = Arc::downgrade(&self.state);
         let scope: Arc<dyn SettingsScope> = Arc::new(Scope {
             namespace: namespace.clone(),
@@ -745,7 +727,7 @@ impl Scope {
             .upgrade()
             .ok_or_else(|| SettingsError::StaleRegistration(self.namespace.clone()))?;
         let write_guard = Arc::clone(&state.write_lock).lock_owned().await;
-        let (raw, defaults, base, validator) = {
+        let (raw, spec) = {
             let inner = state
                 .inner
                 .lock()
@@ -763,15 +745,11 @@ impl Scope {
                 .ok_or_else(|| SettingsError::InvalidInput("settings revision exhausted".into()))?;
             (
                 inner.raw.get(&self.namespace).cloned(),
-                entry.defaults.clone(),
-                entry.base.clone(),
-                Arc::clone(&entry.validator),
+                Arc::clone(&entry.spec),
             )
         };
         let replacement = edit(raw.as_ref())?;
-        let resolved = resolve(&defaults, &base, replacement.as_ref());
-        validate_section(&resolved)?;
-        validator.validate(&resolved)?;
+        let resolved = resolve(&spec, replacement.as_ref())?;
         {
             let mut inner = state
                 .inner
@@ -787,9 +765,7 @@ impl Scope {
             state: Arc::clone(&state),
             namespace: namespace.clone(),
             recovery: Reconciliation {
-                defaults,
-                base,
-                validator,
+                spec,
                 version: Some((registration, expected_revision + 1)),
             },
             armed: false,
@@ -868,13 +844,15 @@ fn active_entry_mut<'a>(
         .ok_or_else(|| SettingsError::StaleRegistration(namespace.to_owned()))
 }
 
-fn resolve(defaults: &Value, base: &Value, user: Option<&Value>) -> Value {
-    let mut value = defaults.clone();
-    merge(&mut value, base);
+fn resolve(spec: &SettingsSpec, user: Option<&Value>) -> Result<Value> {
+    let mut value = spec.defaults.clone();
+    merge(&mut value, &spec.base);
     if let Some(user) = user {
         merge(&mut value, user);
     }
-    value
+    validate_section(&value)?;
+    spec.validator.validate(&value)?;
+    Ok(value)
 }
 
 fn merge(target: &mut Value, overlay: &Value) {

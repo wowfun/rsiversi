@@ -1,4 +1,5 @@
 use super::*;
+use rsi_settings_protocol::SettingsMetadata;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Debug)]
 struct Provider;

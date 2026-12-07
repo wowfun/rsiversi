@@ -1,4 +1,5 @@
 use super::*;
+use rsi_settings_protocol::SettingsMetadata;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -83,7 +84,10 @@ async fn uncertain_publication_reconciles_visible_state_without_certifying_the_w
     for publish in [false, true] {
         let (service, provider) = service();
         provider.publish.store(publish, Ordering::SeqCst);
-        let target = service.register(spec("target")).unwrap();
+        let mut declaration = spec("target");
+        declaration.defaults["theme"] = json!({"font":14, "mode":"system"});
+        declaration.base = json!({"theme":{"font":18}});
+        let target = service.register(declaration).unwrap();
         let sibling = service.register(spec("sibling")).unwrap();
         assert!(matches!(
             target.scope.replace(0, json!({"value":1})).await,
@@ -92,6 +96,7 @@ async fn uncertain_publication_reconciles_visible_state_without_certifying_the_w
         let current = target.scope.get().unwrap();
         assert_eq!(current.revision, 1);
         assert_eq!(current.value["value"], usize::from(publish));
+        assert_eq!(current.value["theme"], json!({"font":18, "mode":"system"}));
         assert_eq!(sibling.scope.get().unwrap().revision, 0);
         assert!(matches!(
             target.scope.replace(0, json!({"value":2})).await,

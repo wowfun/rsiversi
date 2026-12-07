@@ -7,7 +7,9 @@ order while arrays and scalar values replace as complete values.
 For field assignments, the section byte limit applies to the resolved value.
 It includes every user-supplied key and value plus any inherited properties.
 Registration runs the namespace validator once per proposed value, outside the
-registry mutex. Ordinary registration then rechecks namespace availability
+registry mutex. Writes and recovered publications use the immutable declaration
+of the registration that admitted them. Raw sections in the registry have
+already passed the section limit. Ordinary registration rechecks namespace availability
 and its raw snapshot. Migration holds a namespace reservation through publication. A raw
 value changed by a concurrent namespace generation returns `StaleRegistration`.
 Revision exhaustion is rejected before durable write admission.
