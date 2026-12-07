@@ -519,6 +519,9 @@ Returning to the conversation preserves
 its draft and open inspector. The sidebar Settings action and keyboard shortcut
 open General with the device language and shortcuts and the Profile's shared
 appearance. All connected windows adopt an accepted theme or typography edit.
+The served workbench uses the Profile color scheme before first paint and its
+font choices before mounting. Subsequent changes arrive on the same preference
+observation as composer settings.
 An unedited font field follows the Profile even while focused. A draft
 font value stays editable until committed. Devices with read access can
 inspect the shared values.

@@ -7590,6 +7590,7 @@ dependencies = [
  "rsi-sandbox",
  "rsi-sandbox-local",
  "rsi-service-host",
+ "rsi-settings-protocol",
  "rsi-tools",
  "rsi-web-assets",
  "rsi-web-assets-api",

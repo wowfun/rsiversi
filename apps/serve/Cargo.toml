@@ -32,6 +32,7 @@ hex.workspace = true
 http.workspace = true
 rsi-application = { path = "../../crates/rsi/application" }
 rsi-api-http = { path = "../../crates/rsi-api/http" }
+rsi-settings-protocol = { path = "../../crates/rsi-settings/protocol" }
 rsi-api-protocol = { path = "../../crates/rsi-api/protocol" }
 rsi-credentials-protocol = { path = "../../crates/rsi-credentials/protocol" }
 rsi-meta = { path = "../../crates/rsi-meta/core" }

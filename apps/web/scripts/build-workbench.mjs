@@ -112,8 +112,8 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
   const indexHtml = [
     "<!doctype html>",
     releaseVersion
-      ? `<html lang="en" data-rsi-version="${releaseVersion.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}">`
-      : '<html lang="en">',
+      ? `<html data-rsi-preferences lang="en" data-rsi-version="${releaseVersion.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}">`
+      : '<html data-rsi-preferences lang="en">',
     "<head>",
     '  <meta charset="utf-8">',
     '  <meta name="viewport" content="width=device-width, initial-scale=1">',

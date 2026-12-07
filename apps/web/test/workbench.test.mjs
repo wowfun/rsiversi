@@ -83,6 +83,22 @@ test("rapid composer preference edits use the preceding accepted revision", asyn
   assert.deepEqual(prefs.store.getSnapshot().web, {submit_key:"mod_enter",busy_submit:"steer"});
 });
 
+test("the served profile applies before connecting and its first observation causes no publication", () => {
+  let observer;
+  const boot = {scope_id:"document", revision:4, value:{web:{submit_key:"enter",busy_submit:"queue"},
+    appearance:{...defaultAppearance,theme:"dark",content_font_size:20}}};
+  const prefs = clientPreferences({subscribe(_path,_request,handlers) { observer=handlers; return () => {}; }},assert.fail,boot);
+  let published = 0;
+  prefs.store.subscribe(() => published++);
+  assert.equal(prefs.store.getSnapshot().appearance.content_font_size,20);
+  prefs.connect();
+  observer.onItem(boot);
+  assert.equal(published,0);
+  observer.onItem({...boot,revision:5,value:{...boot.value,appearance:defaultAppearance}});
+  assert.equal(published,1);
+  assert.equal(prefs.store.getSnapshot().appearance.theme,"system");
+});
+
 test("profile changes update composer preferences and an old save cannot replace a newer registration", async () => {
   const subscriptions = [];
   const writes = [];

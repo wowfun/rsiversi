@@ -24,6 +24,12 @@ solely in the Credentials owner. When zero external plugin bundles are enabled i
 the managed [`HostProfileDocument`](../../crates/rsi/plugin-host/README.md),
 Serve runs with zero `node` child processes.
 
+The generated workbench index requests the accepted `rsi.client` snapshot in
+its HTML start tag. Serve reads the public Settings projection for that
+document. The color scheme applies during parsing, and the client adopts the
+same snapshot before mounting. An unavailable Settings owner leaves the
+system appearance in place.
+
 A Service Profile can optionally select an explicit custom HTTP document process
 with `rsi.web.application`. Its configuration names a `source` (the same Web
 asset selection as the browser), a private `profile` name, optional `routes`,

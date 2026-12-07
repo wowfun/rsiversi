@@ -96,7 +96,8 @@ export function mountWorkbenchApp(
   },
 ): MountedWorkbench {
   const doc = root.ownerDocument;
-  const controller = options?.controller ?? new WorkbenchController();
+  const boot = doc.documentElement.dataset.rsiPreferences;
+  const controller = options?.controller ?? new WorkbenchController(undefined, boot ? JSON.parse(boot) : undefined);
   const slots = options?.slots ?? new SlotRegistry();
   const bridge = options?.bridge ?? new DesktopBridgeClient();
   controller.attachDesktopBridge(bridge);

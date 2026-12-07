@@ -5,13 +5,14 @@ use http::{HeaderMap, Method, Response, StatusCode};
 use rsi_api_http::{
     ApplicationBody, ApplicationHandler, ApplicationRequestBody, ApplicationRequestContext,
     ApplicationRoutes, ApplicationUpstream, ApplicationWebSocket, application_body_empty,
-    http_asset_response,
+    application_body_stream, http_asset_response,
 };
 use rsi_api_protocol::{ApiError, Result};
 use rsi_host::HostPaths;
 use rsi_meta::Context;
 use rsi_packages::{PackageLease, PackageStore};
 use rsi_plugin_host::{PluginHttpIngressContract, PluginWebModulesContract};
+use rsi_settings_protocol::{SettingsAccessContract, SettingsSnapshot};
 use rsi_web_assets::{AssetError, EnabledWebModuleSpec, WebModuleGraph, WorkbenchSource};
 use std::{
     fs,
@@ -22,6 +23,53 @@ use std::{
     },
 };
 use tokio_util::sync::CancellationToken;
+
+// The generated native index opts into the authenticated Profile snapshot.
+const PREFERENCES_TAG: &str = "<!doctype html>\n<html data-rsi-preferences";
+
+fn preferences_tag(snapshot: &SettingsSnapshot) -> String {
+    let json = serde_json::to_string(snapshot).expect("Settings snapshots contain JSON values");
+    let mut tag = String::with_capacity(PREFERENCES_TAG.len() + json.len() + 24);
+    tag.push_str(PREFERENCES_TAG);
+    tag.push_str("='");
+    let mut start = 0;
+    for (index, special) in json.match_indices(['&', '\'', '<']) {
+        tag.push_str(&json[start..index]);
+        tag.push_str(match special {
+            "&" => "&amp;",
+            "'" => "&#39;",
+            _ => "&lt;",
+        });
+        start = index + 1;
+    }
+    tag.push_str(&json[start..]);
+    tag.push('\'');
+    match snapshot.value["appearance"]["theme"].as_str() {
+        Some("light") => tag.push_str(" data-theme=\"light\""),
+        Some("dark") => tag.push_str(" data-theme=\"dark\""),
+        _ => {}
+    }
+    tag
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn profile_boot_escapes_font_text_and_selects_the_accepted_palette() {
+        let mut snapshot = SettingsSnapshot {
+            scope_id: rsi_settings_protocol::SettingsScopeId::parse("a".repeat(32)).unwrap(),
+            revision: 3,
+            value: serde_json::json!({"appearance":{"theme":"dark","text_font_family":"O'Brien & Sons <Mono>"}}),
+        };
+        let tag = preferences_tag(&snapshot);
+        assert!(tag.contains("O&#39;Brien &amp; Sons &lt;Mono>"));
+        assert!(tag.ends_with(" data-theme=\"dark\""));
+        snapshot.value["appearance"]["theme"] = "system".into();
+        assert!(!preferences_tag(&snapshot).contains(" data-theme="));
+    }
+}
 
 #[derive(Clone, Debug)]
 enum RetainedWorkbenchInput {
@@ -437,12 +485,46 @@ impl ApplicationHandler for WorkbenchDocumentHandler {
         }
 
         let origin = resolve_document_origin(&context, &parts.headers);
-        let asset = if path == "/document/" || path == "/document/index.html" {
+        let index = path == "/document/" || path == "/document/index.html";
+        let asset = if index {
             Some(self.graph.document_html()?)
         } else {
             self.graph.get_asset(path)?
         };
+        let personalized = asset.as_ref().filter(|asset| {
+            index
+                && asset
+                    .bytes
+                    .as_bytes()
+                    .strip_prefix(PREFERENCES_TAG.as_bytes())
+                    .is_some_and(|rest| rest.starts_with(b" "))
+        });
+        let suffix = personalized.map(|asset| {
+            asset
+                .bytes
+                .clone()
+                .into_bytes()
+                .slice(PREFERENCES_TAG.len()..)
+        });
         let mut resp = http_asset_response(asset, &parts.headers, &origin)?;
+        if let Some(suffix) = suffix
+            && let Some(settings) = self.context.lookup_local::<SettingsAccessContract>()
+            && let Ok(snapshot) = settings.read("rsi.client").await
+        {
+            let tag = bytes::Bytes::from(preferences_tag(&snapshot));
+            resp.headers_mut().insert(
+                http::header::CACHE_CONTROL,
+                http::HeaderValue::from_static("private, no-cache"),
+            );
+            resp.headers_mut().insert(
+                http::header::CONTENT_LENGTH,
+                (tag.len() + suffix.len()).into(),
+            );
+            if parts.method != Method::HEAD {
+                *resp.body_mut() =
+                    application_body_stream(futures_util::stream::iter([Ok(tag), Ok(suffix)]));
+            }
+        }
         if parts.method == Method::HEAD {
             *resp.body_mut() = application_body_empty();
         }

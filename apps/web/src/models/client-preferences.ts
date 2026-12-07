@@ -7,7 +7,7 @@ import { SETTINGS_API, type SettingsVersionWire } from "./setup-store.ts";
 export type ComposerKeys = {submit_key: "enter" | "mod_enter"; busy_submit: "queue" | "steer"};
 export type Delivery = "next_turn" | "steer";
 type Values = {web: ComposerKeys; appearance: Appearance};
-type Snapshot = SettingsVersionWire & {value: Values};
+export type ClientPreferenceSnapshot = SettingsVersionWire & {value: Values};
 const defaults: ComposerKeys = {submit_key: "enter", busy_submit: "queue"};
 const namespace = "rsi.client";
 
@@ -16,12 +16,12 @@ export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: bool
   return (web.busy_submit === "steer") !== alternate ? "steer" : "next_turn";
 }
 
-export function clientPreferences(mux: MuxClient, report: (error: string) => void) {
+export function clientPreferences(mux: MuxClient, report: (error: string) => void, boot?: ClientPreferenceSnapshot) {
   const initial = {web: defaults, appearance:defaultAppearance, version:null};
   const store = createStore<Values & {version: SettingsVersionWire | null}>(initial);
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
-  function adopt(snapshot: Snapshot) {
+  function adopt(snapshot: ClientPreferenceSnapshot) {
     const web = snapshot?.value?.web;
     if (typeof snapshot?.scope_id !== "string" || !Number.isSafeInteger(snapshot.revision) ||
         (web?.submit_key !== "enter" && web?.submit_key !== "mod_enter") ||
@@ -40,8 +40,8 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     store.setState(state => state.version ? {...state, version:null} : state);
   }
   function connect() {
-    disconnect();
-    stop = mux.subscribe<Snapshot>(`/api/v2/${SETTINGS_API}/settings/observe/1/stream`, {namespace}, {
+    if (stop) disconnect();
+    stop = mux.subscribe<ClientPreferenceSnapshot>(`/api/v2/${SETTINGS_API}/settings/observe/1/stream`, {namespace}, {
       onItem: adopt,
       onError(error) {
         const code = error.kind === "domain" && (error.detail as {code?: string} | null)?.code;
@@ -66,7 +66,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     const {version} = current;
     if (!version || version.scope_id !== scope || current[section][key] === value) return;
     try {
-      const snapshot = await mux.call<Snapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
+      const snapshot = await mux.call<ClientPreferenceSnapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
         namespace, expected:version, parent:section, fields:{[key]:value},
       });
       if (store.getSnapshot().version?.scope_id === version.scope_id && snapshot.scope_id === version.scope_id) adopt(snapshot);
@@ -75,5 +75,6 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       if (error instanceof MuxCallError && error.kind === "outcome_unknown" && mux.connected) connect();
     }
   }
+  if (boot) adopt(boot);
   return {store, connect, disconnect, save};
 }
