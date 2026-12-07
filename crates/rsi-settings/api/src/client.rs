@@ -164,6 +164,7 @@ impl SettingsAccess for SettingsClient {
         &self,
         namespace: &str,
         expected: &SettingsVersion,
+        parent: Option<&str>,
         fields: serde_json::Map<String, Value>,
     ) -> Result<SettingsSnapshot> {
         validate_namespace(namespace)?;
@@ -175,6 +176,7 @@ impl SettingsAccess for SettingsClient {
             &SetFields {
                 namespace: namespace.into(),
                 expected: expected.clone(),
+                parent: parent.map(str::to_owned),
                 fields,
             },
         )

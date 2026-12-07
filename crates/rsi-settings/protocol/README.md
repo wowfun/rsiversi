@@ -18,10 +18,11 @@ current revision. A waiter observes a newer commit, a required recovery, or
 registration retirement. Repeated changes may coalesce before the consumer
 reads the resolved value.
 
-A field assignment writes the named top-level properties to the current raw user
-object in one revision. Omitted properties keep their existing layer. A supplied
-object replaces that whole property and JSON null is a value. An absent section
-starts empty. Assigning fields to a scalar or array section fails validation.
+A field assignment updates the current raw user section or one named object
+within it in one revision. The optional `parent` is a literal property name.
+An absent target starts empty. Each supplied field replaces that whole
+property, including an explicit JSON null. Omitted fields retain their layer.
+An existing non-object target rejects the assignment.
 
 The package contains no files, environment access, plugin lifecycle, or global
 registry.

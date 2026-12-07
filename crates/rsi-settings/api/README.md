@@ -17,6 +17,8 @@ subscription carries one snapshot per item. All finite operations use the Data l
 
 All three writes carry both registration identity and revision. Successful
 responses must retain that identity and advance the revision exactly once.
+The `settings/set_fields/2` request can name the parent object of its fields.
+The application mutation policy receives the same parent and field assignments.
 Retired scope identities and stale revisions remain distinct domain failures.
 Malformed mutation responses and uncertain native publication/commit-task failures preserve unknown
 outcomes; clients never replay writes. Connection failures retain their API

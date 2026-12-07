@@ -668,7 +668,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
           value: { default_model: null, default_reasoning_effort: null },
         };
       }
-      if (path.includes("settings/set_fields/1")) {
+      if (path.includes("settings/set_fields/2")) {
         return {
           scope_id: "a".repeat(32),
           revision: 8,
@@ -752,7 +752,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
     "settings.models.routeSaved", {deployment: "deepseek"},
   ]);
   assert.equal(provPending, controller.setup.store.getSnapshot().providersSnapshot);
-  assert.equal(calls.filter(c => c.path.includes("settings/set_fields/1")).length, 0);
+  assert.equal(calls.filter(c => c.path.includes("settings/set_fields/2")).length, 0);
   const committedDefinition = provPending.deployments[0];
   assert.equal(await controller.setup.saveProviderDeployment(committedDefinition, "4", null), null);
   assert.equal(calls.filter(c => c.path.includes("providers/replace/1")).length, 1);
@@ -783,7 +783,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
     reasoning_effort: "high",
   });
   assert.equal(
-    calls.filter(c => c.path.includes("settings/set_fields/1")).length,
+    calls.filter(c => c.path.includes("settings/set_fields/2")).length,
     0,
     "session-scoped selectSessionModel must not overwrite global rsi.agent defaults",
   );

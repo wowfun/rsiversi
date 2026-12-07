@@ -66,8 +66,8 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     const {version} = current;
     if (!version || version.scope_id !== scope || current[section][key] === value) return;
     try {
-      const snapshot = await mux.call<Snapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/1/mutation`, {
-        namespace, expected:version, fields:{[section]:{...current[section], [key]:value}},
+      const snapshot = await mux.call<Snapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
+        namespace, expected:version, parent:section, fields:{[key]:value},
       });
       if (store.getSnapshot().version?.scope_id === version.scope_id && snapshot.scope_id === version.scope_id) adopt(snapshot);
     } catch (error) {

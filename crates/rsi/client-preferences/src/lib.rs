@@ -54,10 +54,10 @@ fn migrate(raw: Option<&Value>) -> rsi_settings_protocol::Result<Option<Value>> 
         return Ok(None);
     };
     let mut value = raw.clone();
-    if let Some(web) = value.get_mut("web").and_then(Value::as_object_mut) {
-        if let Some(old) = web.remove("enter_submit")
-            && !old.is_boolean()
-        {
+    if let Some(web) = value.get_mut("web").and_then(Value::as_object_mut)
+        && let Some(old) = web.remove("enter_submit")
+    {
+        if !old.is_boolean() {
             return Err(SettingsError::InvalidInput(
                 "Legacy enter_submit must be a boolean".into(),
             ));

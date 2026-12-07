@@ -4,7 +4,7 @@ import { createStore } from "../kernel/store.ts";
 
 export const CONFIG_API = "rsi-configuration-api/7";
 export const MODELS_API = "rsi-ai-models-api/3";
-export const SETTINGS_API = "rsi-settings-api/5";
+export const SETTINGS_API = "rsi-settings-api/6";
 
 export interface AgentPresetRow {
   id: string;
@@ -838,7 +838,7 @@ export class SetupController {
         scope_id: string;
         revision: number;
         value: Record<string, unknown>;
-      }>(`/api/v2/${SETTINGS_API}/settings/set_fields/1/mutation`, {
+      }>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
         namespace: "rsi.agent",
         expected,
         fields: {

@@ -255,11 +255,12 @@ pub trait SettingsAccess: fmt::Debug + Send + Sync + 'static {
         expected: &SettingsVersion,
         value: Value,
     ) -> Result<SettingsSnapshot>;
-    /// Assigns top-level fields in the raw user section under the same registration and revision CAS.
+    /// Assigns fields in the section or in a named parent object in the raw user section under the same registration and revision CAS.
     async fn set_fields(
         &self,
         namespace: &str,
         expected: &SettingsVersion,
+        parent: Option<&str>,
         fields: serde_json::Map<String, Value>,
     ) -> Result<SettingsSnapshot>;
     /// Clears that namespace under registration and revision CAS.

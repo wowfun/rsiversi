@@ -119,6 +119,7 @@ impl SettingsAccess for DefaultSettings {
         &self,
         namespace: &str,
         expected: &SettingsVersion,
+        _: Option<&str>,
         fields: serde_json::Map<String, Value>,
     ) -> rsi_settings_protocol::Result<SettingsSnapshot> {
         assert_eq!(namespace, "rsi.agent");
@@ -350,6 +351,7 @@ impl SettingsAccess for NoSettings {
         &self,
         _: &str,
         _: &SettingsVersion,
+        _: Option<&str>,
         _: serde_json::Map<String, Value>,
     ) -> rsi_settings_protocol::Result<SettingsSnapshot> {
         unreachable!()

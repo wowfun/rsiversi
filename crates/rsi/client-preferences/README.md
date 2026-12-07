@@ -13,7 +13,8 @@ window. Existing browser-local choices do not overwrite the Profile. The standar
 Host registers `rsi.client.preferences`; persistence uses Settings version CAS.
 Missing registration uses defaults; malformed values and read failures remain
 errors. TUI input behavior is fixed by its [owner](../../../apps/terminal/README.md).
-Composer saves from one workbench run in edit order. Each uses the latest accepted
+Workbench edits persist only the changed fields in their owning object. Other
+values continue to inherit the Profile defaults. Saves run in edit order and use the latest accepted
 snapshot of the registration where the user made the edit. Connected workbenches
 observe the registered namespace, release the subscription on disconnect and
 preserve their last valid preferences with a visible diagnostic on failure. Presentation-only
@@ -23,7 +24,7 @@ during composition. Questions and forms retain their own input semantics.
 
 Registration migrates the raw legacy section through the Settings owner. Either
 legacy boolean becomes the new defaults, retaining appearance and unrelated
-valid fields. Already migrated fields remain unchanged on later registration.
+valid fields. Registration preserves inherited fields in current sparse settings.
 Malformed legacy values fail; read-only legacy stores require writable migration.
 New API writes reject `enter_submit`. Migration never exposes raw provider access
 to the GUI.

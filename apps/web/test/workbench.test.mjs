@@ -60,13 +60,15 @@ test("rapid composer preference edits use the preceding accepted revision", asyn
   let observer;
   const writes = [];
   const first = Promise.withResolvers();
+  let web = {submit_key:"enter",busy_submit:"queue"};
   const prefs = clientPreferences({
     connected:true,
     subscribe(_path, _request, handlers) { observer = handlers; return () => {}; },
     async call(_path, request) {
       writes.push(request);
       if (writes.length === 1) await first.promise;
-      return {scope_id:"ui",revision:request.expected.revision + 1,value:request.fields};
+      web = {...web,...request.fields};
+      return {scope_id:"ui",revision:request.expected.revision + 1,value:{web}};
     },
   }, assert.fail);
   prefs.connect();
@@ -75,8 +77,8 @@ test("rapid composer preference edits use the preceding accepted revision", asyn
   const delivery = prefs.save("web", "busy_submit", "steer");
   first.resolve();
   await Promise.all([keys, delivery]);
-  assert.deepEqual(writes.map(w => [w.expected.revision, w.fields.web]), [
-    [1,{submit_key:"mod_enter",busy_submit:"queue"}], [2,{submit_key:"mod_enter",busy_submit:"steer"}],
+  assert.deepEqual(writes.map(w => [w.expected.revision, w.parent, w.fields]), [
+    [1,"web",{submit_key:"mod_enter"}], [2,"web",{busy_submit:"steer"}],
   ]);
   assert.deepEqual(prefs.store.getSnapshot().web, {submit_key:"mod_enter",busy_submit:"steer"});
 });
@@ -95,7 +97,7 @@ test("profile changes update composer preferences and an old save cannot replace
       return () => closed++;
     },
     async call(path, request) {
-      assert.match(path, /settings\/set_fields\/1\/mutation$/);
+      assert.match(path, /settings\/set_fields\/2\/mutation$/);
       const {promise, resolve, reject} = Promise.withResolvers();
       writes.push({request, resolve, reject});
       return promise;
@@ -111,7 +113,7 @@ test("profile changes update composer preferences and an old save cannot replace
   const saving = prefs.save("web", "busy_submit", "steer");
   await Promise.resolve();
   const changed = {...defaults, busy_submit:"steer"};
-  assert.deepEqual(writes[0].request, {namespace:"rsi.client", expected:{scope_id:"first", revision:3}, fields:{web:changed}});
+  assert.deepEqual(writes[0].request, {namespace:"rsi.client", expected:{scope_id:"first", revision:3}, parent:"web", fields:{busy_submit:"steer"}});
   const peer = {...changed, submit_key:"mod_enter"};
   subscriptions[0].onItem(accepted("first", 5, peer));
   writes[0].resolve(accepted("first", 4, changed));
@@ -145,7 +147,7 @@ test("the registered Profile supplies appearance and serializes typography and c
     connected:true, subscribe(_path, _request, handlers) { observer = handlers; return () => {}; },
     async call(_path, request) {
       writes.push(request);
-      value = {...value,...request.fields};
+      value = {...value,[request.parent]:{...value[request.parent],...request.fields}};
       return {scope_id:"s",revision:writes.length,value};
     },
   }, assert.fail);

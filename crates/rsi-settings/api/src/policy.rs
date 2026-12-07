@@ -13,8 +13,13 @@ impl<T: fmt::Debug + Send + Sync + 'static> SettingsMutationLease for T {}
 pub enum SettingsMutation<'a> {
     /// Replace the complete raw section.
     Replace(&'a Value),
-    /// Assign only these top-level fields.
-    SetFields(&'a serde_json::Map<String, Value>),
+    /// Assign these fields to the section or its named parent object.
+    SetFields {
+        /// Literal property of the section, or the section itself when absent.
+        parent: Option<&'a str>,
+        /// Complete replacement values for the named fields.
+        fields: &'a serde_json::Map<String, Value>,
+    },
     /// Remove the complete raw section.
     Clear,
 }

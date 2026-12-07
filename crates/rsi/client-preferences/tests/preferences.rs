@@ -194,3 +194,17 @@ async fn legacy_keys_migrate_once_preserving_appearance_and_new_preferences() {
     assert_eq!(value.appearance.theme, rsi_client_preferences::Theme::Light);
     assert!(runtime.shutdown().await.is_clean());
 }
+
+#[tokio::test]
+async fn registering_current_preferences_keeps_inherited_fields_out_of_storage() {
+    let sparse = json!({"web":{"busy_submit":"steer"},"appearance":{"theme":"dark"}});
+    let runtime = setup(json!({"rsi.client":sparse})).await;
+    let owner = runtime.root().apply(factory(), Value::Null).await.unwrap();
+    assert_eq!(owner.snapshot().state, FiberState::Active);
+    let provider = runtime
+        .root()
+        .lookup_local::<rsi_settings_protocol::SettingsProviderContract>()
+        .unwrap();
+    assert_eq!(provider.load().await.unwrap()[NAMESPACE], sparse);
+    assert!(runtime.shutdown().await.is_clean());
+}

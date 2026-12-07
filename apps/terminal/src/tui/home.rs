@@ -759,6 +759,7 @@ mod tests {
             &self,
             _: &str,
             _: &SettingsVersion,
+            _: Option<&str>,
             _: serde_json::Map<String, serde_json::Value>,
         ) -> rsi_settings_protocol::Result<SettingsSnapshot> {
             unreachable!()

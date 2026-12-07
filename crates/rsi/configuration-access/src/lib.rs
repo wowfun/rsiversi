@@ -385,8 +385,10 @@ impl SettingsMutationPolicy for ConfigurationAccess {
             match namespace {
                 "rsi.agent" | "rsi.client" | "rsi.mcp" | "rsi.retrieval" => {}
                 "rsi.agent-presets" => match mutation {
-                    SettingsMutation::SetFields(fields)
-                        if fields.keys().all(|key| key == "default") => {}
+                    SettingsMutation::SetFields {
+                        parent: None,
+                        fields,
+                    } if fields.keys().all(|key| key == "default") => {}
                     SettingsMutation::Replace(value) => {
                         let fields = value.as_object().ok_or(ApiError::Unauthorized)?;
                         if fields.keys().any(|key| key != "default" && key != "roots") {

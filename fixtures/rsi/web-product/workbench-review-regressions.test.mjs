@@ -393,9 +393,10 @@ const mockMux = {
         },
       };
     }
-    if (path.includes("settings/set_fields/1")) {
+    if (path.includes("settings/set_fields/2")) {
       if (req.namespace === "rsi.client") {
-        composerSettings = {...composerSettings, revision:composerSettings.revision + 1, value:{...composerSettings.value,...req.fields}};
+        const value = composerSettings.value;
+        composerSettings = {...composerSettings, revision:composerSettings.revision + 1, value:{...value,[req.parent]:{...value[req.parent],...req.fields}}};
         return composerSettings;
       }
       return { scope_id: "f".repeat(32), revision: 4, value: req.fields };
@@ -827,7 +828,7 @@ window.__E2E__ = {
     const writes = await page.evaluate(async () => {
       const {controller,rpcLog} = window.__E2E__;
       const set = (key,value) => controller.preferences.save('appearance',key,value);
-      const calls = () => rpcLog.filter(c => c.req?.fields?.appearance).length;
+      const calls = () => rpcLog.filter(c => c.req?.parent === 'appearance').length;
       const start = calls();
       try {
         await set('theme','dark');
@@ -1646,7 +1647,7 @@ window.__E2E__ = {
       default: 'high',
     });
     const setFieldsCountAfterEdit = await page.evaluate(
-      () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/1') && c.req.namespace === 'rsi.agent').length,
+      () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent').length,
     );
     assert.equal(setFieldsCountAfterEdit, 0, 'editing existing provider must not overwrite global default model');
 
@@ -1705,7 +1706,7 @@ window.__E2E__ = {
       c.path.includes('session/select-model/1')).req.input.selection.model), {deployment:'lab',model:'vendor/chat:v1'});
     assert.equal(
       await page.evaluate(
-        () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/1') && c.req.namespace === 'rsi.agent').length,
+        () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent').length,
       ),
       0,
       'Session scope model selection must not mutate global settings',
@@ -1714,10 +1715,10 @@ window.__E2E__ = {
     await page.locator('select[data-action="select-model-scope"]').selectOption('default');
     await page.locator('select[data-action="select-model"]').selectOption({label:'lab/vendor / chat:v1'});
     await page.waitForFunction(() =>
-      window.__E2E__.rpcLog.some(c => c.path.includes('settings/set_fields/1') && c.req.namespace === 'rsi.agent'),
+      window.__E2E__.rpcLog.some(c => c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent'),
     );
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
-      c.path.includes('settings/set_fields/1') && c.req.namespace === 'rsi.agent').req.fields.default_model), {deployment:'lab/vendor',model:'chat:v1'});
+      c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent').req.fields.default_model), {deployment:'lab/vendor',model:'chat:v1'});
 
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('select[data-action="select-model"]').isVisible(), false);
@@ -2668,9 +2669,9 @@ async function checkComposerSubmission(context, origin, locale) {
     const version = await page.evaluate(() => window.__E2E__.controller.preferences.store.getSnapshot().version.revision);
     await key.selectOption('mod_enter');
     await delivery.selectOption('steer');
-    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.req?.fields?.web)
-      .map(c => [c.req.expected.revision,c.req.fields.web])), [
-      [version,{submit_key:'mod_enter',busy_submit:'queue'}], [version + 1,{submit_key:'mod_enter',busy_submit:'steer'}],
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.req?.parent === 'web')
+      .map(c => [c.req.expected.revision,c.req.fields])), [
+      [version,{submit_key:'mod_enter'}], [version + 1,{busy_submit:'steer'}],
     ]);
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');

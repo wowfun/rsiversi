@@ -85,12 +85,20 @@ impl SettingsApi {
                         .admit(
                             &context.origin,
                             &input.namespace,
-                            SettingsMutation::SetFields(&input.fields),
+                            SettingsMutation::SetFields {
+                                parent: input.parent.as_deref(),
+                                fields: &input.fields,
+                            },
                         )
                         .await?;
                     result(
                         service
-                            .set_fields(&input.namespace, &input.expected, input.fields)
+                            .set_fields(
+                                &input.namespace,
+                                &input.expected,
+                                input.parent.as_deref(),
+                                input.fields,
+                            )
                             .await,
                     )
                 }

@@ -227,7 +227,7 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
         ("optional".into(), Value::Null),
     ];
     let updated = access
-        .set_fields("ui", &version, fields.into_iter().collect())
+        .set_fields("ui", &version, None, fields.into_iter().collect())
         .await
         .unwrap();
     assert_eq!(
@@ -235,18 +235,47 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
         json!({"enabled":true,"keep":true,"selected":{"new":7},"optional":null})
     );
     assert!(matches!(
-        access.set_fields("ui", &version, Default::default()).await,
+        access
+            .set_fields("ui", &version, None, Default::default())
+            .await,
         Err(SettingsError::Conflict { .. })
     ));
     let invalid = [("enabled".into(), json!("yes"))].into_iter().collect();
     assert!(matches!(
-        access.set_fields("ui", &updated.version(), invalid).await,
+        access
+            .set_fields("ui", &updated.version(), None, invalid)
+            .await,
         Err(SettingsError::InvalidInput(_))
     ));
+    let grouped = access
+        .set_fields(
+            "ui",
+            &updated.version(),
+            Some("selected"),
+            [("another".into(), json!(9))].into_iter().collect(),
+        )
+        .await
+        .unwrap();
+    let created = access
+        .set_fields(
+            "ui",
+            &grouped.version(),
+            Some("new.group"),
+            [("theme".into(), json!("dark"))].into_iter().collect(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        access
+            .set_fields("ui", &created.version(), Some("keep"), Default::default())
+            .await,
+        Err(SettingsError::InvalidInput(_))
+    ));
+    assert_eq!(access.read("ui").await.unwrap(), created);
     let durable: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(
         durable["ui"],
-        json!({"keep":true,"selected":{"new":7},"optional":null})
+        json!({"keep":true,"selected":{"new":7,"another":9},"optional":null,"new.group":{"theme":"dark"}})
     );
 }
 

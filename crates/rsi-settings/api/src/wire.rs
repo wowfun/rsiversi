@@ -50,7 +50,16 @@ impl Operation {
         };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
-            id: OperationId::new("settings", name, 1).expect("constant operation"),
+            id: OperationId::new(
+                "settings",
+                name,
+                if matches!(self, Self::SetFields) {
+                    2
+                } else {
+                    1
+                },
+            )
+            .expect("constant operation"),
             class: if matches!(self, Self::Observe) {
                 OperationClass::Subscription
             } else {
@@ -91,6 +100,8 @@ pub(crate) struct Replace {
 pub(crate) struct SetFields {
     pub namespace: String,
     pub expected: SettingsVersion,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     pub fields: serde_json::Map<String, Value>,
 }
 #[derive(Deserialize, Serialize)]

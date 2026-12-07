@@ -249,7 +249,7 @@ impl SetupFeature {
                 .collect();
                 let result = self
                     .settings
-                    .set_fields("rsi.agent", &version, fields)
+                    .set_fields("rsi.agent", &version, None, fields)
                     .await;
                 if refreshed || !matches!(result, Err(SettingsError::Conflict { .. })) {
                     self.settings_receipt("default_model", &result);
@@ -660,7 +660,10 @@ impl SetupFeature {
         if let Some((key, value)) = extra {
             fields.insert(key.into(), value);
         }
-        let result = self.settings.set_fields(namespace, &version, fields).await;
+        let result = self
+            .settings
+            .set_fields(namespace, &version, None, fields)
+            .await;
         self.settings_receipt(field, &result);
         result.map_err(error)?;
         self.refresh().await

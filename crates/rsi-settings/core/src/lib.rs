@@ -324,6 +324,7 @@ impl SettingsAccess for Service {
         &self,
         namespace: &str,
         expected: &SettingsVersion,
+        parent: Option<&str>,
         fields: serde_json::Map<String, Value>,
     ) -> Result<SettingsSnapshot> {
         let scope = self.resolve_scope(namespace, Some(expected))?;
@@ -338,7 +339,21 @@ impl SettingsAccess for Service {
                         ));
                     }
                 };
-                section.extend(fields);
+                if let Some(parent) = parent {
+                    match section.get_mut(parent) {
+                        Some(Value::Object(target)) => target.extend(fields),
+                        None => {
+                            section.insert(parent.to_owned(), Value::Object(fields));
+                        }
+                        Some(_) => {
+                            return Err(SettingsError::InvalidInput(
+                                "field assignment requires an object parent".into(),
+                            ));
+                        }
+                    }
+                } else {
+                    section.extend(fields);
+                }
                 let section = Value::Object(section);
                 validate_section(&section)?;
                 Ok(Some(section))

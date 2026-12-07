@@ -54,6 +54,7 @@ async fn selected_permission_is_committed_once_and_restored_from_the_session_sto
         .set_fields(
             "rsi.agent",
             &before.version(),
+            None,
             [("permission_default".into(), serde_json::json!(selected))]
                 .into_iter()
                 .collect(),

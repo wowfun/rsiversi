@@ -358,6 +358,12 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
                 false,
             ),
             ("rsi.agent-presets", "set_fields", json!({"other":1}), false),
+            (
+                "rsi.agent-presets",
+                "grouped_fields",
+                json!({"default":"another"}),
+                false,
+            ),
             ("rsi.other", "replace", json!({}), false),
         ] {
             let before = settings.read(namespace).await.unwrap();
@@ -365,6 +371,9 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
             if name == "replace" {
                 input["value"] = value;
             } else if name == "set_fields" {
+                input["fields"] = value;
+            } else if name == "grouped_fields" {
+                input["parent"] = json!("roots");
                 input["fields"] = value;
             }
             let input = ByteBudget::default()
@@ -375,7 +384,7 @@ async fn existing_settings_wire_cannot_bypass_grants_or_change_preset_roots() {
                     &match name {
                         "replace" => rsi_settings_api::Operation::Replace,
                         "clear" => rsi_settings_api::Operation::Clear,
-                        "set_fields" => rsi_settings_api::Operation::SetFields,
+                        "set_fields" | "grouped_fields" => rsi_settings_api::Operation::SetFields,
                         _ => unreachable!(),
                     }
                     .spec()
