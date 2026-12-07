@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { createStore } from "../kernel/store.ts";
-import { defaultAppearance, type Appearance } from "../kernel/theme.ts";
+import { defaultAppearance, fontSizeRoles, type Appearance } from "../kernel/theme.ts";
 import { SETTINGS_API, type SettingsVersionWire } from "./setup-store.ts";
 
 export type ComposerKeys = {submit_key: "enter" | "mod_enter"; busy_submit: "queue" | "steer"};
@@ -58,23 +58,37 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     });
   }
   function save<S extends keyof Values, K extends keyof Values[S]>(section: S, key: K, value: Values[S][K]) {
-    const scope = store.getSnapshot().version?.scope_id;
-    return lastSave = lastSave.then(() => write(scope, section, key, value));
+    return edit(section, current => current[key] === value ? undefined : {[key]:value});
   }
-  async function write<S extends keyof Values, K extends keyof Values[S]>(scope: string | undefined, section: S, key: K, value: Values[S][K]) {
-    const current = store.getSnapshot();
-    const {version} = current;
-    if (!version || version.scope_id !== scope || current[section][key] === value) return;
-    try {
-      const snapshot = await mux.call<ClientPreferenceSnapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
-        namespace, expected:version, parent:section, fields:{[key]:value},
-      });
-      if (store.getSnapshot().version?.scope_id === version.scope_id && snapshot.scope_id === version.scope_id) adopt(snapshot);
-    } catch (error) {
-      report(error instanceof Error ? error.message : String(error));
-      if (error instanceof MuxCallError && error.kind === "outcome_unknown" && mux.connected) connect();
-    }
+  function adjustFontSizes(delta: 1 | -1) {
+    return edit("appearance", current => {
+      let fields: Record<string,number> | undefined;
+      for (const {field,min,max} of fontSizeRoles) {
+        const value = Math.max(min, Math.min(max, current[field] + delta));
+        if (value !== current[field]) (fields ??= {})[field] = value;
+      }
+      return fields;
+    });
+  }
+  function edit<S extends keyof Values>(section: S, changes: (current: Values[S]) => Record<string,unknown> | undefined) {
+    const scope = store.getSnapshot().version?.scope_id;
+    return lastSave = lastSave.then(async () => {
+      const current = store.getSnapshot();
+      const {version} = current;
+      if (!version || version.scope_id !== scope) return;
+      const fields = changes(current[section]);
+      if (!fields) return;
+      try {
+        const snapshot = await mux.call<ClientPreferenceSnapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
+          namespace, expected:version, parent:section, fields,
+        });
+        if (store.getSnapshot().version?.scope_id === version.scope_id && snapshot.scope_id === version.scope_id) adopt(snapshot);
+      } catch (error) {
+        report(error instanceof Error ? error.message : String(error));
+        if (error instanceof MuxCallError && error.kind === "outcome_unknown" && mux.connected) connect();
+      }
+    });
   }
   if (boot) adopt(boot);
-  return {store, connect, disconnect, save};
+  return {store, connect, disconnect, save, adjustFontSizes};
 }

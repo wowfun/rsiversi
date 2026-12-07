@@ -396,6 +396,17 @@ try:
     click('textarea[name="prompt"]')
     chord('\ue009', ',')
     element('[data-settings-tab="models"]')
+    element('#rsi-theme-system:enabled')
+    def font_sizes():
+        return script("return ['--rsi-font-size','--rsi-code-font-size','--rsi-terminal-font-size'].map(key => getComputedStyle(document.documentElement).getPropertyValue(key).trim())")
+    for keys, expected in [
+        (('\ue009', '='), ['15px', '12px', '14px']),
+        (('\ue009', '\ue008', '='), ['16px', '13px', '15px']),
+        (('\ue009', '-'), ['15px', '12px', '14px']),
+        (('\ue009', '-'), ['14px', '11px', '13px']),
+    ]:
+        chord(*keys)
+        until(lambda: font_sizes() == expected)
     chord('\ue00c')
     phase = 'workspace-registration'
     click('textarea[name="prompt"]')

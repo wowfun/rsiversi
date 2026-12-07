@@ -7,7 +7,7 @@ export const FONT_SIZES = {
   terminalFontSize: { min: 10, max: 20, initial: 13, field: "terminal_font_size", css: "--rsi-terminal-font-size" },
 } as const;
 export type FontSizeKey = keyof typeof FONT_SIZES;
-const fontKeys = Object.keys(FONT_SIZES) as FontSizeKey[];
+export const fontSizeRoles = Object.values(FONT_SIZES);
 export const FONT_FAMILIES = {
   textFontFamily: {field:"text_font_family", css:"--rsi-text-font"},
   codeFontFamily: {field:"code_font_family", css:"--rsi-code-font"},
@@ -57,8 +57,7 @@ export function bindSystemThemeListener(doc: Document, preferences: ReadableStor
     const {appearance} = preferences.getSnapshot();
     if (previous === appearance) return;
     if (previous?.theme !== appearance.theme) applyColor();
-    for (const key of fontKeys) {
-      const {field, css, initial} = FONT_SIZES[key];
+    for (const {field, css, initial} of fontSizeRoles) {
       if (appearance[field] === (previous?.[field] ?? initial)) continue;
       if (appearance[field] === initial) root.style.removeProperty(css);
       else root.style.setProperty(css, appearance[field] + "px");

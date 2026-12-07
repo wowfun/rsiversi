@@ -5,7 +5,9 @@ export interface ShortcutSpec {
   label: () => string;
   alias?: () => string;
   combo: string;
+  fixed?: "exact" | "also-shifted";
   allowInInput?: boolean;
+  available?: (event: KeyboardEvent) => boolean;
   dialogs?: readonly ShortcutDialog[];
   target?: EventTarget;
   button?: HTMLButtonElement;
@@ -26,8 +28,8 @@ function recordable(binding: string): boolean {
   if (/^(?:Tab|Escape|Unidentified|(?:Alt|Shift|Control|Meta)(?:Left|Right))$/.test(code)) return false;
   return Boolean(parts[1] || parts[2] || /^F(?:[1-9]|1\d|2[0-4])$/.test(code));
 }
-type Item = ShortcutSpec & {binding: string; code: string | null; mod: boolean; alt: boolean; shift: boolean};
-export type ShortcutCommand = Readonly<Pick<Item, "id" | "label" | "alias" | "combo" | "binding">>;
+type Item = ShortcutSpec & {shiftedCombo?: string; binding: string; code: string | null; mod: boolean; alt: boolean; shift: boolean};
+export type ShortcutCommand = Readonly<Pick<Item, "id" | "label" | "alias" | "combo" | "binding" | "fixed">>;
 
 type Overrides = Record<string, string>;
 
@@ -64,7 +66,7 @@ function readLegacy(items: Iterable<Item>): [Item, string][] {
   try {
     if (!localStorage.length) return entries;
     for (const item of items) {
-      if (item.combo === "Escape") continue;
+      if (item.fixed) continue;
       const value = localStorage.getItem(LEGACY_PREFIX + item.id);
       if (value !== null) entries.push([item, value]);
     }
@@ -117,13 +119,14 @@ export class ShortcutRegistry {
 
   register(spec: ShortcutSpec): () => void {
     const item: Item = { ...spec, binding: "", code: null, mod:false, alt:false, shift:false };
+    if (spec.fixed === "also-shifted") item.shiftedCombo = spec.combo.replace(/[^+]+$/, "Shift+$&");
     this.#items.set(spec.id, item);
-    if (spec.id in this.#overrides) this.#apply(this.#overrides);
+    if (spec.id in this.#overrides || (spec.fixed && this.#ready)) this.#apply(this.#overrides);
     else bind(item, this.#effective(item, this.#overrides), this.#apple);
     return () => {
       if (this.#items.get(spec.id) === item) {
         this.#items.delete(spec.id);
-        if (spec.id in this.#overrides) this.#apply(this.#overrides);
+        if (spec.id in this.#overrides || (spec.fixed && this.#ready)) this.#apply(this.#overrides);
       }
     };
   }
@@ -142,13 +145,21 @@ export class ShortcutRegistry {
   }
 
   #effective(item: Item, values: Overrides) {
-    if (item.combo === "Escape") return item.combo;
-    if (item.id in values) return values[item.id]!;
+    if (item.fixed) return item.combo;
+    if (item.id in values) {
+      const binding = values[item.id]!;
+      if (binding) {
+        for (const row of this.#items.values()) {
+          if (row.fixed && (row.combo === binding || row.shiftedCombo === binding)) return "";
+        }
+      }
+      return binding;
+    }
     if (item.combo) {
       for (const id in values) {
         if (values[id] !== item.combo) continue;
         const owner = this.#items.get(id);
-        if (owner && owner.combo !== "Escape") return "";
+        if (owner && !owner.fixed) return "";
       }
     }
     return item.combo;
@@ -242,13 +253,16 @@ export class ShortcutRegistry {
 
   async change(id: string, expected: string, binding: string) {
     const item = this.#items.get(id);
-    if (!item || item.combo === "Escape" || (binding !== "" && !recordable(binding))) return "invalid";
+    if (!item || item.fixed || (binding !== "" && !recordable(binding))) return "invalid";
     return this.#edit(values => {
       const current = this.#effective(item, values);
       if (current !== expected) return "changed";
       if (binding === current) return "saved";
-      for (const row of this.#items.values()) {
-        if (binding && row !== item && (values[row.id] ?? row.combo) === binding) return "conflict";
+      if (binding) {
+        for (const row of this.#items.values()) {
+          const claimed = row.fixed ? row.combo : (values[row.id] ?? row.combo);
+          if (row !== item && (claimed === binding || row.shiftedCombo === binding)) return "conflict";
+        }
       }
       if (binding === item.combo) delete values[id];
       else values[id] = binding;
@@ -265,7 +279,6 @@ export class ShortcutRegistry {
   }
 
   handleKeyDown = (event: KeyboardEvent, dialog?: ShortcutDialog): boolean => {
-    if (!this.#ready && (event.code || event.key) !== "Escape") return false;
     const target = event.target as HTMLElement | null;
     const inEditable = Boolean(
       target &&
@@ -280,14 +293,15 @@ export class ShortcutRegistry {
       : event.key === "/" ? "Slash" : event.key);
 
     for (const spec of this.#items.values()) {
+      if (!this.#ready && !spec.fixed) continue;
       if (spec.target && spec.target !== target) continue;
       if (inEditable && !spec.allowInInput && !spec.target) continue;
       if (
         spec.mod === modPressed &&
-        spec.shift === event.shiftKey &&
+        (spec.shift === event.shiftKey || spec.fixed === "also-shifted") &&
         spec.alt === event.altKey &&
         spec.code === code &&
-        (!dialog || spec.dialogs?.includes(dialog))
+        (!dialog || spec.dialogs?.includes(dialog)) && (!spec.available || spec.available(event))
       ) {
         event.preventDefault();
         spec.handler(event, dialog);

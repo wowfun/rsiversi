@@ -437,6 +437,11 @@ its binding. A pencil marks editable rows on touch devices, on hover and on
 keyboard focus. Reset restores the command's default.
 Escape dismisses an open navigation drawer while the browser is still reading
 custom shortcuts. Rebindable commands wait for the saved bindings.
+On Desktop, the primary modifier with Equal or Plus increases the conversation,
+code and terminal font sizes together. The primary modifier with Minus decreases
+them. Each role stops at its own limit. A gesture saves the changed sizes in
+one Profile edit. These fixed keys leave composition and terminal input alone.
+In an ordinary browser these gestures retain browser zoom.
 The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab
 navigation available. If another command already uses the recorded keys or a

@@ -2386,6 +2386,14 @@ async function checkBrandSlots(context, origin, locale) {
 }
 
 async function checkSettingsSections(page, name) {
+  const zoomConsumed = await page.evaluate(() => {
+    const primary = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? "metaKey" : "ctrlKey";
+    const input = document.activeElement;
+    return ["Equal", "Minus"].some(code => !input.dispatchEvent(new KeyboardEvent("keydown", {
+      code, [primary]:true, bubbles:true, cancelable:true,
+    })));
+  });
+  assert.equal(zoomConsumed, false, "the browser keeps its own zoom keys");
   const opener = page.locator('button[data-action="open-settings"]');
   await opener.click();
   const dialog = page.getByRole('dialog');

@@ -1750,6 +1750,7 @@ export function mountWorkbenchApp(
         renderReviewLines(content, state.reviewHunks);
       }
     } else if (activeBuiltinTab === "terminal") {
+      content.dataset.terminalPane = "";
       const termToolbar = doc.createElement("div");
       termToolbar.className = "rsi-composer-group";
       const toggleTermBtn = doc.createElement("button");
@@ -1992,6 +1993,22 @@ export function mountWorkbenchApp(
   const unsubKey = (() => {
     if (typeof window === "undefined") return () => {};
     const navigationModifier = bridge.isDesktop ? "Mod+" : "Mod+Alt+";
+    if (bridge.isDesktop) {
+      const canAdjust = (event: KeyboardEvent) => controller.setup.store.getSnapshot().allowed &&
+        Boolean(controller.preferences.store.getSnapshot().version) &&
+        !(event.target instanceof Element && event.target.closest("[data-terminal-pane]"));
+      for (const [id,combo,delta] of [
+        ["increase-font-size", "Mod+Equal", 1], ["decrease-font-size", "Mod+Minus", -1],
+      ] as const) {
+        shortcuts.register({
+          id, combo, label: () => t("shortcuts." + id),
+          fixed: delta === 1 ? "also-shifted" : "exact",
+          dialogs: ["shortcuts", "settings"], allowInInput: true,
+          available: canAdjust,
+          handler: () => { void controller.preferences.adjustFontSizes(delta); },
+        });
+      }
+    }
     shortcuts.register({
       id: "keyboard-shortcuts",
       label: () => t("shortcuts.open"),
@@ -2104,6 +2121,7 @@ export function mountWorkbenchApp(
       id: "close-modal",
       label: () => t("shortcuts.dismiss"),
       combo: "Escape",
+      fixed: "exact",
       allowInInput: true,
       handler: () => {
         const state = dock.store.getSnapshot();

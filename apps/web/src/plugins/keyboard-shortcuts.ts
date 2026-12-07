@@ -109,7 +109,7 @@ export function toggleKeyboardShortcuts(
       const name = doc.createElement("dt");
       name.textContent = label;
       const binding = doc.createElement("dd");
-      const editable = row.combo !== "Escape";
+      const editable = !row.fixed;
       const keys = editable ? doc.createElement("button") : doc.createElement("span");
       keys.className = "rsi-shortcut-keys";
       if (keys instanceof HTMLButtonElement) {

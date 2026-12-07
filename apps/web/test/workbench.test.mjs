@@ -99,6 +99,30 @@ test("the served profile applies before connecting and its first observation cau
   assert.equal(prefs.store.getSnapshot().appearance.theme,"system");
 });
 
+test("desktop font steps commit only changed roles at the current profile revision", async () => {
+  const writes = [];
+  let snapshot = {scope_id:"profile",revision:7,value:{
+    web:{submit_key:"enter",busy_submit:"queue"},
+    appearance:{...defaultAppearance,content_font_size:21,code_font_size:16,terminal_font_size:19},
+  }};
+  const prefs = clientPreferences({async call(_path,request) {
+    writes.push(request);
+    assert.equal(request.expected.revision, snapshot.revision);
+    assert.equal(request.parent, "appearance");
+    snapshot = {...snapshot,revision:snapshot.revision+1,value:{...snapshot.value,
+      appearance:{...snapshot.value.appearance,...request.fields}}};
+    return snapshot;
+  }},assert.fail,snapshot);
+  await Promise.all([prefs.adjustFontSizes(1),prefs.adjustFontSizes(1)]);
+  assert.deepEqual(writes.map(edit => edit.fields), [{content_font_size:22,terminal_font_size:20}]);
+  await Promise.all([prefs.adjustFontSizes(-1),prefs.adjustFontSizes(-1)]);
+  assert.equal(writes.length, 3);
+  assert.deepEqual(writes.at(-1).fields, {content_font_size:20,code_font_size:14,terminal_font_size:18});
+  prefs.disconnect();
+  await prefs.adjustFontSizes(-1);
+  assert.equal(writes.length, 3);
+});
+
 test("profile changes update composer preferences and an old save cannot replace a newer registration", async () => {
   const subscriptions = [];
   const writes = [];
