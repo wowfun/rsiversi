@@ -354,9 +354,7 @@ impl SettingsAccess for Service {
                 } else {
                     section.extend(fields);
                 }
-                let section = Value::Object(section);
-                validate_section(&section)?;
-                Ok(Some(section))
+                Ok(Some(Value::Object(section)))
             })
             .await
     }

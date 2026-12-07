@@ -280,6 +280,37 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
 }
 
 #[tokio::test]
+async fn field_assignment_counts_inherited_properties_toward_the_section_limit() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("settings.json");
+    std::fs::write(&path, b"{}").unwrap();
+    let server = server(&path).await;
+    let registration = server
+        .root()
+        .lookup_local::<SettingsContract>()
+        .unwrap()
+        .register(spec())
+        .unwrap();
+    let access = server
+        .root()
+        .lookup_local::<SettingsAccessContract>()
+        .unwrap();
+    let initial = registration.scope.get().unwrap();
+    let length = MAXIMUM_SETTINGS_SECTION_BYTES - br#"{"padding":""}"#.len();
+    let fields = [("padding".into(), Value::String("a".repeat(length)))]
+        .into_iter()
+        .collect();
+    assert!(matches!(
+        access
+            .set_fields("ui", &initial.version(), None, fields)
+            .await,
+        Err(SettingsError::InvalidInput(_))
+    ));
+    assert_eq!(registration.scope.get().unwrap(), initial);
+    assert_eq!(std::fs::read(path).unwrap(), b"{}");
+}
+
+#[tokio::test]
 async fn native_file_and_namespace_api_preserve_cas_last_good_state_and_scope_identity() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("settings.json");
