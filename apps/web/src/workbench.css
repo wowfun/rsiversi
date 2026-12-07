@@ -330,6 +330,7 @@ body,
 }
 
 .rsi-pane-main {
+  container-type: inline-size;
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -650,7 +651,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 24px max(16px, calc((100% - 912px) / 2));
+  padding: 24px max(16px, calc((100% - var(--rsi-reading-width)) / 2));
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -841,10 +842,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-workspace-chip select { min-height: 32px; font-size: 16px; }
 }
 
-.rsi-conversation-body { display: contents; }
-.rsi-new-conversation { container-type: inline-size; }
+.rsi-conversation-body {
+  display: contents;
+  --rsi-reading-width: clamp(680px, 64cqw, 880px);
+  --rsi-column-width: min(calc(100% - 32px), calc(var(--rsi-reading-width) + 32px));
+}
 .rsi-new-conversation .rsi-conversation-body {
-  --rsi-column-width: min(calc(100% - 32px), calc(clamp(680px, 64cqw, 880px) + 32px));
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -908,7 +911,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-new-conversation .rsi-composer {
   flex: none;
-  width: var(--rsi-column-width);
   margin-bottom: auto;
   /* Composite the overlapping translucent shadows together on the blank canvas. */
   will-change: transform;
@@ -924,7 +926,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 
 .rsi-entry-user {
   align-self: flex-end;
-  max-width: 80%;
+  max-width: min(calc(var(--rsi-reading-width) * 0.702), 82%);
 }
 
 .rsi-entry-body { font-size: var(--rsi-font-size); }
@@ -1000,7 +1002,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 .rsi-interaction-card {
-  width: min(100%, 912px);
+  width: min(100%, calc(var(--rsi-reading-width) + 32px));
   align-self: center;
   padding: 10px 12px;
   border-radius: 8px;
@@ -1054,7 +1056,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-composer {
   container-type: inline-size;
   align-self: center;
-  width: min(calc(100% - 32px), 912px);
+  width: var(--rsi-column-width);
   margin: 0 0 max(16px, env(safe-area-inset-bottom));
   padding: 8px;
   border: 0;

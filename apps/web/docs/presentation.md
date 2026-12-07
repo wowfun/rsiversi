@@ -78,7 +78,10 @@ allows at least 300 pixels, caps the inspector at 70% of the frame and reserves
 400 pixels for the conversation when the inspector shares its row. The phone
 drawer uses its own responsive width. User
 messages use a right-aligned bubble. The conversation and composer share a
-centered reading column. The composer carries the keyboard focus ring. Its
+centered reading column. In Chat the text width follows 64% of the conversation
+pane, between 680 and 880 pixels when space permits. Its composer is up to
+32 pixels wider. Both keep 16 pixels of side clearance on small screens.
+The composer carries the keyboard focus ring. Its
 model button displays the current selection and opens the model, reasoning
 effort and scope controls together.
 

@@ -632,6 +632,7 @@ window.__E2E__ = {
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
     await checkCodeBlockLayout(page);
+    await checkReadingColumn(page);
     await checkAnswerActions(page, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
@@ -3079,6 +3080,29 @@ async function checkCodeBlockLayout(page) {
     };
   });
   assert(layout.gap >= 12 && layout.clippedLabel && layout.wrappedSource && layout.buttonFits && layout.copied, JSON.stringify(layout));
+}
+
+async function checkReadingColumn(page) {
+  const viewport = page.viewportSize();
+  try {
+    for (const width of [1440, 1040, 390]) {
+      await page.setViewportSize({width, height:900});
+      const sizes = await page.evaluate(() => {
+        const pane = document.querySelector('.rsi-pane-main');
+        const transcript = pane.querySelector('.rsi-transcript');
+        const reply = transcript.querySelector('[data-entry-id="wide-code"]');
+        return {pane:pane.clientWidth, gutter:transcript.offsetWidth - transcript.clientWidth,
+          text:reply.getBoundingClientRect().width, composer:pane.querySelector('.rsi-composer').getBoundingClientRect().width};
+      });
+      const preferred = Math.min(880, Math.max(680, sizes.pane * 0.64));
+      const text = Math.min(sizes.pane - 32, preferred) - sizes.gutter;
+      const composer = Math.min(sizes.pane - 32, preferred + 32);
+      assert(Math.abs(sizes.text - text) <= 1 && Math.abs(sizes.composer - composer) <= 1,
+        JSON.stringify({width, ...sizes, expectedText:text, expectedComposer:composer}));
+    }
+  } finally {
+    await page.setViewportSize(viewport);
+  }
 }
 
 async function checkAnswerActions(page, locale, crossMidnight = false) {
