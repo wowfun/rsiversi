@@ -116,14 +116,28 @@ impl Default for Appearance {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preferences<Family = String> {
+    /// Explicit workbench language. An absent value follows this device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locale: Option<Locale>,
     /// Web document composer behavior.
     pub web: Composer,
     /// Shared visual presentation.
     pub appearance: Appearance<Family>,
 }
+/// Language choices shipped by the workbench.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Locale {
+    /// English.
+    #[serde(rename = "en")]
+    English,
+    /// Simplified Chinese.
+    #[serde(rename = "zh-CN")]
+    SimplifiedChinese,
+}
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            locale: None,
             web: Composer {
                 submit_key: SubmitKey::Enter,
                 busy_submit: BusySubmit::Queue,
@@ -201,7 +215,7 @@ impl PluginFactory for ClientPreferencesFactory {
             defaults: serde_json::to_value(Preferences::default()).expect("closed preferences"),
             base: json!({}),
             metadata: rsi_settings_protocol::SettingsMetadata {
-                schema: json!({"type":"object","properties":{"web":composer,"appearance":appearance},"required":["web","appearance"],"additionalProperties":false}),
+                schema: json!({"type":"object","properties":{"locale":{"enum":[null,"en","zh-CN"]},"web":composer,"appearance":appearance},"required":["web","appearance"],"additionalProperties":false}),
                 applies: rsi_settings_protocol::SettingsApply::Live,
                 description: "GUI preferences apply live across this Profile. Ctrl/Command+Enter sends in Web. Questions and form fields keep their own keys.".into(),
                 sensitive_fields: vec![],

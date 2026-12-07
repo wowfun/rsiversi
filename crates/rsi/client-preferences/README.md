@@ -8,6 +8,9 @@ An ordinary Settings contribution owns the closed `rsi.client` namespace with
 (10–16, default 11), `terminal_font_size` (10–20, default 13) and the
 `text_font_family`, `code_font_family` and `terminal_font_family` lists.
 An empty list selects the built-in fonts on the displaying device.
+An explicit `locale` (`en` or `zh-CN`) selects the workbench language on
+every device. With no selection, each device uses its first supported language.
+Automatic language detection never writes the Profile.
 The accepted Profile, including its defaults, supplies appearance to every
 window. Existing browser-local choices do not overwrite the Profile. The standard
 Host registers `rsi.client.preferences`; persistence uses Settings version CAS.

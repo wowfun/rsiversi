@@ -49,6 +49,7 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
     let fiber = runtime.root().apply(factory(), Value::Null).await.unwrap();
     let frozen = Preferences::load(access.as_ref()).await.unwrap();
     let before = access.read(NAMESPACE).await.unwrap();
+    assert!(before.value.get("locale").is_none());
     let description = access.describe(NAMESPACE).await.unwrap();
     assert_eq!(description.metadata.applies, SettingsApply::Live);
     assert!(description.metadata.description.contains("apply live"));
@@ -68,6 +69,7 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         json!({"appearance":{"code_font_size":17}}),
         json!({"appearance":{"terminal_font_size":9}}),
         json!({"appearance":{"text_font_family":["serif"]}}),
+        json!({"locale":"unavailable"}),
         json!({"tui":{"enter_submit":true}}),
     ] {
         assert!(matches!(
@@ -89,7 +91,7 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         .replace(
             NAMESPACE,
             &smallest.version(),
-            json!({"web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
+            json!({"locale":"zh-CN","web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
                 "theme":"dark","content_font_size":22,"code_font_size":16,"terminal_font_size":20,
                 "text_font_family":"serif","code_font_family":"monospace","terminal_font_family":"Example Mono"}}),
         )
@@ -100,6 +102,10 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         rsi_client_preferences::SubmitKey::Enter
     );
     let next = Preferences::load(access.as_ref()).await.unwrap();
+    assert_eq!(
+        next.locale,
+        Some(rsi_client_preferences::Locale::SimplifiedChinese)
+    );
     assert_eq!(
         next.web.submit_key,
         rsi_client_preferences::SubmitKey::ModEnter
