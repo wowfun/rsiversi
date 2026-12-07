@@ -1,10 +1,10 @@
 import { localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
-import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, setFontFamily, setFontSize, setThemePreference, themeStore, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
+import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, FONT_FAMILIES, fontFamilies, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
-import type { ComposerKeys } from "../models/composer-preferences.ts";
+import type { ComposerKeys } from "../models/client-preferences.ts";
 
 function mountList(container: HTMLElement, slots: SlotRegistry, name: SlotName) {
   const show = slotList<true>(container, slots, name, (item, host) =>
@@ -51,8 +51,8 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
     group("data", 50, "settings.data", "settings.general.group.data.item"),
     group("updates", 60, "settings.updates", "settings.general.group.updates.item"),
     builtins.register({slot:"settings.general.item", id:"language", order:0, render:languageRow}),
-    builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:appearanceRow}),
-    builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:fontSizeRow}),
+    builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:host => appearanceRow(host, controller)}),
+    builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:host => fontSizeRow(host, controller)}),
     composerSetting("submit_key", ["enter", "mod_enter"], 0),
     composerSetting("busy_submit", ["queue", "steer"], 10),
     builtins.register({slot:"settings.general.group.interaction.item", id:"shortcuts", order:20, render(host) {
@@ -87,18 +87,18 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
       field.append(label, select);
       host.append(field);
       const sync = () => {
-        const {web, version} = controller.composer.store.getSnapshot();
+        const {web, version} = controller.preferences.store.getSnapshot();
         host.hidden = version === null;
         select.value = web[key];
         select.disabled = !controller.setup.store.getSnapshot().allowed;
       };
       select.onchange = async () => {
         const value = values[select.selectedIndex];
-        if (value !== undefined) await controller.composer.save(key, value);
+        if (value !== undefined) await controller.preferences.save("web", key, value);
         sync();
       };
       sync();
-      const preference = controller.composer.store.subscribe(sync);
+      const preference = controller.preferences.store.subscribe(sync);
       const access = controller.setup.store.subscribe(sync);
       return () => { preference(); access(); };
     }});
@@ -134,7 +134,7 @@ function languageRow(host: HTMLElement) {
   host.append(field);
 }
 
-function appearanceRow(host: HTMLElement) {
+function appearanceRow(host: HTMLElement, controller: WorkbenchController) {
   host.className = "rsi-appearance-row";
   const doc = host.ownerDocument;
   const themes = doc.createElement("fieldset");
@@ -142,31 +142,39 @@ function appearanceRow(host: HTMLElement) {
   legend.textContent = t("settings.theme");
   const choices = doc.createElement("div");
   choices.className = "rsi-theme-choices";
-  let preference = themeStore.getSnapshot().preference ?? "system";
   for (const pref of ["light", "dark", "system"] as const) {
     const label = doc.createElement("label");
     const radio = doc.createElement("input");
     radio.type = "radio";
     radio.name = "rsi-theme";
     radio.id = "rsi-theme-" + pref;
-    radio.checked = preference === pref;
-    radio.addEventListener("change", () => setThemePreference(pref));
+    radio.addEventListener("change", async () => {
+      await controller.preferences.save("appearance", "theme", pref);
+      sync();
+    });
     label.append(radio, icon(doc, pref), t(`settings.theme.${pref}`));
     choices.append(label);
   }
   themes.append(legend, choices);
   host.append(themes);
-  return themeStore.subscribe(() => {
-    const next = themeStore.getSnapshot().preference ?? "system";
-    if (next !== preference) choices.querySelector<HTMLInputElement>("#rsi-theme-" + next)!.checked = true;
-    preference = next;
-  });
+  function sync() {
+    const {appearance, version} = controller.preferences.store.getSnapshot();
+    themes.disabled = !version || !controller.setup.store.getSnapshot().allowed;
+    const radio = choices.querySelector<HTMLInputElement>("#rsi-theme-" + appearance.theme)!;
+    if (!radio.checked) radio.checked = true;
+  }
+  sync();
+  const preference = controller.preferences.store.subscribe(sync);
+  const access = controller.setup.store.subscribe(sync);
+  return () => { preference(); access(); };
 }
 
-function fontSizeRow(host: HTMLElement) {
+function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
   const doc = host.ownerDocument;
-  let settings = themeStore.getSnapshot();
-  const fields = new Map<FontSizeKey | FontFamilyKey, HTMLInputElement>();
+  let settings = controller.preferences.store.getSnapshot().appearance;
+  const fields = new Map<keyof typeof settings, HTMLInputElement>();
+  const readOnly = () => !controller.preferences.store.getSnapshot().version || !controller.setup.store.getSnapshot().allowed;
+  let locked = readOnly();
   function familyRow(key: FontFamilyKey) {
     const row = doc.createElement("div");
     row.className = "rsi-font-family-row";
@@ -178,15 +186,21 @@ function fontSizeRow(host: HTMLElement) {
     input.spellcheck = false;
     input.autocomplete = "off";
     input.placeholder = t("settings.defaultFont");
-    input.value = settings[key] ?? "";
+    const field = FONT_FAMILIES[key].field;
+    input.defaultValue = settings[field];
+    input.readOnly = locked;
     input.setAttribute("aria-describedby", "rsi-font-list-help");
-    input.onblur = () => {
-      if (input.value !== (settings[key] ?? "")) input.value = setFontFamily(key, input.value);
+    input.onblur = async () => {
+      const draft = input.value;
+      if (draft === input.defaultValue || input.readOnly) return;
+      const value = fontFamilies(draft);
+      if (value !== settings[field]) await controller.preferences.save("appearance", field, value);
+      if (input.value === draft) input.value = controller.preferences.store.getSnapshot().appearance[field];
     };
     input.onkeydown = event => {
       if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) input.blur();
     };
-    fields.set(key, input);
+    fields.set(field, input);
     row.append(label, input);
     return row;
   }
@@ -201,10 +215,15 @@ function fontSizeRow(host: HTMLElement) {
     input.type = "number";
     input.min = String(spec.min);
     input.max = String(spec.max);
-    input.defaultValue = String(spec.initial);
-    input.valueAsNumber = settings[key] ?? spec.initial;
-    input.addEventListener("change", () => {
-      if (!setFontSize(key, input.valueAsNumber)) input.valueAsNumber = settings[key] ?? spec.initial;
+    input.defaultValue = String(settings[spec.field]);
+    input.readOnly = locked;
+    input.addEventListener("change", async () => {
+      const draft = input.value;
+      const size = input.valueAsNumber;
+      if (!input.readOnly && Number.isInteger(size) && size >= spec.min && size <= spec.max) {
+        await controller.preferences.save("appearance", spec.field, size);
+      }
+      if (input.value === draft) input.valueAsNumber = controller.preferences.store.getSnapshot().appearance[spec.field];
     });
     const description = doc.createElement("small");
     description.id = input.id + "-help";
@@ -215,7 +234,7 @@ function fontSizeRow(host: HTMLElement) {
     const unit = doc.createElement("span");
     unit.textContent = "px";
     row.append(text, input, unit);
-    fields.set(key, input);
+    fields.set(spec.field, input);
     return row;
   }
   const textSize = sizeRow("fontSize");
@@ -241,11 +260,24 @@ function fontSizeRow(host: HTMLElement) {
   };
   textSize.append(toggle);
   host.append(textSize, expanded);
-  return themeStore.subscribe(() => {
-    const next = themeStore.getSnapshot();
+  const sync = () => {
+    const next = controller.preferences.store.getSnapshot().appearance;
+    const nextLocked = readOnly();
+    if (next === settings && locked === nextLocked) return;
     for (const [key, input] of fields) {
-      if (next[key] !== settings[key]) input.value = String(next[key] ?? input.defaultValue);
+      if (locked !== nextLocked) {
+        input.readOnly = nextLocked;
+        if (nextLocked) input.value = String(next[key]);
+      }
+      if (next[key] === settings[key]) continue;
+      const value = String(next[key]);
+      if (input.value === input.defaultValue || doc.activeElement !== input || input.readOnly) input.value = value;
+      input.defaultValue = value;
     }
     settings = next;
-  });
+    locked = nextLocked;
+  };
+  const preference = controller.preferences.store.subscribe(sync);
+  const access = controller.setup.store.subscribe(sync);
+  return () => { preference(); access(); };
 }

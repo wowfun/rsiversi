@@ -1,26 +1,31 @@
-import { createStore } from "./store.ts";
+import type { ReadableStore } from "./store.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
 export const FONT_SIZES = {
-  fontSize: { min: 10, max: 22, initial: 14, css: "--rsi-font-size" },
-  codeFontSize: { min: 10, max: 16, initial: 11, css: "--rsi-code-font-size" },
-  terminalFontSize: { min: 10, max: 20, initial: 13, css: "--rsi-terminal-font-size" },
+  fontSize: { min: 10, max: 22, initial: 14, field: "content_font_size", css: "--rsi-font-size" },
+  codeFontSize: { min: 10, max: 16, initial: 11, field: "code_font_size", css: "--rsi-code-font-size" },
+  terminalFontSize: { min: 10, max: 20, initial: 13, field: "terminal_font_size", css: "--rsi-terminal-font-size" },
 } as const;
 export type FontSizeKey = keyof typeof FONT_SIZES;
 const fontKeys = Object.keys(FONT_SIZES) as FontSizeKey[];
-const FONT_FAMILIES = {
-  textFontFamily: "--rsi-text-font",
-  codeFontFamily: "--rsi-code-font",
-  terminalFontFamily: "--rsi-terminal-font",
+export const FONT_FAMILIES = {
+  textFontFamily: {field:"text_font_family", css:"--rsi-text-font"},
+  codeFontFamily: {field:"code_font_family", css:"--rsi-code-font"},
+  terminalFontFamily: {field:"terminal_font_family", css:"--rsi-terminal-font"},
 } as const;
 export type FontFamilyKey = keyof typeof FONT_FAMILIES;
 const familyKeys = Object.keys(FONT_FAMILIES) as FontFamilyKey[];
 export const FONT_FAMILY_INPUT_LENGTH = 200;
-type ThemeSettings = Partial<Record<FontSizeKey, number> & Record<FontFamilyKey, string>> & { preference?: "light" | "dark" };
-const storageKey = "rsi.web.theme";
+export type Appearance = {theme: ThemePreference}
+  & Record<(typeof FONT_SIZES)[FontSizeKey]["field"], number>
+  & Record<(typeof FONT_FAMILIES)[FontFamilyKey]["field"], string>;
+export const defaultAppearance: Appearance = {
+  theme:"system", content_font_size:FONT_SIZES.fontSize.initial, code_font_size:FONT_SIZES.codeFontSize.initial,
+  terminal_font_size:FONT_SIZES.terminalFontSize.initial, text_font_family:"", code_font_family:"", terminal_font_family:"",
+};
 const genericFamily = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|ui-rounded|emoji|math|fangsong|-apple-system|blinkmacsystemfont)$/i;
 
-function fontFamilies(value: string): string {
+export function fontFamilies(value: string): string {
   let list = "";
   for (const part of value.split(",")) {
     const name = part.replace(/["'\\<>\u0000-\u001f\u007f]/gu, "").trim().replace(/\s+/gu, " ");
@@ -31,103 +36,49 @@ function fontFamilies(value: string): string {
   return list;
 }
 
-function validSize(key: FontSizeKey, value: unknown): value is number {
-  const { min, max } = FONT_SIZES[key];
-  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+export function resolveEffectiveTheme(doc: Document = document): "light" | "dark" {
+  const theme = doc.documentElement.dataset.theme;
+  if (theme === "dark" || theme === "light") return theme;
+  return doc.defaultView?.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function readSettings(): ThemeSettings {
-  const settings: ThemeSettings = {};
-  try {
-    const raw = localStorage.getItem(storageKey);
-    if (!raw) return settings;
-    const saved = JSON.parse(raw);
-    if (saved.preference === "dark" || saved.preference === "light") settings.preference = saved.preference;
-    for (const key of fontKeys) {
-      const size = saved[key];
-      if (validSize(key, size) && size !== FONT_SIZES[key].initial) settings[key] = size;
-    }
-    for (const key of familyKeys) {
-      const value = saved[key];
-      // Quoting and spacing can expand a 200-character edit in storage.
-      if (typeof value !== "string" || value.length > 3 * FONT_FAMILY_INPUT_LENGTH) continue;
-      const family = fontFamilies(value);
-      if (family) settings[key] = family;
-    }
-  } catch { /* Storage may be unavailable. */ }
-  return settings;
-}
-
-export const themeStore = createStore(readSettings());
-
-function setOverride<K extends keyof ThemeSettings>(key: K, value: ThemeSettings[K]) {
-  const current = themeStore.getSnapshot();
-  if (current[key] === value) return;
-  const next = { ...current };
-  if (value === undefined) delete next[key];
-  else next[key] = value;
-  try {
-    if (Object.keys(next).length) localStorage.setItem(storageKey, JSON.stringify(next));
-    else localStorage.removeItem(storageKey);
-  } catch { /* The preference still applies to this document. */ }
-  themeStore.setState(next);
-}
-
-export function setThemePreference(preference: ThemePreference = "system"): void {
-  setOverride("preference", preference === "system" ? undefined : preference);
-}
-
-export function setFontSize(key: FontSizeKey, size: number): boolean {
-  if (!validSize(key, size)) return false;
-  setOverride(key, size === FONT_SIZES[key].initial ? undefined : size);
-  return true;
-}
-
-export function setFontFamily(key: FontFamilyKey, input: string): string {
-  const family = fontFamilies(input);
-  setOverride(key, family || undefined);
-  return family;
-}
-
-export function resolveEffectiveTheme(): "light" | "dark" {
-  return themeStore.getSnapshot().preference ??
-    (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-}
-
-export function bindSystemThemeListener(): () => void {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
-  const media = window.matchMedia("(prefers-color-scheme: dark)");
-  const root = document.documentElement;
-  let previous: ThemeSettings | undefined;
+export function bindSystemThemeListener(doc: Document, preferences: ReadableStore<{appearance: Appearance}>, colorChanged: () => void) {
+  const root = doc.documentElement;
+  const media = doc.defaultView!.matchMedia("(prefers-color-scheme: dark)");
+  let previous: Appearance | undefined;
   const applyColor = () => {
-    root.dataset.theme = themeStore.getSnapshot().preference ?? (media.matches ? "dark" : "light");
+    const choice = preferences.getSnapshot().appearance.theme;
+    const color = choice === "system" ? (media.matches ? "dark" : "light") : choice;
+    if (root.dataset.theme === color) return;
+    root.dataset.theme = color;
+    colorChanged();
   };
   const apply = () => {
-    const settings = themeStore.getSnapshot();
-    if (!previous || settings.preference !== previous.preference) applyColor();
+    const {appearance} = preferences.getSnapshot();
+    if (previous === appearance) return;
+    if (previous?.theme !== appearance.theme) applyColor();
     for (const key of fontKeys) {
-      if (settings[key] === previous?.[key]) continue;
-      const size = settings[key];
-      if (size === undefined) root.style.removeProperty(FONT_SIZES[key].css);
-      else root.style.setProperty(FONT_SIZES[key].css, size + "px");
+      const {field, css, initial} = FONT_SIZES[key];
+      if (appearance[field] === (previous?.[field] ?? initial)) continue;
+      if (appearance[field] === initial) root.style.removeProperty(css);
+      else root.style.setProperty(css, appearance[field] + "px");
     }
     for (const key of familyKeys) {
-      if (settings[key] === previous?.[key]) continue;
-      const family = settings[key];
-      if (family) {
+      const {field, css} = FONT_FAMILIES[key];
+      if (appearance[field] === (previous?.[field] ?? "")) continue;
+      const list = fontFamilies(appearance[field]);
+      if (list) {
         const fallback = key === "textFontFamily" ? "--rsi-system-fonts" : "--rsi-mono-fonts";
-        root.style.setProperty(FONT_FAMILIES[key], family + ", var(" + fallback + ")");
-      }
-      else root.style.removeProperty(FONT_FAMILIES[key]);
+        root.style.setProperty(css, list + ", var(" + fallback + ")");
+      } else root.style.removeProperty(css);
     }
-    previous = settings;
+    previous = appearance;
   };
-  const systemChanged = () => { if (!themeStore.getSnapshot().preference) applyColor(); };
-  media.addEventListener("change", systemChanged);
-  const unsubscribe = themeStore.subscribe(apply);
+  media.addEventListener("change", applyColor);
+  const unsubscribe = preferences.subscribe(apply);
   apply();
   return () => {
-    media.removeEventListener("change", systemChanged);
+    media.removeEventListener("change", applyColor);
     unsubscribe();
   };
 }

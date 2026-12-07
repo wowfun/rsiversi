@@ -16,7 +16,7 @@ import {
   type ModelLivePage,
 } from "./model-live.ts";
 import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
-import { composerPreferences, type Delivery } from "./composer-preferences.ts";
+import { clientPreferences, type Delivery } from "./client-preferences.ts";
 import {
   SetupController,
   type AgentPresetRow,
@@ -637,7 +637,7 @@ class ComposerDraft {
 export class WorkbenchController {
   readonly mux: MuxClient;
   readonly setup: SetupController;
-  readonly composer: ReturnType<typeof composerPreferences>;
+  readonly preferences: ReturnType<typeof clientPreferences>;
   readonly store = createStore<WorkbenchModelState>({
     connected: false,
     workspaces: [],
@@ -710,7 +710,7 @@ export class WorkbenchController {
   constructor(mux: MuxClient = new MuxClient()) {
     this.mux = mux;
     this.setup = new SetupController(mux);
-    this.composer = composerPreferences(mux, lastError => this.store.setState(s => ({...s, lastError})));
+    this.preferences = clientPreferences(mux, lastError => this.store.setState(s => ({...s, lastError})));
     this.mux.onStatusChange(connected => this.#connectionChanged(connected));
   }
 
@@ -722,11 +722,11 @@ export class WorkbenchController {
       liveSurfaces: connected ? s.liveSurfaces : [],
     }));
     if (!connected) {
-      this.composer.disconnect();
+      this.preferences.disconnect();
       this.#wasDisconnected = true;
       this.#stopWorkspacePlugins();
     } else if (!prevConnected) {
-      this.composer.connect();
+      this.preferences.connect();
       const { activeSessionId } = this.store.getSnapshot();
       this.#watchWorkspacePlugins();
       if (this.#wasDisconnected && activeSessionId) {
@@ -2609,7 +2609,7 @@ export class WorkbenchController {
   }
 
   dispose(): void {
-    this.composer.disconnect();
+    this.preferences.disconnect();
     this.#terminal?.stopObserving?.();
     this.#terminal = null;
     const token = this.#activeDesktopExportToken;

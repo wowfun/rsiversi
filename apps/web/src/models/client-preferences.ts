@@ -1,11 +1,13 @@
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { createStore } from "../kernel/store.ts";
+import { defaultAppearance, type Appearance } from "../kernel/theme.ts";
 import { SETTINGS_API, type SettingsVersionWire } from "./setup-store.ts";
 
 export type ComposerKeys = {submit_key: "enter" | "mod_enter"; busy_submit: "queue" | "steer"};
 export type Delivery = "next_turn" | "steer";
-type Snapshot = SettingsVersionWire & {value: {web: ComposerKeys}};
+type Values = {web: ComposerKeys; appearance: Appearance};
+type Snapshot = SettingsVersionWire & {value: Values};
 const defaults: ComposerKeys = {submit_key: "enter", busy_submit: "queue"};
 const namespace = "rsi.client";
 
@@ -14,8 +16,9 @@ export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: bool
   return (web.busy_submit === "steer") !== alternate ? "steer" : "next_turn";
 }
 
-export function composerPreferences(mux: MuxClient, report: (error: string) => void) {
-  const store = createStore<{web: ComposerKeys; version: SettingsVersionWire | null}>({web: defaults, version: null});
+export function clientPreferences(mux: MuxClient, report: (error: string) => void) {
+  const initial = {web: defaults, appearance:defaultAppearance, version:null};
+  const store = createStore<Values & {version: SettingsVersionWire | null}>(initial);
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
   function adopt(snapshot: Snapshot) {
@@ -28,7 +31,8 @@ export function composerPreferences(mux: MuxClient, report: (error: string) => v
     }
     const previous = store.getSnapshot().version;
     if (previous?.scope_id === snapshot.scope_id && previous.revision >= snapshot.revision) return;
-    store.setState({web, version: {scope_id: snapshot.scope_id, revision: snapshot.revision}});
+    store.setState({web, appearance:snapshot.value.appearance ?? defaultAppearance,
+      version: {scope_id: snapshot.scope_id, revision: snapshot.revision}});
   }
   function disconnect() {
     stop?.();
@@ -47,22 +51,23 @@ export function composerPreferences(mux: MuxClient, report: (error: string) => v
         }
         disconnect();
         if (code === "unknown_namespace") {
-          store.setState({web: defaults, version:null});
+          store.setState(initial);
         } else if (error.kind !== "disconnected") report(error.message);
       },
       onEnd() { disconnect(); report(t("settings.composerEnded")); },
     });
   }
-  function save<K extends keyof ComposerKeys>(key: K, value: ComposerKeys[K]) {
+  function save<S extends keyof Values, K extends keyof Values[S]>(section: S, key: K, value: Values[S][K]) {
     const scope = store.getSnapshot().version?.scope_id;
-    return lastSave = lastSave.then(() => write(scope, key, value));
+    return lastSave = lastSave.then(() => write(scope, section, key, value));
   }
-  async function write<K extends keyof ComposerKeys>(scope: string | undefined, key: K, value: ComposerKeys[K]) {
-    const {web, version} = store.getSnapshot();
-    if (!version || version.scope_id !== scope || web[key] === value) return;
+  async function write<S extends keyof Values, K extends keyof Values[S]>(scope: string | undefined, section: S, key: K, value: Values[S][K]) {
+    const current = store.getSnapshot();
+    const {version} = current;
+    if (!version || version.scope_id !== scope || current[section][key] === value) return;
     try {
       const snapshot = await mux.call<Snapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/1/mutation`, {
-        namespace, expected:version, fields:{web:{...web, [key]:value}},
+        namespace, expected:version, fields:{[section]:{...current[section], [key]:value}},
       });
       if (store.getSnapshot().version?.scope_id === version.scope_id && snapshot.scope_id === version.scope_id) adopt(snapshot);
     } catch (error) {

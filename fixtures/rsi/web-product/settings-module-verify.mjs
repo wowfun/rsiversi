@@ -4,8 +4,8 @@ import {appendFile, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
-import {startService} from './service.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions} from './workbench-browser.mjs';
+import {startService, waitUntil} from './service.mjs';
+import {connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -184,7 +184,7 @@ try {
     const systemTheme = dialog.getByRole('radio', {name:locale === 'en' ? 'System' : '跟随系统', exact:true});
     await systemTheme.focus();
     await page.keyboard.press('ArrowLeft');
-    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+    await page.locator('html[data-theme=dark]').waitFor();
     assert(await dialog.locator('#rsi-theme-dark').evaluate(el => el.checked && el === document.activeElement));
     await page.keyboard.press('ArrowRight');
     assert(await systemTheme.isChecked());
@@ -199,8 +199,15 @@ try {
     await textSize.press('ArrowUp');
     await codeSize.press('ArrowUp');
     await terminalSize.press('ArrowDown');
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('rsi.web.theme'))),
-      {fontSize:15,codeFontSize:12,terminalFontSize:12});
+    const appearance = async () => {
+      const response = await rsiApi(page, protocols.settings, 'settings', 'read', 1, 'read', {namespace:'rsi.client'});
+      assert.equal(response.status,200);
+      return response.body.value.appearance;
+    };
+    await waitUntil(async () => {
+      const saved = await appearance();
+      return saved.content_font_size === 15 && saved.code_font_size === 12 && saved.terminal_font_size === 12;
+    }, 'profile font sizes');
     await terminalSize.fill('21');
     await terminalSize.press('Tab');
     assert.equal(await terminalSize.inputValue(),'12');
@@ -216,6 +223,7 @@ try {
     await codeFamily.press('Tab');
     await terminalFamily.fill('Consolas');
     await terminalFamily.press('Enter');
+    await waitUntil(async () => (await appearance()).terminal_font_family === '"Consolas"', 'profile font families');
     assert.equal(await family.inputValue(), '"Georgia", serif');
     const styles = await page.evaluate(() => {
       const sample = document.createElement('div');
@@ -236,6 +244,11 @@ try {
     await textSize.press('ArrowDown');
     await codeSize.press('ArrowDown');
     await terminalSize.press('ArrowUp');
+    await waitUntil(async () => {
+      const saved = await appearance();
+      return saved.content_font_size === 14 && saved.code_font_size === 11 && saved.terminal_font_size === 13
+        && saved.text_font_family === '' && saved.code_font_family === '' && saved.terminal_font_family === '';
+    }, 'restored profile typography');
     assert.equal(await page.evaluate(() => localStorage.getItem('rsi.web.theme')),null);
     assert.equal(await moreFonts.getAttribute('aria-expanded'),'true');
     await page.setViewportSize({width:390,height:844});

@@ -14,8 +14,10 @@ use std::sync::Arc;
 
 /// Registered Settings namespace, shared by native and remote clients.
 pub const NAMESPACE: &str = "rsi.client";
-const MIN_CONTENT_FONT_SIZE: u8 = 10;
+const MIN_FONT_SIZE: u8 = 10;
 const MAX_CONTENT_FONT_SIZE: u8 = 22;
+const MAX_CODE_FONT_SIZE: u8 = 16;
+const MAX_TERMINAL_FONT_SIZE: u8 = 20;
 
 /// One composer's input preference, independent of interaction-form keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -81,28 +83,43 @@ pub enum Theme {
 /// Profile-wide presentation preferences, validated at the Settings boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Appearance {
+pub struct Appearance<Family = String> {
     /// Preferred color scheme.
     pub theme: Theme,
     /// Conversation text size in CSS pixels.
     pub content_font_size: u8,
+    /// Inline code, code blocks, diffs and tool output size in CSS pixels.
+    pub code_font_size: u8,
+    /// Terminal output size in CSS pixels.
+    pub terminal_font_size: u8,
+    /// Preferred interface and conversation font families.
+    pub text_font_family: Family,
+    /// Preferred code font families.
+    pub code_font_family: Family,
+    /// Preferred terminal font families.
+    pub terminal_font_family: Family,
 }
 impl Default for Appearance {
     fn default() -> Self {
         Self {
             theme: Theme::System,
             content_font_size: 14,
+            code_font_size: 11,
+            terminal_font_size: 13,
+            text_font_family: String::new(),
+            code_font_family: String::new(),
+            terminal_font_family: String::new(),
         }
     }
 }
 /// Validated preferences snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Preferences {
+pub struct Preferences<Family = String> {
     /// Web document composer behavior.
     pub web: Composer,
     /// Shared visual presentation.
-    pub appearance: Appearance,
+    pub appearance: Appearance<Family>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -126,14 +143,32 @@ impl Preferences {
     }
     /// Validates a complete merged Settings snapshot.
     pub fn from_value(value: &Value) -> rsi_settings_protocol::Result<Self> {
+        Self::parse(value)
+    }
+}
+impl<'a, Family: Deserialize<'a>> Preferences<Family> {
+    fn parse(value: &'a Value) -> rsi_settings_protocol::Result<Self> {
         let preferences = Self::deserialize(value)
             .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
-        if !(MIN_CONTENT_FONT_SIZE..=MAX_CONTENT_FONT_SIZE)
-            .contains(&preferences.appearance.content_font_size)
-        {
-            return Err(SettingsError::InvalidInput(format!(
-                "Content font size must be an integer from {MIN_CONTENT_FONT_SIZE} through {MAX_CONTENT_FONT_SIZE}"
-            )));
+        let appearance = &preferences.appearance;
+        for (role, size, max) in [
+            (
+                "Content",
+                appearance.content_font_size,
+                MAX_CONTENT_FONT_SIZE,
+            ),
+            ("Code", appearance.code_font_size, MAX_CODE_FONT_SIZE),
+            (
+                "Terminal",
+                appearance.terminal_font_size,
+                MAX_TERMINAL_FONT_SIZE,
+            ),
+        ] {
+            if !(MIN_FONT_SIZE..=max).contains(&size) {
+                return Err(SettingsError::InvalidInput(format!(
+                    "{role} font size must be an integer from {MIN_FONT_SIZE} through {max}"
+                )));
+            }
         }
         Ok(preferences)
     }
@@ -154,7 +189,13 @@ impl PluginFactory for ClientPreferencesFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let composer = json!({"type":"object","properties":{"submit_key":{"type":"string","enum":["enter","mod_enter"]},"busy_submit":{"type":"string","enum":["queue","steer"]}},"required":["submit_key","busy_submit"],"additionalProperties":false});
-        let appearance = json!({"type":"object","properties":{"theme":{"type":"string","enum":["system","light","dark"]},"content_font_size":{"type":"integer","minimum":MIN_CONTENT_FONT_SIZE,"maximum":MAX_CONTENT_FONT_SIZE}},"required":["theme","content_font_size"],"additionalProperties":false});
+        let size = |max: u8| json!({"type":"integer","minimum":MIN_FONT_SIZE,"maximum":max});
+        let appearance = json!({"type":"object","properties":{
+            "theme":{"type":"string","enum":["system","light","dark"]},
+            "content_font_size":size(MAX_CONTENT_FONT_SIZE),"code_font_size":size(MAX_CODE_FONT_SIZE),
+            "terminal_font_size":size(MAX_TERMINAL_FONT_SIZE),"text_font_family":{"type":"string"},
+            "code_font_family":{"type":"string"},"terminal_font_family":{"type":"string"}
+        },"required":["theme","content_font_size","code_font_size","terminal_font_size","text_font_family","code_font_family","terminal_font_family"],"additionalProperties":false});
         let registration = plan.local::<SettingsContract>()?.register_migrating(SettingsSpec {
             namespace: NAMESPACE.into(),
             defaults: serde_json::to_value(Preferences::default()).expect("closed preferences"),
@@ -165,7 +206,7 @@ impl PluginFactory for ClientPreferencesFactory {
                 description: "GUI preferences apply live across this Profile. Ctrl/Command+Enter sends in Web. Questions and form fields keep their own keys.".into(),
                 sensitive_fields: vec![],
             },
-            validator: Arc::new(ValidateWith(|value: &Value| Preferences::from_value(value).map(|_| ()))),
+            validator: Arc::new(ValidateWith(|value: &Value| Preferences::<&str>::parse(value).map(|_| ()))),
         }, Arc::new(MigrateWith(migrate))).await.map_err(|error| MetaError::Activation(error.to_string()))?;
         plan.defer(
             "withdraw client preferences",

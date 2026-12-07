@@ -4,7 +4,12 @@ An ordinary Settings contribution owns the closed `rsi.client` namespace with
 `web.submit_key` (`enter` or `mod_enter`, default `enter`),
 `web.busy_submit` (`queue` or `steer`, default `queue`), `appearance.theme` (`system`, `light` or
 `dark`, default `system`) and `appearance.content_font_size` (integer 10 through
-22 CSS pixels, default 14). Values are shared by all clients of a Profile. The standard
+22 CSS pixels, default 14). The same appearance section owns `code_font_size`
+(10–16, default 11), `terminal_font_size` (10–20, default 13) and the
+`text_font_family`, `code_font_family` and `terminal_font_family` lists.
+An empty list selects the built-in fonts on the displaying device.
+The accepted Profile, including its defaults, supplies appearance to every
+window. Existing browser-local choices do not overwrite the Profile. The standard
 Host registers `rsi.client.preferences`; persistence uses Settings version CAS.
 Missing registration uses defaults; malformed values and read failures remain
 errors. TUI input behavior is fixed by its [owner](../../../apps/terminal/README.md).

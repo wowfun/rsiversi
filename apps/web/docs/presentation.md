@@ -515,7 +515,11 @@ Saving uses the selected leaves' exact targets and the Host epoch from each
 preview. The editor rereads the source after a partial or uncertain save.
 Returning to the conversation preserves
 its draft and open inspector. The sidebar Settings action and keyboard shortcut
-open General with the local language, appearance, font size and shortcut preferences.
+open General with the device language and shortcuts and the Profile's shared
+appearance. All connected windows adopt an accepted theme or typography edit.
+An unedited font field follows the Profile even while focused. A draft
+font value stays editable until committed. Devices with read access can
+inspect the shared values.
 The three appearance options share a row when their group is at least 360 CSS
 pixels wide and stack vertically in narrower groups.
 Conversation text uses 10–22 px (default 14). An adjacent disclosure exposes
@@ -525,8 +529,7 @@ The disclosure also accepts a comma-separated list of local font families for
 interface and conversation text, code, and terminal output. Enter or leaving
 the field applies the list. Enter during IME composition keeps the editor
 active. Each list precedes the role's built-in fallback fonts. Clearing a
-field restores those defaults and removes that override from local appearance
-preferences.
+field restores the built-in fallback in every connected window.
 Each size affects its own content. Workbench controls keep their normal size. The
 composer's model configuration action opens Models directly. Provider settings
 are read when Models is selected. On wide screens the Settings panel has a

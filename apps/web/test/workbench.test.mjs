@@ -16,7 +16,8 @@ import {
   encodeMuxFrame,
 } from "../src/kernel/mux-client.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
-import { composerPreferences } from "../src/models/composer-preferences.ts";
+import { defaultAppearance, fontFamilies } from "../src/kernel/theme.ts";
+import { clientPreferences } from "../src/models/client-preferences.ts";
 import { MAXIMUM_DIFF_LINE_BYTES, StreamingDiffParser } from "../src/models/review-diff.ts";
 import {
   WorkbenchController,
@@ -59,7 +60,7 @@ test("rapid composer preference edits use the preceding accepted revision", asyn
   let observer;
   const writes = [];
   const first = Promise.withResolvers();
-  const prefs = composerPreferences({
+  const prefs = clientPreferences({
     connected:true,
     subscribe(_path, _request, handlers) { observer = handlers; return () => {}; },
     async call(_path, request) {
@@ -70,8 +71,8 @@ test("rapid composer preference edits use the preceding accepted revision", asyn
   }, assert.fail);
   prefs.connect();
   observer.onItem({scope_id:"ui", revision:1,value:{web:{submit_key:"enter",busy_submit:"queue"}}});
-  const keys = prefs.save("submit_key", "mod_enter");
-  const delivery = prefs.save("busy_submit", "steer");
+  const keys = prefs.save("web", "submit_key", "mod_enter");
+  const delivery = prefs.save("web", "busy_submit", "steer");
   first.resolve();
   await Promise.all([keys, delivery]);
   assert.deepEqual(writes.map(w => [w.expected.revision, w.fields.web]), [
@@ -100,14 +101,14 @@ test("profile changes update composer preferences and an old save cannot replace
       return promise;
     },
   };
-  const prefs = composerPreferences(mux, error => errors.push(error));
+  const prefs = clientPreferences(mux, error => errors.push(error));
   const state = prefs.store.getSnapshot;
   const defaults = {submit_key:"enter", busy_submit:"queue"};
   const accepted = (scope_id, revision, web) => ({scope_id, revision, value:{web}});
   prefs.connect();
-  assert.deepEqual(state(), {version:null, web:defaults});
+  assert.deepEqual(state(), {version:null, web:defaults, appearance:defaultAppearance});
   subscriptions[0].onItem(accepted("first", 3, defaults));
-  const saving = prefs.save("busy_submit", "steer");
+  const saving = prefs.save("web", "busy_submit", "steer");
   await Promise.resolve();
   const changed = {...defaults, busy_submit:"steer"};
   assert.deepEqual(writes[0].request, {namespace:"rsi.client", expected:{scope_id:"first", revision:3}, fields:{web:changed}});
@@ -116,62 +117,50 @@ test("profile changes update composer preferences and an old save cannot replace
   writes[0].resolve(accepted("first", 4, changed));
   await saving;
   assert.deepEqual(state().web, peer);
-  const lateSave = prefs.save("submit_key", "enter");
+  const lateSave = prefs.save("web", "submit_key", "enter");
   await Promise.resolve();
   subscriptions[0].onError(new MuxCallError("domain", "retired", {code:"stale_registration"}));
   assert.equal(subscriptions.length, 2);
   subscriptions[1].onItem(accepted("second", 0, defaults));
   writes[1].resolve(accepted("first", 6, changed));
   await lateSave;
-  assert.deepEqual(state(), {version:{scope_id:"second",revision:0}, web:defaults});
-  const lost = prefs.save("submit_key", "mod_enter");
+  assert.deepEqual(state(), {version:{scope_id:"second",revision:0}, web:defaults, appearance:defaultAppearance});
+  const lost = prefs.save("web", "submit_key", "mod_enter");
   await Promise.resolve();
   writes[2].reject(new MuxCallError("outcome_unknown", "lost receipt"));
   await lost;
   assert.deepEqual(errors, ["lost receipt"]);
   subscriptions[2].onError(new MuxCallError("domain", "absent", {code:"unknown_namespace"}));
-  assert.deepEqual(state(), {version:null, web:defaults});
+  assert.deepEqual(state(), {version:null, web:defaults, appearance:defaultAppearance});
   assert.equal(closed, 3);
   assert.equal(writes.length, 3);
 });
 
-test("appearance preferences preserve existing sizes and store only overrides", async () => {
-  const saved = { preference: "system", fontSize: 18, codeFontSize: 12, terminalFontSize: 25 };
-  let record = JSON.stringify(saved);
+test("the registered Profile supplies appearance and serializes typography and composer edits together", async () => {
+  let observer;
   const writes = [];
-  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    getItem: () => record,
-    setItem: (key, value) => { assert.equal(key, "rsi.web.theme"); writes.push(value); record = value; },
-    removeItem: key => { assert.equal(key, "rsi.web.theme"); writes.push(null); record = null; },
-  } });
-  try {
-    const {themeStore, setFontFamily, setFontSize, setThemePreference} = await import("../src/kernel/theme.ts?existing-preferences");
-    assert.deepEqual(themeStore.getSnapshot(), {fontSize:18, codeFontSize:12});
-    setFontSize("terminalFontSize", 13.5);
-    setFontSize("codeFontSize", 12);
-    assert.deepEqual(writes, []);
-    setFontSize("codeFontSize", 11);
-    setThemePreference("dark");
-    setThemePreference("system");
-    setFontSize("fontSize", 14);
-    assert.deepEqual(writes.map(value => JSON.parse(value)), [{fontSize:18}, {fontSize:18, preference:"dark"}, {fontSize:18}, null]);
-    const names = setFontFamily("codeFontFamily", "  Fira   Code, '宋体' , monospace, ");
-    assert.equal(names, '"Fira Code", "宋体", monospace');
-    const longest = Array(100).fill("A").join(",");
-    const list = setFontFamily("textFontFamily", longest);
-    const count = writes.length;
-    setFontFamily("codeFontFamily", names);
-    assert.equal(writes.length, count);
-    const restored = await import("../src/kernel/theme.ts?restored-families");
-    assert.deepEqual(restored.themeStore.getSnapshot(), {codeFontFamily:names, textFontFamily:list});
-    setFontFamily("codeFontFamily", "");
-    setFontFamily("textFontFamily", " , , ");
-    assert.equal(record, null);
-  } finally {
-    if (original) Object.defineProperty(globalThis, "localStorage", original);
-    else delete globalThis.localStorage;
-  }
+  const web = {submit_key:"enter",busy_submit:"queue"};
+  let value = {web,appearance:{...defaultAppearance,theme:"light",content_font_size:18}};
+  const prefs = clientPreferences({
+    connected:true, subscribe(_path, _request, handlers) { observer = handlers; return () => {}; },
+    async call(_path, request) {
+      writes.push(request);
+      value = {...value,...request.fields};
+      return {scope_id:"s",revision:writes.length,value};
+    },
+  }, assert.fail);
+  prefs.connect();
+  observer.onItem({scope_id:"s",revision:0,value});
+  const families = fontFamilies("  Fira   Code, '宋体', monospace, ");
+  assert.equal(families, '"Fira Code", "宋体", monospace');
+  assert.equal(fontFamilies(families),families);
+  await Promise.all([prefs.save("appearance","code_font_family",families),prefs.save("web","submit_key","mod_enter")]);
+  assert.deepEqual(writes.map(w => w.expected.revision),[0,1]);
+  assert.deepEqual(value.appearance,{...defaultAppearance,theme:"light",content_font_size:18,code_font_family:families});
+  await prefs.save("appearance","code_font_family",families);
+  assert.equal(writes.length,2);
+  observer.onItem({scope_id:"s",revision:3,value:{...value,appearance:defaultAppearance}});
+  assert.equal(prefs.store.getSnapshot().appearance,defaultAppearance);
 });
 
 test("owned workbench compiles deterministically into open ES modules", async () => {

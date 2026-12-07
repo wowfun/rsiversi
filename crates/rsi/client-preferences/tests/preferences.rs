@@ -65,6 +65,9 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         json!({"appearance":{"content_font_size":23}}),
         json!({"appearance":{"content_font_size":14.5}}),
         json!({"appearance":{"content_font_size":"14"}}),
+        json!({"appearance":{"code_font_size":17}}),
+        json!({"appearance":{"terminal_font_size":9}}),
+        json!({"appearance":{"text_font_family":["serif"]}}),
         json!({"tui":{"enter_submit":true}}),
     ] {
         assert!(matches!(
@@ -86,7 +89,9 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
         .replace(
             NAMESPACE,
             &smallest.version(),
-            json!({"web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{"theme":"dark","content_font_size":22}}),
+            json!({"web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
+                "theme":"dark","content_font_size":22,"code_font_size":16,"terminal_font_size":20,
+                "text_font_family":"serif","code_font_family":"monospace","terminal_font_family":"Example Mono"}}),
         )
         .await
         .unwrap();
@@ -101,6 +106,11 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
     );
     assert_eq!(next.appearance.theme, rsi_client_preferences::Theme::Dark);
     assert_eq!(next.appearance.content_font_size, 22);
+    assert_eq!(next.appearance.code_font_size, 16);
+    assert_eq!(next.appearance.terminal_font_size, 20);
+    assert_eq!(next.appearance.text_font_family, "serif");
+    assert_eq!(next.appearance.code_font_family, "monospace");
+    assert_eq!(next.appearance.terminal_font_family, "Example Mono");
     assert!(matches!(
         access.clear(NAMESPACE, &before.version()).await,
         Err(SettingsError::Conflict { .. })

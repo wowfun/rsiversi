@@ -55,7 +55,7 @@ const shaV1 = "a".repeat(64);
 const rpcLog = [];
 const streams = new Map();
 let composerSettings = {scope_id:"c".repeat(32), revision:0,
-  value:{web:{submit_key:"enter", busy_submit:"queue"}}};
+  value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}};
 let graduateCollision = true;
 let exportMode = "valid_33mib";
 
@@ -395,7 +395,7 @@ const mockMux = {
     }
     if (path.includes("settings/set_fields/1")) {
       if (req.namespace === "rsi.client") {
-        composerSettings = {...composerSettings, revision:composerSettings.revision + 1, value:req.fields};
+        composerSettings = {...composerSettings, revision:composerSettings.revision + 1, value:{...composerSettings.value,...req.fields}};
         return composerSettings;
       }
       return { scope_id: "f".repeat(32), revision: 4, value: req.fields };
@@ -825,38 +825,31 @@ window.__E2E__ = {
     await page.setViewportSize({ width: 390, height: 844 });
 
     const writes = await page.evaluate(async () => {
-      const { bindSystemThemeListener, setThemePreference, setFontSize } = await import('/document/assets/kernel/theme.js');
-      const stop = bindSystemThemeListener();
-      let writes = 0;
-      const original = Storage.prototype.setItem;
-      Storage.prototype.setItem = function (key, value) {
-        if (key === 'rsi.web.theme') writes++;
-        return original.call(this, key, value);
-      };
+      const {controller,rpcLog} = window.__E2E__;
+      const set = (key,value) => controller.preferences.save('appearance',key,value);
+      const calls = () => rpcLog.filter(c => c.req?.fields?.appearance).length;
+      const start = calls();
       try {
-        setThemePreference('dark');
-        setThemePreference('dark');
-        const palette = JSON.parse(localStorage.getItem('rsi.web.theme'));
-        setFontSize('fontSize',20);
-        setFontSize('fontSize',20);
-        setFontSize('codeFontSize',15);
-        setFontSize('terminalFontSize',19);
+        await set('theme','dark');
+        await set('theme','dark');
+        await set('content_font_size',20);
+        await set('content_font_size',20);
+        await set('code_font_size',15);
+        await set('terminal_font_size',19);
         const sample = document.createElement('div');
         sample.innerHTML = '<div class="rsi-entry-body"><code class="rsi-md-inline-code"></code></div><div class="rsi-md-codeblock"><pre></pre></div><div class="rsi-tool-result"><pre></pre></div><pre class="rsi-terminal-view"></pre>';
         document.body.append(sample);
         const pixels = [document.body,...sample.querySelectorAll('.rsi-entry-body,code,pre')].map(el => getComputedStyle(el).fontSize);
         sample.remove();
-        return {writes, palette, pixels, theme: document.documentElement.dataset.theme};
+        return {writes:calls()-start, local:localStorage.getItem('rsi.web.theme'), pixels, theme:document.documentElement.dataset.theme};
       } finally {
-        Storage.prototype.setItem = original;
-        setFontSize('fontSize',14);
-        setFontSize('codeFontSize',11);
-        setFontSize('terminalFontSize',13);
-        setThemePreference('system');
-        stop();
+        await set('content_font_size',14);
+        await set('code_font_size',11);
+        await set('terminal_font_size',13);
+        await set('theme','system');
       }
     });
-    assert.deepEqual(writes, {writes:4,palette:{preference:'dark'},pixels:['14px','20px','15px','15px','15px','19px'],theme:'dark'});
+    assert.deepEqual(writes,{writes:4,local:null,pixels:['14px','20px','15px','15px','15px','19px'],theme:'dark'});
 
     const prompt = page.locator('.rsi-composer-input');
     await prompt.fill('Review @cost');
@@ -1050,8 +1043,8 @@ window.__E2E__ = {
     );
 
     const appearance = await page.evaluate(async () => {
-      const { setThemePreference, themeStore } = await import('/document/assets/kernel/theme.js');
-      const previous = themeStore.getSnapshot().preference;
+      const prefs = window.__E2E__.controller.preferences;
+      const previous = prefs.store.getSnapshot().appearance.theme;
       const card = document.querySelector('[data-surface-id="mobile_card"]');
       const control = card.querySelector('[data-action="graduate-surface"]');
       control.focus();
@@ -1062,11 +1055,11 @@ window.__E2E__ = {
         return stringify.call(this, value, ...args);
       };
       try {
-        setThemePreference(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+        await prefs.save('appearance','theme',document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
         return { retained: card.isConnected, focused: document.activeElement === control, payloadEncodes };
       } finally {
         JSON.stringify = stringify;
-        setThemePreference(previous);
+        await prefs.save('appearance','theme',previous);
       }
     });
     assert.deepEqual(appearance, { retained: true, focused: true, payloadEncodes: 0 });
@@ -1653,7 +1646,7 @@ window.__E2E__ = {
       default: 'high',
     });
     const setFieldsCountAfterEdit = await page.evaluate(
-      () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/1')).length,
+      () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/1') && c.req.namespace === 'rsi.agent').length,
     );
     assert.equal(setFieldsCountAfterEdit, 0, 'editing existing provider must not overwrite global default model');
 
@@ -1712,7 +1705,7 @@ window.__E2E__ = {
       c.path.includes('session/select-model/1')).req.input.selection.model), {deployment:'lab',model:'vendor/chat:v1'});
     assert.equal(
       await page.evaluate(
-        () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/1')).length,
+        () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/1') && c.req.namespace === 'rsi.agent').length,
       ),
       0,
       'Session scope model selection must not mutate global settings',
@@ -1721,10 +1714,10 @@ window.__E2E__ = {
     await page.locator('select[data-action="select-model-scope"]').selectOption('default');
     await page.locator('select[data-action="select-model"]').selectOption({label:'lab/vendor / chat:v1'});
     await page.waitForFunction(() =>
-      window.__E2E__.rpcLog.some(c => c.path.includes('settings/set_fields/1')),
+      window.__E2E__.rpcLog.some(c => c.path.includes('settings/set_fields/1') && c.req.namespace === 'rsi.agent'),
     );
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
-      c.path.includes('settings/set_fields/1')).req.fields.default_model), {deployment:'lab/vendor',model:'chat:v1'});
+      c.path.includes('settings/set_fields/1') && c.req.namespace === 'rsi.agent').req.fields.default_model), {deployment:'lab/vendor',model:'chat:v1'});
 
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('select[data-action="select-model"]').isVisible(), false);
@@ -2426,11 +2419,27 @@ async function checkSettingsSections(page, name) {
   await page.evaluate(() => { window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:false})); });
   assert.equal(await presetTab.count(), 0);
   assert.equal(await general.getAttribute('aria-selected'), 'true');
+  assert(await page.locator('#rsi-theme-dark').isDisabled());
+  assert.equal(await page.locator('#rsi-setting-fontSize').isEditable(), false);
   await page.evaluate(() => {
     window.__E2E__.presetRead.resolve();
     window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:true}));
   });
   assert.equal(await reader.count(), 0);
+  const fonts = dialog.locator('.rsi-font-toggle');
+  await fonts.click();
+  const family = dialog.locator('#rsi-setting-textFontFamily');
+  const saveFamily = value => page.evaluate(v => window.__E2E__.controller.preferences.save('appearance','text_font_family',v), value);
+  await family.focus();
+  await saveFamily('serif');
+  assert.equal(await family.inputValue(), 'serif');
+  await family.fill('monospace');
+  await saveFamily('sans-serif');
+  assert.equal(await family.inputValue(), 'monospace');
+  await family.press('Tab');
+  await page.waitForFunction(() => window.__E2E__.controller.preferences.store.getSnapshot().appearance.text_font_family === 'monospace');
+  await saveFamily('');
+  await fonts.click();
   const actionName = name === 'Notebook' ? 'Open notebook' : '打开笔记本';
   await page.evaluate(label => {
     const registrar = window.__E2E__.app.slots.forGeneration('notebook-header@1', 'notebook');
@@ -2611,7 +2620,7 @@ async function checkComposerSubmission(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => window.__E2E__?.controller.composer.store.getSnapshot().version);
+    await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
     const input = page.locator('textarea[name=prompt]');
     const alternate = page.locator('[data-action=alternate-send]');
     const primary = page.locator('[data-action=send-prompt]');
@@ -2656,11 +2665,12 @@ async function checkComposerSubmission(context, origin, locale) {
     await page.locator('[data-action=open-settings]').click();
     const key = page.locator('#rsi-setting-submit_key');
     const delivery = page.locator('#rsi-setting-busy_submit');
+    const version = await page.evaluate(() => window.__E2E__.controller.preferences.store.getSnapshot().version.revision);
     await key.selectOption('mod_enter');
     await delivery.selectOption('steer');
-    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.req?.namespace === 'rsi.client')
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.req?.fields?.web)
       .map(c => [c.req.expected.revision,c.req.fields.web])), [
-      [0,{submit_key:'mod_enter',busy_submit:'queue'}], [1,{submit_key:'mod_enter',busy_submit:'steer'}],
+      [version,{submit_key:'mod_enter',busy_submit:'queue'}], [version + 1,{submit_key:'mod_enter',busy_submit:'steer'}],
     ]);
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');

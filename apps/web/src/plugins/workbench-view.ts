@@ -33,7 +33,7 @@ import { localeStore, sandboxLabels, t, type LocaleCode } from "../kernel/i18n.t
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution } from "../kernel/slots.ts";
-import { themeStore } from "../kernel/theme.ts";
+import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
   WorkbenchController,
   type BrowserExportWritable,
@@ -43,7 +43,7 @@ import {
   type WorkspaceItem,
 } from "../models/session-store.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
-import { submitDelivery } from "../models/composer-preferences.ts";
+import { submitDelivery } from "../models/client-preferences.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
@@ -518,7 +518,7 @@ export function mountWorkbenchApp(
       return;
     }
     setDraft("");
-    const delivery = submitDelivery(controller.composer.store.getSnapshot().web,
+    const delivery = submitDelivery(controller.preferences.store.getSnapshot().web,
       state.activeSessionRunning, ev.submitter === alternateSend);
     void controller.submitPrompt(toSend, delivery).then(outcome => {
       if (outcome.restoreText && controller.store.getSnapshot().draft === state.draft && !promptInput.value) {
@@ -1006,7 +1006,7 @@ export function mountWorkbenchApp(
 
   const renderSubmission = () => {
     const busy = controller.store.getSnapshot().activeSessionRunning;
-    const web = controller.composer.store.getSnapshot().web;
+    const web = controller.preferences.store.getSnapshot().web;
     const primary = submitDelivery(web, busy, false);
     sendBtn.title = busy ? t(primary === "steer" ? "settings.steer" : "settings.queue") : t("composer.send");
     sendBtn.setAttribute("aria-label", sendBtn.title);
@@ -1017,7 +1017,7 @@ export function mountWorkbenchApp(
     stopBtn.hidden = !busy;
     updateSendButton();
   };
-  const unsubComposer = controller.composer.store.subscribe(renderSubmission);
+  const unsubComposer = controller.preferences.store.subscribe(renderSubmission);
   const renderComposerLabels = () => {
     const state = controller.store.getSnapshot();
     autocompleteBox.setAttribute("aria-label", t("composer.fileSuggestions"));
@@ -1973,13 +1973,7 @@ export function mountWorkbenchApp(
     settingsDialog.rerender();
   });
 
-  let surfaceAppearance = themeStore.getSnapshot().preference;
-  const unsubTheme = themeStore.subscribe(() => {
-    const next = themeStore.getSnapshot().preference;
-    if (next === surfaceAppearance) return;
-    surfaceAppearance = next;
-    sessionSurfacesView.sync();
-  });
+  const unsubTheme = bindSystemThemeListener(doc, controller.preferences.store, () => sessionSurfacesView.sync());
 
   readPluginTabs();
   const unsubInspectorSlots = slots.subscribe("sidebar.right.tab", () => {
@@ -2100,7 +2094,7 @@ export function mountWorkbenchApp(
       target: promptInput,
       handler: event => {
         const accelerated = shortcuts.recorded(event) === "Mod+Enter" &&
-          controller.composer.store.getSnapshot().web.submit_key === "enter" &&
+          controller.preferences.store.getSnapshot().web.submit_key === "enter" &&
           controller.store.getSnapshot().activeSessionRunning;
         composerForm.requestSubmit(accelerated ? alternateSend : sendBtn);
       },
@@ -2146,7 +2140,7 @@ export function mountWorkbenchApp(
       }
       if (shortcuts.handleKeyDown(ev)) return;
       if (target === promptInput && ev.key === "Enter" && !ev.shiftKey && !ev.altKey && !ev.ctrlKey &&
-          !ev.metaKey && controller.composer.store.getSnapshot().web.submit_key === "enter") {
+          !ev.metaKey && controller.preferences.store.getSnapshot().web.submit_key === "enter") {
         ev.preventDefault();
         composerForm.requestSubmit(sendBtn);
         return;
