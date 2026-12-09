@@ -24,11 +24,23 @@ solely in the Credentials owner. When zero external plugin bundles are enabled i
 the managed [`HostProfileDocument`](../../crates/rsi/plugin-host/README.md),
 Serve runs with zero `node` child processes.
 
-The generated workbench index requests the accepted `rsi.client` snapshot in
-its HTML start tag. Serve reads the public Settings projection for that
-document. The color scheme applies during parsing, and the client adopts the
-same snapshot before mounting. An unavailable Settings owner leaves the
-system appearance in place.
+The generated workbench index and the root single-document shell (`/`) share the
+same authenticated bootstrap projection: when a browser requests `GET /` with a
+valid, non-revoked device cookie (satisfying Fetch Metadata same-origin or direct
+navigation rules), Serve injects the accepted `rsi.client` `profile_preferences`
+snapshot (applying `data-theme` during HTML parsing) and an inert
+`<script id="rsi-authenticated-bootstrap" type="application/json">` payload
+(`endpoint_id`, `device_id`, `host_epoch`, `profile_preferences`, `boot_manifest`,
+with `<` escaped as `\u003c`) under `Cache-Control: private, no-store` and
+`Vary: Cookie`. Without a valid device cookie, `GET /` serves only the public
+shell HTML (`Cache-Control: no-store`, `Vary: Cookie`) containing zero device,
+session, or profile data. `POST /api/v2/browser-bootstrap` and
+`POST /api/v2/login` return that same non-secret bootstrap payload alongside the
+`HttpOnly; SameSite=Strict` (`Secure` under TLS) cookie so the browser mounts the
+workbench in place at `/` without a second document navigation or pre-mux
+`connection/describe` and `connection/caller` round trips. `/document/` remains
+an authenticated alias over `WebModuleGraph`. An unavailable Settings owner
+leaves the system appearance in place.
 
 A Service Profile can optionally select an explicit custom HTTP document process
 with `rsi.web.application`. Its configuration names a `source` (the same Web

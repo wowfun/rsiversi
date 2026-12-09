@@ -6,7 +6,10 @@
 
 mod access;
 mod bootstrap;
-pub use bootstrap::{BrowserBootstrap, BrowserOwner, BrowserOwnerContract};
+pub use bootstrap::{
+    BrowserBootstrap, BrowserBootstrapData, BrowserOwner, BrowserOwnerContract,
+    BrowserSessionBootstrap, BrowserSessionBootstrapContract,
+};
 mod assets;
 mod upstream;
 pub use assets::{

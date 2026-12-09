@@ -106,6 +106,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
     const modules = await buildWithNativeStrip(srcRoot);
     entryRelPath = modules.entryPath;
     for (const [path, bytes] of modules.files) files.set(path, bytes);
+    files.set("assets/workbench.js", Buffer.from('export { bootOwnedWorkbench } from "./main.js";\n', "utf8"));
     files.set(cssRelPath, await readFile(join(srcRoot, "workbench.css")));
   }
 
@@ -144,6 +145,11 @@ export async function writeOwnedWorkbenchToDirectory(destination, options = {}) 
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, bytes);
     totalPayloadBytes += bytes.byteLength;
+    if (rel.startsWith("assets/")) {
+      const publicTarget = join(destination, rel);
+      await mkdir(dirname(publicTarget), { recursive: true });
+      await writeFile(publicTarget, bytes);
+    }
   }
   return {
     uncompressedBytes: totalPayloadBytes,

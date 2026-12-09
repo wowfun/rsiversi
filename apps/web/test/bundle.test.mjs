@@ -26,13 +26,16 @@ test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft sto
 
   assert.match(html, /<script type="module" src="\/app\.js"><\/script>/);
   assert.match(html, /href="\/launcher\.css"/);
+  assert.match(html, /href="\/assets\/workbench\.css"/);
+  assert.match(html, /href="\/assets\/workbench\.js"/);
   assert.match(html, /href="\/logo\.svg"/);
   assert.doesNotMatch(html, /style=/i);
   assert.match(css, /:root/);
 
   assert.match(appJs, /\/api\/v2\/browser-bootstrap/);
   assert.match(appJs, /\/api\/v2\/login/);
-  assert.match(appJs, /\/document\//);
+  assert.match(appJs, /\/assets\/workbench\.js/);
+  assert.match(appJs, /rsi-authenticated-bootstrap/);
   assert.doesNotMatch(appJs, /indexedDB|rsi-web-drafts|new Worker|\.wasm/i);
   assert.match(logo, /<svg\b/);
 });
@@ -62,6 +65,8 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
     assert.equal((await stat(join(out, "document/index.html"))).isFile(), true);
     assert.doesNotMatch(await readFile(join(out, "document/index.html"), "utf8"), /data-rsi-version/);
     assert.equal((await stat(join(out, "document/assets/workbench.js"))).isFile(), true);
+    assert.equal((await stat(join(out, "assets/workbench.js"))).isFile(), true);
+    assert.equal((await stat(join(out, "assets/workbench.css"))).isFile(), true);
   } finally {
     await rm(out, { recursive: true, force: true });
   }

@@ -1,3 +1,5 @@
+let workbenchMounted = false;
+
 if (
   (window.top === undefined || window === window.top) &&
   typeof window.__RSI_DESKTOP_INVOKE__ === "function"
@@ -8,7 +10,7 @@ if (
       .__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol, operation }))
       .catch(() => {});
   window.addEventListener("rsi-native-close", ev => {
-    if (typeof ev.detail === "number") {
+    if (!workbenchMounted && typeof ev.detail === "number") {
       call({ kind: "close", attempt: ev.detail, ready: true });
     }
   });
@@ -18,8 +20,19 @@ if (
 const fragment = location.hash;
 history.replaceState(null, "", location.pathname + location.search);
 const ticket = /^#rsi-launch=([0-9a-f]{64})$/.exec(fragment)?.[1];
-const workbenchUrl = "/document/";
 
+const inlineBootstrapEl = document.getElementById("rsi-authenticated-bootstrap");
+let inlineBootstrap = null;
+if (inlineBootstrapEl?.textContent) {
+  try {
+    inlineBootstrap = JSON.parse(inlineBootstrapEl.textContent);
+  } catch {
+    inlineBootstrap = null;
+  }
+  inlineBootstrapEl.remove();
+}
+
+const launcherShell = document.getElementById("launcher-shell");
 const statusEl = document.getElementById("status");
 const errorEl = document.getElementById("error");
 const recoveryEl = document.getElementById("session-recovery");
@@ -29,6 +42,8 @@ const loginForm = document.getElementById("login-form");
 const receiptInput = document.getElementById("receipt");
 const connectBtn = document.getElementById("connect-button");
 const reconnectBtn = document.getElementById("reconnect-button");
+
+let recoveredBootstrap = null;
 
 function showStatus(text) {
   if (!statusEl) return;
@@ -47,10 +62,21 @@ function showError(text) {
   errorEl.textContent = text;
 }
 
-function enterWorkbench() {
+async function enterWorkbench(bootstrap) {
   showError("");
   showStatus("Preparing the workbench…");
-  location.replace(workbenchUrl);
+  if (launcherShell) launcherShell.hidden = true;
+  delete document.body.dataset.rsiLauncher;
+  workbenchMounted = true;
+  try {
+    const mod = await import("/assets/workbench.js");
+    await mod.bootOwnedWorkbench(bootstrap ?? null);
+  } catch (err) {
+    workbenchMounted = false;
+    document.body.dataset.rsiLauncher = "1";
+    if (launcherShell) launcherShell.hidden = false;
+    revealLogin("Unable to start the workbench.", String(err?.message ?? err));
+  }
 }
 
 async function probeDocumentCookie() {
@@ -59,14 +85,6 @@ async function probeDocumentCookie() {
     credentials: "same-origin",
   });
   return res.ok;
-}
-
-async function openConfiguredSession() {
-  if (await probeDocumentCookie()) {
-    enterWorkbench();
-  } else {
-    revealLogin("Connect this browser to RSIversi.");
-  }
 }
 
 function parseReceipt(raw) {
@@ -105,15 +123,27 @@ function revealLogin(promptText, alertText = "") {
 }
 
 continueBtn?.addEventListener("click", () => {
-  enterWorkbench();
+  void enterWorkbench(recoveredBootstrap ?? inlineBootstrap);
 });
 
 reconnectBtn?.addEventListener("click", async () => {
   showError("");
   showStatus("Checking saved browser session…");
   try {
+    if (location.protocol !== "https:") {
+      const res = await fetch("/api/v2/browser-bootstrap", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "x-rsi-csrf": "1" },
+      }).catch(() => null);
+      if (res?.ok) {
+        const payload = await res.json().catch(() => null);
+        await enterWorkbench(payload);
+        return;
+      }
+    }
     if (await probeDocumentCookie()) {
-      enterWorkbench();
+      location.replace("/");
       return;
     }
     revealLogin(
@@ -160,7 +190,8 @@ loginForm?.addEventListener("submit", async ev => {
           : `Device login failed (${res.status}).`,
       );
     }
-    enterWorkbench();
+    const payload = await res.json().catch(() => null);
+    await enterWorkbench(payload);
   } catch (err) {
     if (connectBtn) connectBtn.disabled = false;
     revealLogin("Sign in to continue.", String(err?.message ?? err));
@@ -171,10 +202,13 @@ try {
   if (location.protocol === "https:") {
     if (ticket) {
       revealLogin("Sign in to continue.", "Use a device receipt to connect to this HTTPS listener.");
+    } else if (inlineBootstrap) {
+      await enterWorkbench(inlineBootstrap);
     } else {
-      await openConfiguredSession();
+      revealLogin("Connect this browser to RSIversi.");
     }
   } else if (ticket) {
+    // Explicit #rsi-launch= ticket always takes precedence over any existing cookie/inline bootstrap.
     const res = await fetch("/api/v2/browser-bootstrap", {
       method: "POST",
       credentials: "same-origin",
@@ -184,7 +218,8 @@ try {
       },
     });
     if (res.ok) {
-      enterWorkbench();
+      const payload = await res.json().catch(() => null);
+      await enterWorkbench(payload);
     } else if (res.status === 401) {
       const existing = await fetch("/api/v2/browser-bootstrap", {
         method: "POST",
@@ -192,6 +227,7 @@ try {
         headers: { "x-rsi-csrf": "1" },
       }).catch(() => null);
       if (existing?.ok && recoveryEl) {
+        recoveredBootstrap = await existing.json().catch(() => null);
         recoveryEl.hidden = false;
       }
       revealLogin(
@@ -204,27 +240,13 @@ try {
         `Local launch bootstrap failed (${res.status}). Run \`rsi web\` for a fresh launch link or sign in with a device receipt.`,
       );
     }
+  } else if (inlineBootstrap) {
+    await enterWorkbench(inlineBootstrap);
   } else {
-    const bootstrap = await fetch("/api/v2/browser-bootstrap", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "x-rsi-csrf": "1" },
-    });
-    if (bootstrap.ok) {
-      enterWorkbench();
-    } else if (bootstrap.status === 404) {
-      await openConfiguredSession();
-    } else if (bootstrap.status === 401) {
-      revealLogin(
-        "No active local launch session.",
-        "Run `rsi web` to open a fresh authenticated launch link, or connect with a device receipt below.",
-      );
-    } else {
-      revealLogin(
-        "Connect this browser to RSIversi.",
-        `Browser bootstrap returned HTTP ${bootstrap.status}.`,
-      );
-    }
+    revealLogin(
+      "No active local launch session.",
+      "Run `rsi web` to open a fresh authenticated launch link, or connect with a device receipt below.",
+    );
   }
 } catch (error) {
   revealLogin("Unable to reach RSIversi.", String(error?.message ?? error));

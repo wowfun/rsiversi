@@ -187,25 +187,7 @@ fn load(
         receipt.configure(&mut config)?;
     } else if config.pairing.is_some() && config.discover_renderers {
         let mut discovered = Vec::new();
-        for entry in std::fs::read_dir(&config.directory).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            let ft = entry.file_type().map_err(io_error)?;
-            if ft.is_symlink() {
-                return Err(AssetError::Invalid(
-                    "symlinks are not permitted in Web bundle directories".into(),
-                ));
-            }
-            if !ft.is_file() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if name.starts_with('.') || name == "rsi-build.json" || kind(&name).is_none() {
-                continue;
-            }
-            discovered.push(name);
-        }
+        discover_public_files(&config.directory, &mut discovered)?;
         discovered.sort();
         if !discovered.is_empty() {
             config.files = discovered;
@@ -387,6 +369,80 @@ fn io_error(_: std::io::Error) -> AssetError {
     AssetError::Invalid("cannot read a regular Web bundle asset".into())
 }
 
+fn discover_public_files(root: &Path, discovered: &mut Vec<String>) -> AssetResult<()> {
+    fn walk_assets_subdir(
+        dir: &Path,
+        prefix: &str,
+        depth: usize,
+        discovered: &mut Vec<String>,
+    ) -> AssetResult<()> {
+        if depth > 16 || discovered.len() >= 4096 {
+            return Err(AssetError::Invalid(
+                "Web bundle public assets exceed directory depth or file count limit".into(),
+            ));
+        }
+        for entry in std::fs::read_dir(dir).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            let ft = entry.file_type().map_err(io_error)?;
+            if ft.is_symlink() {
+                return Err(AssetError::Invalid(
+                    "symlinks are not permitted in Web bundle directories".into(),
+                ));
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let rel = format!("{prefix}/{name}");
+            if ft.is_dir() {
+                walk_assets_subdir(&entry.path(), &rel, depth + 1, discovered)?;
+            } else if ft.is_file() && kind(&name).is_some() {
+                if discovered.len() >= 4096 {
+                    return Err(AssetError::Invalid(
+                        "Web bundle exceeds maximum file count".into(),
+                    ));
+                }
+                discovered.push(rel);
+            }
+        }
+        Ok(())
+    }
+
+    for entry in std::fs::read_dir(root).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        let ft = entry.file_type().map_err(io_error)?;
+        if ft.is_symlink() {
+            return Err(AssetError::Invalid(
+                "symlinks are not permitted in Web bundle directories".into(),
+            ));
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') || name == "rsi-build.json" {
+            continue;
+        }
+        if ft.is_dir() {
+            if name == "assets" {
+                walk_assets_subdir(&entry.path(), "assets", 1, discovered)?;
+            }
+            continue;
+        }
+        if !ft.is_file() || kind(&name).is_none() {
+            continue;
+        }
+        if discovered.len() >= 4096 {
+            return Err(AssetError::Invalid(
+                "Web bundle exceeds maximum file count".into(),
+            ));
+        }
+        discovered.push(name);
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn open_directory(path: &Path) -> std::io::Result<AssetDirectory> {
     use rustix::fs::{Mode, OFlags, open};
@@ -411,11 +467,23 @@ fn open_subdirectory(
     )?))
 }
 #[cfg(unix)]
-fn open_file(directory: &AssetDirectory, _: &Path, name: &str) -> std::io::Result<File> {
+fn open_file(directory: &AssetDirectory, root_path: &Path, name: &str) -> std::io::Result<File> {
     use rustix::fs::{Mode, OFlags, openat};
+    let mut parts = name.split('/').peekable();
+    let mut owned_dir: Option<AssetDirectory> = None;
+    let mut leaf = name;
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            leaf = part;
+            break;
+        }
+        let current = owned_dir.as_ref().unwrap_or(directory);
+        owned_dir = Some(open_subdirectory(current, root_path, part)?);
+    }
+    let parent = owned_dir.as_ref().unwrap_or(directory);
     Ok(File::from(openat(
-        directory,
-        name,
+        parent,
+        leaf,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?))
@@ -437,10 +505,20 @@ fn open_subdirectory(
     open_directory(&parent_path.join(name))
 }
 #[cfg(not(unix))]
-fn open_file(_: &AssetDirectory, path: &Path, name: &str) -> std::io::Result<File> {
-    let path = path.join(name);
-    if std::fs::symlink_metadata(&path)?.is_symlink() {
+fn open_file(directory: &AssetDirectory, path: &Path, name: &str) -> std::io::Result<File> {
+    let mut current = path.to_owned();
+    let mut parts = name.split('/').peekable();
+    let mut leaf = name;
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            leaf = part;
+            break;
+        }
+        current = open_subdirectory(directory, &current, part)?;
+    }
+    let full = current.join(leaf);
+    if std::fs::symlink_metadata(&full)?.is_symlink() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    File::open(path)
+    File::open(full)
 }

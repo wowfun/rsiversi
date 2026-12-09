@@ -21,8 +21,9 @@ isolated temporary Service Host homes in Chromium.
   child restarts. Caller-owned build directories run without a lease helper.
 - **Local Launch & Recovery (`local-launch.mjs`)**:
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
-  fragment stripping before `/document/` navigation, `HttpOnly` cookie session reuse,
-  actionable `#recovery-panel` guidance on `401` / `409` / `429`, and device-receipt
+  fragment stripping before in-place workbench mount at `/`, `HttpOnly` cookie session reuse
+  (including direct authenticated `GET /` with zero pre-mux discovery POSTs),
+  actionable `#session-recovery` / `#login-panel` guidance on `401` / `409` / `429`, and device-receipt
   fallback login (`POST /api/v2/login`). Login probes continue when the workbench
   document has committed and its root has mounted, including while images load.
 - **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `workbench-browser.mjs`)**:

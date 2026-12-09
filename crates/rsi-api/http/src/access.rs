@@ -193,12 +193,14 @@ impl Access {
         })
     }
 
-    pub fn bootstrap(
+    pub async fn bootstrap(
         &self,
         headers: &http::HeaderMap,
         body: &Incoming,
         bootstrap: &dyn crate::BrowserBootstrap,
         endpoint: &rsi_api_protocol::EndpointId,
+        epoch: &rsi_api_protocol::HostEpoch,
+        session_bootstrap: Option<&Arc<dyn crate::BrowserSessionBootstrap>>,
     ) -> Result<Response<Body>> {
         let (policy, authentication) = self.remote()?;
         policy.browser(headers)?;
@@ -231,10 +233,13 @@ impl Access {
             }
             (device, None)
         };
-        let bytes = serde_json::to_vec(
-            &serde_json::json!({"endpoint_id": endpoint, "device_id": device.id}),
-        )
-        .map_err(|_| ApiError::Backend("bootstrap encoding failed".into()))?;
+        let extra = match session_bootstrap {
+            Some(provider) => Some(provider.bootstrap_data().await),
+            None => None,
+        };
+        let payload = bootstrap_json(endpoint, &device.id, epoch, extra.as_ref());
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|_| ApiError::Backend("bootstrap encoding failed".into()))?;
         let mut response = Response::new(full(Bytes::from(bytes)));
         response.headers_mut().insert(
             "content-type",
@@ -249,11 +254,14 @@ impl Access {
         Ok(response)
     }
 
-    pub fn cookie(
+    pub async fn cookie(
         &self,
         path: &str,
         headers: &http::HeaderMap,
         body: &Incoming,
+        endpoint: &rsi_api_protocol::EndpointId,
+        epoch: &rsi_api_protocol::HostEpoch,
+        session_bootstrap: Option<&Arc<dyn crate::BrowserSessionBootstrap>>,
     ) -> Result<Response<Body>> {
         let (policy, _) = self.remote().map_err(|_| ApiError::Unavailable)?;
         policy.browser(headers)?;
@@ -266,13 +274,17 @@ impl Access {
         if !login && cookie_present && expected.is_none() {
             return Err(ApiError::Unauthorized);
         }
-        if login || expected.is_some() && (cookie_present || headers.contains_key("authorization"))
+        let authenticated_device = if login
+            || expected.is_some() && (cookie_present || headers.contains_key("authorization"))
         {
             let device = self.authenticate_device(headers)?;
             if expected.is_some_and(|expected| expected != device.id) {
                 return Err(ApiError::Unauthorized);
             }
-        }
+            Some(device)
+        } else {
+            None
+        };
         let value = if login {
             let bearer = one(headers, "authorization")?
                 .and_then(|value| value.strip_prefix("Bearer "))
@@ -287,10 +299,48 @@ impl Access {
             .parse()
             .map_err(|_| ApiError::Unauthorized)?
         };
-        let mut response = Response::new(full(Bytes::from_static(b"{}")));
+        let response_bytes = if login {
+            let device = authenticated_device.as_ref().ok_or(ApiError::Unauthorized)?;
+            let extra = match session_bootstrap {
+                Some(provider) => Some(provider.bootstrap_data().await),
+                None => None,
+            };
+            let payload = bootstrap_json(endpoint, &device.id, epoch, extra.as_ref());
+            let encoded = serde_json::to_vec(&payload)
+                .map_err(|_| ApiError::Backend("login bootstrap encoding failed".into()))?;
+            Bytes::from(encoded)
+        } else {
+            Bytes::from_static(b"{}")
+        };
+        let mut response = Response::new(full(response_bytes));
+        response.headers_mut().insert(
+            "content-type",
+            http::HeaderValue::from_static("application/json"),
+        );
         response.headers_mut().insert("set-cookie", value);
         Ok(response)
     }
+}
+
+pub(crate) fn bootstrap_json(
+    endpoint: &rsi_api_protocol::EndpointId,
+    device_id: &DeviceId,
+    epoch: &rsi_api_protocol::HostEpoch,
+    extra: Option<&crate::BrowserBootstrapData>,
+) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("endpoint_id".into(), serde_json::json!(endpoint));
+    obj.insert("device_id".into(), serde_json::json!(device_id));
+    obj.insert("host_epoch".into(), serde_json::json!(epoch));
+    if let Some(extra) = extra {
+        if let Some(prefs) = &extra.profile_preferences {
+            obj.insert("profile_preferences".into(), prefs.clone());
+        }
+        if let Some(manifest) = &extra.boot_manifest {
+            obj.insert("boot_manifest".into(), manifest.clone());
+        }
+    }
+    serde_json::Value::Object(obj)
 }
 
 fn authenticate_token(

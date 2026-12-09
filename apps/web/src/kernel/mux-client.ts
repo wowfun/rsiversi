@@ -170,6 +170,7 @@ export class MuxClient {
   #nextId = 1;
   #deviceId: string | null = null;
   #hostEpoch: string | null = null;
+  #seededIdentity = false;
   readonly #pending = new Map<number, PendingCall>();
   readonly #streams = new Map<number, ActiveStream>();
   readonly #statusListeners = new Set<(connected: boolean) => void>();
@@ -215,7 +216,18 @@ export class MuxClient {
     return hostEpoch;
   }
 
+  seedIdentity(identity: { deviceId: string; hostEpoch: string }): void {
+    if (!identity.deviceId || !identity.hostEpoch) return;
+    this.#deviceId = identity.deviceId;
+    this.#hostEpoch = identity.hostEpoch;
+    this.#seededIdentity = true;
+  }
+
   async bootstrapIdentity(): Promise<{ deviceId: string; hostEpoch: string }> {
+    if (this.#seededIdentity && this.#deviceId && this.#hostEpoch) {
+      this.#seededIdentity = false;
+      return { deviceId: this.#deviceId, hostEpoch: this.#hostEpoch };
+    }
     this.#hostEpoch = null;
     const hostEpoch = await this.ensureHostEpoch();
 

@@ -51,6 +51,7 @@ pub(crate) struct State {
     pub assets: Option<Arc<dyn crate::HttpAssets>>,
     pub upstream: Option<Arc<crate::ApplicationRoutes>>,
     pub bootstrap: Option<Arc<dyn crate::BrowserBootstrap>>,
+    pub browser_session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
     pub browser_owner: Option<Arc<dyn crate::BrowserOwner>>,
     pub fallback_browser_principal: rsi_api_protocol::DeviceId,
     pub streaming_upload: Option<Arc<dyn rsi_api_protocol::StreamingUploadHandler>>,
@@ -86,6 +87,13 @@ impl std::fmt::Debug for HttpServer {
 impl HttpServer {
     pub(crate) fn set_browser_owner(&mut self, owner: Option<Arc<dyn crate::BrowserOwner>>) {
         self.state.browser_owner = owner;
+    }
+    /// Attaches optional non-secret single-document bootstrap enrichment.
+    pub fn set_browser_session_bootstrap(
+        &mut self,
+        provider: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
+    ) {
+        self.state.browser_session_bootstrap = provider;
     }
     pub(crate) fn set_streaming_upload(
         &mut self,
@@ -148,6 +156,7 @@ impl HttpServer {
                 assets: None,
                 upstream: None,
                 bootstrap: None,
+                browser_session_bootstrap: None,
                 browser_owner: None,
                 fallback_browser_principal,
                 streaming_upload: None,
@@ -570,11 +579,47 @@ impl State {
                 #[cfg(any(unix, windows))]
                 crate::access::Access::Local(_) => return Err(ApiError::Unauthorized),
             };
-            return crate::assets::response(
-                assets.get(request.uri().path())?,
-                request.headers(),
-                origin,
-            );
+            let path = request.uri().path();
+            let is_root_doc = path == "/" || path == "/index.html";
+            let asset = assets.get(path)?;
+            if is_root_doc
+                && let Some(provider) = &self.browser_session_bootstrap
+                && let Ok(device) = self.access.application_device(request.headers(), true, false)
+                && let Some(asset) = asset
+            {
+                let extra = provider.bootstrap_data().await;
+                let payload = crate::access::bootstrap_json(
+                    &self.endpoint,
+                    &device.id,
+                    &self.epoch,
+                    Some(&extra),
+                );
+                let mut response = render_authenticated_root_document(
+                    asset,
+                    request.headers(),
+                    origin,
+                    &payload,
+                    extra.profile_preferences.as_ref(),
+                )?;
+                response.headers_mut().insert(
+                    http::header::VARY,
+                    http::HeaderValue::from_static("Cookie"),
+                );
+                response
+                    .extensions_mut()
+                    .insert(crate::upstream::ApplicationCache(
+                        http::HeaderValue::from_static("private, no-store"),
+                    ));
+                return Ok(response);
+            }
+            let mut response = crate::assets::response(asset, request.headers(), origin)?;
+            if is_root_doc {
+                response.headers_mut().insert(
+                    http::header::VARY,
+                    http::HeaderValue::from_static("Cookie"),
+                );
+            }
+            return Ok(response);
         }
         self.handle_api(request, connection).await
     }
@@ -592,18 +637,33 @@ impl State {
         let path = parts.uri.path();
         if path == rsi_api_protocol::BROWSER_BOOTSTRAP_PATH {
             let bootstrap = self.bootstrap.as_ref().ok_or(ApiError::Unavailable)?;
-            return self.access.bootstrap(
-                &parts.headers,
-                &body,
-                bootstrap.as_ref(),
-                &self.endpoint,
-            );
+            return self
+                .access
+                .bootstrap(
+                    &parts.headers,
+                    &body,
+                    bootstrap.as_ref(),
+                    &self.endpoint,
+                    &self.epoch,
+                    self.browser_session_bootstrap.as_ref(),
+                )
+                .await;
         }
         if matches!(
             path,
             rsi_api_protocol::LOGIN_PATH | rsi_api_protocol::LOGOUT_PATH
         ) {
-            return self.access.cookie(path, &parts.headers, &body);
+            return self
+                .access
+                .cookie(
+                    path,
+                    &parts.headers,
+                    &body,
+                    &self.endpoint,
+                    &self.epoch,
+                    self.browser_session_bootstrap.as_ref(),
+                )
+                .await;
         }
         if path == rsi_api_protocol::MEDIA_PUBLISH_FILE_PATH {
             return crate::streaming_upload::handle(self, &parts.headers, body, connection).await;
@@ -734,6 +794,92 @@ pub(crate) fn full(bytes: Bytes) -> Body {
     Full::new(bytes)
         .map_err(|never| match never {})
         .boxed_unsync()
+}
+
+fn render_authenticated_root_document(
+    asset: crate::HttpAsset,
+    headers: &http::HeaderMap,
+    origin: &str,
+    payload: &serde_json::Value,
+    profile_preferences: Option<&serde_json::Value>,
+) -> Result<Response<Body>> {
+    if headers.contains_key("range") {
+        return Err(ApiError::Invalid(
+            "asset requests do not accept byte ranges".into(),
+        ));
+    }
+    let raw_html = std::str::from_utf8(asset.bytes.as_bytes())
+        .map_err(|_| ApiError::Backend("root document is not UTF-8".into()))?;
+    let json = serde_json::to_string(payload)
+        .map_err(|_| ApiError::Backend("bootstrap payload serialization failed".into()))?;
+    let escaped_json = if json.contains('<') {
+        json.replace('<', "\\u003c")
+    } else {
+        json
+    };
+    let mut html_attrs = String::new();
+    if let Some(prefs) = profile_preferences {
+        let prefs_json = serde_json::to_string(prefs)
+            .map_err(|_| ApiError::Backend("preferences serialization failed".into()))?;
+        html_attrs.push_str(" data-rsi-preferences='");
+        let mut start = 0;
+        for (idx, special) in prefs_json.match_indices(['&', '\'', '<']) {
+            html_attrs.push_str(&prefs_json[start..idx]);
+            html_attrs.push_str(match special {
+                "&" => "&amp;",
+                "'" => "&#39;",
+                _ => "&lt;",
+            });
+            start = idx + 1;
+        }
+        html_attrs.push_str(&prefs_json[start..]);
+        html_attrs.push('\'');
+        match prefs["value"]["appearance"]["theme"].as_str() {
+            Some("light") => html_attrs.push_str(" data-theme=\"light\""),
+            Some("dark") => html_attrs.push_str(" data-theme=\"dark\""),
+            _ => {}
+        }
+    }
+    const SCRIPT_OPEN: &str = r#"<script id="rsi-authenticated-bootstrap" type="application/json">"#;
+    const SCRIPT_CLOSE: &str = "</script>";
+    let mut rendered = String::with_capacity(
+        raw_html.len() + html_attrs.len() + SCRIPT_OPEN.len() + escaped_json.len() + SCRIPT_CLOSE.len(),
+    );
+    let mut cursor = 0;
+    if !html_attrs.is_empty()
+        && let Some(html_pos) = raw_html.find("<html")
+    {
+        let insert_at = html_pos + "<html".len();
+        rendered.push_str(&raw_html[cursor..insert_at]);
+        rendered.push_str(&html_attrs);
+        cursor = insert_at;
+    }
+    if let Some(head_end_rel) = raw_html[cursor..].find("</head>") {
+        let head_end = cursor + head_end_rel;
+        rendered.push_str(&raw_html[cursor..head_end]);
+        rendered.push_str(SCRIPT_OPEN);
+        rendered.push_str(&escaped_json);
+        rendered.push_str(SCRIPT_CLOSE);
+        rendered.push_str(&raw_html[head_end..]);
+    } else {
+        rendered.push_str(&raw_html[cursor..]);
+        rendered.push_str(SCRIPT_OPEN);
+        rendered.push_str(&escaped_json);
+        rendered.push_str(SCRIPT_CLOSE);
+    }
+    let body_bytes = Bytes::from(rendered.into_bytes());
+    Ok(Response::builder()
+        .status(200)
+        .header("content-type", asset.kind.mime())
+        .header("content-length", body_bytes.len())
+        .header(
+            "content-security-policy",
+            asset.policy.content_security_policy(origin)?,
+        )
+        .header("referrer-policy", asset.policy.referrer_policy())
+        .header("x-content-type-options", "nosniff")
+        .body(full(body_bytes))
+        .expect("constant authenticated root headers"))
 }
 fn reply(message: ApiMessage) -> Response<Body> {
     let length = message.json.len()

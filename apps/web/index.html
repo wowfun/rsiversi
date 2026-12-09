@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-rsi-manual-boot="1">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,11 +7,14 @@
   <meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/9">
   <title>RSIversi</title>
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="stylesheet" href="/assets/workbench.css">
   <link rel="stylesheet" href="/launcher.css">
+  <link rel="modulepreload" href="/assets/workbench.js">
   <script type="module" src="/app.js"></script>
 </head>
-<body>
-  <main>
+<body data-rsi-launcher="1">
+  <div id="root"></div>
+  <main id="launcher-shell">
     <header>
       <img src="/logo.svg" alt="">
       <h1>RSIversi</h1>

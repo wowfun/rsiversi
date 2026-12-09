@@ -62,10 +62,18 @@ export async function openBrowserPage(
 }
 
 export async function waitForWorkbench(page) {
-  if (!new URL(page.url()).pathname.startsWith('/document/')) {
-    await page.waitForURL(url => url.pathname.startsWith('/document/'), {waitUntil: 'commit'});
+  const path = new URL(page.url()).pathname;
+  if (path !== '/' && !path.startsWith('/document/')) {
+    await page.waitForURL(url => url.pathname === '/' || url.pathname.startsWith('/document/'), {waitUntil: 'commit'});
   }
-  await page.waitForFunction(() => Boolean(document.querySelector('#root')?.childElementCount));
+  await page.waitForFunction(() => {
+    const p = location.pathname;
+    const launcher = document.getElementById('launcher-shell');
+    return (p === '/' || p.startsWith('/document/'))
+      && location.hash === ''
+      && (!launcher || launcher.hidden)
+      && Boolean(document.querySelector('#root')?.childElementCount);
+  });
 }
 
 export async function connectWithDeviceReceipt(page, origin, receipt) {
@@ -123,6 +131,7 @@ export async function verifySignOut(page, retryScreenshot) {
   await logout.click();
   assert((await completed).ok());
   await page.waitForURL(url => url.pathname === '/');
+  await page.locator('#login-panel').waitFor({ state: 'visible' });
   const response = await page.request.head(new URL('/document/', originalUrl).href, {maxRedirects:0});
   assert(!response.ok(), 'a signed-out browser must lose access to the workbench');
 }

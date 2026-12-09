@@ -95,7 +95,7 @@ impl PluginFactory for HttpFactory {
         )
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        activate(plan, None, None, None, self.upstream.clone()).await
+        activate(plan, None, None, None, self.upstream.clone(), None).await
     }
 }
 
@@ -103,12 +103,22 @@ impl PluginFactory for HttpFactory {
 #[derive(Clone, Debug, Default)]
 pub struct StaticHttpFactory {
     upstream: Option<Arc<crate::ApplicationRoutes>>,
+    session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
 }
 impl StaticHttpFactory {
     /// Forwards authenticated application paths on this configured listener.
     #[must_use]
     pub fn with_application_upstream(mut self, upstream: Arc<crate::ApplicationRoutes>) -> Self {
         self.upstream = Some(upstream);
+        self
+    }
+    /// Supplies non-secret workbench bootstrap data for authenticated `/` and `/api/v2/login`.
+    #[must_use]
+    pub fn with_browser_session_bootstrap(
+        mut self,
+        provider: Arc<dyn crate::BrowserSessionBootstrap>,
+    ) -> Self {
+        self.session_bootstrap = Some(provider);
         self
     }
 }
@@ -121,7 +131,15 @@ impl PluginFactory for StaticHttpFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let assets = plan.local::<crate::HttpAssetsContract>()?;
-        activate(plan, Some(assets), None, None, self.upstream.clone()).await
+        activate(
+            plan,
+            Some(assets),
+            None,
+            None,
+            self.upstream.clone(),
+            self.session_bootstrap.clone(),
+        )
+        .await
     }
 }
 async fn activate(
@@ -130,6 +148,7 @@ async fn activate(
     bootstrap: Option<Arc<dyn crate::BrowserBootstrap>>,
     frontend_origin: Option<crate::LoopbackBrowserOrigin>,
     upstream: Option<Arc<crate::ApplicationRoutes>>,
+    session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
 ) -> rsi_meta::Result<()> {
     let mut config = plan.take_state::<HttpConfig>()?;
     let execution = plan.context().runtime().execution().clone();
@@ -168,6 +187,10 @@ async fn activate(
     .map_err(|error| MetaError::Activation(error.to_string()))?;
     let mut server = server;
     server.set_browser_owner(plan.context().lookup_local::<crate::BrowserOwnerContract>());
+    server.set_browser_session_bootstrap(session_bootstrap.or_else(|| {
+        plan.context()
+            .lookup_local::<crate::BrowserSessionBootstrapContract>()
+    }));
     server.set_streaming_upload(
         plan.context()
             .lookup_local::<rsi_api_protocol::StreamingUploadContract>(),
@@ -229,6 +252,7 @@ pub struct LocalBrowserHttpFactory {
     diagnostic: std::sync::Mutex<Option<String>>,
     frontend_origin: Option<crate::LoopbackBrowserOrigin>,
     upstream: Option<Arc<crate::ApplicationRoutes>>,
+    session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
 }
 impl LocalBrowserHttpFactory {
     /// Freezes the explicit launch exchange without opening a listener.
@@ -238,12 +262,22 @@ impl LocalBrowserHttpFactory {
             diagnostic: std::sync::Mutex::new(None),
             frontend_origin: None,
             upstream: None,
+            session_bootstrap: None,
         }
     }
     /// Attaches the application process selected for this document.
     #[must_use]
     pub fn with_application_upstream(mut self, upstream: Arc<crate::ApplicationRoutes>) -> Self {
         self.upstream = Some(upstream);
+        self
+    }
+    /// Supplies non-secret workbench bootstrap data for authenticated `/`, `/api/v2/browser-bootstrap`, and `/api/v2/login`.
+    #[must_use]
+    pub fn with_browser_session_bootstrap(
+        mut self,
+        provider: Arc<dyn crate::BrowserSessionBootstrap>,
+    ) -> Self {
+        self.session_bootstrap = Some(provider);
         self
     }
     /// Supplies the exact Origin of a frontend whose socket the caller owns.
@@ -289,6 +323,7 @@ impl PluginFactory for LocalBrowserHttpFactory {
             Some(self.bootstrap.clone()),
             self.frontend_origin.clone(),
             self.upstream.clone(),
+            self.session_bootstrap.clone(),
         )
         .await
         .inspect_err(|error| {

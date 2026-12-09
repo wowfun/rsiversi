@@ -285,7 +285,18 @@ Origin, and `X-Rsi-Csrf: 1`. A single bounded `X-Rsi-Launch-Ticket` header excha
 a one-use application ticket for a device cookie. Tickets are exactly 64 lowercase
 ASCII hexadecimal characters; malformed tickets are unauthorized before invoking
 the redemption capability. Without that header
-a valid cookie returns only EndpointId and DeviceId for recovery. Bearer
+a valid cookie returns the same non-secret connection bootstrap identity
+(`endpoint_id`, `device_id`, `host_epoch`, plus optional application-supplied
+`profile_preferences` and `boot_manifest` when `BrowserSessionBootstrap` is
+attached) for recovery. `POST /api/v2/login` returns that same non-secret
+bootstrap JSON alongside its `Set-Cookie` header so browsers can mount in place
+without extra discovery round trips. When `BrowserSessionBootstrap` is attached
+and a `GET /` (or `GET /index.html`) request carries a valid, non-revoked browser
+device cookie passing `application_device` Fetch Metadata checks, the listener
+returns the authenticated single-document HTML under `Cache-Control: private, no-store`
+and `Vary: Cookie`; otherwise `GET /` serves the public unauthenticated asset
+(`Cache-Control: no-store`, `Vary: Cookie`) without returning `401` or disclosing
+private state. Bearer
 credentials and expected-device mismatches are rejected. A ticket can replace an
 old browser cookie after explicit credential rotation; an expected-device header
 is forbidden for that exchange. An explicit ticket takes precedence even when the
@@ -294,7 +305,7 @@ ambiguous duplicate cookies are rejected before ticket consumption. Ticket issua
 configuration grants are outside the transport. Other listeners do not expose
 this route. Durable device credentials remain forbidden in URLs; the local Web
 application may hand off its short-lived bootstrap ticket in a URL fragment,
-which the document removes before starting the Worker.
+which the document removes before mounting the workbench.
 Application processes may own unversioned `/api` resources. Versioned native
 `/api/vN` paths are always dispatched by RSI.
 A preparing application may declare prefixes before publishing its loopback

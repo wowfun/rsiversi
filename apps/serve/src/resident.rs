@@ -558,6 +558,10 @@ impl Manager {
             gateway_lifetime = Some(lifetime);
         }
         let module_graph = workbench_handler.as_ref().map(|h| h.graph_owner());
+        let session_bootstrap: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>> =
+            workbench_handler
+                .as_ref()
+                .map(|h| Arc::clone(h) as Arc<dyn rsi_api_http::BrowserSessionBootstrap>);
         let fiber = context
             .apply(
                 linked(
@@ -566,6 +570,7 @@ impl Manager {
                         upstream,
                         directory,
                         module_graph,
+                        session_bootstrap,
                         _package: package.clone(),
                         tickets: tickets.clone(),
                         port,
@@ -751,6 +756,7 @@ struct ListenerFactory {
     upstream: Option<Arc<rsi_api_http::ApplicationRoutes>>,
     directory: Option<PathBuf>,
     module_graph: Option<Arc<rsi_web_assets::WebModuleGraph>>,
+    session_bootstrap: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>>,
     _package: Option<Arc<rsi_packages::PackageLease>>,
     tickets: Option<Arc<crate::tickets::Tickets>>,
     port: Option<u16>,
@@ -802,6 +808,9 @@ impl PluginFactory for ListenerFactory {
                 if let Some(upstream) = &self.upstream {
                     factory = factory.with_application_upstream(upstream.clone());
                 }
+                if let Some(provider) = &self.session_bootstrap {
+                    factory = factory.with_browser_session_bootstrap(provider.clone());
+                }
                 if let Some(origin) = &self.frontend_origin {
                     factory = factory.with_frontend_origin(origin.clone());
                 }
@@ -812,6 +821,9 @@ impl PluginFactory for ListenerFactory {
                     let mut factory = rsi_api_http::StaticHttpFactory::default();
                     if let Some(upstream) = &self.upstream {
                         factory = factory.with_application_upstream(upstream.clone());
+                    }
+                    if let Some(provider) = &self.session_bootstrap {
+                        factory = factory.with_browser_session_bootstrap(provider.clone());
                     }
                     Arc::new(factory)
                 } else {

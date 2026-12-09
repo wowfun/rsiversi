@@ -443,6 +443,30 @@ fn resolve_document_origin(context: &ApplicationRequestContext, headers: &Header
 }
 
 #[async_trait]
+impl rsi_api_http::BrowserSessionBootstrap for WorkbenchDocumentHandler {
+    async fn bootstrap_data(&self) -> rsi_api_http::BrowserBootstrapData {
+        let profile_preferences =
+            if let Some(settings) = self.context.lookup_local::<SettingsAccessContract>() {
+                settings
+                    .read("rsi.client")
+                    .await
+                    .ok()
+                    .and_then(|snapshot| serde_json::to_value(snapshot).ok())
+            } else {
+                None
+            };
+        let boot_manifest = self
+            .graph
+            .current()
+            .and_then(|generation| serde_json::to_value(generation.boot_manifest()).ok());
+        rsi_api_http::BrowserBootstrapData {
+            profile_preferences,
+            boot_manifest,
+        }
+    }
+}
+
+#[async_trait]
 impl ApplicationHandler for WorkbenchDocumentHandler {
     fn is_public_webhook(&self, path: &str) -> bool {
         (path == "/plugins-http" || path.starts_with("/plugins-http/"))

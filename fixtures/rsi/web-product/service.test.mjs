@@ -322,6 +322,6 @@ test('manual receipt connection submits JSON receipt and verifies HttpOnly sessi
   assert.deepEqual(actions, [
     ['goto', 'https://127.0.0.1:8443', 'commit'],
     ['fill', '#receipt', '{"id":"device","token":"secret"}'],
-    ['click', '#connect-button', true], ['url', '/document/', 'commit'], ['mounted'],
+    ['click', '#connect-button', true], ['mounted'],
   ]);
 });

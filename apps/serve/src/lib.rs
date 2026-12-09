@@ -187,6 +187,7 @@ impl PluginFactory for ServeFactory {
         let mut opener = None;
         let mut local_listener = None;
         let mut module_graph = None;
+        let mut session_bootstrap: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>> = None;
         let upstream = if self.web_assets {
             if let Some(application) = context.lookup_local::<application::ApplicationContract>() {
                 Some(application.upstream.clone())
@@ -211,6 +212,9 @@ impl PluginFactory for ServeFactory {
                 {
                     Ok(Some(handler)) => {
                         module_graph = Some(handler.graph_owner());
+                        session_bootstrap = Some(
+                            Arc::clone(&handler) as Arc<dyn rsi_api_http::BrowserSessionBootstrap>,
+                        );
                         let in_proc = rsi_api_http::ApplicationUpstream::in_process(
                             handler,
                             workbench::WorkbenchDocumentHandler::route_prefixes(),
@@ -295,6 +299,9 @@ impl PluginFactory for ServeFactory {
             if let Some(upstream) = &upstream {
                 factory = factory.with_application_upstream(upstream.clone());
             }
+            if let Some(provider) = &session_bootstrap {
+                factory = factory.with_browser_session_bootstrap(provider.clone());
+            }
             let factory = Arc::new(factory);
             local_listener = Some(factory.clone());
             factory
@@ -302,6 +309,9 @@ impl PluginFactory for ServeFactory {
             let mut factory = rsi_api_http::StaticHttpFactory::default();
             if let Some(upstream) = &upstream {
                 factory = factory.with_application_upstream(upstream.clone());
+            }
+            if let Some(provider) = &session_bootstrap {
+                factory = factory.with_browser_session_bootstrap(provider.clone());
             }
             Arc::new(factory)
         } else {

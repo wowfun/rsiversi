@@ -142,7 +142,11 @@ export function mountWorkspaceFiles(
       const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: opener.value }, request.signal);
       let reply;
       if (sheet && !sheetParser) {
-        const parser = fetch("/document/assets/preview-sheet.js", { signal: request.signal }).then(response => {
+        const sheetUrl =
+          typeof location !== "undefined" && location.pathname.startsWith("/document/")
+            ? "/document/assets/preview-sheet.js"
+            : "/assets/preview-sheet.js";
+        const parser = fetch(sheetUrl, { signal: request.signal }).then(response => {
           if (!response.ok) throw new Error(t("files.parserUnavailable"));
           return response.blob();
         });

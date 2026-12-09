@@ -323,7 +323,7 @@ try:
 
     def wait_workbench():
         until(
-            lambda: script("return location.pathname.startsWith('/document/') && location.hash === '' && Boolean(document.querySelector('#root')?.children.length)"),
+            lambda: script("return (location.pathname === '/' || location.pathname.startsWith('/document/')) && location.hash === '' && (!document.getElementById('launcher-shell') || document.getElementById('launcher-shell').hidden) && Boolean(document.querySelector('#root')?.children.length)"),
             45,
         )
 

@@ -20,21 +20,34 @@ from its owning wire declaration.
 The workbench bundles the Montserrat font license and third-party notices.
 Both notices are available as plain text beside the document assets.
 
-At launch, `app.js` strips any one-use `#rsi-launch=` fragment from the URL via
-`history.replaceState` and exchanges it on `POST /api/v2/browser-bootstrap` with
-`x-rsi-csrf: 1` to establish the same-origin HttpOnly device session cookie,
-navigating via `location.replace` to `/document/`. If a local launch ticket is
-expired or already redeemed, the launcher presents actionable guidance to obtain
-a fresh link with `rsi web` or continue with an existing session. On HTTPS
-the launcher checks the device cookie directly with `HEAD /document/` or
-accepts a device registration receipt via `POST /api/v2/login`. Local launch
-tickets are exchanged only on the HTTP loopback listener. A configured
-development HTTP listener without ticket bootstrap also accepts device receipts.
+At launch, `GET /` serves the single-document workbench shell referencing public
+static workbench assets (`/assets/workbench.css`, `/assets/workbench.js`).
+`app.js` immediately strips any one-use `#rsi-launch=` fragment from the URL via
+`history.replaceState`. An explicit `#rsi-launch=` ticket always takes precedence
+over any server-inlined authenticated bootstrap: on loopback HTTP it exchanges
+the ticket on `POST /api/v2/browser-bootstrap` (`x-rsi-csrf: 1`,
+`x-rsi-launch-ticket`) to receive both the `HttpOnly; SameSite=Strict` cookie
+and `{ endpoint_id, device_id, host_epoch, profile_preferences, boot_manifest }`,
+seeding `MuxClient` and mounting the workbench in place inside `#root` without
+a second page navigation or pre-mux `connection/describe` and `connection/caller`
+POSTs. If a local launch ticket is expired or already redeemed (`401`), the
+launcher never silently falls back to an existing cookie; it probes cookie
+recovery and presents actionable guidance to obtain a fresh link with `rsi web`
+or explicitly continue with the existing session. When no `#rsi-launch=` ticket
+is present and `GET /` delivered an authenticated inline
+`<script id="rsi-authenticated-bootstrap" type="application/json">` payload,
+`app.js` adopts it directly and opens `/api/v2/mux` with zero pre-mux POSTs.
+Unauthenticated visits (including HTTPS) reveal the device-receipt login form;
+`POST /api/v2/login` returns the same bootstrap payload for in-place mounting at
+`/`. Local launch tickets are exchanged only on the HTTP loopback listener. A
+configured development HTTP listener without ticket bootstrap also accepts device
+receipts.
 
-Sign Out returns to the launcher after the listener confirms logout. A failed
-request leaves the workbench and its drafts open and lets the user retry.
+Sign Out returns to the unauthenticated launcher shell at `/` after the listener
+confirms logout (`X-Rsi-Expected-Device` pinned). A failed request leaves the
+workbench and its drafts open and lets the user retry.
 
-Inside `/document/`, the workbench connects directly to
+Inside `/` (and the authenticated `/document/` alias), the workbench connects directly to
 [Serve](../../serve/README.md) over native `/api/v2/*` HTTP operations and
 multiplexed binary WebSocket frames (`/api/v2/mux`). HTTP calls refresh
 `x-rsi-host-epoch` and retry once only on pre-admission `409 epoch_stale`,
@@ -50,13 +63,19 @@ pre-admission epoch retry sends the original request.
 
 Live model pages and settled prefixes share the [compact event format](../../../crates/rsi-agent/session-protocol/README.md).
 The renderer appends UTF-8 text, reasoning and tool arguments to their indexed
-blocks directly. Chat reads text and reasoning in block-index order for both
-live updates and settled history. The decoder admits each live page against
-the declared encoded prefix size and uses that same length to check the final
-page. Live snapshots own their blocks. A settled
-history read consumes its decoded blocks once. Settled Base64 chunks use the
-browser's byte-array decoder where available. All carriers require canonical
-padding and reject whitespace and nonzero unused bits. Tag zero carries other events as JSON. The renderer accepts
+blocks directly. Initial conversation opens and earlier-page loads request the
+server-derived `session/conversation-history/1/read` projection so opening a
+saved session performs zero main-thread Base64 chunk decoding. Session switches
+are fenced by a monotonic attachment generation and `AbortController` so stale
+in-flight replies from superseded sessions are aborted and discarded. In browser
+runtimes, live subscriptions (`interactions`, `model-observe`, `observe`, and
+`session-surfaces/observe`) start after first paint anchored at the snapshot's
+exact `(durable_seq, durable_control_seq)` watermarks so zero durable or live
+events during the snapshot-to-subscribe window are missed or duplicated, while
+immediate prompt submission and cancellation remain available right after first
+paint. Live snapshots own their blocks. The decoder admits each live page
+against the declared encoded prefix size and uses that same length to check the
+final page. Tag zero carries other events as JSON. The renderer accepts
 minimal unsigned varints within JavaScript's exact integer range.
 
 The mux retires an export subscription on completion, disconnect or handler
