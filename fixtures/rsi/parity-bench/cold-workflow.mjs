@@ -52,9 +52,25 @@ function stop() {
 async function submit(text) {
   const input = editor();
   const send = native ? page.locator('[data-action="send-prompt"]') : page.getByRole('button',{name:'Send message',exact:true});
+  const before = provider ? provider.requests.length : 0;
   if (!native && text === seed) await fillReferenceSeed(input, send, text);
   else await input.fill(text);
   await send.click();
+  if (!native && text === seed && provider) {
+    // Reference's async Lexical draft hydration can clear the composer before click on untimed seed submit.
+    const deadline = performance.now() + 8000;
+    while (provider.requests.length === before && performance.now() < deadline) {
+      await page.waitForTimeout(1000);
+      if (provider.requests.length > before) break;
+      if (await stop().isVisible().catch(() => false)) break;
+      if (await page.getByText(text, { exact: true }).count().catch(() => 0) > 0) break;
+      const value = (await input.innerText().catch(() => '')).trim();
+      if (!value) {
+        await fillReferenceSeed(input, send, text);
+        await send.click();
+      }
+    }
+  }
 }
 async function mark(stage) {
   if (!operations) {
@@ -138,8 +154,12 @@ try {
   await page.getByText(savedAnswer,{exact:true}).last().waitFor();
   await mark('opened');
   phase = 'search';
-  await editor().focus();
-  await page.keyboard.press('Control+Alt+k');
+  if (native && process.platform === 'linux') {
+    await page.locator('[data-action="search-history"]').click();
+  } else {
+    await editor().focus();
+    await page.keyboard.press('Control+Alt+k');
+  }
   const search = native ? page.locator('dialog.rsi-history-search').getByRole('searchbox') : page.getByPlaceholder('Search session names');
   await search.fill(seed);
   const result = native ? page.locator('dialog.rsi-history-search [data-session-id='+JSON.stringify(session)+']')
