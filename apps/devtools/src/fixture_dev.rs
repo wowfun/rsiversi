@@ -262,8 +262,7 @@ impl Development {
         ] {
             environment.push((
                 name,
-                self.root
-                    .join("target/rsi-app")
+                crate::dist::app_cache_root(&self.root)
                     .join(directory)
                     .into_os_string(),
             ));

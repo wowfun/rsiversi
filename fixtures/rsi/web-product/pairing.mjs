@@ -96,7 +96,7 @@ export async function verifyPairing(binary, source) {
         const stopped = spawnSync(binary, ['host', 'stop', '--force'], { cwd: root, env, encoding: 'utf8', timeout: 45000 });
         assert.equal(stopped.status, 0, stopped.stderr);
       }
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
   return results;

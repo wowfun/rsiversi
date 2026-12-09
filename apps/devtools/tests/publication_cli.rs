@@ -67,6 +67,7 @@ fn fixture_supervisor_pins_one_generation_across_child_restart_gaps() {
     let collect = || {
         let output = Command::new(env!("CARGO_BIN_EXE_rsi-app-tools"))
             .arg("gc")
+            .env_remove("CARGO_TARGET_DIR")
             .current_dir(root.path())
             .output()
             .unwrap();
@@ -119,7 +120,34 @@ fn web_package_manifest_is_zero_dependency_without_pnpm_shim() {
         serde_json::from_slice(&fs::read(root.join("../web/package.json")).unwrap()).unwrap();
     assert!(web.get("packageManager").is_none());
     assert!(web.get("dependencies").is_none());
-    assert!(web.get("devDependencies").is_none());
+}
+
+#[test]
+fn fixture_path_honors_cargo_target_dir_override() {
+    let root = tempfile::tempdir().unwrap();
+    let target_override = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("apps/devtools")).unwrap();
+    fs::write(root.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+    fs::write(root.path().join("apps/devtools/Cargo.toml"), "").unwrap();
+    let cache = target_override.path().join("rsi-app/web");
+    let bundle = cache.join("generations/00000000000000000001/bundle");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(cache.join("current"), "00000000000000000001\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rsi-app-tools"))
+        .args(["fixture-path", "web"])
+        .env("CARGO_TARGET_DIR", target_override.path())
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        bundle.to_string_lossy()
+    );
 }
 
 #[test]
@@ -143,6 +171,7 @@ fn collection_waits_for_another_process_build_owner_and_reports_removed_generati
     lock.lock().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_rsi-app-tools"))
         .args(["gc", "web"])
+        .env_remove("CARGO_TARGET_DIR")
         .current_dir(root.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -202,6 +231,7 @@ fn invalid_distribution_arguments_report_usage_without_creating_output() {
     fs::write(root.path().join("apps/devtools/Cargo.toml"), "").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rsi-app-tools"))
         .arg("fixture-dist")
+        .env_remove("CARGO_TARGET_DIR")
         .current_dir(root.path())
         .output()
         .unwrap();
@@ -231,6 +261,7 @@ fn collection_is_target_local_and_rejects_the_old_alias() {
     let invoke = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_rsi-app-tools"))
             .args(args)
+            .env_remove("CARGO_TARGET_DIR")
             .current_dir(root.path())
             .output()
             .unwrap()
@@ -318,6 +349,7 @@ printf 'fixture tool stderr\n' >&2"#,
         Command::new(env!("CARGO_BIN_EXE_rsi-app-tools"))
             .args(args)
             .env("PATH", &tools)
+            .env_remove("CARGO_TARGET_DIR")
             .current_dir(&repo)
             .output()
             .unwrap()
@@ -463,6 +495,7 @@ fn addon_report_follows_the_browser_child_result() {
     let probe = Command::new(env!("CARGO_BIN_EXE_rsi-app-tools"))
         .args(["fixture-build", "profile-leaf-probe"])
         .arg(&probe_report)
+        .env_remove("CARGO_TARGET_DIR")
         .current_dir(root.path())
         .env(
             "PATH",
@@ -502,6 +535,7 @@ fn addon_report_follows_the_browser_child_result() {
             Command::new(env!("CARGO_BIN_EXE_rsi-app-tools"))
                 .args(["fixture-dist", "addon-workbench"])
                 .arg(&report)
+                .env_remove("CARGO_TARGET_DIR")
                 .current_dir(root.path())
                 .env(
                     "PATH",

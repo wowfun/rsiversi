@@ -163,9 +163,11 @@ package producers and source installers place private build homes, caches and
 temporary files under `rsi-build` in the selected Cargo target directory.
 
 Build producers share `build-environment.txt` for forwarded tool inputs. Fixture
-captures deliberately replace `CARGO_TARGET_DIR` with their isolated captured
-target and use separate private homes; ordinary package builds use the caller's
-selected Cargo target. These directory choices are not wire identities.
+captures resolve their `rsi-app` cache root beneath `CARGO_TARGET_DIR` when set
+(relative values resolve against the checkout root, defaulting to `target/rsi-app`),
+deliberately replace the captured build's `CARGO_TARGET_DIR` with its isolated
+`<cache>/build/<kind>/target`, and use separate private homes; ordinary package
+builds use the caller's selected Cargo target. These directory choices are not wire identities.
 
 Installation and removal tests require a prebuilt native `rsi-uninstall` in
 the selected Cargo target's `debug` directory or at `RSI_TEST_UNINSTALLER`. Build it with `cargo build -p rsi-uninstall`

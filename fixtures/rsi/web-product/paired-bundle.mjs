@@ -11,7 +11,10 @@ export async function selectPairedBundle(environment = process.env) {
   if (Boolean(selectedBinary) !== Boolean(selectedAssets)) throw new Error('Supply both RSI_WEB_BINARY and RSI_WEB_ASSETS from one paired publication');
   let bundle = environment.RSI_PAIRED_BUNDLE;
   if (!bundle && !selectedBinary) {
-    const record = join(root, 'target/rsi-app/web/current');
+    const targetRoot = environment.CARGO_TARGET_DIR
+      ? resolve(root, environment.CARGO_TARGET_DIR)
+      : join(root, 'target');
+    const record = join(targetRoot, 'rsi-app/web/current');
     const info = await lstat(record);
     if (!info.isFile() || info.isSymbolicLink()) throw new Error('Current publication record must be an ordinary file');
     const file = await open(record, 'r');
@@ -23,7 +26,7 @@ export async function selectPairedBundle(environment = process.env) {
       current = bytes.subarray(0, bytesRead).toString('utf8');
     } finally { await file.close(); }
     if (!/^[0-9]{20}\n$/.test(current)) throw new Error('Invalid current publication identifier');
-    bundle = join(root, 'target/rsi-app/web/generations', current.trim(), 'bundle');
+    bundle = join(targetRoot, 'rsi-app/web/generations', current.trim(), 'bundle');
   }
   bundle = resolve(bundle ?? dirname(selectedBinary));
   const name = process.platform === 'win32' ? 'rsi.exe' : 'rsi';

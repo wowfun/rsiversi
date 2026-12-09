@@ -55,3 +55,24 @@ class ArtifactTest(unittest.TestCase):
             (root / 'document/index.html').write_bytes(b'document')
             report = native_artifacts(root / 'custom-desktop', root)
             self.assertEqual({key: item['bytes'] for key, item in report.items()}, {'core': 4, 'desktop': 7, 'web': 8})
+
+    def test_receipt_bundle_falls_back_to_document_index_without_rsi_build_json(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'assets/document').mkdir(parents=True)
+            (root / 'assets/document/index.html').write_bytes(b'<html></html>')
+            family = hashlib.sha256(b'family').hexdigest()
+            (root / 'build-family.json').write_bytes(b'family')
+            (root / 'rsi').write_bytes(b'core-bin')
+            (root / 'rsi-desktop').write_bytes(b'desk-bin')
+            receipt = {
+                'family_sha256': family,
+                'artifacts': {
+                    'rsi': hashlib.sha256(b'core-bin').hexdigest(),
+                    'rsi-desktop': hashlib.sha256(b'desk-bin').hexdigest(),
+                },
+            }
+            (root / 'receipt.json').write_text(json.dumps(receipt))
+            report = native_artifacts(root / 'rsi-desktop', root / 'assets')
+            self.assertEqual(report['web']['bytes'], 13)
+            self.assertTrue(report['web']['path'].endswith('document/index.html'))

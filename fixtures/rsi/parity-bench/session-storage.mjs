@@ -130,9 +130,24 @@ async function referenceCorpus(page) {
       await selected.getByText('New Session', { exact: true }).waitFor();
       if (!measureTiming) await privateDraft(editor, home);
       for (const prompt of prompts) {
-        if (prompt === prompts[0]) await fillReferenceSeed(editor, send, prompt);
-        else await editor.fill(prompt);
-        await send.click();
+        if (prompt === prompts[0]) {
+          await fillReferenceSeed(editor, send, prompt);
+          await send.click();
+          // Reference's initial Lexical draft hydration can clear the composer
+          // right between fillReferenceSeed returning and send.click(). Retry
+          // once if zero provider requests were sent and the editor is empty.
+          const deadline = Date.now() + 5_000;
+          while (provider.requests.length === 0 && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          if (provider.requests.length === 0 && (await editor.innerText()).trim() === '') {
+            await fillReferenceSeed(editor, send, prompt);
+            await send.click();
+          }
+        } else {
+          await editor.fill(prompt);
+          await send.click();
+        }
         await page.getByText('Reviewed: ' + prompt, { exact: true }).last().waitFor();
       }
       assert.deepEqual([...new Set(provider.requests.filter(prompt => prompts.includes(prompt)))], prompts);

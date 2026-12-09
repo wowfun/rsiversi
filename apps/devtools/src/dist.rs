@@ -18,7 +18,18 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(crate) fn app_cache_root(root: &Path) -> PathBuf {
-    root.join("target/rsi-app")
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => {
+            let path = PathBuf::from(dir);
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        }
+        _ => root.join("target"),
+    }
+    .join("rsi-app")
 }
 
 pub fn run(arguments: &[String]) -> std::result::Result<(), String> {

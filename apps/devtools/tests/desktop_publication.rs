@@ -81,6 +81,7 @@ fn main() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rsi-app-tools"));
         command
             .args(["fixture-dist", "desktop"])
+            .env_remove("CARGO_TARGET_DIR")
             .current_dir(&repo)
             .env("PATH", &path);
         if debug {

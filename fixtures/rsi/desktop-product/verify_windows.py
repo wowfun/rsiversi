@@ -1,0 +1,240 @@
+"""Native Windows Tauri/WebView2 product workbench, bridge, iframe refusal, and restart evidence."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+from artifacts import native_artifacts
+from diagnostics import record_failure, redact_evidence, run_cleanup
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from live import live_limits, read_deepseek_key
+
+BRIDGE_CONTRACT = Path(__file__).resolve().parents[3] / 'crates/rsi/desktop-bridge/wire-contract.json'
+CDP_DRIVER = Path(__file__).resolve().parent / 'windows-cdp-driver.mjs'
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def until(read, timeout=45, interval=0.05):
+    end = time.monotonic() + timeout
+    while True:
+        value = read()
+        if value:
+            return value
+        if time.monotonic() >= end:
+            raise TimeoutError('Windows WebView2 verification deadline exceeded')
+        time.sleep(interval)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, required=True)
+    parser.add_argument('--assets', type=Path, required=True)
+    parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--live-env-file', type=Path)
+    parser.add_argument('--live-model')
+    parser.add_argument('--restart', action='store_true')
+    args = parser.parse_args()
+
+    if bool(args.live_env_file) != bool(args.live_model):
+        parser.error('live mode requires both --live-env-file and --live-model')
+
+    secret = read_deepseek_key(args.live_env_file) if args.live_env_file else None
+    limits = live_limits() if args.live_env_file else None
+    args.report.mkdir(parents=True, exist_ok=False)
+    requests = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            size = int(self.headers.get('Content-Length', '0'))
+            body = json.loads(self.rfile.read(size))
+            requests.append({'model': body.get('model'), 'messages': len(body.get('messages', []))})
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            delta = {'choices': [{'delta': {'role': 'assistant', 'content': 'Desktop conversation verified. 中文输入已收到。'}, 'finish_reason': None}]}
+            done = {'choices': [{'delta': {}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 20, 'completion_tokens': 12}}
+            self.wfile.write(('data: ' + json.dumps(delta) + '\n\ndata: ' + json.dumps(done) + '\n\ndata: [DONE]\n\n').encode())
+
+    provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+    threading.Thread(target=provider.serve_forever, daemon=True).start()
+
+    env = dict(os.environ)
+    env['TAURI_WEBVIEW_AUTOMATION'] = 'true'
+    env['RSI_OPENAI_COMPATIBLE_API_KEY'] = 'isolated-desktop-fixture'
+    if secret:
+        env['DEEPSEEK_API_KEY'] = secret
+
+    dirs = {}
+    for name in ('config', 'data', 'state', 'cache', 'tmp', 'workspace'):
+        p = (args.report / name).resolve()
+        p.mkdir(parents=True, exist_ok=True)
+        dirs[name] = p
+
+    config = dirs['config'] / 'rsiversi'
+    host = config / 'host-profiles/fixture'
+    host.mkdir(parents=True, exist_ok=True)
+    model = args.live_model or 'fixture-model'
+    provider_id = 'rsi.ai.provider.deepseek' if secret else 'rsi.ai.provider.openai-compatible'
+    endpoint = 'https://api.deepseek.com' if secret else f'http://127.0.0.1:{provider.server_port}'
+    options = 'protocol = "chat-completions"' if secret else 'path = "/v1/chat/completions"\nallow_image_input = true'
+    capacity = limits or dict(context_window_tokens=128000, default_output_reserve_tokens=4096, max_output_reserve_tokens=16384)
+    (host / 'host.profile.toml').write_text(
+        f'format = 1\n[[steps]]\nkind = "plugin"\nid = "provider"\nplugin = "{provider_id}"\n'
+        f'[steps.config]\ndeployment = "desktop-provider"\nendpoint = "{endpoint}"\n{options}\n'
+        f'credential = {{ owner = "{provider_id}", slot = "default" }}\n'
+        f'[steps.config.language_models.{json.dumps(model)}]\n'
+        + ''.join(f'{k} = {v}\n' for k, v in capacity.items()),
+        encoding='utf-8',
+    )
+    (config / 'rsi.toml').write_text('format=1\n[service]\nkind="catalog"\nid="fixture"\n', encoding='utf-8')
+    agent_settings = {'default_model': {'deployment': 'desktop-provider', 'model': model}}
+    if secret:
+        agent_settings['output_budgets'] = [{'model': agent_settings['default_model'], 'max_output_tokens': capacity['default_output_reserve_tokens']}]
+    (config / 'settings.json').write_text(json.dumps({'rsi.agent': agent_settings}), encoding='utf-8')
+
+    homes = [
+        '--data-home', str((dirs['data'] / 'rsiversi').resolve()),
+        '--tmp-home', str(dirs['tmp'].resolve()),
+        '--config-home', str(config.resolve()),
+        '--state-home', str((dirs['state'] / 'rsiversi').resolve()),
+        '--cache-home', str((dirs['cache'] / 'rsiversi').resolve()),
+    ]
+    desktop_args = homes + ['--assets', str(args.assets.resolve())]
+    companion = args.binary.resolve().with_name('rsi.exe' if args.binary.suffix.lower() == '.exe' else 'rsi')
+    daemon_log = (args.report / 'daemon.log').open('w', encoding='utf-8')
+    desktop_log = (args.report / 'desktop.log').open('w', encoding='utf-8')
+    daemon = None
+    desktop_proc = None
+    phase = 'startup'
+
+    try:
+        artifacts = native_artifacts(args.binary, args.assets)
+        (args.report / 'native-artifacts.json').write_text(json.dumps(artifacts, indent=2), encoding='utf-8')
+
+        daemon = subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'], env=env, stdout=daemon_log, stderr=subprocess.STDOUT)
+
+        def daemon_ready():
+            assert daemon.poll() is None, f'paired daemon exited during startup: {daemon.returncode}'
+            files = list((dirs['state'] / 'rsiversi').rglob('owner.json'))
+            if not files:
+                return None
+            try:
+                value = json.loads(files[0].read_text(encoding='utf-8'))
+            except (OSError, json.JSONDecodeError):
+                return None
+            return value if value.get('endpoint_id') and value.get('host_epoch') else None
+
+        daemon_metadata = until(daemon_ready)
+
+        def run_desktop_session(mode, session_id='', expected_origin=''):
+            nonlocal desktop_proc
+            cdp_port = free_port()
+            child_env = dict(env)
+            child_env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'--remote-debugging-port={cdp_port} --remote-allow-origins=*'
+            desktop_proc = subprocess.Popen([str(args.binary.resolve()), *desktop_args], env=child_env, stdout=desktop_log, stderr=subprocess.STDOUT)
+            prompt_text = (
+                'Reply with exactly LIVE_DESKTOP_WIN_VERIFIED.'
+                if secret else 'Windows桌面首次对话：请确认收到。'
+            )
+            expected_reply = 'LIVE_DESKTOP_WIN_VERIFIED' if secret else 'Desktop conversation verified.'
+            spec_path = (args.report / f'cdp-spec-{mode}.json').resolve()
+            spec_path.write_text(json.dumps({
+                'mode': mode,
+                'cdp': f'http://127.0.0.1:{cdp_port}',
+                'report': str(args.report.resolve()),
+                'workspace': str(dirs['workspace'].resolve()),
+                'protocol': str(BRIDGE_CONTRACT.resolve()),
+                'prompt': prompt_text,
+                'expected': expected_reply,
+                'live': bool(secret),
+                'session': session_id,
+                'origin': expected_origin,
+            }, ensure_ascii=False), encoding='utf-8')
+            cmd = ['node', str(CDP_DRIVER), '--spec', str(spec_path)]
+            out = subprocess.check_output(cmd, text=True, encoding='utf-8', timeout=420 if secret else 120)
+            desktop_proc.wait(timeout=30)
+            assert desktop_proc.returncode == 0, f'rsi-desktop exited with {desktop_proc.returncode}'
+            desktop_proc = None
+            return json.loads(out.strip().splitlines()[-1])
+
+        phase = 'first-session'
+        first = run_desktop_session('first')
+        reopened = None
+        if args.restart:
+            phase = 'restart-reopen'
+            reopened = run_desktop_session('reopen', first['sessionId'], first['origin'])
+
+        assert daemon.poll() is None, 'desktop shutdown stopped its borrowed daemon'
+        assert daemon_ready() == daemon_metadata, 'desktop reconnect replaced daemon generation'
+
+        report = {
+            'ok': True,
+            'platform': 'windows-webview2',
+            'artifacts': artifacts,
+            'daemonIdentity': daemon_metadata,
+            'first': first,
+            'reopened': reopened,
+            'requests': requests,
+            'live': bool(secret),
+            'borrowedDaemonPreserved': True,
+        }
+        (args.report / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+        print(json.dumps(report, ensure_ascii=False))
+    except Exception as error:
+        record_failure(args.report, phase, error, daemon, desktop_proc, secret)
+        raise
+    finally:
+        failure = sys.exception()
+
+        def stop_desktop():
+            if desktop_proc and desktop_proc.poll() is None:
+                desktop_proc.terminate()
+                try:
+                    desktop_proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    desktop_proc.kill()
+
+        def stop_daemon():
+            if daemon and daemon.poll() is None:
+                subprocess.run([str(companion), *homes, 'host', 'stop'], env=env, check=True, timeout=45)
+
+        def wait_daemon():
+            if daemon:
+                try:
+                    daemon.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    daemon.kill()
+                    daemon.wait(timeout=10)
+
+        run_cleanup(
+            [
+                ('desktop stop', stop_desktop),
+                ('desktop log', desktop_log.close),
+                ('provider shutdown', provider.shutdown),
+                ('provider socket', provider.server_close),
+                ('daemon stop', stop_daemon),
+                ('daemon wait', wait_daemon),
+                ('daemon log', daemon_log.close),
+                ('evidence redaction', lambda: redact_evidence(args.report, secret, failure)),
+            ],
+            failure,
+        )
+
+
+if __name__ == '__main__':
+    main()

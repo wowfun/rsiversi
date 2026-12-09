@@ -13,15 +13,19 @@ def native_artifacts(binary, assets, foreign_bundle=None):
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         return {'path': str(path), 'bytes': size, 'sha256': digest}
 
+    desktop = binary.resolve()
+    exe_suffix = '.exe' if desktop.suffix.lower() == '.exe' else ''
+    core_name = f'rsi{exe_suffix}'
+    desktop_name = f'rsi-desktop{exe_suffix}'
+
     def verify_binaries(directory, receipt):
-        for name in ('rsi', 'rsi-desktop'):
+        for name in (core_name, desktop_name):
             path = (directory / name).resolve()
             if measure(path)['sha256'] != receipt['artifacts'][name]:
                 raise ValueError(f'Executable differs from its receipt: {path}')
 
-    desktop = binary.resolve()
     directory = desktop.parent
-    core = (directory / 'rsi').resolve()
+    core = (directory / core_name).resolve()
     receipt_path = directory / 'receipt.json'
     receipt = json.loads(receipt_path.read_text()) if receipt_path.is_file() else None
     if receipt is not None:
@@ -34,7 +38,8 @@ def native_artifacts(binary, assets, foreign_bundle=None):
         if receipt is None or receipt['family_sha256'] == foreign_receipt['family_sha256']:
             raise ValueError('Foreign scenario requires two independent build families')
         verify_binaries(foreign, foreign_receipt)
-        desktop = (foreign / 'rsi-desktop').resolve()
+        desktop = (foreign / desktop_name).resolve()
         assets = foreign / 'assets'
-    metadata = assets / ('rsi-build.json' if receipt is not None else 'document/index.html')
+    rsi_build = assets / 'rsi-build.json'
+    metadata = rsi_build if rsi_build.is_file() else (assets / 'document/index.html')
     return {'core': measure(core), 'desktop': measure(desktop), 'web': measure(metadata.resolve())}
