@@ -30,6 +30,7 @@ use tokio::sync::Mutex;
 mod access;
 mod activity;
 mod commands;
+mod conversation_tail;
 mod drafts;
 mod goal;
 mod inherited;
@@ -97,6 +98,7 @@ pub struct LocalSessionService {
     projection_retention: rsi_session_protocol::ProjectionRetention,
     projection_stopped: tokio_util::sync::CancellationToken,
     metrics: Arc<metrics::MetricsCache>,
+    conversation_tails: Arc<std::sync::Mutex<conversation_tail::TailCache>>,
     evidence: Arc<evidence::EvidenceReader>,
     execution: rsi_meta::Execution,
     turns: Arc<dyn TurnService>,
@@ -291,6 +293,7 @@ impl LocalSessionService {
             projection_retention: rsi_session_protocol::ProjectionRetention::default(),
             projection_stopped: tokio_util::sync::CancellationToken::new(),
             metrics: Arc::new(metrics::MetricsCache::default()),
+            conversation_tails: Arc::default(),
             evidence: Arc::new(evidence::EvidenceReader::default()),
             execution: execution.clone(),
             turns,
@@ -385,6 +388,7 @@ impl LocalSessionService {
             projection_retention: self.projection_retention.clone(),
             projection_stopped: self.projection_stopped.clone(),
             metrics: self.metrics.clone(),
+            conversation_tails: self.conversation_tails.clone(),
             evidence: self.evidence.clone(),
             execution: self.execution.clone(),
             projection_changes: Arc::new(tokio::sync::watch::channel(()).0),
@@ -1069,6 +1073,7 @@ struct LocalSessionHandle {
     projection_retention: rsi_session_protocol::ProjectionRetention,
     projection_stopped: tokio_util::sync::CancellationToken,
     metrics: Arc<metrics::MetricsCache>,
+    conversation_tails: Arc<std::sync::Mutex<conversation_tail::TailCache>>,
     evidence: Arc<evidence::EvidenceReader>,
     execution: rsi_meta::Execution,
     projection_changes: Arc<tokio::sync::watch::Sender<()>>,
@@ -2621,6 +2626,74 @@ impl SessionHandle for LocalSessionHandle {
                 )
                 .await
                 .map_err(map_store_error)
+        })
+        .await
+    }
+
+    async fn conversation_history_before(
+        &self,
+        exclusive_before_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<rsi_session_protocol::ConversationHistoryPage> {
+        self.read_until_retired(async {
+            let _admission = self.admit()?;
+            if limit == 0 || limit > MAXIMUM_FACTS_PER_READ {
+                return Err(SessionError::Invalid(format!(
+                    "history limit must be within 1..={MAXIMUM_FACTS_PER_READ}"
+                )));
+            }
+            if !self.reconcile_fresh_read().await? {
+                return Ok(rsi_session_protocol::ConversationHistoryPage {
+                    durable_control_seq: 0,
+                    before_seq: 1,
+                    durable_seq: 0,
+                    has_more: false,
+                    next_before_seq: None,
+                    running: false,
+                    last_terminal_turn: None,
+                    settled_effects: Vec::new(),
+                    unmatched_tool_intents: Vec::new(),
+                    entries: Vec::new(),
+                });
+            }
+            if exclusive_before_seq.is_none() {
+                let watermarks = self
+                    .store
+                    .read_watermarks(self.session_id())
+                    .await
+                    .map_err(map_store_error)?;
+                if let Some(cached) = self
+                    .conversation_tails
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(
+                        self.session_id(),
+                        limit,
+                        watermarks.durable_fact_seq,
+                        watermarks.durable_control_seq,
+                    )
+                {
+                    return Ok(cached);
+                }
+            }
+            let window = self
+                .store
+                .read_conversation_facts_before(
+                    self.session_id(),
+                    exclusive_before_seq.unwrap_or(0),
+                    limit,
+                    rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+                )
+                .await
+                .map_err(map_store_error)?;
+            let projected = rsi_session_protocol::project_conversation_window(&window);
+            if exclusive_before_seq.is_none() {
+                self.conversation_tails
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(self.session_id().clone(), limit, &projected);
+            }
+            Ok(projected)
         })
         .await
     }

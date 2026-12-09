@@ -1892,7 +1892,7 @@ fn decode_logical_fact(
             "session Fact exceeds byte bound".into(),
         ));
     }
-    let body = if let Some(expected_acceptance) = meta.acceptance_control_seq() {
+    let (body, direct_frame) = if let Some(expected_acceptance) = meta.acceptance_control_seq() {
         let ReferencedFact::InputMessageClaimed {
             turn_id,
             step_id,
@@ -1907,22 +1907,33 @@ fn decode_logical_fact(
             .ok_or_else(|| StoreError::Corrupt("claim acceptance control is absent".into()))?;
         let ClaimAcceptance::MessageAccepted { message } = decode_body(acceptance.as_bytes())?;
         let (source, content) = message.into_claimed_parts();
-        SessionFactBody::InputMessageClaimed {
-            turn_id,
-            step_id,
-            source,
-            content,
-        }
+        (
+            SessionFactBody::InputMessageClaimed {
+                turn_id,
+                step_id,
+                source,
+                content,
+            },
+            false,
+        )
     } else {
         if record.line_bytes != length + 3 {
             return Err(StoreError::Corrupt(
                 "indexed Fact length differs from its frame".into(),
             ));
         }
-        decode_body(record.body)?
+        (
+            rsi_agent_session_protocol::with_trusted_durable_decode(|| decode_body(record.body))?,
+            true,
+        )
     };
-    let fact = SessionFact::new(record.seq, record.ms, body)
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    let fact = if direct_frame {
+        SessionFact::from_durable_parts(record.seq, record.ms, body, length)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?
+    } else {
+        SessionFact::new(record.seq, record.ms, body)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?
+    };
     if fact.encoded_len() != length
         || !cache.fact_turn_matches(
             connection,
@@ -1939,6 +1950,23 @@ fn decode_logical_fact(
     Ok(fact)
 }
 
+fn is_conversation_relevant_body(body: &[u8]) -> bool {
+    const PREFIXES: &[&[u8]] = &[
+        br#"{"type":"turn_accepted""#,
+        br#"{"type":"message_turn_accepted""#,
+        br#"{"type":"input_message_claimed""#,
+        br#"{"type":"model_attempt_settled""#,
+        br#"{"type":"tool_intent""#,
+        br#"{"type":"tool_result""#,
+        br#"{"type":"turn_terminal""#,
+    ];
+    let trimmed = body
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map_or(body, |index| &body[index..]);
+    PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix))
+}
+
 /// Materializes an ordered slice of pre-admitted Fact sequences, decompressing each touched
 /// segment at most once across paged and hot `SessionIndex` slices.
 pub(super) fn read_facts_admitted(
@@ -1948,6 +1976,31 @@ pub(super) fn read_facts_admitted(
     state: &SessionLogState,
     cache: &mut PagedIndexCache,
     seqs: &[u64],
+) -> Result<Vec<SessionFact>> {
+    read_facts_admitted_mode(root, connection, session_id, state, cache, seqs, false)
+}
+
+/// Materializes only conversation-relevant Facts from an admitted sequence slice,
+/// skipping JSON deserialization of large internal records (`ModelIntent`, `Step*`, etc.).
+pub(super) fn read_conversation_facts_admitted(
+    root: &Path,
+    connection: &Connection,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    cache: &mut PagedIndexCache,
+    seqs: &[u64],
+) -> Result<Vec<SessionFact>> {
+    read_facts_admitted_mode(root, connection, session_id, state, cache, seqs, true)
+}
+
+fn read_facts_admitted_mode(
+    root: &Path,
+    connection: &Connection,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    cache: &mut PagedIndexCache,
+    seqs: &[u64],
+    conversation_only: bool,
 ) -> Result<Vec<SessionFact>> {
     if seqs.is_empty() {
         return Ok(Vec::new());
@@ -2004,7 +2057,7 @@ pub(super) fn read_facts_admitted(
         }
     }
 
-    let mut decoded_facts: BTreeMap<u64, SessionFact> = BTreeMap::new();
+    let mut decoded_facts: BTreeMap<u64, Option<SessionFact>> = BTreeMap::new();
     for (source, wanted) in fact_by_source {
         let (raw, mut controls) = if let Some(cached) = cached_frames.remove(&source) {
             cached
@@ -2027,6 +2080,18 @@ pub(super) fn read_facts_admitted(
             if record.fact_watermark.is_none()
                 && let Some(&meta) = wanted.get(&seq)
             {
+                if conversation_only
+                    && meta.acceptance_control_seq().is_none()
+                    && !is_conversation_relevant_body(record.body)
+                {
+                    if record.line_bytes != meta.logical_bytes() + 3 {
+                        return Err(StoreError::Corrupt(
+                            "indexed Fact length differs from its frame".into(),
+                        ));
+                    }
+                    decoded_facts.insert(seq, None);
+                    return Ok(());
+                }
                 let acc_json = match meta.acceptance_control_seq() {
                     None => None,
                     Some(acc_seq) => {
@@ -2046,19 +2111,22 @@ pub(super) fn read_facts_admitted(
                     record,
                     acc_json,
                 )?;
-                decoded_facts.insert(seq, fact);
+                decoded_facts.insert(seq, Some(fact));
             }
             Ok(())
         })?;
     }
 
-    seqs.iter()
-        .map(|seq| {
-            decoded_facts.remove(seq).ok_or_else(|| {
-                StoreError::Corrupt("indexed Fact missing from segment frame".into())
-            })
-        })
-        .collect()
+    let mut out = Vec::with_capacity(if conversation_only { seqs.len() / 2 } else { seqs.len() });
+    for seq in seqs {
+        let entry = decoded_facts.remove(seq).ok_or_else(|| {
+            StoreError::Corrupt("indexed Fact missing from segment frame".into())
+        })?;
+        if let Some(fact) = entry {
+            out.push(fact);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

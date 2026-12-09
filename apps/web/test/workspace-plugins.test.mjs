@@ -22,9 +22,9 @@ test("late registry pages bind a searched Session only to its attached execution
         scans.push(request.workspace_id);
         return {workspace_id:request.workspace_id, supported_location:false, plugins:[]};
       }
-      if (path.includes("/history/")) {
+      if (path.includes("/conversation-history/")) {
         const coordinates = request.target === "build" ? remote.coordinates : {location:{kind:"ssh",target:"other"},path:"/repo"};
-        return {target:request.target, coordinates, body:{durable_control_seq:0, durable_seq:0,facts:[]}};
+        return {target:request.target, coordinates, body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
       }
       return {body:[]};
     },
@@ -272,8 +272,8 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
           {session:"sess_b1", metadata:{title:"B1"}, workspace:wsB, path:"/repo/b", location:{kind:"local"}, last_activity_ms:"42"},
         ], next:null};
       }
-      if (path.endsWith("/session/history/10/read")) {
-        return {target:req.target, body:{durable_control_seq:0, durable_seq:0, facts:[]}};
+      if (path.endsWith("/session/conversation-history/1/read")) {
+        return {target:req.target, body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
       }
       return {};
     },

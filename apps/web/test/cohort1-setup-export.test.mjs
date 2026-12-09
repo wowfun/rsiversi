@@ -155,7 +155,7 @@ test("history resumes both streams and later controls advance the model predeces
   const controller = new WorkbenchController({
     connected:true, onStatusChange() {}, close() {},
     async call(path, req) {
-      if (path.includes("/session/history/")) return {target:req.target,body:{facts:[],durable_control_seq:8,durable_seq:13}};
+      if (path.includes("/session/conversation-history/")) return {target:req.target,body:{entries:[],durable_control_seq:8,durable_seq:13,has_more:false,running:false}};
       if (path.includes("/model-selection/")) return modelRead.promise;
       if (path.includes("/select-model/")) expected = req.input.expected_revision;
       return {};
@@ -200,7 +200,7 @@ test("late model-selection replies belong to their original conversation", async
         return reply.promise;
       }
       if (path.includes("command-status")) return {body:{request_id:requestId,command:"rsi.model-selection.command"}};
-      if (path.includes("session/history")) return {target:payload.target, body:{facts:[],durable_control_seq:0, durable_seq:0,has_more:false}};
+      if (path.includes("session/conversation-history")) return {target:payload.target, body:{entries:[],durable_control_seq:0, durable_seq:0,has_more:false,running:false}};
       if (path.includes("session/model-selection")) return {body:{
         revision:{kind:"durable",control_seq:9},
         current_model:{selection:payload.target==="old"?oldModel:nextModel,availability:{status:"unavailable",reason:"offline"}},
@@ -502,7 +502,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     let sink = Promise.withResolvers();
     let streamEnded = false;
 
-    client.subscribe("/api/v2/rsi-session-api/54/session/export/2/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/55/session/export/2/stream", {}, {
       onItem: async item => {
         trace.push(`start:${item.seq}`);
         if (item.seq === 1 || item.seq === 5) await sink.promise;

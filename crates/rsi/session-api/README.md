@@ -120,13 +120,21 @@ the batch's Command provenance, first-Step delivery, identity and ordering.
 read-summary v1. Create admits an optional fork selection before an accepted Turn
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
-`history` v10 accepts a Session ID and optional cursor. The page returns the
+`history` v10 accepts a Session ID and optional cursor and returns the
+authoritative raw `SessionFact` page. `conversation-history` v1 accepts a
+Session ID, optional backward cursor, limit, and optional `include_coordinates`
+/ `include_inherited` flags, returning a bounded server-derived conversation
+projection (`entries` with assembled visible text, reasoning, tool results and
+historical `ui_mount` surface summaries, `settled_effects`, `running`,
+`last_terminal_turn`, `before_seq`, `has_more`, and exact `(durable_seq,
+durable_control_seq)` watermarks) without sending raw step snapshots or Base64
+`ModelAttemptSettled` chunks to Chat views. Both pages return the
 durable Fact and control watermarks together so observation can resume directly
-after that snapshot. The caller can request workspace coordinates alongside the page. A workbench read can request an inheritance hint at the beginning
-of local history. The child-targeted `inherited-history` operation returns a
-bounded page of display messages and its earlier cursor. Each cursor addresses
-an interval selected by the child Header. Both forms use the caller's Session
-authority.
+after that snapshot, and skip Header decoding when neither workspace coordinates
+nor fork inheritance inspection is required. The child-targeted
+`inherited-history` operation returns a bounded page of display messages and its
+earlier cursor. Each cursor addresses an interval selected by the child Header.
+Both forms use the caller's Session authority.
 Submit v8, message-status v4 and cancel v5 address the Session by ID.
 They use the caller's scoped Session service and echo that ID. Read-message is v7;
 discard-draft-inputs is v2 and mutate-queue is v3.

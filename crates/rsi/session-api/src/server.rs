@@ -124,6 +124,9 @@ fn register_root_operations(
         root!(History, |owner, request: wire::HistoryRequest| {
             read_history(owner.as_ref(), request).await
         }),
+        root!(ConversationHistory, |owner, request: wire::HistoryRequest| {
+            read_conversation_history(owner.as_ref(), request).await
+        }),
         root!(ReadSummary, |owner, request: wire::Attach| owner
             .read_summary(&request.session_id)
             .await),
@@ -503,6 +506,44 @@ async fn read_history(
         (None, false)
     };
     Ok(wire::HistoryReply {
+        has_inherited,
+        target,
+        body,
+        coordinates,
+    })
+}
+
+async fn read_conversation_history(
+    owner: &dyn SessionService,
+    request: wire::HistoryRequest,
+) -> rsi_session_protocol::Result<wire::ConversationHistoryReply> {
+    let target = request.target;
+    let session = owner.attach(&target).await?;
+    let body = session
+        .conversation_history_before(request.input.before, request.input.limit)
+        .await?;
+    let inspect_origin = request.input.include_inherited && !body.has_more;
+    let (coordinates, has_inherited) = if request.input.include_coordinates || inspect_origin {
+        let header = session.header().await?;
+        let inherited = inspect_origin
+            && header.history_origin().is_some_and(|origin| {
+                origin.effective_turns > 0
+                    || matches!(
+                        origin.requested_turns,
+                        rsi_agent_session_protocol::ForkTurnSelection::All
+                    )
+            });
+        (
+            request
+                .input
+                .include_coordinates
+                .then(|| header.coordinates().clone()),
+            inherited,
+        )
+    } else {
+        (None, false)
+    };
+    Ok(wire::ConversationHistoryReply {
         has_inherited,
         target,
         body,

@@ -326,7 +326,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/54";
+export const SESSION_API = "rsi-session-api/55";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 export const FILES_API = "rsi-session-files/9";
@@ -679,6 +679,8 @@ export class WorkbenchController {
   });
 
   #selectionSeq = 0;
+  #attachAbort?: AbortController;
+  #pendingStreamAttach?: { run: () => void; cancel: () => void };
   #interactionRead = 0;
   #workspacePluginRead?: AbortController;
   #workspacePluginWatch?: { stop?: () => void };
@@ -1375,13 +1377,9 @@ export class WorkbenchController {
         // A long running turn can fill the entire visible tail.
         let before = typeof earlierHistoryBefore === "number" ? earlierHistoryBefore : null;
         while (!this.#lastTerminalTurn && before !== null) {
-          const page = await this.#readHistoryPage(activeSessionId, before);
+          const page = await this.#readHistoryPage(activeSessionId, before, false, this.#attachAbort?.signal);
           if (selection !== this.#selectionSeq) return null;
-          for (let i = page.facts.length - 1; !this.#lastTerminalTurn && i >= 0; i--) {
-            const record = page.facts[i]!;
-            const body = (record.body ?? record) as Record<string, unknown>;
-            if (body.type === "turn_terminal" && typeof body.turn_id === "string") this.#lastTerminalTurn = body.turn_id;
-          }
+          if (page.lastTerminalTurn) this.#lastTerminalTurn = page.lastTerminalTurn;
           before = page.before;
         }
         if (this.#lastTerminalTurn) return this.forkThroughTurn(this.#lastTerminalTurn);
@@ -1424,7 +1422,7 @@ export class WorkbenchController {
     const state = this.store.getSnapshot();
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     if (sessionId === state.activeSessionId
-      && this.mux.connected && this.#stopObservation) {
+      && this.mux.connected && (this.#stopObservation || this.#pendingStreamAttach)) {
       if (typeof selection !== "string" && selection !== state.activeSummary) {
         this.store.setState(s => ({...s, activeSummary:selection}));
       }
@@ -1433,12 +1431,22 @@ export class WorkbenchController {
     return this.#attachSession(selection);
   }
 
+  #flushPendingStreamAttach(): void {
+    const pending = this.#pendingStreamAttach;
+    if (!pending) return;
+    this.#pendingStreamAttach = undefined;
+    pending.cancel();
+    pending.run();
+  }
+
   async #attachSession(selection: string | ConversationLabel): Promise<void> {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
     this.#durableTurnRunning = false;
     this.#lastTerminalTurn = undefined;
     this.#disposeSessionStreams();
+    const attachAbort = new AbortController();
+    this.#attachAbort = attachAbort;
     const liveDecoder = new ModelLiveDecoder();
     const reconciler = new LiveTurnReconciler();
     const toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
@@ -1484,23 +1492,19 @@ export class WorkbenchController {
     const entries: ConversationEntry[] = [];
     let running = false;
     try {
-      page = await this.#readHistoryPage(sessionId, null, !this.#attachedWorkspace);
+      page = await this.#readHistoryPage(sessionId, null, !this.#attachedWorkspace, attachAbort.signal);
       if (seq !== this.#selectionSeq) return;
       const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
-      for (const fact of page.facts) {
-        const sig = projectConversationFact(fact, toolIntentsByEffect);
-        if (sig.settledEffect) reconciler.markDurableSettled(sig.settledEffect);
-        if (sig.entry) entries.push(sig.entry);
-        if (pending?.length && sig.messageId) {
-          const index = pending.findIndex(row => row.id === `optimistic-${sig.messageId}`);
+      for (const effectId of page.settledEffects) reconciler.markDurableSettled(effectId);
+      for (const item of page.entries) {
+        entries.push(item.entry);
+        if (pending?.length && item.messageId) {
+          const index = pending.findIndex(row => row.id === `optimistic-${item.messageId}`);
           if (index >= 0) pending.splice(index, 1);
         }
-        if (sig.sawTurnAccepted) running = true;
-        if (sig.sawTurnTerminal) {
-          running = false;
-          if (sig.turnId) this.#lastTerminalTurn = sig.turnId;
-        }
       }
+      running = page.running;
+      if (page.lastTerminalTurn) this.#lastTerminalTurn = page.lastTerminalTurn;
       if (pending?.length) {
         entries.push(...pending);
         running ||= this.store.getSnapshot().activeSessionRunning;
@@ -1523,123 +1527,151 @@ export class WorkbenchController {
     }));
 
     if (page.hasInherited && page.before === null) void this.loadEarlierHistory();
-    void this.refreshSessionModelAndRevision(sessionId, seq);
 
-    if (this.mux.connected) {
-      const target = sessionId;
-      let readInteractionLists = false;
-      const resumeWithLists = () => {
-        if (seq !== this.#selectionSeq || !this.mux.connected) return;
-        readInteractionLists = true;
-        void this.refreshInteractions(sessionId, seq);
-      };
-      this.#stopInteractions = this.mux.subscribe<{
-        body: {approvals: PendingApprovalItem[]; questions: PendingQuestionItem[]};
-      }>(
-        `/api/v2/${SESSION_API}/session/interactions/2/stream`, { target, input: null },
-        {
-          onItem: ({body}) => {
-            if (seq !== this.#selectionSeq) return;
-            const {approvals, questions} = body;
-            this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
-              ? s : {...s, approvals, questions});
+    const startLiveSubscriptions = () => {
+      if (seq !== this.#selectionSeq) return;
+      void this.refreshSessionModelAndRevision(sessionId, seq);
+      if (this.mux.connected) {
+        const target = sessionId;
+        let readInteractionLists = false;
+        const resumeWithLists = () => {
+          if (seq !== this.#selectionSeq || !this.mux.connected) return;
+          readInteractionLists = true;
+          void this.refreshInteractions(sessionId, seq);
+        };
+        this.#stopInteractions = this.mux.subscribe<{
+          body: {approvals: PendingApprovalItem[]; questions: PendingQuestionItem[]};
+        }>(
+          `/api/v2/${SESSION_API}/session/interactions/2/stream`, { target, input: null },
+          {
+            onItem: ({body}) => {
+              if (seq !== this.#selectionSeq) return;
+              const {approvals, questions} = body;
+              this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
+                ? s : {...s, approvals, questions});
+            },
+            onError: err => { if (err.kind !== "disconnected") resumeWithLists(); },
+            onEnd: resumeWithLists,
           },
-          onError: err => { if (err.kind !== "disconnected") resumeWithLists(); },
-          onEnd: resumeWithLists,
-        },
-      );
-      let observedFactSeq = durableSeq;
-      this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
-        `/api/v2/${SESSION_API}/session/model-observe/3/stream`,
-        { target, input: null },
-        {
-          onItem: (wrapper, _json, bytes) => {
-            if (seq !== this.#selectionSeq || wrapper.body.purpose !== "conversation") return;
-            const snapshot = liveDecoder.push(wrapper.body, bytes);
-            if (snapshot && reconciler.applyLiveSnapshot(snapshot, observedFactSeq)) {
-              const liveEntries = reconciler.visibleLiveMessages();
-              this.store.setState(s => ({
-                ...s, liveEntries,
-                activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
-              }));
-            }
-          },
-          onError: () => {
-            if (seq !== this.#selectionSeq) return;
-            liveDecoder.resetForReconnect();
-          },
-        },
-      );
-      this.#stopObservation = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
-        `/api/v2/${SESSION_API}/session/observe/10/stream`,
-        { target, input: { control_seq: durableControlSeq, fact_seq: durableSeq } },
-        {
-          onItem: wrapper => {
-            if (seq !== this.#selectionSeq) return;
-            const obs = (wrapper?.body ?? wrapper) as Record<string, unknown>;
-            if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
-              this.#observeControlRevision(obs.durable_control_seq);
-            } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
-              const fact = obs.fact as Record<string, unknown>;
-              if (typeof fact.seq !== "number" || fact.seq <= observedFactSeq) return;
-              observedFactSeq = fact.seq;
-              const signals = projectConversationFact(fact, toolIntentsByEffect);
-              if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
-                  signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
-                void this.refreshInteractions(sessionId, seq);
+        );
+        let observedFactSeq = durableSeq;
+        this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
+          `/api/v2/${SESSION_API}/session/model-observe/3/stream`,
+          { target, input: null },
+          {
+            onItem: (wrapper, _json, bytes) => {
+              if (seq !== this.#selectionSeq || wrapper.body.purpose !== "conversation") return;
+              const snapshot = liveDecoder.push(wrapper.body, bytes);
+              if (snapshot && reconciler.applyLiveSnapshot(snapshot, observedFactSeq)) {
+                const liveEntries = reconciler.visibleLiveMessages();
+                this.store.setState(s => ({
+                  ...s, liveEntries,
+                  activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
+                }));
               }
-              const { entry } = signals;
-              const retired = signals.settledEffect !== undefined && reconciler.markDurableSettled(signals.settledEffect);
-              if (entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
-                if (signals.sawTurnTerminal) {
-                  this.#durableTurnRunning = false;
-                  if (signals.turnId) this.#lastTerminalTurn = signals.turnId;
-                } else if (signals.sawTurnAccepted) {
-                  this.#durableTurnRunning = true;
+            },
+            onError: () => {
+              if (seq !== this.#selectionSeq) return;
+              liveDecoder.resetForReconnect();
+            },
+          },
+        );
+        this.#stopObservation = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
+          `/api/v2/${SESSION_API}/session/observe/10/stream`,
+          { target, input: { control_seq: durableControlSeq, fact_seq: durableSeq } },
+          {
+            onItem: wrapper => {
+              if (seq !== this.#selectionSeq) return;
+              const obs = (wrapper?.body ?? wrapper) as Record<string, unknown>;
+              if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
+                this.#observeControlRevision(obs.durable_control_seq);
+              } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
+                const fact = obs.fact as Record<string, unknown>;
+                if (typeof fact.seq !== "number" || fact.seq <= observedFactSeq) return;
+                observedFactSeq = fact.seq;
+                const signals = projectConversationFact(fact, toolIntentsByEffect);
+                if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
+                    signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
+                  void this.refreshInteractions(sessionId, seq);
                 }
-                this.store.setState(s => {
-                  const liveEntries = retired ? reconciler.visibleLiveMessages() : s.liveEntries;
-                  let entries = s.entries;
-                  if (entry) {
-                    const pending = signals.messageId && `optimistic-${signals.messageId}`;
-                    const optimisticIndex = pending ? entries.findIndex(current => current.id === pending) : -1;
-                    if (optimisticIndex < 0) entries = [...entries, entry];
-                    else {
-                      entries = entries.slice();
-                      entries[optimisticIndex] = entry;
+                const { entry } = signals;
+                const retired = signals.settledEffect !== undefined && reconciler.markDurableSettled(signals.settledEffect);
+                if (entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
+                  if (signals.sawTurnTerminal) {
+                    this.#durableTurnRunning = false;
+                    if (signals.turnId) this.#lastTerminalTurn = signals.turnId;
+                  } else if (signals.sawTurnAccepted) {
+                    this.#durableTurnRunning = true;
+                  }
+                  this.store.setState(s => {
+                    const liveEntries = retired ? reconciler.visibleLiveMessages() : s.liveEntries;
+                    let entries = s.entries;
+                    if (entry) {
+                      const pending = signals.messageId && `optimistic-${signals.messageId}`;
+                      const optimisticIndex = pending ? entries.findIndex(current => current.id === pending) : -1;
+                      if (optimisticIndex < 0) entries = [...entries, entry];
+                      else {
+                        entries = entries.slice();
+                        entries[optimisticIndex] = entry;
+                      }
+                    }
+                    return {
+                      ...s, liveEntries, entries,
+                      activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
+                    };
+                  });
+                  if (entry?.historicalSurface || signals.sawTurnTerminal) {
+                    this.#ensureSurfacesSubscription(sessionId, seq);
+                    if (!this.#stopSurfaces) {
+                      void this.refreshSessionSurfaces(sessionId, seq);
                     }
                   }
-                  return {
-                    ...s, liveEntries, entries,
-                    activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
-                  };
-                });
-                if (entry?.historicalSurface || signals.sawTurnTerminal) {
-                  this.#ensureSurfacesSubscription(sessionId, seq);
-                  if (!this.#stopSurfaces) {
-                    void this.refreshSessionSurfaces(sessionId, seq);
+                  if (signals.sawTurnTerminal) {
+                    void this.refreshRecentSessions();
                   }
                 }
-                if (signals.sawTurnTerminal) {
-                  void this.refreshRecentSessions();
-                }
               }
-            }
+            },
+            onError: err => {
+              if (seq !== this.#selectionSeq) return;
+              this.#stopObservation = undefined;
+              if (err.kind !== "disconnected") this.store.setState(s => ({ ...s, lastError: err.message }));
+            },
+            onEnd: () => {
+              if (seq === this.#selectionSeq) this.#stopObservation = undefined;
+            },
           },
-          onError: err => {
-            if (seq !== this.#selectionSeq) return;
-            this.#stopObservation = undefined;
-            if (err.kind !== "disconnected") this.store.setState(s => ({ ...s, lastError: err.message }));
-          },
-          onEnd: () => {
-            if (seq === this.#selectionSeq) this.#stopObservation = undefined;
-          },
-        },
-      );
-      this.#ensureSurfacesSubscription(sessionId, seq);
+        );
+        this.#ensureSurfacesSubscription(sessionId, seq);
+      } else {
+        void this.refreshInteractions(sessionId, seq);
+        void this.refreshSessionSurfaces(sessionId, seq);
+      }
+    };
+
+    if (typeof requestAnimationFrame === "function") {
+      let rafId: number | undefined;
+      let timerId: ReturnType<typeof setTimeout> | undefined;
+      const run = () => {
+        if (this.#pendingStreamAttach?.run === run) this.#pendingStreamAttach = undefined;
+        startLiveSubscriptions();
+      };
+      const cancel = () => {
+        if (rafId !== undefined && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+        if (timerId !== undefined) clearTimeout(timerId);
+        rafId = undefined;
+        timerId = undefined;
+      };
+      this.#pendingStreamAttach = { run, cancel };
+      rafId = requestAnimationFrame(() => {
+        rafId = undefined;
+        timerId = setTimeout(() => {
+          timerId = undefined;
+          run();
+        }, 0);
+      });
     } else {
-      void this.refreshInteractions(sessionId, seq);
-      void this.refreshSessionSurfaces(sessionId, seq);
+      startLiveSubscriptions();
     }
   }
 
@@ -1683,26 +1715,119 @@ export class WorkbenchController {
     );
   }
 
-  async #readHistoryPage(sessionId: string, before: number | null, includeCoordinates = false) {
+  async #readHistoryPage(
+    sessionId: string,
+    before: number | null,
+    includeCoordinates = false,
+    signal?: AbortSignal,
+  ) {
+    type WireEntry = {
+      id: string;
+      role: "user" | "assistant" | "tool";
+      turn_id?: string;
+      effect_id?: string;
+      fact_seq?: number;
+      timestamp_ms?: number;
+      message_id?: string;
+      text: string;
+      prompt_text?: string;
+      reasoning?: string;
+      tool_name?: string;
+      tool_result?: Record<string, unknown>;
+      historical_surface?: HistoricalSurfaceSummary;
+      is_error?: boolean;
+    };
+    type WireToolIntent = {
+      effect_id: string;
+      name: string;
+      historical_surface?: HistoricalSurfaceSummary;
+    };
     type Reply = {
-      target: string; coordinates?: WorkspaceCoordinates; has_inherited?: boolean;
-      body: { facts: Record<string, unknown>[]; durable_seq: number; durable_control_seq: number; has_more: boolean };
+      target: string;
+      coordinates?: WorkspaceCoordinates;
+      has_inherited?: boolean;
+      body: {
+        entries: WireEntry[];
+        settled_effects?: string[];
+        unmatched_tool_intents?: WireToolIntent[];
+        running?: boolean;
+        last_terminal_turn?: string;
+        durable_seq: number;
+        durable_control_seq: number;
+        has_more: boolean;
+        next_before_seq?: number | null;
+      };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/history/10/read`, { target:sessionId, input: { before, limit: 128, include_inherited: true, ...(includeCoordinates && {include_coordinates:true}) } },
+      `/api/v2/${SESSION_API}/session/conversation-history/1/read`,
+      {
+        target: sessionId,
+        input: {
+          before,
+          limit: 128,
+          include_inherited: true,
+          ...(includeCoordinates && { include_coordinates: true }),
+        },
+      },
+      signal,
     );
     if (reply.target !== sessionId) {
       throw new Error("Session history target mismatch");
     }
-    const { facts, durable_seq, durable_control_seq, has_more } = reply.body;
-    if (!Array.isArray(facts) || !Number.isSafeInteger(durable_seq) || durable_seq < 0 ||
-        !Number.isSafeInteger(durable_control_seq) || durable_control_seq < 0 ||
-        (has_more && (!Number.isSafeInteger(facts[0]?.seq) || Number(facts[0]!.seq) <= 0 ||
-          (before !== null && Number(facts[0]!.seq) >= before)))) {
+    const {
+      entries,
+      settled_effects = [],
+      unmatched_tool_intents = [],
+      running = false,
+      last_terminal_turn,
+      durable_seq,
+      durable_control_seq,
+      has_more,
+      next_before_seq,
+    } = reply.body;
+    const nextCursor = has_more ? Number(next_before_seq ?? entries[0]?.fact_seq ?? 0) : null;
+    if (
+      !Array.isArray(entries) ||
+      !Number.isSafeInteger(durable_seq) ||
+      durable_seq < 0 ||
+      !Number.isSafeInteger(durable_control_seq) ||
+      durable_control_seq < 0 ||
+      (has_more &&
+        (!Number.isSafeInteger(nextCursor) ||
+          nextCursor! <= 0 ||
+          (before !== null && nextCursor! >= before)))
+    ) {
       throw new Error("Invalid session history page");
     }
-    return { coordinates: reply.coordinates, facts,
-      durableSeq: durable_seq, durableControlSeq: durable_control_seq, hasInherited: reply.has_inherited === true, before: has_more ? Number(facts[0]!.seq) : null };
+    return {
+      coordinates: reply.coordinates,
+      entries: entries.map(row => ({
+        messageId: row.message_id,
+        entry: {
+          id: row.id,
+          role: row.role,
+          text: row.text,
+          ...(row.turn_id !== undefined && { turnId: row.turn_id }),
+          ...(row.effect_id !== undefined && { effectId: row.effect_id }),
+          ...(row.fact_seq !== undefined && { factSeq: row.fact_seq }),
+          ...(row.timestamp_ms !== undefined && { timestampMs: row.timestamp_ms }),
+          ...(row.prompt_text !== undefined && { promptText: row.prompt_text }),
+          ...(row.reasoning !== undefined && { reasoning: row.reasoning }),
+          ...(row.tool_name !== undefined && { toolName: row.tool_name }),
+          ...(row.tool_result !== undefined && { toolResult: row.tool_result }),
+          ...(row.historical_surface !== undefined && { historicalSurface: row.historical_surface }),
+          ...(row.is_error && { isError: true }),
+        } as ConversationEntry,
+      })),
+      settledEffects: Array.isArray(settled_effects) ? settled_effects : [],
+      unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
+      running: Boolean(running),
+      lastTerminalTurn: typeof last_terminal_turn === "string" ? last_terminal_turn : undefined,
+      durableSeq: durable_seq,
+      durableControlSeq: durable_control_seq,
+      hasInherited: reply.has_inherited === true,
+      before: nextCursor,
+    };
   }
 
   async loadEarlierHistory(): Promise<void> {
@@ -1735,32 +1860,27 @@ export class WorkbenchController {
           earlierHistoryBefore:earlier, loadingEarlierHistory:false}));
         return;
       }
-      const page = await this.#readHistoryPage(activeSessionId, earlierHistoryBefore);
+      const page = await this.#readHistoryPage(activeSessionId, earlierHistoryBefore, false, this.#attachAbort?.signal);
       if (selection !== this.#selectionSeq) return;
-      const older: ConversationEntry[] = [];
-      const intents = new Map<string, { name: string; arguments: unknown }>();
-      let olderTerminal: string | undefined;
-      for (const fact of page.facts) {
-        const { entry, sawTurnTerminal, turnId } = projectConversationFact(fact, intents);
-        if (entry) older.push(entry);
-        if (sawTurnTerminal && turnId) olderTerminal = turnId;
-      }
-      this.#lastTerminalTurn ??= olderTerminal;
-      for (const [id, intent] of intents) this.#toolIntentsByEffect.set(id, intent);
+      const older: ConversationEntry[] = page.entries.map(item => item.entry);
+      const intents = new Map(page.unmatchedToolIntents.map(intent => [intent.effect_id, intent]));
+      this.#lastTerminalTurn ??= page.lastTerminalTurn;
       this.store.setState(s => {
-        for (const entry of s.entries) {
-          const intent = entry.role === "tool" && entry.effectId ? intents.get(entry.effectId) : undefined;
-          if (intent) {
-            const toolName = entry.toolName && entry.toolName !== "tool" ? entry.toolName : intent.name;
-            const historicalSurface = entry.historicalSurface ?? (
-              !entry.isError && toolName === "ui_mount" ? extractHistoricalSurfaceSummary(intent.arguments) : undefined
-            );
-            older.push({ ...entry, toolName, historicalSurface });
-          } else {
-            older.push(entry);
-          }
-        }
-        return { ...s, entries: older, earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null), loadingEarlierHistory: false };
+        const merged = intents.size === 0
+          ? older.concat(s.entries)
+          : older.concat(s.entries.map(entry => {
+              const intent = entry.role === "tool" && entry.effectId ? intents.get(entry.effectId) : undefined;
+              if (!intent) return entry;
+              const toolName = entry.toolName && entry.toolName !== "tool" ? entry.toolName : intent.name;
+              const historicalSurface = entry.historicalSurface ?? (!entry.isError ? intent.historical_surface : undefined);
+              return { ...entry, toolName, historicalSurface };
+            }));
+        return {
+          ...s,
+          entries: merged,
+          earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
+          loadingEarlierHistory: false,
+        };
       });
     } catch (err) {
       if (selection === this.#selectionSeq) this.store.setState(s => ({
@@ -1855,6 +1975,7 @@ export class WorkbenchController {
   async submitPrompt(text: string, delivery: Delivery = "next_turn"): Promise<{ restoreText?: string }> {
     const hasText = /\S/.test(text);
     const snap = this.store.getSnapshot();
+    this.#flushPendingStreamAttach();
     const draft = snap.draft;
     const {files: attachments, uploading} = draft.media.getSnapshot();
     if (uploading) return {restoreText: text};
@@ -1878,6 +1999,7 @@ export class WorkbenchController {
     attachments: PublishedFileRef[],
     delivery: Delivery,
   ): Promise<{ restoreText?: string }> {
+    this.#flushPendingStreamAttach();
     const draft = snap.draft;
     let { activeSessionId, historyLoaded } = snap;
     if (!activeSessionId) {
@@ -1969,6 +2091,7 @@ export class WorkbenchController {
   }
 
   async cancelActiveTurn(): Promise<void> {
+    this.#flushPendingStreamAttach();
     const { activeSessionId } = this.store.getSnapshot();
     if (!activeSessionId) return;
     try {
@@ -2603,6 +2726,10 @@ export class WorkbenchController {
   }
 
   #disposeSessionStreams(): void {
+    this.#attachAbort?.abort();
+    this.#attachAbort = undefined;
+    this.#pendingStreamAttach?.cancel();
+    this.#pendingStreamAttach = undefined;
     this.#commandRevision = null;
     this.#reviewRead?.abort();
     this.#stopInteractions?.();

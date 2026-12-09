@@ -94,6 +94,7 @@ pub enum Operation {
     Cancel,
     WaitIdle,
     History,
+    ConversationHistory,
     InheritedHistory,
     Observe,
     SurfaceObserve,
@@ -124,7 +125,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 78] = [
+    pub const ALL: [Self; 79] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -176,6 +177,7 @@ impl Operation {
         Self::Cancel,
         Self::WaitIdle,
         Self::History,
+        Self::ConversationHistory,
         Self::InheritedHistory,
         Self::Observe,
         Self::SurfaceObserve,
@@ -291,6 +293,7 @@ impl Operation {
             Self::WaitIdle => ("wait-idle", Control, Read, 8192, 8192),
             Self::InheritedHistory => ("inherited-history", Data, Read, 8192, LARGE_REPLY),
             Self::History => (HISTORY_NAME, Data, Read, 8192, LARGE_REPLY),
+            Self::ConversationHistory => ("conversation-history", Data, Read, 8192, LARGE_REPLY),
             Self::ModelObserve => ("model-observe", Subscription, Read, 8192, MODEL_REPLY),
             Self::Observe => ("observe", Subscription, Read, 8192, OBSERVATION_REPLY),
             Self::SurfaceObserve => (
@@ -472,6 +475,15 @@ pub(crate) struct HistoryReply {
     pub has_inherited: bool,
     pub target: SessionId,
     pub body: rsi_session_protocol::SessionHistoryPage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinates: Option<rsi_agent_session_protocol::ExecutionCoordinates>,
+}
+#[derive(Serialize)]
+pub(crate) struct ConversationHistoryReply {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_inherited: bool,
+    pub target: SessionId,
+    pub body: rsi_session_protocol::ConversationHistoryPage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coordinates: Option<rsi_agent_session_protocol::ExecutionCoordinates>,
 }

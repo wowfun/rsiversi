@@ -41,6 +41,11 @@ pub use model_selection::{
 };
 pub use reads::{SessionReadContract, SessionReadFence, SessionReadLease, SessionReads};
 
+mod conversation_history;
+pub use conversation_history::{
+    ConversationEntryRole, ConversationEntryView, ConversationHistoryPage,
+    ConversationToolIntentView, project_conversation_window, project_history_page,
+};
 mod source;
 pub use source::{SessionSource, SessionSourceContract, SessionSourceLease};
 mod surface;
@@ -1094,6 +1099,15 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         exclusive_before_seq: Option<u64>,
         limit: usize,
     ) -> Result<SessionHistoryPage>;
+    /// Reads one bounded server-derived conversation transcript page.
+    async fn conversation_history_before(
+        &self,
+        exclusive_before_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<ConversationHistoryPage> {
+        let page = self.history_before(exclusive_before_seq, limit).await?;
+        Ok(project_history_page(&page))
+    }
     /// Reads a display page within this child's immutable fork selection.
     async fn inherited_history(&self, _cursor: InheritedCursor) -> Result<InheritedPage> {
         Err(SessionError::NotFound("inherited history".into()))

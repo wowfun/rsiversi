@@ -27,9 +27,10 @@ test("the transcript hands off each live reply only when its own settlement arri
       return () => {};
     },
     async call(path) {
-      if (!path.includes("/session/history/")) return {body:[]};
-      return {target:"s",body:{durable_seq:2,durable_control_seq:0,has_more:false,
-        facts:[settled(1,"internal","context_compaction"),settled(2,"reply","conversation")]}};
+      if (!path.includes("/session/conversation-history/")) return {body:[]};
+      return {target:"s",body:{durable_seq:2,durable_control_seq:0,has_more:false,running:false,
+        settled_effects:["reply"],
+        entries:[{id:"assistant-reply",role:"assistant",turn_id:"t",effect_id:"reply",fact_seq:2,text:"界🦀"}]}};
     },
   });
   await controller.selectSession("s");

@@ -4,7 +4,32 @@ use crate::{Result, SessionError};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rsi_ai_protocol::{ContentDelta, LanguageEvent, LanguageStreamValidator};
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, cell::Cell, collections::BTreeMap, sync::Arc};
+
+thread_local! {
+    static TRUSTED_DURABLE_DECODE: Cell<bool> = const { Cell::new(false) };
+}
+
+struct DurableDecodeGuard(bool);
+
+impl Drop for DurableDecodeGuard {
+    fn drop(&mut self) {
+        TRUSTED_DURABLE_DECODE.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Runs `f` with trusted durable-store decoding active on the current thread so
+/// already-validated persisted [`ModelAttemptLog`] records skip redundant
+/// canonical-JSON event re-serialization.
+pub fn with_trusted_durable_decode<R>(f: impl FnOnce() -> R) -> R {
+    let previous = TRUSTED_DURABLE_DECODE.with(|flag| flag.replace(true));
+    let _guard = DurableDecodeGuard(previous);
+    f()
+}
+
+fn in_trusted_durable_decode() -> bool {
+    TRUSTED_DURABLE_DECODE.with(Cell::get)
+}
 
 /// Complete encoded settlement body ceiling, including identities and terminal reserve.
 pub const MAXIMUM_MODEL_ATTEMPT_BYTES: usize = 32 * 1024 * 1024;
@@ -90,11 +115,12 @@ impl Serialize for ModelAttemptLog {
 }
 impl<'de> Deserialize<'de> for ModelAttemptLog {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        Self::validate_data(StreamData::deserialize(d)?).map_err(serde::de::Error::custom)
+        Self::validate_data(StreamData::deserialize(d)?, !in_trusted_durable_decode())
+            .map_err(serde::de::Error::custom)
     }
 }
 impl ModelAttemptLog {
-    fn validate_data(data: StreamData) -> Result<Self> {
+    fn validate_data(data: StreamData, check_canonical_json: bool) -> Result<Self> {
         if data.v != 1 {
             return Err(invalid("unsupported version"));
         }
@@ -110,21 +136,81 @@ impl ModelAttemptLog {
         {
             return Err(invalid("encoded evidence exceeds 32 MiB"));
         }
-        let mut validator = LanguageStreamValidator::new();
         let mut terminal = None;
-        for event in Events::new(&data.chunks).checking_canonical_json() {
-            let (_, event) = event?;
+        if check_canonical_json {
+            let mut validator = LanguageStreamValidator::new();
+            for event in Events::new(&data.chunks).checking_canonical_json() {
+                let (_, event) = event?;
+                validator
+                    .push(&event)
+                    .map_err(|error| invalid(error.to_string()))?;
+                if is_terminal(&event) {
+                    terminal = Some(event);
+                }
+            }
             validator
-                .push(&event)
+                .finish()
                 .map_err(|error| invalid(error.to_string()))?;
-            if is_terminal(&event) {
-                terminal = Some(event);
+        } else {
+            for event in Events::new(&data.chunks) {
+                let (_, event) = event?;
+                if is_terminal(&event) {
+                    terminal = Some(event);
+                }
             }
         }
-        validator
-            .finish()
-            .map_err(|error| invalid(error.to_string()))?;
         Self::from_validated_stream(data, terminal)
+    }
+
+    /// Extracts visible assistant text and reasoning in ascending content-block
+    /// index order in one pass without intermediate Base64 or JSON re-encoding.
+    pub fn extract_visible_text_and_reasoning(&self) -> Result<(String, String)> {
+        enum BlockKind {
+            Text,
+            Reasoning,
+        }
+        let mut blocks: BTreeMap<u32, (BlockKind, String)> = BTreeMap::new();
+        for event in Events::new(&self.data.chunks) {
+            let (_, event) = event?;
+            match event {
+                LanguageEvent::ContentStarted { index, content } => match content {
+                    rsi_ai_protocol::ContentStart::Text => {
+                        blocks.insert(index, (BlockKind::Text, String::new()));
+                    }
+                    rsi_ai_protocol::ContentStart::Reasoning => {
+                        blocks.insert(index, (BlockKind::Reasoning, String::new()));
+                    }
+                    rsi_ai_protocol::ContentStart::ToolCall { .. } => {}
+                },
+                LanguageEvent::ContentDelta { index, delta } => match delta {
+                    ContentDelta::Text(chunk) => {
+                        blocks
+                            .entry(index)
+                            .or_insert_with(|| (BlockKind::Text, String::new()))
+                            .1
+                            .push_str(&chunk);
+                    }
+                    ContentDelta::Reasoning(chunk) => {
+                        blocks
+                            .entry(index)
+                            .or_insert_with(|| (BlockKind::Reasoning, String::new()))
+                            .1
+                            .push_str(&chunk);
+                    }
+                    ContentDelta::ToolArguments(_) => {}
+                },
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        let mut reasoning = String::new();
+        for (_, (kind, content)) in blocks {
+            match kind {
+                BlockKind::Text => text.push_str(&content),
+                BlockKind::Reasoning => reasoning.push_str(&content),
+            }
+        }
+        Ok((text, reasoning))
     }
 
     fn from_validated_stream(data: StreamData, terminal: Option<LanguageEvent>) -> Result<Self> {

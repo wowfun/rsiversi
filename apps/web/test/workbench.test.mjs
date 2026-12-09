@@ -283,7 +283,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/54/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/55/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -323,7 +323,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const client = new MuxClient();
     await client.connect();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/54/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/55/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -427,7 +427,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
           next: null,
         };
       }
-      if (path.includes("session/history")) {
+      if (path.includes("session/conversation-history")) {
         const sid = payload.target;
         if (pendingHistoryResolvers.has(sid)) {
           return pendingHistoryResolvers.get(sid);
@@ -437,25 +437,25 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
           body: {
             durable_control_seq: 0,
             durable_seq: 5,
-            facts: [
+            has_more: false,
+            running: false,
+            settled_effects: ["eff-1"],
+            entries: [
               {
-                seq: 2,
-                body: {
-                  type: "input_message_claimed",
-                  turn_id: "t-1",
-                  source: {type:"human", message_id:"sample"},
-                  content: [{ type: "text", text: "Claimed user text" }],
-                },
+                id: "user-2",
+                role: "user",
+                turn_id: "t-1",
+                fact_seq: 2,
+                message_id: "sample",
+                text: "Claimed user text",
               },
               {
-                seq: 5,
-                body: {
-                  type: "model_attempt_settled",
-                  turn_id: "t-1",
-                  effect_id: "eff-1",
-                  purpose: "conversation",
-                  attempt: conversationAttempt,
-                },
+                id: "assistant-eff-1",
+                role: "assistant",
+                turn_id: "t-1",
+                effect_id: "eff-1",
+                fact_seq: 5,
+                text: "界🦀",
               },
             ],
           },
@@ -541,7 +541,9 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
     body: {
       durable_control_seq: 0,
       durable_seq: 1,
-      facts: [{ seq: 1, body: { type: "turn_accepted", turn_id: "ta", text: "STALE FROM A" } }],
+      has_more: false,
+      running: false,
+      entries: [{ id: "user-1", role: "user", turn_id: "ta", fact_seq: 1, text: "STALE FROM A" }],
     },
   });
   await pA;
@@ -634,8 +636,8 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
     },
     call: async (path, payload) => {
       calls.push({ path, payload });
-      if (path.includes("/session/history/")) return {
-        target:payload.target, body:{facts:[], durable_control_seq:0, durable_seq:0},
+      if (path.includes("/session/conversation-history/")) return {
+        target:payload.target, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false},
         coordinates:{location:{kind:"local"}, path:"/work/repo"},
       };
       if (path.includes("session/terminal/3/mutation") && payload.input.type === "create") {
@@ -833,7 +835,7 @@ async function verifyFirstSend(openNewSession) {
         assert.equal(request.target, id);
         return {target:id, body:{session_id:id, message_id:request.input.message_id}};
       }
-      if (op === "history") {
+      if (op === "conversation-history") {
         assert.equal(request.target, id);
         reading.resolve();
         return history.promise;
@@ -849,13 +851,13 @@ async function verifyFirstSend(openNewSession) {
   creation.resolve();
   await opening;
   await reading.promise;
-  assert.deepEqual(calls, ["create", "submit", "history"]);
+  assert.deepEqual(calls, ["create", "submit", "conversation-history"]);
   assert.equal(controller.store.getSnapshot().draft, draft);
   assert.deepEqual(controller.store.getSnapshot().entries.map(row => row.text), ["First message"]);
   await controller.cancelActiveTurn();
   assert.equal(calls.at(-1), "cancel");
   const echo = controller.store.getSnapshot().entries[0];
-  history.resolve({target:id, body:{durable_control_seq:0, durable_seq:0, facts:[]}});
+  history.resolve({target:id, body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}});
   assert.deepEqual(await sending, {});
   assert.deepEqual(controller.store.getSnapshot().entries, [echo]);
   controller.dispose();
@@ -931,12 +933,12 @@ test("a lost submit receipt recovers the accepted conversation in one history re
           assert.equal(target, "session");
           return {target, body:{session_id:"session", message_id:messageId}};
         }
-        if (path.includes("/history/")) {
+        if (path.includes("/conversation-history/")) {
           assert.equal(target, "session");
           return {target:"session", body:{
             durable_control_seq: 0,
-            durable_seq:1, facts:[{seq:1, body:{type:"input_message_claimed",
-              source:{type:"human",message_id:messageId}, content:[{kind:"text",text:"Accepted once"}]}}],
+            durable_seq:1, has_more:false, running:true,
+            entries:[{id:"user-1", role:"user", fact_seq:1, message_id:messageId, text:"Accepted once"}],
           }};
         }
         return {body:null};
@@ -945,8 +947,8 @@ test("a lost submit receipt recovers the accepted conversation in one history re
     controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:kind === "domain"}));
     assert.deepEqual(await controller.submitPrompt("Accepted once"), {});
     assert.equal(calls.filter(path => path.includes("/attach/")).length, 0);
-    assert.deepEqual(calls.filter(path => /\/(submit|message-status|history)\//.test(path))
-      .map(path => path.split("/").at(-3)), ["submit", "message-status", "history"]);
+    assert.deepEqual(calls.filter(path => /\/(submit|message-status|conversation-history)\//.test(path))
+      .map(path => path.split("/").at(-3)), ["submit", "message-status", "conversation-history"]);
     const {historyLoaded, entries} = controller.store.getSnapshot();
     assert.equal(historyLoaded, true);
     assert.deepEqual(entries.map(e => [e.id, e.text]), [["user-1", "Accepted once"]]);
@@ -1325,7 +1327,7 @@ test("one interaction subscription updates pending cards independently of tool f
     },
     async call(path, req) {
       calls.push({path, req});
-      if (path.includes("/session/history/")) return {target:req.target, body:{facts:[], durable_control_seq:0, durable_seq:0}};
+      if (path.includes("/session/conversation-history/")) return {target:req.target, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false}};
       if (path.includes("/answer-approval/")) return receipt.promise;
       return {body:[]};
     },
@@ -1378,7 +1380,7 @@ test("pending list reads preserve cards on a transient failure and clear revoked
   const controller = new WorkbenchController({
     connected:false, onStatusChange: () => () => {},
     async call(path, req) {
-      if (path.includes("/history/")) return {target:req.target, body:{facts:[], durable_control_seq:0, durable_seq:0}};
+      if (path.includes("/conversation-history/")) return {target:req.target, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false}};
       if (path.includes("/approvals/")) {
         if (mode === "revoked") throw new MuxCallError("api", "Permission withdrawn", {code:"unauthorized"});
         if (mode === "offline") throw new MuxCallError("disconnected", "Offline");
@@ -1408,7 +1410,7 @@ test("late submissions and completions belong to the conversation that requested
     call: async (path, request) => {
       if (path.includes("/session/submit/")) return submission.promise;
       if (path.includes("/files/complete-reference/")) return completion.promise;
-      if (path.includes("/session/history/")) return {target:request.target, body:{facts:[],durable_control_seq:0, durable_seq:0}};
+      if (path.includes("/session/conversation-history/")) return {target:request.target, body:{entries:[],durable_control_seq:0, durable_seq:0, has_more:false, running:false}};
       return {};
     },
   });
@@ -1569,13 +1571,13 @@ test("opening history rejects an unrelated reply before mounting data or subscri
       connected:true, onStatusChange:() => () => {},
       async call(path) {
         requests.push(path);
-        return {target:returned, body:{facts:[], durable_control_seq:0, durable_seq:0, has_more:false}};
+        return {target:returned, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false}};
       },
       subscribe() { assert.fail("mismatched history must not start a stream"); },
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/history\/10\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/1\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -1583,8 +1585,8 @@ test("opening history rejects an unrelated reply before mounting data or subscri
 
 test("forking the latest ended turn ignores unfinished attempts and stops on a session change", async () => {
   const terminal = (seq, id) => ({seq, body:{type:"turn_terminal",turn_id:id}});
-  const page = (session, facts, more) => ({target:session,
-    body:{durable_control_seq:0, durable_seq:12,facts,has_more:more}});
+  const page = (session, entries, more, extra = {}) => ({target:session,
+    body:{durable_control_seq:0, durable_seq:12, entries, has_more:more, next_before_seq:more ? 10 : null, running:false, ...extra}});
   const forks = [];
   const olderReads = [];
   let observe;
@@ -1596,11 +1598,11 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
       return () => {};
     },
     async call(path, req) {
-      if (!path.includes("/session/history/")) return {entries:[]};
+      if (!path.includes("/session/conversation-history/")) return {entries:[]};
       if (req.input.before === null) return page(req.target, req.target === "parent" ? [
-        {seq:10,type:"turn_accepted",text:"running",turn_id:"running"},
-        {seq:11,type:"model_attempt_settled",purpose:"conversation",effect_id:"e",turn_id:"running",attempt:conversationAttempt},
-      ] : [], req.target === "parent");
+        {id:"user-10",role:"user",turn_id:"running",fact_seq:10,text:"running"},
+        {id:"assistant-e",role:"assistant",turn_id:"running",effect_id:"e",fact_seq:11,text:"partial"},
+      ] : [], req.target === "parent", {running:req.target === "parent", settled_effects:req.target === "parent" ? ["e"] : []});
       olderReads.push(req.input.before);
       return older.promise;
     },
@@ -1608,7 +1610,7 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   controller.createSession = async (_, fork) => { forks.push(fork); return "child"; };
   await controller.selectSession("parent");
   const pending = controller.forkLatestTurn();
-  older.resolve(page("parent", [terminal(5,"first"),terminal(9,"latest")],false));
+  older.resolve(page("parent", [], false, {last_terminal_turn:"latest"}));
   assert.equal(await pending,"child");
   assert.deepEqual(forks[0],{source_session_id:"parent",point:{kind:"through_turn",turn_id:"latest"},turns:"all"});
   observe({body:{kind:"fact",durable_fact_seq:13,fact:terminal(13,"running")}});
@@ -1622,7 +1624,7 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   const previous = controller.forkLatestTurn();
   assert.deepEqual(olderReads,[10,10]);
   await controller.selectSession("empty");
-  older.resolve(page("parent",[terminal(9,"previous-session")],false));
+  older.resolve(page("parent",[],false,{last_terminal_turn:"previous-session"}));
   assert.equal(await previous,null);
   assert.equal(await controller.forkLatestTurn(),null);
   assert.equal(forks.length,2);
@@ -1634,9 +1636,9 @@ test("selecting the attached conversation keeps its live streams and unsent mode
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {},
     async call(path, req) {
-      if (!path.includes("/session/history/")) return {body:[]};
+      if (!path.includes("/session/conversation-history/")) return {body:[]};
       if (++histories === 1) throw Error("History unavailable");
-      return {target:req.target,body:{facts:[],durable_control_seq:0, durable_seq:0}};
+      return {target:req.target,body:{entries:[],durable_control_seq:0, durable_seq:0, has_more:false, running:false}};
     },
     subscribe(path, req, handlers) {
       subscriptions++;
@@ -1681,7 +1683,7 @@ test("human claims in one turn resolve only their own optimistic message", async
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {},
     async call(path, req) {
-      if (path.includes("/session/history/")) return {target:req.target,body:{facts:[],durable_control_seq:0, durable_seq:0}};
+      if (path.includes("/session/conversation-history/")) return {target:req.target,body:{entries:[],durable_control_seq:0, durable_seq:0, has_more:false, running:false}};
       return {body:[]};
     },
     subscribe(path, req, handlers) {
@@ -1722,13 +1724,12 @@ test("earlier history joins split turns and tools without losing a concurrent li
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
     call: async (path, {target,input}) => {
-      if (!path.includes("/session/history/")) return {};
+      if (!path.includes("/session/conversation-history/")) return {};
       if (input.before === null) {
         assert.equal(target, "session");
-        return {target:bound, body: {durable_control_seq:0, durable_seq: 5, has_more: true, facts: [
-          fact(3, "input_message_claimed", {source:{type:"human",message_id:"follow-up"}, content:[{type:"text",text:"newer claim"}]}),
-          fact(4, "tool_result", {effect_id:"effect-a", result:{}}),
-          fact(5, "turn_terminal", {}),
+        return {target:bound, body: {durable_control_seq:0, durable_seq: 5, has_more: true, next_before_seq: 3, running: false, last_terminal_turn: "turn-a", entries: [
+          {id:"user-3", role:"user", turn_id:"turn-a", fact_seq:3, message_id:"follow-up", text:"newer claim"},
+          {id:"tool-4", role:"tool", turn_id:"turn-a", effect_id:"effect-a", fact_seq:4, text:"", tool_name:"tool", tool_result:{}},
         ]}};
       }
       assert.deepEqual(target,bound);
@@ -1745,9 +1746,9 @@ test("earlier history joins split turns and tools without losing a concurrent li
   controller.store.setState(s => ({...s, activeSessionRunning:true, entries:[
     ...s.entries, {id:"new-turn", role:"user", turnId:"turn-b", text:"arrived during paging"},
   ]}));
-  finishEarlier({target:bound, body: {durable_control_seq:0, durable_seq:6, has_more:false, facts:[
-    fact(1,"turn_accepted",{text:"original prompt"}), fact(2,"tool_intent",{effect_id:"effect-a", name:"read_file"}),
-  ]}});
+  finishEarlier({target:bound, body: {durable_control_seq:0, durable_seq:6, has_more:false, running:false, entries:[
+    {id:"user-1", role:"user", turn_id:"turn-a", fact_seq:1, text:"original prompt"},
+  ], unmatched_tool_intents:[{effect_id:"effect-a", name:"read_file"}]}});
   await pending;
   const state = controller.store.getSnapshot();
   assert.deepEqual(state.entries.map(e => e.id), ["user-1","user-3","tool-4","new-turn"]);
@@ -1766,8 +1767,8 @@ test("a child pages immutable parent entries without taking the parent observati
     close() {},
     subscribe(path, req) { if (path.includes("/session/observe/")) observed.push(req); return () => {}; },
     async call(path, {target,input}) {
-      if (path.includes("/session/history/")) return {target:target,
-        has_inherited:target === "child", body:{facts:[],durable_control_seq:0, durable_seq:0,has_more:false}};
+      if (path.includes("/session/conversation-history/")) return {target:target,
+        has_inherited:target === "child", body:{entries:[],durable_control_seq:0, durable_seq:0,has_more:false,running:false}};
       if (path.includes("/session/inherited-history/")) {
         assert.deepEqual(target,"child");
         if (input.before === null) return {target,body:{source:"parent",earlier:{interval:0,before:8},
@@ -1815,9 +1816,9 @@ test("review scopes use the Session location before its workspace is listed", as
       if (path.includes("/workspace/list/")) return {
         records:[{id:"local", coordinates:{location:{kind:"local"}, path:"/same"}}], next:null,
       };
-      if (path.includes("/history/")) {
+      if (path.includes("/conversation-history/")) {
         return {target:request.target,
-          coordinates:request.input.include_coordinates ? coordinate("build") : undefined, body:{facts:[], durable_control_seq:0, durable_seq:0}};
+          coordinates:request.input.include_coordinates ? coordinate("build") : undefined, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false}};
       }
       if (path.includes("/workspace_review/latest/")) {
         scopes.push(request.scope);
@@ -1849,8 +1850,8 @@ test("review file paging keeps the chosen capture and pending reads return immed
   const mux = {
     onStatusChange: () => () => {},
     call: async (path, request) => {
-      if (path.includes("/session/history/")) return {
-        target:request.target, body:{facts:[], durable_control_seq:0, durable_seq:0},
+      if (path.includes("/session/conversation-history/")) return {
+        target:request.target, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false},
         coordinates:{location:{kind:"local"}, path:"/workspace"},
       };
       if (!path.includes("/workspace_review/")) return {body:[]};

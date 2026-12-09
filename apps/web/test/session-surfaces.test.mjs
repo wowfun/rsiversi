@@ -110,69 +110,52 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
         materialized = true;
         return {};
       }
-      if (path.includes("/session/history/")) {
+      if (path.includes("/session/conversation-history/")) {
         const target = req.target;
         if (target === "sess_cold") {
           return {target, body:{
             durable_control_seq: 0,
             durable_seq: 4,
-            facts: [
+            has_more: false,
+            running: false,
+            entries: [
               {
-                seq: 1,
-                body: {
-                  type: "tool_intent",
-                  turn_id: "turn_hist",
-                  effect_id: "eff_decl",
-                  name: "ui_mount",
-                  arguments: {
-                    surface_id: "hist_card",
-                    slot: "transcript_card",
-                    kind: "declarative",
-                    view: {
-                      title: "Archived Summary",
-                      elements: [{ kind: "text", text: "Saved read-only snapshot" }],
-                    },
+                id: "tool-2",
+                role: "tool",
+                turn_id: "turn_hist",
+                effect_id: "eff_decl",
+                fact_seq: 2,
+                text: "",
+                tool_name: "ui_mount",
+                tool_result: { content: [{ type: "text", text: "{\"published\":true}" }], is_error: false },
+                historical_surface: {
+                  kind: "declarative",
+                  surfaceId: "hist_card",
+                  view: {
+                    title: "Archived Summary",
+                    elements: [{ kind: "text", text: "Saved read-only snapshot" }],
                   },
                 },
               },
               {
-                seq: 2,
-                body: {
-                  type: "tool_result",
-                  turn_id: "turn_hist",
-                  effect_id: "eff_decl",
-                  result: { content: [{ type: "text", text: "{\"published\":true}" }], is_error: false },
-                },
-              },
-              {
-                seq: 3,
-                body: {
-                  type: "tool_intent",
-                  turn_id: "turn_hist",
-                  effect_id: "eff_sbx",
-                  name: "ui_mount",
-                  arguments: {
-                    surface_id: "hist_sbx",
-                    slot: "right_dock_tab",
-                    kind: "sandbox_esm",
-                    title: "Historical Chart",
-                    module_js: "export function render() {}",
-                  },
-                },
-              },
-              {
-                seq: 4,
-                body: {
-                  type: "tool_result",
-                  turn_id: "turn_hist",
-                  effect_id: "eff_sbx",
-                  result: { content: [{ type: "text", text: "{\"published\":true}" }], is_error: false },
+                id: "tool-4",
+                role: "tool",
+                turn_id: "turn_hist",
+                effect_id: "eff_sbx",
+                fact_seq: 4,
+                text: "",
+                tool_name: "ui_mount",
+                tool_result: { content: [{ type: "text", text: "{\"published\":true}" }], is_error: false },
+                historical_surface: {
+                  kind: "sandbox_esm",
+                  surfaceId: "hist_sbx",
+                  title: "Historical Chart",
                 },
               },
             ],
           }};
         }
-        return { target, body: { facts: [], durable_control_seq:0, durable_seq: 0 } };
+        return { target, body: { entries: [], durable_control_seq: 0, durable_seq: 0, has_more: false, running: false } };
       }
       return {};
     },

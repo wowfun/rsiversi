@@ -69,6 +69,13 @@ resolution retains its owners and returns Capacity without revealing another
 caller's operation identity.
 Draft and attached handles share the captured immutable Header with their
 readers. First publication retains that Header for the attached handle.
+Derived conversation tail reads (`conversation_history_before`) project visible
+user, assistant (text + reasoning), and tool entries in one pass over the
+selected backward page without re-encoding `ModelAttemptSettled` chunks or
+loading unrequested Headers, and cache up to 16 recent session tails keyed by
+`(session_id, limit)` validated against the current `(durable_seq,
+durable_control_seq)` watermarks so reopened sessions serve in `O(1)` while
+automatically bypassing stale snapshots on any new durable commit.
 Attachment retains its lifecycle gate before reading a Header. This joins any
 concurrent retirement even when no older handle survives; durable tombstones
 reject later attachments without retaining every retired identity in memory.

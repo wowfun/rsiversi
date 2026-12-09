@@ -44,7 +44,7 @@ mod queue;
 pub use model_attempt::{
     MAXIMUM_MODEL_ATTEMPT_BYTES, MODEL_ATTEMPT_CHUNK_BYTES, MODEL_ATTEMPT_TERMINAL_RESERVE,
     ModelAttemptBuilder, ModelAttemptLog, ModelAttemptPrefix, ModelEventCursor, ModelPrefixDecoder,
-    ScheduledModelRetry,
+    ScheduledModelRetry, with_trusted_durable_decode,
 };
 pub use queue::*;
 mod program;
@@ -3310,6 +3310,35 @@ impl SessionFact {
         }
         fact.encoded_len = encoded_len;
         Ok(fact)
+    }
+
+    /// Reconstructs one already-validated durable Fact whose compact JSON byte
+    /// length was verified against its committed Store index without
+    /// re-measuring compact JSON on read.
+    pub fn from_durable_parts(
+        seq: u64,
+        timestamp_ms: u64,
+        body: SessionFactBody,
+        encoded_len: usize,
+    ) -> Result<Self> {
+        if seq == 0 || timestamp_ms == 0 {
+            return Err(SessionError::Invalid(
+                "Fact sequence and timestamp must be nonzero".into(),
+            ));
+        }
+        if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+            return Err(SessionError::TooLarge {
+                kind: "session Fact",
+                maximum: MAXIMUM_SESSION_FACT_BYTES,
+                actual: encoded_len,
+            });
+        }
+        Ok(Self {
+            seq,
+            timestamp_ms,
+            body,
+            encoded_len,
+        })
     }
 
     /// Returns the exact compact-JSON byte length proven at construction.

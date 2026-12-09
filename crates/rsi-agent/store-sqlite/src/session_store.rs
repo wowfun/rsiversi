@@ -1111,9 +1111,105 @@ impl SessionStore for SqliteStore {
                 durable_seq,
                 has_more,
             };
-            page.validate()?;
             transaction.commit().map_err(sql_error)?;
             Ok(page)
+        })
+        .await
+    }
+
+    async fn read_conversation_facts_before(
+        &self,
+        session_id: &SessionId,
+        exclusive_before_seq: u64,
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> Result<rsi_agent_store_protocol::StoreConversationFactWindow> {
+        rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
+        let session_id = session_id.clone();
+        let root = Arc::clone(&self.inner.root);
+        #[cfg(any(test, feature = "test-support"))]
+        let materializations = Arc::clone(&self.inner.fact_materializations);
+        self.with_reader_named(StoreOperation::FactPage, move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
+            let durable_seq = state.durable_seq;
+            let maximum_before = durable_seq
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Corrupt("durable sequence is exhausted".into()))?;
+            let before_seq = if exclusive_before_seq == 0 {
+                maximum_before
+            } else {
+                exclusive_before_seq
+            };
+            if before_seq > maximum_before {
+                return Err(StoreError::Invalid(
+                    "backward Fact cursor exceeds one past the durable tail".into(),
+                ));
+            }
+            if state.index.fact_count()? != durable_seq {
+                return Err(StoreError::Corrupt("missing canonical Fact".into()));
+            }
+            let mut cache = PagedIndexCache::default();
+            let mut admitted = Vec::new();
+            let mut encoded_bytes = 0_usize;
+            if before_seq > 1 {
+                visit_fact_metas_backward(
+                    &transaction,
+                    &session_id,
+                    &state.index,
+                    &mut cache,
+                    before_seq - 1,
+                    |seq, meta| {
+                        let encoded_len = meta.logical_bytes();
+                        if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+                            return Err(StoreError::Corrupt(
+                                "session Fact exceeds its byte bound".into(),
+                            ));
+                        }
+                        let projected = encoded_bytes
+                            .checked_add(encoded_len)
+                            .ok_or_else(|| StoreError::Corrupt("Fact page size overflow".into()))?;
+                        if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
+                            return Ok(ControlFlow::Break(()));
+                        }
+                        encoded_bytes = projected;
+                        admitted.push(seq);
+                        Ok(if admitted.len() == limit {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        })
+                    },
+                )?;
+            }
+            admitted.reverse();
+            let first_scanned_seq = admitted.first().copied();
+            let facts = if admitted.is_empty() {
+                Vec::new()
+            } else {
+                #[cfg(any(test, feature = "test-support"))]
+                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+                session_log::read_conversation_facts_admitted(
+                    &root,
+                    &transaction,
+                    &session_id,
+                    &state,
+                    &mut cache,
+                    &admitted,
+                )?
+            };
+            let has_more = first_scanned_seq.is_some_and(|seq| seq > 1);
+            transaction.commit().map_err(sql_error)?;
+            Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                durable_control_seq: state.control_seq,
+                before_seq,
+                durable_seq,
+                has_more,
+                first_scanned_seq,
+                facts,
+            })
         })
         .await
     }

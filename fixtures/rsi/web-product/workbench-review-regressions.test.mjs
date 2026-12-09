@@ -411,22 +411,22 @@ const mockMux = {
     if (path.includes("session/select-model/1")) {
       return { ok: true };
     }
-    if (path.includes("session/history/10")) {
+    if (path.includes("session/conversation-history/1")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
         const location = target === "remote-review" ? {kind:"ssh",target:"build"} : {kind:"local"};
         return {target, coordinates:req.input.include_coordinates ? {location,path:"/repo/a"} : undefined,
-          body:{durable_control_seq:0, durable_seq:0, facts:[]}};
+          body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
       }
       if (target === "paged-fixture") {
         const start = req.input.before === null ? 33 : 1;
         if (req.input.before !== null && req.input.before !== 33) throw Error("Unexpected history cursor");
-        return {target,body:{durable_control_seq:0, durable_seq:64, has_more:start === 33, facts:Array.from({length:32}, (_, i) => ({
-          seq:start + i, body:{type:"turn_accepted", turn_id:"t-" + (start + i), text:"Message " + (start + i)},
+        return {target,body:{durable_control_seq:0, durable_seq:64, has_more:start === 33, next_before_seq:start === 33 ? 33 : null, running:false, entries:Array.from({length:32}, (_, i) => ({
+          id:"user-" + (start + i), role:"user", turn_id:"t-" + (start + i), fact_seq:start + i, text:"Message " + (start + i),
         }))}};
       }
-      return {target,body:{durable_control_seq:0, durable_seq:0,facts:[]}};
+      return {target,body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
     }
     if (path.includes("session/terminal/3/mutation") && req.input.type === "create") {
       const terminal = {id:"terminal-a", size:req.input.size, phase:"running", controller:"view-a",

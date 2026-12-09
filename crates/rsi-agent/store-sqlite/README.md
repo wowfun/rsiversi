@@ -63,8 +63,12 @@ control sequence. The writer fetches the Header when it needs to emit Frame 0.
 Offline verification compares that frame with the exact catalog bytes. A Fact carries
 `k` ("f"), `s` (sequence), `ms` (timestamp) and `d` (the typed body). A control carries
 `k` ("c"), `s`, `fs` (its Fact watermark), `ms` and `d`. Writers use this key
-order so readers can locate records while skipping unselected bodies. A
-referenced claim stores its acceptance sequence in its body. The Fact index
+order so readers can locate records while skipping unselected bodies. Trusted
+durable Fact reads validate stored frame byte lengths, sequence coordinates, and
+turn ordinals against the committed SQLite index without re-serializing every
+inner `ModelAttemptSettled` `LanguageEvent` or re-measuring compact JSON lengths
+already proven at write admission; external wire deserialization retains strict
+canonical-JSON verification. A referenced claim stores its acceptance sequence in its body. The Fact index
 counts reconstructed protocol bytes. The control index counts stored bytes
 excluding compact envelope overhead, including any JSON body whitespace used
 by the reader's page and replay limits.
