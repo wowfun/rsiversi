@@ -410,40 +410,56 @@ Trajectory shows each completed tool by name and exposes its returned data
 in an expandable result. Expanding a result preserves the current scroll
 position and unrelated transcript updates preserve its open state.
 
-Keyboard shortcuts use Command on Apple devices and Control elsewhere.
+Keyboard shortcuts resolve against six explicit `(desktop|web):(macos|windows|linux)`
+profiles, using Command on Apple devices and Control elsewhere. Windows displays
+modifier keycaps separated by `+`, whereas Linux and macOS show adjacent keycaps
+without `+`. On Desktop (`desktop:*`), primary+`N` starts a new session,
+primary+`K` searches sessions, primary+`O` adds a workspace, primary+`,` opens
+settings, primary+`B` toggles the left sidebar, primary+`P` finds workspace
+files, primary+Alt+`G` renames the active session, primary+Alt+`F` forks the
+active session, primary+Shift+`A` archives the active session, and primary+Alt+`B`
+toggles the right sidebar. On `web:windows` and `web:macos`, browser-safe defaults
+use primary+Alt (`N`, `K`, `O`, `B`, `P`, `G`, `A`), primary+`,` for Settings,
+and primary+Shift (`F`, `B`); three- or four-modifier combinations, primary+`,`,
+primary+`\`, Control+`` ` ``, primary+Alt+key, primary+Shift+key, primary+`/`,
+primary+Shift+`,`, and primary+Shift+`.` are admitted for recording. On
+`web:linux`, only primary+`/` (`Ctrl /`), primary+Shift+`,`, and primary+Shift+`.`
+are admitted on Web; other editable commands default to unassigned (`No shortcut`
+/ `暂无快捷键`) and remain accessible from their ordinary controls.
 In a conversation with at least one Turn, choosing its title or pressing the
-primary modifier with Alt+G opens the rename dialog. The dialog selects the
+effective rename shortcut opens the rename dialog. The dialog selects the
 current title. When the current directory has no usable row, the workbench reads
 the selected Session's summary by ID. Saving compares the title it displayed
 and preserves the current pin and archive settings. A competing title change
 leaves the draft open. Reloading the current title updates the editor, the
 listed Session and its heading. Cancelling the editor keeps that observed title.
 Fork session branches through the most recently ended Turn in the active
-conversation, including when a later Turn is still running. It uses the primary
-modifier with Shift+F in a browser and Alt+F on Desktop. Until a Turn ends,
+conversation, including when a later Turn is still running. Until a Turn ends,
 the workbench explains why a branch is unavailable.
 The Settings shortcut closes Settings when it has focus, including from an
 editable field. A dialog opened over Settings handles its own shortcuts.
-The primary modifier with slash opens the keyboard shortcut reference, including
-from Settings. The effective shortcut closes the topmost shortcut dialog and
-returns focus to its opener. The recorder retains its own input. The shortcut
-row in General identifies the shortcut editor and links its description to
-the Edit shortcuts button. The button exposes the current binding to assistive
-technology and in its tooltip. Dismissing the editor returns focus to the button.
-Clearing the binding removes both indicators. The reference's labels and key combinations
-come from the commands registered in the current workbench. The search field
-receives focus on open and filters commands by label, displayed keys or alternate names.
-The left and right sidebar commands also match their workspace and inspector names.
-The filter lasts until the dialog closes. On Desktop, the primary modifier
-with N starts a new session, K searches conversations, O adds a workspace,
-comma opens settings, and B toggles the workspace sidebar. In a browser,
-hold Alt as well. The inspector toggles with the primary modifier and Alt+B
-on Desktop or Shift+B in a browser. These commands work from the composer and
-when the sidebar is collapsed. If New Session requires a
-default model, the workbench directs the user to model settings.
-Choose anywhere on an editable command row to record a replacement or remove
-its binding. A pencil marks editable rows on touch devices, on hover and on
-keyboard focus. Reset restores the command's default.
+The primary modifier with slash opens the keyboard shortcut reference on all six
+profiles, including from Settings. The effective shortcut closes the topmost
+shortcut dialog and returns focus to its opener. The recorder retains its own
+input. The shortcut row in General identifies the shortcut editor and links its
+description to the Edit shortcuts button. The button exposes the current binding
+to assistive technology and in its tooltip. Dismissing the editor returns focus
+to the button. Clearing the binding removes both indicators.
+The shortcut reference renders four semantic command groups (`Application` with
+an accessible section label and no visible heading, plus visible headings for
+`Message input`, `Menus and dialogs`, and `Approval area`), omitting groups with
+no matching rows. Command labels stay single-line with ellipsis while keycaps
+stay non-wrapping (`26px` pill badges for editable commands; unboxed `26px`
+keycaps for fixed commands). The search field keeps `13px/18px` typography
+across pointer types, receives automatic focus without a focus ring on open,
+and filters commands by label, displayed keys, or alternate names (`workspace`
+and `inspector` match the left and right sidebar commands). The filter lasts
+until the dialog closes. If New Session requires a default model, the workbench
+directs the user to model settings.
+Choosing anywhere on an editable command row opens the inline shortcut editor
+(`Press a shortcut`, `Restore default`, and `Remove` when assigned). A `12px`
+edit icon marks editable rows on touch/coarse-pointer devices, on hover, and on
+keyboard focus.
 Escape dismisses an open navigation drawer while the browser is still reading
 custom shortcuts. Rebindable commands wait for the saved bindings.
 On Desktop, the primary modifier with Equal or Plus increases the conversation,
@@ -453,10 +469,11 @@ one Profile edit. These fixed keys leave composition and terminal input alone.
 In an ordinary browser these gestures retain browser zoom.
 The recorder
 reserves Escape for cancellation and keeps text entry, composition and Tab
-navigation available. If another command already uses the recorded keys or a
-write fails, the recorder stays focused and accepts another combination. If a
-peer has changed this command, recording ends so its new binding can be
-reviewed before another edit.
+navigation available. Reserved or browser-unsupported combinations, conflicts
+with another command, or write failures show status feedback and keep the
+recorder focused so another combination can be recorded. If a peer has changed
+this command, recording ends so its new binding can be reviewed before another
+edit.
 An edit in another window updates the affected rows in place. Keyboard focus
 stays on the current control when that control is still available.
 The shortcut reference shows how many bindings are customized. Restoring all

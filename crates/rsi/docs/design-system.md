@@ -67,6 +67,6 @@ their concrete layout and input. CSS and Rust style definitions own exact
 values; prose does not maintain a second token catalog. Runtime states and
 permissions remain with their subsystem and package contracts.
 
-The design follows the local DeepSeek Harness reference's component roles and
-the DESIGN.md reference's emphasis on explicit design intent. RSI retains its
-own name and artwork. It uses system fonts and does not import brand fonts.
+The design emphasizes explicit component roles and intentional visual hierarchy.
+RSI retains its own name and artwork, shipping licensed typography alongside
+system fallbacks.

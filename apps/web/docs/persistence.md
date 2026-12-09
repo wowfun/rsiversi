@@ -6,13 +6,14 @@ The document keeps custom shortcuts in one origin-private file. It creates zero
 IndexedDB draft journals and retains no API credentials or full exported Session
 transcripts in client state.
 
-The origin-private file `rsi-shortcuts.json` maps changed command IDs to key
-combinations. An empty string leaves a command unassigned and accessible from
-its ordinary control. A saved chord takes precedence over a newly registered
-default. Releasing the chord makes that default available again without a
-second preference entry. Restoring the last default leaves an empty JSON object,
-so an older tab's cached preferences cannot be imported again. A fresh
-workbench creates no shortcut file. Existing per-command preferences migrate
+The origin-private file `rsi-shortcuts.json` stores changed command bindings
+for the active `(desktop|web):(macos|windows|linux)` profile. An empty string
+leaves a command unassigned and accessible from its ordinary control. A saved
+chord takes precedence over a newly registered default. Releasing the chord
+makes that default available again without a second preference entry. Restoring
+the last default leaves an empty JSON object, so an older tab's cached
+preferences cannot be imported again. A fresh workbench creates no shortcut
+file and acquires no Web Lock on boot. Existing per-command preferences migrate
 on first load, with their old keys removed after the file commits. If multiple
 legacy customizations claim one chord, the first registered command keeps it.
 

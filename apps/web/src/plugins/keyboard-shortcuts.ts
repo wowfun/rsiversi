@@ -1,6 +1,68 @@
 import { t } from "../kernel/i18n.ts";
-import type { ShortcutCommand, ShortcutRegistry } from "../kernel/shortcuts.ts";
+import type { ShortcutCommand, ShortcutGroup, ShortcutRegistry } from "../kernel/shortcuts.ts";
 import { icon } from "../primitives/icon.ts";
+
+const GROUPS: readonly ShortcutGroup[] = ["application", "input", "menus", "approval"];
+const CORE_ACTION_ORDER = new Map<string, number>([
+  "keyboard-shortcuts",
+  "new-session",
+  "toggle-left",
+  "search-history",
+  "add-workspace",
+  "rename-session",
+  "fork-session",
+  "archive-session",
+  "open-settings",
+  "increase-font-size",
+  "decrease-font-size",
+  "open-locally",
+  "toggle-right",
+  "find-workspace-file",
+].map((id, index) => [id, index]));
+
+const NAV_KEYS = new Set(["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
+const autoFocusReleases = new WeakMap<HTMLElement, () => void>();
+
+export function focusWithoutRing(element: HTMLElement, options?: FocusOptions): void {
+  autoFocusReleases.get(element)?.();
+  const release = () => {
+    element.removeAttribute("data-rsi-automatic-focus");
+    element.removeEventListener("blur", release);
+    element.removeEventListener("keydown", navigate, true);
+    autoFocusReleases.delete(element);
+  };
+  const navigate = (event: KeyboardEvent) => {
+    if (!event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey && NAV_KEYS.has(event.key)) {
+      release();
+    }
+  };
+  autoFocusReleases.set(element, release);
+  element.setAttribute("data-rsi-automatic-focus", "");
+  element.addEventListener("blur", release);
+  element.addEventListener("keydown", navigate, true);
+  element.focus(options);
+  if (!element.matches(":focus")) release();
+}
+
+function appendKeycaps(
+  container: HTMLElement,
+  doc: Document,
+  labels: readonly string[],
+  withPlus: boolean,
+): void {
+  labels.forEach((label, idx) => {
+    if (withPlus && idx > 0) {
+      const sep = doc.createElement("span");
+      sep.className = "rsi-shortcut-sep";
+      sep.setAttribute("aria-hidden", "true");
+      sep.textContent = "+";
+      container.append(sep);
+    }
+    const cap = doc.createElement("kbd");
+    cap.textContent = label;
+    container.append(cap);
+  });
+}
 
 export function toggleKeyboardShortcuts(
   root: HTMLElement, shortcuts: ShortcutRegistry, isCompositionKey: (event: KeyboardEvent) => boolean,
@@ -13,6 +75,7 @@ export function toggleKeyboardShortcuts(
   const doc = root.ownerDocument;
   const dialog = doc.createElement("dialog");
   dialog.className = "rsi-shortcuts";
+
   const header = doc.createElement("header");
   const title = doc.createElement("h2");
   title.id = "rsi-shortcuts-title";
@@ -20,41 +83,87 @@ export function toggleKeyboardShortcuts(
   dialog.setAttribute("aria-labelledby", title.id);
   const close = doc.createElement("button");
   close.type = "button";
-  close.setAttribute("aria-label", t("settings.close"));
-  close.textContent = "×";
+  close.className = "rsi-shortcuts-close";
+  close.setAttribute("aria-label", t("shortcuts.close"));
+  close.append(icon(doc, "close"));
   close.addEventListener("click", () => dialog.requestClose());
   header.append(title, close);
+
+  const searchRow = doc.createElement("div");
+  searchRow.className = "rsi-shortcut-search-row";
   const searchBar = doc.createElement("div");
   searchBar.className = "rsi-shortcut-search";
+  searchBar.setAttribute("role", "search");
+  searchBar.setAttribute("aria-label", t("shortcuts.search"));
   const search = doc.createElement("input");
+  search.type = "search";
   search.setAttribute("role", "searchbox");
   search.enterKeyHint = "search";
-  search.autofocus = true;
   search.placeholder = t("shortcuts.search");
   search.setAttribute("aria-label", search.placeholder);
   const clearSearch = doc.createElement("button");
   clearSearch.type = "button";
-  clearSearch.textContent = "×";
+  clearSearch.className = "rsi-shortcut-clear";
+  clearSearch.hidden = true;
+  clearSearch.append(icon(doc, "close"));
   clearSearch.setAttribute("aria-label", t("shortcuts.clearSearch"));
-  searchBar.append(icon(doc, "search"), search, clearSearch);
-  const list = doc.createElement("dl");
+  searchBar.append(icon(doc, "search-sm"), search, clearSearch);
+  searchRow.append(searchBar);
+
+  const list = doc.createElement("div");
+  list.className = "rsi-shortcut-list";
+  const sections = new Map<ShortcutGroup, { section: HTMLElement; ul: HTMLUListElement }>();
+  for (const group of GROUPS) {
+    const section = doc.createElement("section");
+    section.dataset.shortcutGroup = group;
+    section.setAttribute("aria-label", t(`shortcuts.group.${group}`));
+    if (group !== "application") {
+      const heading = doc.createElement("h3");
+      heading.className = "rsi-shortcut-group";
+      heading.textContent = t(`shortcuts.group.${group}`);
+      section.append(heading);
+    }
+    const ul = doc.createElement("ul");
+    ul.className = "rsi-shortcut-rows";
+    section.append(ul);
+    section.hidden = true;
+    list.append(section);
+    sections.set(group, { section, ul });
+  }
+
   const empty = doc.createElement("p");
+  empty.className = "rsi-shortcut-empty";
   empty.setAttribute("role", "status");
   empty.textContent = t("shortcuts.noMatches");
+  empty.hidden = true;
+  list.append(empty);
+
   const status = doc.createElement("p");
+  status.className = "rsi-shortcut-status";
   status.setAttribute("role", "status");
+
   const footer = doc.createElement("footer");
   const resetAll = doc.createElement("button");
   resetAll.type = "button";
-  resetAll.append(icon(doc, "restore"), t("shortcuts.restoreAll"));
+  resetAll.append(icon(doc, "refresh-sm"), t("shortcuts.restoreAll"));
   const customCount = doc.createElement("span");
+  customCount.className = "rsi-shortcut-modified-count";
   footer.append(resetAll, customCount);
-  let recording: {id: string; expected: string} | undefined;
+
+  let recording: { id: string; expected: string } | undefined;
   let saving = false;
-  const rows: {
-    entry: HTMLElement; command: ShortcutCommand; label: string; alias: string; binding: string;
-    expected?: string; modified: boolean;
-  }[] = [];
+  interface RenderedRow {
+    entry: HTMLLIElement;
+    command: ShortcutCommand;
+    group: ShortcutGroup;
+    label: string;
+    alias: string;
+    binding: string;
+    expected?: string;
+    modified: boolean;
+  }
+  const rowsById = new Map<string, RenderedRow>();
+
   dialog.addEventListener("cancel", event => {
     if (saving || recording) event.preventDefault();
     if (recording && !saving) {
@@ -65,17 +174,34 @@ export function toggleKeyboardShortcuts(
     }
   });
 
+  dialog.addEventListener("pointerdown", event => {
+    if (!recording || saving) return;
+    const el = event.target instanceof Element ? event.target : null;
+    if (el?.closest("button, input, a, [contenteditable='true'], [data-inline-editor]")) return;
+    event.preventDefault();
+    recording = undefined;
+    status.textContent = "";
+    render();
+    focusWithoutRing(dialog, { preventScroll: true });
+  }, true);
+
   function filter() {
     const query = search.value.toLowerCase().replace(/[\s+]/g, "");
-    let matched = false;
-    for (const row of list.children) {
-      const entry = row as HTMLElement;
-      const hidden = !entry.dataset.search!.includes(query);
-      if (entry.hidden !== hidden) entry.hidden = hidden;
-      if (!hidden) matched = true;
+    let anyMatched = false;
+    for (const group of GROUPS) {
+      const { section, ul } = sections.get(group)!;
+      let groupMatched = false;
+      for (const child of ul.children) {
+        const entry = child as HTMLElement;
+        const hidden = Boolean(query) && !entry.dataset.search!.includes(query);
+        if (entry.hidden !== hidden) entry.hidden = hidden;
+        if (!hidden) groupMatched = true;
+      }
+      section.hidden = !groupMatched;
+      if (groupMatched) anyMatched = true;
     }
     clearSearch.hidden = !search.value;
-    empty.hidden = matched;
+    empty.hidden = anyMatched;
   }
 
   search.addEventListener("input", () => {
@@ -83,7 +209,9 @@ export function toggleKeyboardShortcuts(
       recording = undefined;
       status.textContent = "";
       render();
-    } else filter();
+    } else {
+      filter();
+    }
   });
   clearSearch.addEventListener("click", () => {
     search.value = "";
@@ -91,98 +219,202 @@ export function toggleKeyboardShortcuts(
     search.focus();
   });
 
+  function sortedCommands(): ShortcutCommand[] {
+    return [...shortcuts.bindings()].sort((a, b) => {
+      if (a.group !== b.group) return GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group);
+      const stopDelta = Number(a.id === "response.stop") - Number(b.id === "response.stop");
+      if (stopDelta !== 0) return stopDelta;
+      const orderA = a.order ?? CORE_ACTION_ORDER.get(a.id) ?? CORE_ACTION_ORDER.size;
+      const orderB = b.order ?? CORE_ACTION_ORDER.get(b.id) ?? CORE_ACTION_ORDER.size;
+      if (orderA !== orderB) return orderA - orderB;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+  }
+
   function render(focusId?: string) {
     const count = Object.keys(shortcuts.overrides).length;
-    customCount.textContent = count ? t("shortcuts.modifiedCount", {count}) : "";
+    customCount.textContent = count ? t("shortcuts.modifiedCount", { count }) : "";
     resetAll.disabled = !count || saving;
-    let index = 0;
-    for (const row of shortcuts.bindings()) {
-      const previous = rows[index++];
+    const ordered = sortedCommands();
+    const activeIds = new Set<string>();
+    const perGroupNodes = new Map<ShortcutGroup, HTMLLIElement[]>();
+    for (const group of GROUPS) perGroupNodes.set(group, []);
+
+    for (const row of ordered) {
+      activeIds.add(row.id);
+      const previous = rowsById.get(row.id);
       const expected = recording?.id === row.id ? recording.expected : undefined;
       const modified = row.id in shortcuts.overrides;
       const label = row.label();
       const alias = row.alias?.() ?? "";
       const value = row.binding;
-      if (previous?.command === row && previous.binding === value && previous.label === label &&
-          previous.alias === alias && previous.expected === expected && previous.modified === modified) continue;
-      const labels = shortcuts.keyLabels(value);
-      const name = doc.createElement("dt");
+      const unchanged = previous
+        && previous.command === row
+        && previous.group === row.group
+        && previous.binding === value
+        && previous.label === label
+        && previous.alias === alias
+        && previous.expected === expected
+        && previous.modified === modified;
+      if (unchanged) {
+        perGroupNodes.get(row.group)!.push(previous.entry);
+        continue;
+      }
+
+      const labels = row.fixedKeys ? [...row.fixedKeys] : shortcuts.keyLabels(value);
+      const entry = doc.createElement("li");
+      entry.className = "rsi-shortcut-row";
+      const name = doc.createElement("span");
+      name.className = "rsi-shortcut-label";
       name.textContent = label;
-      const binding = doc.createElement("dd");
+      const binding = doc.createElement("span");
+      binding.className = "rsi-shortcut-binding";
       const editable = !row.fixed;
-      const keys = editable ? doc.createElement("button") : doc.createElement("span");
-      keys.className = "rsi-shortcut-keys";
-      if (keys instanceof HTMLButtonElement) {
-        binding.append(icon(doc, "edit"));
+
+      let primaryButton: HTMLButtonElement | undefined;
+      if (editable && expected !== undefined) {
+        const inline = doc.createElement("div");
+        inline.className = "rsi-shortcut-inline-editor";
+        inline.dataset.inlineEditor = row.id;
+        inline.setAttribute("role", "group");
+        inline.setAttribute("aria-label", label);
+        const controls = doc.createElement("div");
+        controls.className = "rsi-shortcut-inline-controls";
+
+        const resetBtn = doc.createElement("button");
+        resetBtn.type = "button";
+        resetBtn.className = "rsi-shortcut-inline-action";
+        resetBtn.dataset.inlineReset = row.id;
+        resetBtn.textContent = t("shortcuts.restore");
+        resetBtn.setAttribute("aria-label", t("shortcuts.restoreAction", { action: label }));
+        resetBtn.addEventListener("click", () => void save(row.id, expected, row.combo));
+        controls.append(resetBtn);
+
+        if (value) {
+          const clear = doc.createElement("button");
+          clear.type = "button";
+          clear.className = "rsi-shortcut-inline-action";
+          clear.dataset.clearShortcut = row.id;
+          clear.textContent = t("shortcuts.clear");
+          clear.addEventListener("click", () => void save(row.id, expected, ""));
+          controls.append(clear);
+        }
+
+        const recorder = doc.createElement("button");
+        recorder.type = "button";
+        recorder.className = "rsi-shortcut-recorder";
+        recorder.id = "rsi-shortcut-" + row.id;
+        recorder.dataset.shortcut = row.id;
+        recorder.setAttribute("aria-label", t("shortcuts.press"));
+        recorder.setAttribute("aria-pressed", "true");
+        recorder.textContent = t("shortcuts.press");
+        recorder.addEventListener("click", () => { status.textContent = ""; });
+        controls.append(recorder);
+        primaryButton = recorder;
+
+        inline.append(controls);
+        binding.append(inline);
+      } else if (editable) {
+        const editWrap = doc.createElement("span");
+        editWrap.className = "rsi-shortcut-edit-icon";
+        editWrap.append(icon(doc, "edit-sm"));
+        binding.append(editWrap);
+
+        const keys = doc.createElement("button");
         keys.type = "button";
+        keys.className = labels.length ? "rsi-shortcut-keys" : "rsi-shortcut-keys rsi-shortcut-unbound";
         keys.id = "rsi-shortcut-" + row.id;
         keys.dataset.shortcut = row.id;
-        keys.setAttribute("aria-label", t("shortcuts.record", {action:label, keys:labels.join(" + ") || t("shortcuts.unassigned")}));
-        keys.setAttribute("aria-pressed", String(expected !== undefined));
+        keys.setAttribute("aria-label", t("shortcuts.record", { action: label }));
+        keys.setAttribute("aria-pressed", "false");
         keys.addEventListener("click", () => {
           if (saving) return;
-          recording = {id: row.id, expected: value};
-          status.textContent = t("shortcuts.press");
+          recording = { id: row.id, expected: value };
+          status.textContent = "";
           render(row.id);
         });
+        if (!labels.length) {
+          keys.textContent = t("shortcuts.unassigned");
+        } else {
+          appendKeycaps(keys, doc, labels, shortcuts.usesPlusSeparator);
+        }
+        binding.append(keys);
+        primaryButton = keys;
+
+        if (modified) {
+          const reset = doc.createElement("button");
+          reset.type = "button";
+          reset.className = "rsi-shortcut-inline-action rsi-shortcut-row-reset";
+          reset.dataset.resetShortcut = row.id;
+          reset.textContent = t("shortcuts.restore");
+          reset.setAttribute("aria-label", t("shortcuts.restoreAction", { action: label }));
+          reset.addEventListener("click", () => void save(row.id, value, row.combo));
+          binding.append(reset);
+        }
+      } else {
+        const fixedKeys = doc.createElement("span");
+        fixedKeys.className = "rsi-shortcut-fixed-keys";
+        appendKeycaps(fixedKeys, doc, labels, shortcuts.usesPlusSeparator && !row.fixedKeys);
+        binding.append(fixedKeys);
       }
-      if (!labels.length) keys.textContent = t("shortcuts.unassigned");
-      for (const key of labels) {
-        const cap = doc.createElement("kbd");
-        cap.textContent = key;
-        keys.append(cap, " ");
-      }
-      binding.append(keys);
-      if (expected !== undefined && value) {
-        const clear = doc.createElement("button");
-        clear.type = "button";
-        clear.className = "rsi-btn-ghost";
-        clear.dataset.clearShortcut = row.id;
-        clear.textContent = t("shortcuts.clear");
-        clear.addEventListener("click", () => void save(row.id, expected, ""));
-        binding.append(clear);
-      }
-      if (modified) {
-        const reset = doc.createElement("button");
-        reset.type = "button";
-        reset.className = "rsi-btn-ghost";
-        reset.dataset.resetShortcut = row.id;
-        reset.textContent = t("shortcuts.restore");
-        reset.setAttribute("aria-label", t("shortcuts.restoreAction", {action:label}));
-        reset.addEventListener("click", () => void save(row.id,value,row.combo));
-        binding.append(reset);
-      }
-      const entry = doc.createElement("div");
-      entry.dataset.search = (label + " " + alias + " " + labels.join("")).toLowerCase().replace(/[\s+]/g, "");
+
+      entry.dataset.search = (label + " " + alias + " " + labels.join("") + " " + value).toLowerCase().replace(/[\s+]/g, "");
       entry.append(name, binding);
+
       if (previous) {
         const focused = doc.activeElement as HTMLElement | null;
         const restore = !focusId && focused && previous.entry.contains(focused);
         previous.entry.replaceWith(entry);
         if (restore) {
-          const action = focused.dataset.resetShortcut ? "[data-reset-shortcut]" :
-            focused.dataset.clearShortcut ? "[data-clear-shortcut]" : null;
-          const next = action ? entry.querySelector<HTMLElement>(action) : keys;
-          (next ?? keys).focus();
+          const action = focused.dataset.resetShortcut ? "[data-reset-shortcut]"
+            : focused.dataset.inlineReset ? "[data-inline-reset]"
+            : focused.dataset.clearShortcut ? "[data-clear-shortcut]" : null;
+          const next = action ? entry.querySelector<HTMLElement>(action) : primaryButton;
+          (next ?? primaryButton)?.focus();
         }
-      } else list.append(entry);
-      rows[index - 1] = {entry, command:row, label, alias, binding:value, expected, modified};
+      }
+      rowsById.set(row.id, { entry, command: row, group: row.group, label, alias, binding: value, expected, modified });
+      perGroupNodes.get(row.group)!.push(entry);
     }
-    while (rows.length > index) rows.pop()!.entry.remove();
+
+    for (const [id, old] of [...rowsById]) {
+      if (!activeIds.has(id)) {
+        old.entry.remove();
+        rowsById.delete(id);
+      }
+    }
+    for (const group of GROUPS) {
+      const { ul } = sections.get(group)!;
+      const desired = perGroupNodes.get(group)!;
+      for (let i = 0; i < desired.length; i++) {
+        const node = desired[i]!;
+        if (ul.children[i] !== node) ul.insertBefore(node, ul.children[i] ?? null);
+      }
+    }
     filter();
-    if (focusId) doc.getElementById("rsi-shortcut-" + focusId)?.focus();
+    if (focusId) {
+      const target = doc.getElementById("rsi-shortcut-" + focusId);
+      if (target) focusWithoutRing(target);
+    }
   }
 
   async function save(id: string, expected: string, value: string) {
     if (saving) return;
     saving = true;
+    const conflicts = value ? shortcuts.conflictsFor(id, value) : [];
     const result = await shortcuts.change(id, expected, value);
     saving = false;
     if (result === "saved" || result === "changed" || recording?.id !== id) recording = undefined;
     if (!dialog.open) return;
-    status.textContent = t("shortcuts." + result);
+    if (result === "conflict") {
+      const names = conflicts.map(row => row.label()).join(", ");
+      status.textContent = t("shortcuts.conflict", { commands: names || t("shortcuts.title") });
+    } else {
+      status.textContent = t("shortcuts." + result);
+    }
     render(id);
   }
+
   resetAll.addEventListener("click", () => {
     if (saving) return;
     const expected = shortcuts.overrides;
@@ -202,12 +434,29 @@ export function toggleKeyboardShortcuts(
     const notice = doc.createElement("p");
     notice.setAttribute("role", "status");
     const actions = doc.createElement("div");
+    let confirmationClosed = false;
+    const finishConfirmation = () => {
+      if (confirmationClosed) return;
+      confirmationClosed = true;
+      confirmation.remove();
+      if (!dialog.open) return;
+      if (resetAll.disabled) {
+        focusWithoutRing(search);
+      } else {
+        resetAll.focus();
+      }
+    };
     const cancel = doc.createElement("button");
+    cancel.type = "button";
     cancel.className = "rsi-btn";
     cancel.textContent = t("settings.cancel");
     cancel.autofocus = true;
-    cancel.onclick = () => confirmation.close();
+    cancel.onclick = () => {
+      confirmation.close();
+      finishConfirmation();
+    };
     const accept = doc.createElement("button");
+    accept.type = "button";
     accept.className = "rsi-btn rsi-btn-primary";
     accept.textContent = t("shortcuts.confirmRestore");
     accept.onclick = async () => {
@@ -223,17 +472,16 @@ export function toggleKeyboardShortcuts(
       status.textContent = t(result === "saved" ? "shortcuts.restored" : "shortcuts.staleReset");
       render();
       confirmation.close();
+      finishConfirmation();
     };
     confirmation.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
-    confirmation.addEventListener("close", () => {
-      confirmation.remove();
-      if (dialog.open) (resetAll.disabled ? search : resetAll).focus();
-    }, {once:true});
+    confirmation.addEventListener("close", finishConfirmation, { once: true });
     actions.append(cancel, accept);
     confirmation.append(heading, description, notice, actions);
     dialog.append(confirmation);
     confirmation.showModal();
   });
+
   dialog.addEventListener("keydown", event => {
     if (!recording || isCompositionKey(event)) return;
     if (event.key === "Escape") {
@@ -246,18 +494,20 @@ export function toggleKeyboardShortcuts(
     }
     if (event.key === "Tab" || (event.target as HTMLElement | null)?.dataset.shortcut !== recording.id) return;
     event.preventDefault();
-    if (event.repeat || ["Control","Meta","Alt","Shift","AltGraph"].includes(event.key)) return;
+    if (event.repeat || ["Control", "Meta", "Alt", "Shift", "AltGraph"].includes(event.key)) return;
     const value = shortcuts.recorded(event);
-    if (value) void save(recording.id,recording.expected,value);
-    else status.textContent = t("shortcuts.invalid");
+    if (value) void save(recording.id, recording.expected, value);
+    else status.textContent = t("shortcuts.unsupported-key");
   });
-  shortcuts.onBindingsChanged = render;
+
+  shortcuts.onBindingsChanged = () => render();
   render();
-  dialog.append(header, searchBar, list, empty, status, footer);
+  dialog.append(header, searchRow, list, status, footer);
   root.append(dialog);
   dialog.addEventListener("close", () => {
-    if (shortcuts.onBindingsChanged === render) shortcuts.onBindingsChanged = undefined;
+    if (shortcuts.onBindingsChanged) shortcuts.onBindingsChanged = undefined;
     dialog.remove();
-  }, {once: true});
+  }, { once: true });
   dialog.showModal();
+  focusWithoutRing(search);
 }

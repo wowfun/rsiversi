@@ -1902,10 +1902,13 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-preset-document header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; }
 .rsi-preset-document h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
 .rsi-preset-document pre { margin: 0; min-height: 0; overflow: auto; font: var(--rsi-code-font-size) / 1.5 var(--rsi-code-font); white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-rsi-automatic-focus]:focus,
+[data-rsi-automatic-focus]:focus-visible { outline: none; }
 .rsi-shortcuts {
+  box-sizing: border-box;
   width: min(480px, calc(100% - 48px));
-  height: min(600px, calc(100dvh - 108px));
-  max-height: none;
+  height: 600px;
+  max-height: calc(100dvh - 108px);
   padding: 0;
   border: 0;
   border-radius: 24px;
@@ -1915,52 +1918,240 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   background: light-dark(#fff, #2c2c2e);
   box-shadow: 0 0 1px #0003, 0 0 4px #00000005, 0 12px 32px #00000014;
 }
+.rsi-shortcuts:focus { outline: none; }
 .rsi-shortcuts[open] { display: flex; flex-direction: column; }
 .rsi-modal::backdrop, .rsi-shortcuts::backdrop, .rsi-drawer-scrim { background: light-dark(rgb(0 0 0 / 24%), #00000080); }
-.rsi-shortcuts header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 14px 0 24px; }
+.rsi-shortcuts header {
+  position: relative;
+  flex: 0 0 46px;
+  box-sizing: border-box;
+  padding: 22px 54px 0 24px;
+}
 .rsi-shortcuts h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
-.rsi-modal-header > button, .rsi-shortcuts header button, .rsi-shortcut-search button {
+.rsi-shortcuts-close {
+  position: absolute;
+  top: 20px;
+  right: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 6px;
+  border: 0;
+  border-radius: 28px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.rsi-shortcuts-close .rsi-icon { width: 14px; height: 14px; }
+@media (hover: hover) {
+  .rsi-shortcuts-close:hover { background: var(--rsi-sidebar); }
+}
+.rsi-modal-header > button {
   display: grid; place-items: center; border: 0; background: transparent; color: inherit;
   cursor: pointer; border-radius: 50%; width: 28px; height: 28px; padding: 0; font: 20px/1 system-ui;
 }
 @media (pointer: coarse) {
   .rsi-modal-header > button { min-width: 44px; min-height: 44px; }
 }
+.rsi-shortcut-search-row {
+  box-sizing: border-box;
+  flex: 0 0 60px;
+  display: flex;
+  align-items: center;
+  padding: 14px 20px 10px;
+}
 .rsi-shortcut-search {
-  display: flex; align-items: center; flex: none; gap: 8px; margin: 12px 20px 10px;
-  height: 36px; padding: 0 10px 0 14px; border-radius: 12px;
-  border: var(--rsi-hairline-width) solid var(--rsi-border); background: var(--rsi-sidebar);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 0.5px solid var(--rsi-border);
+  background: var(--rsi-sidebar);
 }
-.rsi-shortcut-search .rsi-icon { width: 14px; height: 14px; color: var(--rsi-text-muted); }
+.rsi-shortcut-search .rsi-icon { flex: none; width: 14px; height: 14px; color: var(--rsi-text-muted); }
 .rsi-shortcut-search input {
-  flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit;
-  font: inherit; font-size: 13px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
 }
-.rsi-shortcut-search input:focus { outline: none; }
-.rsi-shortcut-search:has(input:focus-visible) { border-color: var(--rsi-accent); }
-.rsi-shortcuts dl { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0 16px 12px; }
-.rsi-shortcuts dl > div { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; padding: 6px 8px; border-radius: 8px; font-size: 13px; line-height: 18px; }
-.rsi-shortcuts dt { min-width: 0; overflow-wrap: anywhere; }
-.rsi-shortcuts dd { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: 4px; margin: 0; }
-.rsi-shortcuts dd > .rsi-icon { width: 14px; height: 14px; margin-inline: 4px; color: var(--rsi-text-muted); }
+.rsi-shortcut-search input::-webkit-search-cancel-button { -webkit-appearance: none; }
+.rsi-shortcut-search input::placeholder { color: var(--rsi-text-muted); opacity: 1; }
+.rsi-shortcut-clear {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0.5px solid var(--rsi-text-muted);
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--rsi-text-muted);
+  cursor: pointer;
+}
+.rsi-shortcut-clear .rsi-icon { width: 10px; height: 10px; }
+.rsi-shortcut-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px 18px;
+}
+.rsi-shortcut-group {
+  margin: 18px 8px 4px;
+  color: var(--rsi-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+}
+.rsi-shortcut-rows { padding: 0; margin: 0; list-style: none; }
+.rsi-shortcut-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 42px;
+  padding: 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.rsi-shortcut-label {
+  position: relative;
+  pointer-events: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rsi-shortcut-binding {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.rsi-shortcut-edit-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 26px;
+  color: var(--rsi-text-muted);
+  opacity: 0;
+  pointer-events: none;
+}
+.rsi-shortcut-edit-icon .rsi-icon { width: 12px; height: 12px; }
+.rsi-shortcut-row:has(:focus-visible) .rsi-shortcut-edit-icon { opacity: 1; }
 @media (hover: hover) {
-  .rsi-shortcuts dl > div:not(:hover, :focus-within) .rsi-icon { visibility: hidden; }
-  .rsi-shortcuts dl > div:has(button):hover { background: var(--rsi-sidebar); }
+  .rsi-shortcut-row:hover .rsi-shortcut-edit-icon { opacity: 1; }
+  .rsi-shortcut-row:has(button.rsi-shortcut-keys):hover { background: var(--rsi-sidebar); }
 }
-.rsi-shortcuts dd > .rsi-btn-ghost { position: relative; }
+@media (hover: none) {
+  .rsi-shortcut-edit-icon { opacity: 1; }
+}
 .rsi-shortcut-keys {
-  display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 4px 10px;
-  border: 0; border-radius: 10px; color: var(--rsi-text-muted); background: light-dark(#f5f6f7, #353638); font: inherit; font-size: 12px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--rsi-text-muted);
+  background: light-dark(#f5f6f7, #353638);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
 }
-.rsi-shortcuts kbd { font-family: inherit; font-size: 12px; line-height: 18px; }
-.rsi-shortcuts kbd + kbd::before { content: "+ "; }
+.rsi-shortcut-unbound {
+  padding: 6px 16px;
+  line-height: 14px;
+}
+.rsi-shortcut-fixed-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  color: var(--rsi-text-muted);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.rsi-shortcuts kbd, .rsi-shortcut-sep { font: inherit; }
 button.rsi-shortcut-keys { cursor: pointer; }
 button.rsi-shortcut-keys::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
-button.rsi-shortcut-keys:focus-visible::after { outline: 2px solid var(--rsi-accent); outline-offset: -2px; }
-.rsi-shortcut-keys[aria-pressed="true"] { outline: 2px solid var(--rsi-accent); }
-.rsi-shortcuts [role="status"] { margin: 0 24px 12px; font-size: 13px; }
-.rsi-shortcuts [role="status"]:empty { display: none; }
-.rsi-shortcuts > footer { flex: none; margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 0 24px; border-top: 1px solid var(--rsi-border); color: var(--rsi-text-muted); font-size: 12px; }
+button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-accent); outline-offset: -1px; }
+.rsi-shortcut-inline-editor { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.rsi-shortcut-inline-controls { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+.rsi-shortcut-inline-action {
+  position: relative;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rsi-text-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rsi-shortcut-recorder {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 96px;
+  height: 26px;
+  padding: 3px 14px;
+  border: 0.5px solid var(--rsi-accent);
+  border-radius: 10px;
+  background: light-dark(#f5f6f7, #353638);
+  color: var(--rsi-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rsi-shortcut-empty { margin: 6px 8px; color: var(--rsi-text-muted); font-size: 12px; line-height: 18px; }
+.rsi-shortcut-status { margin: 0 24px 12px; color: var(--rsi-text-muted); font-size: 12px; line-height: 18px; }
+.rsi-shortcut-status:empty { display: none; }
+.rsi-shortcuts > footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  padding: 0 24px;
+  border-top: 0.5px solid var(--rsi-border);
+  color: var(--rsi-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
 .rsi-shortcuts > footer button { display: inline-flex; align-items: center; gap: 8px; padding: 6px 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .rsi-shortcuts > footer .rsi-icon { width: 12px; height: 12px; }
 .rsi-shortcuts > footer button:disabled { opacity: .45; cursor: default; }
@@ -1971,9 +2162,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 2px solid var(--rsi-acc
 .rsi-session-rename { display: block; overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .rsi-rename-session input { width: 100%; margin: 12px 0 20px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 8px; color: inherit; background: var(--rsi-sidebar); font: inherit; }
 .rsi-rename-session [role="alert"]:empty { display: none; }
-@media (pointer: coarse) {
-  .rsi-shortcut-search input { font-size: 16px; }
-}
 .rsi-feedback { width: min(26rem, calc(100vw - 32px)); max-height: 85dvh; overflow-y: auto; }
 .rsi-feedback form, .rsi-feedback fieldset, .rsi-feedback label { display: grid; gap: 8px; }
 .rsi-feedback fieldset { margin: 0; padding: 0; border: 0; min-width: 0; gap: 16px; }

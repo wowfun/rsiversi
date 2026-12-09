@@ -106,7 +106,7 @@ export function mountWorkbenchApp(
   controller.attachDesktopBridge(bridge);
   slots.setActiveSession(controller.store.getSnapshot().activeSessionId);
   const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440);
-  const shortcuts = new ShortcutRegistry();
+  const shortcuts = new ShortcutRegistry({ runtime: bridge.isDesktop ? "desktop" : "web" });
 
   let settingsOpener: "configure-models" | "model-options" | "open-settings" = "open-settings";
   let modelScope: "session" | "turn" | "default" = "session";
@@ -2004,16 +2004,22 @@ export function mountWorkbenchApp(
 
   const unsubKey = (() => {
     if (typeof window === "undefined") return () => {};
-    const navigationModifier = bridge.isDesktop ? "Mod+" : "Mod+Alt+";
+    const desktopAndWebWinMac = (desktopCombo: string, webCombo: string) => ({
+      "desktop:macos": desktopCombo,
+      "desktop:windows": desktopCombo,
+      "desktop:linux": desktopCombo,
+      "web:macos": webCombo,
+      "web:windows": webCombo,
+    });
     if (bridge.isDesktop) {
       const canAdjust = (event: KeyboardEvent) => controller.setup.store.getSnapshot().allowed &&
         Boolean(controller.preferences.store.getSnapshot().version) &&
         !(event.target instanceof Element && event.target.closest("[data-terminal-pane]"));
-      for (const [id,combo,delta] of [
+      for (const [id, combo, delta] of [
         ["increase-font-size", "Mod+Equal", 1], ["decrease-font-size", "Mod+Minus", -1],
       ] as const) {
         shortcuts.register({
-          id, combo, label: () => t("shortcuts." + id),
+          id, combo, group: "application", label: () => t("shortcuts." + id),
           fixed: delta === 1 ? "also-shifted" : "exact",
           dialogs: ["shortcuts", "settings"], allowInInput: true,
           available: canAdjust,
@@ -2023,8 +2029,16 @@ export function mountWorkbenchApp(
     }
     shortcuts.register({
       id: "keyboard-shortcuts",
+      group: "application",
       label: () => t("shortcuts.open"),
-      combo: "Mod+Slash",
+      defaults: {
+        "desktop:macos": "Mod+Slash",
+        "desktop:windows": "Mod+Slash",
+        "desktop:linux": "Mod+Slash",
+        "web:macos": "Mod+Slash",
+        "web:windows": "Mod+Slash",
+        "web:linux": "Mod+Slash",
+      },
       allowInInput: true,
       dialogs: ["shortcuts", "settings"],
       button: shortcutButton,
@@ -2032,39 +2046,90 @@ export function mountWorkbenchApp(
     });
     shortcuts.register({
       id: "new-session",
+      group: "application",
       label: () => t("nav.newSession"),
-      combo: navigationModifier + "KeyN",
+      defaults: desktopAndWebWinMac("Mod+KeyN", "Mod+Alt+KeyN"),
       allowInInput: true,
       button: newBtn,
       handler: startSession,
     });
     shortcuts.register({
       id: "toggle-left",
+      group: "application",
       label: () => t("shortcuts.left"),
       alias: () => t("shortcuts.leftAlias"),
-      combo: navigationModifier + "KeyB",
+      defaults: desktopAndWebWinMac("Mod+KeyB", "Mod+Alt+KeyB"),
       allowInInput: true,
       handler: toggleNavigation,
     });
     shortcuts.register({
       id: "search-history",
+      group: "application",
       label: () => t("history.title"),
-      combo: navigationModifier + "KeyK",
+      defaults: desktopAndWebWinMac("Mod+KeyK", "Mod+Alt+KeyK"),
       allowInInput: true,
       handler: searchConversations,
     });
     shortcuts.register({
       id: "add-workspace",
+      group: "application",
       label: () => t("workspace.add"),
-      combo: navigationModifier + "KeyO",
+      defaults: desktopAndWebWinMac("Mod+KeyO", "Mod+Alt+KeyO"),
       allowInInput: true,
       handler: addWorkspaceDirectory,
     });
     shortcuts.register({
+      id: "rename-session",
+      group: "application",
+      label: () => t("rename.title"),
+      defaults: desktopAndWebWinMac("Mod+Alt+KeyG", "Mod+Alt+KeyG"),
+      allowInInput: true,
+      handler: renameActiveSession,
+    });
+    shortcuts.register({
+      id: "fork-session",
+      group: "application",
+      label: () => t("fork.title"),
+      defaults: desktopAndWebWinMac("Mod+Alt+KeyF", "Mod+Shift+KeyF"),
+      allowInInput: true,
+      handler: () => { void controller.forkLatestTurn(); },
+    });
+    shortcuts.register({
+      id: "archive-session",
+      group: "application",
+      label: () => t("archive.title"),
+      defaults: desktopAndWebWinMac("Mod+Shift+KeyA", "Mod+Alt+KeyA"),
+      allowInInput: true,
+      handler: () => {
+        const target = activeSummary();
+        if (pluginArea.hidden && target && target.draftKind !== "local" && controller.store.getSnapshot().canArchive) void archive(target);
+        else controller.store.setState(s => ({...s, lastError:t("archive.unavailable")}));
+      },
+    });
+    shortcuts.register({
+      id: "open-settings",
+      group: "application",
+      label: () => t("shortcuts.settings"),
+      defaults: desktopAndWebWinMac("Mod+Comma", "Mod+Comma"),
+      allowInInput: true,
+      dialogs: ["settings"],
+      handler: (_event, dialog) => { if (dialog) settingsDialog.close(); else openSettings(); },
+    });
+    shortcuts.register({
+      id: "toggle-right",
+      group: "application",
+      label: () => t("shortcuts.right"),
+      alias: () => t("shortcuts.rightAlias"),
+      defaults: desktopAndWebWinMac("Mod+Alt+KeyB", "Mod+Shift+KeyB"),
+      allowInInput: true,
+      handler: () => { if (pluginArea.hidden) toggleInspector(); },
+    });
+    shortcuts.register({
       id: "find-workspace-file",
+      group: "application",
       label: () => t("files.find"),
       alias: () => t("files.navigator"),
-      combo: navigationModifier + "KeyP",
+      defaults: desktopAndWebWinMac("Mod+KeyP", "Mod+Alt+KeyP"),
       allowInInput: true,
       handler: () => {
         if (!pluginArea.hidden) return;
@@ -2077,50 +2142,12 @@ export function mountWorkbenchApp(
       },
     });
     shortcuts.register({
-      id: "rename-session",
-      label: () => t("rename.title"),
-      combo: "Mod+Alt+KeyG",
-      allowInInput: true,
-      handler: renameActiveSession,
-    });
-    shortcuts.register({
-      id: "fork-session",
-      label: () => t("fork.title"),
-      combo: bridge.isDesktop ? "Mod+Alt+KeyF" : "Mod+Shift+KeyF",
-      allowInInput: true,
-      handler: () => { void controller.forkLatestTurn(); },
-    });
-    shortcuts.register({
-      id: "archive-session",
-      label: () => t("archive.title"),
-      combo: bridge.isDesktop ? "Mod+Shift+KeyA" : "Mod+Alt+KeyA",
-      allowInInput: true,
-      handler: () => {
-        const target = activeSummary();
-        if (pluginArea.hidden && target && target.draftKind !== "local" && controller.store.getSnapshot().canArchive) void archive(target);
-        else controller.store.setState(s => ({...s, lastError:t("archive.unavailable")}));
-      },
-    });
-    shortcuts.register({
-      id: "open-settings",
-      label: () => t("shortcuts.settings"),
-      combo: navigationModifier + "Comma",
-      allowInInput: true,
-      dialogs: ["settings"],
-      handler: (_event, dialog) => { if (dialog) settingsDialog.close(); else openSettings(); },
-    });
-    shortcuts.register({
-      id: "toggle-right",
-      label: () => t("shortcuts.right"),
-      alias: () => t("shortcuts.rightAlias"),
-      combo: bridge.isDesktop ? "Mod+Alt+KeyB" : "Mod+Shift+KeyB",
-      allowInInput: true,
-      handler: () => { if (pluginArea.hidden) toggleInspector(); },
-    });
-    shortcuts.register({
       id: "send-prompt",
+      group: "input",
+      order: 1,
       label: () => t("shortcuts.send"),
       combo: "Mod+Enter",
+      fixed: "exact",
       target: promptInput,
       handler: event => {
         const accelerated = shortcuts.recorded(event) === "Mod+Enter" &&
@@ -2130,10 +2157,61 @@ export function mountWorkbenchApp(
       },
     });
     shortcuts.register({
+      id: "fixed.newline",
+      group: "input",
+      order: 2,
+      label: () => t("shortcuts.newline"),
+      combo: "Shift+Enter",
+      fixed: "exact",
+    });
+    shortcuts.register({
+      id: "fixed.slash",
+      group: "input",
+      order: 3,
+      label: () => t("shortcuts.slashCmd"),
+      fixed: "exact",
+      fixedKeys: ["/"],
+    });
+    shortcuts.register({
+      id: "fixed.mention",
+      group: "input",
+      order: 4,
+      label: () => t("shortcuts.mention"),
+      fixed: "exact",
+      fixedKeys: ["@"],
+    });
+    shortcuts.register({
+      id: "response.stop",
+      group: "input",
+      order: 99,
+      label: () => t("shortcuts.stopResponse"),
+      fixed: "exact",
+      fixedKeys: ["Esc", "Esc"],
+    });
+    shortcuts.register({
+      id: "fixed.move",
+      group: "menus",
+      order: 1,
+      label: () => t("shortcuts.menuMove"),
+      fixed: "exact",
+      fixedKeys: ["↑", "↓"],
+    });
+    shortcuts.register({
+      id: "fixed.select",
+      group: "menus",
+      order: 2,
+      label: () => t("shortcuts.menuSelect"),
+      fixed: "exact",
+      fixedKeys: ["Enter"],
+    });
+    shortcuts.register({
       id: "close-modal",
-      label: () => t("shortcuts.dismiss"),
+      group: "menus",
+      order: 3,
+      label: () => t("shortcuts.menuDismiss"),
       combo: "Escape",
       fixed: "exact",
+      fixedKeys: ["Esc"],
       allowInInput: true,
       handler: () => {
         const state = dock.store.getSnapshot();

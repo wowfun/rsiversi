@@ -98,11 +98,11 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert(wideOverflow <= 1, `${name} wide-light horizontal overflow: ${wideOverflow}`);
     await page.screenshot({ path: join(serviceReport, 'wide-light.png') });
 
-    // Settings modal focus entry, Tab wrap, and Escape restoration.
+    // Settings modal focus entry (selected tab per presentation.md), Tab wrap, and Escape restoration.
     const openSettingsBtn = page.locator('button[data-action="open-settings"]');
     await openSettingsBtn.click();
     await page.getByRole('dialog').waitFor();
-    assert(await page.locator('[data-action="close-settings"]').evaluate(button => button === document.activeElement));
+    assert(await page.locator('[role="tab"][aria-selected="true"]').evaluate(tab => tab === document.activeElement));
     await page.keyboard.press('Escape');
     await page.getByRole('dialog').waitFor({state:'hidden'});
     assert.equal(
