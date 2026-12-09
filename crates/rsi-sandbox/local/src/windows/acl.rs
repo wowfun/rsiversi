@@ -79,7 +79,7 @@ impl Security {
     }
 }
 fn lock(path: &Path) -> io::Result<File> {
-    let root = std::env::temp_dir().join("dsh-acl-locks");
+    let root = std::env::temp_dir().join("rsi-acl-locks");
     std::fs::create_dir_all(&root)?;
     let path = path
         .to_str()
@@ -92,7 +92,7 @@ fn lock(path: &Path) -> io::Result<File> {
         .write(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(root.join(format!("{}.lock", &digest[..16])))?;
-    // File::lock uses LockFileEx; its range overlaps DSH's byte-zero lock.
+    // File::lock uses LockFileEx on byte zero to serialize concurrent RSIversi ACL writers.
     // Omitting FILE_SHARE_DELETE prevents pathname replacement while locked.
     file.lock()?;
     Ok(file)

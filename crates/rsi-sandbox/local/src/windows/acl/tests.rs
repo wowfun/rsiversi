@@ -252,3 +252,70 @@ fn windows_concurrent_peer_and_rsi_acl_lock() {
     assert_restricted_token_can_write(&peer_sid_str, &path, "peer-child.txt");
     assert_restricted_token_can_write(&rsi_sid_str, &path, "rsi-child.txt");
 }
+
+#[test]
+#[ignore = "native Windows ACL integration; spawns concurrent RSIversi processes under rsi-acl-locks"]
+fn windows_concurrent_rsi_processes_preserve_all_workspace_acls() {
+    if let Ok(role) = std::env::var("RSI_MULTI_PROC_ROLE") {
+        let dir = PathBuf::from(std::env::var("RSI_MULTI_PROC_DIR").unwrap());
+        let cap_str = match role.as_str() {
+            "ws" => write_sid(&dir, false).unwrap(),
+            "tmp" => write_sid(&dir, true).unwrap(),
+            other => panic!("unexpected multi-process role: {other}"),
+        };
+        let cap = sid(&cap_str).unwrap();
+        for round in 0..12 {
+            let _ = grant_workspace(&dir, &cap).unwrap();
+            if round < 11 {
+                let _guard = lock(&dir).unwrap();
+                revoke_private(&dir, &cap).unwrap();
+            }
+        }
+        return;
+    }
+
+    let directory = fixture();
+    let path = canonical(directory.path().canonicalize().unwrap());
+    let ws_sid_str = write_sid(&path, false).unwrap();
+    let tmp_sid_str = write_sid(&path, true).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let spawn_worker = |role: &str| {
+        std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "windows::acl::tests::windows_concurrent_rsi_processes_preserve_all_workspace_acls",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RSI_MULTI_PROC_ROLE", role)
+            .env("RSI_MULTI_PROC_DIR", &path)
+            .status()
+            .unwrap()
+    };
+    let (ws_status, tmp_status) = std::thread::scope(|scope| {
+        let ws = scope.spawn(|| spawn_worker("ws"));
+        let tmp = scope.spawn(|| spawn_worker("tmp"));
+        (ws.join().unwrap(), tmp.join().unwrap())
+    });
+    assert!(ws_status.success(), "ws worker failed: {ws_status}");
+    assert!(tmp_status.success(), "tmp worker failed: {tmp_status}");
+    let current = Security::read(&path).unwrap();
+    for cap_str in [&ws_sid_str, &tmp_sid_str] {
+        let cap = sid(cap_str).unwrap();
+        assert!(
+            exact(
+                &current,
+                current.dacl,
+                ACCESS_ALLOWED_ACE_TYPE,
+                INHERIT,
+                GRANT_MASK,
+                cap.0
+            )
+            .unwrap(),
+            "RSI capability ACE {cap_str} was lost under concurrent rsi-acl-locks contention"
+        );
+    }
+    assert!(std::env::temp_dir().join("rsi-acl-locks").is_dir());
+    assert_restricted_token_can_write(&ws_sid_str, &path, "rsi-ws-proc.txt");
+    assert_restricted_token_can_write(&tmp_sid_str, &path, "rsi-tmp-proc.txt");
+}

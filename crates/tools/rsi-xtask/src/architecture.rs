@@ -36,9 +36,8 @@ pub fn run(root: &Path) -> Result<(), String> {
 }
 
 const COUPLING_ALLOWLIST: &[&str] = &[
+    "apps/web/THIRD_PARTY_NOTICES.md",
     "crates/rsi-meta/README.md",
-    "crates/rsi-sandbox/local/README.md",
-    "crates/rsi-sandbox/local/src/windows/acl.rs",
     "fixtures/rsi/parity-bench/shell-process.mjs",
     "fixtures/rsi/parity-bench/run.py",
     "vendor/pulldown-cmark/LICENSE-DSH",
@@ -58,32 +57,58 @@ fn is_coupling_exempt(rel_path: &str) -> bool {
 fn contains_forbidden_coupling_token(text: &str) -> Option<&'static str> {
     let bytes = text.as_bytes();
     let len = bytes.len();
-    for i in 0..len {
-        if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+    let mut i = 0;
+    let mut prev_was_deepseek = false;
+
+    while i < len {
+        if !bytes[i].is_ascii_alphanumeric() {
+            if !matches!(bytes[i], b'-' | b'_' | b' ' | b'\t' | b'/' | b'.') {
+                prev_was_deepseek = false;
+            }
+            i += 1;
             continue;
         }
-        if i + 16 <= len
-            && bytes[i..i + 16].eq_ignore_ascii_case(b"deepseek-harness")
-            && (i + 16 == len || !bytes[i + 16].is_ascii_alphanumeric())
-        {
-            return Some("deepseek-harness");
+        let start = i;
+        if bytes[i].is_ascii_digit() {
+            while i < len && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            prev_was_deepseek = false;
+            continue;
         }
-        if i + 6 <= len
-            && bytes[i..i + 6].eq_ignore_ascii_case(b"cordis")
-            && (i + 6 == len || !bytes[i + 6].is_ascii_alphanumeric())
-        {
+        if bytes[i].is_ascii_uppercase() {
+            i += 1;
+            if i < len && bytes[i].is_ascii_uppercase() {
+                while i < len && bytes[i].is_ascii_uppercase() {
+                    if i + 1 < len && bytes[i + 1].is_ascii_lowercase() {
+                        break;
+                    }
+                    i += 1;
+                }
+            } else {
+                while i < len && bytes[i].is_ascii_lowercase() {
+                    i += 1;
+                }
+            }
+        } else {
+            while i < len && bytes[i].is_ascii_lowercase() {
+                i += 1;
+            }
+        }
+        let word = &bytes[start..i];
+        if word.eq_ignore_ascii_case(b"dsh") {
+            return Some("dsh");
+        }
+        if word.eq_ignore_ascii_case(b"cordis") {
             return Some("cordis");
         }
-        if i + 3 <= len && bytes[i..i + 3].eq_ignore_ascii_case(b"dsh") {
-            if i + 3 == len || !bytes[i + 3].is_ascii_alphanumeric() {
-                return Some("dsh");
-            }
-            if (&bytes[i..i + 3] == b"Dsh" || &bytes[i..i + 3] == b"DSH")
-                && bytes[i + 3].is_ascii_uppercase()
-            {
-                return Some("Dsh*");
-            }
+        if prev_was_deepseek && word.eq_ignore_ascii_case(b"harness") {
+            return Some("deepseek-harness");
         }
+        prev_was_deepseek = word.eq_ignore_ascii_case(b"deepseek")
+            || (word.eq_ignore_ascii_case(b"seek")
+                && start >= 4
+                && bytes[start - 4..start].eq_ignore_ascii_case(b"deep"));
     }
     None
 }
@@ -177,6 +202,7 @@ fn contains_retired_shipped_token(rel_path: &str, text: &str) -> Option<&'static
 }
 
 const MAX_ARCHITECTURE_SCAN_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_BUNDLE_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 
 fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
     use std::io::Read as _;
@@ -226,6 +252,56 @@ fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), 
             if let Some(retired) = contains_retired_shipped_token(&rel, line) {
                 errors.push(format!(
                     "{rel}:{}: obsolete retired contract reference `{retired}`",
+                    idx + 1
+                ));
+                break;
+            }
+        }
+    }
+    if let Some(bundle_dir) = std::env::var_os("RSI_VERIFY_BUNDLE_DIR") {
+        check_bundle_dir(Path::new(&bundle_dir), errors)?;
+    }
+    Ok(())
+}
+
+fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Result<(), String> {
+    use std::io::Read as _;
+    let mut files = Vec::new();
+    walk_plain(bundle, bundle, &mut files)?;
+    files.sort();
+    for rel in files {
+        if rel.ends_with("THIRD_PARTY_NOTICES.md") || is_binary_asset_path(&rel) {
+            continue;
+        }
+        if let Some(token) = contains_forbidden_coupling_token(&rel) {
+            errors.push(format!(
+                "bundle/{rel}: path contains forbidden coupling token `{token}`"
+            ));
+            continue;
+        }
+        let full = bundle.join(&rel);
+        let file = fs::File::open(&full)
+            .map_err(|e| format!("bundle/{rel}: failed to open bundle asset: {e}"))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_BUNDLE_SCAN_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("bundle/{rel}: failed to read bundle asset: {e}"))?;
+        if bytes.len() as u64 > MAX_BUNDLE_SCAN_BYTES {
+            errors.push(format!(
+                "bundle/{rel}: built text asset exceeds 32 MiB architecture scan ceiling"
+            ));
+            continue;
+        }
+        if bytes.contains(&0) {
+            continue;
+        }
+        let Ok(content) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        for (idx, line) in content.lines().enumerate() {
+            if let Some(token) = contains_forbidden_coupling_token(line) {
+                errors.push(format!(
+                    "bundle/{rel}:{}: built asset contains forbidden coupling token `{token}`",
                     idx + 1
                 ));
                 break;
@@ -677,5 +753,72 @@ mod tests {
         .unwrap();
         let err = run(root.path()).unwrap_err();
         assert!(err.contains("apps/web/leak.ts:1: unallowlisted external coupling token `dsh`"));
+    }
+
+    #[test]
+    fn subword_tokenizer_catches_all_identifier_cases_without_false_positives() {
+        for bad in [
+            "parseDshFrame",
+            "dshGateway",
+            "myDSHConfig",
+            "DSH2",
+            "foo2dsh",
+            "--dsh-color",
+            "useCordisContext",
+            "cordisPlugin",
+            "deepseek-harness",
+            "deepseek_harness",
+            "DeepSeekHarness",
+            "DeepSeek Harness",
+        ] {
+            assert!(
+                contains_forbidden_coupling_token(bad).is_some(),
+                "expected forbidden coupling match for `{bad}`"
+            );
+        }
+        for safe in [
+            "handshake",
+            "tcp_handshake",
+            "spreadsheet",
+            "SpreadsheetViewer",
+            "ldsh",
+            "rdsh",
+            "lurdshar",
+            "https://api.deepseek.com",
+            "DEEPSEEK_API_KEY",
+            "rsi-acl-locks",
+        ] {
+            assert!(
+                contains_forbidden_coupling_token(safe).is_none(),
+                "unexpected false positive on `{safe}`"
+            );
+        }
+    }
+
+    #[test]
+    fn bundle_dir_scanner_rejects_css_and_js_coupling_identifiers() {
+        let bundle = tempfile::tempdir().unwrap();
+        fs::write(
+            bundle.path().join("workbench.css"),
+            ":root { --rsi-bg: #fff; }\n",
+        )
+        .unwrap();
+        fs::write(
+            bundle.path().join("THIRD_PARTY_NOTICES.md"),
+            "Adapts credential matcher from DeepSeek Harness.\n",
+        )
+        .unwrap();
+        let mut errors = Vec::new();
+        check_bundle_dir(bundle.path(), &mut errors).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+
+        fs::write(
+            bundle.path().join("workbench.css"),
+            ":root { --dsh-surface: #fff; }\n",
+        )
+        .unwrap();
+        check_bundle_dir(bundle.path(), &mut errors).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("workbench.css:1"));
     }
 }

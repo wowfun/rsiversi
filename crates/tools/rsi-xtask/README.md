@@ -190,6 +190,15 @@ The application root is resolved to its physical directory before classifying
 edges, including when `apps/` is a symlink. A broken or escaping application root
 is an error; sibling names such as `appsfoo/` are not application paths.
 
+`verify-architecture` also enforces external zero-coupling across tracked source,
+dependency manifests, wire/persistence contracts, CSS custom properties, and
+optional built Web asset directories (`RSI_VERIFY_BUNDLE_DIR`). It splits
+identifiers along camelCase, PascalCase, acronym, snake_case, kebab-case, digit,
+and punctuation boundaries, rejecting any forbidden external coupling subword
+without false positives on ordinary English words. Legal third-party license
+attributions and the paired parity-benchmark harness entrypoints remain
+explicitly allowlisted.
+
 `cargo xtask verify-lockfiles` discovers tracked and nonignored untracked
 manifests and lockfiles present in the working tree, so additions and deletions
 are checked consistently before staging. Missing locks for surviving workspaces

@@ -8,15 +8,15 @@ Win32 error and path; a failed preparation never yields an unconfined child.
 Workspace and temporary grants use RSIversi's domain-separated capability SID
 derivation (`rsi-workspace` and `rsi-temp`), and workspace grants remain standing.
 An exact grant, ambient-delete deny and Low label skip tree propagation.
-Workspace read/merge/write is serialized by a per-path OS file lock, interoperating
-with the DSH ACL lock location and range. Exclusively owned private directories
+Workspace read/merge/write is serialized by a per-path OS file lock under
+the `rsi-acl-locks` lock namespace. Exclusively owned private directories
 need no persistent lock file. Only a caller-owned directory may receive
 the owner's missing label-setting right; other ownership is not changed.
 
 Both restricted modes own a distinct temporary directory outside the workspace,
 under the optional absolute `temporary_root` (the OS temporary directory when
 omitted). Wrapper staging uses the same parent. Standard product composition
-supplies its frozen tmp home. The DSH-compatible ACL lock namespace continues
+supplies its frozen tmp home. The `rsi-acl-locks` ACL lock namespace continues
 to use the shared OS temporary directory, independently of this scratch setting.
 Each scratch directory has its own SID. Its TEMP/TMP selection is applied before freezing the execution
 environment. The plan retains token and grants through child settlement;
