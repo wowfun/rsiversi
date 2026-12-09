@@ -223,63 +223,25 @@ export async function rsiStream(page, protocol, domain, operation, version, payl
     async ({ streamPath, streamPayload, subprotocol, limit }) => {
       const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${wsProto}//${location.host}/api/v2/mux`;
-      const encoder = new TextEncoder();
-      const decoder = new TextDecoder();
-
-      function encodeFrame(kind, muxId, jsonBytes, binBytes = new Uint8Array(0)) {
-        const out = new Uint8Array(13 + jsonBytes.byteLength + binBytes.byteLength);
-        const view = new DataView(out.buffer);
-        out[0] = kind;
-        view.setUint32(1, muxId, false);
-        view.setUint32(5, jsonBytes.byteLength, false);
-        view.setUint32(9, binBytes.byteLength, false);
-        out.set(jsonBytes, 13);
-        out.set(binBytes, 13 + jsonBytes.byteLength);
-        return out;
-      }
 
       return new Promise((resolve, reject) => {
         const ws = new WebSocket(url, [subprotocol]);
         ws.binaryType = 'arraybuffer';
         const items = [];
+        const textChunks = new Map();
+        const pendingBin = new Map();
         let delivered = 0;
         let settled = false;
 
-        ws.onopen = () => {
-          const headerBytes = encoder.encode(JSON.stringify({ path: streamPath }));
-          const bodyBytes = encoder.encode(JSON.stringify(streamPayload));
-          ws.send(encodeFrame(0x01, 1, headerBytes, bodyBytes));
-        };
-        ws.onerror = () => {
-          if (!settled) {
-            settled = true;
-            reject(new Error(`mux WebSocket error on ${streamPath}`));
-          }
-        };
-        ws.onclose = event => {
-          if (!settled) {
-            settled = true;
-            reject(new Error(`mux WebSocket closed prematurely (${event.code}) on ${streamPath}`));
-          }
-        };
-        ws.onmessage = event => {
-          if (settled || !(event.data instanceof ArrayBuffer)) return;
-          const bytes = new Uint8Array(event.data);
-          if (bytes.byteLength < 13) return;
-          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-          const kind = bytes[0];
-          const muxId = view.getUint32(1, false);
-          const jsonLen = view.getUint32(5, false);
-          const jsonText = jsonLen > 0 ? decoder.decode(bytes.subarray(13, 13 + jsonLen)) : '';
-
+        function finish(kind, muxId, jsonText) {
           if (kind === 0x84) return;
           if (kind === 0x85) {
             items.push(JSON.parse(jsonText));
             delivered += 1;
-            if (delivered >= 4) {
-              const creditsBytes = encoder.encode(JSON.stringify({ credits: delivered }));
+            if (delivered >= 32) {
+              const credits = delivered;
               delivered = 0;
-              ws.send(encodeFrame(0x06, muxId, creditsBytes));
+              ws.send(`06:${muxId}\n{"credits":${credits}}`);
             }
             if (items.length >= limit) {
               settled = true;
@@ -295,13 +257,81 @@ export async function rsiStream(page, protocol, domain, operation, version, payl
             ws.close(1000, 'error');
             reject(new Error(`mux stream error (0x${kind.toString(16)}): ${jsonText}`));
           }
+        }
+
+        ws.onopen = () => {
+          ws.send(`01:1:${streamPath}\n${JSON.stringify(streamPayload)}`);
+        };
+        ws.onerror = () => {
+          if (!settled) {
+            settled = true;
+            reject(new Error(`mux WebSocket error on ${streamPath}`));
+          }
+        };
+        ws.onclose = event => {
+          if (!settled) {
+            settled = true;
+            reject(new Error(`mux WebSocket closed prematurely (${event.code}) on ${streamPath}`));
+          }
+        };
+        ws.onmessage = event => {
+          if (settled) return;
+          if (typeof event.data === 'string') {
+            const nl = event.data.indexOf('\n');
+            if (nl < 4) return;
+            const head = event.data.slice(0, nl);
+            const body = event.data.slice(nl + 1);
+            const kind = Number.parseInt(head.slice(0, 2), 16);
+            const rest = head.slice(3);
+            if (kind === 0x90) {
+              const [origHex, idStr, binStr] = rest.split(':');
+              textChunks.set(Number(idStr), {
+                kind: Number.parseInt(origHex, 16),
+                binLen: Number(binStr),
+                chunks: [body],
+              });
+              return;
+            }
+            if (kind === 0x91) {
+              textChunks.get(Number(rest))?.chunks.push(body);
+              return;
+            }
+            if (kind === 0x92) {
+              const id = Number(rest);
+              const entry = textChunks.get(id);
+              if (!entry) return;
+              textChunks.delete(id);
+              entry.chunks.push(body);
+              const fullJson = entry.chunks.join('');
+              if (entry.binLen > 0) pendingBin.set(id, { kind: entry.kind, jsonText: fullJson, remaining: entry.binLen });
+              else finish(entry.kind, id, fullJson);
+              return;
+            }
+            const colon = rest.indexOf(':');
+            const muxId = Number(colon === -1 ? rest : rest.slice(0, colon));
+            const binLen = colon === -1 ? 0 : Number(rest.slice(colon + 1));
+            if (binLen > 0) pendingBin.set(muxId, { kind, jsonText: body, remaining: binLen });
+            else finish(kind, muxId, body);
+          } else if (event.data instanceof ArrayBuffer) {
+            const bytes = new Uint8Array(event.data);
+            if (bytes.byteLength >= 5 && bytes[0] === 0x8a) {
+              const muxId = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(1, false);
+              const entry = pendingBin.get(muxId);
+              if (!entry) return;
+              entry.remaining -= bytes.byteLength - 5;
+              if (entry.remaining <= 0) {
+                pendingBin.delete(muxId);
+                finish(entry.kind, muxId, entry.jsonText);
+              }
+            }
+          }
         };
       });
     },
     {
       streamPath: path,
       streamPayload: payload,
-      subprotocol: `rsi-mux-v1.${deviceId}.${host_epoch}`,
+      subprotocol: `rsi-mux-v2.${deviceId}.${host_epoch}`,
       limit: maxItems,
     },
   );

@@ -6,9 +6,9 @@ use rsi_api_protocol::{
     OperationSpec, RegistrationControl, Result,
 };
 use rsi_meta::Execution;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::{
-    Arc, Mutex,
+    Arc, RwLock,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::sync::Notify;
@@ -16,6 +16,9 @@ use tokio_util::sync::CancellationToken;
 
 const GLOBAL_CALLS: [usize; 3] = [16, 32, 64];
 const DEVICE_CALLS: [usize; 3] = [4, 8, 16];
+const DEVICE_PRUNE_THRESHOLD: usize = 64;
+
+type RouteMap = HashMap<OperationId, Arc<Entry>>;
 
 /// One registry generation with explicit task execution and bounded resource lanes.
 #[derive(Clone, Debug)]
@@ -26,17 +29,102 @@ pub struct ApiRegistry {
     output: [ByteBudget; 3],
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Shared {
-    inner: Mutex<State>,
+    closed: AtomicBool,
+    routes: RwLock<Arc<RouteMap>>,
+    calls: [AtomicUsize; 3],
+    devices: RwLock<HashMap<DeviceId, Arc<DeviceQuota>>>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            closed: AtomicBool::new(false),
+            routes: RwLock::new(Arc::new(HashMap::new())),
+            calls: [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)],
+            devices: RwLock::new(HashMap::new()),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
-struct State {
-    closed: bool,
-    operations: BTreeMap<OperationId, Arc<Entry>>,
-    calls: [usize; 3],
-    devices: BTreeMap<DeviceId, [usize; 3]>,
+struct DeviceQuota {
+    lanes: [AtomicUsize; 3],
+}
+
+impl DeviceQuota {
+    fn try_acquire(&self, lane: usize) -> bool {
+        self.lanes[lane]
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < DEVICE_CALLS[lane]).then_some(count + 1)
+            })
+            .is_ok()
+    }
+
+    fn release(&self, lane: usize) {
+        self.lanes[lane].fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn is_idle(&self) -> bool {
+        self.lanes.iter().all(|lane| lane.load(Ordering::Acquire) == 0)
+    }
+}
+
+impl Shared {
+    fn snapshot_routes(&self) -> Arc<RouteMap> {
+        self.routes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn device_quota(&self, id: &DeviceId) -> Arc<DeviceQuota> {
+        {
+            let map = self
+                .devices
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(quota) = map.get(id) {
+                return quota.clone();
+            }
+        }
+        let mut map = self
+            .devices
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= DEVICE_PRUNE_THRESHOLD {
+            map.retain(|_, quota| !quota.is_idle() || Arc::strong_count(quota) > 1);
+        }
+        map.entry(id.clone())
+            .or_insert_with(|| Arc::new(DeviceQuota::default()))
+            .clone()
+    }
+
+    fn try_acquire_global(&self, lane: usize) -> bool {
+        self.calls[lane]
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < GLOBAL_CALLS[lane]).then_some(count + 1)
+            })
+            .is_ok()
+    }
+
+    fn release_global(&self, lane: usize) {
+        self.calls[lane].fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn remove_entry(&self, entry: &Arc<Entry>) {
+        let mut guard = self
+            .routes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .get(&entry.spec.id)
+            .is_some_and(|current| Arc::ptr_eq(current, entry))
+        {
+            Arc::make_mut(&mut *guard).remove(&entry.spec.id);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -62,19 +150,18 @@ impl ApiRegistry {
 
     /// Fences all registrations and awaits their active calls and streams.
     pub async fn close(&self) {
+        self.state.closed.store(true, Ordering::SeqCst);
         let entries = {
-            let mut state = self
+            let mut routes = self
                 .state
-                .inner
-                .lock()
+                .routes
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.closed = true;
-            let entries: Vec<_> = state.operations.values().cloned().collect();
+            let entries: Vec<_> = routes.values().cloned().collect();
             for entry in &entries {
                 entry.retired.store(true, Ordering::SeqCst);
             }
-            state
-                .operations
+            Arc::make_mut(&mut *routes)
                 .retain(|_, entry| entry.active.load(Ordering::SeqCst) != 0);
             entries
         };
@@ -100,20 +187,20 @@ impl ApiRegistrar for ApiRegistry {
         handler: Arc<dyn ApiHandler>,
     ) -> Result<ApiRegistration> {
         spec.validate()?;
-        let mut state = self
+        let mut routes = self
             .state
-            .inner
-            .lock()
+            .routes
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed {
+        if self.state.closed.load(Ordering::SeqCst) {
             return Err(ApiError::ShuttingDown);
         }
-        if state.operations.contains_key(&spec.id) {
+        if routes.contains_key(&spec.id) {
             return Err(ApiError::Invalid(
                 "operation is already registered or draining".into(),
             ));
         }
-        if state.operations.len() == rsi_api_protocol::MAXIMUM_OPERATIONS {
+        if routes.len() == rsi_api_protocol::MAXIMUM_OPERATIONS {
             return Err(ApiError::Capacity);
         }
         let entry = Arc::new(Entry {
@@ -124,9 +211,7 @@ impl ApiRegistrar for ApiRegistry {
             active: AtomicUsize::new(0),
             drained: Notify::new(),
         });
-        state
-            .operations
-            .insert(entry.spec.id.clone(), entry.clone());
+        Arc::make_mut(&mut *routes).insert(entry.spec.id.clone(), entry.clone());
         Ok(ApiRegistration::new(Arc::new(Registration {
             shared: self.state.clone(),
             entry,
@@ -143,18 +228,11 @@ impl ApiDispatch for ApiRegistry {
         key: &rsi_api_protocol::OperationKey,
         origin: &CallOrigin,
     ) -> Result<OperationSpec> {
-        let state = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed {
+        if self.state.closed.load(Ordering::Acquire) {
             return Err(ApiError::ShuttingDown);
         }
-        let entry = state
-            .operations
-            .get(&key.id)
-            .ok_or(ApiError::UnknownOperation)?;
+        let routes = self.state.snapshot_routes();
+        let entry = routes.get(&key.id).ok_or(ApiError::UnknownOperation)?;
         if !entry.spec.access.permits(origin) {
             return Err(ApiError::UnknownOperation);
         }
@@ -177,68 +255,67 @@ impl ApiDispatch for ApiRegistry {
         {
             return Err(ApiError::Unauthorized);
         }
+        if self.state.closed.load(Ordering::Acquire) {
+            return Err(ApiError::ShuttingDown);
+        }
+        let routes = self.state.snapshot_routes();
+        let entry = routes
+            .get(&operation.key.id)
+            .ok_or(ApiError::UnknownOperation)?
+            .clone();
+        if !entry.spec.access.permits(&origin) {
+            return Err(ApiError::Unauthorized);
+        }
+        if entry.spec.protocol != operation.key.protocol {
+            return Err(ApiError::ProtocolMismatch);
+        }
+        if entry.spec.shape() != operation.shape {
+            return Err(ApiError::CallShapeMismatch);
+        }
+        if entry.retired.load(Ordering::Acquire) {
+            return Err(ApiError::OperationRetiring);
+        }
         let mut credential_id = None;
-        let (entry, lane) = {
-            let mut state = self
-                .state
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.closed {
-                return Err(ApiError::ShuttingDown);
-            }
-            let entry = state
-                .operations
-                .get(&operation.key.id)
-                .ok_or(ApiError::UnknownOperation)?
-                .clone();
-            if !entry.spec.access.permits(&origin) {
-                return Err(ApiError::Unauthorized);
-            }
-            if entry.spec.protocol != operation.key.protocol {
-                return Err(ApiError::ProtocolMismatch);
-            }
-            if entry.spec.shape() != operation.shape {
-                return Err(ApiError::CallShapeMismatch);
-            }
-            if entry.retired.load(Ordering::Acquire) {
-                return Err(ApiError::OperationRetiring);
-            }
-            let lane = entry.spec.class.lane();
-            if state.calls[lane] >= GLOBAL_CALLS[lane] {
-                return Err(ApiError::Capacity);
-            }
-            if entry.spec.access == rsi_api_protocol::OperationAccess::Authenticated
-                && let (CallOrigin::Device(device), Some(owner)) = (&mut origin, browser_owner)
-            {
-                credential_id = Some(std::mem::replace(&mut device.id, owner));
-            }
-            if let CallOrigin::Device(device) = &origin {
-                if let Some(calls) = state.devices.get_mut(&device.id) {
-                    if calls[lane] >= DEVICE_CALLS[lane] {
-                        return Err(ApiError::Capacity);
-                    }
-                    calls[lane] += 1;
-                } else {
-                    let mut calls = [0; 3];
-                    calls[lane] = 1;
-                    state.devices.insert(device.id.clone(), calls);
+        if entry.spec.access == rsi_api_protocol::OperationAccess::Authenticated
+            && let (CallOrigin::Device(device), Some(owner)) = (&mut origin, browser_owner)
+        {
+            credential_id = Some(std::mem::replace(&mut device.id, owner));
+        }
+        let lane = entry.spec.class.lane();
+        if !self.state.try_acquire_global(lane) {
+            return Err(ApiError::Capacity);
+        }
+        let device_quota = match &origin {
+            CallOrigin::Device(device) => {
+                let quota = self.state.device_quota(&device.id);
+                if !quota.try_acquire(lane) {
+                    self.state.release_global(lane);
+                    return Err(ApiError::Capacity);
                 }
+                Some(quota)
             }
-            state.calls[lane] += 1;
-            entry.active.fetch_add(1, Ordering::SeqCst);
-            (entry, lane)
+            CallOrigin::Local => None,
         };
-        // Failure below drops the call owner, including its per-device admission.
+        let quota = Arc::new(QuotaOwner {
+            shared: self.state.clone(),
+            origin,
+            device_quota,
+            class: entry.spec.class,
+        });
+        // SeqCst fence paired with close()/retire(): increment active first, then re-verify
+        // neither registry close nor operation retirement raced past admission.
+        entry.active.fetch_add(1, Ordering::SeqCst);
         let owner = CallOwner {
             credential_id,
-            quota: Arc::new(QuotaOwner {
-                shared: self.state.clone(),
-                origin,
-                class: entry.spec.class,
-            }),
+            quota,
             entry,
         };
+        if self.state.closed.load(Ordering::SeqCst) {
+            return Err(ApiError::ShuttingDown);
+        }
+        if owner.entry.retired.load(Ordering::SeqCst) {
+            return Err(ApiError::OperationRetiring);
+        }
         let spec = &owner.entry.spec;
         let output = if spec.class == OperationClass::Subscription {
             ApiResponseCapacity::Subscription {
@@ -266,20 +343,17 @@ impl ApiDispatch for ApiRegistry {
     }
 
     fn operations(&self) -> Result<Vec<OperationSpec>> {
-        let state = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed {
+        if self.state.closed.load(Ordering::Acquire) {
             return Err(ApiError::ShuttingDown);
         }
-        Ok(state
-            .operations
+        let routes = self.state.snapshot_routes();
+        let mut specs: Vec<_> = routes
             .values()
             .filter(|entry| !entry.retired.load(Ordering::Acquire))
             .map(|entry| entry.spec.clone())
-            .collect())
+            .collect();
+        specs.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(specs)
     }
 }
 
@@ -291,16 +365,9 @@ struct Registration {
 #[async_trait]
 impl RegistrationControl for Registration {
     fn retire(&self) {
-        {
-            let mut state = self
-                .shared
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.entry.retired.store(true, Ordering::SeqCst);
-            if self.entry.active.load(Ordering::SeqCst) == 0 {
-                remove_entry(&mut state, &self.entry);
-            }
+        self.entry.retired.store(true, Ordering::SeqCst);
+        if self.entry.active.load(Ordering::SeqCst) == 0 {
+            self.shared.remove_entry(&self.entry);
         }
         self.entry.retiring.cancel();
     }
@@ -340,13 +407,7 @@ impl Drop for CallOwner {
         let last = self.entry.active.fetch_sub(1, Ordering::SeqCst) == 1;
         if last {
             if self.entry.retired.load(Ordering::SeqCst) {
-                let mut state = self
-                    .quota
-                    .shared
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                remove_entry(&mut state, &self.entry);
+                self.quota.shared.remove_entry(&self.entry);
             }
             self.entry.drained.notify_waiters();
         }
@@ -354,41 +415,20 @@ impl Drop for CallOwner {
 }
 
 /// May outlive domain work while an adapter finishes queued writes.
+/// Dropping releases global and per-device concurrency atomically without locks.
 #[derive(Debug)]
 pub(crate) struct QuotaOwner {
     shared: Arc<Shared>,
     pub(crate) origin: CallOrigin,
+    device_quota: Option<Arc<DeviceQuota>>,
     class: OperationClass,
 }
 impl Drop for QuotaOwner {
     fn drop(&mut self) {
-        let mut state = self
-            .shared
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let lane = self.class.lane();
-        state.calls[lane] -= 1;
-        if let CallOrigin::Device(device) = &self.origin {
-            let calls = state
-                .devices
-                .get_mut(&device.id)
-                .expect("active device owns its counter");
-            calls[lane] -= 1;
-            if *calls == [0; 3] {
-                state.devices.remove(&device.id);
-            }
+        if let Some(device) = &self.device_quota {
+            device.release(lane);
         }
-    }
-}
-
-fn remove_entry(state: &mut State, entry: &Arc<Entry>) {
-    // An old lease must never remove a replacement registered under the same name.
-    if state
-        .operations
-        .get(&entry.spec.id)
-        .is_some_and(|current| Arc::ptr_eq(current, entry))
-    {
-        state.operations.remove(&entry.spec.id);
+        self.shared.release_global(lane);
     }
 }

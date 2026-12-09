@@ -52,7 +52,13 @@ async function nativeCorpus(page) {
   }
   page.on('request', request => observe(new URL(request.url()).pathname));
   page.on('websocket', socket => socket.on('framesent', ({payload}) => {
-    if (measuring && Buffer.isBuffer(payload) && payload[0] === MuxFrameKind.OpenCall) {
+    if (!measuring) return;
+    if (typeof payload === 'string' && payload.startsWith('01:')) {
+      const nl = payload.indexOf('\n');
+      const head = nl === -1 ? payload : payload.slice(0, nl);
+      const secondColon = head.indexOf(':', 3);
+      if (secondColon !== -1) observe(head.slice(secondColon + 1));
+    } else if (Buffer.isBuffer(payload) && payload[0] === MuxFrameKind.OpenCall) {
       observe(JSON.parse(Buffer.from(decodeMuxFrame(payload).jsonBytes).toString()).path);
     }
   }));

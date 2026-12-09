@@ -478,7 +478,15 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
       queueMicrotask(() => this.dispatchEvent(new Event("open")));
     }
     send(buf) {
-      sentFrames.push(decodeMuxFrame(buf));
+      if (typeof buf === "string") {
+        const nl = buf.indexOf("\n");
+        const head = buf.slice(0, nl);
+        const body = buf.slice(nl + 1);
+        const kind = Number.parseInt(head.slice(0, 2), 16);
+        sentFrames.push({ kind, head, body });
+      } else {
+        sentFrames.push(decodeMuxFrame(buf));
+      }
     }
     close() {
       this.readyState = 3;
@@ -505,7 +513,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     client.subscribe("/api/v2/rsi-session-api/55/session/export/2/stream", {}, {
       onItem: async item => {
         trace.push(`start:${item.seq}`);
-        if (item.seq === 1 || item.seq === 5) await sink.promise;
+        if (item.seq === 1 || item.seq === 33) await sink.promise;
         trace.push(`done:${item.seq}`);
       },
       onEnd: () => {
@@ -514,12 +522,12 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
       },
     });
 
-    function deliver(kind, payload) {
+    function deliverText(kindHex, muxId, payload) {
       const ev = new Event("message");
-      Object.defineProperty(ev, "data", { value: encodeMuxFrame(kind, 1, payload).buffer });
+      Object.defineProperty(ev, "data", { value: `${kindHex}:${muxId}\n${payload}` });
       serverSocket.dispatchEvent(ev);
     }
-    for (let seq = 1; seq <= 4; seq++) deliver(MuxFrameKind.StreamItem, encodeJsonPayload({ seq }));
+    for (let seq = 1; seq <= 32; seq++) deliverText("85", 1, JSON.stringify({ seq }));
 
     assert.deepEqual(trace, ["start:1"], "item 2 must not start before item 1 resolves");
     assert.equal(
@@ -533,18 +541,57 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     await new Promise(setImmediate);
     const creditFrames = () => sentFrames.filter(f => f.kind === MuxFrameKind.GrantCredit);
     assert.equal(creditFrames().length, 1);
-    assert.deepEqual(decodeJsonPayload(creditFrames()[0].jsonBytes), { credits: 4 });
+    assert.deepEqual(JSON.parse(creditFrames()[0].body), { credits: 32 });
 
     sink = Promise.withResolvers();
-    for (let seq = 5; seq <= 8; seq++) deliver(MuxFrameKind.StreamItem, encodeJsonPayload({ seq }));
-    deliver(MuxFrameKind.StreamEnd, new Uint8Array(0));
+    for (let seq = 33; seq <= 36; seq++) deliverText("85", 1, JSON.stringify({ seq }));
+    deliverText("88", 1, "");
     assert.equal(streamEnded, false);
     sink.resolve();
     await new Promise(setImmediate);
-    const ordered = Array.from({length:8}, (_, i) => [`start:${i+1}`, `done:${i+1}`]).flat();
+    const ordered = Array.from({length:36}, (_, i) => [`start:${i+1}`, `done:${i+1}`]).flat();
     assert.deepEqual(trace, [...ordered, "end"]);
     assert.equal(creditFrames().length, 1, "a retired stream cannot consume another credit grant");
     assert.equal(streamEnded, true);
+
+    // Byte-watermark replenishment: 2 items totaling >= 256 KiB replenish immediately before 32 items.
+    const bigPayload = JSON.stringify({ data: "x".repeat(140 * 1024) });
+    client.subscribe("/api/v2/rsi-session-api/55/session/export/2/stream", {}, {
+      onItem: () => {},
+    });
+    deliverText("85", 2, bigPayload);
+    assert.equal(creditFrames().length, 1);
+    deliverText("85", 2, bigPayload);
+    assert.equal(creditFrames().length, 2);
+    assert.deepEqual(JSON.parse(creditFrames()[1].body), { credits: 2 });
+
+    // Multi-chunk Text (90/91/92) + BinaryChunk (0x8a) reassembly delivers intact JSON + tight ArrayBuffer.
+    const rawPromise = client.callRaw("/api/v2/rsi-session-files-api/9/files/read/1/read", { path: "a.bin" });
+    const dispatchStr = s => {
+      const ev = new Event("message");
+      Object.defineProperty(ev, "data", { value: s });
+      serverSocket.dispatchEvent(ev);
+    };
+    const dispatchBin = (muxId, bytes) => {
+      const chunk = new Uint8Array(5 + bytes.length);
+      chunk[0] = MuxFrameKind.BinaryChunk;
+      new DataView(chunk.buffer).setUint32(1, muxId, false);
+      chunk.set(bytes, 5);
+      const ev = new Event("message");
+      Object.defineProperty(ev, "data", { value: chunk.buffer });
+      serverSocket.dispatchEvent(ev);
+    };
+    dispatchStr('90:81:3:6\n{"mi');
+    dispatchStr('91:3\nme":"');
+    dispatchStr('92:3\nok"}');
+    dispatchBin(3, new Uint8Array([1, 2, 3]));
+    dispatchBin(3, new Uint8Array([4, 5, 6]));
+    const reassembled = await rawPromise;
+    assert.equal(reassembled.jsonText, '{"mime":"ok"}');
+    assert.deepEqual(Array.from(reassembled.binaryBytes), [1, 2, 3, 4, 5, 6]);
+    assert.equal(reassembled.binaryBytes.byteOffset, 0);
+    assert.equal(reassembled.binaryBytes.buffer.byteLength, 6);
+
     client.close();
   } finally {
     globalThis.WebSocket = origWebSocket;

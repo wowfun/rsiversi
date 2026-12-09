@@ -14,8 +14,9 @@ use rsi_api_protocol::{
     ApiDispatch as _, FiniteResponseCapacity, MUX_PATH, StreamingUploadHandler,
     StreamingUploadMetadata, StreamingUploadSink,
     mux::{
-        MUX_STREAM_INITIAL_CREDITS, MuxBeginHeader, MuxCallHeader, MuxCreditHeader, MuxFrameKind,
-        MuxPreface, decode_mux_frame, encode_mux_frame,
+        MUX_CHUNK_BYTES, MUX_STREAM_INITIAL_CREDITS, MuxBeginHeader, MuxFrameKind, MuxPreface,
+        MuxServerTextFrame, decode_mux_binary_chunk, decode_mux_server_text_frame,
+        encode_mux_frame,
     },
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -213,6 +214,120 @@ fn percentile_ms(samples: &mut [f64], p: f64) -> f64 {
     samples[idx]
 }
 
+struct ReceivedMuxMessage {
+    kind: MuxFrameKind,
+    mux_id: u32,
+    json: String,
+    binary: Vec<u8>,
+}
+
+#[derive(Default)]
+struct MuxClientReassembler {
+    text: std::collections::HashMap<u32, (MuxFrameKind, usize, String)>,
+    bin: std::collections::HashMap<u32, (MuxFrameKind, String, usize, Vec<u8>)>,
+}
+
+impl MuxClientReassembler {
+    fn feed(&mut self, msg: Message) -> Option<ReceivedMuxMessage> {
+        match msg {
+            Message::Text(raw) => match decode_mux_server_text_frame(raw.as_str()).unwrap() {
+                MuxServerTextFrame::Complete {
+                    kind,
+                    mux_id,
+                    binary_len,
+                    json,
+                } => {
+                    if binary_len == 0 {
+                        Some(ReceivedMuxMessage {
+                            kind,
+                            mux_id,
+                            json: json.to_owned(),
+                            binary: Vec::new(),
+                        })
+                    } else {
+                        self.bin.insert(
+                            mux_id,
+                            (
+                                kind,
+                                json.to_owned(),
+                                binary_len as usize,
+                                Vec::with_capacity(binary_len as usize),
+                            ),
+                        );
+                        None
+                    }
+                }
+                MuxServerTextFrame::TextBegin {
+                    orig_kind,
+                    mux_id,
+                    binary_len,
+                    chunk,
+                } => {
+                    assert!(chunk.len() <= MUX_CHUNK_BYTES);
+                    self.text
+                        .insert(mux_id, (orig_kind, binary_len as usize, chunk.to_owned()));
+                    None
+                }
+                MuxServerTextFrame::TextMore { mux_id, chunk } => {
+                    assert!(chunk.len() <= MUX_CHUNK_BYTES);
+                    self.text.get_mut(&mux_id).unwrap().2.push_str(chunk);
+                    None
+                }
+                MuxServerTextFrame::TextEnd { mux_id, chunk } => {
+                    assert!(chunk.len() <= MUX_CHUNK_BYTES);
+                    let (kind, binary_len, mut acc) = self.text.remove(&mux_id).unwrap();
+                    acc.push_str(chunk);
+                    if binary_len == 0 {
+                        Some(ReceivedMuxMessage {
+                            kind,
+                            mux_id,
+                            json: acc,
+                            binary: Vec::new(),
+                        })
+                    } else {
+                        self.bin.insert(
+                            mux_id,
+                            (kind, acc, binary_len, Vec::with_capacity(binary_len)),
+                        );
+                        None
+                    }
+                }
+            },
+            Message::Binary(raw) => {
+                let (mux_id, chunk) = decode_mux_binary_chunk(&raw).unwrap();
+                assert!(chunk.len() <= MUX_CHUNK_BYTES);
+                let entry = self.bin.get_mut(&mux_id).unwrap();
+                entry.3.extend_from_slice(chunk);
+                if entry.3.len() == entry.2 {
+                    let (kind, json, _, binary) = self.bin.remove(&mux_id).unwrap();
+                    Some(ReceivedMuxMessage {
+                        kind,
+                        mux_id,
+                        json,
+                        binary,
+                    })
+                } else {
+                    assert!(entry.3.len() < entry.2);
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    async fn next_message<S>(&mut self, socket: &mut WebSocketStream<S>) -> ReceivedMuxMessage
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        loop {
+            let msg = socket.next().await.unwrap().unwrap();
+            if let Some(done) = self.feed(msg) {
+                return done;
+            }
+        }
+    }
+}
+
 async fn verify_mux_latency_and_semantics<S>(
     mut socket: WebSocketStream<S>,
     control_path: &str,
@@ -227,94 +342,59 @@ async fn verify_mux_latency_and_semantics<S>(
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    // 1. Open firehose subscription (mux_id = 1): verify exact u64::MAX + decimal JSON bytes & 8-credit window.
-    let open_stream = encode_mux_frame(
-        MuxFrameKind::OpenCall,
-        1,
-        &serde_json::to_vec(&MuxCallHeader {
-            path: stream_path.to_owned(),
-        })
-        .unwrap(),
-        b"{}",
-    )
-    .unwrap();
+    let mut rx = MuxClientReassembler::default();
+    // 1. Open firehose subscription (mux_id = 1) via Text frame: verify exact u64::MAX + decimal JSON & 64-credit window.
     socket
-        .send(Message::Binary(open_stream.into()))
+        .send(Message::Text(format!("01:1:{stream_path}\n{{}}").into()))
         .await
         .unwrap();
 
     let mut ready_seen = false;
     let mut items_received = 0_u32;
     while items_received < MUX_STREAM_INITIAL_CREDITS {
-        let Message::Binary(raw) = socket.next().await.unwrap().unwrap() else {
-            panic!("expected binary mux frame");
-        };
-        let frame = decode_mux_frame(&raw).unwrap();
+        let frame = rx.next_message(&mut socket).await;
         assert_eq!(frame.mux_id, 1);
         match frame.kind {
             MuxFrameKind::StreamReady => ready_seen = true,
             MuxFrameKind::StreamItem => {
-                let text = std::str::from_utf8(frame.json).unwrap();
-                assert!(text.contains("18446744073709551615"), "{text}");
-                assert!(text.contains("0.10000000000000000001"), "{text}");
+                assert!(frame.json.contains("18446744073709551615"), "{}", frame.json);
+                assert!(frame.json.contains("0.10000000000000000001"), "{}", frame.json);
                 items_received += 1;
             }
             other => panic!("unexpected frame {other:?}"),
         }
     }
     assert!(ready_seen);
-    // 9th item must wait for credit (slow consumer does NOT stall control calls!).
+    // 65th item must wait for credit (slow consumer does NOT stall control calls!).
     assert!(
         tokio::time::timeout(Duration::from_millis(25), socket.next())
             .await
             .is_err(),
-        "stream must pause after 8 initial pull credits"
+        "stream must pause after {MUX_STREAM_INITIAL_CREDITS} initial pull credits"
     );
 
     // 2. Measure Control round-trip latency under concurrent Data reads + stalled/credited stream.
     let mut samples_ms = Vec::with_capacity(20);
     for round in 0..20_u32 {
         // Grant 2 stream credits and fire 4 concurrent Data reads alongside 1 Control call.
-        let grant = encode_mux_frame(
-            MuxFrameKind::GrantCredit,
-            1,
-            &serde_json::to_vec(&MuxCreditHeader { credits: 2 }).unwrap(),
-            b"",
-        )
-        .unwrap();
-        socket.feed(Message::Binary(grant.into())).await.unwrap();
+        socket
+            .feed(Message::Text("06:1\n{\"credits\":2}".into()))
+            .await
+            .unwrap();
         for d in 0..4_u32 {
             let data_id = 1000 + round * 10 + d;
-            let data_call = encode_mux_frame(
-                MuxFrameKind::OpenCall,
-                data_id,
-                &serde_json::to_vec(&MuxCallHeader {
-                    path: data_path.to_owned(),
-                })
-                .unwrap(),
-                b"{}",
-            )
-            .unwrap();
             socket
-                .feed(Message::Binary(data_call.into()))
+                .feed(Message::Text(format!("01:{data_id}:{data_path}\n{{}}").into()))
                 .await
                 .unwrap();
         }
         let ctrl_id = 50_000 + round;
-        let ctrl_payload = br#"{"cancel_probe":18446744073709551615}"#;
-        let ctrl_call = encode_mux_frame(
-            MuxFrameKind::OpenCall,
-            ctrl_id,
-            &serde_json::to_vec(&MuxCallHeader {
-                path: control_path.to_owned(),
-            })
-            .unwrap(),
-            ctrl_payload,
-        )
-        .unwrap();
+        let ctrl_payload = r#"{"cancel_probe":18446744073709551615}"#;
         let started = std::time::Instant::now();
         socket
-            .send(Message::Binary(ctrl_call.into()))
+            .send(Message::Text(
+                format!("01:{ctrl_id}:{control_path}\n{ctrl_payload}").into(),
+            ))
             .await
             .unwrap();
 
@@ -322,10 +402,7 @@ async fn verify_mux_latency_and_semantics<S>(
         let mut got_data = 0;
         let mut got_items = 0;
         while !got_ctrl || got_data < 4 || got_items < 2 {
-            let Message::Binary(raw) = socket.next().await.unwrap().unwrap() else {
-                continue;
-            };
-            let frame = decode_mux_frame(&raw).unwrap();
+            let frame = rx.next_message(&mut socket).await;
             if frame.mux_id == ctrl_id {
                 assert_eq!(frame.kind, MuxFrameKind::ReplyOk);
                 assert_eq!(frame.json, ctrl_payload);
@@ -357,41 +434,31 @@ async fn verify_mux_latency_and_semantics<S>(
     )
     .unwrap();
     socket.send(Message::Binary(begin.into())).await.unwrap();
-    let abort = encode_mux_frame(MuxFrameKind::AbortPending, 70_001, b"", b"").unwrap();
-    socket.send(Message::Binary(abort.into())).await.unwrap();
-    let Message::Binary(aborted_raw) = socket.next().await.unwrap().unwrap() else {
-        panic!("expected PendingAborted");
-    };
-    let aborted = decode_mux_frame(&aborted_raw).unwrap();
+    socket
+        .send(Message::Text("05:70001\n".into()))
+        .await
+        .unwrap();
+    let aborted = rx.next_message(&mut socket).await;
     assert_eq!(aborted.kind, MuxFrameKind::PendingAborted);
     assert_eq!(aborted.mux_id, 70_001);
     assert_eq!(mut_executions.load(Ordering::SeqCst), 0);
 
     // 4. Post-dispatch AbortPending on Mutation detaches waiter while mutation runs exactly once.
-    let open_mut = encode_mux_frame(
-        MuxFrameKind::OpenCall,
-        70_002,
-        &serde_json::to_vec(&MuxCallHeader {
-            path: mutate_path.to_owned(),
-        })
-        .unwrap(),
-        b"{}",
-    )
-    .unwrap();
-    socket.send(Message::Binary(open_mut.into())).await.unwrap();
-    mut_entered.acquire().await.unwrap().forget();
-    let abort_dispatched = encode_mux_frame(MuxFrameKind::AbortPending, 70_002, b"", b"").unwrap();
     socket
-        .send(Message::Binary(abort_dispatched.into()))
+        .send(Message::Text(format!("01:70002:{mutate_path}\n{{}}").into()))
+        .await
+        .unwrap();
+    mut_entered.acquire().await.unwrap().forget();
+    socket
+        .send(Message::Text("05:70002\n".into()))
         .await
         .unwrap();
     mut_release.add_permits(1);
     assert_eq!(mut_executions.load(Ordering::SeqCst), 1);
 
     // 5. CloseStream cancels active subscription cleanly.
-    let close_stream = encode_mux_frame(MuxFrameKind::CloseStream, 1, b"", b"").unwrap();
     socket
-        .send(Message::Binary(close_stream.into()))
+        .send(Message::Text("07:1\n".into()))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -1039,33 +1106,22 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
     .await
     .unwrap();
 
-    let raw_large = match ws.next().await.unwrap().unwrap() {
-        Message::Binary(b) => b,
-        other => panic!("unexpected ws message: {other:?}"),
-    };
-    let decoded_large = decode_mux_frame(&raw_large).unwrap();
+    let mut rx = MuxClientReassembler::default();
+    let decoded_large = rx.next_message(&mut ws).await;
     assert_eq!(decoded_large.kind, MuxFrameKind::ReplyOk);
     assert_eq!(decoded_large.mux_id, 1);
     assert_eq!(decoded_large.binary.len(), 320 * 1024);
-    let meta: serde_json::Value = serde_json::from_slice(decoded_large.json).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&decoded_large.json).unwrap();
     assert_eq!(meta["in_len"], 200 * 1024);
 
     // Subsequent small Control call on the same socket succeeds cleanly!
-    let ctrl_hdr = serde_json::to_vec(&serde_json::json!({ "path": ctrl_path })).unwrap();
-    ws.send(Message::Binary(
-        encode_mux_frame(MuxFrameKind::OpenCall, 2, &ctrl_hdr, b"{}")
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    let raw_ctrl = match ws.next().await.unwrap().unwrap() {
-        Message::Binary(b) => b,
-        other => panic!("unexpected ws message: {other:?}"),
-    };
-    let decoded_ctrl = decode_mux_frame(&raw_ctrl).unwrap();
+    ws.send(Message::Text(format!("01:2:{ctrl_path}\n{{}}").into()))
+        .await
+        .unwrap();
+    let decoded_ctrl = rx.next_message(&mut ws).await;
     assert_eq!(decoded_ctrl.kind, MuxFrameKind::ReplyOk);
     assert_eq!(decoded_ctrl.mux_id, 2);
+    assert_eq!(decoded_ctrl.binary.len(), 32);
 
     // 2. Single unfragmented frame > 128 KiB is rejected at the transport boundary before admission,
     //    AND dropping/failing the peer cancels in-flight calls cleanly!
@@ -1112,6 +1168,232 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
 
     stop.cancel();
     server_task.await.unwrap().unwrap();
+    connection.close().await;
+    registry.close().await;
+}
+
+#[derive(Debug)]
+struct LargeJsonHandler(usize);
+
+#[async_trait]
+impl ApiHandler for LargeJsonHandler {
+    async fn invoke(
+        &self,
+        _: ApiContext,
+        _: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> Result<ApiOutput> {
+        let cap = output.into_finite()?;
+        let body = serde_json::json!({ "blob": "界".repeat(self.0 / 3) });
+        Ok(ApiOutput::Reply(ApiMessage {
+            json: cap.encode(&body)?,
+            binary: None,
+        }))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
+async fn mux_v2_rejects_v1_and_interleaves_control_with_stalled_export_live_stream_and_retire() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let execution = Execution::native(tokio::runtime::Handle::current());
+    let registry = Arc::new(ApiRegistry::new(execution.clone()));
+    let epoch = HostEpoch::from_bytes([11; 16]);
+    let connection = rsi_api::ConnectionApi::register(
+        registry.clone(),
+        registry.as_ref(),
+        EndpointId::from_bytes([12; 16]),
+        epoch.clone(),
+    )
+    .unwrap();
+
+    let ctrl_spec = spec("ctrl_echo", OperationClass::Control, OperationEffect::Read);
+    let big_json_spec = OperationSpec {
+        maximum_response_bytes: 2 * 1024 * 1024,
+        ..spec("big_json", OperationClass::Data, OperationEffect::Read)
+    };
+    let export_spec = OperationSpec {
+        maximum_response_bytes: 4096,
+        ..spec("stalled_export", OperationClass::Subscription, OperationEffect::Read)
+    };
+    let live_spec = OperationSpec {
+        maximum_response_bytes: 4096,
+        ..spec("live_events", OperationClass::Subscription, OperationEffect::Read)
+    };
+
+    let export_dropped = Arc::new(AtomicUsize::new(0));
+    let live_dropped = Arc::new(AtomicUsize::new(0));
+    let r_ctrl = registry
+        .register(ctrl_spec.clone(), Arc::new(ExactControlEcho))
+        .unwrap();
+    let r_big = registry
+        .register(big_json_spec.clone(), Arc::new(LargeJsonHandler(512 * 1024)))
+        .unwrap();
+    let r_export = registry
+        .register(
+            export_spec.clone(),
+            Arc::new(FastFirehose(export_dropped.clone())),
+        )
+        .unwrap();
+    let r_live = registry
+        .register(live_spec.clone(), Arc::new(FastFirehose(live_dropped.clone())))
+        .unwrap();
+
+    let server = HttpServer::from_listener(
+        execution,
+        listener,
+        HttpConfig {
+            bind: address,
+            public_origin: origin.clone(),
+            tls: None,
+            allow_loopback_http: true,
+        },
+        HttpServices {
+            dispatch: registry.clone(),
+            authentication: Arc::new(MultiAuth::default()),
+            endpoint: EndpointId::from_bytes([12; 16]),
+            epoch: epoch.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let stop = CancellationToken::new();
+    let server_task = tokio::spawn(server.serve(stop.clone()));
+
+    // 1. Legacy rsi-mux-v1 subprotocol must be explicitly rejected as Unauthorized.
+    let mut legacy_req = mux_ws_request(&origin, address, &epoch);
+    let legacy_proto = format!(
+        "rsi-mux-v1.{}.{}",
+        DeviceId::from_bytes([1; 16]).as_str(),
+        epoch.as_str()
+    );
+    legacy_req
+        .headers_mut()
+        .insert("sec-websocket-protocol", legacy_proto.parse().unwrap());
+    let legacy_err = tokio_tungstenite::client_async(
+        legacy_req,
+        TcpStream::connect(address).await.unwrap(),
+    )
+    .await;
+    assert!(legacy_err.is_err(), "legacy rsi-mux-v1 must be rejected");
+
+    // 2. Open rsi-mux-v2 socket with stalled export (mux_id=1) + live stream (mux_id=2)
+    //    + 512 KiB multi-chunk UTF-8 JSON reply (mux_id=3) + Control call (mux_id=4).
+    let (mut ws, resp) = tokio_tungstenite::client_async(
+        mux_ws_request(&origin, address, &epoch),
+        TcpStream::connect(address).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), 101);
+    let mut rx = MuxClientReassembler::default();
+
+    ws.send(Message::Text(
+        format!("01:1:{}\n{{}}", export_spec.call().to_path()).into(),
+    ))
+    .await
+    .unwrap();
+    let mut export_items = 0_u32;
+    while export_items < MUX_STREAM_INITIAL_CREDITS {
+        let msg = rx.next_message(&mut ws).await;
+        if msg.mux_id == 1 && msg.kind == MuxFrameKind::StreamItem {
+            export_items += 1;
+        }
+    }
+    // Export (mux_id=1) is now stalled with 0 remaining credits; never grant it more.
+
+    // Open active live stream (mux_id=2) and verify it advances freely while export is stalled.
+    ws.send(Message::Text(
+        format!("01:2:{}\n{{}}", live_spec.call().to_path()).into(),
+    ))
+    .await
+    .unwrap();
+    let mut live_items = 0_u32;
+    while live_items < MUX_STREAM_INITIAL_CREDITS {
+        let msg = rx.next_message(&mut ws).await;
+        if msg.mux_id == 2 && msg.kind == MuxFrameKind::StreamItem {
+            live_items += 1;
+        }
+    }
+    // Replenish live stream by 32 credits and fire 512 KiB chunked UTF-8 JSON + Control simultaneously.
+    ws.feed(Message::Text("06:2\n{\"credits\":32}".into()))
+        .await
+        .unwrap();
+    ws.feed(Message::Text(
+        format!("01:3:{}\n{{}}", big_json_spec.call().to_path()).into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(Message::Text(
+        format!("01:4:{}\n{{\"urgent\":true}}", ctrl_spec.call().to_path()).into(),
+    ))
+    .await
+    .unwrap();
+
+    let mut got_big = false;
+    let mut got_ctrl = false;
+    let mut extra_live = 0_u32;
+    while !got_big || !got_ctrl || extra_live < 32 {
+        let msg = rx.next_message(&mut ws).await;
+        match msg.mux_id {
+            1 => panic!("stalled export emitted item without credit"),
+            2 if msg.kind == MuxFrameKind::StreamItem => extra_live += 1,
+            3 => {
+                assert_eq!(msg.kind, MuxFrameKind::ReplyOk);
+                let parsed: serde_json::Value = serde_json::from_str(&msg.json).unwrap();
+                assert_eq!(parsed["blob"].as_str().unwrap().len(), (512 * 1024 / 3) * 3);
+                got_big = true;
+            }
+            4 => {
+                assert_eq!(msg.kind, MuxFrameKind::ReplyOk);
+                assert_eq!(msg.json, r#"{"urgent":true}"#);
+                got_ctrl = true;
+            }
+            other => panic!("unexpected mux_id {other}"),
+        }
+    }
+
+    // 3. Retire live stream & close stalled export; verify post-retire call is rejected with retiring error.
+    let close_live = tokio::spawn(async move { r_live.close().await });
+    // Read StreamEnd for retired live stream (mux_id=2).
+    let end_msg = rx.next_message(&mut ws).await;
+    assert_eq!(end_msg.mux_id, 2);
+    assert!(matches!(
+        end_msg.kind,
+        MuxFrameKind::StreamEnd | MuxFrameKind::StreamApiError
+    ));
+    ws.send(Message::Text("07:1\n".into())).await.unwrap();
+    close_live.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while export_dropped.load(Ordering::SeqCst) == 0 || live_dropped.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Calling the retired operation after retirement returns ReplyApiError (zero new admission).
+    ws.send(Message::Text(
+        format!("01:5:{}\n{{}}", live_spec.call().to_path()).into(),
+    ))
+    .await
+    .unwrap();
+    let rejected = loop {
+        let msg = rx.next_message(&mut ws).await;
+        if msg.mux_id == 5 {
+            break msg;
+        }
+    };
+    assert_eq!(rejected.kind, MuxFrameKind::ReplyApiError);
+
+    let _ = ws.close(None).await;
+    stop.cancel();
+    server_task.await.unwrap().unwrap();
+    r_ctrl.close().await;
+    r_big.close().await;
+    r_export.close().await;
     connection.close().await;
     registry.close().await;
 }

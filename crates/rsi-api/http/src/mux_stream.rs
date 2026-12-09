@@ -1,4 +1,4 @@
-//! Multiplexed `/api/v2/mux` WebSocket transport over loopback HTTP/1.1 and production TLS.
+//! Multiplexed `/api/v2/mux` (`rsi-mux-v2`) WebSocket transport over loopback HTTP/1.1 and production TLS.
 
 use crate::{
     access::Caller,
@@ -19,16 +19,18 @@ use rsi_api_protocol::{
     MAXIMUM_API_BYTES, MUX_PATH, OperationClass, OperationEffect, OperationSpec, Result,
     RetainedBytes,
     mux::{
-        MUX_COALESCE_BYTES, MUX_COALESCE_WINDOW_MS, MUX_MAX_CLIENT_FRAME_BYTES,
-        MUX_MAX_STREAM_CREDITS, MUX_STREAM_INITIAL_CREDITS, MuxBeginHeader, MuxCallHeader,
-        MuxCreditHeader, MuxFrameKind, MuxPreface, decode_mux_frame, encode_mux_frame,
+        MUX_CHUNK_BYTES, MUX_COALESCE_BYTES, MUX_MAX_CLIENT_FRAME_BYTES, MUX_MAX_STREAM_CREDITS,
+        MUX_STREAM_INITIAL_CREDITS, MuxBeginHeader, MuxCallHeader, MuxClientTextFrame,
+        MuxCreditHeader, MuxFrameKind, MuxPreface, decode_mux_client_text_frame, decode_mux_frame,
+        encode_mux_binary_chunk, encode_mux_text_begin, encode_mux_text_end, encode_mux_text_frame,
+        encode_mux_text_more, split_utf8_chunks,
     },
 };
 use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -204,8 +206,8 @@ struct OutFrame {
 }
 
 impl OutFrame {
-    fn encode(&self) -> Result<Bytes> {
-        let (json, binary): (&[u8], &[u8]) = match &self.payload {
+    fn parts(&self) -> (&[u8], &[u8]) {
+        match &self.payload {
             OutPayload::Empty => (&[], &[]),
             OutPayload::Message(msg) => (
                 msg.json.as_bytes(),
@@ -213,8 +215,7 @@ impl OutFrame {
             ),
             OutPayload::Bytes(bytes) => (bytes.as_bytes(), &[]),
             OutPayload::Static(bytes) => (bytes.as_ref(), &[]),
-        };
-        encode_mux_frame(self.kind, self.mux_id, json, binary).map(Bytes::from)
+        }
     }
 }
 
@@ -236,13 +237,6 @@ struct StreamControl {
     close: CancellationToken,
 }
 
-struct ActiveCounterGuard(Arc<AtomicUsize>);
-impl Drop for ActiveCounterGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 struct MuxSession {
     state: Arc<State>,
     caller: Caller,
@@ -252,7 +246,6 @@ struct MuxSession {
     data_tx: mpsc::Sender<OutFrame>,
     active_calls: Arc<Mutex<HashMap<u32, ActiveCall>>>,
     active_streams: Arc<Mutex<HashMap<u32, StreamControl>>>,
-    active_non_control: Arc<AtomicUsize>,
     stop: CancellationToken,
 }
 
@@ -287,17 +280,14 @@ impl PendingMux {
         let (control_tx, control_rx) = mpsc::channel::<OutFrame>(32);
         let (data_tx, data_rx) = mpsc::channel::<OutFrame>(128);
         let (ping_tx, ping_rx) = mpsc::channel::<Bytes>(8);
-        let active_non_control = Arc::new(AtomicUsize::new(0));
         let writer_stop = session_stop.clone();
         let writer_revoked = caller.revoked.clone();
-        let writer_active = active_non_control.clone();
         let writer = state.execution.spawn(async move {
             writer_loop(
                 sink,
                 control_rx,
                 data_rx,
                 ping_rx,
-                writer_active,
                 writer_stop,
                 writer_revoked,
             )
@@ -313,7 +303,6 @@ impl PendingMux {
             data_tx,
             active_calls: Arc::new(Mutex::new(HashMap::new())),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
-            active_non_control,
             stop: session_stop.clone(),
         });
         let mut pending_inputs: HashMap<u32, PendingInput> = HashMap::new();
@@ -333,10 +322,19 @@ impl PendingMux {
                     let _ = ping_tx.try_send(payload);
                 }
                 Message::Pong(_) => {}
-                Message::Close(_) | Message::Text(_) | Message::Frame(_) => break,
+                Message::Close(_) | Message::Frame(_) => break,
+                Message::Text(text) => {
+                    if session
+                        .handle_text_frame(text.as_str(), &mut pending_inputs)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Message::Binary(raw) => {
                     if session
-                        .handle_frame(&raw, &mut pending_inputs)
+                        .handle_binary_frame(&raw, &mut pending_inputs)
                         .await
                         .is_err()
                     {
@@ -431,8 +429,253 @@ impl MuxSession {
         Ok((invocation, spec, mux_permit))
     }
 
-    #[allow(clippy::too_many_lines)]
-    async fn handle_frame(
+    async fn open_call(
+        self: &Arc<Self>,
+        mux_id: u32,
+        path: &str,
+        body: &[u8],
+        body_is_utf8: bool,
+        pending_inputs: &mut HashMap<u32, PendingInput>,
+    ) -> Result<()> {
+        if self.id_in_use(mux_id, pending_inputs) {
+            return Err(ApiError::Invalid("duplicate mux_id".into()));
+        }
+        let (invocation, spec, mux_permit) = match self.admit_mux_call(path) {
+            Ok(v) => v,
+            Err((class, err)) => {
+                self.send_reply_error(class, mux_id, err).await;
+                return Ok(());
+            }
+        };
+        if body.len() > spec.maximum_request_bytes {
+            self.send_reply_error(
+                Some(spec.class),
+                mux_id,
+                ApiError::Invalid("request exceeds registered bound".into()),
+            )
+            .await;
+            return Ok(());
+        }
+        if !body_is_utf8
+            && spec.encoding == rsi_api_protocol::RequestEncoding::Json
+            && std::str::from_utf8(body).is_err()
+        {
+            self.send_reply_error(
+                Some(spec.class),
+                mux_id,
+                ApiError::Invalid("JSON request must be valid UTF-8".into()),
+            )
+            .await;
+            return Ok(());
+        }
+        let input = match invocation.input_budget().copy(body) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.send_reply_error(Some(spec.class), mux_id, err).await;
+                return Ok(());
+            }
+        };
+        self.spawn_dispatched(mux_id, invocation, &spec, input, mux_permit);
+        Ok(())
+    }
+
+    async fn begin_call(
+        self: &Arc<Self>,
+        mux_id: u32,
+        path: &str,
+        declared: Option<usize>,
+        initial_body: &[u8],
+        pending_inputs: &mut HashMap<u32, PendingInput>,
+    ) -> Result<()> {
+        if self.id_in_use(mux_id, pending_inputs) {
+            return Err(ApiError::Invalid("duplicate mux_id".into()));
+        }
+        let (invocation, spec, mux_permit) = match self.admit_mux_call(path) {
+            Ok(v) => v,
+            Err((class, err)) => {
+                self.send_reply_error(class, mux_id, err).await;
+                return Ok(());
+            }
+        };
+        if declared.is_some_and(|n| n > spec.maximum_request_bytes) {
+            self.send_reply_error(
+                Some(spec.class),
+                mux_id,
+                ApiError::Invalid("declared length exceeds registered bound".into()),
+            )
+            .await;
+            return Ok(());
+        }
+        let mut accumulator = match ByteAccumulator::new(
+            &invocation.input_budget(),
+            declared.unwrap_or(spec.maximum_request_bytes),
+        ) {
+            Ok(acc) => acc,
+            Err(err) => {
+                self.send_reply_error(Some(spec.class), mux_id, err).await;
+                return Ok(());
+            }
+        };
+        if !initial_body.is_empty()
+            && let Err(err) = accumulator.append(initial_body)
+        {
+            self.send_reply_error(Some(spec.class), mux_id, err).await;
+            return Ok(());
+        }
+        pending_inputs.insert(
+            mux_id,
+            PendingInput {
+                invocation,
+                spec,
+                accumulator,
+                declared,
+                mux_permit,
+            },
+        );
+        Ok(())
+    }
+
+    async fn finish_call(
+        self: &Arc<Self>,
+        mux_id: u32,
+        pending_inputs: &mut HashMap<u32, PendingInput>,
+    ) -> Result<()> {
+        let Some(pending) = pending_inputs.remove(&mux_id) else {
+            return Ok(());
+        };
+        let input = match pending.accumulator.finish_compact() {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.send_reply_error(Some(pending.spec.class), mux_id, err)
+                    .await;
+                return Ok(());
+            }
+        };
+        if pending.declared.is_some_and(|d| d != input.len()) {
+            self.send_reply_error(
+                Some(pending.spec.class),
+                mux_id,
+                ApiError::Invalid("incomplete mux request body".into()),
+            )
+            .await;
+            return Ok(());
+        }
+        self.spawn_dispatched(
+            mux_id,
+            pending.invocation,
+            &pending.spec,
+            input,
+            pending.mux_permit,
+        );
+        Ok(())
+    }
+
+    async fn abort_pending(
+        &self,
+        mux_id: u32,
+        pending_inputs: &mut HashMap<u32, PendingInput>,
+    ) -> Result<()> {
+        if pending_inputs.remove(&mux_id).is_some() {
+            let _ = self
+                .control_tx
+                .send(OutFrame {
+                    kind: MuxFrameKind::PendingAborted,
+                    mux_id,
+                    payload: OutPayload::Empty,
+                    admission: None,
+                })
+                .await;
+        } else if let Some(active) = self
+            .active_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&mux_id)
+        {
+            active.cancel.cancel();
+        }
+        Ok(())
+    }
+
+    fn grant_credit(&self, mux_id: u32, json: &[u8]) -> Result<()> {
+        let header: MuxCreditHeader = serde_json::from_slice(json)
+            .map_err(|_| ApiError::Invalid("invalid GrantCredit header".into()))?;
+        if header.credits == 0 {
+            return Err(ApiError::Invalid(
+                "GrantCredit requires positive credits".into(),
+            ));
+        }
+        let stream = self
+            .active_streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&mux_id)
+            .map(|s| (s.available.clone(), s.credits.clone()));
+        if let Some((available, notify)) = stream {
+            let updated =
+                available.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    current
+                        .checked_add(header.credits)
+                        .filter(|&next| next <= MUX_MAX_STREAM_CREDITS)
+                });
+            if updated.is_err() {
+                return Err(ApiError::Invalid("stream credit window overflow".into()));
+            }
+            notify.notify_one();
+        }
+        Ok(())
+    }
+
+    fn close_stream(&self, mux_id: u32) -> Result<()> {
+        if let Some(ctrl) = self
+            .active_streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&mux_id)
+        {
+            ctrl.close.cancel();
+        }
+        Ok(())
+    }
+
+    async fn handle_text_frame(
+        self: &Arc<Self>,
+        text: &str,
+        pending_inputs: &mut HashMap<u32, PendingInput>,
+    ) -> Result<()> {
+        match decode_mux_client_text_frame(text)? {
+            MuxClientTextFrame::OpenCall { mux_id, path, body } => {
+                self.open_call(mux_id, path, body.as_bytes(), true, pending_inputs)
+                    .await
+            }
+            MuxClientTextFrame::BeginCall {
+                mux_id,
+                content_length,
+                path,
+                body,
+            } => {
+                self.begin_call(
+                    mux_id,
+                    path,
+                    content_length.map(|n| n as usize),
+                    body.as_bytes(),
+                    pending_inputs,
+                )
+                .await
+            }
+            MuxClientTextFrame::CallFinish { mux_id } => {
+                self.finish_call(mux_id, pending_inputs).await
+            }
+            MuxClientTextFrame::AbortPending { mux_id } => {
+                self.abort_pending(mux_id, pending_inputs).await
+            }
+            MuxClientTextFrame::GrantCredit { mux_id, json } => {
+                self.grant_credit(mux_id, json.as_bytes())
+            }
+            MuxClientTextFrame::CloseStream { mux_id } => self.close_stream(mux_id),
+        }
+    }
+
+    async fn handle_binary_frame(
         self: &Arc<Self>,
         raw: &[u8],
         pending_inputs: &mut HashMap<u32, PendingInput>,
@@ -440,9 +683,6 @@ impl MuxSession {
         let frame = decode_mux_frame(raw)?;
         match frame.kind {
             MuxFrameKind::OpenCall => {
-                if self.id_in_use(frame.mux_id, pending_inputs) {
-                    return Err(ApiError::Invalid("duplicate mux_id".into()));
-                }
                 let Ok(header) = serde_json::from_slice::<MuxCallHeader>(frame.json) else {
                     self.send_reply_error(
                         None,
@@ -452,48 +692,16 @@ impl MuxSession {
                     .await;
                     return Ok(());
                 };
-                let (invocation, spec, mux_permit) = match self.admit_mux_call(&header.path) {
-                    Ok(v) => v,
-                    Err((class, err)) => {
-                        self.send_reply_error(class, frame.mux_id, err).await;
-                        return Ok(());
-                    }
-                };
-                if frame.binary.len() > spec.maximum_request_bytes {
-                    self.send_reply_error(
-                        Some(spec.class),
-                        frame.mux_id,
-                        ApiError::Invalid("request exceeds registered bound".into()),
-                    )
-                    .await;
-                    return Ok(());
-                }
-                if spec.encoding == rsi_api_protocol::RequestEncoding::Json
-                    && std::str::from_utf8(frame.binary).is_err()
-                {
-                    self.send_reply_error(
-                        Some(spec.class),
-                        frame.mux_id,
-                        ApiError::Invalid("JSON request must be valid UTF-8".into()),
-                    )
-                    .await;
-                    return Ok(());
-                }
-                let input = match invocation.input_budget().copy(frame.binary) {
-                    Ok(bytes) => bytes,
-                    Err(err) => {
-                        self.send_reply_error(Some(spec.class), frame.mux_id, err)
-                            .await;
-                        return Ok(());
-                    }
-                };
-                self.spawn_dispatched(frame.mux_id, invocation, &spec, input, mux_permit);
-                Ok(())
+                self.open_call(
+                    frame.mux_id,
+                    &header.path,
+                    frame.binary,
+                    false,
+                    pending_inputs,
+                )
+                .await
             }
             MuxFrameKind::BeginCall => {
-                if self.id_in_use(frame.mux_id, pending_inputs) {
-                    return Err(ApiError::Invalid("duplicate mux_id".into()));
-                }
                 let Ok(header) = serde_json::from_slice::<MuxBeginHeader>(frame.json) else {
                     self.send_reply_error(
                         None,
@@ -503,52 +711,14 @@ impl MuxSession {
                     .await;
                     return Ok(());
                 };
-                let (invocation, spec, mux_permit) = match self.admit_mux_call(&header.path) {
-                    Ok(v) => v,
-                    Err((class, err)) => {
-                        self.send_reply_error(class, frame.mux_id, err).await;
-                        return Ok(());
-                    }
-                };
-                let declared = header.content_length.map(|n| n as usize);
-                if declared.is_some_and(|n| n > spec.maximum_request_bytes) {
-                    self.send_reply_error(
-                        Some(spec.class),
-                        frame.mux_id,
-                        ApiError::Invalid("declared length exceeds registered bound".into()),
-                    )
-                    .await;
-                    return Ok(());
-                }
-                let mut accumulator = match ByteAccumulator::new(
-                    &invocation.input_budget(),
-                    declared.unwrap_or(spec.maximum_request_bytes),
-                ) {
-                    Ok(acc) => acc,
-                    Err(err) => {
-                        self.send_reply_error(Some(spec.class), frame.mux_id, err)
-                            .await;
-                        return Ok(());
-                    }
-                };
-                if !frame.binary.is_empty()
-                    && let Err(err) = accumulator.append(frame.binary)
-                {
-                    self.send_reply_error(Some(spec.class), frame.mux_id, err)
-                        .await;
-                    return Ok(());
-                }
-                pending_inputs.insert(
+                self.begin_call(
                     frame.mux_id,
-                    PendingInput {
-                        invocation,
-                        spec,
-                        accumulator,
-                        declared,
-                        mux_permit,
-                    },
-                );
-                Ok(())
+                    &header.path,
+                    header.content_length.map(|n| n as usize),
+                    frame.binary,
+                    pending_inputs,
+                )
+                .await
             }
             MuxFrameKind::CallData => {
                 if !frame.json.is_empty() {
@@ -568,95 +738,18 @@ impl MuxSession {
                 if !frame.json.is_empty() || !frame.binary.is_empty() {
                     return Err(ApiError::Invalid("CallFinish carries no payload".into()));
                 }
-                let Some(pending) = pending_inputs.remove(&frame.mux_id) else {
-                    return Ok(());
-                };
-                let input = match pending.accumulator.finish_compact() {
-                    Ok(bytes) => bytes,
-                    Err(err) => {
-                        self.send_reply_error(Some(pending.spec.class), frame.mux_id, err)
-                            .await;
-                        return Ok(());
-                    }
-                };
-                if pending.declared.is_some_and(|d| d != input.len()) {
-                    self.send_reply_error(
-                        Some(pending.spec.class),
-                        frame.mux_id,
-                        ApiError::Invalid("incomplete mux request body".into()),
-                    )
-                    .await;
-                    return Ok(());
-                }
-                self.spawn_dispatched(
-                    frame.mux_id,
-                    pending.invocation,
-                    &pending.spec,
-                    input,
-                    pending.mux_permit,
-                );
-                Ok(())
+                self.finish_call(frame.mux_id, pending_inputs).await
             }
-            MuxFrameKind::AbortPending => {
-                if pending_inputs.remove(&frame.mux_id).is_some() {
-                    let _ = self
-                        .control_tx
-                        .send(OutFrame {
-                            kind: MuxFrameKind::PendingAborted,
-                            mux_id: frame.mux_id,
-                            payload: OutPayload::Empty,
-                            admission: None,
-                        })
-                        .await;
-                } else if let Some(active) = self
-                    .active_calls
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&frame.mux_id)
-                {
-                    active.cancel.cancel();
-                }
-                Ok(())
-            }
+            MuxFrameKind::AbortPending => self.abort_pending(frame.mux_id, pending_inputs).await,
             MuxFrameKind::GrantCredit => {
-                let header: MuxCreditHeader = serde_json::from_slice(frame.json)
-                    .map_err(|_| ApiError::Invalid("invalid GrantCredit header".into()))?;
-                if header.credits == 0 || !frame.binary.is_empty() {
+                if !frame.binary.is_empty() {
                     return Err(ApiError::Invalid(
-                        "GrantCredit requires positive credits".into(),
+                        "GrantCredit carries no binary bytes".into(),
                     ));
                 }
-                let stream = self
-                    .active_streams
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&frame.mux_id)
-                    .map(|s| (s.available.clone(), s.credits.clone()));
-                if let Some((available, notify)) = stream {
-                    let updated =
-                        available.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                            current
-                                .checked_add(header.credits)
-                                .filter(|&next| next <= MUX_MAX_STREAM_CREDITS)
-                        });
-                    if updated.is_err() {
-                        return Err(ApiError::Invalid("stream credit window overflow".into()));
-                    }
-                    notify.notify_one();
-                }
-                Ok(())
+                self.grant_credit(frame.mux_id, frame.json)
             }
-            MuxFrameKind::CloseStream => {
-                if let Some(ctrl) = self
-                    .active_streams
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&frame.mux_id)
-                {
-                    ctrl.close.cancel();
-                }
-                Ok(())
-            }
+            MuxFrameKind::CloseStream => self.close_stream(frame.mux_id),
             _ => Err(ApiError::Invalid("server frame sent by client".into())),
         }
     }
@@ -684,15 +777,9 @@ impl MuxSession {
         let mutation = spec.effect == OperationEffect::Mutation;
         let op_class = spec.class;
         let is_control = op_class == OperationClass::Control;
-        let non_control_guard = if is_control {
-            None
-        } else {
-            self.active_non_control.fetch_add(1, Ordering::AcqRel);
-            Some(ActiveCounterGuard(self.active_non_control.clone()))
-        };
         drop(self.state.execution.spawn(async move {
-            let _non_control = non_control_guard;
             let admission = invocation.retain_admission();
+            let retiring = invocation.retiring();
             let tx = if is_control {
                 session.control_tx.clone()
             } else {
@@ -789,6 +876,22 @@ impl MuxSession {
                                         return;
                                     }
                                     () = session.stop.cancelled() => {
+                                        cleanup_stream(&session, mux_id, mux_permit);
+                                        return;
+                                    }
+                                    () = retiring.cancelled() => {
+                                        let _ = tx.send(OutFrame {
+                                            kind: MuxFrameKind::StreamApiError,
+                                            mux_id,
+                                            payload: OutPayload::Static(crate::error::json(&ApiError::ShuttingDown)),
+                                            admission: Some(admission.clone()),
+                                        }).await;
+                                        let _ = tx.send(OutFrame {
+                                            kind: MuxFrameKind::StreamEnd,
+                                            mux_id,
+                                            payload: OutPayload::Empty,
+                                            admission: Some(admission),
+                                        }).await;
                                         cleanup_stream(&session, mux_id, mux_permit);
                                         return;
                                     }
@@ -911,20 +1014,156 @@ fn cleanup_stream(session: &MuxSession, mux_id: u32, mux_permit: OwnedSemaphoreP
     drop(mux_permit);
 }
 
-async fn feed_frame(
+async fn feed_small_text_frame(
     sink: &mut futures_util::stream::SplitSink<Socket, Message>,
     frame: OutFrame,
     retained: &mut Vec<ApiAdmission>,
 ) -> Result<usize> {
-    let bytes = frame.encode()?;
-    let len = bytes.len();
+    let (json, binary) = frame.parts();
+    debug_assert!(json.len() <= MUX_CHUNK_BYTES && binary.is_empty());
+    let json_str = std::str::from_utf8(json)
+        .map_err(|_| ApiError::Invalid("mux JSON slice must be valid UTF-8".into()))?;
+    let text = encode_mux_text_frame(frame.kind, frame.mux_id, json_str, 0)?;
+    let len = text.len();
     if let Some(admission) = frame.admission {
         retained.push(admission);
     }
-    sink.feed(Message::Binary(bytes))
+    sink.feed(Message::Text(text.into()))
         .await
         .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
     Ok(len)
+}
+
+async fn drain_priority_control(
+    sink: &mut futures_util::stream::SplitSink<Socket, Message>,
+    control_rx: &mut mpsc::Receiver<OutFrame>,
+    ping_rx: &mut mpsc::Receiver<Bytes>,
+    retained: &mut Vec<ApiAdmission>,
+) -> Result<()> {
+    let mut fed = false;
+    while let Ok(pong) = ping_rx.try_recv() {
+        sink.feed(Message::Pong(pong))
+            .await
+            .map_err(|_| ApiError::Invalid("mux pong write failed".into()))?;
+        fed = true;
+    }
+    while let Ok(ctrl) = control_rx.try_recv() {
+        feed_control_frame(sink, ctrl, retained).await?;
+        fed = true;
+    }
+    if fed {
+        sink.flush()
+            .await
+            .map_err(|_| ApiError::Invalid("mux control flush failed".into()))?;
+    }
+    Ok(())
+}
+
+async fn feed_control_frame(
+    sink: &mut futures_util::stream::SplitSink<Socket, Message>,
+    frame: OutFrame,
+    retained: &mut Vec<ApiAdmission>,
+) -> Result<()> {
+    let (json, binary) = frame.parts();
+    let json_str = std::str::from_utf8(json)
+        .map_err(|_| ApiError::Invalid("mux control JSON must be valid UTF-8".into()))?;
+    let bin_len =
+        u32::try_from(binary.len()).map_err(|_| ApiError::Invalid("mux binary exceeds u32".into()))?;
+    if json_str.len() <= MUX_CHUNK_BYTES {
+        let text = encode_mux_text_frame(frame.kind, frame.mux_id, json_str, bin_len)?;
+        sink.feed(Message::Text(text.into()))
+            .await
+            .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
+    } else {
+        let chunks = split_utf8_chunks(json_str, MUX_CHUNK_BYTES);
+        let last = chunks.len() - 1;
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            let text = if idx == 0 {
+                encode_mux_text_begin(frame.kind, frame.mux_id, bin_len, chunk)?
+            } else if idx == last {
+                encode_mux_text_end(frame.mux_id, chunk)?
+            } else {
+                encode_mux_text_more(frame.mux_id, chunk)?
+            };
+            sink.feed(Message::Text(text.into()))
+                .await
+                .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
+        }
+    }
+    for chunk in binary.chunks(MUX_CHUNK_BYTES) {
+        let raw = encode_mux_binary_chunk(frame.mux_id, chunk)?;
+        sink.feed(Message::Binary(raw.into()))
+            .await
+            .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
+    }
+    if let Some(admission) = frame.admission {
+        retained.push(admission);
+    }
+    Ok(())
+}
+
+async fn send_chunked_data_frame(
+    sink: &mut futures_util::stream::SplitSink<Socket, Message>,
+    frame: OutFrame,
+    control_rx: &mut mpsc::Receiver<OutFrame>,
+    ping_rx: &mut mpsc::Receiver<Bytes>,
+    retained: &mut Vec<ApiAdmission>,
+) -> Result<()> {
+    let (json, binary) = frame.parts();
+    let json_str = std::str::from_utf8(json)
+        .map_err(|_| ApiError::Invalid("mux JSON must be valid UTF-8".into()))?;
+    let bin_len =
+        u32::try_from(binary.len()).map_err(|_| ApiError::Invalid("mux binary exceeds u32".into()))?;
+    if json_str.len() <= MUX_CHUNK_BYTES {
+        let text = encode_mux_text_frame(frame.kind, frame.mux_id, json_str, bin_len)?;
+        sink.feed(Message::Text(text.into()))
+            .await
+            .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
+        sink.flush()
+            .await
+            .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
+    } else {
+        let chunks = split_utf8_chunks(json_str, MUX_CHUNK_BYTES);
+        let last = chunks.len() - 1;
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            if idx > 0 {
+                drain_priority_control(sink, control_rx, ping_rx, retained).await?;
+            }
+            let text = if idx == 0 {
+                encode_mux_text_begin(frame.kind, frame.mux_id, bin_len, chunk)?
+            } else if idx == last {
+                encode_mux_text_end(frame.mux_id, chunk)?
+            } else {
+                encode_mux_text_more(frame.mux_id, chunk)?
+            };
+            sink.feed(Message::Text(text.into()))
+                .await
+                .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
+            sink.flush()
+                .await
+                .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
+        }
+    }
+    for chunk in binary.chunks(MUX_CHUNK_BYTES) {
+        drain_priority_control(sink, control_rx, ping_rx, retained).await?;
+        let raw = encode_mux_binary_chunk(frame.mux_id, chunk)?;
+        sink.feed(Message::Binary(raw.into()))
+            .await
+            .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
+        sink.flush()
+            .await
+            .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
+    }
+    if let Some(admission) = frame.admission {
+        retained.push(admission);
+    }
+    retained.clear();
+    Ok(())
+}
+
+fn is_small_text_only(frame: &OutFrame) -> bool {
+    let (json, binary) = frame.parts();
+    json.len() <= MUX_CHUNK_BYTES && binary.is_empty()
 }
 
 struct StopOnDrop(CancellationToken);
@@ -939,24 +1178,19 @@ async fn writer_loop(
     mut control_rx: mpsc::Receiver<OutFrame>,
     mut data_rx: mpsc::Receiver<OutFrame>,
     mut ping_rx: mpsc::Receiver<Bytes>,
-    active_non_control: Arc<AtomicUsize>,
     stop: CancellationToken,
     revoked: CancellationToken,
 ) {
     let _stop_on_exit = StopOnDrop(stop.clone());
     let mut retained = Vec::new();
     loop {
-        while let Ok(ctrl) = control_rx.try_recv() {
-            if feed_frame(&mut sink, ctrl, &mut retained).await.is_err() {
-                return;
-            }
+        if drain_priority_control(&mut sink, &mut control_rx, &mut ping_rx, &mut retained)
+            .await
+            .is_err()
+        {
+            return;
         }
-        if !retained.is_empty() {
-            if sink.flush().await.is_err() {
-                return;
-            }
-            retained.clear();
-        }
+        retained.clear();
         tokio::select! {
             biased;
             () = stop.cancelled() => break,
@@ -967,11 +1201,11 @@ async fn writer_loop(
                 }
             }
             Some(ctrl) = control_rx.recv() => {
-                if feed_frame(&mut sink, ctrl, &mut retained).await.is_err() {
+                if feed_control_frame(&mut sink, ctrl, &mut retained).await.is_err() {
                     return;
                 }
                 while let Ok(more) = control_rx.try_recv() {
-                    if feed_frame(&mut sink, more, &mut retained).await.is_err() {
+                    if feed_control_frame(&mut sink, more, &mut retained).await.is_err() {
                         return;
                     }
                 }
@@ -981,45 +1215,50 @@ async fn writer_loop(
                 retained.clear();
             }
             Some(first) = data_rx.recv() => {
-                let Ok(mut batch_bytes) = feed_frame(&mut sink, first, &mut retained).await else {
+                if !is_small_text_only(&first) {
+                    if send_chunked_data_frame(
+                        &mut sink,
+                        first,
+                        &mut control_rx,
+                        &mut ping_rx,
+                        &mut retained,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                let Ok(mut batch_bytes) = feed_small_text_frame(&mut sink, first, &mut retained).await else {
                     return;
                 };
+                // Coalesce only immediately ready small frames up to 64 KiB; flush immediately with 0ms sleep.
                 while batch_bytes < MUX_COALESCE_BYTES && control_rx.is_empty() {
                     let Ok(next) = data_rx.try_recv() else { break };
-                    let Ok(len) = feed_frame(&mut sink, next, &mut retained).await else {
+                    if !is_small_text_only(&next) {
+                        if sink.flush().await.is_err() {
+                            return;
+                        }
+                        retained.clear();
+                        if send_chunked_data_frame(
+                            &mut sink,
+                            next,
+                            &mut control_rx,
+                            &mut ping_rx,
+                            &mut retained,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return;
+                        }
+                        break;
+                    }
+                    let Ok(len) = feed_small_text_frame(&mut sink, next, &mut retained).await else {
                         return;
                     };
                     batch_bytes = batch_bytes.saturating_add(len);
-                }
-                if batch_bytes < MUX_COALESCE_BYTES
-                    && control_rx.is_empty()
-                    && active_non_control.load(Ordering::Relaxed) > 1
-                {
-                    let sleep = tokio::time::sleep(Duration::from_millis(MUX_COALESCE_WINDOW_MS));
-                    tokio::pin!(sleep);
-                    while batch_bytes < MUX_COALESCE_BYTES {
-                        tokio::select! {
-                            biased;
-                            () = stop.cancelled() => return,
-                            () = revoked.cancelled() => return,
-                            Some(ctrl) = control_rx.recv() => {
-                                if feed_frame(&mut sink, ctrl, &mut retained).await.is_err() {
-                                    return;
-                                }
-                                break;
-                            }
-                            Some(next) = data_rx.recv() => {
-                                let Ok(len) = feed_frame(&mut sink, next, &mut retained).await else {
-                                    return;
-                                };
-                                batch_bytes = batch_bytes.saturating_add(len);
-                                if data_rx.is_empty() {
-                                    break;
-                                }
-                            }
-                            () = &mut sleep => break,
-                        }
-                    }
                 }
                 if sink.flush().await.is_err() {
                     return;

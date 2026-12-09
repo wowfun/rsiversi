@@ -49,13 +49,15 @@ workbench and its drafts open and lets the user retry.
 
 Inside `/` (and the authenticated `/document/` alias), the workbench connects directly to
 [Serve](../../serve/README.md) over native `/api/v2/*` HTTP operations and
-multiplexed binary WebSocket frames (`/api/v2/mux`). HTTP calls refresh
+multiplexed `rsi-mux-v2` WebSocket frames (`/api/v2/mux`). HTTP calls refresh
 `x-rsi-host-epoch` and retry once only on pre-admission `409 epoch_stale`,
-surfacing `500 outcome_unknown` without replaying mutations. Binary `/api/v2/mux`
-subscriptions execute synchronous handlers inline and defer `GrantCredit`
-replenishment until their asynchronous sinks finish each four-item batch.
-Receiving a terminal frame stops credit grants while previously received
-items finish in order.
+surfacing `500 outcome_unknown` without replaying mutations. `/api/v2/mux`
+carries JSON envelopes as WebSocket Text frames (zero browser
+`TextEncoder`/`TextDecoder` overhead) and raw binary attachments as bounded
+`<= 64 KiB` Binary chunks; subscriptions execute synchronous handlers inline and
+defer `GrantCredit` replenishment until their asynchronous sinks finish each
+32-item or 256 KiB batch. Receiving a terminal frame stops credit grants while
+previously received items finish in order.
 
 The HTTP transport supplies serialized JSON directly to Fetch. For a caller
 that supplies encoded bytes, it snapshots the selected byte range once so a

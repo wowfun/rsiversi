@@ -150,8 +150,9 @@ impl ApiResponseCapacity {
     }
 }
 
-/// Finite response storage. Reads admit exact payload storage after measuring;
-/// mutations and incoming responses can carry an already acquired maximum.
+/// Finite response storage. Reads admit exact payload storage in a single
+/// encoding pass via `ByteAccumulator`; mutations and incoming responses can
+/// carry an already acquired maximum.
 #[derive(Debug)]
 pub enum FiniteResponseCapacity {
     /// Ownership acquired before work or reception starts.
@@ -191,7 +192,7 @@ impl FiniteResponseCapacity {
             }
         }
     }
-    /// Measures JSON before reserving and allocating its exact response storage.
+    /// Encodes JSON in a single pass under bounded byte admission.
     pub fn encode<T: serde::Serialize + ?Sized>(self, value: &T) -> Result<RetainedBytes> {
         match self {
             Self::Reserved(reservation) => reservation.encode(value),

@@ -75,7 +75,7 @@ test("MuxClient.seedIdentity skips connection/describe and connection/caller on 
     await mux.connect();
 
     assert.deepEqual(fetchCalls, [], "seeded connect must make zero pre-mux discovery POSTs");
-    assert.deepEqual(wsSubprotocols, [["rsi-mux-v1.dev_seeded_1.epoch_seeded_1"]]);
+    assert.deepEqual(wsSubprotocols, [["rsi-mux-v2.dev_seeded_1.epoch_seeded_1"]]);
 
     // Simulate disconnect + explicit reconnect: seeded identity is consumed once, so reconnect renegotiates.
     mux.close();
@@ -83,7 +83,7 @@ test("MuxClient.seedIdentity skips connection/describe and connection/caller on 
     assert.equal(fetchCalls.length, 2, "reconnect after close must renegotiate host_epoch and caller");
     assert.match(fetchCalls[0], /connection\/describe/);
     assert.match(fetchCalls[1], /connection\/caller/);
-    assert.deepEqual(wsSubprotocols[1], ["rsi-mux-v1.dev_renegotiated.epoch_rotated_2"]);
+    assert.deepEqual(wsSubprotocols[1], ["rsi-mux-v2.dev_renegotiated.epoch_rotated_2"]);
   } finally {
     mux.close();
     globalThis.fetch = originalFetch;

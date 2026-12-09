@@ -155,8 +155,9 @@ export function mountWorkspaceFiles(
         reply = await file;
       }
       if (request.signal.aborted) return;
-      const { jsonBytes, binaryBytes } = reply;
-      const mime: string = JSON.parse(new TextDecoder().decode(jsonBytes));
+      const { jsonText, jsonBytes, binaryBytes } = reply;
+      const mime: string =
+        jsonText !== undefined ? JSON.parse(jsonText) : JSON.parse(new TextDecoder().decode(jsonBytes));
       const frame = doc.createElement("iframe");
       frame.title = name;
       frame.setAttribute("sandbox", "allow-scripts");

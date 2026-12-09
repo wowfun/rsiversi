@@ -47,11 +47,16 @@ store or domain implementation.
 
 The browser stream DTOs define the bounded WebSocket preface and response head.
 `mux` additionally defines the closed `/api/v2/mux` subprotocol preface
-(`rsi-mux-v1.{device}.{epoch}`), the 13-byte binary frame header
-(`[1B kind][4B mux_id][4B json_len][4B bin_len][json][bin]`), pre-dispatch
-`AbortPending`, `CloseStream`, and pull-credit frames, preserving exact raw UTF-8
-JSON bytes without intermediate re-encoding. `StreamingUploadContract` defines the
-domain-neutral chunked upload seam consumed by `POST /api/v2/media/publish-file`.
+(`rsi-mux-v2.{device}.{epoch}`), WebSocket Text framing for UTF-8 JSON
+envelopes (`<2-hex-kind>:<mux_id>[:...]\n<payload>`), bounded `<= 64 KiB`
+multi-chunk large Text (`TextBegin` `0x90`, `TextMore` `0x91`, `TextEnd` `0x92`)
+and raw binary attachment (`BinaryChunk` `0x8a`) delivery, the 13-byte binary
+client frame header (`[1B kind][4B mux_id][4B json_len][4B bin_len][json][bin]`)
+for raw binary request payloads, pre-dispatch `AbortPending`, `CloseStream`, and
+pull-credit frames (`64`-item initial window, `128`-item ceiling), preserving
+exact raw UTF-8 JSON bytes without intermediate re-encoding. `StreamingUploadContract`
+defines the domain-neutral chunked upload seam consumed by
+`POST /api/v2/media/publish-file`.
 Transport admission, authentication and pull-credit semantics belong to the
 [HTTP adapter](../http/README.md); the protocol library supplies only their
 closed representation and canonical identity decoding.
@@ -60,10 +65,11 @@ unauthorized; they do not disclose a different authentication outcome.
 
 A byte budget rejects excess retention before copying or encoding. A reservation
 may be transferred to immutable bytes, which retain that charge through clones
-and slices until the last owner drops. Encoding measures the same serde value
-before reserving and enforces the admitted bound again during serialization.
-Pure JSON measurement stops at its supplied maximum without allocating an encoded
-payload, so domain validators can enforce their own smaller limits before copying.
+and slices until the last owner drops. Encoding writes a serde value in a single
+pass under incremental `ByteAccumulator` admission, enforcing the admitted bound
+without a dry-run counting pass. Pure JSON measurement stops at its supplied
+maximum without allocating an encoded payload, so domain validators can enforce
+their own smaller limits before copying.
 A buffer from an owner cannot release its charge while a slice still references
 that allocation. Separate budgets express input, output and transport scratch
 ownership; a single buffer is charged only to its owning budget.
