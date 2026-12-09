@@ -124,7 +124,40 @@ const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_ATTRIBUTE_TAG_INFO: u32 = 9;
+pub(super) const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
 const BUFFER_SIZE: u32 = 65536;
+
+pub(super) fn check_persistent_acls_flags(flags: u32) -> io::Result<()> {
+    if flags & FILE_PERSISTENT_ACLS == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "volume with persistent ACLs required",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn require_persistent_acls(file: &File) -> io::Result<()> {
+    let mut flags = 0_u32;
+    // SAFETY: The live file handle and writable flags output remain valid during
+    // this synchronous call; unused optional outputs are null.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    check_persistent_acls_flags(flags)
+}
 
 fn nt_result(status: i32) -> io::Result<()> {
     if status >= 0 {
@@ -136,7 +169,7 @@ fn nt_result(status: i32) -> io::Result<()> {
     ))
 }
 
-pub(super) fn root(drive: u16) -> io::Result<File> {
+pub(super) fn root(drive: u16, require_acls: bool) -> io::Result<File> {
     let short = [drive, 58, 92, 0];
     // SAFETY: short is a live NUL-terminated UTF-16 drive root for the whole call.
     if unsafe { GetDriveTypeW(short.as_ptr()) } != 3 {
@@ -168,8 +201,8 @@ pub(super) fn root(drive: u16) -> io::Result<File> {
     if !long_name_matches(&file, |actual| actual == [92])? {
         return Err(names::invalid("drive root is a directory alias"));
     }
-    let mut filesystem = [0_u16; 64];
-    // SAFETY: The live file handle and writable filesystem buffer remain valid during
+    let mut flags = 0_u32;
+    // SAFETY: The live file handle and writable flags output remain valid during
     // this synchronous call; unused optional outputs are null.
     let ok = unsafe {
         GetVolumeInformationByHandleW(
@@ -178,19 +211,16 @@ pub(super) fn root(drive: u16) -> io::Result<File> {
             0,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
+            &raw mut flags,
             std::ptr::null_mut(),
-            filesystem.as_mut_ptr(),
-            64,
+            0,
         )
     };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    if filesystem[..5] != [78, 84, 70, 83, 0] {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "local NTFS required",
-        ));
+    if require_acls {
+        check_persistent_acls_flags(flags)?;
     }
     Ok(file)
 }
@@ -293,6 +323,7 @@ pub(super) fn writable_relative(parent: &File, name: &[u16], directory: bool) ->
 }
 
 pub(super) fn private_file(parent: &File, name: &[u16], create: bool) -> io::Result<File> {
+    require_persistent_acls(parent)?;
     let private = security::PrivateDescriptor::new(false)?;
     let (file, _) = acquire_with_access(
         parent,
@@ -523,6 +554,7 @@ pub(super) fn privatize_file(parent: &File, name: &[u16]) -> io::Result<File> {
 }
 
 fn privatize(parent: &File, name: &[u16], directory: bool) -> io::Result<File> {
+    require_persistent_acls(parent)?;
     let private = security::PrivateDescriptor::new(directory)?;
     let (readonly, _) = acquire_with_access(
         parent,
@@ -557,6 +589,7 @@ fn privatize(parent: &File, name: &[u16], directory: bool) -> io::Result<File> {
 }
 
 pub(super) fn pin_namespace(directory: &File) -> io::Result<File> {
+    require_persistent_acls(directory)?;
     let (file, _) = acquire_with_access(directory, &[], true, None, 0x0012_019f, FILE_OPEN, 3)?;
     check_opened(&file, &[], true)?;
     security::PrivateDescriptor::new(true)?.verify(&file)?;
@@ -567,6 +600,7 @@ pub(super) fn pin_namespace(directory: &File) -> io::Result<File> {
 }
 
 pub(super) fn verify_private_directory(directory: &File) -> io::Result<()> {
+    require_persistent_acls(directory)?;
     let (file, _) = acquire_with_access(
         directory,
         &[],
@@ -584,6 +618,7 @@ pub(super) fn verify_private_directory(directory: &File) -> io::Result<()> {
 }
 
 pub(super) fn verify_private(file: &File) -> io::Result<()> {
+    require_persistent_acls(file)?;
     security::PrivateDescriptor::new(false)?.verify(file)
 }
 
@@ -638,6 +673,7 @@ pub(super) fn create_directory(
     name: &[u16],
 ) -> Result<File, crate::DirectoryCreationError> {
     use crate::DirectoryCreationError::{Created, NotCreated};
+    require_persistent_acls(parent).map_err(NotCreated)?;
     let private = security::PrivateDescriptor::new(true).map_err(NotCreated)?;
     let (file, receipt) = acquire(parent, name, true, Some(&private)).map_err(NotCreated)?;
     if receipt != 2 {

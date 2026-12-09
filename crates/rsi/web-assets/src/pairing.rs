@@ -335,7 +335,13 @@ fn build_receipt(
     config
         .validate()
         .map_err(|e| AssetError::Invalid(e.to_string()))?;
-    let files = super::load(config, None, &rsi_api_protocol::ByteBudget::default(), None)?;
+    let files = super::load(
+        config,
+        None,
+        &rsi_api_protocol::ByteBudget::default(),
+        None,
+        None,
+    )?;
     if bootstrap_files
         .iter()
         .any(|name| !files.files.contains_key(&format!("/{name}")))

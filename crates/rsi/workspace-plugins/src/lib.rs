@@ -160,6 +160,7 @@ pub fn settings_spec() -> SettingsSpec {
 pub struct WorkspacePlugins {
     settings_scope: Arc<dyn SettingsScope>,
     workspace_locks: Mutex<BTreeMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>,
+    verified_cache: fs_ops::VerifiedClosureCache,
 }
 
 impl WorkspacePlugins {
@@ -169,7 +170,14 @@ impl WorkspacePlugins {
         Self {
             settings_scope,
             workspace_locks: Mutex::new(BTreeMap::new()),
+            verified_cache: fs_ops::VerifiedClosureCache::default(),
         }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn verified_cache_stats(&self) -> (u64, u64, usize) {
+        self.verified_cache.stats()
     }
 
     fn workspace_graduation_lock(&self, workspace_id: &WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
@@ -282,7 +290,12 @@ impl WorkspacePlugins {
                 });
                 continue;
             }
-            match fs_ops::read_single_plugin_from_handle(&plugins_dir, &name, &mut scan_budget) {
+            match fs_ops::read_single_plugin_from_handle(
+                &plugins_dir,
+                &name,
+                &mut scan_budget,
+                Some(&self.verified_cache),
+            ) {
                 Ok(verified) => {
                     let key = approval_key(workspace_id, &name);
                     let approval_state = match settings.approvals.get(&key) {
@@ -362,8 +375,12 @@ impl WorkspacePlugins {
         };
         let _ = fs_ops::recover_interrupted_backups(&plugins_dir);
         let mut budget = MAXIMUM_SCAN_TOTAL_BYTES;
-        let verified =
-            fs_ops::read_single_plugin_from_handle(&plugins_dir, plugin_id, &mut budget)?;
+        let verified = fs_ops::read_single_plugin_from_handle(
+            &plugins_dir,
+            plugin_id,
+            &mut budget,
+            Some(&self.verified_cache),
+        )?;
         let key = approval_key(workspace_id, plugin_id);
         match settings.approvals.get(&key) {
             Some(approved) if !approved.enabled => Err(WorkspacePluginDomainError {
@@ -419,6 +436,7 @@ impl WorkspacePlugins {
         let enabled = req.enabled;
 
         let entry = if enabled {
+            let cache = self.verified_cache.clone();
             let verified = tokio::task::spawn_blocking(move || {
                 let Some(plugins_dir) = fs_ops::open_existing_plugins_dir(&root_buf)? else {
                     return Err(WorkspacePluginDomainError {
@@ -429,7 +447,7 @@ impl WorkspacePlugins {
                 };
                 let _ = fs_ops::recover_interrupted_backups(&plugins_dir);
                 let mut budget = MAXIMUM_SCAN_TOTAL_BYTES;
-                fs_ops::read_single_plugin_from_handle(&plugins_dir, &pid, &mut budget)
+                fs_ops::read_single_plugin_from_handle(&plugins_dir, &pid, &mut budget, Some(&cache))
             })
             .await
             .map_err(|e| WorkspacePluginDomainError {
@@ -496,8 +514,15 @@ impl WorkspacePlugins {
         let root_buf = workspace_root.to_path_buf();
         let pid = plugin_id.to_owned();
         let slot = surface.slot;
+        let cache = self.verified_cache.clone();
         let (content_sha256, capabilities) = tokio::task::spawn_blocking(move || {
-            fs_ops::stage_and_publish_graduated_plugin(&root_buf, &pid, &surface, overwrite)
+            fs_ops::stage_and_publish_graduated_plugin(
+                &root_buf,
+                &pid,
+                &surface,
+                overwrite,
+                Some(&cache),
+            )
         })
         .await
         .map_err(|e| WorkspacePluginDomainError {

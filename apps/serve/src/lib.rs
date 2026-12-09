@@ -205,6 +205,7 @@ impl PluginFactory for ServeFactory {
                     &paths,
                     Some(&assets_dir),
                     None,
+                    Some(assets_control.shared_pool()),
                     false,
                     lifetime.child_token(),
                 )

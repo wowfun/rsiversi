@@ -13,6 +13,19 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+/// Portable opened-handle regular-file metadata identity for generation-scoped read caches.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileStamp {
+    /// Exact regular-file byte length.
+    pub len: u64,
+    /// Platform-native last-modified timestamp tuple (`(secs, nanos)` on Unix, `(100ns, 0)` on Windows).
+    pub modified: (i64, i64),
+    /// Platform-native metadata/status change timestamp tuple (`(secs, nanos)` on Unix, `(100ns, 0)` on Windows).
+    pub changed: (i64, i64),
+    /// Platform-native volume/device + inode/`FileID` bytes.
+    pub file_id: [u8; 24],
+}
+
 /// Closed entry classification; special native objects remain `Other`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryKind {

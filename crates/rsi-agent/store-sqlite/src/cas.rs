@@ -518,7 +518,156 @@ pub(super) fn io_error(error: std::io::Error) -> StoreError {
     StoreError::Io(format!("filesystem: {message}"))
 }
 
+const MAXIMUM_VERIFIED_CAS_ENTRIES: usize = 128;
+const MAXIMUM_VERIFIED_CAS_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct VerifiedCasCacheState {
+    entries: VecDeque<(String, rsi_files_native_fs::FileStamp, Arc<[u8]>)>,
+    total_bytes: usize,
+    #[cfg(test)]
+    hits: u64,
+    #[cfg(test)]
+    misses: u64,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct VerifiedCasCache(Mutex<VerifiedCasCacheState>);
+
+impl VerifiedCasCache {
+    pub(super) fn get(
+        &self,
+        digest: &str,
+        stamp: &rsi_files_native_fs::FileStamp,
+    ) -> Option<Arc<[u8]>> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let idx = state.entries.iter().position(|(sha, _, _)| sha == digest)?;
+        if &state.entries[idx].1 != stamp {
+            if let Some((_, _, old)) = state.entries.remove(idx) {
+                state.total_bytes = state.total_bytes.saturating_sub(old.len());
+            }
+            return None;
+        }
+        let item = state.entries.remove(idx)?;
+        let bytes = Arc::clone(&item.2);
+        state.entries.push_back(item);
+        #[cfg(test)]
+        {
+            state.hits = state.hits.saturating_add(1);
+        }
+        Some(bytes)
+    }
+
+    pub(super) fn insert(
+        &self,
+        digest: String,
+        stamp: rsi_files_native_fs::FileStamp,
+        bytes: Arc<[u8]>,
+    ) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(test)]
+        {
+            state.misses = state.misses.saturating_add(1);
+        }
+        let len = bytes.len();
+        if len > MAXIMUM_VERIFIED_CAS_BYTES {
+            return;
+        }
+        if let Some(existing) = state.entries.iter().position(|(sha, _, _)| sha == &digest)
+            && let Some((_, _, old)) = state.entries.remove(existing)
+        {
+            state.total_bytes = state.total_bytes.saturating_sub(old.len());
+        }
+        while state.entries.len() >= MAXIMUM_VERIFIED_CAS_ENTRIES
+            || state.total_bytes.saturating_add(len) > MAXIMUM_VERIFIED_CAS_BYTES
+        {
+            let Some((_, _, evicted)) = state.entries.pop_front() else {
+                break;
+            };
+            state.total_bytes = state.total_bytes.saturating_sub(evicted.len());
+        }
+        state.total_bytes = state.total_bytes.saturating_add(len);
+        state.entries.push_back((digest, stamp, bytes));
+    }
+
+    pub(super) fn evict(&self, digest: &str) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = state.entries.iter().position(|(sha, _, _)| sha == digest)
+            && let Some((_, _, old)) = state.entries.remove(existing)
+        {
+            state.total_bytes = state.total_bytes.saturating_sub(old.len());
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn stats(&self) -> (u64, u64, usize) {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.hits, state.misses, state.entries.len())
+    }
+}
+
+pub(super) enum AdmittedCasBytes {
+    Owned(Vec<u8>),
+    Cached(Arc<[u8]>),
+}
+
+impl AdmittedCasBytes {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Owned(bytes) => bytes.len(),
+            Self::Cached(bytes) => bytes.len(),
+        }
+    }
+}
+
 /// The caller reserved the exact validated object length before this allocation.
+pub(super) fn read_cas_file_cached(
+    cas_dir: &Path,
+    digest: &str,
+    length: usize,
+    cache: &VerifiedCasCache,
+) -> Result<AdmittedCasBytes> {
+    let expected = decode_sha256("CAS identity", digest)?;
+    let path = cas_dir.join(digest);
+    let (mut file, actual) = open_cas_file(&path).map_err(|error| cas_read_error(digest, error))?;
+    if actual.len() != length as u64 {
+        cache.evict(digest);
+        return Err(StoreError::Corrupt(format!(
+            "CAS entry exceeds {length} bytes, is not regular, or has changed length"
+        )));
+    }
+    #[cfg(any(unix, windows))]
+    let stamp = rsi_files_native_fs::file_stamp(&file).map_err(|error| cas_read_error(digest, error))?;
+    #[cfg(any(unix, windows))]
+    if let Some(cached) = cache.get(digest, &stamp) {
+        return Ok(AdmittedCasBytes::Cached(cached));
+    }
+    let bytes = read_admitted_cas_body(&mut file, length)?;
+    if Sha256::digest(&bytes)[..] != expected {
+        cache.evict(digest);
+        return Err(StoreError::Corrupt(
+            "CAS body does not match its digest".into(),
+        ));
+    }
+    #[cfg(any(unix, windows))]
+    cache.insert(digest.to_owned(), stamp, Arc::from(bytes.as_slice()));
+    Ok(AdmittedCasBytes::Owned(bytes))
+}
+
+/// The caller reserved the exact validated object length before this allocation.
+#[cfg(test)]
 pub(super) fn read_cas_file_admitted(
     cas_dir: &Path,
     digest: &str,
@@ -596,8 +745,8 @@ pub(super) fn open_cas_file(path: &Path) -> std::io::Result<(File, fs::Metadata)
         .file_name()
         .ok_or_else(|| std::io::Error::other("CAS path has no name"))?;
     let directory = rsi_files_native_fs::open_absolute_directory_no_follow(parent)?;
-    let file =
-        rsi_files_native_fs::open_relative_private_file_no_follow(&directory, Path::new(name))?;
+    let file = rsi_files_native_fs::open_relative_file_no_follow(&directory, Path::new(name))?;
+    rsi_files_native_fs::verify_private_file(&file)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(std::io::Error::other("CAS entry is not a regular file"));
@@ -668,5 +817,72 @@ mod admitted_tests {
             read_admitted_cas_body(&mut std::io::Cursor::new(b"exact!"), 6).unwrap(),
             b"exact!"
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn verified_cas_cache_reuses_unchanged_file_and_rejects_corruption_or_cold_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let root = temp.path().to_path_buf();
+        let cas_dir = root.join("cas");
+        let body = b"immutable cas payload bytes";
+        let digest = hex::encode(Sha256::digest(body));
+        let path = cas_dir.join(&digest);
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(&cas_dir).unwrap();
+            fs::write(&path, body).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let _created =
+                rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(&cas_dir)
+                    .unwrap();
+            let dir = rsi_files_native_fs::set_private_directory_permissions_no_follow(&cas_dir)
+                .unwrap();
+            let mut f = rsi_files_native_fs::create_relative_private_file_no_follow(
+                &dir,
+                Path::new(&digest),
+            )
+            .unwrap();
+            f.write_all(body).unwrap();
+            f.sync_all().unwrap();
+            drop(dir);
+        }
+
+        let cache = VerifiedCasCache::default();
+        let first = read_cas_file_cached(&cas_dir, &digest, body.len(), &cache).unwrap();
+        assert!(matches!(first, AdmittedCasBytes::Owned(ref v) if v.as_slice() == body));
+        assert_eq!(cache.stats(), (0, 1, 1));
+
+        let second = read_cas_file_cached(&cas_dir, &digest, body.len(), &cache).unwrap();
+        assert!(matches!(second, AdmittedCasBytes::Cached(ref a) if a.as_ref() == body));
+        assert_eq!(cache.stats(), (1, 1, 1));
+
+        // Corrupt in-place with same length + bumped mtime -> stamp changes -> cache evicts & SHA-256 fails closed!
+        let mut corrupt = body.to_vec();
+        corrupt[0] ^= 0xFF;
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        {
+            let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.write_all(&corrupt).unwrap();
+            file.sync_all().unwrap();
+            file.set_modified(future).unwrap();
+        }
+        assert!(matches!(
+            read_cas_file_cached(&cas_dir, &digest, body.len(), &cache),
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(cache.stats().2, 0);
+
+        // Fresh generation (cold reopen) always re-verifies SHA-256 from disk.
+        let cold = VerifiedCasCache::default();
+        assert!(matches!(
+            read_cas_file_cached(&cas_dir, &digest, body.len(), &cold),
+            Err(StoreError::Corrupt(_))
+        ));
     }
 }

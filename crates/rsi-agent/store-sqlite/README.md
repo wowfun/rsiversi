@@ -45,6 +45,13 @@ Offline inspection, index rebuild and compaction report zero work for a closed
 Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory
 without a Store is rejected.
+Within one active Store generation, a bounded verified CAS read cache
+(`<= 128` entries, `<= 8 MiB` total) stores immutable CAS payloads after their
+first SHA-256-verified disk read or durable install, keyed by digest and
+validated against the opened no-follow file's exact metadata identity
+(`len`, `mtime`, `ctime`, and OS file identifier). Any metadata drift,
+cold restart, or CAS deletion evicts the entry and forces a full SHA-256
+disk verification.
 
 Schema 69 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),

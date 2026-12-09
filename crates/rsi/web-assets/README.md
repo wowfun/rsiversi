@@ -110,10 +110,14 @@ filesystem work occurs on HTTP request paths.
 
 Unchanged files are checked against their exact retained bytes in bounded chunks
 and reuse the same last-reader allocation and charge across generations, including
-when the new response carries a different document policy. This
-keeps a large unchanged Worker from consuming the overlap budget twice. Changed
-files still reserve their full new capacity before allocation; no digest or
-metadata-only equality substitutes for byte verification.
+when the new response carries a different document policy. Identical files served
+across `WebAssetControl` (`/assets/...`) and `WebModuleGraph`
+(`/document/assets/...`) share content-addressed immutable `RetainedBytes` buffers
+via an explicit digest seed table so duplicate workbench bundles never double-buffer
+in Host memory while preserving `MAX_RETIRING_GENERATIONS = 2` lease lifetimes and
+failed-candidate rollback. Changed files still reserve their full new capacity
+before allocation; no digest or metadata-only equality substitutes for byte
+verification.
 
 ## Product bundle admission
 

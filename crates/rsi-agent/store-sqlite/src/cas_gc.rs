@@ -125,9 +125,13 @@ impl SqliteStore {
             Ok(())
         }).await?;
         let directory = self.inner.cas_dir.clone();
+        let verified_cas = self.inner.verified_cas.clone();
         let object = target.object.clone();
-        self.with_cas(move || cas::remove_cas(&directory, &object))
-            .await?;
+        self.with_cas(move || {
+            verified_cas.evict(&object.sha256);
+            cas::remove_cas(&directory, &object)
+        })
+        .await?;
         self.with_writer(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)

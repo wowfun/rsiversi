@@ -9,6 +9,21 @@ use std::{
 };
 
 #[test]
+fn volume_capability_grading_admits_persistent_acls_and_rejects_exfat_before_write() {
+    // NTFS & ReFS / Dev Drive both expose FILE_PERSISTENT_ACLS (0x0000_0008).
+    native::check_persistent_acls_flags(native::FILE_PERSISTENT_ACLS).unwrap();
+    native::check_persistent_acls_flags(0x03E7_00FF | native::FILE_PERSISTENT_ACLS).unwrap();
+    // exFAT / FAT32 omit FILE_PERSISTENT_ACLS and must fail closed as Unsupported before writes.
+    let err = native::check_persistent_acls_flags(0x0000_0006).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+
+    // Real fixed volume handle used by temp dir supports persistent ACLs.
+    let temporary = tempfile::tempdir().unwrap();
+    let dir = open_absolute_directory_no_follow(temporary.path()).unwrap();
+    native::require_persistent_acls(&dir.0).unwrap();
+}
+
+#[test]
 fn tree_cleanup_unlinks_a_nested_junction_and_accepts_an_absent_root() {
     let temporary = tempfile::tempdir().unwrap();
     let base = temporary.path();

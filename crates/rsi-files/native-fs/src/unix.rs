@@ -1,10 +1,31 @@
 //! Unix directory-handle mechanics.
-use crate::{DirectoryCreationError, EntryKind};
+use crate::{DirectoryCreationError, EntryKind, FileStamp};
 
 use std::{
     fs::File,
     path::{Path, PathBuf},
 };
+
+/// Capture the regular-file metadata identity directly from an already opened handle.
+pub fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
+    use std::os::unix::fs::MetadataExt as _;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file stamp requires a regular file",
+        ));
+    }
+    let mut file_id = [0_u8; 24];
+    file_id[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+    file_id[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
+    Ok(FileStamp {
+        len: metadata.len(),
+        modified: (metadata.mtime(), metadata.mtime_nsec()),
+        changed: (metadata.ctime(), metadata.ctime_nsec()),
+        file_id,
+    })
+}
 
 /// An owned no-follow directory capability, without path-based directory methods.
 #[derive(Debug)]

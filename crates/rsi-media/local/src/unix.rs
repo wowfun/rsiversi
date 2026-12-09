@@ -38,6 +38,9 @@ impl Store {
         for ancestor in ancestors.iter().rev() {
             ancestor.sync_all().map_err(io_error)?;
         }
-        Ok(Self { objects })
+        Ok(Self {
+            objects,
+            verified_cache: super::native::VerifiedMediaCache::default(),
+        })
     }
 }

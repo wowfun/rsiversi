@@ -1,5 +1,5 @@
 //! Windows directory capabilities; policy and durable paths stay with callers.
-use crate::{DirectoryCreationError, EntryKind};
+use crate::{DirectoryCreationError, EntryKind, FileStamp};
 use std::{
     ffi::OsString,
     fs::File,
@@ -92,6 +92,24 @@ pub struct FileVersion {
 /// Capture identity and version directly from an already owned native file.
 pub fn file_version(file: &File) -> io::Result<FileVersion> {
     native::version(file)
+}
+
+/// Capture the regular-file metadata identity directly from an already opened handle.
+pub fn file_stamp(file: &File) -> io::Result<FileStamp> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file stamp requires a regular file",
+        ));
+    }
+    let version = native::version(file)?;
+    Ok(FileStamp {
+        len: version.length,
+        modified: (version.modified, 0),
+        changed: (version.changed, 0),
+        file_id: version.identity,
+    })
 }
 
 impl Directory {
@@ -344,7 +362,7 @@ pub fn validate_absolute_path(path: &Path) -> io::Result<()> {
 /// Acquire a directory without following any reparse component.
 pub fn open_absolute_directory_no_follow(path: &Path) -> io::Result<Directory> {
     let (drive, components) = names::absolute(path)?;
-    let mut directory = Directory(native::root(drive)?);
+    let mut directory = Directory(native::root(drive, false)?);
     for name in components {
         directory = Directory(native::relative(&directory.0, &name, true)?);
     }
@@ -428,7 +446,7 @@ pub fn set_private_directory_permissions_no_follow(path: &Path) -> io::Result<Di
     let name = components
         .pop()
         .ok_or_else(|| names::invalid("cannot privatize a drive root"))?;
-    let mut parent = Directory(native::root(drive)?);
+    let mut parent = Directory(native::root(drive, true)?);
     for component in components {
         parent = Directory(native::relative(&parent.0, &component, true)?);
     }
@@ -471,7 +489,7 @@ pub fn create_absolute_directory_and_sync_no_follow(path: &Path) -> io::Result<D
 
 fn create_absolute_directory(path: &Path, sync: bool) -> io::Result<Directory> {
     let (drive, components) = names::absolute(path)?;
-    let mut directory = Directory(native::root(drive)?);
+    let mut directory = Directory(native::root(drive, true)?);
     for name in components {
         directory = match native::relative(&directory.0, &name, true) {
             Ok(file) => Directory(file),

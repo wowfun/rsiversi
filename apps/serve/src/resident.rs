@@ -12,7 +12,7 @@ use rsi_meta::{
     PreparedActivation, ResolvedFactory, UpdateMode,
 };
 use rsi_service_host::{LocalServiceListener, LocalStream, ServiceOwnerContract};
-use rsi_web_assets::WebAssetControlContract;
+use rsi_web_assets::{SharedAssetPool, SharedAssetPoolContract, WebAssetControlContract};
 use rsi_web_control::{Assets, Command, Reply, Request, decode_frame, encode_frame};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::io::AsyncReadExt as _;
@@ -53,6 +53,9 @@ pub fn service_addons(paths: HostPaths) -> rsi::Result<rsi::StandardAddonSet> {
         .map_err(boot)?;
     builder
         .register_local_contract::<WebAssetControlContract>()
+        .map_err(boot)?;
+    builder
+        .register_local_contract::<SharedAssetPoolContract>()
         .map_err(boot)?;
     builder
         .register_linked(
@@ -111,6 +114,7 @@ impl PluginFactory for ManagerFactory {
             desktop_creation: tokio::sync::Mutex::new(()),
             generation: std::sync::atomic::AtomicU64::new(0),
             assets: std::sync::Mutex::new(Vec::new()),
+            shared_assets: SharedAssetPool::new(),
             attachments: tokio::sync::Semaphore::new(16),
             administration: plan.local::<LocalBrowserAdministrationContract>()?,
             authentication: plan.local::<DeviceAuthenticationContract>()?,
@@ -157,6 +161,7 @@ impl PluginFactory for ManagerFactory {
 struct Manager {
     attachments: tokio::sync::Semaphore,
     assets: std::sync::Mutex<Vec<std::sync::Weak<ListenerAssets>>>,
+    shared_assets: SharedAssetPool,
     context: Context,
     paths: HostPaths,
     epoch: rsi_api_protocol::HostEpoch,
@@ -488,6 +493,8 @@ impl Manager {
             .isolate_local_fresh::<HttpAssetsContract>()?
             .0
             .isolate_local_fresh::<WebAssetControlContract>()?
+            .0
+            .isolate_local_fresh::<SharedAssetPoolContract>()?
             .0;
         let tickets = source.as_ref().filter(|_| config.is_none()).map(|_| {
             Arc::new(crate::tickets::Tickets::new(
@@ -511,6 +518,7 @@ impl Manager {
                 &self.paths,
                 directory.as_deref(),
                 package.clone(),
+                Some(self.shared_assets.clone()),
                 false,
                 lifetime.child_token(),
             )
@@ -570,6 +578,7 @@ impl Manager {
                         upstream,
                         directory,
                         module_graph,
+                        shared_assets: Some(self.shared_assets.clone()),
                         session_bootstrap,
                         _package: package.clone(),
                         tickets: tickets.clone(),
@@ -756,6 +765,7 @@ struct ListenerFactory {
     upstream: Option<Arc<rsi_api_http::ApplicationRoutes>>,
     directory: Option<PathBuf>,
     module_graph: Option<Arc<rsi_web_assets::WebModuleGraph>>,
+    shared_assets: Option<SharedAssetPool>,
     session_bootstrap: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>>,
     _package: Option<Arc<rsi_packages::PackageLease>>,
     tickets: Option<Arc<crate::tickets::Tickets>>,
@@ -776,6 +786,18 @@ impl PluginFactory for ListenerFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let mut context = plan.context().clone();
+        if let Some(pool) = &self.shared_assets {
+            let supply = context.provide_local::<SharedAssetPoolContract>(Arc::new(pool.clone()))?;
+            plan.defer(
+                "withdraw listener shared web asset pool",
+                Box::new(move || {
+                    Box::pin(async move {
+                        drop(supply);
+                        Ok(())
+                    })
+                }),
+            )?;
+        }
         if let Some(directory) = &self.directory {
             apply(
                 &context,

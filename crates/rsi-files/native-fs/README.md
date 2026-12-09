@@ -88,15 +88,24 @@ alias resolution implicitly.
 File opens are read-only, close-on-exec and nonblocking. They return a native
 file handle; callers must check the opened handle's type before reading content.
 Opening a FIFO cannot wait for a writer. File helpers do not read file bodies
-or allocate background work. Callers own input length,
+or allocate background work. `file_stamp` captures the portable opened-handle
+metadata identity (`len`, modified/changed timestamps, and OS file identifier)
+for regular files without reopening paths. Callers own input length,
 read bounds, cancellation, authorization and directory-handle lifetime.
 
-Windows read-only acquisition accepts an uppercase local drive root on fixed
-NTFS, with exact long-name spelling for every existing component. It rejects
-UNC/device/verbatim input, traversal, ADS, DOS device names, trailing dots or
-ASCII spaces, and all reparse points. Native I/O adds the verbatim prefix only for the
-drive-root open. Subsequent `NtCreateFile` calls are relative to the retained
-parent, with non-inheritable handles and read/write/delete sharing.
+Windows read-only and non-private workspace acquisition accepts any fixed local
+drive (`DRIVE_FIXED`: NTFS, ReFS, Dev Drive, and local volumes without
+persistent ACLs) via `GetVolumeInformationByHandleW`, with exact long-name
+spelling for every existing component. Private directory/file creation,
+private-file opens, ACL privatization, descriptor verification, and
+`NamespaceLease` pinning enforce `FILE_PERSISTENT_ACLS` (`0x0000_0008`),
+admitting NTFS and persistent-ACL ReFS/Dev Drive while failing closed with
+`io::ErrorKind::Unsupported` before mutating volumes lacking persistent ACLs
+(such as `exFAT`). It rejects UNC/device/verbatim input, traversal, ADS, DOS
+device names, trailing dots or ASCII spaces, and all reparse points. Native I/O
+adds the verbatim prefix only for the drive-root open. Subsequent `NtCreateFile`
+calls are relative to the retained parent, with non-inheritable handles and
+read/write/delete sharing.
 [`OBJ_DONT_REPARSE`](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes)
 rejects reparse traversal during name parsing;
 [`FILE_OPEN_REPARSE_POINT`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntcreatefile)

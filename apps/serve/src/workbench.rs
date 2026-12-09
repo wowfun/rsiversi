@@ -13,7 +13,9 @@ use rsi_meta::Context;
 use rsi_packages::{PackageLease, PackageStore};
 use rsi_plugin_host::{PluginHttpIngressContract, PluginWebModulesContract};
 use rsi_settings_protocol::{SettingsAccessContract, SettingsSnapshot};
-use rsi_web_assets::{AssetError, EnabledWebModuleSpec, WebModuleGraph, WorkbenchSource};
+use rsi_web_assets::{
+    AssetError, EnabledWebModuleSpec, SharedAssetPool, WebModuleGraph, WorkbenchSource,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -124,6 +126,7 @@ impl WorkbenchDocumentHandler {
         paths: &HostPaths,
         assets_dir: Option<&Path>,
         package_lease: Option<Arc<PackageLease>>,
+        shared_pool: Option<SharedAssetPool>,
         trusted_inline_styles: bool,
         retired: CancellationToken,
     ) -> std::result::Result<Option<Arc<Self>>, String> {
@@ -163,13 +166,17 @@ impl WorkbenchDocumentHandler {
             return Ok(None);
         };
 
+        let graph = match shared_pool {
+            Some(pool) => {
+                WebModuleGraph::with_shared_pool(pool, rsi_desktop_bridge::protocol_descriptor())
+            }
+            None => WebModuleGraph::new(rsi_desktop_bridge::protocol_descriptor()),
+        }
+        .map_err(|e| format!("initialize workbench module graph: {e}"))?;
         let handler = Arc::new(Self {
             context: context.clone(),
             paths: paths.clone(),
-            graph: Arc::new(
-                WebModuleGraph::new(rsi_desktop_bridge::protocol_descriptor())
-                    .map_err(|e| format!("initialize workbench module graph: {e}"))?,
-            ),
+            graph: Arc::new(graph),
             trusted_inline_styles,
             input: Mutex::new(retained_input),
             staging_lock: tokio::sync::Mutex::new(()),

@@ -867,3 +867,132 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     drop(settings_reg2.lease);
     runtime2.shutdown().await;
 }
+
+#[tokio::test]
+async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocation() {
+    let ws_temp = tempfile::tempdir().unwrap();
+    let ws_canonical =
+        rsi_workspace_protocol::canonical_native_path(ws_temp.path().canonicalize().unwrap());
+    let ws_id = WorkspaceId::from_bytes([0x22; 32]);
+    let plugin_dir = ws_canonical.join(".rsi/plugins/cached_panel");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(
+        plugin_dir.join("plugin.json"),
+        serde_json::to_vec_pretty(&json!({
+            "format_version": 1,
+            "id": "cached_panel",
+            "title": "Cached Panel",
+            "slot": "right_dock_tab",
+            "kind": "sandbox_esm",
+            "style": "style.css",
+            "capabilities": ["copy_text"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        plugin_dir.join("index.js"),
+        b"export function render(root) { root.textContent = 'v001'; }",
+    )
+    .unwrap();
+    std::fs::write(plugin_dir.join("style.css"), b"#sandbox-root { padding: 4px; }").unwrap();
+
+    let provider_factory = Arc::new(DurableTestSettingsProvider::default());
+    let runtime = boot_settings_runtime(provider_factory).await;
+    let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
+    let settings_reg = settings.register(settings_spec()).unwrap();
+    let owner = WorkspacePlugins::new(settings_reg.scope);
+
+    // First scan is a cache miss (1 miss, 0 hits).
+    let list1 = owner.list_local_sync(&ws_id, &ws_canonical).unwrap();
+    let sha1 = list1.plugins[0].content_sha256.clone().unwrap();
+    assert_eq!(
+        list1.plugins[0].approval_state,
+        PluginApprovalState::ApprovalRequired
+    );
+    let (hits1, misses1, entries1) = owner.verified_cache_stats();
+    assert_eq!((hits1, misses1, entries1), (0, 1, 1));
+
+    // Approving and repeatedly reading hits the verified closure cache without re-validating.
+    owner
+        .set_approval(
+            &ws_id,
+            &ws_canonical,
+            &SetWorkspacePluginApprovalRequest {
+                workspace_id: ws_id.clone(),
+                plugin_id: "cached_panel".into(),
+                expected_content_sha256: sha1.clone(),
+                enabled: true,
+                remove: false,
+            },
+        )
+        .await
+        .unwrap();
+    let loaded1 = owner
+        .load_verified_sync(&ws_id, &ws_canonical, "cached_panel")
+        .unwrap();
+    assert_eq!(loaded1.content_sha256, sha1);
+    let list2 = owner.list_local_sync(&ws_id, &ws_canonical).unwrap();
+    assert!(list2.plugins[0].loaded.is_some());
+    let (hits2, misses2, _) = owner.verified_cache_stats();
+    assert_eq!(misses2, 1, "unchanged closure must not miss cache");
+    assert!(hits2 >= 3, "set_approval + load + list must reuse cached closure: hits={hits2}");
+
+    // Revoking approval immediately fails closed even when the closure bytes stay cached!
+    owner
+        .set_approval(
+            &ws_id,
+            &ws_canonical,
+            &SetWorkspacePluginApprovalRequest {
+                workspace_id: ws_id.clone(),
+                plugin_id: "cached_panel".into(),
+                expected_content_sha256: sha1.clone(),
+                enabled: false,
+                remove: false,
+            },
+        )
+        .await
+        .unwrap();
+    let disabled_err = owner
+        .load_verified_sync(&ws_id, &ws_canonical, "cached_panel")
+        .unwrap_err();
+    assert_eq!(disabled_err.code, "plugin_disabled");
+
+    // Re-enable, then perform a same-size edit with restored mtime: MUST miss cache and fail with approval_required.
+    owner
+        .set_approval(
+            &ws_id,
+            &ws_canonical,
+            &SetWorkspacePluginApprovalRequest {
+                workspace_id: ws_id.clone(),
+                plugin_id: "cached_panel".into(),
+                expected_content_sha256: sha1,
+                enabled: true,
+                remove: false,
+            },
+        )
+        .await
+        .unwrap();
+    let js_path = plugin_dir.join("index.js");
+    let orig_mtime = std::fs::metadata(&js_path).unwrap().modified().unwrap();
+    std::fs::write(
+        &js_path,
+        b"export function render(root) { root.textContent = 'v002'; }",
+    )
+    .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&js_path)
+        .unwrap()
+        .set_modified(orig_mtime)
+        .unwrap();
+    let drift_err = owner
+        .load_verified_sync(&ws_id, &ws_canonical, "cached_panel")
+        .unwrap_err();
+    assert_eq!(drift_err.code, "approval_required");
+    let (_, misses3, _) = owner.verified_cache_stats();
+    assert_eq!(misses3, 2, "same-size mtime-spoofed edit must produce a new digest miss");
+
+    drop(settings_reg.lease);
+    runtime.shutdown().await;
+}

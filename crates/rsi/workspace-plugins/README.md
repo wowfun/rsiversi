@@ -23,9 +23,13 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
    - Every `list/1`, `observe/1`, and `load/1` opens `<plugin_id>` no-follow, reads bounded file bytes into
      memory once, computes `ContentSha256`, verifies `(WorkspaceId, ExecutionLocation::Local, PluginId) -> (ApprovedContentSha256, ApprovedCapabilities, enabled = true)`
      in [`rsi-settings`](../../rsi-settings/README.md) (`rsi.workspace-plugins`),
-     and serves those exact in-memory buffers without re-reading disk. Any content
-     or capability drift—even a same-size edit with restored `mtime` loaded without
-     `Rescan`—fails closed with `approval_required`.
+     and serves those exact verified in-memory buffers without re-reading disk.
+     A bounded in-process verified closure cache (`<= 64` entries, `<= 4 MiB` total)
+     keyed by `ContentSha256` reuses validated manifests and immutable `SurfacePayload`
+     buffers across reads after hashing the exact disk bytes, while always re-checking
+     live Settings approval. Any content or capability drift—even a same-size edit with
+     restored `mtime` loaded without `Rescan`—produces a new `ContentSha256` and fails
+     closed with `approval_required`.
 3. **Owner-Only Approval & Crash-Safe Two-Phase Graduation**:
    - Both `set-approval/1` and `graduate/1` acquire and retain [`ConfigurationAccess`](../configuration-access/README.md)
      `ConfigurationLease`s across the entire mutation on `ApiContext::credential_origin()`

@@ -17,6 +17,7 @@ impl Store {
             .map_err(io_error)?;
         Ok(Self {
             objects,
+            verified_cache: super::native::VerifiedMediaCache::default(),
             objects_namespace,
             _root_namespace: root_namespace,
         })
