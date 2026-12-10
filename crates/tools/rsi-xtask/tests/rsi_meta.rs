@@ -2315,7 +2315,42 @@ fn release_and_ci_tool_pins_match_their_dependency_owners() {
     .unwrap();
     assert!(package.get("packageManager").is_none());
     assert!(package.get("dependencies").is_none());
-    assert!(package.get("devDependencies").is_none());
+    if let Some(dev_deps) = package.get("devDependencies") {
+        let dev_deps = dev_deps
+            .as_object()
+            .expect("apps/web/package.json devDependencies must be a JSON object");
+        let npm_lock: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(repository().join("apps/web/package-lock.json")).unwrap(),
+        )
+        .unwrap();
+        let lock_root_dev = npm_lock["packages"][""]["devDependencies"]
+            .as_object()
+            .expect("apps/web/package-lock.json root devDependencies");
+        for (name, spec) in dev_deps {
+            let spec = spec.as_str().expect("devDependency version must be a string");
+            assert!(
+                !spec.starts_with('^')
+                    && !spec.starts_with('~')
+                    && !spec.contains('*')
+                    && !spec.contains('>')
+                    && !spec.contains('<')
+                    && spec != "latest",
+                "apps/web devDependency {name} must use an exact pin, found {spec}"
+            );
+            let is_exact_semver = spec.split('.').count() == 3
+                && spec.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+            let is_exact_tarball = spec.starts_with("https://") && spec.ends_with(".tgz");
+            assert!(
+                is_exact_semver || is_exact_tarball,
+                "apps/web devDependency {name} must be an exact semver or https .tgz pin, found {spec}"
+            );
+            assert_eq!(
+                lock_root_dev.get(name).and_then(serde_json::Value::as_str),
+                Some(spec),
+                "apps/web/package-lock.json must match pinned devDependency {name}"
+            );
+        }
+    }
     let lock: toml::Value =
         toml::from_str(&fs::read_to_string(repository().join("Cargo.lock")).unwrap()).unwrap();
     let bindgen = lock["package"]

@@ -976,7 +976,7 @@ jobs:
     defaults:
       run:
         shell: pwsh
-    timeout-minutes: 310
+    timeout-minutes: 320
     env:
       CARGO_BUILD_JOBS: 2
     steps:

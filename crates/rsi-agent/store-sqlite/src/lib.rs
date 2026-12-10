@@ -422,7 +422,6 @@ impl StoreInner {
         } else {
             open_reader(&database_path)?
         };
-        let second_reader = open_reader(&database_path)?;
         #[cfg(windows)]
         self.namespace.sync_all().map_err(io_error)?;
         let retired = writer_connection
@@ -434,7 +433,8 @@ impl StoreInner {
             .map_err(sql_error)?;
         self.retirement_started.store(retired, Ordering::Release);
         Ok(DatabaseConnections {
-            readers: Mutex::new(vec![(0, reader_connection), (1, second_reader)]),
+            readers: Mutex::new(vec![(0, reader_connection)]),
+            unopened_reader_slots: Mutex::new(vec![1]),
             validation_reader: Mutex::new(None),
             writer: Mutex::new(Some(writer_connection)),
             #[cfg(windows)]
@@ -606,6 +606,7 @@ impl Drop for StoreInner {
 struct DatabaseConnections {
     // Readers close before the final writer, which checkpoints the WAL.
     readers: Mutex<Vec<(usize, Connection)>>,
+    unopened_reader_slots: Mutex<Vec<usize>>,
     validation_reader: Mutex<Option<Connection>>,
     writer: Mutex<Option<Connection>>,
     #[cfg(windows)]
@@ -974,15 +975,40 @@ impl SqliteStore {
             #[cfg(feature = "test-support")]
             Some(self.inner.reader_measurements.clone()),
             move || {
-                let readers = &owner.database()?.readers;
-                let (slot, connection) = readers
+                let database = owner.database()?;
+                let readers = &database.readers;
+                let popped = readers
                     .lock()
                     .map_err(|_| {
                         owner.reader_admission.close();
                         StoreError::Io("SQLite reader pool mutex was poisoned".into())
                     })?
-                    .pop()
-                    .ok_or_else(|| StoreError::Io("SQLite reader slot has no connection".into()))?;
+                    .pop();
+                let (slot, connection) = match popped {
+                    Some(pair) => pair,
+                    None => {
+                        let slot = database
+                            .unopened_reader_slots
+                            .lock()
+                            .map_err(|_| {
+                                owner.reader_admission.close();
+                                StoreError::Io("SQLite reader slot mutex was poisoned".into())
+                            })?
+                            .pop()
+                            .ok_or_else(|| {
+                                StoreError::Io("SQLite reader slot has no connection".into())
+                            })?;
+                        match open_reader(&owner.root.join("sessions.sqlite3")) {
+                            Ok(connection) => (slot, connection),
+                            Err(error) => {
+                                if let Ok(mut slots) = database.unopened_reader_slots.lock() {
+                                    slots.push(slot);
+                                }
+                                return Err(error);
+                            }
+                        }
+                    }
+                };
                 let mut lease = ReaderLease {
                     slot,
                     connection: Some(connection),

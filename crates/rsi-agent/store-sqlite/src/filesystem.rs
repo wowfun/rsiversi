@@ -434,7 +434,8 @@ pub(super) fn configure_writer(connection: &Connection) -> Result<()> {
         .execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;",
+             PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -512;",
         )
         .map_err(sql_error)
 }
@@ -446,7 +447,8 @@ pub(super) fn configure_reader(connection: &Connection) -> Result<()> {
     connection
         .execute_batch(
             "PRAGMA foreign_keys = ON;
-             PRAGMA query_only = ON;",
+             PRAGMA query_only = ON;
+             PRAGMA cache_size = -512;",
         )
         .map_err(sql_error)
 }

@@ -177,7 +177,7 @@ fn open(path: &Path) -> Result<Connection> {
     )
     .map_err(sql)?;
     budget(&mut connection, CancellationToken::new())?;
-    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-8192;PRAGMA page_size=4096;").map_err(sql)?;
+    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-1024;PRAGMA page_size=4096;").map_err(sql)?;
     connection
         .pragma_update(None, "max_page_count", MAXIMUM_PAGES)
         .map_err(sql)?;

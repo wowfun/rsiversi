@@ -35,10 +35,12 @@ fn run() -> Result<i32, String> {
     options::require_webview(tauri::webview_version())?;
     let _package = options.pin_package()?;
     let managed = options.managed();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(error)?;
+    let mut runtime_builder = tokio::runtime::Builder::new_multi_thread();
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(2));
+        runtime_builder.worker_threads(workers);
+    }
+    let runtime = runtime_builder.enable_all().build().map_err(error)?;
     tauri::async_runtime::set(runtime.handle().clone());
     let (mut stream, launch) = prepare_launch(&options, &runtime)?;
     let mut root = launch.clone();

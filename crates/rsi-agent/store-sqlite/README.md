@@ -218,7 +218,10 @@ Labels distinguish access batches, activity cuts, Headers, Fact pages, domain
 states and durable watermarks without inferring caller purpose from a result type or page
 size. Admission, scheduling, worker and JSON-decode durations remain report-only;
 deterministic tests assert operation and decode counts. Reader concurrency stays
-at two pending evidence that a different policy improves the mixed workload.
+at two pending evidence that a different policy improves the mixed workload; the
+first reader opens with the database, the second opens lazily on first concurrent
+read, and both writer and reader connections bound SQLite page cache to
+`PRAGMA cache_size = -512` (`512 KiB`).
 `RSI_STORE_BENCH_ACTIVITY_ONLY=1` compares sequential and batched activity reads
 on the same validated 128-Session fixture. `RSI_STORE_BENCH_EVIDENCE` retains the
 bounded raw lane samples; cold validation is reported separately from warm reads.

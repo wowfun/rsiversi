@@ -4,7 +4,13 @@ use crate::{Result, ToolContent, ToolError, ToolResult, validate_identifier, val
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{fmt, io::Write, marker::PhantomData, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    fmt,
+    io::Write,
+    marker::PhantomData,
+    sync::{Arc, OnceLock},
+};
 
 /// Maximum encoded bytes of one complete output declaration.
 pub const MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES: usize = 64 * 1024;
@@ -18,7 +24,7 @@ pub struct ToolOutputDeclaration(Arc<Declaration>);
 
 struct Declaration {
     wire: WireDeclaration,
-    validator: jsonschema::Validator,
+    validator: OnceLock<jsonschema::Validator>,
     encoded_len: usize,
 }
 
@@ -43,8 +49,6 @@ impl ToolOutputDeclaration {
         encoded_len(&schema)?;
         validate_json("tool output schema", &schema)?;
         validate_schema(&schema)?;
-        jsonschema::draft7::meta::validate(&schema)
-            .map_err(|_| invalid("invalid tool output schema"))?;
         let schema = canonicalize(schema);
         let mut hash = Sha256::new();
         serde_json::to_writer(&mut hash, &schema)
@@ -56,13 +60,9 @@ impl ToolOutputDeclaration {
             schema,
         };
         let encoded_len = encoded_len(&wire)?;
-        let validator = jsonschema::options()
-            .with_draft(jsonschema::Draft::Draft7)
-            .build(&wire.schema)
-            .map_err(|_| invalid("invalid tool output schema"))?;
         Ok(Self(Arc::new(Declaration {
             wire,
-            validator,
+            validator: OnceLock::new(),
             encoded_len,
         })))
     }
@@ -92,9 +92,15 @@ impl ToolOutputDeclaration {
     /// Errors never include result values or schema annotations.
     pub fn validate_value(&self, value: &Value) -> Result<()> {
         validate_json("tool output value", value)?;
+        let validator = self.0.validator.get_or_init(|| {
+            jsonschema::options()
+                .with_draft(jsonschema::Draft::Draft7)
+                .build(&self.0.wire.schema)
+                .expect("admitted tool output schema builds Draft 7 validator")
+        });
         // The pinned validator compares object constants in iteration order.
         // Normalize only the validation view; preserve the actual Tool result.
-        if !self.0.validator.is_valid(&canonicalize(value.clone())) {
+        if !validator.is_valid(&canonicalize(value.clone())) {
             return Err(invalid(
                 "tool output value does not match its declared schema",
             ));
@@ -201,6 +207,13 @@ fn validate_structure(value: &Value, depth: usize, remaining: &mut usize) -> Res
     Ok(())
 }
 
+fn is_draft7_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "null" | "boolean" | "object" | "array" | "number" | "integer" | "string"
+    )
+}
+
 fn validate_schema(schema: &Value) -> Result<()> {
     if schema.is_boolean() {
         return Ok(());
@@ -210,8 +223,54 @@ fn validate_schema(schema: &Value) -> Result<()> {
         .ok_or_else(|| invalid("tool output schema must be an object or boolean"))?;
     for (key, value) in map {
         match key.as_str() {
-            "type" | "required" | "enum" | "const" | "title" | "description" | "default"
-            | "examples" => {}
+            "type" => match value {
+                Value::String(name) if is_draft7_type_name(name) => {}
+                Value::Array(items) if !items.is_empty() => {
+                    let mut seen = BTreeSet::new();
+                    for item in items {
+                        let name = item
+                            .as_str()
+                            .filter(|name| is_draft7_type_name(name))
+                            .ok_or_else(|| invalid("invalid tool output schema type"))?;
+                        if !seen.insert(name) {
+                            return Err(invalid("duplicate tool output schema type"));
+                        }
+                    }
+                }
+                _ => return Err(invalid("invalid tool output schema type")),
+            },
+            "required" => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| invalid("invalid tool output required list"))?;
+                let mut seen = BTreeSet::new();
+                for item in items {
+                    let name = item
+                        .as_str()
+                        .ok_or_else(|| invalid("invalid tool output required entry"))?;
+                    if !seen.insert(name) {
+                        return Err(invalid("duplicate tool output required entry"));
+                    }
+                }
+            }
+            "enum" => {
+                let items = value
+                    .as_array()
+                    .filter(|arr| !arr.is_empty())
+                    .ok_or_else(|| invalid("invalid tool output schema enum"))?;
+                let _ = items;
+            }
+            "title" | "description" => {
+                if !value.is_string() {
+                    return Err(invalid("invalid tool output schema annotation"));
+                }
+            }
+            "examples" => {
+                if !value.is_array() {
+                    return Err(invalid("invalid tool output schema examples"));
+                }
+            }
+            "const" | "default" => {}
             "properties" => {
                 let properties = value
                     .as_object()

@@ -2,7 +2,9 @@
 
 Desktop is an optional executable package. `rsi desktop` starts or attaches to
 the selected product Host, pins the installed executable and launches it in the
-caller’s display environment. Desktop does not compose a Service, open an Agent
+caller’s display environment. Desktop bounds its Tokio multi-thread runtime to
+at most two worker threads by default when `TOKIO_WORKER_THREADS` is unset
+(matching `apps/cli`), and does not compose a Service, open an Agent
 Store, run a native GUI model, or locate a companion executable.
 
 With an explicit frontend source recipe, the invoking Application owns Vite and

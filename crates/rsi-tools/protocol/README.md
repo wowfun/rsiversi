@@ -116,7 +116,7 @@ to providers and therefore cannot be asserted by model output. An
 the call to be last in provider source order; this is the scheduling contract
 for a Tool that may park its executor lane while it waits.
 
-A catalog stage admits at most 64 Tool registrations. `ToolRegistrar` is the
+A catalog stage admits at most 1,024 Tool registrations. `ToolRegistrar` is the
 write-only staging interface; `ToolRuntime` is the immutable execution
 interface; `ToolCatalogProvider` creates bounded stages whose `seal` operation
 publishes no partial state. A registration lease withdraws its exact batch only
@@ -190,11 +190,14 @@ An absent declaration means opaque JSON, not an inferred schema. Error results
 retain their existing shape and do not assert the successful output contract.
 
 Schemas use a bounded Draft 7 subset: scalar types, objects, arrays, properties,
-required, additionalProperties, items, enum, const and annotations. Boolean
-schemas are allowed. References, regular expressions and schema combinators are
-unsupported, so importing a declaration neither retrieves resources nor follows
-recursive schema graphs. Each declaration is at most 64 KiB, with schema depth
-32 and at most 1,024 schema nodes; a catalog admits at most 256 KiB of declarations
+required, additionalProperties, items, enum, const, non-empty `oneOf`/`anyOf`
+unions, and annotations. Boolean schemas are allowed. References, regular
+expressions, and other schema combinators (`allOf`, `not`) are unsupported, so
+importing a declaration neither retrieves resources nor follows recursive schema
+graphs. Construction validates the complete bounded grammar synchronously and
+defers compiling the runtime `jsonschema::Validator` until first value
+validation (`OnceLock`). Each declaration is at most 64 KiB, with schema depth
+32 and at most 1,024 schema nodes; a catalog admits at most 2 MiB of declarations
 including exact tool names. Batch admission checks the aggregate before mutation.
 
 `TypedToolOutput` serializes one Rust result, checks that canonical value against

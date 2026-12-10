@@ -114,3 +114,8 @@ must_use_candidate = { level = "allow", priority = 0 }
 # Source-contract parsing runs in build scripts; optimize the parser, not all dependencies.
 [profile.dev.package.syn]
 opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

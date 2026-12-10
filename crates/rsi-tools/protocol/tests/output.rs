@@ -55,8 +55,16 @@ fn schemas_reject_resource_resolution_recursion_and_unbounded_shapes() {
         json!({"$ref":"https://localhost/private"}),
         json!({"properties":{"secret":{"$ref":"#"}}}),
         json!({"pattern":"(a+)+$"}),
-        json!({"oneOf":[{},{}]}),
+        json!({"allOf":[{},{}]}),
+        json!({"not":{}}),
+        json!({"oneOf":[]}),
+        json!({"anyOf":[]}),
         json!({"type":"imaginary"}),
+        json!({"type":["string","string"]}),
+        json!({"required":["id","id"]}),
+        json!({"enum":[]}),
+        json!({"title":42}),
+        json!({"examples":"not-an-array"}),
         json!({"description":"x".repeat(64 * 1024)}),
         json!({"enum":(0..1024).collect::<Vec<_>>()}),
     ] {
@@ -67,6 +75,11 @@ fn schemas_reject_resource_resolution_recursion_and_unbounded_shapes() {
         deep = json!({"items":deep});
     }
     assert!(ToolOutputDeclaration::new("test", 1, deep).is_err());
+    // Admitted union combinators validate lazily on first value check.
+    let union = declaration(json!({"oneOf":[{"type":"string"},{"type":"integer"}]}));
+    union.validate_value(&json!("ok")).unwrap();
+    union.validate_value(&json!(7)).unwrap();
+    assert!(union.validate_value(&json!(true)).is_err());
     // Annotation data and user property names are not schema keywords.
     declaration(
         json!({"type":"object","properties":{"$ref":{"type":"string"}},"examples":[{"$ref":"data"}]}),
