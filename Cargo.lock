@@ -5389,6 +5389,7 @@ dependencies = [
  "rsi-media-protocol",
  "rsi-meta",
  "rsi-sandbox",
+ "rsi-storage",
  "rsi-tools-protocol",
  "rsi-workspace-path",
  "rusqlite",

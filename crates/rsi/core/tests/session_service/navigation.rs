@@ -705,3 +705,248 @@ async fn local_service_ownership_outlives_runtime_teardown_until_the_caller_rele
     assert!(restarted.shutdown().await.is_clean());
     provider.abort();
 }
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_and_restart_semantics()
+{
+    use rsi_api_protocol::{
+        ApiDispatchContract, ApiOutput, ByteBudget, DeviceAdministrationContract,
+        DeviceAuthenticationContract,
+    };
+    use rsi_session_protocol::{BlankSession, DraftClaim, SessionIngressContract};
+    use rsi_workspace_protocol::{WorkspaceRecord, WorkspaceRegistryContract};
+    use std::os::unix::fs::MetadataExt as _;
+
+    async fn initialize_default_workspace(host: &rsi_host::RunningHost) -> serde_json::Value {
+        let spec = rsi_workspace_default_api::operation();
+        let dispatch = host.lookup_local::<ApiDispatchContract>().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !dispatch
+                .operations()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.id == spec.id)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let payload = ByteBudget::default()
+            .encode(&serde_json::json!({}), spec.maximum_request_bytes)
+            .unwrap();
+        let ApiOutput::Reply(reply) = dispatch
+            .admit(&spec.call(), CallOrigin::Local)
+            .unwrap()
+            .invoke(payload)
+            .await
+            .unwrap()
+        else {
+            panic!("expected finite reply from default workspace operation");
+        };
+        serde_json::from_slice(reply.json.as_bytes()).unwrap()
+    }
+
+    fn dir_bytes(root: &std::path::Path) -> (u64, u64) {
+        fn walk(path: &std::path::Path, logical: &mut u64, allocated: &mut u64) {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    walk(&p, logical, allocated);
+                } else if meta.is_file() {
+                    *logical += meta.len();
+                    *allocated += meta.blocks() * 512;
+                }
+            }
+        }
+        let (mut logical, mut allocated) = (0, 0);
+        walk(root, &mut logical, &mut allocated);
+        (logical, allocated)
+    }
+
+    let (endpoint, provider) = provider().await;
+    let fixture = fixture(&endpoint);
+    let docs_dir = fixture.temporary.path().join("documents");
+    std::fs::create_dir_all(&docs_dir).unwrap();
+    let make_composition = || {
+        composition(fixture.paths.clone())
+            .with_documents_directory(Some(docs_dir.clone()))
+            .unwrap()
+    };
+
+    let blank1 = SessionId::new("550e8400-e29b-41d4-a716-446655440011").unwrap();
+    let blank2 = SessionId::new("550e8400-e29b-41d4-a716-446655440022").unwrap();
+    let (default_ws_id, peer_id, peer_secret) = {
+        let host = make_composition()
+            .build()
+            .unwrap()
+            .start_file(&fixture.profile)
+            .await
+            .unwrap();
+        crate::product::ready(&host).await;
+        let workspaces = host.lookup_local::<WorkspaceRegistryContract>().unwrap();
+        let default_record: WorkspaceRecord =
+            serde_json::from_value(initialize_default_workspace(&host).await).unwrap();
+        let default_ws_id = default_record.id.clone();
+
+        let registration = workspaces.get_or_create(&fixture.workspace).await.unwrap();
+        let devices = host.lookup_local::<DeviceAdministrationContract>().unwrap();
+        let peer = devices.register("peer-device").await.unwrap();
+
+        let store_json = fixture.paths.state().join("base/store.json");
+        assert!(store_json.is_file(), "consolidated base store.json must exist");
+        let base_json_files: Vec<_> = std::fs::read_dir(fixture.paths.state().join("base"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        assert_eq!(base_json_files.len(), 1, "expected only store.json in state/base");
+        assert!(
+            !fixture.paths.state().join("agent/sessions.sqlite3").exists(),
+            "sessions.sqlite3 must not exist before durable history"
+        );
+
+        let before_draft = dir_bytes(fixture.paths.state());
+        let ingress = host.lookup_local::<SessionIngressContract>().unwrap();
+        let service = ingress.scoped(CallOrigin::Local);
+        let _private_draft = service
+            .create(CreateSession {
+                session_id: SessionId::new("550e8400-e29b-41d4-a716-446655440000").unwrap(),
+                workspace_id: registration.id.clone(),
+                agent_preset_id: None,
+                fork: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            dir_bytes(fixture.paths.state()),
+            before_draft,
+            "private draft must add 0 B to state/"
+        );
+
+        let _h1 = ingress
+            .create_shared_blank(
+                BlankSession {
+                    workspace: Some(registration.id.clone()),
+                    coordinates: registration.coordinates.clone(),
+                    session_id: blank1.clone(),
+                    agent_preset_id: None,
+                },
+                CallOrigin::Local,
+                DraftClaim::Exclusive,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !fixture.paths.state().join("agent/sessions.sqlite3").exists(),
+            "first shared blank must not create sessions.sqlite3"
+        );
+        let after_first_state = dir_bytes(fixture.paths.state());
+        let after_first_store_len = std::fs::metadata(&store_json).unwrap().len();
+
+        let _h2 = ingress
+            .create_shared_blank(
+                BlankSession {
+                    workspace: Some(registration.id.clone()),
+                    coordinates: registration.coordinates.clone(),
+                    session_id: blank2.clone(),
+                    agent_preset_id: None,
+                },
+                CallOrigin::Local,
+                DraftClaim::Exclusive,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !fixture.paths.state().join("agent/sessions.sqlite3").exists(),
+            "second shared blank must not create sessions.sqlite3"
+        );
+        let after_second_state = dir_bytes(fixture.paths.state());
+        let after_second_store_len = std::fs::metadata(&store_json).unwrap().len();
+        let allocated_delta = after_second_state.1.saturating_sub(after_first_state.1);
+        assert!(
+            allocated_delta <= 110,
+            "second shared blank allocated delta {allocated_delta} B exceeded 110 B"
+        );
+        // Logical delta covers both the compact blank stub and its navigation enrollment row.
+        assert!(
+            after_second_store_len.saturating_sub(after_first_store_len) <= 400,
+            "unexpected store.json logical growth for second blank: {} B",
+            after_second_store_len.saturating_sub(after_first_store_len)
+        );
+
+        assert!(workspaces.delete_registration(&default_ws_id).await.unwrap());
+        assert!(devices.revoke(&peer.record.id).await.unwrap());
+        drop((_h1, _h2, _private_draft, service, ingress, workspaces, devices));
+        assert!(host.shutdown().await.is_clean());
+        (default_ws_id, peer.record.id, peer.token)
+    };
+
+    // Restart Host: deleted default workspace must not resurrect, revoked device must not recover,
+    // sessions.sqlite3 remains absent, and both shared blanks can be reselected and promoted independently.
+    let restarted = make_composition()
+        .build()
+        .unwrap()
+        .start_file(&fixture.profile)
+        .await
+        .unwrap();
+    crate::product::ready(&restarted).await;
+    assert!(
+        !fixture.paths.state().join("agent/sessions.sqlite3").exists(),
+        "restarted Host with only shared blanks must not create sessions.sqlite3"
+    );
+
+    let workspaces = restarted
+        .lookup_local::<WorkspaceRegistryContract>()
+        .unwrap();
+    assert_eq!(
+        initialize_default_workspace(&restarted).await,
+        serde_json::Value::Null,
+        "deleted default workspace must not resurrect on initialize after restart"
+    );
+    let surviving_workspaces = workspaces.list(None, 64).await.unwrap().records;
+    assert!(
+        surviving_workspaces.iter().all(|ws| ws.id != default_ws_id
+            && ws.coordinates.path() != docs_dir.join("RSIversi/default-workspace").to_string_lossy()),
+        "deleted default workspace resurrected after restart"
+    );
+
+    let devices = restarted
+        .lookup_local::<DeviceAdministrationContract>()
+        .unwrap();
+    assert!(
+        devices.list().unwrap().iter().all(|dev| dev.id != peer_id),
+        "revoked device reappeared in device list after restart"
+    );
+    let auth = restarted
+        .lookup_local::<DeviceAuthenticationContract>()
+        .unwrap();
+    assert!(
+        auth.authenticate(&peer_secret).is_err(),
+        "revoked device secret authenticated after restart"
+    );
+
+    let ingress = restarted.lookup_local::<SessionIngressContract>().unwrap();
+    let service = ingress.scoped(CallOrigin::Local);
+    let reselected1 = service.attach(&blank1).await.unwrap();
+    let reselected2 = service.attach(&blank2).await.unwrap();
+    assert_eq!(reselected1.header().await.unwrap().session_id(), &blank1);
+    assert_eq!(reselected2.header().await.unwrap().session_id(), &blank2);
+    assert!(!fixture.paths.state().join("agent/sessions.sqlite3").exists());
+
+    // Promote blank1 on its first turn; blank2 remains attachable and promotes independently.
+    run_message_to_terminal(&reselected1, "promote-blank-1").await;
+    assert!(fixture.paths.state().join("agent/sessions.sqlite3").exists());
+    run_message_to_terminal(&reselected2, "promote-blank-2").await;
+
+    drop((reselected1, reselected2, service, ingress, auth, devices, workspaces));
+    assert!(restarted.shutdown().await.is_clean());
+    provider.abort();
+}

@@ -6,6 +6,7 @@ fn config(path: PathBuf) -> JsonStorageConfig {
         name: "test".into(),
         path,
         maximum_document_bytes: 1024 * 1024,
+        consolidate_single_units: false,
     }
 }
 #[cfg(any(unix, windows))]
@@ -701,5 +702,242 @@ mod native {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn consolidated_store_packs_single_units_keeps_per_record_isolated_and_fences_uncertain_sync() {
+        let root = tempfile::tempdir().unwrap();
+        let storage_root = root.path().join("consolidated");
+        let mut cfg = config(storage_root.clone());
+        cfg.consolidate_single_units = true;
+        cfg.maximum_document_bytes = 32 * 1024 * 1024;
+
+        let single_spec = |name: &str, version: u32| {
+            UnitDescriptor::new(
+                name.into(),
+                version,
+                std::collections::BTreeSet::new(),
+                BTreeMap::from([("rows".into(), RecordPolicy::Reject)]),
+                true,
+                Layout::Single,
+            )
+            .unwrap()
+        };
+        let per_record_spec = UnitDescriptor::new(
+            "disposable".into(),
+            1,
+            std::collections::BTreeSet::new(),
+            BTreeMap::from([("rows".into(), RecordPolicy::BackupAndSkip)]),
+            true,
+            Layout::PerRecord,
+        )
+        .unwrap();
+
+        let backend = JsonBackend::open(cfg.clone()).unwrap();
+        // Absent root stays absent until first write.
+        assert!(!storage_root.exists());
+
+        let alpha = backend.open(single_spec("alpha", 1)).await.unwrap();
+        let beta = backend.open(single_spec("beta", 1)).await.unwrap();
+        let per_record = backend.open(per_record_spec.clone()).await.unwrap();
+        assert!(!storage_root.exists());
+
+        alpha
+            .unit
+            .write(vec![change("k1", Some(json!("v1")))])
+            .await
+            .unwrap();
+        beta.unit
+            .write(vec![change("k2", Some(json!(42)))])
+            .await
+            .unwrap();
+        per_record
+            .unit
+            .write(vec![change("p1", Some(json!("ok")))])
+            .await
+            .unwrap();
+
+        assert!(storage_root.join(consolidated::STORE_FILE_NAME).is_file());
+        assert!(storage_root.join(io::WRITER_LOCK_FILE).is_file());
+        assert_eq!(fs::metadata(storage_root.join(io::WRITER_LOCK_FILE)).unwrap().len(), 0);
+
+        // Concurrent backend on the same consolidated root is blocked by `.writer.lock`.
+        assert!(matches!(JsonBackend::open(cfg.clone()), Err(StorageError::Io(_))));
+
+        // Backup-and-skip on Layout::PerRecord continues to isolate corrupt records independently.
+        let backup = per_record
+            .unit
+            .backup_record(&Address::record("rows", "p1").unwrap())
+            .await
+            .unwrap();
+        assert!(backup.is_file());
+
+        // Pre-replacement write failure rolls back in-memory state without fencing other units.
+        let alpha_unit = JsonUnit {
+            owner: Arc::new(UnitOwner {
+                backend: backend.clone(),
+                descriptor: single_spec("alpha", 1),
+                _lease: Arc::new(UnitNames::default()).reserve("alpha-probe").unwrap(),
+            }),
+            state: Arc::new(Mutex::new(UnitState::ConsolidatedSingle)),
+        };
+        let rejected = alpha_unit
+            .publish_consolidated(
+                vec![change("k1", Some(json!("rolled-back")))],
+                |_, _, _| Err(StorageError::Io("injected pre-replace".into())),
+            )
+            .await;
+        assert!(matches!(rejected, Err(StorageError::Io(_))));
+        assert!(beta.unit.ensure_available().is_ok());
+
+        // Post-replacement directory sync failure returns OutcomeUnknown and fences all units.
+        let uncertain = alpha_unit
+            .publish_consolidated(
+                vec![change("k1", Some(json!("uncertain")))],
+                |path, limit, doc| {
+                    io::atomic_write_with_sync(path, limit, doc, |_| {
+                        Err(std::io::Error::other("injected dir sync"))
+                    })
+                },
+            )
+            .await;
+        assert!(matches!(uncertain, Err(StorageError::OutcomeUnknown(_))));
+        assert_eq!(beta.unit.ensure_available(), Err(StorageError::RecoveryRequired));
+        assert_eq!(
+            beta.unit.write(vec![change("k3", Some(json!(1)))]).await,
+            Err(StorageError::RecoveryRequired)
+        );
+        drop((alpha_unit, alpha, beta, per_record, backend));
+
+        // Corrupting only beta in store.json must still allow alpha to open while beta fails closed.
+        let store_path = storage_root.join(consolidated::STORE_FILE_NAME);
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
+        raw["units"]["beta"]["version"] = json!(99);
+        fs::write(&store_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+        let reopened = JsonBackend::open(cfg.clone()).unwrap();
+        let alpha2 = reopened.open(single_spec("alpha", 1)).await.unwrap();
+        assert_eq!(
+            alpha2.snapshot.records[&Address::record("rows", "k1").unwrap()]
+                .decode::<String>()
+                .unwrap(),
+            "uncertain"
+        );
+        assert!(matches!(
+            reopened.open(single_spec("beta", 1)).await,
+            Err(StorageError::DomainVersionMismatch { .. })
+        ));
+        // Untouched unopened unit bytes stay preserved when alpha writes.
+        alpha2
+            .unit
+            .write(vec![change("k1", Some(json!("preserved")))])
+            .await
+            .unwrap();
+        let after: serde_json::Value =
+            serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
+        assert_eq!(after["units"]["beta"]["version"], json!(99));
+    }
+
+    #[tokio::test]
+    async fn consolidated_store_measures_small_update_with_8192_navigation_records() {
+        let root = tempfile::tempdir().unwrap();
+        let storage_root = root.path().join("nav-bench");
+        let mut cfg = config(storage_root.clone());
+        cfg.consolidate_single_units = true;
+        cfg.maximum_document_bytes = MAXIMUM_DOCUMENT_BYTES;
+        let backend = JsonBackend::open(cfg).unwrap();
+
+        let nav_spec = UnitDescriptor::new(
+            "rsi.navigation".into(),
+            1,
+            std::collections::BTreeSet::new(),
+            BTreeMap::from([("metadata".into(), RecordPolicy::Reject)]),
+            true,
+            Layout::Single,
+        )
+        .unwrap();
+        let settings_spec = UnitDescriptor::new(
+            "rsi.workspace-default".into(),
+            1,
+            std::collections::BTreeSet::new(),
+            BTreeMap::new(),
+            true,
+            Layout::Single,
+        )
+        .unwrap();
+
+        let nav = backend.open(nav_spec).await.unwrap();
+        let settings = backend.open(settings_spec).await.unwrap();
+
+        let mutations: Vec<Mutation> = (0..8_192_u32)
+            .map(|idx| Mutation {
+                address: Address::record("metadata", &format!("sess-{idx:05}")).unwrap(),
+                value: Some(
+                    EncodedValue::encode(&json!({
+                        "workspace": "ws-default",
+                        "title": format!("Session {idx}"),
+                        "pinned": false,
+                        "archived": false
+                    }))
+                    .unwrap(),
+                ),
+            })
+            .collect();
+        nav.unit.write(mutations).await.unwrap();
+        settings
+            .unit
+            .write(vec![Mutation {
+                address: Address::global(),
+                value: Some(EncodedValue::encode(&json!("ws-default")).unwrap()),
+            }])
+            .await
+            .unwrap();
+        let store_bytes = fs::metadata(storage_root.join(consolidated::STORE_FILE_NAME))
+            .unwrap()
+            .len();
+        // Verify exact serialized document fits cleanly and log measured write bytes.
+        assert!(store_bytes > 500_000 && store_bytes < 4 * 1024 * 1024);
+        eprintln!(
+            "consolidated_store 8192 navigation records + 1 small setting update write bytes: {store_bytes}"
+        );
+    }
+
+    #[tokio::test]
+    async fn withdrawing_consolidated_backend_releases_writer_lock_despite_retained_closed_unit() {
+        let root = tempfile::tempdir().unwrap();
+        let storage_root = root.path().join("withdrawn");
+        let mut cfg = config(storage_root);
+        cfg.consolidate_single_units = true;
+        let backend = JsonBackend::open(cfg.clone()).unwrap();
+        let opened = backend.open(spec(Layout::Single, 1)).await.unwrap();
+        opened
+            .unit
+            .write(vec![change("k1", Some(json!("v1")))])
+            .await
+            .unwrap();
+        assert!(JsonBackend::open(cfg.clone()).is_err());
+
+        backend.operation.close().await;
+        backend.release_writer_lock();
+
+        // Even while `opened.unit` is still alive in scope, closed generation rejects writes
+        // and a fresh backend can immediately acquire `.writer.lock` and read/write `store.json`.
+        assert!(matches!(
+            opened
+                .unit
+                .write(vec![change("k2", Some(json!("v2")))])
+                .await,
+            Err(StorageError::BackendUnavailable(_))
+        ));
+        let reopened = JsonBackend::open(cfg).unwrap();
+        let reopened_unit = reopened.open(spec(Layout::Single, 1)).await.unwrap();
+        assert_eq!(reopened_unit.snapshot.records.len(), 1);
+        reopened_unit
+            .unit
+            .write(vec![change("k2", Some(json!("v2")))])
+            .await
+            .unwrap();
+        drop(opened);
     }
 }

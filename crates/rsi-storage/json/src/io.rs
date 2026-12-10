@@ -234,6 +234,91 @@ pub(super) fn create_temporary_file(
     Err(StorageError::Io("temporary names exhausted".into()))
 }
 
+pub(super) const WRITER_LOCK_FILE: &str = ".writer.lock";
+
+#[derive(Debug)]
+pub(super) struct WriterLease(#[allow(dead_code)] File);
+
+impl Drop for WriterLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn acquire_writer_lock(root: &Path, create_root: bool) -> Result<Option<WriterLease>, StorageError> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    if create_root {
+        let _ = publication_directory(root)?;
+    } else if !super::directory_exists(root)? {
+        return Ok(None);
+    }
+    let path = root.join(WRITER_LOCK_FILE);
+    if let Ok(meta) = fs::symlink_metadata(&path)
+        && !meta.file_type().is_file()
+    {
+        return Err(super::corrupt("JSON storage writer lock is not a regular file"));
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(io_error)?;
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    if let Err(error) = file.try_lock() {
+        let error: std::io::Error = error.into();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return Err(StorageError::Io(
+                "JSON storage writer lock is already held by another process".into(),
+            ));
+        }
+        return Err(io_error(error));
+    }
+    Ok(Some(WriterLease(file)))
+}
+
+#[cfg(windows)]
+pub(super) fn acquire_writer_lock(root: &Path, create_root: bool) -> Result<Option<WriterLease>, StorageError> {
+    let dir = if create_root {
+        publication_directory(root)?
+    } else {
+        match rsi_files_native_fs::open_absolute_directory_no_follow(root) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(error)),
+        }
+    };
+    let lock_name = Path::new(WRITER_LOCK_FILE);
+    let file = match rsi_files_native_fs::open_relative_private_file_no_follow(&dir, lock_name) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            rsi_files_native_fs::create_relative_private_file_no_follow(&dir, lock_name)
+                .map_err(io_error)?
+        }
+        Err(error) => return Err(io_error(error)),
+    };
+    if let Err(error) = file.try_lock() {
+        let error: std::io::Error = error.into();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return Err(StorageError::Io(
+                "JSON storage writer lock is already held by another process".into(),
+            ));
+        }
+        return Err(io_error(error));
+    }
+    Ok(Some(WriterLease(file)))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(super) fn acquire_writer_lock(_root: &Path, _create_root: bool) -> Result<Option<WriterLease>, StorageError> {
+    require_native_platform()?;
+    Ok(None)
+}
+
 pub(super) fn require_native_platform() -> Result<(), StorageError> {
     if cfg!(any(unix, windows)) {
         Ok(())

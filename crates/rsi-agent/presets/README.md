@@ -141,3 +141,7 @@ factories and composes the fragment into its one shared local Host.
 
 `SessionAgentConfig::with_execution_observation` explicitly enables the Executor
 observer dependency; the standalone Session fragment defaults to no observation.
+`SessionAgentConfig::with_blank_backend` optionally binds `SqliteStoreConfig::blank_backend`
+to an existing `StorageHubContract` backend (such as `"base"`) so 0-fact ordinary
+root blank Sessions persist compact stubs without creating `sessions.sqlite3`
+before their first durable Fact or control append.

@@ -81,3 +81,19 @@ both the source and destination directories after a move.
 The first validated single-file document in a backend generation syncs the
 shared root before recovery. That flush covers every existing entry in the
 root. Per-record recovery syncs each affected directory.
+
+When `JsonStorageConfig::consolidate_single_units` is `true` (default `false`),
+all `Layout::Single` units under that backend share one `<root>/store.json`
+document (`JSON_STORAGE_FORMAT = 2`, `{"format":2,"units":{"<unit>":{"version":u32,"records":[...]}}}`)
+serialized under the backend's single `BackendOperations` slot and a lazy 0-byte
+`<root>/.writer.lock` exclusive cross-process file lock (acquired when `<root>`
+exists at open or when `<root>` is created on first write, leaving absent roots
+untouched until publication, and released upon backend withdrawal after
+`BackendRegistration::close` drains in-flight I/O). Unopened units retain their raw JSON records until
+`open()` validates that unit's version, schema addresses and bounds, preserving
+per-unit open-time error attribution and untouched-unit bytes. `Layout::PerRecord`
+directories and `backup_record` quarantine remain independent. Pre-replacement
+write failures roll back the in-memory unit state without fencing the generation;
+post-replacement directory `fsync` failures return `OutcomeUnknown` and fence
+every unit in the backend generation until reopen. `rsi-storage-json` never
+depends on `DomainFacility`.

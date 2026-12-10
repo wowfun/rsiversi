@@ -24,6 +24,7 @@ use std::{
     },
 };
 
+mod consolidated;
 mod io;
 mod records;
 mod single;
@@ -49,6 +50,10 @@ pub struct JsonStorageConfig {
     /// Maximum bytes for one physical document, including its envelope.
     #[serde(default = "default_maximum_document_bytes")]
     pub maximum_document_bytes: usize,
+    /// Pack all `Layout::Single` units into one `<root>/store.json` document while keeping
+    /// `Layout::PerRecord` directories independent.
+    #[serde(default)]
+    pub consolidate_single_units: bool,
 }
 fn default_maximum_document_bytes() -> usize {
     DEFAULT_MAXIMUM_DOCUMENT_BYTES
@@ -83,30 +88,89 @@ struct JsonBackend {
 struct JsonRoot {
     path: PathBuf,
     maximum_document_bytes: usize,
+    consolidate_single_units: bool,
     single_documents_recovered: AtomicBool,
+    consolidated: Mutex<consolidated::ConsolidatedStore>,
+    has_writer_lock: AtomicBool,
+    writer_lock: Mutex<Option<io::WriterLease>>,
     #[cfg(windows)]
-    namespace: std::sync::OnceLock<rsi_files_native_fs::NamespaceLease>,
+    namespace: Mutex<Option<rsi_files_native_fs::NamespaceLease>>,
 }
 impl JsonBackend {
     fn open(config: JsonStorageConfig) -> Result<Self, StorageError> {
         config.validate()?;
-        directory_exists(&config.path)?;
+        let exists = directory_exists(&config.path)?;
+        let initial_lock = if config.consolidate_single_units && exists {
+            io::acquire_writer_lock(&config.path, false)?
+        } else {
+            None
+        };
+        let has_writer_lock = AtomicBool::new(initial_lock.is_some());
         Ok(Self {
             root: Arc::new(JsonRoot {
                 path: config.path,
                 maximum_document_bytes: config.maximum_document_bytes,
+                consolidate_single_units: config.consolidate_single_units,
                 single_documents_recovered: AtomicBool::new(false),
+                consolidated: Mutex::new(consolidated::ConsolidatedStore::default()),
+                has_writer_lock,
+                writer_lock: Mutex::new(initial_lock),
                 #[cfg(windows)]
-                namespace: Default::default(),
+                namespace: Mutex::new(None),
             }),
             operation: Arc::default(),
             units: Arc::default(),
         })
     }
 
+    fn ensure_writer_lock(&self, create_root: bool) -> Result<(), StorageError> {
+        self.ensure_available()?;
+        if !self.root.consolidate_single_units || self.root.has_writer_lock.load(Ordering::Acquire)
+        {
+            return Ok(());
+        }
+        let mut guard = self
+            .root
+            .writer_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none()
+            && let Some(lease) = io::acquire_writer_lock(&self.root.path, create_root)?
+        {
+            *guard = Some(lease);
+            self.root.has_writer_lock.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn release_writer_lock(&self) {
+        self.root.has_writer_lock.store(false, Ordering::Release);
+        drop(
+            self.root
+                .writer_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+        #[cfg(windows)]
+        drop(
+            self.root
+                .namespace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+    }
+
     #[cfg(windows)]
     fn pin_root(&self, create: bool) -> Result<(), StorageError> {
-        if self.root.namespace.get().is_none() {
+        self.ensure_available()?;
+        let mut guard = self
+            .root
+            .namespace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
             let root = if create {
                 io::publication_directory(&self.root.path)?
             } else {
@@ -118,7 +182,7 @@ impl JsonBackend {
             };
             let pin = root.pin_namespace().map_err(io_error)?;
             // The backend operation slot serializes every opener and publisher.
-            let _ = self.root.namespace.set(pin);
+            *guard = Some(pin);
         }
         Ok(())
     }
@@ -147,6 +211,7 @@ impl KvBackend for JsonBackend {
             .run(move || {
                 #[cfg(windows)]
                 retained.backend.pin_root(false)?;
+                retained.backend.ensure_writer_lock(false)?;
                 let id = hash(retained.descriptor.name().as_bytes());
                 let single = retained.backend.root.path.join(format!("{id}.json"));
                 let records = retained.backend.root.path.join(id);
@@ -155,11 +220,29 @@ impl KvBackend for JsonBackend {
                         if directory_exists(&records)? {
                             return Err(corrupt("unit already uses per-record layout"));
                         }
-                        single::load(&retained, &single)
+                        if retained.backend.root.consolidate_single_units {
+                            consolidated::load(&retained)
+                        } else {
+                            single::load(&retained, &single)
+                        }
                     }
                     Layout::PerRecord => {
                         if single.try_exists().map_err(io_error)? {
                             return Err(corrupt("unit already uses single layout"));
+                        }
+                        if retained.backend.root.consolidate_single_units {
+                            let mut store = retained
+                                .backend
+                                .root
+                                .consolidated
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if store.contains_unit(
+                                &retained.backend.root,
+                                retained.descriptor.name(),
+                            )? {
+                                return Err(corrupt("unit already uses single layout"));
+                            }
                         }
                         records::load(&retained, &records)
                     }
@@ -193,6 +276,7 @@ enum UnitState {
         records: BTreeMap<Address, EncodedValue>,
         size: DomainRecordAccounting,
     },
+    ConsolidatedSingle,
     PerRecord {
         path: PathBuf,
         lengths: BTreeMap<Address, usize>,
@@ -208,10 +292,19 @@ impl KvUnit for JsonUnit {
         self.owner.backend.ensure_available()
     }
     async fn write(&self, changes: Vec<Mutation>) -> Result<(), StorageError> {
-        self.publish(changes, |path, limit, document| {
-            atomic_write(path, limit, document)
-        })
-        .await
+        if self.owner.backend.root.consolidate_single_units
+            && self.descriptor().layout() == Layout::Single
+        {
+            self.publish_consolidated(changes, |path, limit, document| {
+                atomic_write(path, limit, document)
+            })
+            .await
+        } else {
+            self.publish(changes, |path, limit, document| {
+                atomic_write(path, limit, document)
+            })
+            .await
+        }
     }
     async fn backup_record(&self, address: &Address) -> Result<PathBuf, StorageError> {
         if address.is_global()
@@ -278,6 +371,9 @@ impl JsonUnit {
                         records,
                         size,
                     } => single::write(&owner, path, records, size, changes, persist),
+                    UnitState::ConsolidatedSingle => Err(StorageError::Io(
+                        "consolidated single unit requires consolidated publication".into(),
+                    )),
                     UnitState::PerRecord {
                         path,
                         lengths,
@@ -285,6 +381,30 @@ impl JsonUnit {
                     } => records::write(&owner, path, lengths, size, changes),
                 }
             })
+            .await
+    }
+
+    async fn publish_consolidated<P>(
+        &self,
+        changes: Vec<Mutation>,
+        persist: P,
+    ) -> Result<(), StorageError>
+    where
+        P: FnOnce(&Path, usize, &consolidated::ConsolidatedDocument<'_>) -> Result<(), StorageError>
+            + Send
+            + 'static,
+    {
+        self.ensure_available()?;
+        admit_mutations(
+            self.descriptor(),
+            &changes,
+            self.owner.backend.capabilities(self.descriptor().layout()),
+        )?;
+        let owner = self.owner.clone();
+        self.owner
+            .backend
+            .operation
+            .run(move || consolidated::write(&owner, changes, persist))
             .await
     }
 }
@@ -359,11 +479,13 @@ impl PluginFactory for JsonStorageFactory {
             .register(&name, backend.clone())
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let registration = backend.operation.retain_registration(lease);
+        let retiring_backend = Arc::clone(&backend);
         plan.defer(
             "withdraw JSON storage backend",
             Box::new(move || {
                 Box::pin(async move {
                     registration.close().await;
+                    retiring_backend.release_writer_lock();
                     Ok(())
                 })
             }),
@@ -389,6 +511,7 @@ mod unsupported_platform_tests {
                 name: "test".into(),
                 path,
                 maximum_document_bytes: 1024,
+                consolidate_single_units: false,
             };
             assert!(matches!(
                 JsonBackend::open(config),

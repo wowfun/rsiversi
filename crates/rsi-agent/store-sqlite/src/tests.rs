@@ -199,7 +199,7 @@ async fn fresh_catalog_stays_absent_through_recovery_and_opens_once_for_concurre
     );
 }
 
-fn private_tempdir() -> tempfile::TempDir {
+pub(crate) fn private_tempdir() -> tempfile::TempDir {
     let base =
         rsi_workspace_path::canonical_native_path(std::env::temp_dir().canonicalize().unwrap());
     let root = tempfile::tempdir_in(base).unwrap();
@@ -967,7 +967,7 @@ use rsi_ai_protocol::ModelRef;
 use rsi_sandbox::SandboxMode;
 
 #[cfg(any(unix, windows))]
-fn test_header(session_id: &str) -> SessionHeader {
+pub(crate) fn test_header(session_id: &str) -> SessionHeader {
     SessionHeader::new_local(
         SessionId::new(session_id).unwrap(),
         1,
@@ -986,7 +986,7 @@ fn test_header(session_id: &str) -> SessionHeader {
 }
 
 #[cfg(any(unix, windows))]
-fn test_fact(sequence: u64) -> SessionFact {
+pub(crate) fn test_fact(sequence: u64) -> SessionFact {
     SessionFact::new(
         sequence,
         sequence,
@@ -1147,6 +1147,7 @@ async fn poisoned_proof_cache_does_not_override_a_committed_write() {
 fn prepared_store_charge_includes_inline_and_dynamic_config_state() {
     let config = SqliteStoreConfig {
         root: PathBuf::from("/tmp/rsi-agent-store"),
+        blank_backend: None,
     };
 
     assert_eq!(

@@ -41,6 +41,18 @@ A new Store acquires its exclusive writer lease at activation. Listing empty
 session and recovery queues does not create a catalog, WAL or shared-memory
 file. The first catalog operation requiring SQLite opens the database under
 that lease. Existing catalogs undergo schema admission and recovery at startup.
+When `SqliteStoreConfig::blank_backend` is configured, `save_blank` persists
+eligible 0-fact ordinary root blank Sessions as compact `< 110 B` stubs in the
+`Layout::Single` unit `"rsi.agent.blanks"` on that `StorageHubContract` backend,
+deduplicating immutable `{c, p, s}` (coordinates, preset, `FrozenAgentSettings`)
+templates by content fingerprint in table `"s"` and storing compact
+`[created_at_ms, template_key]` stubs in table `"b"`. All read, summary,
+activity and listing operations merge those blank stubs seamlessly without
+creating `sessions.sqlite3`. The first durable Fact/control append, checkpoint
+write, or maintenance operation touching a blank Session atomically inserts its
+Header into `sessions.sqlite3` within the same writer transaction before pruning
+the stub; on crash recovery `sessions.sqlite3` and `session_tombstones` are
+authoritative over any unpruned stub.
 Offline inspection, index rebuild and compaction report zero work for a closed
 Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory

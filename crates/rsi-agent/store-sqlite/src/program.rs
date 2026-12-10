@@ -153,10 +153,19 @@ impl SqliteStore {
         after: u64,
     ) -> Result<Option<StoreProgramRecords>> {
         self.ensure_session_validated(session).await?;
+        if self.inner.connections.get().is_none() {
+            return if self.inner.blanks.contains(session) {
+                Ok(None)
+            } else {
+                Err(StoreError::NotFound(session.to_string()))
+            };
+        }
+        let lookup_id = session.clone();
         let session = session.clone();
         let run = run.clone();
         let root = self.inner.root.clone();
-        self.with_reader(move |connection| {
+        let result = self
+            .with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -212,7 +221,11 @@ impl SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(Some(page))
         })
-        .await
+        .await;
+        match result {
+            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
+            other => other,
+        }
     }
 
     pub(super) async fn active_programs(
@@ -289,8 +302,20 @@ impl SqliteStore {
             ));
         }
         self.ensure_session_validated(session).await?;
+        if self.inner.connections.get().is_none() {
+            return if self.inner.blanks.contains(session) {
+                Ok(rsi_agent_store_protocol::StoreProgramHistoryPage {
+                    runs: Vec::new(),
+                    has_more: false,
+                })
+            } else {
+                Err(StoreError::NotFound(session.to_string()))
+            };
+        }
+        let lookup_id = session.clone();
         let session = session.clone();
-        self.with_reader(move |connection| {
+        let result = self
+            .with_reader(move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -338,7 +363,16 @@ impl SqliteStore {
             tx.commit().map_err(sql_error)?;
             Ok(rsi_agent_store_protocol::StoreProgramHistoryPage { runs, has_more })
         })
-        .await
+        .await;
+        match result {
+            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
+                Ok(rsi_agent_store_protocol::StoreProgramHistoryPage {
+                    runs: Vec::new(),
+                    has_more: false,
+                })
+            }
+            other => other,
+        }
     }
 }
 

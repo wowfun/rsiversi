@@ -73,6 +73,12 @@ attachments without taking ownership of the Host or creating another Store.
 The [product launch contract](docs/launch.md) owns explicit home resolution,
 launch documents and maintenance boundaries.
 
+The standard `"base"` JSON storage backend enables
+`consolidate_single_units: true` (`{state}/base/store.json` + lazy 0-byte
+`.writer.lock`) and `SessionAgentConfig::with_blank_backend("base")` so
+ordinary base domains and 0-fact shared blank Session stubs share one bounded
+atomic document without initializing `sessions.sqlite3` prior to the first turn.
+
 Debug and release share launch identity, ownership and recovery rules. Explicit
 home options and leased `--watch` select the operator's intended environment;
 there is no separate development launch purpose.

@@ -1497,6 +1497,8 @@ impl StandardComposition {
         ))?;
         let agent = SessionAgentConfig::new(paths.state().join("agent"))
             .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?
+            .with_blank_backend("base")
+            .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?
             .with_maximum_active_turns(STANDARD_MAXIMUM_ACTIVE_TURNS)
             .with_execution_observation(true);
         builder.register_fragment(session_fragment(&agent))?;
@@ -2203,6 +2205,7 @@ fn base_fragment(
             json!({
                 "name": "base", "path": paths.state().join("base"),
                 "maximum_document_bytes": rsi_storage_json::MAXIMUM_DOCUMENT_BYTES,
+                "consolidate_single_units": true,
             }),
         ),
         ProfileEntry::new("rsi-storage-domain", STORAGE_DOMAIN_FACTORY, Value::Null),

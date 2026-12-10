@@ -120,9 +120,9 @@ async fn earlier_grant_storage_is_rejected_without_rewriting_it() {
         let path = fixture.base_document("rsi.profile-leaves");
         let mut envelope: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        envelope["version"] = serde_json::json!(version);
+        envelope["units"]["rsi.profile-leaves"]["version"] = serde_json::json!(version);
         if version == 4 {
-            envelope["records"] = serde_json::json!("invalid");
+            envelope["units"]["rsi.profile-leaves"]["records"] = serde_json::json!("invalid");
         }
         let original = serde_json::to_vec(&envelope).unwrap();
         std::fs::write(&path, &original).unwrap();
@@ -180,11 +180,14 @@ async fn exhausted_grant_revision_rejects_revocation_without_closing_its_scope()
     let path = fixture.base_document("rsi.profile-leaves");
     let mut envelope: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let mut grants: Grants =
-        serde_json::from_value(envelope["records"][0]["value"].take()).unwrap();
+    let mut grants: Grants = serde_json::from_value(
+        envelope["units"]["rsi.profile-leaves"]["records"][0]["value"].take(),
+    )
+    .unwrap();
     grants.revision = u64::MAX.to_string();
     grants.validate().unwrap();
-    envelope["records"][0]["value"] = serde_json::to_value(&grants).unwrap();
+    envelope["units"]["rsi.profile-leaves"]["records"][0]["value"] =
+        serde_json::to_value(&grants).unwrap();
     std::fs::write(path, serde_json::to_vec(&envelope).unwrap()).unwrap();
     let running =
         RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))

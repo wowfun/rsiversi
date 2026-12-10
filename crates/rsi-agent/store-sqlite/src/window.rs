@@ -16,11 +16,35 @@ impl SqliteStore {
         maximum_bytes: usize,
     ) -> Result<StoreFactWindow> {
         validate_window_limits(limit, maximum_bytes)?;
+        let blank_window = |after_seq: u64| -> Result<StoreFactWindow> {
+            if after_seq > 0 {
+                return Err(StoreError::Invalid(
+                    "Fact window cursor exceeds durable horizon".into(),
+                ));
+            }
+            Ok(StoreFactWindow {
+                after_seq,
+                through_seq: after_seq,
+                durable_seq: 0,
+                facts: Vec::new(),
+                omitted: Vec::new(),
+                encoded_bytes: 0,
+            })
+        };
+        if self.inner.connections.get().is_none() {
+            return if self.inner.blanks.contains(session_id) {
+                blank_window(after_seq)
+            } else {
+                Err(StoreError::NotFound(session_id.to_string()))
+            };
+        }
+        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
         let root = self.inner.root.clone();
         #[cfg(any(test, feature = "test-support"))]
         let materializations = self.inner.fact_materializations.clone();
-        self.with_reader(move |connection| {
+        let result = self
+            .with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -93,6 +117,12 @@ impl SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(window)
         })
-        .await
+        .await;
+        match result {
+            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
+                blank_window(after_seq)
+            }
+            other => other,
+        }
     }
 }

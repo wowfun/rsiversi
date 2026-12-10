@@ -223,11 +223,19 @@ const EXPECTED_INDEXES: [(&str, &str); 19] = [
 pub struct SqliteStoreConfig {
     /// Absolute root owned by this Store instance.
     pub root: PathBuf,
+    /// Optional `rsi-storage` backend name for compact 0-fact ordinary root blank Sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank_backend: Option<String>,
 }
 
 impl SqliteStoreConfig {
     fn validate(&self) -> Result<()> {
-        filesystem::normalized_root_path(&self.root).map(|_| ())
+        filesystem::normalized_root_path(&self.root)?;
+        if let Some(backend) = &self.blank_backend {
+            rsi_storage::validate_identifier("blank_backend", backend)
+                .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        }
+        Ok(())
     }
 }
 
@@ -288,6 +296,7 @@ struct StoreInner {
     #[cfg(test)]
     reader_snapshot_barrier: Mutex<Option<FactPagePause>>,
     connections: once_cell::sync::OnceCell<DatabaseConnections>,
+    blanks: blanks::BlankStore,
     #[cfg(windows)]
     namespace: rsi_files_native_fs::NamespaceLease,
     writer_admission: Arc<Semaphore>,
@@ -350,6 +359,41 @@ struct StoreInner {
 impl StoreInner {
     fn database(&self) -> Result<&DatabaseConnections> {
         self.connections.get_or_try_init(|| self.open_database())
+    }
+
+    pub(crate) fn promote_blanks_in_tx(
+        &self,
+        transaction: &Transaction<'_>,
+        ids: &[SessionId],
+    ) -> Result<Vec<SessionId>> {
+        if !self.blanks.is_enabled() || ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut seen = BTreeSet::new();
+        let mut promoted = Vec::new();
+        for id in ids {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(blank_header) = self.blanks.get(id) else {
+                continue;
+            };
+            let exists: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)?;
+            if exists {
+                promoted.push(id.clone());
+                continue;
+            }
+            let references = reference_index::Writer::new(transaction, id)?;
+            append::insert_session(transaction, &blank_header, &references)?;
+            promoted.push(id.clone());
+        }
+        Ok(promoted)
     }
 
     fn open_database(&self) -> Result<DatabaseConnections> {
@@ -673,7 +717,20 @@ impl std::fmt::Debug for SqliteStore {
 impl SqliteStore {
     /// Acquires the writer lease, recovering an existing catalog or deferring a new one.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        let root = prepare_root(root.as_ref())?;
+        Self::open_internal(root.as_ref(), blanks::BlankStore::disabled()).map(|(store, _)| store)
+    }
+
+    /// Acquires the writer lease with an opened `"rsi.agent.blanks"` unit on a `StorageHub` backend.
+    pub fn open_with_blanks(
+        root: impl AsRef<Path>,
+        opened: rsi_storage::OpenedUnit,
+    ) -> Result<Self> {
+        let blanks = blanks::BlankStore::from_opened(opened)?;
+        Self::open_internal(root.as_ref(), blanks).map(|(store, _)| store)
+    }
+
+    fn open_internal(root: &Path, blanks: blanks::BlankStore) -> Result<(Self, bool)> {
+        let root = prepare_root(root)?;
         let writer_lock = acquire_writer_lock(&root)?;
         #[cfg(windows)]
         let namespace = filesystem::pin_store_root(&root)?;
@@ -700,6 +757,7 @@ impl SqliteStore {
                 #[cfg(test)]
                 reader_snapshot_barrier: Mutex::new(None),
                 connections: once_cell::sync::OnceCell::new(),
+                blanks,
                 #[cfg(windows)]
                 namespace,
                 writer_admission: Arc::new(Semaphore::new(1)),
@@ -749,10 +807,20 @@ impl SqliteStore {
                 _writer_lock: writer_lock,
             }),
         };
+        let mut needs_prune = false;
         if !filesystem::empty_store_root(&store.inner.root)? {
-            store.inner.database()?;
+            let db = store.inner.database()?;
+            if store.inner.blanks.is_enabled() {
+                let guard = db
+                    .writer
+                    .lock()
+                    .map_err(|_| StoreError::Io("SQLite writer mutex was poisoned".into()))?;
+                if let Some(connection) = guard.as_ref() {
+                    needs_prune = store.inner.blanks.reconcile_with_sqlite(connection)?;
+                }
+            }
         }
-        Ok(store)
+        Ok((store, needs_prune))
     }
 
     fn initialize(root: &Path) -> Result<Self> {
@@ -965,6 +1033,12 @@ impl SqliteStore {
     }
 
     async fn session_exists(&self, session_id: &SessionId) -> Result<bool> {
+        if self.inner.blanks.contains(session_id) {
+            return Ok(true);
+        }
+        if self.inner.connections.get().is_none() {
+            return Ok(false);
+        }
         let candidate = session_id.clone();
         self.with_reader(move |connection| {
             connection
@@ -1035,6 +1109,7 @@ impl SqliteStore {
 mod activity;
 mod append;
 mod backup;
+mod blanks;
 pub use backup::{StoreFootprint, backup_closed_store, store_footprint};
 mod cas;
 mod cas_gc;
@@ -1135,6 +1210,7 @@ impl SqliteStoreFactory {
 fn store_config_retained_bytes(config: &SqliteStoreConfig) -> rsi_meta::Result<usize> {
     std::mem::size_of::<SqliteStoreConfig>()
         .checked_add(config.root.as_os_str().len())
+        .and_then(|bytes| bytes.checked_add(config.blank_backend.as_ref().map_or(0, String::len)))
         .ok_or_else(|| {
             MetaError::InvalidInput("SQLite Store retained byte count overflowed".into())
         })
@@ -1149,12 +1225,14 @@ impl PluginFactory for SqliteStoreFactory {
             StoreError::Unsupported(_) => MetaError::Activation(error.to_string()),
             _ => MetaError::InvalidInput(error.to_string()),
         })?;
+        let has_blank_backend = config.blank_backend.is_some();
         let retained = store_config_retained_bytes(&config)?;
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
-            config,
-            retained,
-        ))
+        let prepared = PreparedActivation::with_state(desired.clone(), config, retained);
+        Ok(if has_blank_backend {
+            prepared.requiring_local::<rsi_storage::StorageHubContract>()
+        } else {
+            prepared
+        })
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
@@ -1162,28 +1240,49 @@ impl PluginFactory for SqliteStoreFactory {
         let config = plan.take_state::<SqliteStoreConfig>()?;
         let root = config.root;
         let open_root = root.clone();
-        let store = tokio::task::spawn_blocking(move || SqliteStore::open(open_root))
-            .await
-            .unwrap_or_else(|_| Err(StoreError::Io("SQLite Store worker stopped".into())))
-            .map_err(|error| {
-                let kind = match &error {
-                    StoreError::SchemaMismatch { expected, actual } => {
-                        SqliteStoreStartupFailureKind::SchemaMismatch {
-                            expected: *expected,
-                            actual: *actual,
+        let blank_store = if let Some(backend_name) = config.blank_backend {
+            let hub = plan
+                .context()
+                .lookup_local::<rsi_storage::StorageHubContract>()
+                .ok_or_else(|| MetaError::Activation("missing StorageHubContract".into()))?;
+            let backend = hub
+                .resolve(&backend_name)
+                .map_err(|error| MetaError::Activation(error.to_string()))?;
+            let opened = backend
+                .open(blanks::unit_descriptor())
+                .await
+                .map_err(|error| MetaError::Activation(error.to_string()))?;
+            blanks::BlankStore::from_opened(opened)
+                .map_err(|error| MetaError::Activation(error.to_string()))?
+        } else {
+            blanks::BlankStore::disabled()
+        };
+        let (store, needs_prune) =
+            tokio::task::spawn_blocking(move || SqliteStore::open_internal(&open_root, blank_store))
+                .await
+                .unwrap_or_else(|_| Err(StoreError::Io("SQLite Store worker stopped".into())))
+                .map_err(|error| {
+                    let kind = match &error {
+                        StoreError::SchemaMismatch { expected, actual } => {
+                            SqliteStoreStartupFailureKind::SchemaMismatch {
+                                expected: *expected,
+                                actual: *actual,
+                            }
                         }
+                        StoreError::WriterLocked => SqliteStoreStartupFailureKind::WriterLocked,
+                        StoreError::Unsupported(_) => SqliteStoreStartupFailureKind::Unsupported,
+                        StoreError::Corrupt(_) => SqliteStoreStartupFailureKind::Corrupt,
+                        StoreError::Io(_) => SqliteStoreStartupFailureKind::Io,
+                        _ => SqliteStoreStartupFailureKind::Invalid,
+                    };
+                    if let Ok(mut diagnostic) = self.startup_failure.lock() {
+                        *diagnostic = Some(SqliteStoreStartupFailure { root, kind });
                     }
-                    StoreError::WriterLocked => SqliteStoreStartupFailureKind::WriterLocked,
-                    StoreError::Unsupported(_) => SqliteStoreStartupFailureKind::Unsupported,
-                    StoreError::Corrupt(_) => SqliteStoreStartupFailureKind::Corrupt,
-                    StoreError::Io(_) => SqliteStoreStartupFailureKind::Io,
-                    _ => SqliteStoreStartupFailureKind::Invalid,
-                };
-                if let Ok(mut diagnostic) = self.startup_failure.lock() {
-                    *diagnostic = Some(SqliteStoreStartupFailure { root, kind });
-                }
-                MetaError::Activation(error.to_string())
-            })?;
+                    MetaError::Activation(error.to_string())
+                })?;
+        if needs_prune {
+            store.inner.blanks.flush_prunes().await;
+        }
         let store: Arc<dyn SessionStore> = Arc::new(store);
         let supply = plan
             .context()
@@ -1211,7 +1310,11 @@ mod config_validation_tests {
     fn malformed_roots_are_invalid_at_config_and_public_acquisition_boundaries() {
         for root in [PathBuf::new(), PathBuf::from("relative-store")] {
             assert!(matches!(
-                SqliteStoreConfig { root: root.clone() }.validate(),
+                SqliteStoreConfig {
+                    root: root.clone(),
+                    blank_backend: None,
+                }
+                .validate(),
                 Err(StoreError::Invalid(_))
             ));
             assert!(matches!(

@@ -173,13 +173,13 @@ async fn rejected_provider_commit_preserves_reads_and_allows_edit_without_host_r
     assert_eq!(status.desired_revision, "0");
     assert!(status.deployments.is_empty());
     assert!(status.diagnostic.is_none());
+    unblock();
     running
         .device_administration()
         .unwrap()
         .register("after rejected provider commit")
         .await
         .unwrap();
-    unblock();
     assert_eq!(
         replace(&running, "0", vec![deployment("accepted")])
             .await
@@ -873,7 +873,7 @@ async fn malformed_durable_providers_fail_boot_and_release_the_host_owner() {
         json!({"revision":1,"deployments":[{"provider":"deepseek","config":{"deployment":"invalid"}}]}),
         json!({"revision":1,"deployments":vec![deployment("duplicate");65]}),
     ] {
-        envelope["records"][0]["value"] = document;
+        envelope["units"]["rsi.managed-providers"]["records"][0]["value"] = document;
         std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(10),

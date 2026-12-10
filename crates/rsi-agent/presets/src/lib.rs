@@ -61,6 +61,7 @@ pub const SESSION_EXECUTOR_INSTANCE: &str = "rsi-agent-executor";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionAgentConfig {
     store_root: PathBuf,
+    blank_backend: Option<String>,
     executor_id: String,
     maximum_active_turns: usize,
     observe_execution: bool,
@@ -80,10 +81,26 @@ impl SessionAgentConfig {
         }
         Ok(Self {
             store_root,
+            blank_backend: None,
             executor_id: SESSION_EXECUTOR_INSTANCE.to_owned(),
             maximum_active_turns: 1,
             observe_execution: false,
         })
+    }
+
+    /// Configures an optional `rsi-storage` backend name for deferred blank Sessions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PresetError::InvalidBlankBackend`] when the backend name is empty,
+    /// longer than the Agent protocol bound, or outside its identifier alphabet.
+    pub fn with_blank_backend(mut self, backend: impl Into<String>) -> Result<Self> {
+        let backend = backend.into();
+        if validate_identifier("blank_backend", &backend).is_err() {
+            return Err(PresetError::InvalidBlankBackend);
+        }
+        self.blank_backend = Some(backend);
+        Ok(self)
     }
 
     /// Replaces the exact executor registration identity.
@@ -123,6 +140,11 @@ impl SessionAgentConfig {
         &self.store_root
     }
 
+    /// Optional `rsi-storage` backend name frozen into the fragment for blank Sessions.
+    pub fn blank_backend(&self) -> Option<&str> {
+        self.blank_backend.as_deref()
+    }
+
     /// Exact executor registration identity frozen into the fragment.
     pub fn executor_id(&self) -> &str {
         &self.executor_id
@@ -131,15 +153,15 @@ impl SessionAgentConfig {
 
 /// Builds the immutable standard Session Agent fragment.
 pub fn session_fragment(config: &SessionAgentConfig) -> ProfileFragment {
+    let store_config = match &config.blank_backend {
+        Some(backend) => json!({ "root": config.store_root, "blank_backend": backend }),
+        None => json!({ "root": config.store_root }),
+    };
     ProfileFragment::new(
         SESSION_FRAGMENT_ID,
         [
             ProfileEntry::new("rsi-context-budget", CONTEXT_BUDGET_FACTORY, json!({})),
-            ProfileEntry::new(
-                SESSION_STORE_INSTANCE,
-                SQLITE_STORE_FACTORY,
-                json!({ "root": config.store_root }),
-            ),
+            ProfileEntry::new(SESSION_STORE_INSTANCE, SQLITE_STORE_FACTORY, store_config),
             ProfileEntry::new(SESSION_REFERENCES_INSTANCE, REFERENCES_FACTORY, Value::Null),
             ProfileEntry::new(SESSION_KERNEL_INSTANCE, KERNEL_FACTORY, Value::Null),
             ProfileEntry::new(
@@ -245,6 +267,9 @@ pub enum PresetError {
     /// The executor identity was empty, oversized, or not an ASCII identifier.
     #[error("executor identity must satisfy the Agent identifier contract")]
     InvalidExecutorId,
+    /// The blank-session backend name was empty, oversized, or not an ASCII identifier.
+    #[error("blank backend identity must satisfy the Agent identifier contract")]
+    InvalidBlankBackend,
 }
 
 /// Preset construction result.

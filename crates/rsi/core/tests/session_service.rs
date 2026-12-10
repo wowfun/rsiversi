@@ -126,12 +126,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn base_document(&self, unit: &str) -> std::path::PathBuf {
-        use sha2::{Digest as _, Sha256};
-        self.paths
-            .state()
-            .join("base")
-            .join(format!("{:x}.json", Sha256::digest(unit)))
+    fn base_document(&self, _unit: &str) -> std::path::PathBuf {
+        self.paths.state().join("base").join("store.json")
     }
 
     fn block_base_write(&self, unit: &str) -> impl FnOnce() + use<> {

@@ -29,12 +29,12 @@ struct Input<'a> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record<'a> {
-    address: Address,
+pub(super) struct Record<'a> {
+    pub(super) address: Address,
     #[serde(borrow)]
-    value: &'a RawValue,
+    pub(super) value: &'a RawValue,
 }
-struct Records<'a>(Vec<Record<'a>>);
+pub(super) struct Records<'a>(pub(super) Vec<Record<'a>>);
 impl<'de: 'a, 'a> Deserialize<'de> for Records<'a> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Bounded;
@@ -57,7 +57,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Records<'a> {
         d.deserialize_seq(Bounded)
     }
 }
-fn serialize_records<S: serde::Serializer>(
+pub(super) fn serialize_records<S: serde::Serializer>(
     records: &BTreeMap<Address, EncodedValue>,
     s: S,
 ) -> Result<S::Ok, S::Error> {

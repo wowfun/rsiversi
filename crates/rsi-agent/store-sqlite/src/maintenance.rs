@@ -77,6 +77,7 @@ impl SqliteStore {
 
 fn preview(
     connection: &Connection,
+    blanks: Option<&super::blanks::BlankStore>,
     request: &PurgeRequest,
 ) -> Result<(PurgePreview, Vec<ExecutionLocation>)> {
     let selected: BTreeSet<_> = request.targets.iter().map(|t| &t.session_id).collect();
@@ -85,25 +86,38 @@ fn preview(
     for target in &request.targets {
         let id = &target.session_id;
         let found = match read_session_header_row(connection, id) {
-            Ok(value) => Some(value),
-            Err(StoreError::NotFound(_)) => None,
+            Ok(value) => Some((value.0, value.1, false)),
+            Err(StoreError::NotFound(_)) => blanks
+                .and_then(|store| store.get(id))
+                .map(|header| (header, 0_u64, true)),
             Err(error) => return Err(error),
         };
-        let Some((header, fact_seq)) = found else {
+        let Some((header, fact_seq, from_blank)) = found else {
             blockers.push(PurgeBlocker::Changed {
                 session_id: id.clone(),
             });
             continue;
         };
         locations.push(header.coordinates().location().clone());
-        let (control, retired) = connection
-            .query_row(
-                "SELECT control_seq, EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=?1)
-                 FROM sessions WHERE session_id=?1",
-                [id.as_str()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
-            )
-            .map_err(sql_error)?;
+        let (control, retired) = if from_blank {
+            let retired: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=?1)",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)?;
+            (0_i64, retired)
+        } else {
+            connection
+                .query_row(
+                    "SELECT control_seq, EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=?1)
+                     FROM sessions WHERE session_id=?1",
+                    [id.as_str()],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+                )
+                .map_err(sql_error)?
+        };
         if fact_seq != target.fact_seq
             || decode_u64("control tail", control)? != target.control_seq
             || header
@@ -123,21 +137,23 @@ fn preview(
             });
             continue;
         }
-        let busy = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM active_activations WHERE session_id=?1)
-                     OR EXISTS(SELECT 1 FROM open_turns WHERE session_id=?1)
-                     OR EXISTS(SELECT 1 FROM pending_messages WHERE session_id=?1)
-                     OR EXISTS(SELECT 1 FROM active_programs WHERE session_id=?1)",
-                [id.as_str()],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(sql_error)?;
-        if busy {
-            blockers.push(PurgeBlocker::Busy {
-                session_id: id.clone(),
-            });
-            continue;
+        if !from_blank {
+            let busy = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM active_activations WHERE session_id=?1)
+                         OR EXISTS(SELECT 1 FROM open_turns WHERE session_id=?1)
+                         OR EXISTS(SELECT 1 FROM pending_messages WHERE session_id=?1)
+                         OR EXISTS(SELECT 1 FROM active_programs WHERE session_id=?1)",
+                    [id.as_str()],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sql_error)?;
+            if busy {
+                blockers.push(PurgeBlocker::Busy {
+                    session_id: id.clone(),
+                });
+                continue;
+            }
         }
         let mut statement = connection
             .prepare(
@@ -299,11 +315,39 @@ impl StoreMaintenance for SqliteStore {
 
     async fn preview_purge(&self, request: &PurgeRequest) -> Result<PurgePreview> {
         request.validate()?;
+        if self.inner.connections.get().is_none() {
+            let mut blockers = Vec::new();
+            for target in &request.targets {
+                let Some(header) = self.inner.blanks.get(&target.session_id) else {
+                    blockers.push(PurgeBlocker::Changed {
+                        session_id: target.session_id.clone(),
+                    });
+                    continue;
+                };
+                if target.fact_seq != 0
+                    || target.control_seq != 0
+                    || header
+                        .fingerprint()
+                        .map_err(|e| StoreError::Corrupt(e.to_string()))?
+                        != target.header_sha256
+                {
+                    blockers.push(PurgeBlocker::Changed {
+                        session_id: target.session_id.clone(),
+                    });
+                } else if header.protection().is_some() {
+                    blockers.push(PurgeBlocker::ProductOwned {
+                        session_id: target.session_id.clone(),
+                    });
+                }
+            }
+            return Ok(PurgePreview { blockers });
+        }
         self.validate_references().await?;
         let request = request.clone();
+        let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
-            preview(&transaction, &request).map(|(preview, _)| preview)
+            preview(&transaction, Some(&owner.blanks), &request).map(|(preview, _)| preview)
         })
         .await
     }
@@ -314,8 +358,10 @@ impl StoreMaintenance for SqliteStore {
     ) -> Result<std::result::Result<PurgeReceipt, PurgePreview>> {
         request.validate()?;
         let original = request.clone();
-        let existing = self
-            .with_reader(move |connection| {
+        let existing = if self.inner.connections.get().is_none() {
+            None
+        } else {
+            self.with_reader(move |connection| {
                 if let Some(previous) =
                     operation_request(connection, original.operation_id.as_str())?
                 {
@@ -329,98 +375,107 @@ impl StoreMaintenance for SqliteStore {
                     Ok(None)
                 }
             })
-            .await?;
+            .await?
+        };
         if let Some(existing) = existing {
             return Ok(Ok(existing));
         }
         let owner = self.inner.clone();
-        self.with_writer(move |connection| {
-            let audit = owner.track_references(connection)?;
-            let mut journal = session_log::LogRollbackJournal::new(&owner.root);
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(sql_error)?;
-            if let Some(previous) = operation_request(&transaction, request.operation_id.as_str())?
-            {
-                if previous != request {
-                    return Err(StoreError::Invalid(
-                        "purge operation identity reused".into(),
-                    ));
+        let (outcome, promoted_any) = self
+            .with_writer(move |connection| {
+                let audit = owner.track_references(connection)?;
+                let mut journal = session_log::LogRollbackJournal::new(&owner.root);
+                let transaction = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(sql_error)?;
+                if let Some(previous) =
+                    operation_request(&transaction, request.operation_id.as_str())?
+                {
+                    if previous != request {
+                        return Err(StoreError::Invalid(
+                            "purge operation identity reused".into(),
+                        ));
+                    }
+                    return receipt(&transaction, request.operation_id.as_str())?
+                        .map(|receipt| (Ok(receipt), false))
+                        .ok_or_else(|| StoreError::Corrupt("missing purge receipt".into()));
                 }
-                return receipt(&transaction, request.operation_id.as_str())?
-                    .map(Ok)
-                    .ok_or_else(|| StoreError::Corrupt("missing purge receipt".into()));
-            }
-            audit.ensure(&owner, &transaction)?;
-            let (admission, locations) = preview(&transaction, &request)?;
-            if !admission.blockers.is_empty() {
-                return Ok(Err(admission));
-            }
-            #[cfg(feature = "test-support")]
-            if let Some((started, wait)) = owner.purge_admission_pause.lock().unwrap().take() {
-                let _ = started.send(());
-                let _ = wait.recv();
-            }
-            #[cfg(feature = "test-support")]
-            let fault = owner.purge_admission_fault.lock().unwrap().take();
-            #[cfg(feature = "test-support")]
-            if fault == Some(false) {
-                owner
-                    .purge_binding_fault
-                    .store(true, std::sync::atomic::Ordering::Release);
-                return Err(StoreError::Io("injected pre-commit admission failure".into()));
-            }
-            let json = serde_json::to_string(&request)
-                .map_err(|e| StoreError::Invalid(e.to_string()))?;
-            let locations = serde_json::to_string(&locations)
-                .map_err(|e| StoreError::Invalid(e.to_string()))?;
-            let digest = location_digest(&request, &locations)?;
-            let target_ids: Vec<SessionId> = request
-                .targets
-                .iter()
-                .map(|target| target.session_id.clone())
-                .collect();
-            session_log::seal_target_open_tails_in_tx(
-                &transaction,
-                &owner.root,
-                &target_ids,
-                &mut journal,
-            )?;
-            transaction
-                .execute(
-                    "INSERT INTO purge_operations(operation_id,request_json,locations_json,locations_sha256,complete,deleted_records,deleted_payload_bytes)
-                     VALUES(?1,?2,?3,?4,0,0,0)",
-                    params![request.operation_id.as_str(), json, locations, digest],
-                )
-                .map_err(sql_error)?;
-            for target in &request.targets {
+                audit.ensure(&owner, &transaction)?;
+                let target_ids: Vec<SessionId> = request
+                    .targets
+                    .iter()
+                    .map(|target| target.session_id.clone())
+                    .collect();
+                let promoted = owner.promote_blanks_in_tx(&transaction, &target_ids)?;
+                let (admission, locations) = preview(&transaction, None, &request)?;
+                if !admission.blockers.is_empty() {
+                    return Ok((Err(admission), false));
+                }
+                #[cfg(feature = "test-support")]
+                if let Some((started, wait)) = owner.purge_admission_pause.lock().unwrap().take() {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                }
+                #[cfg(feature = "test-support")]
+                let fault = owner.purge_admission_fault.lock().unwrap().take();
+                #[cfg(feature = "test-support")]
+                if fault == Some(false) {
+                    owner
+                        .purge_binding_fault
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    return Err(StoreError::Io("injected pre-commit admission failure".into()));
+                }
+                let json = serde_json::to_string(&request)
+                    .map_err(|e| StoreError::Invalid(e.to_string()))?;
+                let locations = serde_json::to_string(&locations)
+                    .map_err(|e| StoreError::Invalid(e.to_string()))?;
+                let digest = location_digest(&request, &locations)?;
+                session_log::seal_target_open_tails_in_tx(
+                    &transaction,
+                    &owner.root,
+                    &target_ids,
+                    &mut journal,
+                )?;
                 transaction
                     .execute(
-                        "INSERT INTO session_tombstones(session_id,operation_id,state,purged_fact_seq,purged_control_seq)
-                         VALUES(?1,?2,'retiring',0,0)",
-                        params![target.session_id.as_str(), request.operation_id.as_str()],
+                        "INSERT INTO purge_operations(operation_id,request_json,locations_json,locations_sha256,complete,deleted_records,deleted_payload_bytes)
+                         VALUES(?1,?2,?3,?4,0,0,0)",
+                        params![request.operation_id.as_str(), json, locations, digest],
                     )
                     .map_err(sql_error)?;
-            }
-            let result = receipt(&transaction, request.operation_id.as_str())?
-                .ok_or_else(|| StoreError::Corrupt("missing new purge receipt".into()))?;
-            owner
-                .retirement_started
-                .store(true, std::sync::atomic::Ordering::Release);
-            transaction.commit().map_err(sql_error)?;
-            journal.commit();
-            #[cfg(feature = "test-support")]
-            if fault == Some(true) {
+                for target in &request.targets {
+                    transaction
+                        .execute(
+                            "INSERT INTO session_tombstones(session_id,operation_id,state,purged_fact_seq,purged_control_seq)
+                             VALUES(?1,?2,'retiring',0,0)",
+                            params![target.session_id.as_str(), request.operation_id.as_str()],
+                        )
+                        .map_err(sql_error)?;
+                }
+                let result = receipt(&transaction, request.operation_id.as_str())?
+                    .ok_or_else(|| StoreError::Corrupt("missing new purge receipt".into()))?;
                 owner
-                    .purge_binding_fault
+                    .retirement_started
                     .store(true, std::sync::atomic::Ordering::Release);
-                return Err(StoreError::Io(
-                    "injected post-commit acknowledgement failure".into(),
-                ));
-            }
-            Ok(Ok(result))
-        })
-        .await
+                transaction.commit().map_err(sql_error)?;
+                journal.commit();
+                let promoted_any = owner.blanks.mark_promoted_in_memory(&promoted);
+                #[cfg(feature = "test-support")]
+                if fault == Some(true) {
+                    owner
+                        .purge_binding_fault
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    return Err(StoreError::Io(
+                        "injected post-commit acknowledgement failure".into(),
+                    ));
+                }
+                Ok((Ok(result), promoted_any))
+            })
+            .await?;
+        if promoted_any {
+            self.inner.blanks.flush_prunes().await;
+        }
+        Ok(outcome)
     }
 
     async fn purge_binding(
@@ -439,6 +494,9 @@ impl StoreMaintenance for SqliteStore {
         }
         MaintenanceOperationId::new(operation_id)
             .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        if self.inner.connections.get().is_none() {
+            return Ok(None);
+        }
         let operation = operation_id.to_owned();
         self.with_reader(move |connection| {
             let Some(request) = operation_request(connection, &operation)? else {
@@ -453,6 +511,9 @@ impl StoreMaintenance for SqliteStore {
     async fn purge_status(&self, operation_id: &str) -> Result<Option<PurgeReceipt>> {
         MaintenanceOperationId::new(operation_id)
             .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        if self.inner.connections.get().is_none() {
+            return Ok(None);
+        }
         let operation = operation_id.to_owned();
         self.with_reader(move |connection| receipt(connection, &operation))
             .await
