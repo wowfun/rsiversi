@@ -56,6 +56,7 @@ import {
 } from "./session-surfaces-view.ts";
 import { createSettingsDialogController } from "./settings-view.ts";
 import { registerGeneralSettings } from "./general-settings.ts";
+import { installWorkbenchComposition } from "./core-factories.ts";
 
 export interface MountedWorkbench {
   controller: WorkbenchController;
@@ -102,6 +103,7 @@ export function mountWorkbenchApp(
   const syncLocale = () => setLocale(controller.preferences.store.getSnapshot().locale ?? deviceLocale);
   syncLocale();
   const slots = options?.slots ?? new SlotRegistry();
+  const composition = installWorkbenchComposition(slots);
   const bridge = options?.bridge ?? new DesktopBridgeClient();
   controller.attachDesktopBridge(bridge);
   slots.setActiveSession(controller.store.getSnapshot().activeSessionId);
@@ -2324,6 +2326,7 @@ export function mountWorkbenchApp(
       unsubSetup();
       unsubModel();
       unsubMedia();
+      composition.dispose();
       controller.dispose();
     },
   };

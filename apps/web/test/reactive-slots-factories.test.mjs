@@ -1,0 +1,750 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CredentialScanner } from "../src/features/secret-mask/credential-scanner.ts";
+import { formatTables } from "../src/features/secret-mask/format-tables.ts";
+import { setLocale } from "../src/kernel/i18n.ts";
+import {
+  ALL_SLOT_CATALOG,
+  CLIENT_FACTORY_CATALOG,
+  CLIENT_SLOT_CATALOG,
+  NATIVE_SURFACE_SLOT_CATALOG,
+  SlotOwnershipError,
+  SlotRegistry,
+  StaleAuthorizationError,
+} from "../src/kernel/slots.ts";
+import {
+  createComputed,
+  createMountScope,
+  createSignal,
+  createStore,
+  selectStore,
+} from "../src/kernel/store.ts";
+import { installWorkbenchComposition } from "../src/plugins/core-factories.ts";
+
+class MiniNode {
+  constructor(ownerDocument) {
+    this.ownerDocument = ownerDocument;
+    this.parentNode = null;
+  }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+  }
+}
+
+class MiniText extends MiniNode {
+  constructor(ownerDocument, text) {
+    super(ownerDocument);
+    this.nodeType = 3;
+    this.textContent = String(text);
+  }
+}
+
+class MiniElement extends MiniNode {
+  constructor(ownerDocument, tagName) {
+    super(ownerDocument);
+    this.nodeType = 1;
+    this.tagName = tagName.toUpperCase();
+    this.childNodes = [];
+    this.attributes = new Map();
+    this.dataset = {};
+    this.listeners = new Map();
+    this.className = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.open = false;
+    this.type = "";
+    this.name = "";
+    this.value = "";
+    this.placeholder = "";
+    this.src = "";
+    this.alt = "";
+    this.selected = false;
+  }
+  get firstChild() {
+    return this.childNodes[0] ?? null;
+  }
+  get textContent() {
+    return this.childNodes.map(n => n.textContent).join("");
+  }
+  set textContent(v) {
+    this.childNodes.forEach(c => { c.parentNode = null; });
+    this.childNodes = v === "" || v === null || v === undefined ? [] : [new MiniText(this.ownerDocument, v)];
+    if (this.childNodes[0]) this.childNodes[0].parentNode = this;
+  }
+  setAttribute(k, v) {
+    this.attributes.set(k, String(v));
+  }
+  getAttribute(k) {
+    return this.attributes.get(k) ?? null;
+  }
+  append(...items) {
+    for (const item of items) {
+      const node = typeof item === "string" ? new MiniText(this.ownerDocument, item) : item;
+      if (node.parentNode) node.remove();
+      node.parentNode = this;
+      this.childNodes.push(node);
+    }
+  }
+  appendChild(node) {
+    this.append(node);
+    return node;
+  }
+  insertBefore(node, ref) {
+    if (node.parentNode) node.remove();
+    node.parentNode = this;
+    if (!ref) {
+      this.childNodes.push(node);
+      return node;
+    }
+    const idx = this.childNodes.indexOf(ref);
+    if (idx < 0) this.childNodes.push(node);
+    else this.childNodes.splice(idx, 0, node);
+    return node;
+  }
+  replaceChildren(...items) {
+    for (const child of this.childNodes) child.parentNode = null;
+    this.childNodes = [];
+    this.append(...items);
+  }
+  addEventListener(type, fn) {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(type, fn) {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(ev) {
+    const event = {
+      type: ev.type,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      ...ev,
+    };
+    const set = this.listeners.get(event.type);
+    if (set) {
+      for (const fn of [...set]) fn(event);
+    }
+    return !event.defaultPrevented;
+  }
+  click() {
+    this.dispatchEvent({ type: "click" });
+  }
+  findAll(predicate, out = []) {
+    for (const child of this.childNodes) {
+      if (child instanceof MiniElement) {
+        if (predicate(child)) out.push(child);
+        child.findAll(predicate, out);
+      }
+    }
+    return out;
+  }
+  find(predicate) {
+    return this.findAll(predicate)[0] ?? null;
+  }
+}
+
+function createMiniDocument() {
+  const doc = {
+    createElement(tag) {
+      return new MiniElement(doc, tag);
+    },
+  };
+  return doc;
+}
+
+test("Signal, Computed, selectStore, and MountScope enforce glitch-free memoization and LIFO error-isolated disposal", () => {
+  const a = createSignal(2);
+  const b = createSignal(3);
+  let computeCount = 0;
+  const sum = createComputed([a, b], () => {
+    computeCount += 1;
+    return a.get() + b.get();
+  });
+  let parityComputes = 0;
+  const isEven = createComputed([sum], () => {
+    parityComputes += 1;
+    return sum.get() % 2 === 0;
+  });
+
+  const observedParity = [];
+  const unsub = isEven.subscribe(() => observedParity.push(isEven.get()));
+  assert.equal(sum.get(), 5);
+  assert.equal(isEven.get(), false);
+  assert.equal(computeCount, 1);
+  assert.equal(parityComputes, 1);
+
+  // Redundant set with identical value is a no-op.
+  a.set(2);
+  assert.equal(computeCount, 1);
+  assert.equal(observedParity.length, 0);
+
+  // Sum changes from 5 to 7 -> parity stays false, so isEven notifies 0 times.
+  a.set(4);
+  assert.equal(sum.get(), 7);
+  assert.equal(isEven.get(), false);
+  assert.equal(observedParity.length, 0);
+
+  // Sum changes from 7 to 8 -> parity flips to true, notifies once.
+  b.set(4);
+  assert.equal(isEven.get(), true);
+  assert.deepEqual(observedParity, [true]);
+  unsub();
+
+  // selectStore wakes only when selected slice changes.
+  const store = createStore({ count: 1, label: "initial" });
+  const labelSlice = selectStore(store, s => s.label);
+  const seenLabels = [];
+  const unsubLabel = labelSlice.subscribe(() => seenLabels.push(labelSlice.getSnapshot()));
+  store.setState(s => ({ ...s, count: 2 }));
+  assert.deepEqual(seenLabels, []);
+  store.setState(s => ({ ...s, label: "updated" }));
+  assert.deepEqual(seenLabels, ["updated"]);
+  unsubLabel();
+
+  // MountScope LIFO disposal + child scopes + error isolation.
+  const log = [];
+  const parent = createMountScope();
+  parent.onDispose(() => log.push("parent-1"));
+  parent.onDispose(() => {
+    log.push("parent-throw");
+    throw new Error("isolated cleanup failure");
+  });
+  parent.bind(store, s => s.count, v => log.push(`bound:${v}`));
+  const child = parent.child();
+  child.onDispose(() => log.push("child-1"));
+  child.onDispose(() => log.push("child-2"));
+
+  store.setState(s => ({ ...s, count: 3 }));
+  parent.dispose();
+  parent.dispose(); // idempotent
+  store.setState(s => ({ ...s, count: 4 })); // must not fire after dispose
+
+  assert.equal(parent.disposed, true);
+  assert.equal(child.disposed, true);
+  assert.deepEqual(log, [
+    "bound:2",
+    "bound:3",
+    "child-2",
+    "child-1",
+    "parent-throw",
+    "parent-1",
+  ]);
+});
+
+test("CLIENT_SLOT_CATALOG (134) and CLIENT_FACTORY_CATALOG (22) match exact authoritative kind and scope distributions", () => {
+  const clientSlots = Object.entries(CLIENT_SLOT_CATALOG);
+  assert.equal(clientSlots.length, 134);
+  assert.equal(Object.keys(NATIVE_SURFACE_SLOT_CATALOG).length, 4);
+  assert.equal(Object.keys(ALL_SLOT_CATALOG).length, 138);
+  assert.equal(Object.keys(CLIENT_FACTORY_CATALOG).length, 22);
+
+  const byKind = { single: 0, list: 0, keyed: 0, chain: 0, hoc: 0 };
+  const byScope = { root: 0, session: 0, "session-maybe": 0 };
+  for (const [name, spec] of clientSlots) {
+    assert.ok(!/\b(?:dsh|cordis)\b/i.test(name), `forbidden name in slot catalog: ${name}`);
+    byKind[spec.kind] += 1;
+    byScope[spec.scope] += 1;
+  }
+  assert.deepEqual(byKind, { single: 50, list: 53, keyed: 23, chain: 5, hoc: 3 });
+  assert.deepEqual(byScope, { root: 66, session: 63, "session-maybe": 5 });
+
+  for (const name of Object.keys(CLIENT_FACTORY_CATALOG)) {
+    assert.ok(!/\b(?:dsh|cordis)\b/i.test(name), `forbidden name in factory catalog: ${name}`);
+  }
+});
+
+test("SlotRegistry enforces all 5 slot kinds (single, list, keyed, chain w/ overlay, hoc w/ exact override) and 3 scopes", () => {
+  setLocale("en");
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+
+  // 1. `single` with priority + crash abdication to lower-priority entry + fallback.
+  const singleHost = doc.createElement("div");
+  const fallbackSpan = doc.createElement("span");
+  fallbackSpan.textContent = "default-brand";
+  const singleOutlet = slots.mountSlotOutlet(singleHost, "sidebar.brand.name", {
+    fallback: fallbackSpan,
+  });
+  assert.equal(singleHost.textContent, "default-brand");
+
+  const removeBad = slots.register({
+    id: "broken",
+    slot: "sidebar.brand.name",
+    pluginId: "bad",
+    order: 1,
+    render() {
+      throw new Error("boom");
+    },
+  });
+  // Falls back cleanly when only occupant crashes.
+  assert.equal(singleHost.textContent, "default-brand");
+
+  const removeGood = slots.register({
+    id: "good",
+    slot: "sidebar.brand.name",
+    pluginId: "good",
+    order: 10,
+    render(el) {
+      el.textContent = "good-brand";
+    },
+  });
+  // Crash abdication falls through broken priority 1 -> good priority 10.
+  assert.equal(singleHost.textContent, "good-brand");
+  removeBad();
+  removeGood();
+  assert.equal(singleHost.textContent, "default-brand");
+  singleOutlet.dispose();
+
+  // 2. `list` preserves mounted peer DOM identity + supports `only` filter.
+  const listHost = doc.createElement("div");
+  const listOutlet = slots.mountSlotOutlet(listHost, "sidebar.footer.action");
+  let alphaEl = null;
+  const rAlpha = slots.register({
+    id: "alpha",
+    slot: "sidebar.footer.action",
+    pluginId: "p1",
+    order: 1,
+    render(el) {
+      alphaEl = doc.createElement("button");
+      alphaEl.textContent = "A";
+      el.append(alphaEl);
+    },
+  });
+  const firstAlpha = alphaEl;
+  const rBeta = slots.register({
+    id: "beta",
+    slot: "sidebar.footer.action",
+    pluginId: "p2",
+    order: 2,
+    render(el) {
+      el.textContent = "B";
+    },
+  });
+  assert.equal(listHost.textContent, "AB");
+  assert.equal(listHost.find(el => el === firstAlpha), firstAlpha, "unchanged peer must stay mounted");
+  listOutlet.update({ only: "beta" });
+  assert.equal(listHost.textContent, "B");
+  rAlpha();
+  rBeta();
+  listOutlet.dispose();
+
+  // 3. `keyed` dispatches by entryKey with crash abdication.
+  const keyedHost = doc.createElement("div");
+  const keyedOutlet = slots.mountSlotOutlet(keyedHost, "main", { entryKey: "schedule" });
+  const rKey1 = slots.register({
+    id: "sched-crash",
+    slot: "main",
+    key: "schedule",
+    pluginId: "p1",
+    order: 1,
+    render() { throw new Error("fail"); },
+  });
+  const rKey2 = slots.register({
+    id: "sched-ok",
+    slot: "main",
+    key: "schedule",
+    pluginId: "p2",
+    order: 5,
+    render(el) { el.textContent = "Schedule Page"; },
+  });
+  const rKeyOther = slots.register({
+    id: "plugins-ok",
+    slot: "main",
+    key: "plugins",
+    pluginId: "p3",
+    order: 1,
+    render(el) { el.textContent = "Plugins Page"; },
+  });
+  assert.equal(keyedHost.textContent, "Schedule Page");
+  keyedOutlet.update({ entryKey: "plugins" });
+  assert.equal(keyedHost.textContent, "Plugins Page");
+  rKey1();
+  rKey2();
+  rKeyOther();
+  keyedOutlet.dispose();
+
+  // 4. `chain` with `overlay: true` keeps fallback DOM node mounted (hidden) across election & release.
+  slots.setActiveSession("sess-1");
+  const chainHost = doc.createElement("div");
+  const draftInput = doc.createElement("textarea");
+  draftInput.value = "unsent draft";
+  let takeOver = false;
+  const chainOutlet = slots.mountSlotOutlet(chainHost, "conversation.composer", {
+    fallback: draftInput,
+    overlay: true,
+  });
+  const rChain = slots.register({
+    id: "approval-lock",
+    slot: "conversation.composer",
+    pluginId: "p-chain",
+    order: 1,
+    select: () => takeOver,
+    render(el) {
+      el.textContent = "Takeover Banner";
+    },
+  });
+  assert.equal(chainHost.find(el => el === draftInput), draftInput);
+  assert.equal(draftInput.parentNode.hidden, false);
+
+  takeOver = true;
+  chainOutlet.update({});
+  assert.equal(draftInput.parentNode.hidden, true, "overlay fallback must stay mounted and hidden during election");
+  assert.equal(draftInput.value, "unsent draft");
+  assert.ok(chainHost.textContent.includes("Takeover Banner"));
+
+  takeOver = false;
+  chainOutlet.update({});
+  assert.equal(draftInput.parentNode.hidden, false);
+  assert.equal(chainHost.find(el => el === draftInput), draftInput);
+  rChain();
+  chainOutlet.dispose();
+
+  // 5. `hoc` merges wildcard + exact-key override per `id` and nests layers around owner children.
+  const hocHost = doc.createElement("div");
+  const innerNode = doc.createElement("code");
+  innerNode.textContent = "const x = 1;";
+  const hocOutlet = slots.mountSlotOutlet(hocHost, "conversation.chat.markdown.fence", {
+    entryKey: "ts",
+    children: innerNode,
+  });
+  assert.equal(hocHost.textContent, "const x = 1;");
+
+  const rWild = slots.register({
+    id: "frame",
+    slot: "conversation.chat.markdown.fence",
+    pluginId: "p-hoc",
+    order: 1,
+    render(el, ctx) {
+      const box = doc.createElement("div");
+      box.dataset.layer = "wildcard";
+      const inner = doc.createElement("div");
+      ctx.renderChildren?.(inner);
+      box.append("WILD[", inner, "]");
+      el.replaceChildren(box);
+    },
+  });
+  assert.equal(hocHost.textContent, "WILD[const x = 1;]");
+
+  // Exact key with same `id: "frame"` overrides wildcard layer for `entryKey: "ts"`.
+  const rExact = slots.register({
+    id: "frame",
+    slot: "conversation.chat.markdown.fence",
+    pluginId: "p-hoc-exact",
+    key: "ts",
+    order: 1,
+    render(el, ctx) {
+      const box = doc.createElement("div");
+      const inner = doc.createElement("div");
+      ctx.renderChildren?.(inner);
+      box.append("TS[", inner, "]");
+      el.replaceChildren(box);
+    },
+  });
+  const rOuter = slots.register({
+    id: "copy-wrap",
+    slot: "conversation.chat.markdown.fence",
+    pluginId: "p-hoc-2",
+    order: 2,
+    render(el, ctx) {
+      const box = doc.createElement("div");
+      const inner = doc.createElement("div");
+      ctx.renderChildren?.(inner);
+      box.append("COPY(", inner, ")");
+      el.replaceChildren(box);
+    },
+  });
+  assert.equal(hocHost.textContent, "TS[COPY(const x = 1;)]");
+  hocOutlet.update({ entryKey: "py" });
+  assert.equal(hocHost.textContent, "WILD[COPY(const x = 1;)]");
+  rWild();
+  rExact();
+  rOuter();
+  hocOutlet.dispose();
+
+  // 6. Scopes: `root` vs `session` vs `session-maybe`.
+  const scopeSlots = new SlotRegistry();
+  const rootTokens = [];
+  const sessTokens = [];
+  const maybeTokens = [];
+  scopeSlots.register({
+    id: "r", slot: "shell.leading", pluginId: "p", order: 1,
+    render(el, ctx) { rootTokens.push(ctx); el.textContent = "ROOT"; },
+  });
+  scopeSlots.register({
+    id: "s", slot: "conversation.session", pluginId: "p", order: 1,
+    render(el, ctx) { sessTokens.push(ctx); el.textContent = `S:${ctx.sessionId}`; },
+  });
+  scopeSlots.register({
+    id: "m", slot: "conversation.header", pluginId: "p", order: 1,
+    render(el, ctx) { maybeTokens.push(ctx); el.textContent = `M:${ctx.sessionId ?? "none"}`; },
+  });
+
+  const hRoot = doc.createElement("div");
+  const hSess = doc.createElement("div");
+  const hMaybe = doc.createElement("div");
+  const oRoot = scopeSlots.mountSlotOutlet(hRoot, "shell.leading");
+  const oSess = scopeSlots.mountSlotOutlet(hSess, "conversation.session");
+  const oMaybe = scopeSlots.mountSlotOutlet(hMaybe, "conversation.header");
+
+  assert.equal(hRoot.textContent, "ROOT");
+  assert.equal(hSess.hidden, true, "session-scoped slot must stay unmounted when activeSessionId is null");
+  assert.equal(sessTokens.length, 0);
+  assert.equal(hMaybe.textContent, "M:none");
+  assert.equal(maybeTokens[0].isActionValid(), true);
+
+  scopeSlots.setActiveSession("sess-A");
+  assert.equal(rootTokens[0].isActionValid(), true, "root scope survives session switch");
+  assert.equal(hSess.textContent, "S:sess-A");
+  assert.equal(sessTokens[0].isActionValid(), true);
+  assert.equal(maybeTokens[0].isActionValid(), false, "session-maybe invalidates prior epoch token on transition");
+  assert.equal(hMaybe.textContent, "M:sess-A");
+
+  scopeSlots.setActiveSession("sess-B");
+  assert.equal(sessTokens[0].isActionValid(), false);
+  assert.equal(hSess.textContent, "S:sess-B");
+  assert.equal(hMaybe.textContent, "M:sess-B");
+
+  scopeSlots.setActiveSession(null);
+  assert.equal(hSess.hidden, true);
+  assert.equal(hMaybe.textContent, "M:none");
+  assert.equal(rootTokens[0].isActionValid(), true);
+
+  oRoot.dispose();
+  oSess.dispose();
+  oMaybe.dispose();
+});
+
+test("SlotRegistry enforces children ownership (SlotOwnershipError / StaleAuthorizationError) and slots.inject declaration lifetime", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+
+  // `slots.inject` waits until slot is declared, cleans up when undeclared, and re-runs on re-declaration!
+  const lifecycle = [];
+  const contributor = slots.forGeneration("contrib@1", "contrib");
+  const uninject = contributor.inject("sidebar.panellist", reg => {
+    lifecycle.push("inject-mounted");
+    reg.register({
+      id: "panel-a",
+      slot: "sidebar.panellist",
+      order: 1,
+      render(el) { el.textContent = "Panel A"; },
+    });
+    return () => lifecycle.push("inject-disposed");
+  });
+  assert.deepEqual(lifecycle, []);
+  assert.equal(slots.contributionsFor("sidebar.panellist").length, 0);
+
+  const owner1 = slots.declareSlot("sidebar.panellist", ALL_SLOT_CATALOG["sidebar.panellist"], "owner-1");
+  assert.deepEqual(lifecycle, ["inject-mounted"]);
+  assert.equal(slots.contributionsFor("sidebar.panellist").length, 1);
+
+  // Duplicate active claim throws SlotOwnershipError.
+  assert.throws(
+    () => slots.declareSlot("sidebar.panellist", ALL_SLOT_CATALOG["sidebar.panellist"], "owner-2"),
+    SlotOwnershipError,
+  );
+  // Unauthorized direct mountSlotOutlet throws SlotOwnershipError while exclusively owned.
+  assert.throws(
+    () => slots.mountSlotOutlet(doc.createElement("div"), "sidebar.panellist"),
+    SlotOwnershipError,
+  );
+
+  // Authorized handle mounts cleanly.
+  const host = doc.createElement("div");
+  const outlet = owner1.mountOutlet(host);
+  assert.equal(host.textContent, "Panel A");
+
+  // Disposing owner1 disposes outlet & runs inject cleanup, removing contributions!
+  owner1.dispose();
+  assert.deepEqual(lifecycle, ["inject-mounted", "inject-disposed"]);
+  assert.equal(slots.contributionsFor("sidebar.panellist").length, 0);
+  assert.throws(
+    () => owner1.mountOutlet(doc.createElement("div")),
+    StaleAuthorizationError,
+  );
+
+  // Re-declaring under owner2 automatically re-invokes live injector!
+  const owner2 = slots.declareSlot("sidebar.panellist", ALL_SLOT_CATALOG["sidebar.panellist"], "owner-2");
+  assert.deepEqual(lifecycle, ["inject-mounted", "inject-disposed", "inject-mounted"]);
+  assert.equal(slots.contributionsFor("sidebar.panellist").length, 1);
+
+  // Discarding contributor generation cleans up active inject and prevents future re-runs.
+  slots.discardGeneration("contrib@1");
+  assert.deepEqual(lifecycle, ["inject-mounted", "inject-disposed", "inject-mounted", "inject-disposed"]);
+  assert.equal(slots.contributionsFor("sidebar.panellist").length, 0);
+  uninject();
+  owner2.dispose();
+});
+
+test("installWorkbenchComposition declares all 134 slots + 22 factories with operable mount and deterministic disposal", () => {
+  setLocale("en");
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  slots.setActiveSession("sess-live");
+
+  const comp = installWorkbenchComposition(slots);
+
+  // Verify every single one of the 134 client slots is declared, mountable, operable, and cleans up!
+  let mountedSlots = 0;
+  for (const name of Object.keys(CLIENT_SLOT_CATALOG)) {
+    assert.equal(slots.isDeclared(name), true, `slot ${name} must be declared`);
+    const handle = comp.handles[name];
+    assert.ok(handle, `missing authority handle for ${name}`);
+    let cleaned = false;
+    const spec = CLIENT_SLOT_CATALOG[name];
+    const remove = slots.register({
+      id: `probe-${name}`,
+      slot: name,
+      pluginId: "probe",
+      order: 1,
+      ...(spec.kind === "keyed" ? { key: "k" } : {}),
+      render(el, ctx) {
+        const marker = doc.createElement("span");
+        marker.textContent = `mounted:${name}`;
+        if (ctx.renderChildren) {
+          const inner = doc.createElement("span");
+          ctx.renderChildren(inner);
+          marker.append(inner);
+        }
+        el.replaceChildren(marker);
+        return () => { cleaned = true; };
+      },
+    });
+    const host = doc.createElement("div");
+    const outlet = handle.mountOutlet(host, {
+      ...(spec.kind === "keyed" ? { entryKey: "k" } : {}),
+      ...(spec.kind === "hoc" ? { children: doc.createElement("span") } : {}),
+    });
+    assert.ok(host.textContent.includes(`mounted:${name}`), `slot ${name} failed to mount`);
+    outlet.dispose();
+    assert.equal(cleaned, true, `slot ${name} did not run unmount cleanup`);
+    assert.equal(host.childNodes.length, 0, `slot ${name} leaked DOM nodes`);
+    remove();
+    mountedSlots += 1;
+  }
+  assert.equal(mountedSlots, 134);
+
+  // Verify all 22 factories mount, respond to user interactions, and dispose cleanly!
+  const factoryEvents = [];
+  const samplePropsByFactory = {
+    "connector.account": { label: "GitHub", connected: false, onToggle: v => factoryEvents.push(`conn:${v}`) },
+    "contextMenu.button": { label: "Rename", onSelect: () => factoryEvents.push("ctx:rename") },
+    "conversation.approval.card": { title: "Run shell", summary: "ls", onDecision: d => factoryEvents.push(`appr:${d}`) },
+    "conversation.chat.reasoning.content": { title: "Thought", text: "Step 1", open: true },
+    "conversation.chat.user.content": { text: "Hello user" },
+    "conversation.content": { emptyText: "Ready" },
+    "conversation.images.content": { images: [{ src: "blob:1", alt: "img1" }], onOpen: i => factoryEvents.push(`img:${i}`) },
+    "conversation.session.panel.details": { rows: [{ label: "Env", value: "Local" }] },
+    "conversation.session.panel.fold": { title: "Tools", description: "3 active" },
+    "conversation.user.text": { text: "Token ghp_" + "a".repeat(36), interactive: true },
+    "directory.browser": { initialPath: "/tmp/ws", onSelect: p => factoryEvents.push(`dir:auto:${p}`) },
+    "directory.browser.dialog": { initialPath: "/tmp/d", onSelect: p => factoryEvents.push(`dir:dialog:${p}`) },
+    "directory.browser.native": { initialPath: "/tmp/n", onSelect: p => factoryEvents.push(`dir:native:${p}`) },
+    "directory.browser.web": { initialPath: "/tmp/w", onSelect: p => factoryEvents.push(`dir:web:${p}`) },
+    "settings.section.view": { title: "General", description: "Prefs" },
+    "sidebar.files.navigator": { entries: [{ path: "a.ts", name: "a.ts" }], onOpen: p => factoryEvents.push(`nav:${p}`) },
+    "sidebar.files.navigator.toggle": { expanded: false, onToggle: v => factoryEvents.push(`navtoggle:${v}`) },
+    "sidebar.files.tree": { nodes: [{ path: "src/main.ts", name: "main.ts" }], onSelect: p => factoryEvents.push(`tree:${p}`) },
+    "sidebar.panel.icon": { icon: "files" },
+    "sidebar.panel.trailing": { badge: "3" },
+    "workspace.picker": { workspaces: [{ id: "ws1", name: "Repo" }], selectedId: "ws1", onSelect: id => factoryEvents.push(`ws:${id}`) },
+    "workspace.toast.content": { message: "Workspace added" },
+  };
+
+  let mountedFactories = 0;
+  for (const name of Object.keys(CLIENT_FACTORY_CATALOG)) {
+    assert.equal(slots.hasFactory(name), true, `factory ${name} must be registered`);
+    const host = doc.createElement("div");
+    const unmount = slots.mountFactory(name, host, samplePropsByFactory[name]);
+    assert.ok(host.childNodes.length > 0, `factory ${name} rendered empty DOM`);
+
+    // Exercise interactive controls where present
+    const btn = host.find(el => el.tagName === "BUTTON");
+    const form = host.find(el => el.tagName === "FORM");
+    const select = host.find(el => el.tagName === "SELECT");
+    if (form) form.dispatchEvent({ type: "submit" });
+    else if (btn) btn.click();
+    else if (select) select.dispatchEvent({ type: "change" });
+
+    unmount();
+    assert.equal(host.childNodes.length, 0, `factory ${name} leaked DOM on unmount`);
+    // Clicking after unmount must be an inert no-op (listeners removed & isActionValid false).
+    const beforeCount = factoryEvents.length;
+    if (form) form.dispatchEvent({ type: "submit" });
+    else if (btn) btn.click();
+    else if (select) select.dispatchEvent({ type: "change" });
+    assert.equal(factoryEvents.length, beforeCount, `factory ${name} fired callback after unmount`);
+    mountedFactories += 1;
+  }
+  assert.equal(mountedFactories, 22);
+  assert.ok(factoryEvents.includes("conn:true"));
+  assert.ok(factoryEvents.includes("ctx:rename"));
+  assert.ok(factoryEvents.includes("appr:approve"));
+  assert.ok(factoryEvents.includes("dir:auto:/tmp/ws"));
+  assert.ok(factoryEvents.includes("nav:a.ts"));
+  assert.ok(factoryEvents.includes("navtoggle:true"));
+  assert.ok(factoryEvents.includes("tree:src/main.ts"));
+  assert.ok(factoryEvents.includes("ws:ws1"));
+
+  // Disposing composition cleanly unregisters all 134 slots and 22 factories.
+  comp.dispose();
+  for (const name of Object.keys(CLIENT_SLOT_CATALOG)) {
+    assert.equal(slots.isDeclared(name), false);
+  }
+  for (const name of Object.keys(CLIENT_FACTORY_CATALOG)) {
+    assert.equal(slots.hasFactory(name), false);
+  }
+});
+
+test("CredentialScanner matches matchUncached identically across every offset [0..len+1] and bounded 2-generation cache rotation", () => {
+  const scanner = new CredentialScanner(formatTables());
+  const edgeCases = [
+    "",
+    "a",
+    "Explain the folder structure.",
+    "https://guest:example-credentials@host.invalid/",
+    "ghp_" + "a".repeat(36),
+    "KEY=value\nno recognized credential here",
+    "sk-" + "a1".repeat(16) + " ghp_" + "b".repeat(36),
+    "检查配置文件并保留缩进。",
+    "-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----",
+    "sk-sk-sk-prefix-without-a-number",
+    "sk-sk-" + "a1".repeat(16),
+    "https://user:ghp_" + "c".repeat(36) + "@host.invalid/path",
+    "eyJ" + "a".repeat(12) + ".eyJ" + "b".repeat(12) + "." + "c".repeat(12),
+    "AKIA1234567890ABCDEF AIza" + "x".repeat(35),
+  ];
+
+  // Warm cache from 0, then verify EVERY arbitrary offset [0..len+1] matches uncached raw scan!
+  for (const text of edgeCases) {
+    scanner.match(text, 0);
+    for (let from = 0; from <= text.length + 1; from += 1) {
+      assert.deepEqual(
+        scanner.match(text, from),
+        scanner.matchUncached(text, from),
+        `offset mismatch at from=${from} on ${JSON.stringify(text)}`,
+      );
+    }
+  }
+
+  // Exercise bounded generation rotation (> 8,192 distinct strings) and verify zero drift.
+  for (let i = 0; i < 9000; i += 1) {
+    const s = `${i} ${edgeCases[i % edgeCases.length]}`;
+    const hit = scanner.match(s, 0);
+    if (i % 1000 === 0) {
+      assert.deepEqual(hit, scanner.matchUncached(s, 0));
+    }
+  }
+});

@@ -29,6 +29,76 @@ Each slot exposes an ordered snapshot and notifies its subscribers when its
 entries change. Moving a contribution publishes both slot snapshots before
 notifying either outlet. A composer contribution keeps its mounted controls,
 draft and focus while peers change within the same Session.
+
+## Reactive kernel, slot semantics, and reusable component factories
+
+`apps/web/src/kernel/store.ts` provides a flat, zero-React reactive kernel
+alongside `Store<S>`:
+- `Signal<T>` (`createSignal`): mutable atomic value deduplicated with
+  `Object.is` and tagged with a monotonic `version`.
+- `Computed<T>` (`createComputed`): pull-memoized derived value recomputed only
+  when an upstream signal version advances and notifying subscribers only on
+  value change.
+- `selectStore`: selector-scoped `ReadableStore<V>` view over a `Store<S>` so
+  fine-grained DOM bindings update only when their selected slice changes.
+- `MountScope` (`createMountScope`): flat LIFO disposer bag supporting child
+  scopes, `bind()` store-slice subscriptions, and error-isolated idempotent
+  disposal.
+
+`apps/web/src/kernel/slot-catalog.ts` and `apps/web/src/kernel/slots.ts` define
+and enforce the complete client composition contract:
+- **Authoritative catalog**: all 134 non-experimental client slots (`50`
+  `single`, `53` `list`, `23` `keyed`, `5` `chain`, `3` `hoc`; `66` `root`,
+  `63` `session`, `5` `session-maybe`) plus the 4 native `SessionSurfaces`
+  outlets (`conversation.composer.toolbar`, `sidebar.right.tab`,
+  `settings.navigation.action`, `conversation.turn.renderer`), and all 22
+  reusable component factories (`connector.account`, `contextMenu.button`,
+  `conversation.approval.card`, `conversation.chat.reasoning.content`,
+  `conversation.chat.user.content`, `conversation.content`,
+  `conversation.images.content`, `conversation.session.panel.details`,
+  `conversation.session.panel.fold`, `conversation.user.text`,
+  `directory.browser`, `directory.browser.dialog`, `directory.browser.native`,
+  `directory.browser.web`, `settings.section.view`, `sidebar.files.navigator`,
+  `sidebar.files.navigator.toggle`, `sidebar.files.tree`, `sidebar.panel.icon`,
+  `sidebar.panel.trailing`, `workspace.picker`, `workspace.toast.content`).
+- **Five slot kinds**:
+  - `single`: mounts the highest-priority (`order`, `pluginId`, `id`,
+    `pluginGenerationId`) contribution; if `render()` throws, isolates the fault
+    and abdicates to the next-lower-priority entry or owner `fallback`.
+  - `list`: mounts all matching entries in deterministic order (`only` filter
+    supported), preserving unchanged sibling DOM, focus, and state across peer
+    changes.
+  - `keyed`: dispatches by `entryKey` with priority ordering and crash
+    abdication to lower-priority entries for that key or `fallback`.
+  - `chain`: evaluates entries in priority order via optional
+    `select(context) => boolean` (default `true`); first accepting non-throwing
+    entry wins, otherwise renders `fallback`. With `overlay: true` (used by
+    `conversation.composer`), the fallback stays mounted and hidden (`hidden`)
+    during election so draft text and focus survive takeover.
+  - `hoc`: composes wrapper layers around owner `children`, merging wildcard
+    layers (no `key`) with exact-`entryKey` layers (exact `key` overrides
+    wildcard within the same contribution `id`) and rendering `children`
+    unchanged when no layers apply.
+- **Three scopes**:
+  - `root`: receives `sessionId: null` and survives Session switches.
+  - `session`: mounts only while `activeSessionId !== null`, remounts on
+    Session switch, and immediately invalidates prior `isActionValid()` tokens.
+  - `session-maybe`: mounts with `sessionId: string | null`, updates across
+    Session transitions, and invalidates prior epoch action tokens.
+- **`children` ownership and `slots.inject`**: declaring child slots claims
+  exclusive render authorization (`SlotOwnershipError` on duplicate active claim
+  or unauthorized render; `StaleAuthorizationError` on render after owner
+  disposal). `slots.inject(name, setup)` runs immediately when `name` is
+  already declared or waits until declaration, automatically disposing created
+  registrations and cleanups when either the target declaration or contributor
+  generation ends, and re-running if `name` is re-declared while the contributor
+  remains live.
+- **Bounded interval-coverage credential scanning**:
+  `CredentialScanner` (`apps/web/src/features/secret-mask/credential-scanner.ts`)
+  keeps a bounded two-generation coverage map (`<= 8,192` entries per
+  generation) with exact interval validation and lazy raw-scan memo clearing,
+  preserving identical `[start, end, masked]` projections for every `(text, from)`
+  offset while accelerating repeated and scrolled message scans.
 The single root slot `sidebar.settings` shows the first ordered settings
 launcher below the footer actions. It receives `{wide}` and remounts when the
 sidebar switches between expanded and rail width. Closing the compact drawer
