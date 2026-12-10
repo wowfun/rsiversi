@@ -52,8 +52,15 @@ export function computeColumns(
 
 export type BuiltinRightDockTab = "files" | "review" | "terminal" | "tasks";
 
+export interface BrowserDockTab {
+  readonly id: string;
+  readonly title: string;
+  readonly initialUrl?: string;
+}
+
 export type RightDockTab =
   | { kind: "builtin"; tab: BuiltinRightDockTab }
+  | { kind: "browser"; id: string }
   | { kind: "plugin"; key: string };
 
 export const BUILTIN_RIGHT_DOCK_TABS: readonly BuiltinRightDockTab[] = [
@@ -64,6 +71,40 @@ export const BUILTIN_RIGHT_DOCK_TABS: readonly BuiltinRightDockTab[] = [
 ];
 
 export const DEFAULT_RIGHT_DOCK_TAB: RightDockTab = { kind: "builtin", tab: "files" };
+export const DOCK_SPLIT_MIN_FRACTION = 0.2;
+export const DOCK_SPLIT_MAX_FRACTION = 0.8;
+export const DOCK_SPLIT_MIN_WIDTH = 560;
+export const DOCK_FLOAT_TOP_CLEARANCE = 20;
+export const DOCK_FLOAT_MIN_WIDTH = 340;
+export const DOCK_FLOAT_MIN_HEIGHT = 260;
+
+export interface DockFloatRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export function clampSplitRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) return 0.5;
+  return Math.min(DOCK_SPLIT_MAX_FRACTION, Math.max(DOCK_SPLIT_MIN_FRACTION, ratio));
+}
+
+export function clampFloatRect(
+  rect: DockFloatRect,
+  viewportWidth: number,
+  viewportHeight: number,
+): DockFloatRect {
+  const maxW = Math.max(DOCK_FLOAT_MIN_WIDTH, viewportWidth - 24);
+  const maxH = Math.max(DOCK_FLOAT_MIN_HEIGHT, viewportHeight - DOCK_FLOAT_TOP_CLEARANCE - 16);
+  const width = clampWidth(rect.width, DOCK_FLOAT_MIN_WIDTH, maxW);
+  const height = clampWidth(rect.height, DOCK_FLOAT_MIN_HEIGHT, maxH);
+  const maxX = Math.max(8, viewportWidth - width - 8);
+  const maxY = Math.max(DOCK_FLOAT_TOP_CLEARANCE, viewportHeight - height - 8);
+  const x = clampWidth(rect.x, 8, maxX);
+  const y = clampWidth(rect.y, DOCK_FLOAT_TOP_CLEARANCE, maxY);
+  return { x, y, width, height };
+}
 
 export function pluginDockKey(pluginId: string, contributionId: string): string {
   return `${pluginId}:${contributionId}`;
@@ -71,13 +112,19 @@ export function pluginDockKey(pluginId: string, contributionId: string): string 
 
 export function rightDockTabEquals(a: RightDockTab, b: RightDockTab): boolean {
   if (a.kind !== b.kind) return false;
-  return a.kind === "builtin"
-    ? a.tab === (b as { kind: "builtin"; tab: BuiltinRightDockTab }).tab
-    : a.key === (b as { kind: "plugin"; key: string }).key;
+  if (a.kind === "builtin") {
+    return a.tab === (b as { kind: "builtin"; tab: BuiltinRightDockTab }).tab;
+  }
+  if (a.kind === "browser") {
+    return a.id === (b as { kind: "browser"; id: string }).id;
+  }
+  return a.key === (b as { kind: "plugin"; key: string }).key;
 }
 
 export function rightDockTabDatasetValue(tab: RightDockTab): string {
-  return tab.kind === "builtin" ? tab.tab : `plugin:${tab.key}`;
+  if (tab.kind === "builtin") return tab.tab;
+  if (tab.kind === "browser") return `browser:${tab.id}`;
+  return `plugin:${tab.key}`;
 }
 
 export function truncateDockTabTitle(raw: string, maxChars = 24): string {
@@ -91,20 +138,41 @@ export interface DockLayoutState {
   rightOpen: boolean;
   rightTab: RightDockTab;
   rightAutoOpenedByPlugin: boolean;
+  browserTabs: readonly BrowserDockTab[];
+  secondaryTab: RightDockTab | null;
+  splitRatio: number;
+  floatMode: boolean;
+  floatRect: DockFloatRect;
+  fullscreen: boolean;
   isCompactViewport: boolean;
   isNarrowViewport: boolean;
   narrowExpanded: boolean;
 }
 
-export function createDockStore(initialViewportWidth = 1440) {
+export function createDockStore(
+  initialViewportWidth = 1440,
+  initialBrowserTabs: readonly BrowserDockTab[] = [],
+) {
   const compact = initialViewportWidth < SIDEBAR_DRAWER_BREAKPOINT;
   const narrow = !compact && initialViewportWidth < SIDEBAR_AUTO_COLLAPSE;
   let wideLeftPref = true;
+  let nextBrowserSeq = initialBrowserTabs.length + 1;
+  const defaultFloat = clampFloatRect(
+    { x: Math.max(16, initialViewportWidth - 620), y: 56, width: 580, height: 640 },
+    Math.max(initialViewportWidth, 800),
+    900,
+  );
   const store = createStore<DockLayoutState>({
     leftOpen: !compact && !narrow,
     rightOpen: false,
     rightTab: DEFAULT_RIGHT_DOCK_TAB,
     rightAutoOpenedByPlugin: false,
+    browserTabs: [...initialBrowserTabs],
+    secondaryTab: null,
+    splitRatio: 0.5,
+    floatMode: false,
+    floatRect: defaultFloat,
+    fullscreen: false,
     isCompactViewport: compact,
     isNarrowViewport: narrow,
     narrowExpanded: false,
@@ -148,6 +216,7 @@ export function createDockStore(initialViewportWidth = 1440) {
           rightTab: nextTab,
           rightOpen: nextOpen,
           rightAutoOpenedByPlugin: false,
+          fullscreen: nextOpen ? s.fullscreen : false,
           leftOpen: collapseLeft ? false : s.leftOpen,
           narrowExpanded: collapseLeft ? false : s.narrowExpanded,
         };
@@ -162,6 +231,111 @@ export function createDockStore(initialViewportWidth = 1440) {
           rightAutoOpenedByPlugin: false,
           leftOpen: collapseLeft ? false : s.leftOpen,
           narrowExpanded: collapseLeft ? false : s.narrowExpanded,
+        };
+      }),
+    openBrowserTab: (initialUrl?: string, preset?: { id?: string; title?: string }) => {
+      const id = preset?.id || `browser-${nextBrowserSeq++}`;
+      const tab: RightDockTab = { kind: "browser", id };
+      store.setState(s => {
+        const collapseLeft = s.isCompactViewport || s.isNarrowViewport;
+        const exists = s.browserTabs.some(item => item.id === id);
+        const browserTabs = exists
+          ? s.browserTabs
+          : [...s.browserTabs, { id, title: preset?.title ?? "Browser", initialUrl }];
+        return {
+          ...s,
+          browserTabs,
+          rightTab: tab,
+          rightOpen: true,
+          rightAutoOpenedByPlugin: false,
+          leftOpen: collapseLeft ? false : s.leftOpen,
+          narrowExpanded: collapseLeft ? false : s.narrowExpanded,
+        };
+      });
+      return id;
+    },
+    updateBrowserTabTitle: (id: string, title: string) =>
+      store.setState(s => {
+        const clean = title.trim() || "Browser";
+        let changed = false;
+        const browserTabs = s.browserTabs.map(item => {
+          if (item.id !== id || item.title === clean) return item;
+          changed = true;
+          return { ...item, title: clean };
+        });
+        return changed ? { ...s, browserTabs } : s;
+      }),
+    closeBrowserTab: (id: string) =>
+      store.setState(s => {
+        const browserTabs = s.browserTabs.filter(item => item.id !== id);
+        if (browserTabs.length === s.browserTabs.length) return s;
+        const closedTab: RightDockTab = { kind: "browser", id };
+        const nextSecondary =
+          s.secondaryTab && rightDockTabEquals(s.secondaryTab, closedTab) ? null : s.secondaryTab;
+        const nextPrimary = rightDockTabEquals(s.rightTab, closedTab)
+          ? (browserTabs.length > 0
+            ? { kind: "browser" as const, id: browserTabs[browserTabs.length - 1]!.id }
+            : DEFAULT_RIGHT_DOCK_TAB)
+          : s.rightTab;
+        return {
+          ...s,
+          browserTabs,
+          rightTab: nextPrimary,
+          secondaryTab: nextSecondary && rightDockTabEquals(nextSecondary, nextPrimary) ? null : nextSecondary,
+        };
+      }),
+    toggleSplit: (secondary?: RightDockTab | null, dockWidthPx?: number) =>
+      store.setState(s => {
+        if (secondary === null) return s.secondaryTab ? { ...s, secondaryTab: null } : s;
+        if (dockWidthPx !== undefined && dockWidthPx < DOCK_SPLIT_MIN_WIDTH) {
+          return s.secondaryTab ? { ...s, secondaryTab: null } : s;
+        }
+        if (s.secondaryTab && !secondary) {
+          return { ...s, secondaryTab: null };
+        }
+        const candidate: RightDockTab =
+          secondary ??
+          (s.rightTab.kind === "builtin" && s.rightTab.tab === "review"
+            ? { kind: "builtin", tab: "files" }
+            : { kind: "builtin", tab: "review" });
+        if (rightDockTabEquals(candidate, s.rightTab)) {
+          return { ...s, secondaryTab: null };
+        }
+        return {
+          ...s,
+          rightOpen: true,
+          secondaryTab: candidate,
+        };
+      }),
+    setSplitRatio: (ratio: number) =>
+      store.setState(s => {
+        const clamped = clampSplitRatio(ratio);
+        return clamped === s.splitRatio ? s : { ...s, splitRatio: clamped };
+      }),
+    toggleFloat: (viewportWidth = 1440, viewportHeight = 900) =>
+      store.setState(s => {
+        const nextFloat = !s.floatMode;
+        return {
+          ...s,
+          rightOpen: true,
+          floatMode: nextFloat,
+          fullscreen: nextFloat ? false : s.fullscreen,
+          floatRect: clampFloatRect(s.floatRect, viewportWidth, viewportHeight),
+        };
+      }),
+    setFloatRect: (rect: DockFloatRect, viewportWidth: number, viewportHeight: number) =>
+      store.setState(s => ({
+        ...s,
+        floatRect: clampFloatRect(rect, viewportWidth, viewportHeight),
+      })),
+    toggleFullscreen: () =>
+      store.setState(s => {
+        const nextFullscreen = !s.fullscreen;
+        return {
+          ...s,
+          rightOpen: true,
+          fullscreen: nextFullscreen,
+          floatMode: nextFullscreen ? false : s.floatMode,
         };
       }),
     autoOpenPluginTab: (key: string) =>
@@ -179,39 +353,65 @@ export function createDockStore(initialViewportWidth = 1440) {
       }),
     reconcilePluginTabs: (availableKeys: Pick<ReadonlySet<string>, "has">) =>
       store.setState(s => {
-        if (s.rightTab.kind !== "plugin" || availableKeys.has(s.rightTab.key)) {
-          return s;
+        const secondaryGone =
+          s.secondaryTab?.kind === "plugin" && !availableKeys.has(s.secondaryTab.key);
+        const primaryGone = s.rightTab.kind === "plugin" && !availableKeys.has(s.rightTab.key);
+        if (!primaryGone && !secondaryGone) return s;
+        const nextSecondary = secondaryGone ? null : s.secondaryTab;
+        if (!primaryGone) {
+          return { ...s, secondaryTab: nextSecondary };
         }
         if (s.rightAutoOpenedByPlugin) {
           return {
             ...s,
             rightOpen: false,
             rightTab: DEFAULT_RIGHT_DOCK_TAB,
+            secondaryTab: null,
             rightAutoOpenedByPlugin: false,
           };
         }
         return {
           ...s,
           rightTab: DEFAULT_RIGHT_DOCK_TAB,
+          secondaryTab: nextSecondary && rightDockTabEquals(nextSecondary, DEFAULT_RIGHT_DOCK_TAB) ? null : nextSecondary,
           rightAutoOpenedByPlugin: false,
         };
       }),
     closeCompactDrawers: () =>
       store.setState(s =>
         s.isCompactViewport
-          ? { ...s, leftOpen: false, narrowExpanded: false, rightOpen: false, rightAutoOpenedByPlugin: false }
+          ? {
+              ...s,
+              leftOpen: false,
+              narrowExpanded: false,
+              rightOpen: false,
+              fullscreen: false,
+              floatMode: false,
+              rightAutoOpenedByPlugin: false,
+            }
           : s,
       ),
-    syncViewportWidth: (width: number) =>
+    syncViewportWidth: (width: number, height = 900) =>
       store.setState(s => {
         const isCompact = width < SIDEBAR_DRAWER_BREAKPOINT;
         const isNarrow = !isCompact && width < SIDEBAR_AUTO_COLLAPSE;
-        if (isCompact === s.isCompactViewport && isNarrow === s.isNarrowViewport) return s;
+        const nextFloatRect = clampFloatRect(s.floatRect, width, height);
+        const floatChanged =
+          nextFloatRect.x !== s.floatRect.x ||
+          nextFloatRect.y !== s.floatRect.y ||
+          nextFloatRect.width !== s.floatRect.width ||
+          nextFloatRect.height !== s.floatRect.height;
+        if (isCompact === s.isCompactViewport && isNarrow === s.isNarrowViewport) {
+          return floatChanged ? { ...s, floatRect: nextFloatRect } : s;
+        }
         return {
           ...s,
           isCompactViewport: isCompact,
           isNarrowViewport: isNarrow,
           narrowExpanded: false,
+          floatRect: nextFloatRect,
+          floatMode: isCompact ? false : s.floatMode,
+          secondaryTab: isCompact ? null : s.secondaryTab,
           leftOpen: !isCompact && !isNarrow ? wideLeftPref : false,
           rightOpen: isCompact ? false : s.rightOpen,
           rightAutoOpenedByPlugin: isCompact ? false : s.rightAutoOpenedByPlugin,
@@ -224,6 +424,7 @@ export const PREVIEW_DECODE_BOUNDS = {
   maxTextBytes: 2 * 1024 * 1024,
   maxImageBytes: 16 * 1024 * 1024,
   maxSpreadsheetBytes: 8 * 1024 * 1024,
+  maxDocumentBytes: 16 * 1024 * 1024,
   timeoutMs: 15_000,
 } as const;
 

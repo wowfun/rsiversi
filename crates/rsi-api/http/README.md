@@ -283,7 +283,12 @@ only. Its GET behavior is independent of the document policy.
 Immutable document assets carry a closed security-policy classification. The
 application document retains its strict script policy and admits product-selected
 root asset paths or explicit single-segment directory prefixes as frames.
-A trailing slash selects a prefix; root, traversal, URL and CSP syntax are rejected. Local and HTTPS-enabled sandbox
+A trailing slash selects a prefix; root, traversal, URL and CSP syntax are rejected.
+When `remote_frames` is enabled on `DocumentPolicy::Application` or
+`DocumentPolicy::TrustedExtensionApplication`, `frame-src` also appends `http:` and
+`https:` alongside those explicit frame paths while keeping `default-src 'none'`,
+`object-src 'none'`, `frame-ancestors 'none'`, and rejecting `file:`, `data:`, `blob:`,
+and `javascript:` frames. Local and HTTPS-enabled sandbox
 documents have independent response CSP and opaque script-enabled sandboxing,
 admitting bounded inline `data:` and `blob:` image sources (`img-src data: blob:`)
 while keeping `connect-src 'none'`, `worker-src 'none'`, `frame-src 'none'`,

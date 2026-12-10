@@ -2,7 +2,15 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
-use webkit2gtk::{WebView, WebViewExt as _, ffi::WebKitSettings, glib::object::ObjectType as _};
+use webkit2gtk::{
+    NavigationPolicyDecision, NavigationPolicyDecisionExt as _, PolicyDecisionExt as _,
+    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _,
+    WebView, WebViewExt as _,
+    ffi::WebKitSettings,
+    glib::{Cast as _, object::ObjectType as _},
+};
+
+const SIDEBAR_BROWSER_FRAME_PREFIX: &str = "rsi-sidebar-browser-";
 
 // SAFETY: These signatures match WebKitFeature.h and WebKitSettings.h in the
 // same webkit2gtk-4.1 library that owns the WebView. List and feature pointers
@@ -18,6 +26,64 @@ unsafe extern "C" {
         enabled: c_int,
     );
     fn webkit_feature_list_unref(list: *mut c_void);
+}
+
+pub fn install_navigation_policy(view: &WebView, expected_origin: tauri::Url) {
+    view.connect_decide_policy(move |_view, decision, kind| match kind {
+        PolicyDecisionType::NavigationAction => {
+            let Some(policy) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
+                return false;
+            };
+            let Some(mut action) = policy.navigation_action() else {
+                decision.ignore();
+                return true;
+            };
+            let Some(uri) = action.request().and_then(|request| request.uri()) else {
+                decision.ignore();
+                return true;
+            };
+            let is_browser_child = action
+                .frame_name()
+                .is_some_and(|name| name.as_str().starts_with(SIDEBAR_BROWSER_FRAME_PREFIX));
+            let allowed = tauri::Url::parse(uri.as_str()).is_ok_and(|parsed| {
+                if is_browser_child {
+                    crate::native_bridge::admits_sidebar_browser_navigation(
+                        &expected_origin,
+                        &parsed,
+                    )
+                } else {
+                    crate::native_bridge::admits_navigation(&expected_origin, &parsed)
+                }
+            });
+            if allowed {
+                decision.use_();
+            } else {
+                decision.ignore();
+            }
+            true
+        }
+        PolicyDecisionType::Response => {
+            let Some(policy) = decision.dynamic_cast_ref::<ResponsePolicyDecision>() else {
+                return false;
+            };
+            if !policy.is_main_frame_main_resource() {
+                return false;
+            }
+            let allowed = policy
+                .request()
+                .and_then(|request| request.uri())
+                .and_then(|uri| tauri::Url::parse(uri.as_str()).ok())
+                .is_some_and(|parsed| {
+                    crate::native_bridge::admits_navigation(&expected_origin, &parsed)
+                });
+            if !allowed {
+                decision.ignore();
+                return true;
+            }
+            false
+        }
+        _ => false,
+    });
 }
 
 pub fn enable(view: &WebView) {

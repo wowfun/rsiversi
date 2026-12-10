@@ -10,7 +10,22 @@ import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
 import { renderReviewLines } from "./review-lines.ts";
-import { mountWorkspaceFiles } from "./workspace-files.ts";
+import { mountWorkspaceFiles, type WorkspaceFilesMutationHost } from "./workspace-files.ts";
+import { createFileTransferManager } from "../features/files/file-drag.ts";
+import {
+  isSidebarBrowserEnabled,
+  SIDEBAR_BROWSER_SHORTCUT_DEFAULTS,
+  writeWebSidebarBrowserEnabled,
+} from "../features/sidebar-browser/url.ts";
+import {
+  loadBrowserCheckpoints,
+  saveBrowserCheckpoints,
+  type BrowserTabCheckpoint,
+} from "../features/sidebar-browser/navigation.ts";
+import {
+  mountSidebarBrowserPane,
+  type SidebarBrowserPaneHandle,
+} from "../features/sidebar-browser/sidebar-browser.ts";
 import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-workspace.ts";
 import { openHistorySearch } from "./history-search.ts";
 import { openRenameSession } from "./rename-session.ts";
@@ -111,7 +126,22 @@ export function mountWorkbenchApp(
   const bridge = options?.bridge ?? new DesktopBridgeClient();
   controller.attachDesktopBridge(bridge);
   slots.setActiveSession(controller.store.getSnapshot().activeSessionId);
-  const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440);
+  const browserOrigin = typeof location !== "undefined" ? location.origin : undefined;
+  const restoredCheckpoints = loadBrowserCheckpoints(browserOrigin);
+  const browserCheckpoints = new Map<string, BrowserTabCheckpoint>(
+    restoredCheckpoints.map(cp => [cp.id, cp]),
+  );
+  let browserFeatureEnabled = isSidebarBrowserEnabled(bridge.isDesktop);
+  const persistBrowserCheckpoints = () => {
+    saveBrowserCheckpoints(Array.from(browserCheckpoints.values()));
+  };
+  const mountedBrowsers = new Map<string, { host: HTMLElement; handle: SidebarBrowserPaneHandle }>();
+  const fileTransfers = createFileTransferManager();
+
+  const dock = createDockStore(
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+    browserFeatureEnabled ? restoredCheckpoints.map(cp => ({ id: cp.id, title: cp.title })) : [],
+  );
   const shortcuts = new ShortcutRegistry({ runtime: bridge.isDesktop ? "desktop" : "web" });
 
   let settingsOpener: "configure-models" | "model-options" | "open-settings" = "open-settings";
@@ -480,6 +510,25 @@ export function mountWorkbenchApp(
     promptInput.value = value;
     edited();
   };
+  promptInput.addEventListener("dragover", event => {
+    if (fileTransfers.getActive()) {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    }
+  });
+  promptInput.addEventListener("drop", event => {
+    const activeSid = controller.store.getSnapshot().activeSessionId;
+    if (!activeSid || !fileTransfers.getActive()) return;
+    event.preventDefault();
+    const token = fileTransfers.acceptDrop(activeSid);
+    if (!token) return;
+    const mention = `@${token.path}`;
+    const cur = promptInput.value;
+    const prefix = cur && !/\s$/.test(cur) ? " " : "";
+    promptInput.value = `${cur}${prefix}${mention} `;
+    promptInput.dispatchEvent(new Event("input", { bubbles: true }));
+    promptInput.focus();
+  });
   promptInput.addEventListener("input", event => {
     edited();
     if (replacingPrompt || (event as InputEvent).isComposing) suggestions.close();
@@ -1010,6 +1059,60 @@ export function mountWorkbenchApp(
         }
       });
       dockToggles.appendChild(btn);
+    }
+
+    if (browserFeatureEnabled) {
+      for (const bt of dockState.browserTabs) {
+        const tab: RightDockTab = { kind: "browser", id: bt.id };
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.dataset.dockTab = rightDockTabDatasetValue(tab);
+        btn.className =
+          dockState.rightOpen && rightDockTabEquals(dockState.rightTab, tab)
+            ? "rsi-btn is-active"
+            : "rsi-btn-ghost";
+        btn.title = bt.title;
+        btn.textContent = truncateDockTabTitle(bt.title, 24);
+        btn.addEventListener("click", () => {
+          toggleInspector(tab);
+        });
+        dockToggles.appendChild(btn);
+      }
+      const newBrowserBtn = doc.createElement("button");
+      newBrowserBtn.type = "button";
+      newBrowserBtn.dataset.action = "new-browser-tab";
+      newBrowserBtn.className = "rsi-btn-ghost";
+      newBrowserBtn.textContent = t("dock.newBrowser");
+      newBrowserBtn.addEventListener("click", () => {
+        if (dockToggles.matches(":popover-open")) dockToggles.hidePopover();
+        const id = dock.openBrowserTab();
+        mountedBrowsers.get(id)?.handle.focusAddress();
+      });
+      dockToggles.appendChild(newBrowserBtn);
+    }
+
+    if (!bridge.isDesktop) {
+      const toggleWebBrowser = doc.createElement("button");
+      toggleWebBrowser.type = "button";
+      toggleWebBrowser.dataset.action = "toggle-web-browser";
+      toggleWebBrowser.className = "rsi-btn-ghost";
+      toggleWebBrowser.textContent = t(
+        browserFeatureEnabled ? "dock.disableBrowser" : "dock.enableBrowser",
+      );
+      toggleWebBrowser.addEventListener("click", () => {
+        browserFeatureEnabled = !browserFeatureEnabled;
+        writeWebSidebarBrowserEnabled(browserFeatureEnabled);
+        if (!browserFeatureEnabled) {
+          for (const [id, entry] of mountedBrowsers) {
+            entry.handle.dispose();
+            mountedBrowsers.delete(id);
+            dock.closeBrowserTab(id);
+          }
+        }
+        renderTopbar();
+        renderRightDock();
+      });
+      dockToggles.appendChild(toggleWebBrowser);
     }
 
     for (const [key, item] of pluginTabs) {
@@ -1754,23 +1857,368 @@ export function mountWorkbenchApp(
       delete readPane.offerFileManager;
     }
   }
+  function buildWorkspaceFilesHost(sessionId: string): WorkspaceFilesMutationHost {
+    return {
+      canMutate() {
+        const snapshot = controller.store.getSnapshot();
+        if (!controller.localSessionWorkspace) {
+          return { allowed: false, reasonKey: "files.sshMutationUnsupported" };
+        }
+        if (snapshot.sandboxMode === "read-only") {
+          return { allowed: false, reasonKey: "files.readOnlyMutation" };
+        }
+        return { allowed: true };
+      },
+      createEntry: async (path, kind, createParents) => {
+        const receipt = await controller.createWorkspaceEntry(path, kind, {
+          createParents,
+          sessionId,
+        });
+        if (!receipt) {
+          throw new Error(controller.store.getSnapshot().lastError ?? "Create failed");
+        }
+        return receipt;
+      },
+      renameEntry: async (from, to, replace) => {
+        const receipt = await controller.renameWorkspaceEntry(from, to, {
+          replace,
+          sessionId,
+        });
+        if (!receipt) {
+          throw new Error(controller.store.getSnapshot().lastError ?? "Rename failed");
+        }
+        return receipt;
+      },
+      deleteEntry: (path, recursive) =>
+        controller.deleteWorkspaceEntry(path, { recursive, sessionId }),
+      watchFiles: (path, onChanges) =>
+        controller.localSessionWorkspace
+          ? controller.watchWorkspaceFiles(path, { sessionId, onChanges })
+          : () => {},
+      transfers: fileTransfers,
+    };
+  }
+
+  function closeAndForgetBrowserTab(id: string) {
+    const entry = mountedBrowsers.get(id);
+    if (entry) {
+      entry.handle.dispose();
+      mountedBrowsers.delete(id);
+    }
+    browserCheckpoints.delete(id);
+    persistBrowserCheckpoints();
+    dock.closeBrowserTab(id);
+  }
+
+  function buildDockHeader(
+    dockState: ReturnType<typeof dock.store.getSnapshot>,
+    titleText: string,
+    rawTitle: string,
+  ) {
+    const header = doc.createElement("div");
+    header.className = "rsi-dock-header";
+
+    const strip = doc.createElement("div");
+    strip.className = "rsi-dock-tablist";
+    strip.setAttribute("role", "tablist");
+    strip.setAttribute("aria-label", t("dock.tabs"));
+    strip.dataset.dockTablist = "true";
+
+    const addTabButton = (
+      tab: RightDockTab,
+      label: string,
+      fullTitle: string,
+      closableBrowserId?: string,
+    ) => {
+      const wrap = doc.createElement("div");
+      wrap.className = "rsi-dock-tab-item";
+      const isSelected = rightDockTabEquals(dockState.rightTab, tab);
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", String(isSelected));
+      btn.dataset.dockStripTab = rightDockTabDatasetValue(tab);
+      btn.className = isSelected ? "rsi-dock-tab is-active" : "rsi-dock-tab";
+      btn.title = fullTitle;
+      btn.textContent = truncateDockTabTitle(label, 24);
+      btn.addEventListener("click", () => {
+        dock.selectRightTab(tab);
+        if (tab.kind === "builtin" && tab.tab === "review") void controller.loadDiffReview();
+        else if (tab.kind === "builtin" && tab.tab === "terminal") {
+          const fitted = readPane?.tab === "terminal" ? readPane.fit?.() : undefined;
+          void controller.openTerminal(fitted?.cols, fitted?.rows);
+        }
+      });
+      if (closableBrowserId) {
+        btn.addEventListener("auxclick", ev => {
+          if (ev.button !== 1) return;
+          ev.preventDefault();
+          closeAndForgetBrowserTab(closableBrowserId);
+        });
+      }
+      wrap.append(btn);
+      if (closableBrowserId) {
+        const x = doc.createElement("button");
+        x.type = "button";
+        x.className = "rsi-dock-tab-close";
+        x.dataset.closeBrowserTab = closableBrowserId;
+        x.setAttribute("aria-label", `${t("dock.closeTab")}: ${fullTitle}`);
+        x.textContent = "×";
+        x.addEventListener("click", ev => {
+          ev.stopPropagation();
+          closeAndForgetBrowserTab(closableBrowserId);
+        });
+        wrap.append(x);
+      }
+      strip.append(wrap);
+    };
+
+    for (const builtin of BUILTIN_RIGHT_DOCK_TABS) {
+      const label = t(`dock.${builtin}`);
+      addTabButton({ kind: "builtin", tab: builtin }, label, label);
+    }
+    if (browserFeatureEnabled) {
+      for (const bt of dockState.browserTabs) {
+        addTabButton({ kind: "browser", id: bt.id }, bt.title, bt.title, bt.id);
+      }
+      const addBrowser = doc.createElement("button");
+      addBrowser.type = "button";
+      addBrowser.className = "rsi-btn-ghost rsi-dock-add-browser";
+      addBrowser.dataset.dockAction = "new-browser";
+      addBrowser.title = t("dock.newBrowser");
+      addBrowser.setAttribute("aria-label", t("dock.newBrowser"));
+      addBrowser.textContent = "+";
+      addBrowser.addEventListener("click", () => {
+        const id = dock.openBrowserTab();
+        mountedBrowsers.get(id)?.handle.focusAddress();
+      });
+      strip.append(addBrowser);
+    }
+    for (const [key, item] of pluginTabs) {
+      const raw = (item.title ?? item.id).trim() || item.id;
+      addTabButton({ kind: "plugin", key }, raw, raw);
+    }
+
+    const title = doc.createElement("strong");
+    title.textContent = truncateDockTabTitle(titleText, 24);
+    title.title = rawTitle;
+
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.dataset.action = "close-inspector";
+    closeBtn.className = "rsi-btn-ghost";
+    closeBtn.textContent = "✕";
+    closeBtn.setAttribute("aria-label", t("settings.close"));
+    closeBtn.addEventListener("click", () => toggleInspector());
+
+    header.append(title, closeBtn);
+
+    const actions = doc.createElement("div");
+    actions.className = "rsi-dock-actions";
+
+    const splitBtn = doc.createElement("button");
+    splitBtn.type = "button";
+    splitBtn.className = dockState.secondaryTab ? "rsi-btn is-active" : "rsi-btn-ghost";
+    splitBtn.dataset.dockAction = "split";
+    splitBtn.title = t("dock.split");
+    splitBtn.setAttribute("aria-label", t("dock.split"));
+    splitBtn.setAttribute("aria-pressed", String(Boolean(dockState.secondaryTab)));
+    splitBtn.textContent = "◫";
+    splitBtn.addEventListener("click", () => {
+      dock.toggleSplit(
+        undefined,
+        rightAside.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1440),
+      );
+    });
+
+    const floatBtn = doc.createElement("button");
+    floatBtn.type = "button";
+    floatBtn.className = dockState.floatMode ? "rsi-btn is-active" : "rsi-btn-ghost";
+    floatBtn.dataset.dockAction = "float";
+    floatBtn.title = t("dock.float");
+    floatBtn.setAttribute("aria-label", t("dock.float"));
+    floatBtn.setAttribute("aria-pressed", String(dockState.floatMode));
+    floatBtn.textContent = "❐";
+    floatBtn.addEventListener("click", () => {
+      dock.toggleFloat(
+        typeof window !== "undefined" ? window.innerWidth : 1440,
+        typeof window !== "undefined" ? window.innerHeight : 900,
+      );
+    });
+
+    const fsBtn = doc.createElement("button");
+    fsBtn.type = "button";
+    fsBtn.className = dockState.fullscreen ? "rsi-btn is-active" : "rsi-btn-ghost";
+    fsBtn.dataset.dockAction = "fullscreen";
+    fsBtn.title = t("dock.fullscreen");
+    fsBtn.setAttribute("aria-label", t("dock.fullscreen"));
+    fsBtn.setAttribute("aria-pressed", String(dockState.fullscreen));
+    fsBtn.textContent = "⛶";
+    fsBtn.addEventListener("click", () => dock.toggleFullscreen());
+
+    actions.append(splitBtn, floatBtn, fsBtn);
+
+    const dockBar = doc.createElement("div");
+    dockBar.className = "rsi-dock-bar";
+    dockBar.append(strip, actions);
+
+    header.addEventListener("pointerdown", event => {
+      if (!dock.store.getSnapshot().floatMode) return;
+      if (event.target instanceof Element && event.target.closest("button, input, select")) return;
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const startRect = dock.store.getSnapshot().floatRect;
+      const onMove = (move: PointerEvent) => {
+        dock.setFloatRect(
+          {
+            ...startRect,
+            x: startRect.x + (move.clientX - startX),
+            y: startRect.y + (move.clientY - startY),
+          },
+          typeof window !== "undefined" ? window.innerWidth : 1440,
+          typeof window !== "undefined" ? window.innerHeight : 900,
+        );
+      };
+      const onUp = () => {
+        doc.removeEventListener("pointermove", onMove);
+        doc.removeEventListener("pointerup", onUp);
+      };
+      doc.addEventListener("pointermove", onMove);
+      doc.addEventListener("pointerup", onUp);
+    });
+
+    return { header, dockBar, title, closeBtn };
+  }
+
+  let secondaryDispose: (() => void) | undefined;
+  let lastRightDockStructure = "";
+
+  function renderSecondaryPane(
+    container: HTMLElement,
+    tab: RightDockTab,
+    state: WorkbenchModelState,
+  ) {
+    if (tab.kind === "builtin" && tab.tab === "review") {
+      if (state.reviewHunks.length === 0) {
+        const empty = doc.createElement("p");
+        empty.textContent = t(state.reviewPage ? "review.empty" : "review.none");
+        container.append(empty);
+      } else {
+        renderReviewLines(container, state.reviewHunks, state.reviewFile ?? undefined);
+      }
+      return;
+    }
+    if (tab.kind === "builtin" && tab.tab === "tasks") {
+      secondaryDispose = mountTasks(container, controller.mux, state.activeSessionId);
+      return;
+    }
+    if (tab.kind === "builtin" && tab.tab === "files" && state.activeSessionId) {
+      const dummyClose = doc.createElement("button");
+      const filesPane = mountWorkspaceFiles(
+        container,
+        dummyClose,
+        controller.mux,
+        state.activeSessionId,
+        buildWorkspaceFilesHost(state.activeSessionId),
+      );
+      secondaryDispose = filesPane.dispose;
+      return;
+    }
+    const label = doc.createElement("p");
+    label.textContent = tab.kind === "builtin" ? t(`dock.${tab.tab}`) : t("dock.browser");
+    container.append(label);
+  }
+
   const renderRightDock = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     rightAside.hidden = !dockState.rightOpen;
-    inspectorSize.divider.hidden = rightAside.hidden;
+    rightAside.classList.toggle("is-floating", dockState.rightOpen && dockState.floatMode);
+    rightAside.classList.toggle("is-fullscreen", dockState.rightOpen && dockState.fullscreen);
+    if (dockState.rightOpen && dockState.floatMode) {
+      rightAside.style.left = `${dockState.floatRect.x}px`;
+      rightAside.style.top = `${dockState.floatRect.y}px`;
+      rightAside.style.width = `${dockState.floatRect.width}px`;
+      rightAside.style.height = `${dockState.floatRect.height}px`;
+    } else {
+      rightAside.style.left = "";
+      rightAside.style.top = "";
+      rightAside.style.width = "";
+      rightAside.style.height = "";
+    }
+    inspectorSize.divider.hidden = rightAside.hidden || dockState.floatMode || dockState.fullscreen;
     inspectorSize.divider.setAttribute("aria-label", t("dock.resize"));
     renderDrawerScrim();
+
+    const structureKey = [
+      dockState.rightOpen ? "1" : "0",
+      rightDockTabDatasetValue(dockState.rightTab),
+      dockState.secondaryTab ? rightDockTabDatasetValue(dockState.secondaryTab) : "",
+      dockState.splitRatio.toFixed(3),
+      dockState.floatMode ? "f" : "",
+      dockState.fullscreen ? "F" : "",
+      dockState.browserTabs.map(b => `${b.id}:${b.title}`).join(","),
+      browserFeatureEnabled ? "b1" : "b0",
+      state.activeSessionId ?? "",
+      localeStore.getSnapshot(),
+    ].join("|");
+
     if (readPane) {
-      if (dockState.rightOpen && dockState.rightTab.kind === "builtin" && dockState.rightTab.tab === readPane.tab &&
-          readPane.sessionId === state.activeSessionId &&
-          readPane.locale === localeStore.getSnapshot()) return;
+      if (
+        dockState.rightOpen &&
+        dockState.rightTab.kind === "builtin" &&
+        dockState.rightTab.tab === readPane.tab &&
+        readPane.sessionId === state.activeSessionId &&
+        readPane.locale === localeStore.getSnapshot() &&
+        structureKey === lastRightDockStructure
+      ) {
+        return;
+      }
       readPane.dispose();
       readPane = undefined;
     }
+    if (secondaryDispose) {
+      secondaryDispose();
+      secondaryDispose = undefined;
+    }
+    lastRightDockStructure = structureKey;
     if (!dockState.rightOpen) {
       unmountRightPlugin();
       rightAside.replaceChildren();
+      return;
+    }
+
+    if (dockState.rightTab.kind === "browser") {
+      unmountRightPlugin();
+      const tabId = dockState.rightTab.id;
+      const meta = dockState.browserTabs.find(b => b.id === tabId);
+      const rawTitle = meta?.title ?? t("dock.browser");
+      const { header, dockBar } = buildDockHeader(dockState, rawTitle, rawTitle);
+      const content = doc.createElement("div");
+      content.className = "rsi-dock-body rsi-dock-body-browser";
+
+      let mounted = mountedBrowsers.get(tabId);
+      if (!mounted) {
+        const host = doc.createElement("div");
+        host.className = "rsi-browser-host";
+        const handle = mountSidebarBrowserPane({
+          container: host,
+          tabId,
+          initialUrl: meta?.initialUrl,
+          restoreCheckpoint: browserCheckpoints.get(tabId),
+          applicationOrigin: browserOrigin,
+          onTitleChange: nextTitle => dock.updateBrowserTabTitle(tabId, nextTitle),
+          onCheckpointChange: cp => {
+            if (cp) browserCheckpoints.set(tabId, cp);
+            else browserCheckpoints.delete(tabId);
+            persistBrowserCheckpoints();
+          },
+        });
+        mounted = { host, handle };
+        mountedBrowsers.set(tabId, mounted);
+      }
+      content.append(mounted.host);
+      rightAside.replaceChildren(header, dockBar, content);
       return;
     }
 
@@ -1809,19 +2257,7 @@ export function mountWorkbenchApp(
       unmountRightPlugin();
       rightAside.replaceChildren();
 
-      const header = doc.createElement("div");
-      header.className = "rsi-dock-header";
-      const title = doc.createElement("strong");
-      title.textContent = truncateDockTabTitle(rawTitle, 24);
-      title.title = rawTitle;
-      const closeBtn = doc.createElement("button");
-      closeBtn.type = "button";
-      closeBtn.dataset.action = "close-inspector";
-      closeBtn.className = "rsi-btn-ghost";
-      closeBtn.textContent = "✕";
-      closeBtn.setAttribute("aria-label", t("settings.close"));
-      closeBtn.addEventListener("click", () => toggleInspector());
-      header.append(title, closeBtn);
+      const { header, dockBar, title, closeBtn } = buildDockHeader(dockState, rawTitle, rawTitle);
 
       const content = doc.createElement("div");
       content.className = "rsi-dock-body";
@@ -1853,7 +2289,7 @@ export function mountWorkbenchApp(
           dispose: disposeMount,
         };
       }
-      rightAside.append(header, content);
+      rightAside.append(header, dockBar, content);
       return;
     }
 
@@ -1862,18 +2298,8 @@ export function mountWorkbenchApp(
       ? (doc.activeElement as HTMLElement | null)?.dataset.reviewControl : undefined;
     rightAside.replaceChildren();
 
-    const header = doc.createElement("div");
-    header.className = "rsi-dock-header";
-    const title = doc.createElement("strong");
-    title.textContent = t(`dock.${dockState.rightTab.tab}`);
-    const closeBtn = doc.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.dataset.action = "close-inspector";
-    closeBtn.className = "rsi-btn-ghost";
-    closeBtn.textContent = "✕";
-    closeBtn.setAttribute("aria-label", t("settings.close"));
-    closeBtn.addEventListener("click", () => toggleInspector());
-    header.append(title, closeBtn);
+    const activeTitle = t(`dock.${dockState.rightTab.tab}`);
+    const { header, dockBar, closeBtn } = buildDockHeader(dockState, activeTitle, activeTitle);
 
     const content = doc.createElement("div");
     content.className = "rsi-dock-body";
@@ -1884,7 +2310,13 @@ export function mountWorkbenchApp(
       if (sessionId) {
         readPane = {
           tab: "files", sessionId, locale: localeStore.getSnapshot(),
-          ...mountWorkspaceFiles(content, closeBtn, controller.mux, sessionId),
+          ...mountWorkspaceFiles(
+            content,
+            closeBtn,
+            controller.mux,
+            sessionId,
+            buildWorkspaceFilesHost(sessionId),
+          ),
         };
         syncFileManager();
       } else {
@@ -1946,7 +2378,7 @@ export function mountWorkbenchApp(
         empty.textContent = t(state.reviewPage ? "review.empty" : "review.none");
         content.appendChild(empty);
       } else {
-        renderReviewLines(content, state.reviewHunks);
+        renderReviewLines(content, state.reviewHunks, state.reviewFile ?? undefined);
       }
     } else if (activeBuiltinTab === "terminal") {
       const pane = mountTerminalPane(content, controller);
@@ -1966,7 +2398,35 @@ export function mountWorkbenchApp(
       };
     }
 
-    rightAside.append(header, content);
+    if (dockState.secondaryTab) {
+      const splitWrap = doc.createElement("div");
+      splitWrap.className = "rsi-dock-split";
+      content.style.flex = `0 0 ${Math.round(dockState.splitRatio * 100)}%`;
+      const divider = doc.createElement("div");
+      divider.className = "rsi-dock-split-divider";
+      divider.setAttribute("role", "separator");
+      divider.setAttribute("aria-orientation", "vertical");
+      divider.addEventListener("pointerdown", () => {
+        const rect = splitWrap.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const onMove = (move: PointerEvent) => {
+          dock.setSplitRatio((move.clientX - rect.left) / rect.width);
+        };
+        const onUp = () => {
+          doc.removeEventListener("pointermove", onMove);
+          doc.removeEventListener("pointerup", onUp);
+        };
+        doc.addEventListener("pointermove", onMove);
+        doc.addEventListener("pointerup", onUp);
+      });
+      const secondary = doc.createElement("div");
+      secondary.className = "rsi-dock-body rsi-dock-secondary";
+      renderSecondaryPane(secondary, dockState.secondaryTab, state);
+      splitWrap.append(content, divider, secondary);
+      rightAside.append(header, dockBar, splitWrap);
+    } else {
+      rightAside.append(header, dockBar, content);
+    }
     if (focusedReview && activeBuiltinTab === "review") {
       const control = content.querySelector<HTMLElement>(`[data-review-control="${CSS.escape(focusedReview)}"]`)
         ?? content.querySelector<HTMLElement>("[data-review-control]");
@@ -1981,6 +2441,9 @@ export function mountWorkbenchApp(
   let unsubMedia = controller.store.getSnapshot().draft.media.subscribe(renderAttachments);
   const unsubModel = controller.store.subscribe(() => {
     const next = controller.store.getSnapshot();
+    if (next.activeSessionId !== prevModel.activeSessionId) {
+      fileTransfers.onSessionChange(next.activeSessionId);
+    }
     if (next.draft !== prevModel.draft) {
       unsubMedia();
       unsubMedia = next.draft.media.subscribe(renderAttachments);
@@ -2117,9 +2580,50 @@ export function mountWorkbenchApp(
     ) {
       renderLeftSidebar();
     }
-    const rightChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
+    const secondaryChanged =
+      (next.secondaryTab === null) !== (prevDock.secondaryTab === null) ||
+      (next.secondaryTab !== null &&
+        prevDock.secondaryTab !== null &&
+        !rightDockTabEquals(next.secondaryTab, prevDock.secondaryTab));
+    const rightChanged =
+      next.rightOpen !== prevDock.rightOpen ||
+      !rightDockTabEquals(next.rightTab, prevDock.rightTab) ||
+      secondaryChanged ||
+      next.splitRatio !== prevDock.splitRatio ||
+      next.browserTabs !== prevDock.browserTabs;
+    const chromeModeChanged =
+      next.floatMode !== prevDock.floatMode ||
+      next.fullscreen !== prevDock.fullscreen ||
+      next.floatRect !== prevDock.floatRect;
     if (rightChanged || next.isCompactViewport !== prevDock.isCompactViewport) renderTopbar();
-    if (rightChanged) renderRightDock();
+    if (rightChanged) {
+      renderRightDock();
+    } else if (chromeModeChanged && next.rightOpen) {
+      rightAside.classList.toggle("is-floating", next.floatMode);
+      rightAside.classList.toggle("is-fullscreen", next.fullscreen);
+      if (next.floatMode) {
+        rightAside.style.left = `${next.floatRect.x}px`;
+        rightAside.style.top = `${next.floatRect.y}px`;
+        rightAside.style.width = `${next.floatRect.width}px`;
+        rightAside.style.height = `${next.floatRect.height}px`;
+      } else {
+        rightAside.style.left = "";
+        rightAside.style.top = "";
+        rightAside.style.width = "";
+        rightAside.style.height = "";
+      }
+      inspectorSize.divider.hidden = next.floatMode || next.fullscreen;
+      const floatBtn = rightAside.querySelector<HTMLButtonElement>('[data-dock-action="float"]');
+      if (floatBtn) {
+        floatBtn.setAttribute("aria-pressed", String(next.floatMode));
+        floatBtn.className = next.floatMode ? "rsi-btn is-active" : "rsi-btn-ghost";
+      }
+      const fsBtn = rightAside.querySelector<HTMLButtonElement>('[data-dock-action="fullscreen"]');
+      if (fsBtn) {
+        fsBtn.setAttribute("aria-pressed", String(next.fullscreen));
+        fsBtn.className = next.fullscreen ? "rsi-btn is-active" : "rsi-btn-ghost";
+      }
+    }
     renderDrawerScrim();
     prevDock = next;
   });
@@ -2284,6 +2788,18 @@ export function mountWorkbenchApp(
       defaults: desktopAndWebWinMac("Mod+Alt+KeyB", "Mod+Shift+KeyB"),
       allowInInput: true,
       handler: () => { if (pluginArea.hidden) toggleInspector(); },
+    });
+    shortcuts.register({
+      id: "new-browser-tab",
+      group: "application",
+      label: () => t("shortcuts.new-browser-tab"),
+      defaults: SIDEBAR_BROWSER_SHORTCUT_DEFAULTS,
+      allowInInput: true,
+      handler: () => {
+        if (!pluginArea.hidden || !browserFeatureEnabled) return;
+        const id = dock.openBrowserTab();
+        mountedBrowsers.get(id)?.handle.focusAddress();
+      },
     });
     shortcuts.register({
       id: "find-workspace-file",
@@ -2470,6 +2986,10 @@ export function mountWorkbenchApp(
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();
       sessionOpenInApp.dispose();
       readPane?.dispose();
+      secondaryDispose?.();
+      for (const entry of mountedBrowsers.values()) entry.handle.dispose();
+      mountedBrowsers.clear();
+      fileTransfers.dispose();
       unsubInspectorSlots();
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);

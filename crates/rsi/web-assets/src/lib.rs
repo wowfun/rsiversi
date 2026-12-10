@@ -448,11 +448,13 @@ fn application_policy(inline: bool) -> rsi_api_http::DocumentPolicy {
         rsi_api_http::DocumentPolicy::TrustedExtensionApplication {
             frame_paths,
             remote_images: true,
+            remote_frames: true,
         }
     } else {
         rsi_api_http::DocumentPolicy::Application {
             frame_paths,
             remote_images: true,
+            remote_frames: true,
         }
     }
 }

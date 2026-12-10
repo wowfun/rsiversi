@@ -152,6 +152,16 @@ pub(super) fn admits_navigation(expected: &Url, actual: &Url) -> bool {
         && actual.password().is_none()
 }
 
+pub(super) fn admits_sidebar_browser_navigation(expected: &Url, actual: &Url) -> bool {
+    if actual.as_str() == "about:blank" {
+        return true;
+    }
+    matches!(actual.scheme(), "http" | "https")
+        && actual.origin() != expected.origin()
+        && actual.username().is_empty()
+        && actual.password().is_none()
+}
+
 #[tauri::command]
 pub(super) async fn rsi_bridge(
     token: String,
@@ -274,6 +284,35 @@ mod tests {
             assert!(
                 !admits_navigation(&root, &Url::parse(url).unwrap()),
                 "{url}"
+            );
+        }
+    }
+    #[test]
+    fn sidebar_browser_child_navigation_admits_only_non_app_http_and_https_without_credentials() {
+        let root = Url::parse("http://127.0.0.1:1234/").unwrap();
+        for url in [
+            "about:blank",
+            "http://127.0.0.1:5173/",
+            "http://localhost:8080/docs",
+            "https://example.com/path?q=1",
+        ] {
+            assert!(
+                admits_sidebar_browser_navigation(&root, &Url::parse(url).unwrap()),
+                "expected allowed: {url}"
+            );
+        }
+        for url in [
+            "http://127.0.0.1:1234/",
+            "http://127.0.0.1:1234/document/",
+            "https://user:pass@example.com/",
+            "http://user@127.0.0.1:5173/",
+            "file:///etc/passwd",
+            "data:text/html,<h1>x</h1>",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                !admits_sidebar_browser_navigation(&root, &Url::parse(url).unwrap()),
+                "expected rejected: {url}"
             );
         }
     }

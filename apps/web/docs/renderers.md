@@ -116,13 +116,26 @@ and enforce the complete client composition contract:
     or non-collapsed `Selection` endpoints, and supports `ArrowUp`/`ArrowDown`
     focus traversal.
   - `dockkit.ts` exports `PREVIEW_DECODE_BOUNDS` (`maxTextBytes`,
-    `maxImageBytes`, `maxSpreadsheetBytes`, `timeoutMs`),
-    `createBoundedPreviewTask` (`AbortController` + timeout cancellation), and
-    `createViewerLruPool(2, onEvict)`. `workspace-files.ts` maintains at most
+    `maxImageBytes`, `maxSpreadsheetBytes`, `maxDocumentBytes`, `timeoutMs`),
+    `createBoundedPreviewTask` (`AbortController` + timeout cancellation),
+    `createViewerLruPool(2, onEvict)`, and multi-tab / split (`<= 2` panes,
+    `0.2–0.8` ratio) / floating (`y >= 20`) / fullscreen right-dock layout state.
+    `workspace-files.ts` maintains at most
     one live `<iframe>` in `.rsi-file-viewer` (`about:blank` teardown on
     replace/close/dispose) backed by the `LRU <= 2` pool, drops explicitly
-    closed previews from the pool so reopen re-reads Host bytes, and
-    `local-preview.js` revokes image `Blob` URLs on load/error/`pagehide`.
+    closed previews from the pool so reopen re-reads Host bytes, binds
+    `file-drag` gesture tokens with deterministic Blob URL cleanup on cancel,
+    session switch, tab close, or `pagehide`, and runs zero-WASM binary parsing
+    (`.xlsx`/`.xls`/`.csv`/`.tsv`, `.docx`/`.pptx`, `.pdf`) inside the
+    disposable `assets/preview-sheet.js` blob worker while `local-preview.js`
+    renders PDF canvas + selectable text layers, spreadsheets, paginated OOXML,
+    Markdown + Frontmatter, sandboxed HTML, zoomed/panned `<img>` Blob URLs, and
+    single-pass syntax-highlighted code and Unified/Split diffs (revoking all
+    `Blob` URLs on teardown/`pagehide`).
+  - `apps/web/src/features/sidebar-browser/` implements the platform-conditioned
+    right-dock `Browser` controller (`parseBrowserAddress`, `BrowserNavigation`
+    `empty | loading | known | unknown` state machine, temporary per-tab
+    sandbox toggle, and explicit post-restart Restore checkpoints).
 - **Zero-dependency VT100 terminal screen renderer (`apps/web/src/features/terminal/vt100.ts`)**:
   - Parses streaming UTF-8 and ANSI/VT100 byte/text output directly into a
     typed-array unified circular primary+scrollback row ring (`Uint32Array`

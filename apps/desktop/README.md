@@ -36,13 +36,22 @@ The headless core does not depend on either runtime.
 
 The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) is independent of
 the application transport. Tauri grants only its single product command, to the main
-window and the loopback Origin chosen for this attachment. Navigation admits
-same-Origin application paths and query parameters without embedded URL
-credentials; WebKit applies this navigation gate to child frames too. Tauri
+window and the loopback Origin chosen for this attachment. Main-frame navigation
+remains strictly pinned to `admits_navigation(&origin, &url)` (same-Origin application
+paths and query parameters without embedded URL credentials) on every platform, while
+named right-dock Browser child frames (`name="rsi-sidebar-browser-*"`) admit
+non-application-origin `http:` and `https:` targets without embedded credentials
+(`admits_sidebar_browser_navigation`). On Linux `WebKitGTK`, a two-layer safe
+`connect_decide_policy` gate enforces `NavigationPolicyDecisionExt::frame_name` on
+`NavigationAction` and verifies `ResponsePolicyDecisionExt::is_main_frame_main_resource`
+on `Response` so renaming the top-level window can never bypass main-frame Origin
+pinning. Tauri
 capabilities apply to the Origin, not a document path, and `withGlobalTauri` is
 disabled (`false`). Desktop injects a per-document 256-bit CSPRNG `bridge_token`
 closure strictly inside `if (window === window.top)` (`window.__RSI_DESKTOP_INVOKE__`)
-and verifies that token in `native_bridge::rsi_bridge` before decoding `payload`.
+and verifies that token in `native_bridge::rsi_bridge` before decoding `payload`, so
+neither preview/sandbox frames nor right-dock Browser child frames receive bridge or
+Tauri capability access.
 Preview and sandbox documents (`/preview-local.html`, `/preview-online.html`, and
 `/plugin-sandbox.html`) have an opaque Origin enforced by their HTTP sandbox CSP
 and are explicitly excluded from `admits_root` native bridge admission.

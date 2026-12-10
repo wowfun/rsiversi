@@ -31,11 +31,43 @@ inspector dock) across `1440x900` desktop, `1024px` narrow-rail, and `390x844`
 narrow viewports with accessible contrast tokens in both light and dark themes,
 keyed transcript DOM reconciliation during streaming model updates, and sanitized
 GFM Markdown / code-block rendering. Right-dock tabs treat built-in views
-(`files`, `review`, `terminal`, `tasks`) and `sidebar.right.tab` plugin
-contributions as isolated peer tabs (`{ kind: "builtin", tab } | { kind: "plugin", key }`)
+(`files`, `review`, `terminal`, `tasks`), repeatable right-dock `browser` tab
+occurrences (`{ kind: "browser", id }`), and `sidebar.right.tab` plugin
+contributions as isolated peer tabs (`{ kind: "builtin", tab } | { kind: "browser", id } | { kind: "plugin", key }`)
 sorted after built-in tabs by `(order, pluginId, id)`, truncating labels at 24
 characters with full `title` tooltips, and falling back to `files` (or closing
-when auto-opened) on unmount. While plugin generations overlap, the first
+when auto-opened) on unmount. The right-dock strip exposes a scrollable WAI-ARIA
+`tablist` with close/middle-click actions for repeatable tabs, horizontal split
+(`<= 2` docked panes, `0.2–0.8` split fraction when width allows), floating panel
+mode (`FloatLayer` clamped within viewport bounds with at least `20px` top
+clearance), and fullscreen toggle.
+
+The Workspace Files navigator exposes right-click and visible-button `file-actions`
+context menus (`New File`, `New Folder`, `Rename`, single-shot `Delete`, `Download`,
+`Save As`, and `Copy Image` for raster previews, disabling write actions on read-only
+or SSH sessions), gesture-bound cross-pane `file-drag`, live `files/watch/1` tree and
+preview invalidation (with full refresh on `rescan_required`), and multi-format
+previews inside opaque-origin `/preview-local.html`: PDF (canvas + selectable text
+layer, `0°/90°/180°/270°` rotation, `ZoomControls`), `.xlsx`/`.xls`/`.csv`/`.tsv`
+(cell styles, formula notice, worksheet switcher, zoom), `.docx`/`.pptx` paginated
+OOXML preview, Markdown (`Rendered | Source` toggle + YAML Frontmatter table),
+Sandboxed HTML (`Preview | Static Safe | Source`), Image/SVG (`<img>` Blob URL +
+`25%–400%` `ZoomControls` + grab/grabbing pan), and syntax-highlighted Code &
+`Unified | Split` Diff with non-copied line numbers (also available in the Review
+pane).
+
+The right-dock `Browser` is independent of restricted Agent browser automation
+(`crates/rsi/browser`): it is disabled by default on Web (explicitly enableable via a
+local client preference toggle without Host SQLite schema changes) and enabled by
+default on Desktop (`readDesktopBridge() !== null`). Its `browser.new` shortcut
+defaults to `Mod+T` on Desktop, `Mod+Alt+T` on Windows/macOS Web, and unbound on
+Linux Web. Its address parser accepts `http:` and `https:` URLs (bare hostnames
+default to `https://`) and rejects `file:`, `javascript:`, `data:`, `blob:`,
+embedded credentials, and the application's own `location.origin`. Each tab provides
+Back, Forward, Reload, Go, Open in system browser, a temporary non-persisted per-tab
+sandbox toggle with a neutral amber warning, site-refused-embedding / unknown-address
+guidance, and a lightweight post-restart `{ title, url }` checkpoint requiring an
+explicit **Restore** or **Reload** action before loading. While plugin generations overlap, the first
 contribution in slot order for each plugin and tab ID supplies both the menu
 label and panel. Releasing that registration reveals the next one.
 

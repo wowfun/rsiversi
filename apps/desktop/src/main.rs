@@ -231,12 +231,24 @@ fn create_window(
             let init_script = format!(
                 "if(window===window.top){{(function(t){{Object.defineProperty(window,'__RSI_DESKTOP__',{{value:true}});Object.defineProperty(window,'__RSI_DESKTOP_INVOKE__',{{value:function(payload){{const fn=window.__TAURI_INTERNALS__&&window.__TAURI_INTERNALS__.invoke;if(typeof fn!=='function')return Promise.resolve(null);return fn('rsi_bridge',{{token:t,payload:payload}});}}}});}})({token_json});}}"
             );
-            let _window = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(launch))
-                .on_navigation(move |url| native_bridge::admits_navigation(&setup_owner.origin, url))
+            let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(launch))
                 .initialization_script(&init_script)
-                .title("RSIversi").inner_size(1440.0, 980.0).data_directory(data).build()?;
+                .title("RSIversi")
+                .inner_size(1440.0, 980.0)
+                .data_directory(data);
+            #[cfg(not(target_os = "linux"))]
+            let builder = builder.on_navigation(move |url| {
+                native_bridge::admits_navigation(&setup_owner.origin, url)
+            });
+            let _window = builder.build()?;
             #[cfg(target_os = "linux")]
-            _window.with_webview(|view| webkit_storage::enable(&view.inner()))?;
+            {
+                let nav_origin = setup_owner.origin.clone();
+                _window.with_webview(move |view| {
+                    webkit_storage::install_navigation_policy(&view.inner(), nav_origin);
+                    webkit_storage::enable(&view.inner());
+                })?;
+            }
             Ok(())
         }).build(tauri::generate_context!()).map_err(error)
 }

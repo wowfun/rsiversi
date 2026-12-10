@@ -144,4 +144,11 @@ Multi-tab live terminals address `session/terminal-shells/1/read`,
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/1/mutation`),
 and live change streams (`files/watch/1/stream`) address `rsi-session-files` v10;
 `files/delete/1/mutation` is strictly single-shot and never auto-replays when a
-transport receipt is lost (`outcome_unknown`).
+transport receipt is lost (`outcome_unknown`). Live `files/watch/1/stream`
+subscriptions coalesce local updates and perform a full tree/preview refresh on
+`rescan_required`, aborting immediately on panel unmount or Session switch.
+Cross-pane `file-drag` tokens bind strictly to the active drag gesture and revoke
+all temporary `Blob` URLs on drop, cancel, Session switch, tab close, or `pagehide`.
+Right-dock `Browser` tabs store only lightweight local `{ title, url }` checkpoints
+outside Host SQLite storage and require an explicit **Restore** or **Reload** action
+after restart before framing the saved target.

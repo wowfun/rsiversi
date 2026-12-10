@@ -4,7 +4,11 @@ import type { ParsedDiffHunk } from "../models/review-diff.ts";
 const pageSize = 48;
 const rowCount = (hunk: ParsedDiffHunk) => Math.max(1, hunk.lines.length);
 
-export function renderReviewLines(container: HTMLElement, hunks: ParsedDiffHunk[]): void {
+export function renderReviewLines(
+  container: HTMLElement,
+  hunks: ParsedDiffHunk[],
+  _filePath?: string,
+): void {
   const doc = container.ownerDocument;
   const body = doc.createElement("div");
   const total = hunks.reduce((rows, hunk) => rows + rowCount(hunk), 0);

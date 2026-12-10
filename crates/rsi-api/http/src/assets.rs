@@ -70,6 +70,9 @@ pub enum DocumentPolicy {
         frame_paths: Vec<String>,
         /// Allow remote HTTP(S) image sources in this application document.
         remote_images: bool,
+        /// Allow user-initiated HTTP(S) subframes (such as right-dock Browser tabs).
+        #[serde(default)]
+        remote_frames: bool,
     },
     /// Explicit trusted extension document; permits inline styles, never inline scripts.
     TrustedExtensionApplication {
@@ -77,6 +80,9 @@ pub enum DocumentPolicy {
         frame_paths: Vec<String>,
         /// Allow remote HTTP(S) image sources in this application document.
         remote_images: bool,
+        /// Allow user-initiated HTTP(S) subframes (such as right-dock Browser tabs).
+        #[serde(default)]
+        remote_frames: bool,
     },
     /// Opaque script-enabled document with local data resources only.
     SandboxLocal,
@@ -90,6 +96,7 @@ impl Default for DocumentPolicy {
         Self::Application {
             frame_paths: Vec::new(),
             remote_images: false,
+            remote_frames: false,
         }
     }
 }
@@ -122,10 +129,12 @@ impl DocumentPolicy {
             Self::Application {
                 frame_paths,
                 remote_images,
+                remote_frames,
             }
             | Self::TrustedExtensionApplication {
                 frame_paths,
                 remote_images,
+                remote_frames,
             } => {
                 if frame_paths.len() > 32
                     || frame_paths.iter().any(|path| {
@@ -146,13 +155,21 @@ impl DocumentPolicy {
                     return Err(ApiError::Invalid("invalid framed asset paths".into()));
                 }
                 let frames = if frame_paths.is_empty() {
-                    "'none'".into()
+                    if *remote_frames {
+                        "http: https:".into()
+                    } else {
+                        "'none'".into()
+                    }
                 } else {
-                    frame_paths
+                    let mut list = frame_paths
                         .iter()
                         .map(|path| format!("{origin}{path}"))
                         .collect::<Vec<_>>()
-                        .join(" ")
+                        .join(" ");
+                    if *remote_frames {
+                        list.push_str(" http: https:");
+                    }
+                    list
                 };
                 let socket = origin
                     .strip_prefix("http://")
@@ -257,6 +274,7 @@ mod tests {
         let policy = DocumentPolicy::TrustedExtensionApplication {
             frame_paths: vec![],
             remote_images: false,
+            remote_frames: false,
         }
         .content_security_policy("http://127.0.0.1:8787")
         .unwrap();
@@ -272,11 +290,34 @@ mod tests {
         );
     }
     #[test]
+    fn remote_frames_appends_only_http_and_https_to_frame_src() {
+        let policy = DocumentPolicy::Application {
+            frame_paths: vec!["/preview-local.html".into()],
+            remote_images: true,
+            remote_frames: true,
+        }
+        .content_security_policy("http://127.0.0.1:8787")
+        .unwrap();
+        assert!(policy.contains("frame-src http://127.0.0.1:8787/preview-local.html http: https:;"));
+        assert!(!policy.contains("file:"));
+        assert!(!policy.contains("data:"));
+        assert!(!policy.contains("javascript:"));
+        let only_remote = DocumentPolicy::Application {
+            frame_paths: vec![],
+            remote_images: false,
+            remote_frames: true,
+        }
+        .content_security_policy("https://localhost")
+        .unwrap();
+        assert!(only_remote.contains("frame-src http: https:;"));
+    }
+    #[test]
     fn document_origins_and_frame_paths_cannot_inject_directives() {
         assert!(
             DocumentPolicy::Application {
                 frame_paths: vec![],
                 remote_images: false,
+                remote_frames: false,
             }
             .content_security_policy("http://127.0.0.1:8787")
             .unwrap()
@@ -286,6 +327,7 @@ mod tests {
             let policy = DocumentPolicy::Application {
                 frame_paths: vec!["/preview-local.html".into(), "/downloads/".into()],
                 remote_images: false,
+                remote_frames: false,
             };
             assert!(
                 policy
@@ -345,6 +387,7 @@ mod tests {
                 DocumentPolicy::Application {
                     frame_paths: vec![path.into()],
                     remote_images: false,
+                    remote_frames: false,
                 }
                 .content_security_policy("https://localhost")
                 .is_err()

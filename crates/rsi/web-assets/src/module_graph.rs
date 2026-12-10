@@ -276,11 +276,13 @@ fn document_policy(trusted_inline_styles: bool) -> DocumentPolicy {
         DocumentPolicy::TrustedExtensionApplication {
             frame_paths,
             remote_images: true,
+            remote_frames: true,
         }
     } else {
         DocumentPolicy::Application {
             frame_paths,
             remote_images: true,
+            remote_frames: true,
         }
     }
 }

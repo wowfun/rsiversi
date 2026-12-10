@@ -40,12 +40,15 @@ The native `check_bundle` example accepts one absolute bundle directory and admi
 the default bundle through this provider in an isolated Host, reports retained
 bytes, then shuts it down. Build callers use it instead of copying admission policy.
 
-The application document admits HTTP(S) image sources for transcript Markdown.
+The application document admits HTTP(S) image sources for transcript Markdown
+and enables `remote_frames: true` so user-opened right-dock HTTP(S) `Browser`
+tabs can frame non-application `http:` and `https:` targets.
 Only the shipped local file preview receives the blob-worker document policy.
 The application frame policy permits `/preview-local.html`, `/preview-online.html`,
 the opaque-origin `/plugin-sandbox.html` execution frame (`DocumentPolicy::SandboxLocal`),
-and the `/downloads/`
-Service Worker navigation prefix. Firefox also checks the synthetic navigation
+the `/downloads/`
+Service Worker navigation prefix, and `http:` / `https:` targets (never `file:`,
+`data:`, `blob:`, or `javascript:`). Firefox also checks the synthetic navigation
 against the exact `/download-worker.js` source, which is explicitly permitted. Download responses are owned by the client worker,
 not by an HTTP business route or the asset provider.
 

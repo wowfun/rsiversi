@@ -148,3 +148,13 @@ POSIX PTY), which `terminal_throughput.py` surfaces under `diagnostics`
 (`driver_write_median_1mib_ms`, `driver_write_median_5mib_ms`,
 `post_write_overhead_1mib_ms`, `post_write_overhead_5mib_ms`) strictly separate
 from the formal `passed` gate.
+
+Use `--file-preview --binary PATH --assets DIRECTORY` to measure paired
+document-preview and diff rendering latency across seven independently gated
+sub-modes (`unified_diff`, `split_diff`, `pdf`, `xlsx`, `docx`, `markdown`, and
+`code`) in both products against the same deterministic staged workspace corpus.
+Each sub-mode records five timed samples after warm-up, verifies rendered
+work-equivalence assertions, and must independently meet the 10× feature target.
+A strictly separated `--ceremony` pass records Lifecycle 6 (workspace directory
+tree and file read) counts across all eight ceremony categories without
+affecting timing samples.
