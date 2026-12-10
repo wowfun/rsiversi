@@ -16,10 +16,11 @@ import { openHistorySearch } from "./history-search.ts";
 import { openRenameSession } from "./rename-session.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
-import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
+import { createUserMessagePrefixReader, createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { createInspectorDivider } from "../primitives/inspector-divider.ts";
+import { createVirtualList, type VirtualListAnchor } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   BUILTIN_RIGHT_DOCK_TABS,
@@ -538,6 +539,8 @@ export function mountWorkbenchApp(
   });
 
   const renderUserMessage = createUserMessageRenderer();
+  const readUserMessagePrefix = createUserMessagePrefixReader();
+  const markdownPrefixScratch = doc.createElement("div");
   let previousTranscriptMode: "chat" | "trajectory" | undefined;
   let previousTranscriptLocale: LocaleCode | undefined;
   const emptyPlaceholderEl = doc.createElement("div");
@@ -890,7 +893,6 @@ export function mountWorkbenchApp(
       const selected = tab.dataset.viewMode === viewMode;
       tab.setAttribute("aria-selected", String(selected));
       tab.tabIndex = selected ? 0 : -1;
-      if (selected) transcript.setAttribute("aria-labelledby", tab.id);
     }
   };
 
@@ -1250,15 +1252,33 @@ export function mountWorkbenchApp(
     return button;
   };
 
-  const addRecordToggle = (article: HTMLElement, entry: ConversationEntry, toggle?: HTMLButtonElement) => {
+  type TranscriptRow = {
+    el: HTMLElement;
+    entry: ConversationEntry;
+    stream?: ReturnType<typeof streamMarkdown>;
+    hydrated?: boolean;
+  };
+  const copyCode = (code: string) => void bridge.copyText(code);
+
+  const addRecordToggle = (row: TranscriptRow, entry: ConversationEntry, toggle?: HTMLButtonElement) => {
     if (entry.role === "tool") return;
+    const article = row.el;
     if (!toggle) {
       toggle = doc.createElement("button");
       toggle.className = "rsi-record-toggle";
       toggle.type = "button";
       toggle.setAttribute("aria-expanded", "false");
       toggle.addEventListener("click", function () {
-        this.setAttribute("aria-expanded", String(this.getAttribute("aria-expanded") !== "true"));
+        const expand = this.getAttribute("aria-expanded") !== "true";
+        if (expand && !row.hydrated) {
+          buildOrUpdateArticle(row, row.entry, "trajectory", false, true);
+          const currentToggle = row.el.firstElementChild;
+          if (currentToggle instanceof HTMLButtonElement && currentToggle.className === "rsi-record-toggle") {
+            currentToggle.setAttribute("aria-expanded", "true");
+          }
+          return;
+        }
+        this.setAttribute("aria-expanded", String(expand));
       });
       toggle.append(doc.createElement("span"), doc.createElement("span"));
     }
@@ -1266,14 +1286,29 @@ export function mountWorkbenchApp(
     let prefix: string;
     let continued: boolean;
     if (entry.role === "user") {
-      // The mask renderer keeps the literal prefix before the first credential in a text node.
-      const first = article.querySelector(".rsi-entry-body")?.firstChild;
-      prefix = first instanceof Text ? first.substringData(0, limit) : "";
-      continued = !!first?.nextSibling || (first instanceof Text && first.length > limit);
+      if (row.hydrated) {
+        // The mask renderer keeps the literal prefix before the first credential in a text node.
+        const first = article.querySelector(".rsi-entry-body")?.firstChild;
+        prefix = first instanceof Text ? first.substringData(0, limit) : "";
+        continued = !!first?.nextSibling || (first instanceof Text && first.length > limit);
+      } else {
+        ({ prefix, continued } = readUserMessagePrefix(entry.text, limit));
+      }
+    } else if (!entry.text) {
+      const source = entry.reasoning || "";
+      prefix = source.slice(0, limit);
+      continued = source.length > limit;
+    } else if (row.hydrated) {
+      const source = renderedMarkdownPrefix(article.querySelector(".rsi-entry-body")!, limit + 1);
+      prefix = source.slice(0, limit);
+      continued = source.length > limit;
+    } else if (!/[`*_[\]#|\\>\n-]/.test(entry.text)) {
+      prefix = entry.text.slice(0, limit);
+      continued = entry.text.length > limit;
     } else {
-      const source = entry.text
-        ? renderedMarkdownPrefix(article.querySelector(".rsi-entry-body")!, limit + 1)
-        : entry.reasoning || "";
+      renderSafeMarkdown(markdownPrefixScratch, entry.text.slice(0, 1024));
+      const source = renderedMarkdownPrefix(markdownPrefixScratch, limit + 1);
+      markdownPrefixScratch.replaceChildren();
       prefix = source.slice(0, limit);
       continued = source.length > limit;
     }
@@ -1282,16 +1317,17 @@ export function mountWorkbenchApp(
     article.prepend(toggle);
   };
 
-  type TranscriptRow = { el: HTMLElement; entry: ConversationEntry; stream?: ReturnType<typeof streamMarkdown> };
-  const copyCode = (code: string) => void bridge.copyText(code);
   const buildOrUpdateArticle = (
     row: TranscriptRow,
     entry: ConversationEntry,
     viewMode: "chat" | "trajectory",
     localeChanged = false,
+    forceHydrate = false,
   ) => {
+    const prevTurnId = row.entry.turnId;
+    row.entry = entry;
     const streaming = viewMode === "chat" && entry.role === "assistant" && entry.streaming && !entry.previewOnly;
-    if (row.stream && streaming && !localeChanged && row.entry.turnId === entry.turnId) {
+    if (row.stream && streaming && !localeChanged && prevTurnId === entry.turnId) {
       row.stream(entry.text);
       return;
     }
@@ -1305,6 +1341,7 @@ export function mountWorkbenchApp(
     }
 
     if (streaming) {
+      row.hydrated = true;
       const body = doc.createElement("div");
       body.className = "rsi-entry-body";
       article.replaceChildren(body);
@@ -1313,13 +1350,25 @@ export function mountWorkbenchApp(
       return;
     }
     row.stream = undefined;
+    const record = article.firstElementChild;
+    const toggle = record instanceof HTMLButtonElement && record.className === "rsi-record-toggle" ? record : undefined;
+    const toggleExpanded = toggle?.getAttribute("aria-expanded") === "true";
+
+    if (viewMode === "trajectory" && entry.role !== "tool" && !entry.streaming && !forceHydrate && !toggleExpanded) {
+      const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
+      row.hydrated = false;
+      article.replaceChildren();
+      addRecordToggle(row, entry, toggle);
+      if (toggleFocused && toggle?.isConnected) toggle.focus({ preventScroll: true });
+      return;
+    }
+
+    row.hydrated = true;
     const prevDetails = article.querySelector("details.rsi-reasoning") as HTMLDetailsElement | null;
     const wasOpen = prevDetails?.open ?? false;
     const toolWasOpen = article.querySelector<HTMLDetailsElement>(".rsi-tool-result")?.open ?? false;
     const focusedAction = article.contains(doc.activeElement)
       ? (doc.activeElement as HTMLElement).dataset.messageAction : undefined;
-    const record = article.firstElementChild;
-    const toggle = record instanceof HTMLButtonElement && record.className === "rsi-record-toggle" ? record : undefined;
     const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
     article.replaceChildren();
 
@@ -1405,7 +1454,7 @@ export function mountWorkbenchApp(
       clocks.append(actions, entry.timestampMs);
       article.appendChild(actions);
     }
-    if (viewMode === "trajectory") addRecordToggle(article, entry, toggle);
+    if (viewMode === "trajectory") addRecordToggle(row, entry, toggle);
     if (toggleFocused && toggle?.isConnected) toggle.focus({ preventScroll: true });
     if (focusedAction) {
       article.querySelector<HTMLElement>(`[data-message-action="${CSS.escape(focusedAction)}"]`)?.focus({ preventScroll: true });
@@ -1421,66 +1470,126 @@ export function mountWorkbenchApp(
     let previous: ConversationEntry[] | undefined;
     let previousQuery: RegExp | undefined;
     let visible = 0;
+    let activeLocaleChanged = false;
+    let activeModeChanged = false;
+    let activeQuery: RegExp | undefined;
     const filterRow = (el: HTMLElement, entry: ConversationEntry, query?: RegExp) => {
       el.hidden = query !== undefined && !matchesTrajectory(entry, query);
       return el.hidden ? 0 : 1;
     };
-    return (entries: ConversationEntry[], mode: "chat" | "trajectory", modeChanged: boolean, localeChanged: boolean, query?: RegExp) => {
-      const filterChanged = previousQuery !== query;
-      previousQuery = query;
-      if (previous === entries && !modeChanged && !localeChanged) {
-        if (filterChanged) {
-          visible = 0;
-          for (const { el, entry } of reconciledEntries.values()) visible += filterRow(el, entry, query);
-        }
-        return visible;
-      }
-      previous = entries;
-      const visibleEntries = mode === "chat"
-        ? entries.filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
-        : entries;
-      const activeIds = new Set(visibleEntries.map(e => e.id));
-      for (const [id, rec] of reconciledEntries) {
-        if (!activeIds.has(id)) {
-          rec.el.remove();
-          reconciledEntries.delete(id);
-        }
-      }
-
-      let cursor: ChildNode | null = root.firstChild;
-      visible = 0;
-      for (const entry of visibleEntries) {
-        const existing = reconciledEntries.get(entry.id);
-        const changed = existing?.entry !== entry;
+    const virtualList = createVirtualList<ConversationEntry, "chat" | "trajectory">({
+      doc,
+      scrollPort: transcript,
+      host: root,
+      getKey: entry => entry.id,
+      estimateHeight: (entry, mode) =>
+        mode === "trajectory"
+          ? 37
+          : entry.role === "user"
+            ? 84
+            : Math.min(480, 96 + Math.floor(entry.text.length / 4)),
+      getGap: mode => (mode === "chat" ? 16 : 0),
+      threshold: 160,
+      overscanPx: mode => (mode === "trajectory" ? 220 : 600),
+      getFocusTarget: el =>
+        el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-tool-result > summary") ?? el,
+      onUnmountItem: key => {
+        reconciledEntries.delete(key);
+      },
+      renderItem: (entry, existingEl, mode) => {
+        const existing = existingEl ? reconciledEntries.get(entry.id) : undefined;
         let el: HTMLElement;
         if (existing) {
           el = existing.el;
-          if (changed || localeChanged || (modeChanged && (entry.reasoning || entry.streaming))) {
-            buildOrUpdateArticle(existing, entry, mode, localeChanged);
+          const changed = existing.entry !== entry;
+          const needsHydrate = mode === "chat" && !existing.hydrated;
+          if (changed || activeLocaleChanged || needsHydrate || (activeModeChanged && (entry.reasoning || entry.streaming))) {
+            buildOrUpdateArticle(existing, entry, mode, activeLocaleChanged, needsHydrate);
             existing.entry = entry;
-          } else if (modeChanged && mode === "trajectory" && !el.firstElementChild?.classList.contains("rsi-record-toggle")) {
-            addRecordToggle(el, entry);
+          } else if (
+            activeModeChanged &&
+            mode === "trajectory" &&
+            !el.firstElementChild?.classList.contains("rsi-record-toggle")
+          ) {
+            addRecordToggle(existing, entry);
           }
         } else {
           el = doc.createElement("article");
-          const row = { el, entry };
-          buildOrUpdateArticle(row, entry, mode);
+          const row: TranscriptRow = { el, entry };
+          buildOrUpdateArticle(row, entry, mode, activeLocaleChanged);
           reconciledEntries.set(entry.id, row);
         }
-        if (filterChanged || (query && changed)) visible += filterRow(el, entry, query);
-        else if (query && !el.hidden) visible++;
-        if (el !== cursor) {
-          root.insertBefore(el, cursor);
-        } else {
-          cursor = cursor.nextSibling;
+        filterRow(el, entry, activeQuery);
+        return el;
+      },
+    });
+    return {
+      render(
+        entries: ConversationEntry[],
+        mode: "chat" | "trajectory",
+        modeChanged: boolean,
+        localeChanged: boolean,
+        query?: RegExp,
+        layoutOpts?: { anchorToEnd?: boolean; anchor?: VirtualListAnchor | null; resetMeasurements?: boolean },
+      ) {
+        const filterChanged = previousQuery !== query;
+        previousQuery = query;
+        if (layoutOpts?.resetMeasurements) virtualList.clearMeasurements();
+        if (previous === entries && !modeChanged && !localeChanged) {
+          if (filterChanged) {
+            activeLocaleChanged = false;
+            activeModeChanged = false;
+            activeQuery = query;
+            if (virtualList.isVirtualized() || (query === undefined && entries.length > 160)) {
+              const visibleEntries =
+                mode === "chat"
+                  ? entries.filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
+                  : entries;
+              virtualList.update(visibleEntries, mode, {
+                disableVirtualization: query !== undefined,
+                anchorToEnd: layoutOpts?.anchorToEnd,
+                anchor: layoutOpts?.anchor,
+              });
+              visible = query
+                ? visibleEntries.reduce((acc, e) => acc + (matchesTrajectory(e, query) ? 1 : 0), 0)
+                : visibleEntries.length;
+            } else {
+              visible = 0;
+              for (const { el, entry } of reconciledEntries.values()) visible += filterRow(el, entry, query);
+            }
+          }
+          return visible;
         }
-      }
-
-      if (!query) visible = reconciledEntries.size;
-      return visible;
+        previous = entries;
+        activeLocaleChanged = localeChanged;
+        activeModeChanged = modeChanged;
+        activeQuery = query;
+        const visibleEntries = mode === "chat"
+          ? entries.filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
+          : entries;
+        virtualList.update(visibleEntries, mode, {
+          disableVirtualization: query !== undefined,
+          forceReRender: modeChanged || localeChanged,
+          anchorToEnd: layoutOpts?.anchorToEnd,
+          anchor: layoutOpts?.anchor,
+        });
+        if (!query) {
+          visible = visibleEntries.length;
+        } else {
+          visible = 0;
+          for (const entry of visibleEntries) {
+            if (matchesTrajectory(entry, query)) visible++;
+          }
+        }
+        return visible;
+      },
+      captureAnchor: () => virtualList.captureAnchor(),
+      isVirtualized: () => virtualList.isVirtualized(),
+      isPinnedToEnd: () => virtualList.isPinnedToEnd(),
+      dispose: () => virtualList.dispose(),
     };
   };
-  const renderInheritedRows = makeTranscriptRows();
+  const inheritedRows = makeTranscriptRows();
   const inheritedDivider = doc.createElement("div");
   inheritedDivider.className = "rsi-inherited-divider";
   inheritedDivider.setAttribute("role", "separator");
@@ -1488,8 +1597,10 @@ export function mountWorkbenchApp(
   inheritedCaption.append(icon(doc, "fork"), doc.createElement("span"));
   inheritedDivider.append(inheritedCaption);
   transcript.append(inheritedDivider);
-  const renderDurableRows = makeTranscriptRows();
-  const renderLiveRows = makeTranscriptRows();
+  const durableRows = makeTranscriptRows();
+  const liveRows = makeTranscriptRows();
+  let previousTranscriptSessionId: string | null = null;
+  let pendingSessionOpenAnchor = true;
 
   const syncHistoryControls = (state: WorkbenchModelState) => {
     const hideEarlier = state.earlierHistoryBefore === null;
@@ -1507,13 +1618,32 @@ export function mountWorkbenchApp(
   const renderTranscript = (prepended = false, controlsChanged = false) => {
     const state = controller.store.getSnapshot();
     const locale = localeStore.getSnapshot();
-    const nearBottom = !prepended && transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 48;
-    const anchor = prepended ? transcript.querySelector<HTMLElement>("[data-entry-id]") : null;
-    const anchorTop = anchor?.getBoundingClientRect().top;
-    const previousHeight = prepended ? transcript.scrollHeight : 0;
-    if (controlsChanged) syncHistoryControls(state);
+    const sessionChanged = previousTranscriptSessionId !== state.activeSessionId;
+    if (sessionChanged) {
+      previousTranscriptSessionId = state.activeSessionId;
+      pendingSessionOpenAnchor = true;
+    }
     const modeChanged = previousTranscriptMode !== state.viewMode;
     const localeChanged = previousTranscriptLocale !== locale;
+    const nearBottom =
+      !prepended &&
+      ((durableRows.isVirtualized() && durableRows.isPinnedToEnd()) ||
+        transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 160);
+    const anchorToEnd = !prepended && !trajectoryQuery && (pendingSessionOpenAnchor || nearBottom);
+    const virtualAnchor =
+      !anchorToEnd && (prepended || (modeChanged && durableRows.isVirtualized()))
+        ? durableRows.captureAnchor()
+        : null;
+    const anchor = prepended && !durableRows.isVirtualized()
+      ? transcript.querySelector<HTMLElement>("[data-entry-id]")
+      : null;
+    const anchorTop = anchor?.getBoundingClientRect().top;
+    const previousHeight = prepended && !durableRows.isVirtualized() ? transcript.scrollHeight : 0;
+    const targetLabelledBy = state.viewMode === "trajectory" ? "rsi-tab-trajectory" : "rsi-tab-chat";
+    if (transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
+      transcript.setAttribute("aria-labelledby", targetLabelledBy);
+    }
+    if (controlsChanged) syncHistoryControls(state);
     if (localeChanged) {
       earlierHistory.textContent = t("history.earlier");
       trajectoryFilter.placeholder = t("trajectory.filter");
@@ -1521,19 +1651,41 @@ export function mountWorkbenchApp(
     }
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
-    const inherited = renderInheritedRows(state.inheritedEntries, state.viewMode, modeChanged, localeChanged, trajectoryQuery);
+    const inherited = inheritedRows.render(
+      state.inheritedEntries,
+      state.viewMode,
+      modeChanged,
+      localeChanged,
+      trajectoryQuery,
+      { resetMeasurements: sessionChanged },
+    );
     const hideDivider = inherited === 0;
     if (inheritedDivider.hidden !== hideDivider) inheritedDivider.hidden = hideDivider;
     if (localeChanged) {
       inheritedCaption.lastElementChild!.textContent = t("history.inherited");
       inheritedDivider.setAttribute("aria-label", t("history.inherited"));
     }
-    const durable = renderDurableRows(state.entries, state.viewMode, modeChanged, localeChanged, trajectoryQuery);
-    const live = renderLiveRows(state.liveEntries, state.viewMode, modeChanged, localeChanged, trajectoryQuery);
+    const durable = durableRows.render(
+      state.entries,
+      state.viewMode,
+      modeChanged,
+      localeChanged,
+      trajectoryQuery,
+      { anchorToEnd, anchor: virtualAnchor, resetMeasurements: sessionChanged },
+    );
+    const live = liveRows.render(
+      state.liveEntries,
+      state.viewMode,
+      modeChanged,
+      localeChanged,
+      trajectoryQuery,
+      { resetMeasurements: sessionChanged },
+    );
     const matches = inherited + durable + live;
+    if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
     if (filterStatus.textContent !== status) filterStatus.textContent = status;
-    const empty = !trajectoryQuery && !matches && state.earlierHistoryBefore === null;
+    const empty = !trajectoryQuery && !matches && state.earlierHistoryBefore === null && (!state.activeSessionId || state.historyLoaded);
     mainArea.classList.toggle("rsi-new-conversation", !state.activeSessionId && empty);
     if (empty) {
       headingText.textContent = t("empty.heading");
@@ -1553,10 +1705,12 @@ export function mountWorkbenchApp(
       if (!emptyPlaceholderEl.parentElement) transcript.append(emptyPlaceholderEl);
     } else {
       emptyPlaceholderEl.remove();
-      if (prepended) {
+      if (prepended && !durableRows.isVirtualized()) {
         transcript.scrollTop += anchor?.isConnected && anchorTop !== undefined
           ? anchor.getBoundingClientRect().top - anchorTop : transcript.scrollHeight - previousHeight;
-      } else if (!trajectoryQuery && nearBottom) transcript.scrollTop = transcript.scrollHeight;
+      } else if (anchorToEnd && !durableRows.isVirtualized()) {
+        transcript.scrollTop = transcript.scrollHeight;
+      }
     }
     heroMark.show(empty && !state.activeSessionId && !mainArea.hidden);
   };
@@ -2315,6 +2469,9 @@ export function mountWorkbenchApp(
     bridge,
     dispose() {
       clocks.dispose();
+      inheritedRows.dispose();
+      durableRows.dispose();
+      liveRows.dispose();
       if (preset.menu.matches(":popover-open")) preset.menu.hidePopover();
       suggestions.close();
       settingsDialog.close();

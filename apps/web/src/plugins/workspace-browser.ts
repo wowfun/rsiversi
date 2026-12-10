@@ -239,6 +239,17 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
             badge.textContent = t("nav.attention");
             row.append(badge);
           }
+          row.addEventListener("pointerenter", ev => {
+            if (ev.buttons === 0) controller.prefetchSessionHistory(item.sessionId);
+          });
+          row.addEventListener("focus", () => {
+            controller.prefetchSessionHistory(item.sessionId);
+          });
+          row.addEventListener("pointerdown", ev => {
+            if (ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {
+              controller.prefetchSessionHistory(item.sessionId);
+            }
+          });
           row.onclick = () => { navigate(); void controller.selectSession(item); };
           const li = addRow(row);
           if (item.pinned !== undefined && !item.archived) {

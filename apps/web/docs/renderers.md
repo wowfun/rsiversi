@@ -99,6 +99,30 @@ and enforce the complete client composition contract:
   generation) with exact interval validation and lazy raw-scan memo clearing,
   preserving identical `[start, end, masked]` projections for every `(text, from)`
   offset while accelerating repeated and scrolled message scans.
+- **Dynamic-height list virtualization & bounded dock preview pool**:
+  - `createVirtualList` (`apps/web/src/primitives/virtual-list.ts`) activates
+    above `threshold = 160` items (keeping `<= 160` items unvirtualized),
+    supports per-mode overscan (`220 px` for compact Trajectory rows, `600 px`
+    for Chat), and accounts for flex-column gaps via `sum(heights) + (k - 1) * gap`
+    with `spacer.hidden = k <= 0` so zero-item spacers add zero extra gap.
+    Collapsed Trajectory rows render lightweight summary toggles (preserving
+    unmasked user prefixes and rendered Markdown previews) and hydrate full
+    message bodies and action bars lazily when expanded or switched to Chat. It
+    keeps per-mode measured height maps updated in batched `ResizeObserver`
+    callbacks with tail-pinning and above-viewport
+    scroll compensation, supports synchronous `anchorToEnd` tail mounting and
+    middle-of-list `anchorKey` preservation across `Chat <-> Trajectory` and
+    prepended pages, pins rows containing `activeElement`, active pointer drags,
+    or non-collapsed `Selection` endpoints, and supports `ArrowUp`/`ArrowDown`
+    focus traversal.
+  - `dockkit.ts` exports `PREVIEW_DECODE_BOUNDS` (`maxTextBytes`,
+    `maxImageBytes`, `maxSpreadsheetBytes`, `timeoutMs`),
+    `createBoundedPreviewTask` (`AbortController` + timeout cancellation), and
+    `createViewerLruPool(2, onEvict)`. `workspace-files.ts` maintains at most
+    one live `<iframe>` in `.rsi-file-viewer` (`about:blank` teardown on
+    replace/close/dispose) backed by the `LRU <= 2` pool, drops explicitly
+    closed previews from the pool so reopen re-reads Host bytes, and
+    `local-preview.js` revokes image `Blob` URLs on load/error/`pagehide`.
 The single root slot `sidebar.settings` shows the first ordered settings
 launcher below the footer actions. It receives `{wide}` and remounts when the
 sidebar switches between expanded and rail width. Closing the compact drawer

@@ -1,0 +1,349 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  PREVIEW_DECODE_BOUNDS,
+  createBoundedPreviewTask,
+  createViewerLruPool,
+} from "../src/kernel/dockkit.ts";
+import { createVirtualList, spacerHeightForRange } from "../src/primitives/virtual-list.ts";
+
+class FakeNode {
+  constructor(tag, doc) {
+    this.tagName = tag.toUpperCase();
+    this.nodeType = 1;
+    this.ownerDocument = doc;
+    this.parentNode = null;
+    this.children = [];
+    this.className = "";
+    this.hidden = false;
+    this.style = {};
+    this.attrs = new Map();
+    this.dataset = {};
+    this.listeners = new Map();
+    this.scrollTop = 0;
+    this.clientHeight = 600;
+    this._measuredHeight = 0;
+  }
+  get firstChild() {
+    return this.children[0] ?? null;
+  }
+  get firstElementChild() {
+    return this.children[0] ?? null;
+  }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.children.indexOf(this);
+    return idx >= 0 ? (this.parentNode.children[idx + 1] ?? null) : null;
+  }
+  get isConnected() {
+    let cur = this;
+    while (cur) {
+      if (cur === this.ownerDocument.root) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  get scrollHeight() {
+    let sum = 0;
+    let visible = 0;
+    for (const child of this.children) {
+      if (child.hidden) continue;
+      if (child.className === "rsi-transcript-rows") {
+        for (const inner of child.children) {
+          if (inner.hidden) continue;
+          const h = inner.style.height ? Number.parseFloat(inner.style.height) : inner._measuredHeight || 100;
+          sum += h;
+          visible++;
+        }
+      } else {
+        const h = child.style.height ? Number.parseFloat(child.style.height) : child._measuredHeight || 100;
+        sum += h;
+        visible++;
+      }
+    }
+    return sum + Math.max(0, visible - 1) * (this._gap ?? 0);
+  }
+  setAttribute(k, v) {
+    this.attrs.set(k, String(v));
+  }
+  getAttribute(k) {
+    return this.attrs.get(k) ?? null;
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  append(...nodes) {
+    for (const n of nodes) this.insertBefore(n, null);
+  }
+  insertBefore(node, ref) {
+    if (node.parentNode) node.remove();
+    node.parentNode = this;
+    if (!ref) {
+      this.children.push(node);
+    } else {
+      const idx = this.children.indexOf(ref);
+      if (idx < 0) this.children.push(node);
+      else this.children.splice(idx, 0, node);
+    }
+    return node;
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  addEventListener(type, fn, opts) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+    opts?.signal?.addEventListener("abort", () => {
+      const cur = this.listeners.get(type);
+      if (cur) this.listeners.set(type, cur.filter(x => x !== fn));
+    });
+  }
+  dispatch(type, event = {}) {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
+  }
+}
+
+function makeFakeDoc() {
+  const doc = {
+    activeElement: null,
+    selection: null,
+    listeners: new Map(),
+    root: null,
+    createElement(tag) {
+      return new FakeNode(tag, doc);
+    },
+    getSelection() {
+      return doc.selection;
+    },
+    addEventListener(type, fn, opts) {
+      const list = doc.listeners.get(type) ?? [];
+      list.push(fn);
+      doc.listeners.set(type, list);
+      opts?.signal?.addEventListener("abort", () => {
+        const cur = doc.listeners.get(type);
+        if (cur) doc.listeners.set(type, cur.filter(x => x !== fn));
+      });
+    },
+    dispatch(type, event = {}) {
+      for (const fn of [...(doc.listeners.get(type) ?? [])]) fn(event);
+    },
+  };
+  doc.root = new FakeNode("div", doc);
+  return doc;
+}
+
+test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items with exact flex-gap spacer math", () => {
+  const doc = makeFakeDoc();
+  const scrollPort = doc.createElement("section");
+  scrollPort.clientHeight = 600;
+  scrollPort._gap = 16;
+  const host = doc.createElement("div");
+  host.className = "rsi-transcript-rows";
+  scrollPort.append(host);
+  doc.root.append(scrollPort);
+
+  const items128 = Array.from({ length: 128 }, (_, i) => ({ id: `row-${i}`, h: 100 }));
+  const vlist = createVirtualList({
+    doc,
+    scrollPort,
+    host,
+    getKey: item => item.id,
+    estimateHeight: (_item, mode) => (mode === "chat" ? 100 : 37),
+    getGap: mode => (mode === "chat" ? 16 : 0),
+    threshold: 160,
+    overscanPx: 300,
+    renderItem(item, existing) {
+      const el = existing ?? doc.createElement("article");
+      el.dataset.id = item.id;
+      el._measuredHeight = item.h;
+      return el;
+    },
+  });
+
+  vlist.update(items128, "chat");
+  assert.equal(vlist.isVirtualized(), false);
+  assert.equal(vlist.getMountedCount(), 128);
+  assert.equal(host.children.filter(c => c.className === "rsi-virtual-spacer").length, 0);
+
+  // 480 items: verify bounded mount count, exact total height, and exact spacer flex-gap math.
+  const items480 = Array.from({ length: 480 }, (_, i) => ({ id: `row-${i}`, h: 100 }));
+  vlist.update(items480, "chat", { anchorToEnd: true });
+  assert.equal(vlist.isVirtualized(), true);
+  assert.ok(vlist.getMountedCount() < 30, `expected <30 mounted rows, got ${vlist.getMountedCount()}`);
+  assert.ok(vlist.getMountedElement("row-479"), "tail row must be mounted synchronously on anchorToEnd");
+  assert.equal(vlist.getMountedElement("row-0"), undefined, "head row must stay unmounted at tail");
+
+  const expectedTotal = 480 * 100 + 479 * 16;
+  assert.equal(vlist.getTotalHeight(), expectedTotal);
+  assert.equal(scrollPort.scrollHeight, expectedTotal, "rendered spacer + mounted rows + flex gaps must match exact total height");
+
+  // Spacer helper boundary check: empty range => 0, single item => h, k items => sum(h) + (k - 1) * gap.
+  const h = new Float64Array([50, 70, 90]);
+  const off = new Float64Array([0, 66, 152, 242]);
+  assert.equal(spacerHeightForRange(off, h, 1, 1), 0);
+  assert.equal(spacerHeightForRange(off, h, 1, 2), 70);
+  assert.equal(spacerHeightForRange(off, h, 0, 3), 50 + 70 + 90 + 2 * 16);
+
+  // Dynamic height update above viewport compensates scrollTop cleanly.
+  scrollPort.scrollTop = 20_000;
+  scrollPort.dispatch("scroll");
+  const prevScroll = scrollPort.scrollTop;
+  // Measure row-0 (above viewport) from 100px -> 160px (+60px).
+  vlist.measureKey("row-0", 160);
+  assert.equal(scrollPort.scrollTop, prevScroll + 60);
+  assert.equal(vlist.getTotalHeight(), expectedTotal + 60);
+
+  // Mode switch Chat -> Trajectory preserves middle-of-list anchor key and separate mode heights.
+  const anchor = vlist.captureAnchor();
+  assert.ok(anchor, "captureAnchor must return top visible key");
+  scrollPort._gap = 0;
+  vlist.update(items480, "trajectory", { anchor, forceReRender: true });
+  assert.equal(vlist.getTotalHeight(), 480 * 37);
+  assert.ok(vlist.getMountedElement(anchor.key), "anchor row must be mounted after mode switch");
+  assert.ok(vlist.getMountedCount() < 60, `trajectory mount count should stay bounded, got ${vlist.getMountedCount()}`);
+
+  vlist.dispose();
+  assert.equal(vlist.getMountedCount(), 0);
+  assert.equal(host.children.length, 0);
+});
+
+test("VirtualList pins focused and text-selected rows outside viewport and steps focus on ArrowUp/ArrowDown", () => {
+  const doc = makeFakeDoc();
+  const scrollPort = doc.createElement("section");
+  scrollPort.clientHeight = 400;
+  scrollPort._gap = 0;
+  const host = doc.createElement("div");
+  host.className = "rsi-transcript-rows";
+  scrollPort.append(host);
+  doc.root.append(scrollPort);
+
+  const items = Array.from({ length: 240 }, (_, i) => ({ id: `t-${i}` }));
+  const vlist = createVirtualList({
+    doc,
+    scrollPort,
+    host,
+    getKey: item => item.id,
+    estimateHeight: () => 40,
+    getGap: () => 0,
+    threshold: 160,
+    overscanPx: 120,
+    getFocusTarget: el => el.firstElementChild ?? el,
+    renderItem(item, existing) {
+      if (existing) return existing;
+      const article = doc.createElement("article");
+      article.dataset.id = item.id;
+      article._measuredHeight = 40;
+      const btn = doc.createElement("button");
+      btn.dataset.toggle = item.id;
+      article.append(btn);
+      return article;
+    },
+  });
+
+  vlist.update(items, "trajectory");
+  const row2 = vlist.getMountedElement("t-2");
+  const row5 = vlist.getMountedElement("t-5");
+  assert.ok(row2 && row5);
+
+  // Focus row 2 and create a non-collapsed text selection in row 5, then jump scroll to bottom.
+  row2.firstElementChild.focus();
+  doc.selection = {
+    isCollapsed: false,
+    rangeCount: 1,
+    getRangeAt: () => ({ startContainer: row5.firstElementChild, endContainer: row5.firstElementChild }),
+  };
+
+  scrollPort.scrollTop = 8000;
+  scrollPort.dispatch("scroll");
+  assert.equal(vlist.getMountedElement("t-2"), row2, "focused row must remain pinned");
+  assert.equal(vlist.getMountedElement("t-5"), row5, "selected row must remain pinned");
+  assert.ok(vlist.getMountedElement("t-210"), "visible window around scrollTop must also mount");
+
+  // Clear selection and step with ArrowDown from t-2 -> t-3 -> ArrowUp -> t-2.
+  doc.selection = null;
+  let prevented = false;
+  scrollPort.dispatch("keydown", {
+    key: "ArrowDown",
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(doc.activeElement?.dataset.toggle, "t-3");
+
+  scrollPort.dispatch("keydown", {
+    key: "ArrowUp",
+    preventDefault() {},
+  });
+  assert.equal(doc.activeElement?.dataset.toggle, "t-2");
+
+  vlist.dispose();
+});
+
+test("createViewerLruPool(2) bounds hot viewers to <=2 and createBoundedPreviewTask enforces timeout and parent abort", async () => {
+  assert.equal(PREVIEW_DECODE_BOUNDS.timeoutMs, 15_000);
+  assert.ok(PREVIEW_DECODE_BOUNDS.maxTextBytes >= 1024 * 1024);
+
+  const evicted = [];
+  const pool = createViewerLruPool(2, (k, v) => evicted.push(`${k}:${v}`));
+  pool.set("a.ts", 1);
+  pool.set("b.ts", 2);
+  assert.equal(pool.size, 2);
+  assert.deepEqual(pool.keys(), ["a.ts", "b.ts"]);
+
+  // Accessing a.ts refreshes its recency, so adding c.ts evicts b.ts.
+  assert.equal(pool.get("a.ts"), 1);
+  pool.set("c.ts", 3);
+  assert.equal(pool.size, 2);
+  assert.deepEqual(pool.keys(), ["a.ts", "c.ts"]);
+  assert.deepEqual(evicted, ["b.ts:2"]);
+
+  // Explicit delete evicts the closed entry so reopen re-reads.
+  assert.equal(pool.delete("c.ts"), true);
+  assert.equal(pool.has("c.ts"), false);
+  assert.deepEqual(evicted, ["b.ts:2", "c.ts:3"]);
+
+  pool.clear();
+  assert.equal(pool.size, 0);
+  assert.deepEqual(evicted, ["b.ts:2", "c.ts:3", "a.ts:1"]);
+
+  // Timeout aborts stuck preview decode cleanly.
+  let observedAbort = false;
+  const timedTask = createBoundedPreviewTask(
+    signal =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => {
+          observedAbort = true;
+          reject(signal.reason);
+        });
+      }),
+    25,
+  );
+  await assert.rejects(() => timedTask.promise, /timed out/i);
+  assert.equal(observedAbort, true);
+
+  // Parent abort cascades immediately.
+  const parent = new AbortController();
+  const childTask = createBoundedPreviewTask(
+    signal =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+    5_000,
+    parent.signal,
+  );
+  parent.abort(new Error("pane closed"));
+  await assert.rejects(() => childTask.promise, /pane closed/);
+});

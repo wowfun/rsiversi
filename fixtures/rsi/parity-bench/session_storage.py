@@ -35,7 +35,7 @@ def snapshot(product, home, stopped):
 
 
 def benchmark(directory, reference, binary, assets, screenshots, *, timing=None):
-    with tempfile.TemporaryDirectory(prefix="rsi-session-bench-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="rsi-sb-", ignore_cleanup_errors=True) as temporary:
         root = Path(temporary)
         reference_home = root / "reference-home"
         reference_home.mkdir()

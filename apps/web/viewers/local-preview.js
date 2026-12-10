@@ -249,7 +249,18 @@ if (window !== window.top) {
     } else if (typeof mime === "string" && mime.startsWith("image/")) {
       const img = node("img");
       img.alt = name;
-      img.src = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      const objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      let revoked = false;
+      const revoke = () => {
+        if (revoked) return;
+        revoked = true;
+        URL.revokeObjectURL(objectUrl);
+        window.removeEventListener("pagehide", revoke);
+      };
+      img.addEventListener("load", revoke, { once: true });
+      img.addEventListener("error", revoke, { once: true });
+      window.addEventListener("pagehide", revoke, { once: true });
+      img.src = objectUrl;
       document.body.append(img);
     }
   });

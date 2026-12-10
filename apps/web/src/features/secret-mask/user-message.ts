@@ -35,3 +35,17 @@ export function createUserMessageRenderer() {
     }
   };
 }
+
+export function createUserMessagePrefixReader() {
+  let scanner: CredentialScanner | undefined;
+  return (text: string, limit: number): { prefix: string; continued: boolean } => {
+    if (!text) return { prefix: "", continued: false };
+    scanner ??= new CredentialScanner(formatTables());
+    const match = scanner.match(text, 0);
+    if (!match) {
+      return { prefix: text.slice(0, limit), continued: text.length > limit };
+    }
+    const end = Math.min(limit, match.start);
+    return { prefix: text.slice(0, end), continued: true };
+  };
+}

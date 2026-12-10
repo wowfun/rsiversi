@@ -1024,6 +1024,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   border-radius: 12px;
 }
 .rsi-transcript-rows { display: contents; }
+.rsi-virtual-spacer { flex: none; width: 100%; pointer-events: none; list-style: none; }
 .rsi-inherited-divider {
   display: flex;
   align-items: center;

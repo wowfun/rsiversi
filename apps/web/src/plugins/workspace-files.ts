@@ -1,8 +1,22 @@
+import {
+  PREVIEW_DECODE_BOUNDS,
+  createBoundedPreviewTask,
+  createViewerLruPool,
+  type BoundedPreviewTask,
+} from "../kernel/dockkit.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
+import { createVirtualList, type VirtualListController } from "../primitives/virtual-list.ts";
 
 import { completeWorkspacePaths, DIRECTORY_PICKER_API, FILES_API } from "../models/session-store.ts";
+
+interface CachedPreview {
+  name: string;
+  mime: string;
+  bytes: Uint8Array;
+  sheet?: string;
+}
 
 interface TreeEntry {
   name: string;
@@ -40,9 +54,18 @@ export function mountWorkspaceFiles(
   const preview = doc.createElement("section");
   preview.className = "rsi-file-preview";
   content.append(preview);
-  let read: AbortController | undefined;
+  let readTask: BoundedPreviewTask<void> | undefined;
   let selected: HTMLButtonElement | undefined;
   let sheetParser: Blob | undefined;
+  const viewerPool = createViewerLruPool<string, CachedPreview>(2);
+  const directoryLists: VirtualListController<TreeEntry, "tree">[] = [];
+
+  function teardownActiveFrame() {
+    for (const frame of viewer.querySelectorAll("iframe")) {
+      frame.src = "about:blank";
+      frame.remove();
+    }
+  }
 
   function button(label: string) {
     const node = doc.createElement("button");
@@ -96,7 +119,10 @@ export function mountWorkspaceFiles(
     toggle.focus();
   });
   back.addEventListener("click", () => {
-    read?.abort();
+    readTask?.abort();
+    readTask = undefined;
+    if (selected) viewerPool.delete(selected.value);
+    teardownActiveFrame();
     viewer.replaceChildren();
     viewer.hidden = true;
     toolbar.hidden = true;
@@ -111,6 +137,27 @@ export function mountWorkspaceFiles(
     if (file) void open(file);
   });
 
+  function mountPreviewFrame(previewEntry: CachedPreview, status: HTMLElement) {
+    teardownActiveFrame();
+    const frame = doc.createElement("iframe");
+    frame.title = previewEntry.name;
+    frame.setAttribute("sandbox", "allow-scripts");
+    const transferCopy = previewEntry.bytes.slice();
+    frame.addEventListener("load", () => {
+      frame.contentWindow?.postMessage({
+        name: previewEntry.name,
+        mime: previewEntry.mime,
+        bytes: transferCopy,
+        theme: doc.documentElement.dataset.theme,
+        locale: localeStore.getSnapshot(),
+        sheet: previewEntry.sheet,
+        parser: previewEntry.sheet ? sheetParser : undefined,
+      }, "*", [transferCopy.buffer]);
+    }, { once: true });
+    frame.src = "/preview-local.html";
+    status.replaceWith(frame);
+  }
+
   async function open(opener: HTMLButtonElement) {
     const replacing = Boolean(selected);
     // Where the navigator covers the preview, selecting a row reveals the file.
@@ -124,10 +171,10 @@ export function mountWorkspaceFiles(
     selected = opener;
     selected.setAttribute("aria-current", "true");
     if (sameFile) return;
-    read?.abort();
-    const request = new AbortController();
-    read = request;
+    readTask?.abort();
+    teardownActiveFrame();
     viewer.hidden = false;
+    const pathKey = opener.value;
     const name = opener.dataset.fileName ?? opener.textContent ?? "";
     heading.textContent = name;
     heading.title = name;
@@ -135,19 +182,27 @@ export function mountWorkspaceFiles(
     status.setAttribute("role", "status");
     status.textContent = t("files.loading");
     viewer.replaceChildren(status);
-    try {
+
+    const cached = viewerPool.get(pathKey);
+    if (cached && (!cached.sheet || sheetParser)) {
+      mountPreviewFrame(cached, status);
+      return;
+    }
+
+    const task = createBoundedPreviewTask(async signal => {
       const sheet = /\.(csv|tsv|xls|xlsx)$/i.exec(name)?.[1]?.toLowerCase();
+      const isImage = !sheet && /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name);
       let endpoint = "document/2";
       if (sheet) endpoint = "workspace-body/1";
-      else if (/\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name)) endpoint = "image/2";
-      const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: opener.value }, request.signal);
+      else if (isImage) endpoint = "image/2";
+      const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: pathKey }, signal);
       let reply;
       if (sheet && !sheetParser) {
         const sheetUrl =
           typeof location !== "undefined" && location.pathname.startsWith("/document/")
             ? "/document/assets/preview-sheet.js"
             : "/assets/preview-sheet.js";
-        const parser = fetch(sheetUrl, { signal: request.signal }).then(response => {
+        const parser = fetch(sheetUrl, { signal }).then(response => {
           if (!response.ok) throw new Error(t("files.parserUnavailable"));
           return response.blob();
         });
@@ -155,30 +210,33 @@ export function mountWorkspaceFiles(
       } else {
         reply = await file;
       }
-      if (request.signal.aborted) return;
+      if (signal.aborted) return;
       const { jsonText, jsonBytes, binaryBytes } = reply;
       const mime: string =
         jsonText !== undefined ? JSON.parse(jsonText) : JSON.parse(new TextDecoder().decode(jsonBytes));
-      const frame = doc.createElement("iframe");
-      frame.title = name;
-      frame.setAttribute("sandbox", "allow-scripts");
-      frame.addEventListener("load", () => {
-        frame.contentWindow?.postMessage({
-          name, mime, bytes: binaryBytes, theme: doc.documentElement.dataset.theme,
-            locale: localeStore.getSnapshot(), sheet, parser: sheet ? sheetParser : undefined,
-        }, "*", [binaryBytes.buffer as ArrayBuffer]);
-      }, { once: true });
-      frame.src = "/preview-local.html";
-      status.replaceWith(frame);
+      const maxBytes = sheet
+        ? PREVIEW_DECODE_BOUNDS.maxSpreadsheetBytes
+        : isImage || mime.startsWith("image/")
+          ? PREVIEW_DECODE_BOUNDS.maxImageBytes
+          : PREVIEW_DECODE_BOUNDS.maxTextBytes;
+      const entry: CachedPreview = { name, mime, bytes: binaryBytes, sheet };
+      if (binaryBytes.byteLength <= maxBytes) {
+        viewerPool.set(pathKey, entry);
+      }
+      mountPreviewFrame(entry, status);
+    }, PREVIEW_DECODE_BOUNDS.timeoutMs, lifetime.signal);
+    readTask = task;
+    try {
+      await task.promise;
     } catch (error) {
-      if (!request.signal.aborted) {
-        request.abort();
+      if (readTask === task && !lifetime.signal.aborted) {
+        task.abort();
         status.textContent = `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`;
       }
     }
   }
 
-  function appendEntry(list: HTMLElement, name: string, path: string, kind: TreeEntry["kind"]) {
+  function createEntryRow(name: string, path: string, kind: TreeEntry["kind"]): HTMLLIElement {
     const row = doc.createElement("li");
     if (kind === "directory") {
       const details = doc.createElement("details");
@@ -197,10 +255,15 @@ export function mountWorkspaceFiles(
       file.className = "rsi-btn-ghost";
       file.value = path;
       file.dataset.fileName = name;
+      if (selected?.value === path) file.setAttribute("aria-current", "true");
       file.append(createFileTypeIcon(doc, { path, size: 16 }), doc.createTextNode(name));
       row.append(file);
     }
-    list.append(row);
+    return row;
+  }
+
+  function appendEntry(list: HTMLElement, name: string, path: string, kind: TreeEntry["kind"]) {
+    list.append(createEntryRow(name, path, kind));
   }
 
   function directory(container: HTMLElement, path: string) {
@@ -211,6 +274,31 @@ export function mountWorkspaceFiles(
     const more = button(t("files.more"));
     more.hidden = true;
     container.append(list, status, more);
+    const loadedEntries: TreeEntry[] = [];
+    const dirList = createVirtualList<TreeEntry, "tree">({
+      doc,
+      scrollPort: tree,
+      host: list,
+      spacerTag: "li",
+      getKey: entry => entry.path,
+      estimateHeight: () => 32,
+      getGap: () => 4,
+      threshold: 160,
+      overscanPx: 400,
+      getFocusTarget: el => el.querySelector<HTMLElement>("button, summary"),
+      renderItem: (entry, existing) => {
+        if (existing) {
+          const btn = existing.querySelector<HTMLButtonElement>("button[value]");
+          if (btn) {
+            if (selected?.value === entry.path) btn.setAttribute("aria-current", "true");
+            else btn.removeAttribute("aria-current");
+          }
+          return existing;
+        }
+        return createEntryRow(entry.name, entry.path, entry.kind);
+      },
+    });
+    directoryLists.push(dirList);
     let offset = 0;
     async function load() {
       if (more.hasAttribute("aria-disabled")) return;
@@ -222,12 +310,18 @@ export function mountWorkspaceFiles(
           { target, input: { path, offset, maximum: 200 } }, lifetime.signal,
         );
         if (lifetime.signal.aborted) return;
+        const prevOffset = offset;
         for (const entry of body.entries) {
-          appendEntry(list, entry.name, entry.path, entry.kind);
+          loadedEntries.push(entry);
         }
+        dirList.update(loadedEntries, "tree");
         if (doc.activeElement === more) {
-          const row = list.children[offset] ?? list.lastElementChild;
-          (row?.querySelector<HTMLElement>("button, summary") ?? container.querySelector("summary") ?? closeInspector).focus();
+          if (loadedEntries.length > 0) {
+            const targetIdx = Math.min(prevOffset, loadedEntries.length - 1);
+            dirList.scrollToIndex(targetIdx, true);
+          } else {
+            (container.querySelector<HTMLElement>("summary") ?? closeInspector).focus();
+          }
         }
         offset += body.entries.length;
         more.hidden = offset >= body.total || !body.entries.length;
@@ -322,7 +416,13 @@ export function mountWorkspaceFiles(
       clearTimeout(pendingSearch);
       lookup?.abort();
       lifetime.abort();
-      read?.abort();
+      readTask?.abort();
+      readTask = undefined;
+      teardownActiveFrame();
+      viewerPool.clear();
+      sheetParser = undefined;
+      for (const dirList of directoryLists) dirList.dispose();
+      directoryLists.length = 0;
     },
   };
 }

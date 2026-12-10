@@ -219,3 +219,136 @@ export function createDockStore(initialViewportWidth = 1440) {
       }),
   };
 }
+
+export const PREVIEW_DECODE_BOUNDS = {
+  maxTextBytes: 2 * 1024 * 1024,
+  maxImageBytes: 16 * 1024 * 1024,
+  maxSpreadsheetBytes: 8 * 1024 * 1024,
+  timeoutMs: 15_000,
+} as const;
+
+export interface BoundedPreviewTask<T> {
+  promise: Promise<T>;
+  abort: (reason?: unknown) => void;
+}
+
+export function createBoundedPreviewTask<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number = PREVIEW_DECODE_BOUNDS.timeoutMs,
+  parentSignal?: AbortSignal,
+): BoundedPreviewTask<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason ?? new DOMException("Preview aborted", "AbortError"));
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+  }
+
+  const cleanup = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    parentSignal?.removeEventListener("abort", onParentAbort);
+  };
+
+  if (timeoutMs > 0 && !controller.signal.aborted) {
+    timer = setTimeout(() => {
+      controller.abort(new DOMException("Preview timed out", "TimeoutError"));
+    }, timeoutMs);
+  }
+
+  const promise = Promise.resolve()
+    .then(() => {
+      if (controller.signal.aborted) {
+        throw controller.signal.reason ?? new DOMException("Preview aborted", "AbortError");
+      }
+      return run(controller.signal);
+    })
+    .finally(cleanup);
+
+  return {
+    promise,
+    abort(reason?: unknown) {
+      if (!controller.signal.aborted) {
+        controller.abort(reason ?? new DOMException("Preview aborted", "AbortError"));
+      }
+      cleanup();
+    },
+  };
+}
+
+export interface ViewerLruPool<K, V> {
+  readonly capacity: number;
+  readonly size: number;
+  has: (key: K) => boolean;
+  get: (key: K) => V | undefined;
+  set: (key: K, value: V) => void;
+  delete: (key: K) => boolean;
+  clear: () => void;
+  keys: () => K[];
+}
+
+export function createViewerLruPool<K, V>(
+  capacity = 2,
+  onEvict?: (key: K, value: V) => void,
+): ViewerLruPool<K, V> {
+  const cap = Math.max(1, Math.floor(capacity));
+  const entries = new Map<K, V>();
+
+  return {
+    capacity: cap,
+    get size() {
+      return entries.size;
+    },
+    has(key: K) {
+      return entries.has(key);
+    },
+    get(key: K) {
+      if (!entries.has(key)) return undefined;
+      const value = entries.get(key)!;
+      entries.delete(key);
+      entries.set(key, value);
+      return value;
+    },
+    set(key: K, value: V) {
+      if (entries.has(key)) {
+        const previous = entries.get(key)!;
+        entries.delete(key);
+        if (previous !== value) onEvict?.(key, previous);
+      }
+      entries.set(key, value);
+      while (entries.size > cap) {
+        const oldestKey = entries.keys().next().value as K;
+        const oldestValue = entries.get(oldestKey)!;
+        entries.delete(oldestKey);
+        onEvict?.(oldestKey, oldestValue);
+      }
+    },
+    delete(key: K) {
+      if (!entries.has(key)) return false;
+      const value = entries.get(key)!;
+      entries.delete(key);
+      onEvict?.(key, value);
+      return true;
+    },
+    clear() {
+      if (entries.size === 0) return;
+      const snapshot = Array.from(entries.entries());
+      entries.clear();
+      for (const [key, value] of snapshot) {
+        onEvict?.(key, value);
+      }
+    },
+    keys() {
+      return Array.from(entries.keys());
+    },
+  };
+}
