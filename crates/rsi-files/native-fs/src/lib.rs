@@ -115,4 +115,78 @@ mod lookup_tests {
             );
         }
     }
+
+    #[test]
+    fn workspace_create_and_move_respect_replace_and_no_follow() {
+        use std::io::Write as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        #[cfg(unix)]
+        let path = &path.canonicalize().unwrap();
+        let dir = open_absolute_directory_no_follow(path).unwrap();
+        let mut created = create_relative_workspace_file_no_follow(&dir, Path::new("alpha.txt")).unwrap();
+        created.write_all(b"hello").unwrap();
+        created.sync_all().unwrap();
+        drop(created);
+
+        assert_eq!(
+            create_relative_workspace_file_no_follow(&dir, Path::new("alpha.txt"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+
+        let sub = create_directory_no_follow(&dir, std::ffi::OsStr::new("sub")).unwrap();
+        dir.move_workspace_child(
+            Path::new("alpha.txt"),
+            &sub,
+            Path::new("beta.txt"),
+            EntryKind::File,
+            false,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(root.path().join("sub/beta.txt")).unwrap(), b"hello");
+        assert!(!root.path().join("alpha.txt").exists());
+
+        let mut second = create_relative_workspace_file_no_follow(&dir, Path::new("gamma.txt")).unwrap();
+        second.write_all(b"next").unwrap();
+        drop(second);
+        assert_eq!(
+            dir.move_workspace_child(
+                Path::new("gamma.txt"),
+                &sub,
+                Path::new("beta.txt"),
+                EntryKind::File,
+                false,
+            )
+            .unwrap_err()
+            .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        dir.move_workspace_child(
+            Path::new("gamma.txt"),
+            &sub,
+            Path::new("beta.txt"),
+            EntryKind::File,
+            true,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(root.path().join("sub/beta.txt")).unwrap(), b"next");
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("beta.txt", root.path().join("sub/sym.txt")).unwrap();
+            let err = sub
+                .move_workspace_child(
+                    Path::new("sym.txt"),
+                    &dir,
+                    Path::new("escaped.txt"),
+                    EntryKind::File,
+                    false,
+                )
+                .unwrap_err();
+            assert!(is_link_rejection(&err));
+        }
+    }
 }

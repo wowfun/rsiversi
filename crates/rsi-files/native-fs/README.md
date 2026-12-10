@@ -210,6 +210,12 @@ existing target and opens the result without following a symlink. It never creat
 parents. Callers own enumeration bounds and must retain their own cancellation,
 authorization and absolute-path identity checks.
 
+Workspace-scoped file creation and moves use `create_relative_workspace_file_no_follow`
+and `Directory::move_workspace_child`. Both operate strictly relative to retained
+`Directory` handles without symlink or reparse traversal, preserve inherited
+workspace permissions/ACLs instead of enforcing private state-directory ACLs, and
+support atomic same-parent or cross-parent moves with explicit replacement control.
+
 Run `cargo test -p rsi-files-native-fs` on the native host. Windows tests use
 isolated fixed-NTFS temporary roots and create their own junctions without a
 symlink privilege or changes to system policy. Unix tests retain their original

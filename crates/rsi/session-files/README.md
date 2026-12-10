@@ -117,3 +117,39 @@ started inside the workspace inherits the rules from its ancestors. Each visited
 directory applies its own ignore files once, with the last applicable rule winning.
 Glob matching compares literal endings directly. Wildcards match the remaining
 prefix under the same slash, Unicode and anchoring rules.
+
+Version-1 workspace mutation and watch operations (`files/create/1`,
+`files/write/1`, `files/rename/1`, `files/delete/1`, and `files/watch/1`) are
+registered on the authenticated endpoint only; the private embedded `LocalReads`
+adapter remains strictly read-only. Every operation verifies live `SessionReadLease`
+and `ExecutionLease` grants before filesystem I/O, returns `UnsupportedTarget`
+for non-local (`SSH`) sessions so same-named SSH paths never touch the Host's
+local disk, and terminates immediately if the Session retires or the device is
+revoked:
+
+- `files/create/1` (`Data` / `Mutation`): creates a new workspace-relative
+  regular file (`<= 16 MiB`) or directory via handle-relative `rsi-files-native-fs`
+  primitives without symlink traversal. Refuses `SandboxMode::ReadOnly` sessions
+  with `ReadOnly`, rejects symlink ancestors/targets with `SymlinkRejected`, and
+  fails closed with `AlreadyExists` if the destination already exists.
+- `files/write/1` (`Data` / `Mutation`): atomically stages and publishes a
+  workspace-relative regular file (`<= 16 MiB`) inside its retained parent
+  directory handle, optionally enforcing `expected_version` against the opened
+  `FileStamp`-derived opaque version token (`VersionMismatch` if changed).
+  Refuses `SandboxMode::ReadOnly` sessions, symlinks, and non-regular targets.
+- `files/rename/1` (`Data` / `Mutation`): atomically moves/renames a
+  workspace-relative regular file or directory across retained parent directory
+  handles (`move_workspace_child`, default `replace = false`), rejecting
+  `SandboxMode::ReadOnly`, symlinks at any source, destination, or ancestor
+  component, and directory self/descendant cycles.
+- `files/delete/1` (`Data` / `Mutation`): removes a workspace-relative regular
+  file or directory (`remove_child` / `remove_empty_directory` /
+  `remove_child_tree_no_follow` when `recursive = true`), rejecting
+  `SandboxMode::ReadOnly`, workspace root deletion, and symlink targets. Clients
+  never automatically replay `files/delete/1` on `outcome_unknown` or lost
+  transport receipts.
+- `files/watch/1` (`Subscription` / `Stream`): emits an initial `Ready` frame
+  followed by coalesced `Changes` frames covering in-process mutations and
+  handle-confined external filesystem updates under the watched workspace path.
+  Event delivery is bounded (`128` queued events, `2,048` scanned entries);
+  overflow sets `rescan_required = true` so consumers refresh explicitly.

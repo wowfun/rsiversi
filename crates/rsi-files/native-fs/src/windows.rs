@@ -133,6 +133,25 @@ impl Directory {
             replace,
         )
     }
+    /// Atomically move one regular file or directory child from this retained directory handle to
+    /// `destination_parent` without following reparse points or requiring private state ACLs.
+    pub fn move_workspace_child(
+        &self,
+        source: &Path,
+        destination_parent: &Self,
+        destination: &Path,
+        kind: EntryKind,
+        replace: bool,
+    ) -> io::Result<()> {
+        native::move_workspace_child(
+            &self.0,
+            &single_name(source)?,
+            &destination_parent.0,
+            &single_name(destination)?,
+            kind,
+            replace,
+        )
+    }
     /// Classify exactly one child without following links or enumerating siblings.
     pub fn child_kind(&self, name: &Path) -> io::Result<EntryKind> {
         native::child_kind(&self.0, &single_name(name)?)
@@ -418,6 +437,16 @@ pub fn open_relative_file_read_write_no_follow(
 pub fn create_relative_private_file_no_follow(parent: &Directory, path: &Path) -> io::Result<File> {
     let (parent, name) = file_parent(parent, path)?;
     native::private_file(&parent.0, &name, true)
+}
+
+/// Create one single-component workspace regular file exclusively without following links,
+/// preserving inherited workspace permissions instead of applying private state ACLs.
+pub fn create_relative_workspace_file_no_follow(
+    parent: &Directory,
+    path: &Path,
+) -> io::Result<File> {
+    let name = single_name(path)?;
+    native::create_workspace_file(&parent.0, &name)
 }
 
 /// Open an existing read/write file only when its exact protected private policy matches.

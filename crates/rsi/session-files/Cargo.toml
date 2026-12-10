@@ -8,8 +8,13 @@ publish = false
 
 [dependencies]
 rsi-execution = { path = "../../rsi-execution/core" }
+rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 rsi-process = { path = "../../rsi-process/core" }
+rsi-sandbox = { path = "../../rsi-sandbox/core" }
+rsi-workspace-path = { path = "../../rsi-workspace/path" }
+async-stream.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 hex.workspace = true
 image = { workspace = true, features = ["ico"] }
 quick-xml = "0.42"
@@ -27,14 +32,12 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
-rsi-workspace-path = { path = "../../rsi-workspace/path" }
 rsi-api = { path = "../../rsi-api/core" }
 rsi-api-http = { path = "../../rsi-api/http" }
 rsi-api-http-client = { path = "../../rsi-api/http-client" }
 rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-files = { path = "../../rsi-files/core" }
 rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
-rsi-sandbox = { path = "../../rsi-sandbox/core" }
 reqwest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "test-util"] }

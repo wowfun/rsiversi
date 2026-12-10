@@ -365,7 +365,36 @@ export interface WorkbenchModelState {
 export const SESSION_API = "rsi-session-api/57";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
-export const FILES_API = "rsi-session-files/9";
+export const FILES_API = "rsi-session-files/10";
+
+export interface WorkspaceFileMutationReceipt {
+  path: string;
+  kind: "file" | "directory";
+  version: string | null;
+  bytes: number;
+}
+
+export interface WorkspaceFileWatchEvent {
+  path: string;
+  kind: "changed" | "removed";
+  version: string | null;
+}
+
+export interface WorkspaceDeleteResult {
+  ok: boolean;
+  outcomeUnknown?: boolean;
+  errorCode?: string;
+}
+
+function encodeBytesBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + CHUNK));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
 
 export function completeWorkspacePaths(
   mux: MuxClient, target: string, query: string, signal?: AbortSignal,
@@ -3427,6 +3456,153 @@ export class WorkbenchController {
       }
       return null;
     }
+  }
+
+  async createWorkspaceEntry(
+    path: string,
+    kind: "file" | "directory",
+    options?: { contentBytes?: Uint8Array; createParents?: boolean; sessionId?: string },
+  ): Promise<WorkspaceFileMutationReceipt | null> {
+    const target = options?.sessionId ?? this.store.getSnapshot().activeSessionId;
+    if (!target) return null;
+    try {
+      const { body } = await this.mux.call<{ body: WorkspaceFileMutationReceipt }>(
+        `/api/v2/${FILES_API}/files/create/1/mutation`,
+        {
+          target,
+          input: {
+            path,
+            kind,
+            create_parents: Boolean(options?.createParents),
+            content_base64:
+              kind === "file" && options?.contentBytes
+                ? encodeBytesBase64(options.contentBytes)
+                : null,
+          },
+        },
+      );
+      return body ?? null;
+    } catch (err) {
+      this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
+      return null;
+    }
+  }
+
+  async writeWorkspaceFile(
+    path: string,
+    contentBytes: Uint8Array,
+    options?: { expectedVersion?: string; createParents?: boolean; sessionId?: string },
+  ): Promise<WorkspaceFileMutationReceipt | null> {
+    const target = options?.sessionId ?? this.store.getSnapshot().activeSessionId;
+    if (!target) return null;
+    try {
+      const { body } = await this.mux.call<{ body: WorkspaceFileMutationReceipt }>(
+        `/api/v2/${FILES_API}/files/write/1/mutation`,
+        {
+          target,
+          input: {
+            path,
+            content_base64: encodeBytesBase64(contentBytes),
+            create_parents: Boolean(options?.createParents),
+            expected_version: options?.expectedVersion ?? null,
+          },
+        },
+      );
+      return body ?? null;
+    } catch (err) {
+      this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
+      return null;
+    }
+  }
+
+  async renameWorkspaceEntry(
+    from: string,
+    to: string,
+    options?: { replace?: boolean; sessionId?: string },
+  ): Promise<{ from: string; to: string; kind: "file" | "directory"; version: string | null } | null> {
+    const target = options?.sessionId ?? this.store.getSnapshot().activeSessionId;
+    if (!target) return null;
+    try {
+      const { body } = await this.mux.call<{
+        body: { from: string; to: string; kind: "file" | "directory"; version: string | null };
+      }>(`/api/v2/${FILES_API}/files/rename/1/mutation`, {
+        target,
+        input: {
+          from,
+          to,
+          replace: Boolean(options?.replace),
+        },
+      });
+      return body ?? null;
+    } catch (err) {
+      this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
+      return null;
+    }
+  }
+
+  async deleteWorkspaceEntry(
+    path: string,
+    options?: { recursive?: boolean; sessionId?: string },
+  ): Promise<WorkspaceDeleteResult> {
+    const target = options?.sessionId ?? this.store.getSnapshot().activeSessionId;
+    if (!target) return { ok: false };
+    try {
+      // Single-shot mutation: never auto-replay a delete when a transport receipt is lost.
+      await this.mux.call(`/api/v2/${FILES_API}/files/delete/1/mutation`, {
+        target,
+        input: {
+          path,
+          recursive: Boolean(options?.recursive),
+        },
+      });
+      return { ok: true };
+    } catch (err) {
+      const detail =
+        err instanceof MuxCallError && err.detail && typeof err.detail === "object"
+          ? (err.detail as { code?: string })
+          : null;
+      const outcomeUnknown =
+        (err instanceof MuxCallError && err.kind === "outcome_unknown") ||
+        detail?.code === "outcome_unknown";
+      this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
+      return {
+        ok: false,
+        ...(outcomeUnknown ? { outcomeUnknown: true } : {}),
+        ...(detail?.code ? { errorCode: detail.code } : {}),
+      };
+    }
+  }
+
+  watchWorkspaceFiles(
+    path: string,
+    handlers: {
+      onReady?: (version: string | null) => void;
+      onChanges: (events: WorkspaceFileWatchEvent[], rescanRequired: boolean) => void;
+      onError?: (error: unknown) => void;
+      sessionId?: string;
+    },
+  ): () => void {
+    const target = handlers.sessionId ?? this.store.getSnapshot().activeSessionId;
+    if (!target) return () => {};
+    return this.mux.subscribe<
+      | { type: "ready"; path: string; version: string | null }
+      | { type: "changes"; events: WorkspaceFileWatchEvent[]; rescan_required: boolean }
+    >(
+      `/api/v2/${FILES_API}/files/watch/1/stream`,
+      { target, input: { path } },
+      {
+        onItem: frame => {
+          if (frame.type === "ready") {
+            handlers.onReady?.(frame.version ?? null);
+          } else if (frame.type === "changes") {
+            handlers.onChanges(frame.events ?? [], Boolean(frame.rescan_required));
+          }
+        },
+        onError: error => {
+          handlers.onError?.(error);
+        },
+      },
+    );
   }
 
   #disposeSessionStreams(): void {

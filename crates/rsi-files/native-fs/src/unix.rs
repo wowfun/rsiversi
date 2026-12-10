@@ -377,6 +377,23 @@ pub fn create_relative_private_file_no_follow(
     .into())
 }
 
+/// Create one single-component workspace regular file exclusively without following links,
+/// inheriting ordinary process umask permissions instead of owner-only private mode.
+pub fn create_relative_workspace_file_no_follow(
+    parent: &Directory,
+    name: &Path,
+) -> std::io::Result<File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    single_name(name)?;
+    Ok(openat(
+        parent,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH,
+    )?
+    .into())
+}
+
 impl Directory {
     /// Atomically rename one regular or directory child inside this retained directory handle.
     pub fn publish_child(
@@ -398,6 +415,67 @@ impl Directory {
             self,
             source,
             self,
+            destination,
+            if replace {
+                rustix::fs::RenameFlags::empty()
+            } else {
+                rustix::fs::RenameFlags::NOREPLACE
+            },
+        )
+        .map_err(Into::into)
+    }
+    /// Atomically move one regular file or directory child from this retained directory handle to
+    /// `destination_parent` without following symbolic links.
+    pub fn move_workspace_child(
+        &self,
+        source: &Path,
+        destination_parent: &Self,
+        destination: &Path,
+        kind: EntryKind,
+        replace: bool,
+    ) -> std::io::Result<()> {
+        if !matches!(kind, EntryKind::File | EntryKind::Directory) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "workspace move requires a regular file or directory",
+            ));
+        }
+        single_name(source)?;
+        single_name(destination)?;
+        let source_kind = self.child_kind(source)?;
+        if source_kind == EntryKind::Link {
+            return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        if source_kind != kind {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "workspace move source kind mismatch",
+            ));
+        }
+        match destination_parent.child_kind(destination) {
+            Ok(EntryKind::Link) => {
+                return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            Ok(_) if !replace => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "workspace move destination already exists",
+                ));
+            }
+            Ok(existing) if existing != kind => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "workspace move destination kind differs from source",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        rustix::fs::renameat_with(
+            self,
+            source,
+            destination_parent,
             destination,
             if replace {
                 rustix::fs::RenameFlags::empty()

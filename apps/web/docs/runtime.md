@@ -141,3 +141,7 @@ Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal-output/4/stream` under `rsi-session-api` v57; local-only
 `Open in` queries `directory-picker/apps/1/read` and launches via
 `directory-picker/open-app/1/mutation` under `rsi-directory-picker-api` v6.
+Workspace file browsing, mutations (`files/{create,write,rename,delete}/1/mutation`),
+and live change streams (`files/watch/1/stream`) address `rsi-session-files` v10;
+`files/delete/1/mutation` is strictly single-shot and never auto-replays when a
+transport receipt is lost (`outcome_unknown`).

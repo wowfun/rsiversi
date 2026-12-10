@@ -7777,7 +7777,9 @@ dependencies = [
 name = "rsi-session-files"
 version = "0.0.1"
 dependencies = [
+ "async-stream",
  "async-trait",
+ "base64 0.22.1",
  "futures-util",
  "getrandom 0.3.4",
  "hex",
@@ -7794,6 +7796,7 @@ dependencies = [
  "rsi-credentials-protocol",
  "rsi-execution",
  "rsi-files",
+ "rsi-files-native-fs",
  "rsi-files-protocol",
  "rsi-meta",
  "rsi-process",

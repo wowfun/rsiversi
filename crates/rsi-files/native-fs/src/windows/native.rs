@@ -322,6 +322,76 @@ pub(super) fn writable_relative(parent: &File, name: &[u16], directory: bool) ->
     Ok(file)
 }
 
+pub(super) fn create_workspace_file(parent: &File, name: &[u16]) -> io::Result<File> {
+    let (file, _) = acquire_with_access(parent, name, false, None, 0x0012_019f, FILE_CREATE, 3)?;
+    check_opened(&file, name, false)?;
+    Ok(file)
+}
+
+pub(super) fn move_workspace_child(
+    source_parent: &File,
+    source: &[u16],
+    destination_parent: &File,
+    destination: &[u16],
+    kind: EntryKind,
+    replace: bool,
+) -> io::Result<()> {
+    let directory = match kind {
+        EntryKind::File => false,
+        EntryKind::Directory => true,
+        _ => {
+            return Err(names::invalid(
+                "workspace move requires a regular file or directory",
+            ));
+        }
+    };
+    match child_kind(destination_parent, destination) {
+        Ok(EntryKind::Link) => {
+            return Err(io::Error::from_raw_os_error(ERROR_REPARSE_POINT_ENCOUNTERED));
+        }
+        Ok(_) if !replace => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "workspace move destination already exists",
+            ));
+        }
+        Ok(existing) if existing != kind => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "workspace move destination kind differs from source",
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let (file, _) = acquire_with_access(
+        source_parent,
+        source,
+        directory,
+        None,
+        if directory {
+            DIRECTORY_READ | 0x30000
+        } else {
+            FILE_READ | 0x10000
+        },
+        FILE_OPEN,
+        3,
+    )?;
+    check_opened(&file, source, directory)?;
+    let writable_dest = writable_relative(destination_parent, &[], true)?;
+    if identity(destination_parent)? != identity(&writable_dest)? {
+        return Err(io::Error::other("move destination parent identity changed"));
+    }
+    set_child_name(
+        &file,
+        &writable_dest,
+        destination,
+        replace,
+        if replace && !directory { 65 } else { 10 },
+    )
+}
+
 pub(super) fn private_file(parent: &File, name: &[u16], create: bool) -> io::Result<File> {
     require_persistent_acls(parent)?;
     let private = security::PrivateDescriptor::new(false)?;

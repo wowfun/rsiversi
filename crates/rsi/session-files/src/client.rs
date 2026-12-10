@@ -1,15 +1,24 @@
 use crate::{
-    Result, SessionFiles, SessionFilesError,
+    CreateFileRequest, DeleteEntryReceipt, DeleteEntryRequest, FileMutationReceipt,
+    FilesMutationError, RenameEntryReceipt, RenameEntryRequest, Result, SessionFiles,
+    SessionFilesError, SessionFilesMutationError, WatchFilesFrame, WatchFilesRequest,
+    WriteFileRequest,
+    mutations::{
+        validate_create_request, validate_delete_request, validate_rename_request,
+        validate_write_request,
+    },
     wire::{self, FilesOperation, Input, Reply, Request},
+    workspace_watch::validate_watch_request,
 };
 use async_trait::async_trait;
-use rsi_api_protocol::{ApiClient, ApiError, call_json};
+use futures_util::{Stream, StreamExt as _};
+use rsi_api_protocol::{ApiClient, ApiError, ApiOutput, call_json};
 use rsi_files_protocol::{
     DirectoryPage, FileKind, FilePage, FileToken, FilesError, OpenedFile, RelativePath,
 };
 use rsi_session_protocol::SessionId;
 use serde::{Serialize, de::DeserializeOwned};
-use std::sync::Arc;
+use std::{pin::Pin, sync::Arc};
 
 /// Validating proxy over one negotiated API connection; usable in a Worker.
 #[derive(Clone, Debug)]
@@ -39,6 +48,137 @@ impl SessionFilesClient {
             return Err(malformed());
         }
         Ok(reply.body)
+    }
+
+    async fn call_mutation<
+        I: PartialEq + Serialize + DeserializeOwned + Send + Sync,
+        O: DeserializeOwned,
+    >(
+        &self,
+        operation: FilesOperation,
+        target: SessionId,
+        input: &I,
+    ) -> std::result::Result<O, SessionFilesMutationError> {
+        let request = Request { target, input };
+        match call_json::<_, Reply<I, O>, FilesMutationError>(
+            self.api.as_ref(),
+            &operation.spec(),
+            &request,
+        )
+        .await
+        {
+            Ok(Ok(reply)) => {
+                if reply.request.target != request.target || &reply.request.input != input {
+                    return Err(
+                        ApiError::Invalid("invalid remote Files mutation response".into()).into(),
+                    );
+                }
+                Ok(reply.body)
+            }
+            Ok(Err(domain)) => Err(domain.into()),
+            Err(ApiError::OutcomeUnknown) => Err(FilesMutationError::OutcomeUnknown.into()),
+            Err(api_err) => Err(api_err.into()),
+        }
+    }
+
+    /// Creates a new workspace-relative regular file or directory under Session write authority.
+    pub async fn create_entry(
+        &self,
+        target: SessionId,
+        input: CreateFileRequest,
+    ) -> std::result::Result<FileMutationReceipt, SessionFilesMutationError> {
+        validate_create_request(&input)?;
+        self.call_mutation(FilesOperation::Create, target, &input)
+            .await
+    }
+
+    /// Atomically writes a workspace-relative regular file under Session write authority.
+    pub async fn write_file(
+        &self,
+        target: SessionId,
+        input: WriteFileRequest,
+    ) -> std::result::Result<FileMutationReceipt, SessionFilesMutationError> {
+        validate_write_request(&input)?;
+        self.call_mutation(FilesOperation::Write, target, &input)
+            .await
+    }
+
+    /// Atomically renames or moves a workspace-relative entry under Session write authority.
+    pub async fn rename_entry(
+        &self,
+        target: SessionId,
+        input: RenameEntryRequest,
+    ) -> std::result::Result<RenameEntryReceipt, SessionFilesMutationError> {
+        validate_rename_request(&input)?;
+        self.call_mutation(FilesOperation::Rename, target, &input)
+            .await
+    }
+
+    /// Removes a workspace-relative entry in a single unretried call; lost receipts report
+    /// [`FilesMutationError::OutcomeUnknown`] without replaying the delete.
+    pub async fn delete_entry(
+        &self,
+        target: SessionId,
+        input: DeleteEntryRequest,
+    ) -> std::result::Result<DeleteEntryReceipt, SessionFilesMutationError> {
+        validate_delete_request(&input)?;
+        self.call_mutation(FilesOperation::Delete, target, &input)
+            .await
+    }
+
+    /// Subscribes to bounded live workspace change frames under Session authorization.
+    pub async fn watch_files(
+        &self,
+        target: SessionId,
+        input: WatchFilesRequest,
+    ) -> std::result::Result<
+        Pin<Box<dyn Stream<Item = std::result::Result<WatchFilesFrame, SessionFilesMutationError>> + Send>>,
+        SessionFilesMutationError,
+    > {
+        validate_watch_request(&input)?;
+        let spec = FilesOperation::Watch.spec();
+        let encoded = self.api.input_budget(spec.class).encode(
+            &Request {
+                target,
+                input: &input,
+            },
+            spec.maximum_request_bytes,
+        )?;
+        match self.api.call(&spec, encoded).await {
+            Ok(ApiOutput::Stream(mut stream)) => Ok(Box::pin(async_stream::stream! {
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(message) => {
+                            match serde_json::from_slice::<WatchFilesFrame>(message.json.as_bytes()) {
+                                Ok(frame) => yield Ok(frame),
+                                Err(_) => {
+                                    yield Err(ApiError::Invalid("invalid workspace watch frame".into()).into());
+                                    break;
+                                }
+                            }
+                        }
+                        Err(ApiError::Domain(reason)) => {
+                            match serde_json::from_slice::<FilesMutationError>(reason.as_bytes()) {
+                                Ok(domain) => yield Err(domain.into()),
+                                Err(_) => yield Err(ApiError::Invalid("invalid workspace watch domain error".into()).into()),
+                            }
+                            break;
+                        }
+                        Err(error) => {
+                            yield Err(error.into());
+                            break;
+                        }
+                    }
+                }
+            })),
+            Err(ApiError::Domain(reason)) => {
+                let domain = serde_json::from_slice::<FilesMutationError>(reason.as_bytes())
+                    .map_err(|_| ApiError::Invalid("invalid workspace watch domain error".into()))?;
+                Err(domain.into())
+            }
+            Err(error) => Err(error.into()),
+            Ok(_) => Err(ApiError::Invalid("expected workspace watch stream".into()).into()),
+        }
     }
 }
 fn malformed() -> SessionFilesError {

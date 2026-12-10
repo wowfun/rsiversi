@@ -34,6 +34,16 @@ pub enum FilesOperation {
     Search,
     /// Fuzzy-complete `@file` and `@dir` workspace references.
     CompleteReference,
+    /// Create a new workspace-relative regular file or directory.
+    Create,
+    /// Atomically write a workspace-relative regular file.
+    Write,
+    /// Atomically rename or move a workspace-relative regular file or directory.
+    Rename,
+    /// Remove a workspace-relative regular file or directory.
+    Delete,
+    /// Stream bounded live workspace change notifications.
+    Watch,
 }
 impl FilesOperation {
     /// Registered authentication, cancellation and wire-budget policy.
@@ -50,20 +60,41 @@ impl FilesOperation {
             Self::Tree => ("tree", 1),
             Self::Search => ("search", 1),
             Self::CompleteReference => ("complete-reference", 1),
+            Self::Create => ("create", 1),
+            Self::Write => ("write", 1),
+            Self::Rename => ("rename", 1),
+            Self::Delete => ("delete", 1),
+            Self::Watch => ("watch", 1),
+        };
+        let (class, effect) = match self {
+            Self::Create | Self::Write | Self::Rename | Self::Delete => {
+                (OperationClass::Data, OperationEffect::Mutation)
+            }
+            Self::Watch => (OperationClass::Subscription, OperationEffect::Read),
+            _ => (OperationClass::Data, OperationEffect::Read),
         };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
             id: OperationId::new("files", name, version).expect("constant Files operation"),
             access: OperationAccess::Authenticated,
-            class: OperationClass::Data,
-            effect: OperationEffect::Read,
+            class,
+            effect,
             encoding: RequestEncoding::Json,
-            maximum_request_bytes: MAXIMUM_REQUEST_BYTES,
+            maximum_request_bytes: match self {
+                Self::Create | Self::Write => {
+                    crate::mutations::MAXIMUM_WRITE_BASE64_BYTES + MAXIMUM_REQUEST_BYTES
+                }
+                _ => MAXIMUM_REQUEST_BYTES,
+            },
             maximum_response_bytes: match self {
                 Self::Image => rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES + 1024,
                 Self::Document => crate::MAXIMUM_DOCUMENT_BYTES + 1024,
                 Self::WorkspaceBody => crate::MAXIMUM_PREVIEW_BYTES + 1024,
-                Self::CompleteReference => 64 * 1024,
+                Self::CompleteReference
+                | Self::Create
+                | Self::Write
+                | Self::Rename
+                | Self::Delete => 64 * 1024,
                 _ => MAXIMUM_RESPONSE_BYTES,
             },
         }

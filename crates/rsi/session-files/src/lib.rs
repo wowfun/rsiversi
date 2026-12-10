@@ -15,12 +15,19 @@ mod client;
 mod display_read;
 mod ignore_rules;
 mod local;
+mod mutations;
 mod plugin;
 mod resources;
 mod server;
 mod wire;
 mod workspace_query;
+mod workspace_watch;
 pub use client::SessionFilesClient;
+pub use mutations::{
+    CreateEntryKind, CreateFileRequest, DeleteEntryReceipt, DeleteEntryRequest,
+    FileMutationReceipt, FilesMutationError, MAXIMUM_WRITE_FILE_BYTES, RenameEntryReceipt,
+    RenameEntryRequest, SessionFilesMutationError, WriteFileRequest,
+};
 pub use plugin::{SessionFilesApiFactory, SessionFilesClientFactory};
 pub use server::SessionFilesApi;
 pub use wire::FilesOperation;
@@ -30,6 +37,10 @@ pub use workspace_query::{
     MAXIMUM_SEARCH_SCAN_BYTES, MAXIMUM_SEARCH_SCAN_FILES, MAXIMUM_TREE_PAGE_ENTRIES,
     REFERENCE_CACHE_TTL, ReferenceCompletion, ReferenceCompletionPage, SearchMatch, SearchOptions,
     SearchPage, TreeEntry, TreeOptions, TreePage,
+};
+pub use workspace_watch::{
+    MAXIMUM_WATCH_ENTRIES, MAXIMUM_WATCH_QUEUE_EVENTS, WatchEventKind, WatchFileEvent,
+    WatchFilesFrame, WatchFilesRequest,
 };
 
 /// Read-domain failures preserve independent transport/authentication errors.
