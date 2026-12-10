@@ -56,6 +56,7 @@ parser.add_argument('--language', type=Path)
 parser.add_argument('--attention', action='store_true')
 parser.add_argument('--typed-results', action='store_true')
 parser.add_argument('--file-previews', action='store_true')
+parser.add_argument('--sandbox-slice', action='store_true')
 parser.add_argument('--export', action='store_true')
 args = parser.parse_args()
 
@@ -207,6 +208,58 @@ if args.workflows:
     configure_workflow(config, host / 'host.profile.toml')
 workspace = args.report / 'workspace'
 workspace.mkdir()
+if args.sandbox_slice:
+    (workspace / 'preview-slice.txt').write_text('Lazy preview slice verified.\n', encoding='utf-8')
+    plugin_dir = workspace / '.rsi' / 'plugins' / 'sandbox-probe'
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / 'plugin.json').write_text(
+        json.dumps({
+            'format_version': 1,
+            'id': 'sandbox-probe',
+            'title': 'Sandbox Probe',
+            'slot': 'right_dock_tab',
+            'kind': 'sandbox_esm',
+            'capabilities': ['prefill_prompt'],
+        }),
+        encoding='utf-8',
+    )
+    (plugin_dir / 'index.js').write_text(
+        'export async function render(root, api) {\n'
+        '  let parentBlocked = false;\n'
+        '  try { void window.parent.__RSI_DESKTOP_INVOKE__; } catch { parentBlocked = true; }\n'
+        '  let tauriInvokeRefused = true;\n'
+        '  let tauriInvokeOutcome = "unavailable";\n'
+        '  if (typeof window.__TAURI_INTERNALS__?.invoke === "function") {\n'
+        '    try {\n'
+        '      const outcome = await Promise.race([\n'
+        '        window.__TAURI_INTERNALS__.invoke("rsi_bridge", {\n'
+        '          token: "0".repeat(64),\n'
+        '          payload: JSON.stringify({ protocol: { name: "rsi.desktop.bridge", version: 9 }, operation: { kind: "hello" } }),\n'
+        '        }).then(() => "resolved"),\n'
+        '        new Promise(resolve => setTimeout(() => resolve("dropped"), 1500)),\n'
+        '      ]);\n'
+        '      tauriInvokeOutcome = outcome;\n'
+        '      tauriInvokeRefused = outcome !== "resolved";\n'
+        '    } catch {\n'
+        '      tauriInvokeOutcome = "rejected";\n'
+        '      tauriInvokeRefused = true;\n'
+        '    }\n'
+        '  }\n'
+        '  const report = {\n'
+        '    topInvokeUndefined: typeof window.__RSI_DESKTOP_INVOKE__ === "undefined",\n'
+        '    tauriGlobalUndefined: typeof window.__TAURI__ === "undefined",\n'
+        '    parentBlocked,\n'
+        '    opaqueOrigin: window.origin === "null",\n'
+        '    tauriInvokeRefused,\n'
+        '    tauriInvokeOutcome,\n'
+        '  };\n'
+        '  const btn = document.createElement("button");\n'
+        '  btn.textContent = "Sandbox Ready";\n'
+        '  root.appendChild(btn);\n'
+        '  await api.prefillPrompt("SANDBOX_PROBE:" + JSON.stringify(report));\n'
+        '}\n',
+        encoding='utf-8',
+    )
 if args.language:
     language_position = json.loads(
         subprocess.check_output(
@@ -493,6 +546,55 @@ try:
         from workspace_review import verify as verify_workspace_review
         verify_workspace_review(script, click, until, screenshot, workspace, args.report)
 
+    sandbox_slice_result = None
+    if args.sandbox_slice:
+        phase = 'sandbox-slice'
+        click('[data-action="open-plugins"]')
+        click('[data-plugin-tab="workspace"]')
+        until(lambda: script("return Boolean(document.querySelector('[data-action=\"approve-workspace-plugin-sandbox-probe\"]'))"), 20)
+        click('[data-action="approve-workspace-plugin-sandbox-probe"]')
+        until(lambda: script("return Boolean(document.querySelector('[data-action=\"disable-workspace-plugin-sandbox-probe\"]'))"), 20)
+        click('[data-action="close-plugins"]')
+        until(lambda: script("return Boolean(document.querySelector('iframe.rsi-sandbox-frame[data-sandbox-ready=\"true\"]'))"), 20)
+        probe_raw = until(lambda: script("const v = document.querySelector('textarea[name=\"prompt\"]')?.value || ''; return v.startsWith('SANDBOX_PROBE:') ? v.slice('SANDBOX_PROBE:'.length) : ''"), 20)
+        probe_report = json.loads(probe_raw)
+        for field in ('topInvokeUndefined', 'tauriGlobalUndefined', 'parentBlocked', 'opaqueOrigin', 'tauriInvokeRefused'):
+            assert probe_report.get(field) is True, f'Sandbox bridge refusal check failed ({field}): {probe_report}'
+        click('[data-action="conversation-actions"]')
+        click('.rsi-topbar :popover-open [data-dock-tab="files"]')
+        until(lambda: script("return [...document.querySelectorAll('.rsi-file-preview button[value]')].some(b => b.textContent?.trim() === 'preview-slice.txt')"), 20)
+        script("[...document.querySelectorAll('.rsi-file-preview button[value]')].find(b => b.textContent?.trim() === 'preview-slice.txt').click(); return true")
+        until(lambda: script("return Boolean(document.querySelector('.rsi-file-preview iframe'))"), 20)
+        # Verify opaque preview frame also exposes no native bridge.
+        preview_refused = script(
+            "const f = document.querySelector('.rsi-file-preview iframe');"
+            "if (!f) return false;"
+            "try { return !f.contentWindow.__RSI_DESKTOP_INVOKE__ && !f.contentWindow.__TAURI_INTERNALS__; } catch { return true; }"
+        )
+        assert preview_refused is True, preview_refused
+        # Tamper .rsi/plugins/sandbox-probe/index.js on disk -> rescan must revoke approval & unmount iframe.
+        (workspace / '.rsi' / 'plugins' / 'sandbox-probe' / 'index.js').write_text(
+            'export async function render() { /* tampered */ }\n',
+            encoding='utf-8',
+        )
+        click('[data-action="open-plugins"]')
+        click('[data-plugin-tab="workspace"]')
+        click('[data-action="rescan-workspace-plugins"]')
+        until(lambda: script("return Boolean(document.querySelector('[data-action=\"approve-workspace-plugin-sandbox-probe\"]'))"), 20)
+        click('[data-action="close-plugins"]')
+        until(lambda: script("return document.querySelectorAll('iframe.rsi-sandbox-frame').length === 0"), 20)
+        focus_connected = script("return Boolean(document.activeElement && document.activeElement.isConnected)")
+        assert focus_connected is True
+        sandbox_slice_result = {
+            'sandboxMountedAndPrefilled': True,
+            'bridgeRefusedInSandbox': True,
+            'probeReport': probe_report,
+            'previewLazyMountedAndRefused': True,
+            'tamperRevokedApprovalAndUnmounted': True,
+            'focusConnectedAfterRevocation': focus_connected,
+        }
+        (args.report / 'sandbox-slice.json').write_text(json.dumps(sandbox_slice_result, indent=2))
+
     if args.save_failure:
         script(
             """
@@ -598,6 +700,7 @@ try:
         'restart': args.restart,
         'borrowedDaemonPreserved': bool(daemon),
         'independentBuildAccepted': bool(args.foreign_bundle),
+        'sandboxSlice': sandbox_slice_result,
         'daemonIdentity': daemon_metadata,
     }
     (args.report / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))

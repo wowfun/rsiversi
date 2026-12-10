@@ -45,9 +45,12 @@ closure strictly inside `if (window === window.top)` (`window.__RSI_DESKTOP_INVO
 and verifies that token in `native_bridge::rsi_bridge` before decoding `payload`.
 Preview and sandbox documents (`/preview-local.html`, `/preview-online.html`, and
 `/plugin-sandbox.html`) have an opaque Origin enforced by their HTTP sandbox CSP
-and are explicitly excluded from `admits_root` native bridge admission. In addition,
-executable `sandbox_esm` surfaces remain runtime-disabled when `bridge.isDesktop === true`
-until packaged `WebView2` and `WebKitGTK` end-to-end refusal suites run and pass.
+and are explicitly excluded from `admits_root` native bridge admission.
+Executable `sandbox_esm` surfaces are enabled on Desktop inside opaque-origin
+`/plugin-sandbox.html` `sandbox="allow-scripts"` frames and verified end-to-end
+on packaged `WebView2` and `WebKitGTK` for child-frame bridge refusal,
+lifecycle invalidation, focus restoration, and `.rsi/plugins/` tamper approval
+revocation.
 Each
 request also checks the main window, current URL and generated descriptor.
 At most eight native requests run concurrently; excess requests fail with a busy

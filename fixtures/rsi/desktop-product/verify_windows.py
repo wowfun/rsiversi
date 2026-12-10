@@ -45,6 +45,7 @@ def main():
     parser.add_argument('--live-env-file', type=Path)
     parser.add_argument('--live-model')
     parser.add_argument('--restart', action='store_true')
+    parser.add_argument('--sandbox-slice', action='store_true')
     args = parser.parse_args()
 
     if bool(args.live_env_file) != bool(args.live_model):
@@ -86,6 +87,23 @@ def main():
         dirs[name] = p
 
     config = dirs['config'] / 'rsiversi'
+    config.mkdir(parents=True, exist_ok=True)
+    if os.name == 'nt':
+        subprocess.run(
+            [
+                'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                "$ErrorActionPreference='Stop';"
+                "$d=$env:RSI_FIXTURE_DIRECTORY;"
+                "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;"
+                "$acl=[System.Security.AccessControl.DirectorySecurity]::new();"
+                "$acl.SetSecurityDescriptorSddlForm(('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{0})' -f $id.Value),[System.Security.AccessControl.AccessControlSections]::Access);"
+                "$owner=[System.IO.Directory]::GetAccessControl($d).GetOwner([System.Security.Principal.SecurityIdentifier]);"
+                "if(!$owner.Equals($id)){$acl.SetOwner($id)};"
+                "[System.IO.Directory]::SetAccessControl($d,$acl)",
+            ],
+            env={**os.environ, 'RSI_FIXTURE_DIRECTORY': str(config)},
+            check=True,
+        )
     host = config / 'host-profiles/fixture'
     host.mkdir(parents=True, exist_ok=True)
     model = args.live_model or 'fixture-model'
@@ -106,6 +124,58 @@ def main():
     if secret:
         agent_settings['output_budgets'] = [{'model': agent_settings['default_model'], 'max_output_tokens': capacity['default_output_reserve_tokens']}]
     (config / 'settings.json').write_text(json.dumps({'rsi.agent': agent_settings}), encoding='utf-8')
+    if args.sandbox_slice:
+        (dirs['workspace'] / 'preview-slice.txt').write_text('Lazy preview slice verified.\n', encoding='utf-8', newline='\n')
+        plugin_dir = dirs['workspace'] / '.rsi' / 'plugins' / 'sandbox-probe'
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        (plugin_dir / 'plugin.json').write_text(
+            json.dumps({
+                'format_version': 1,
+                'id': 'sandbox-probe',
+                'title': 'Sandbox Probe',
+                'slot': 'right_dock_tab',
+                'kind': 'sandbox_esm',
+                'capabilities': ['prefill_prompt'],
+            }),
+            encoding='utf-8',
+        )
+        (plugin_dir / 'index.js').write_text(
+            'export async function render(root, api) {\n'
+            '  let parentBlocked = false;\n'
+            '  try { void window.parent.__RSI_DESKTOP_INVOKE__; } catch { parentBlocked = true; }\n'
+            '  let tauriInvokeRefused = true;\n'
+            '  let tauriInvokeOutcome = "unavailable";\n'
+            '  if (typeof window.__TAURI_INTERNALS__?.invoke === "function") {\n'
+            '    try {\n'
+            '      const outcome = await Promise.race([\n'
+            '        window.__TAURI_INTERNALS__.invoke("rsi_bridge", {\n'
+            '          token: "0".repeat(64),\n'
+            '          payload: JSON.stringify({ protocol: { name: "rsi.desktop.bridge", version: 9 }, operation: { kind: "hello" } }),\n'
+            '        }).then(() => "resolved"),\n'
+            '        new Promise(resolve => setTimeout(() => resolve("dropped"), 1500)),\n'
+            '      ]);\n'
+            '      tauriInvokeOutcome = outcome;\n'
+            '      tauriInvokeRefused = outcome !== "resolved";\n'
+            '    } catch {\n'
+            '      tauriInvokeOutcome = "rejected";\n'
+            '      tauriInvokeRefused = true;\n'
+            '    }\n'
+            '  }\n'
+            '  const report = {\n'
+            '    topInvokeUndefined: typeof window.__RSI_DESKTOP_INVOKE__ === "undefined",\n'
+            '    tauriGlobalUndefined: typeof window.__TAURI__ === "undefined",\n'
+            '    parentBlocked,\n'
+            '    opaqueOrigin: window.origin === "null",\n'
+            '    tauriInvokeRefused,\n'
+            '    tauriInvokeOutcome,\n'
+            '  };\n'
+            '  const btn = document.createElement("button");\n'
+            '  btn.textContent = "Sandbox Ready";\n'
+            '  root.appendChild(btn);\n'
+            '  await api.prefillPrompt("SANDBOX_PROBE:" + JSON.stringify(report));\n'
+            '}\n',
+            encoding='utf-8',
+        )
 
     homes = [
         '--data-home', str((dirs['data'] / 'rsiversi').resolve()),
@@ -162,6 +232,7 @@ def main():
                 'prompt': prompt_text,
                 'expected': expected_reply,
                 'live': bool(secret),
+                'sandboxSlice': bool(args.sandbox_slice and mode == 'first'),
                 'session': session_id,
                 'origin': expected_origin,
             }, ensure_ascii=False), encoding='utf-8')

@@ -49,9 +49,27 @@
 <body>
   <div id="sandbox-root"></div>
   <script type="module">
-    const utf8Encoder = new TextEncoder();
     const MAX_OUTGOING_BYTES = 64 * 1024;
     const MAX_INCOMING_BYTES = 512 * 1024;
+
+    function exceedsUtf8ByteLimit(str, maxBytes) {
+      const len = str.length;
+      if (len > maxBytes) return true;
+      if (len * 3 <= maxBytes) return false;
+      let bytes = 0;
+      for (let i = 0; i < len; i += 1) {
+        const code = str.charCodeAt(i);
+        if (code < 0x80) bytes += 1;
+        else if (code < 0x800) bytes += 2;
+        else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+          const next = str.charCodeAt(i + 1);
+          if (next >= 0xdc00 && next <= 0xdfff) { bytes += 4; i += 1; }
+          else bytes += 3;
+        } else bytes += 3;
+        if (bytes > maxBytes) return true;
+      }
+      return false;
+    }
 
     const rootEl = document.getElementById("sandbox-root");
     const userStyleEl = document.getElementById("rsi-sandbox-user-style");
@@ -91,7 +109,7 @@
       const sendFrame = obj => {
         if (!port) return;
         const encoded = JSON.stringify(obj);
-        if (utf8Encoder.encode(encoded).byteLength > MAX_OUTGOING_BYTES) {
+        if (exceedsUtf8ByteLimit(encoded, MAX_OUTGOING_BYTES)) {
           throw new Error("sandbox message exceeds 64 KiB limit");
         }
         port.postMessage(encoded);
@@ -233,7 +251,7 @@
         port = ev.ports[0];
         port.onmessage = portEv => {
           if (typeof portEv.data !== "string") return;
-          if (utf8Encoder.encode(portEv.data).byteLength > MAX_INCOMING_BYTES) return;
+          if (exceedsUtf8ByteLimit(portEv.data, MAX_INCOMING_BYTES)) return;
           let msg;
           try {
             msg = JSON.parse(portEv.data);

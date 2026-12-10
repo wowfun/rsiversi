@@ -353,8 +353,21 @@ export function createSessionSurfacesCoordinator(deps: {
     revBadge.textContent = opts.badgeText;
     titleGroup.append(titleEl, revBadge);
 
+    const restoreFocusIfContained = (targetEl: HTMLElement) => {
+      const active = doc.activeElement;
+      if (!active || typeof targetEl.contains !== "function" || !targetEl.contains(active)) return;
+      queueMicrotask(() => {
+        if (typeof doc.querySelector !== "function") return;
+        const fallback =
+          doc.querySelector<HTMLElement>('.rsi-right-dock [role="tab"][aria-selected="true"]') ??
+          doc.querySelector<HTMLElement>('textarea[name="prompt"]');
+        fallback?.focus();
+      });
+    };
+
     const dismissKey = `${opts.source}:${opts.scopeKey}:${opts.surfaceId}`;
     const dismissThisSurface = () => {
+      restoreFocusIfContained(card);
       const token =
         opts.source === "session"
           ? (latestSessionSurfaces.get(`${opts.scopeKey}:${opts.surfaceId}`)?.revision ??
@@ -400,7 +413,7 @@ export function createSessionSurfacesCoordinator(deps: {
                 cancelBtn.type = "button";
                 cancelBtn.className = "rsi-btn-ghost";
                 cancelBtn.dataset.action = "cancel-replace-surface";
-                cancelBtn.textContent = t("settings.models.cancel");
+                cancelBtn.textContent = t("common.cancel");
                 cancelBtn.addEventListener("click", () => {
                   if (!opts.isScopeStillActive()) return;
                   renderDefaultGradBtn();
@@ -476,7 +489,6 @@ export function createSessionSurfacesCoordinator(deps: {
         win: deps.win,
         container: hostContainer,
         pool,
-        isDesktop: bridge.isDesktop,
         // Ephemeral Session surfaces require one-time operator confirmation on read;
         // graduated workspace plugins already hold explicit owner ContentSha256 + capability approval!
         requireReadConfirmation: opts.source === "session",
@@ -529,7 +541,6 @@ export function createSessionSurfacesCoordinator(deps: {
           onCloseRequest: dismissThisSurface,
         },
         labels: {
-          desktopDisabled: t("surface.desktopDisabled"),
           capacityReached: t("surface.capacityReached"),
           initTimeout: t("surface.initTimeout"),
           navigationBlocked: t("surface.navigationBlocked"),
@@ -550,6 +561,7 @@ export function createSessionSurfacesCoordinator(deps: {
         displayedRevision = revision;
       },
       dispose() {
+        restoreFocusIfContained(card);
         if (sandboxHost) {
           sandboxHost.dispose();
           sandboxHost = null;

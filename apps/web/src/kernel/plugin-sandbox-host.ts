@@ -9,7 +9,32 @@ export const MAX_SANDBOX_DROPS_IN_WINDOW = 3;
 const RATE_WINDOW_MS = 1_000;
 const DROP_WINDOW_MS = 5_000;
 
-const utf8Encoder = new TextEncoder();
+export function exceedsUtf8ByteLimit(str: string, maxBytes: number): boolean {
+  const len = str.length;
+  if (len > maxBytes) return true;
+  if (len * 3 <= maxBytes) return false;
+  let bytes = 0;
+  for (let i = 0; i < len; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    if (bytes > maxBytes) return true;
+  }
+  return false;
+}
 
 const KNOWN_CAPABILITIES = new Set<string>([
   "prefill_prompt",
@@ -64,7 +89,6 @@ export interface SandboxHostCallbacks {
 }
 
 export interface SandboxHostLabels {
-  desktopDisabled: string;
   capacityReached: string;
   initTimeout: string;
   navigationBlocked: string;
@@ -90,7 +114,6 @@ export function mountSandboxEsmSurface(options: {
   win?: Window & typeof globalThis;
   container: HTMLElement;
   pool: SandboxFramePool;
-  isDesktop: boolean;
   requireReadConfirmation: boolean;
   initTimeoutMs?: number;
   spec: SandboxMountSpec;
@@ -101,7 +124,6 @@ export function mountSandboxEsmSurface(options: {
     doc,
     container,
     pool,
-    isDesktop,
     requireReadConfirmation,
     spec,
     callbacks,
@@ -298,7 +320,7 @@ export function mountSandboxEsmSurface(options: {
     try {
       if (method === "prefill_prompt") {
         const text = String(params.text ?? "");
-        if (utf8Encoder.encode(text).byteLength > MAX_SANDBOX_PORT_FRAME_BYTES) {
+        if (exceedsUtf8ByteLimit(text, MAX_SANDBOX_PORT_FRAME_BYTES)) {
           throw new Error("prefill_prompt exceeds 64 KiB");
         }
         await callbacks.prefillPrompt(text);
@@ -309,7 +331,7 @@ export function mountSandboxEsmSurface(options: {
         sendReply(port, id, true, { ok: true });
       } else if (method === "copy_text") {
         const text = String(params.text ?? "");
-        if (utf8Encoder.encode(text).byteLength > MAX_SANDBOX_PORT_FRAME_BYTES) {
+        if (exceedsUtf8ByteLimit(text, MAX_SANDBOX_PORT_FRAME_BYTES)) {
           throw new Error("copy_text exceeds 64 KiB");
         }
         await callbacks.copyText(text);
@@ -350,14 +372,9 @@ export function mountSandboxEsmSurface(options: {
     cleanupRuntime();
     terminated = false;
 
-    if (isDesktop) {
-      terminated = true;
-      renderDiagnostic("desktop_disabled", labels.desktopDisabled, false);
-      return;
-    }
     if (!win) {
       terminated = true;
-      renderDiagnostic("unavailable", labels.desktopDisabled, false);
+      renderDiagnostic("unavailable", labels.initTimeout, false);
       return;
     }
 
@@ -425,7 +442,7 @@ export function mountSandboxEsmSurface(options: {
           );
           return;
         }
-        if (utf8Encoder.encode(portEv.data).byteLength > MAX_SANDBOX_PORT_FRAME_BYTES) {
+        if (exceedsUtf8ByteLimit(portEv.data, MAX_SANDBOX_PORT_FRAME_BYTES)) {
           terminate(
             "oversized_frame",
             "Surface terminated: sandbox message exceeded 64 KiB bound.",

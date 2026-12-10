@@ -57,6 +57,7 @@ const expectedReply = opts.expected || 'Desktop conversation verified.';
 const sessionIdArg = opts.session || '';
 const expectedOrigin = opts.origin || '';
 const isLive = opts.live === true || opts.live === '1';
+const runSandboxSlice = opts.sandboxSlice === true || opts.sandboxSlice === '1';
 const protocol = JSON.parse(await readFile(opts.protocol, 'utf8'));
 
 const browser = await connectWithRetry(cdpUrl);
@@ -118,6 +119,7 @@ try {
   }
 
   let sessionId = sessionIdArg;
+  let sandboxSlice = null;
   if (mode === 'first') {
     await page.locator('[data-action="add-workspace"]').click();
     await page.locator('.rsi-workspace-picker input[name="directory"]').fill(workspace);
@@ -143,6 +145,74 @@ try {
       { timeout: waitMs },
     );
     await page.screenshot({ path: join(reportDir, 'conversation.png') });
+    if (runSandboxSlice) {
+      await page.locator('[data-action="open-plugins"]').click();
+      await page.locator('[data-plugin-tab="workspace"]').click();
+      await page.locator('[data-action="approve-workspace-plugin-sandbox-probe"]').waitFor({ timeout: 20000 });
+      await page.locator('[data-action="approve-workspace-plugin-sandbox-probe"]').click();
+      try {
+        await page.locator('[data-action="disable-workspace-plugin-sandbox-probe"]').waitFor({ timeout: 20000 });
+      } catch (err) {
+        const notice = await page.locator('.rsi-plugin-notice').textContent().catch(() => '');
+        throw new Error(`Workspace plugin approve failed (notice=${JSON.stringify(notice)}): ${err.message}`);
+      }
+      await page.locator('[data-action="close-plugins"]').click();
+      await page.locator('iframe.rsi-sandbox-frame[data-sandbox-ready="true"]').waitFor({ timeout: 20000 });
+      await page.waitForFunction(
+        () => (document.querySelector('textarea[name="prompt"]')?.value || '').startsWith('SANDBOX_PROBE:'),
+        undefined,
+        { timeout: 20000 },
+      );
+      const probeRaw = await page.evaluate(() =>
+        (document.querySelector('textarea[name="prompt"]')?.value || '').slice('SANDBOX_PROBE:'.length),
+      );
+      const probeReport = JSON.parse(probeRaw);
+      for (const field of ['topInvokeUndefined', 'tauriGlobalUndefined', 'parentBlocked', 'opaqueOrigin', 'tauriInvokeRefused']) {
+        if (probeReport[field] !== true) {
+          throw new Error(`Sandbox bridge refusal check failed (${field}): ${JSON.stringify(probeReport)}`);
+        }
+      }
+      await page.locator('[data-action="conversation-actions"]').click();
+      await page.locator('.rsi-topbar :popover-open [data-dock-tab="files"]').click();
+      const previewBtn = page.locator('.rsi-file-preview button[value]').filter({ hasText: 'preview-slice.txt' });
+      await previewBtn.waitFor({ timeout: 20000 });
+      await previewBtn.click();
+      const previewText = await page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre').textContent({ timeout: 20000 });
+      if (previewText !== 'Lazy preview slice verified.\n') {
+        throw new Error(`Unexpected lazy preview content: ${JSON.stringify(previewText)}`);
+      }
+      const previewRefused = await page.evaluate(() => {
+        const f = document.querySelector('.rsi-file-preview iframe');
+        if (!f) return false;
+        try { return !f.contentWindow.__RSI_DESKTOP_INVOKE__ && !f.contentWindow.__TAURI_INTERNALS__; } catch { return true; }
+      });
+      if (!previewRefused) throw new Error('Lazy preview iframe exposed native bridge');
+      await writeFile(
+        join(workspace, '.rsi', 'plugins', 'sandbox-probe', 'index.js'),
+        'export async function render() { /* tampered */ }\n',
+        'utf8',
+      );
+      await page.locator('[data-action="open-plugins"]').click();
+      await page.locator('[data-plugin-tab="workspace"]').click();
+      await page.locator('[data-action="rescan-workspace-plugins"]').click();
+      await page.locator('[data-action="approve-workspace-plugin-sandbox-probe"]').waitFor({ timeout: 20000 });
+      await page.locator('[data-action="close-plugins"]').click();
+      await page.waitForFunction(
+        () => document.querySelectorAll('iframe.rsi-sandbox-frame').length === 0,
+        undefined,
+        { timeout: 20000 },
+      );
+      const focusConnected = await page.evaluate(() => Boolean(document.activeElement && document.activeElement.isConnected));
+      if (!focusConnected) throw new Error('Focus left disconnected after sandbox revocation');
+      sandboxSlice = {
+        sandboxMountedAndPrefilled: true,
+        bridgeRefusedInSandbox: true,
+        probeReport,
+        previewLazyMountedAndRefused: true,
+        tamperRevokedApprovalAndUnmounted: true,
+        focusConnectedAfterRevocation: focusConnected,
+      };
+    }
   } else if (mode === 'reopen') {
     if (expectedOrigin && origin !== expectedOrigin) {
       throw new Error(`Origin changed across Desktop restart: ${origin} !== ${expectedOrigin}`);
@@ -211,6 +281,7 @@ try {
     retired,
     geometry,
     negotiated,
+    sandboxSlice,
   };
   await writeFile(join(reportDir, `cdp-${mode}.json`), JSON.stringify(summary, null, 2));
   process.stdout.write(JSON.stringify(summary) + '\n');

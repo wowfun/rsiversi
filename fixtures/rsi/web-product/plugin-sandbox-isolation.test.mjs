@@ -283,7 +283,6 @@ export async function render(root, api, props) {
         doc: document,
         container,
         pool,
-        isDesktop: false,
         requireReadConfirmation: true,
         spec: {
           revision: 1,
@@ -305,7 +304,6 @@ export async function render(root, api, props) {
           onCloseRequest: () => {},
         },
         labels: {
-          desktopDisabled: 'Disabled',
           capacityReached: 'Capacity',
           initTimeout: 'Surface did not initialize',
           navigationBlocked: 'Surface terminated: unexpected navigation blocked',
@@ -348,7 +346,6 @@ export async function render(root, api, props) {
         doc: document,
         container,
         pool,
-        isDesktop: false,
         requireReadConfirmation: true,
         spec: {
           revision: 1,
@@ -366,7 +363,6 @@ export async function render(root, api, props) {
           onCloseRequest: () => {},
         },
         labels: {
-          desktopDisabled: 'Disabled',
           capacityReached: 'Capacity',
           initTimeout: 'Surface did not initialize',
           navigationBlocked: 'Surface terminated: unexpected navigation blocked',
@@ -407,7 +403,6 @@ export async function render(root, api, props) {
         doc: document,
         container,
         pool,
-        isDesktop: false,
         requireReadConfirmation: true,
         initTimeoutMs: 120,
         spec: {
@@ -426,7 +421,6 @@ export async function render(root, api, props) {
           onCloseRequest: () => {},
         },
         labels: {
-          desktopDisabled: 'Disabled',
           capacityReached: 'Capacity',
           initTimeout: 'Surface did not initialize',
           navigationBlocked: 'Surface terminated: unexpected navigation blocked',

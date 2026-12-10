@@ -113,7 +113,11 @@ a child-first single-use `(instanceId, nonce)` handshake:
    CPU-thread availability), enforces a `15 s` async initialization deadline
    (`Surface did not initialize` with manual `Retry Mount` / `Close`), destroys the
    frame immediately on any post-bootstrap `iframe` `load` navigation or `> 64 KiB`
-   pre-`JSON.parse` / `> 32 msg/s` `MessagePort` violation, disables `sandbox_esm`
-   when `bridge.isDesktop === true`, requires one-time per-mount operator
-   confirmation before `workspace_read_text`, and never resurrects frames from
-   historical Session facts on reload.
+   pre-`JSON.parse` / `> 32 msg/s` `MessagePort` violation, runs identically on
+   Web and Desktop under opaque-origin `/plugin-sandbox.html` isolation, checks
+   incoming/outgoing `MessagePort` byte bounds with a zero-allocation UTF-8 byte
+   counter (zero `TextEncoder.encode` ceremony in parent or child frame), restores
+   keyboard focus to the active dock tab or prompt composer when an active surface
+   closes or unmounts, requires one-time per-mount operator confirmation before
+   `workspace_read_text`, and never resurrects frames from historical Session
+   facts on reload.

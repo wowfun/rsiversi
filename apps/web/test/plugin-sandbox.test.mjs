@@ -5,6 +5,7 @@ import {
   MAX_SANDBOX_MESSAGES_PER_SEC,
   MAX_SANDBOX_PORT_FRAME_BYTES,
   SandboxFramePool,
+  exceedsUtf8ByteLimit,
   mountSandboxEsmSurface,
 } from "../src/kernel/plugin-sandbox-host.ts";
 
@@ -129,7 +130,6 @@ function findAll(node, predicate, out = []) {
 }
 
 const DEFAULT_LABELS = {
-  desktopDisabled: "Executable sandbox surfaces are disabled on Desktop.",
   capacityReached: "Tab limit of 4 active sandbox surfaces reached.",
   initTimeout: "Surface did not initialize",
   navigationBlocked: "Surface terminated: unexpected navigation blocked",
@@ -203,7 +203,7 @@ test("DesktopBridgeClient enforces top-frame __RSI_DESKTOP_INVOKE__ closure and 
   }
 });
 
-test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s timeout + retry, navigation kill, >64KiB/rate/capability kills, and one-time workspace_read_text confirmation", async t => {
+test("SandboxFrameHost enforces zero-TextEncoder UTF-8 bounds, <=4 active frame pool, 15s timeout + retry, navigation kill, >64KiB/rate/capability kills, and one-time workspace_read_text confirmation", async t => {
   const { doc, win } = makeFakeSandboxEnvironment();
   const pool = new SandboxFramePool(4);
   const readCalls = [];
@@ -220,32 +220,21 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
     onCloseRequest: () => {},
   });
 
-  // 1. Desktop runtime disable gate (`P1-1`): zero iframes created!
-  const desktopContainer = doc.createElement("div");
-  const desktopMount = mountSandboxEsmSurface({
-    doc,
-    win,
-    container: desktopContainer,
-    pool,
-    isDesktop: true,
-    requireReadConfirmation: true,
-    spec: {
-      revision: 1,
-      title: "Blocked Desktop",
-      moduleJs: "export function render() {}",
-      capabilities: [],
-      theme: "light",
-    },
-    callbacks: makeCallbacks(),
-    labels: DEFAULT_LABELS,
-  });
-  assert.equal(findAll(desktopContainer, n => n.tagName === "IFRAME").length, 0);
-  assert.equal(
-    findAll(desktopContainer, n => n.dataset?.sandboxState === "desktop_disabled").length,
-    1,
-  );
-  desktopMount.dispose();
+  // 1. Zero-allocation UTF-8 byte-limit checks (ASCII, 3-byte CJK, 4-byte emoji surrogates, exact 64 KiB boundary)
+  assert.equal(exceedsUtf8ByteLimit("a".repeat(MAX_SANDBOX_PORT_FRAME_BYTES), MAX_SANDBOX_PORT_FRAME_BYTES), false);
+  assert.equal(exceedsUtf8ByteLimit("a".repeat(MAX_SANDBOX_PORT_FRAME_BYTES + 1), MAX_SANDBOX_PORT_FRAME_BYTES), true);
+  assert.equal(exceedsUtf8ByteLimit("界".repeat(21_845) + "a", MAX_SANDBOX_PORT_FRAME_BYTES), false);
+  assert.equal(exceedsUtf8ByteLimit("界".repeat(21_845) + "ab", MAX_SANDBOX_PORT_FRAME_BYTES), true);
+  assert.equal(exceedsUtf8ByteLimit("🦀".repeat(16_384), MAX_SANDBOX_PORT_FRAME_BYTES), false);
+  assert.equal(exceedsUtf8ByteLimit("🦀".repeat(16_384) + "a", MAX_SANDBOX_PORT_FRAME_BYTES), true);
 
+  let textEncoderCalls = 0;
+  const origEncode = TextEncoder.prototype.encode;
+  TextEncoder.prototype.encode = function (...args) {
+    textEncoderCalls += 1;
+    return origEncode.apply(this, args);
+  };
+  try {
   // 2. Child-first single-use handshake + one-time `workspace_read_text` confirmation (`P1-2` & `P1-4`)
   const c1 = doc.createElement("div");
   const m1 = mountSandboxEsmSurface({
@@ -253,7 +242,6 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
     win,
     container: c1,
     pool,
-    isDesktop: false,
     requireReadConfirmation: true,
     spec: {
       revision: 1,
@@ -358,7 +346,6 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
         win,
         container: ci,
         pool,
-        isDesktop: false,
         requireReadConfirmation: true,
         spec: {
           revision: 1,
@@ -380,7 +367,6 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
     win,
     container: c5,
     pool,
-    isDesktop: false,
     requireReadConfirmation: true,
     spec: {
       revision: 1,
@@ -411,7 +397,6 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
     win,
     container: cTimeout,
     pool,
-    isDesktop: false,
     requireReadConfirmation: true,
     initTimeoutMs: 25,
     spec: {
@@ -436,7 +421,6 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
     win,
     container: cNav,
     pool,
-    isDesktop: false,
     requireReadConfirmation: true,
     spec: {
       revision: 1,
@@ -463,7 +447,6 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
     win,
     container: cOver,
     pool,
-    isDesktop: false,
     requireReadConfirmation: true,
     spec: {
       revision: 1,
@@ -491,7 +474,6 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
     win,
     container: cUndec,
     pool,
-    isDesktop: false,
     requireReadConfirmation: true,
     spec: {
       revision: 1,
@@ -522,7 +504,6 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
     win,
     container: cRate,
     pool,
-    isDesktop: false,
     requireReadConfirmation: true,
     spec: {
       revision: 1,
@@ -545,4 +526,8 @@ test("SandboxFrameHost enforces Desktop disable gate, <=4 active frame pool, 15s
   assert.equal(findAll(cRate, n => n.dataset?.sandboxState === "rate_limited").length, 1);
   ratePort.close();
   mRate.dispose();
+  assert.equal(textEncoderCalls, 0, "SandboxFrameHost must never call TextEncoder.encode on MessagePort frames");
+  } finally {
+    TextEncoder.prototype.encode = origEncode;
+  }
 });

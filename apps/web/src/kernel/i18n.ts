@@ -424,7 +424,6 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "surface.retry": "Retry Mount",
     "surface.historicalView": "Historical view (read-only)",
     "surface.historicalSandbox": "Historical sandbox surface (not active)",
-    "surface.desktopDisabled": "Executable sandbox surfaces are disabled on Desktop.",
     "surface.unsupportedSandbox": "Executable sandbox surfaces are unavailable.",
     "surface.capacityReached":
       "Tab limit of 4 active sandbox surfaces reached. Close an active surface to mount this one.",
@@ -445,6 +444,8 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.plugins.disable": "Disable",
     "settings.plugins.enable": "Enable",
     "settings.plugins.forget": "Forget",
+    "common.cancel": "Cancel",
+    "slot.unavailable": "Plugin view unavailable ({plugin})",
   },
   "zh-CN": {
     "secret.reveal": "显示凭据",
@@ -866,11 +867,10 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "surface.retry": "重试挂载",
     "surface.historicalView": "历史只读视图",
     "surface.historicalSandbox": "历史沙箱视图（未激活）",
-    "surface.desktopDisabled": "桌面端当前已禁用可执行沙箱视图。",
     "surface.unsupportedSandbox": "当前不可用可执行沙箱视图。",
     "surface.capacityReached": "当前标签页已达 4 个活动沙箱视图上限，请先关闭其他面板后再挂载。",
-    "surface.initTimeout": "Surface did not initialize",
-    "surface.navigationBlocked": "Surface terminated: unexpected navigation blocked",
+    "surface.initTimeout": "沙箱视图初始化超时",
+    "surface.navigationBlocked": "沙箱视图已终止：已拦截意外导航",
     "surface.confirmRead": "允许此沙箱视图读取工作区文本文件（{path}）吗？",
     "surface.allowRead": "允许读取",
     "surface.denyRead": "拒绝",
@@ -886,6 +886,8 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.plugins.disable": "停用",
     "settings.plugins.enable": "启用",
     "settings.plugins.forget": "移除记录",
+    "common.cancel": "取消",
+    "slot.unavailable": "插件视图不可用（{plugin}）",
   },
 };
 

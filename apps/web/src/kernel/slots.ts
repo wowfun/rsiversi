@@ -1,3 +1,5 @@
+import { t } from "./i18n.ts";
+
 export type SlotName =
   | "shell.bottom"
   | "shell.overlay"
@@ -193,7 +195,7 @@ export class SlotRegistry {
       const fallback = doc.createElement("div");
       fallback.className = "rsi-slot-error";
       fallback.setAttribute("role", "status");
-      fallback.textContent = `Plugin view unavailable (${contribution.pluginId})`;
+      fallback.textContent = t("slot.unavailable", { plugin: contribution.pluginId });
       fallback.dataset.error = String(err instanceof Error ? err.message : err);
       container.appendChild(fallback);
     }

@@ -224,3 +224,162 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
 
   controller.dispose();
 });
+
+test("closing or unmounting a focused surface restores keyboard focus and invalidates stale scope actions", async () => {
+  setLocale("en");
+  const { SlotRegistry } = await import("../src/kernel/slots.ts");
+  const { createSessionSurfacesCoordinator } = await import("../src/plugins/session-surfaces-view.ts");
+  const { SandboxFramePool } = await import("../src/kernel/plugin-sandbox-host.ts");
+
+  let activeElement = null;
+  let composerFocused = 0;
+  const makeNode = tag => {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      className: "",
+      textContent: "",
+      hidden: false,
+      disabled: false,
+      dataset: {},
+      attributes: new Map(),
+      listeners: new Map(),
+      children: [],
+      parentElement: null,
+      ownerDocument: null,
+      setAttribute(k, v) { this.attributes.set(k, String(v)); },
+      getAttribute(k) { return this.attributes.get(k) ?? null; },
+      addEventListener(type, fn) {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      },
+      dispatch(type, ev = {}) {
+        for (const fn of [...(this.listeners.get(type) ?? [])]) fn({ preventDefault() {}, ...ev });
+      },
+      appendChild(child) {
+        if (child.parentElement) child.remove();
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        if (child.parentElement) child.remove();
+        child.parentElement = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      get childNodes() { return this.children; },
+      append(...nodes) { for (const n of nodes) this.appendChild(n); },
+      remove() {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+      },
+      replaceChildren(...nodes) {
+        for (const c of this.children) c.parentElement = null;
+        this.children = [];
+        this.append(...nodes);
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      focus() { activeElement = this; },
+      click() { if (!this.disabled) this.dispatch("click"); },
+    };
+    return el;
+  };
+  const composerEl = { focus() { composerFocused += 1; activeElement = composerEl; } };
+  const doc = {
+    get activeElement() { return activeElement; },
+    createElement(tag) {
+      const el = makeNode(tag);
+      el.ownerDocument = doc;
+      return el;
+    },
+    querySelector(sel) {
+      return sel === 'textarea[name="prompt"]' ? composerEl : null;
+    },
+  };
+
+  const prefilled = [];
+  const controller = new WorkbenchController({
+    connected: false,
+    hostEpoch: "ep",
+    onStatusChange: () => () => {},
+    connect: async () => {},
+    close: () => {},
+    callRaw: async () => ({ jsonBytes: new Uint8Array(0), binaryBytes: new Uint8Array(0) }),
+    call: async () => ({}),
+    subscribe: () => () => {},
+  });
+  controller.prefillPrompt = text => { prefilled.push(text); };
+  controller.store.setState(s => ({
+    ...s,
+    activeSessionId: "sess_focus",
+    liveSurfaces: [{
+      surface_id: "card_focus",
+      revision: 1,
+      slot: "transcript_card",
+      payload: {
+        kind: "declarative",
+        view: { title: "Focus Card", elements: [{ kind: "button", action: "go", label: "Run" }] },
+        actions: { go: { kind: "prefill_prompt", template: "ran" } },
+      },
+    }],
+  }));
+
+  const slots = new SlotRegistry();
+  slots.setActiveSession("sess_focus");
+  const dock = createDockStore(1440);
+  const cardsHost = doc.createElement("div");
+  const origDoc = globalThis.document;
+  globalThis.document = { documentElement: { dataset: { theme: "light" } } };
+  let coordinator;
+  try {
+    coordinator = createSessionSurfacesCoordinator({
+      doc,
+      stripRoot: cardsHost,
+      controller,
+      slots,
+      dock,
+      bridge: { isDesktop: true, bindLifecycle: () => () => {}, onBeforeClose: () => () => {}, copyText: async () => {} },
+      sandboxPool: new SandboxFramePool(4),
+    });
+    coordinator.sync();
+
+    const findBtn = (node, pred) => {
+      if (pred(node)) return node;
+      for (const c of node.children ?? []) {
+        const found = findBtn(c, pred);
+        if (found) return found;
+      }
+      return null;
+    };
+    const runBtn = findBtn(cardsHost, n => n.dataset?.surfaceAction === "go");
+    assert.ok(runBtn);
+    runBtn.focus();
+    assert.equal(doc.activeElement, runBtn);
+
+    // Switch session -> unmounts the focused card, restores focus to composer, and neutralizes old button clicks!
+    slots.setActiveSession("sess_other");
+    controller.store.setState(s => ({ ...s, activeSessionId: "sess_other", liveSurfaces: [] }));
+    coordinator.sync();
+    await Promise.resolve();
+    assert.equal(composerFocused, 1, "unmounting a focused surface must return focus to composer/tab");
+    assert.equal(doc.activeElement, composerEl);
+    runBtn.click();
+    assert.deepEqual(prefilled, [], "stale button callback after session switch/unmount must be a no-op");
+  } finally {
+    coordinator?.dispose();
+    controller.dispose();
+    globalThis.document = origDoc;
+  }
+});
