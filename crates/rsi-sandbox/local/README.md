@@ -86,12 +86,18 @@ identifies the staged wrapper bytes by SHA-256 rather than its temporary path.
 The Landlock backend is an external safe runner; the library uses no Unix
 pre-exec hooks. Its narrowly scoped Windows module owns documented native FFI.
 
-Each candidate is copied into a generation-private temporary directory. The
-copy computes its enforcement digest from the bytes written. The closed file
-is used by the feature probe and every later plan in that generation. Replacement
-of the configured source pathname during or after probing therefore cannot
-change the selected wrapper. Wrapper argv uses native `OsString` values so valid non-UTF-8 Unix
-program, cwd, and workspace paths are preserved rather than rewritten.
+Each candidate is read once into generation-owned immutable bytes, computing its
+enforcement SHA-256 digest from those exact bytes. Candidate behavior probing
+writes those bytes into an ephemeral temporary directory under `temporary_root`
+(or the OS temporary directory when omitted) and removes that probe directory as
+soon as the probe completes, leaving zero staged wrapper files on disk while the
+service is idle. The first confined process plan in that generation lazily
+materializes the pinned wrapper bytes into a generation-private temporary
+directory (`0o500` on Unix) and reuses it for every later plan in that
+generation; replacement of the configured source pathname during or after
+probing therefore cannot change the selected wrapper. Wrapper argv uses native
+`OsString` values so valid non-UTF-8 Unix program, cwd, and workspace paths are
+preserved rather than rewritten.
 Staged wrappers are deliberately non-privileged. A bubblewrap installation
 that requires a setuid executable is rejected rather than copying elevated
 mode bits into application-owned storage.

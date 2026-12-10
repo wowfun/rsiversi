@@ -1446,13 +1446,9 @@ impl AgentKernel {
             .sessions
             .get_mut(&session_id)
             .expect("accepted session exists");
-        session.turns.insert(
-            turn_id.clone(),
-            TurnControl {
-                execution,
-                ..TurnControl::accepted(&fact)
-            },
-        );
+        let mut turn = TurnControl::accepted(&fact);
+        turn.execution = execution;
+        session.turns.insert(turn_id.clone(), turn);
         session.turn_order.push(turn_id.clone());
         publish_live_watermarks(session);
         let wait = DurabilityWait::new(session, accepted_seq);

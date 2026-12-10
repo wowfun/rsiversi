@@ -2106,7 +2106,10 @@ mod submission;
 mod workspace_and_mailbox;
 
 async fn wait_for_settlement(store: &dyn SessionStore, session_id: &SessionId) {
-    tokio::time::timeout(std::time::Duration::from_secs(40), async {
+    let budget = std::time::Duration::from_secs(
+        ((rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH as u64) + 3) * 5,
+    );
+    tokio::time::timeout(budget, async {
         while store
             .read_agent_subtree_snapshot(session_id)
             .await

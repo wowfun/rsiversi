@@ -42,11 +42,17 @@ mod tests {
     }
 }
 
-#[derive(Default)]
 pub(super) struct ClaimMutationGate {
     state: std::sync::Mutex<ClaimMutationState>,
     drained: Notify,
     stopping: CancellationToken,
+    claim_fence: Arc<AtomicBool>,
+}
+
+impl Default for ClaimMutationGate {
+    fn default() -> Self {
+        Self::with_fence(Arc::new(AtomicBool::new(true)))
+    }
 }
 
 #[derive(Default, Eq, PartialEq)]
@@ -69,6 +75,15 @@ struct ClaimMutationState {
 }
 
 impl ClaimMutationGate {
+    pub(super) fn with_fence(claim_fence: Arc<AtomicBool>) -> Self {
+        Self {
+            state: std::sync::Mutex::new(ClaimMutationState::default()),
+            drained: Notify::new(),
+            stopping: CancellationToken::new(),
+            claim_fence,
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, ClaimMutationState> {
         self.state
             .lock()
@@ -95,6 +110,7 @@ impl ClaimMutationGate {
             }
             state.active == 0
         };
+        self.claim_fence.store(false, Ordering::Release);
         self.stopping.cancel();
         drained
     }
@@ -180,7 +196,7 @@ fn reopen_drained_gate(turn: &mut TurnControl, gate: &Arc<ClaimMutationGate>) {
         && let Some(owner) = &mut turn.claim
         && Arc::ptr_eq(&owner.mutations, gate)
     {
-        owner.mutations = Arc::new(ClaimMutationGate::default());
+        owner.mutations = Arc::new(ClaimMutationGate::with_fence(owner.live_fence.clone()));
     }
 }
 

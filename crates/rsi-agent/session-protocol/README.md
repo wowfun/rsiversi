@@ -330,7 +330,9 @@ This records a monotone restriction, not a permission grant or an executable
 generation pin. Initial structured-output contracts are optional;
 follow-up activations do not inherit their schema. Headers carry the selected
 canonical workspace without a workspace-trust field. Header fingerprints and
-fork bindings include the complete Header. All other format versions are
+fork bindings include the complete Header. `SessionHeader::fingerprint()` caches
+its canonical SHA-256 digest once per immutable Header value (clones share the
+cached value) and clears that cache on any pre-publication builder mutation. All other format versions are
 rejected before validating current Header fields, without migration or file
 rewriting. Current Headers reject unknown fields. Construction, rebinding and
 deserialization enforce the Header's field relationships and encoded size limit.

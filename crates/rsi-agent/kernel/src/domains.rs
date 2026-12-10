@@ -339,7 +339,7 @@ impl AgentKernel {
             .turns
             .get_mut(candidate.caller.turn_id())
             .ok_or(TurnError::StaleClaim)?;
-        *turn = candidate.turn;
+        install_staged_turn(turn, candidate.turn);
         session.durable_seq = candidate
             .facts
             .last()

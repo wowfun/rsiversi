@@ -445,10 +445,14 @@ impl TurnExecution for AgentKernel {
                         .turns
                         .get_mut(&turn_id)
                         .expect("claimable turn was observed");
+                    let live_fence = Arc::new(AtomicBool::new(true));
                     turn.claim = Some(ClaimOwner {
                         background: std::sync::OnceLock::default(),
                         jobs: None,
-                        mutations: Arc::new(mutation::ClaimMutationGate::default()),
+                        mutations: Arc::new(mutation::ClaimMutationGate::with_fence(
+                            live_fence.clone(),
+                        )),
+                        live_fence,
                         executor: executor_id.into(),
                         registration: registration_id,
                         claim: claim_id,
@@ -795,7 +799,7 @@ impl TurnExecution for AgentKernel {
                 .turns
                 .get_mut(claim.turn_id())
                 .expect("validated claim turn exists");
-            *turn = staged;
+            install_staged_turn(turn, staged);
             session.durable_seq = final_fact_seq;
             session.flush_status.send_replace(FlushStatus {
                 durable_seq: session.durable_seq,
@@ -1422,10 +1426,13 @@ pub(super) fn try_publish_once(
     if staged.terminal.is_some() {
         staged.terminal_seq = facts.last().map(|fact| fact.seq());
     }
-    *session
-        .turns
-        .get_mut(claim.turn_id())
-        .expect("validated claim turn exists") = staged;
+    install_staged_turn(
+        session
+            .turns
+            .get_mut(claim.turn_id())
+            .expect("validated claim turn exists"),
+        staged,
+    );
     for fact in facts {
         session.pending_bytes = session
             .pending_bytes

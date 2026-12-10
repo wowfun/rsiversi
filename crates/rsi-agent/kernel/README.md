@@ -169,7 +169,14 @@ expired entries in that prefix.
 
 The Executor's active-turn setting governs concurrent foreground model requests.
 Each claimed Session can open one live language attempt immediately. Its lease
-owns that Session's stream until dropped. Evidence accumulates within the
+owns that Session's stream until dropped. Starting the attempt validates the
+exact `(claim, started effect, purpose)` under the Kernel state lock once and
+captures lock-free atomic liveness fences for the claim and started model
+effect; per-delta live publishes check those fences atomically without acquiring
+the global Kernel state mutex, and authoritative claim retirement, executor
+withdrawal, session eviction, turn removal, or model settlement flips the fences
+immediately (discarded speculative turn-staging clones never invalidate them).
+Evidence accumulates within the
 Session protocol's per-attempt bound, and snapshots share immutable blocks.
 Store, Context and observer payload credits remain independent.
 Transient notifications carry Session, Turn, effect and revision separately

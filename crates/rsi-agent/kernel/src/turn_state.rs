@@ -367,6 +367,7 @@ pub(super) fn apply_model_body(
                 ActiveEffect::Model {
                     purpose: purpose.event_purpose(),
                     started: false,
+                    started_fence: None,
                 },
             );
         }
@@ -382,7 +383,14 @@ pub(super) fn apply_model_body(
             Arc::make_mut(region).stage = RegionStage::Started;
         }
         SessionFactBody::ModelStarted { effect_id, .. } => match turn.effects.get_mut(effect_id) {
-            Some(ActiveEffect::Model { started, .. }) if !*started => *started = true,
+            Some(ActiveEffect::Model {
+                started,
+                started_fence,
+                ..
+            }) if !*started => {
+                *started = true;
+                *started_fence = Some(Arc::new(AtomicBool::new(true)));
+            }
             _ => return Err(TurnError::Invalid("model start has no exact intent".into())),
         },
         SessionFactBody::ModelAttemptSettled {
@@ -418,6 +426,7 @@ pub(super) fn apply_model_body(
                 Some(ActiveEffect::Model {
                     started: true,
                     purpose: expected,
+                    ..
                 }) if expected == purpose => {}
                 _ => {
                     return Err(TurnError::Invalid(
@@ -768,7 +777,41 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
         claim: turn.claim.clone(),
         prepared_lane: turn.prepared_lane.clone(),
         effects: turn.effects.clone(),
+        authoritative: false,
     }
+}
+
+pub(super) fn install_staged_turn(turn: &mut TurnControl, mut staged: TurnControl) {
+    for (id, effect) in &turn.effects {
+        if let ActiveEffect::Model {
+            started_fence: Some(fence),
+            ..
+        } = effect
+        {
+            let kept = matches!(
+                staged.effects.get(id),
+                Some(ActiveEffect::Model {
+                    started_fence: Some(next),
+                    ..
+                }) if Arc::ptr_eq(fence, next)
+            );
+            if !kept {
+                fence.store(false, Ordering::Release);
+            }
+        }
+    }
+    if let Some(old_owner) = &turn.claim {
+        let kept = staged
+            .claim
+            .as_ref()
+            .is_some_and(|next| Arc::ptr_eq(&old_owner.live_fence, &next.live_fence));
+        if !kept {
+            old_owner.live_fence.store(false, Ordering::Release);
+        }
+    }
+    turn.authoritative = false;
+    staged.authoritative = true;
+    *turn = staged;
 }
 
 pub(super) fn canonicalize_terminal(body: SessionFactBody, cancelled: bool) -> SessionFactBody {
@@ -909,8 +952,9 @@ pub(super) fn deregister_executor(
 
 /// Closes one current claim; returns whether nonterminal work can be requeued now.
 pub(super) fn retire_claim(turn: &mut TurnControl) -> bool {
-    let gate = &turn.claim.as_ref().expect("current claim owner").mutations;
-    if !gate.retire() {
+    let owner = turn.claim.as_ref().expect("current claim owner");
+    owner.live_fence.store(false, Ordering::Release);
+    if !owner.mutations.retire() {
         return false;
     }
     turn.claim = None;

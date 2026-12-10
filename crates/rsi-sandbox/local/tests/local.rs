@@ -632,9 +632,28 @@ async fn symlink_fifo_and_oversized_candidates_are_rejected_before_copy_or_probe
             1,
             "only the valid regular file reaches probing"
         );
-        assert_eq!(std::fs::read(&calls[0].0).unwrap(), b"probe");
+        assert_ne!(calls[0].0, valid);
+        assert!(
+            !calls[0].0.exists(),
+            "ephemeral probe staging is cleaned up immediately after probing"
+        );
     }
+    let sandbox = runtime.root().lookup_local::<SandboxContract>().unwrap();
+    let plan = sandbox
+        .confine(ProcessRequest {
+            stdio: rsi_sandbox::ProcessStdio::Pipes,
+            mode: SandboxMode::ReadOnly,
+            program: std::fs::canonicalize("/bin/sh").unwrap(),
+            arguments: vec!["-c".into(), "true".into()],
+            cwd: temporary.path().to_owned(),
+            workspace: temporary.path().to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&plan.program).unwrap(), b"probe");
     assert_eq!(std::fs::read(&victim).unwrap(), b"probe");
+    drop(plan);
+    drop(sandbox);
 
     assert!(fiber.dispose().await.is_clean());
 }
@@ -1496,4 +1515,55 @@ async fn isolated_plan_keeps_namespaces_resource_limits_mounts_and_literal_argum
     assert_eq!(plan.stamp.scratch, SandboxScratch::PrivateTmp);
     drop(plan);
     assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn activation_leaves_zero_staged_wrapper_files_until_first_confined_plan() {
+    let temporary = tempfile::tempdir().unwrap();
+    let scratch = temporary.path().join("lazy-scratch");
+    let bwrap = temporary.path().join("bwrap");
+    std::fs::write(&bwrap, b"probe").unwrap();
+    let probe = Arc::new(Probe {
+        replace_during_probe: Some(bwrap.clone()),
+        calls: Mutex::new(vec![]),
+    });
+    let runtime = Runtime::default();
+    let fiber = runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked(
+                "rsi.sandbox.local",
+                "lazy-stage-test",
+                UpdateMode::Replayable,
+                Arc::new(SandboxLocalFactory::with_probe(probe.clone())),
+            ),
+            json!({"temporary_root": scratch, "bubblewrap": [bwrap], "landlock": []}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(probe.calls.lock().unwrap().len(), 1);
+    assert!(
+        !scratch.exists(),
+        "activating an idle sandbox must leave zero staged wrapper files on disk"
+    );
+    let sandbox = runtime.root().lookup_local::<SandboxContract>().unwrap();
+    let plan = sandbox
+        .confine(ProcessRequest {
+            stdio: rsi_sandbox::ProcessStdio::Pipes,
+            mode: SandboxMode::ReadOnly,
+            program: std::fs::canonicalize("/bin/sh").unwrap(),
+            arguments: vec!["-c".into(), "true".into()],
+            cwd: temporary.path().to_owned(),
+            workspace: temporary.path().to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&plan.program).unwrap(), b"probe");
+    assert_eq!(
+        plan.program.parent().and_then(Path::parent),
+        Some(scratch.as_path())
+    );
+    drop(sandbox);
+    assert!(fiber.dispose().await.is_clean());
 }

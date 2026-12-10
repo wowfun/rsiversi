@@ -359,6 +359,7 @@ fn automatic_compaction_confirmation_belongs_to_one_naturally_settled_effect() {
                 ActiveEffect::Model {
                     purpose: ModelEventPurpose::Conversation,
                     started: true,
+                    started_fence: Some(Arc::new(AtomicBool::new(true))),
                 },
             );
             turn.tool_source = Some(Arc::new(tool_origin::tests::source(&[(
@@ -377,6 +378,7 @@ fn automatic_compaction_confirmation_belongs_to_one_naturally_settled_effect() {
                 ActiveEffect::Model {
                     purpose,
                     started: true,
+                    started_fence: Some(Arc::new(AtomicBool::new(true))),
                 },
             );
         }
@@ -1116,6 +1118,209 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
             .process_pending_bytes
             .fetch_sub(bytes, Ordering::AcqRel);
     }
+    assert!(kernel.shutdown(kernel.start_workers()).await.is_ok());
+}
+
+#[tokio::test]
+async fn live_model_publish_is_lock_free_survives_speculative_drop_and_stops_on_settlement_or_retire()
+{
+    use rsi_agent_session_protocol::{
+        AgentPresetId, FrozenAgentSettings, ModelAttemptLog, ModelAttemptPrefix, ModelEventPurpose,
+        StepId,
+    };
+    use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
+    let kernel = AgentKernel::recover(
+        Arc::new(rsi_agent_testkit::MemoryStore::new()),
+        Arc::new(ClaimFixture),
+    )
+    .await
+    .unwrap();
+    let header = SessionHeader::new_local(
+        SessionId::new("live-fence-session").unwrap(),
+        1,
+        "/workspace",
+        AgentPresetId::new("test").unwrap(),
+        FrozenAgentSettings::new(
+            "test",
+            "system",
+            rsi_ai_protocol::ModelRef::new("test", "test").unwrap(),
+            rsi_sandbox::SandboxMode::ReadOnly,
+            false,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let session_id = header.session_id().clone();
+    let turn_id = TurnId::new("turn-live").unwrap();
+    let effect_id = EffectId::new("effect-live").unwrap();
+    let step_id = StepId::new("step-1").unwrap();
+    let executor_id = "exec-live";
+    let registration_id = 1_u64;
+    let claim_id = 7_u64;
+    let pin = ClaimFixture
+        .pin(header.agent_preset_id(), None)
+        .await
+        .unwrap();
+    let header = Arc::new(header);
+    let claim = kernel.inner.claim_issuer.issue(
+        executor_id.into(),
+        claim_id,
+        session_id.clone(),
+        turn_id.clone(),
+        header.clone(),
+        1,
+        1,
+        1,
+    );
+    let claim_fence = Arc::new(AtomicBool::new(true));
+    let effect_fence = Arc::new(AtomicBool::new(true));
+    let mut turn = TurnControl::new(1, 1);
+    turn.current_step = Some(step_id);
+    turn.claim = Some(ClaimOwner {
+        background: std::sync::OnceLock::default(),
+        jobs: None,
+        executor: executor_id.into(),
+        registration: registration_id,
+        claim: claim_id,
+        live_seq: 1,
+        mutations: Arc::new(mutation::ClaimMutationGate::with_fence(claim_fence.clone())),
+        live_fence: claim_fence.clone(),
+        tree_lane: Arc::new(TreeClaimLane {
+            pool: Arc::new(Semaphore::new(1)),
+            permit: Mutex::new(None),
+        }),
+    });
+    turn.effects.insert(
+        effect_id.clone(),
+        ActiveEffect::Model {
+            purpose: ModelEventPurpose::Conversation,
+            started: true,
+            started_fence: Some(effect_fence),
+        },
+    );
+    {
+        let mut state = lock_state(&kernel.inner);
+        state.executors.insert(executor_id.into(), registration_id);
+        let mut session = SessionRuntime::new(
+            header.clone(),
+            header.fingerprint().unwrap(),
+            pin,
+            1,
+            false,
+        );
+        session.turns.insert(turn_id.clone(), turn);
+        state.sessions.insert(session_id.clone(), session);
+    }
+
+    let mut lease = model_live::open(
+        &kernel,
+        &claim,
+        effect_id.clone(),
+        ModelEventPurpose::Conversation,
+    )
+    .unwrap();
+    lease.started().unwrap();
+
+    // Holding the global KernelState lock while calling publish() proves publish() is lock-free.
+    let prefix = ModelAttemptPrefix::default();
+    {
+        let _state = lock_state(&kernel.inner);
+        lease.publish(prefix.clone()).unwrap();
+    }
+
+    // Speculative TurnControl clone settling the model and being dropped must NOT trip fences.
+    let settled = SessionFactBody::ModelAttemptSettled {
+        turn_id: turn_id.clone(),
+        effect_id: effect_id.clone(),
+        purpose: ModelEventPurpose::Conversation,
+        attempt: ModelAttemptLog::from_events(
+            [
+                LanguageEvent::ContentStarted {
+                    index: 0,
+                    content: ContentStart::Text,
+                },
+                LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Text("hi".into()),
+                },
+                LanguageEvent::ContentFinished { index: 0 },
+                LanguageEvent::Finished {
+                    reason: FinishReason::Stop,
+                    replay: None,
+                },
+            ]
+            .into_iter()
+            .map(|event| (0, event)),
+            true,
+        )
+        .unwrap(),
+    };
+    let mut speculative = {
+        let state = lock_state(&kernel.inner);
+        clone_turn_control(&state.sessions[&session_id].turns[&turn_id])
+    };
+    turn_state::apply_executor_body(&mut speculative, &settled, 2).unwrap();
+    drop(speculative);
+    lease.publish(prefix.clone()).unwrap();
+
+    // Authoritative installation of the settled turn immediately invalidates the started effect fence.
+    {
+        let mut state = lock_state(&kernel.inner);
+        let turn = state
+            .sessions
+            .get_mut(&session_id)
+            .unwrap()
+            .turns
+            .get_mut(&turn_id)
+            .unwrap();
+        let mut staged = clone_turn_control(turn);
+        turn_state::apply_executor_body(&mut staged, &settled, 2).unwrap();
+        install_staged_turn(turn, staged);
+    }
+    assert!(matches!(lease.publish(prefix.clone()), Err(TurnError::Invalid(_))));
+
+    // Retiring the claim also flips the claim fence immediately.
+    let mut lease2 = {
+        let mut state = lock_state(&kernel.inner);
+        let turn = state
+            .sessions
+            .get_mut(&session_id)
+            .unwrap()
+            .turns
+            .get_mut(&turn_id)
+            .unwrap();
+        turn.effects.insert(
+            effect_id.clone(),
+            ActiveEffect::Model {
+                purpose: ModelEventPurpose::Conversation,
+                started: true,
+                started_fence: Some(Arc::new(AtomicBool::new(true))),
+            },
+        );
+        drop(state);
+        drop(lease);
+        let mut l = model_live::open(
+            &kernel,
+            &claim,
+            effect_id.clone(),
+            ModelEventPurpose::Conversation,
+        )
+        .unwrap();
+        l.started().unwrap();
+        l
+    };
+    {
+        let mut state = lock_state(&kernel.inner);
+        let turn = state
+            .sessions
+            .get_mut(&session_id)
+            .unwrap()
+            .turns
+            .get_mut(&turn_id)
+            .unwrap();
+        turn_state::retire_claim(turn);
+    }
+    assert!(matches!(lease2.publish(prefix), Err(TurnError::StaleClaim)));
     assert!(kernel.shutdown(kernel.start_workers()).await.is_ok());
 }
 

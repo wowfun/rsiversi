@@ -144,7 +144,6 @@ struct Service {
     temporary_root: Arc<PathBuf>,
     generation: rsi_sandbox::SandboxGeneration,
     backend: Option<SelectedBackend>,
-    _staged: Option<Arc<tempfile::TempDir>>,
     workers: Arc<tokio::sync::Semaphore>,
 }
 
@@ -154,11 +153,45 @@ enum BackendKind {
     Landlock,
 }
 
+#[derive(Debug)]
+struct StagedWrapper {
+    _directory: tempfile::TempDir,
+    path: PathBuf,
+}
+
 #[derive(Clone, Debug)]
 struct SelectedBackend {
     kind: BackendKind,
-    path: PathBuf,
+    bytes: Arc<[u8]>,
     sha256: String,
+    temporary_root: PathBuf,
+    staged: Arc<std::sync::Mutex<Option<StagedWrapper>>>,
+}
+
+impl SelectedBackend {
+    fn new(kind: BackendKind, bytes: Arc<[u8]>, sha256: String, temporary_root: PathBuf) -> Self {
+        Self {
+            kind,
+            bytes,
+            sha256,
+            temporary_root,
+            staged: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    fn ensure_staged(&self) -> Result<PathBuf> {
+        let mut guard = self
+            .staged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(staged) = guard.as_ref() {
+            return Ok(staged.path.clone());
+        }
+        let staged = materialize_wrapper(&self.bytes, &self.temporary_root)?;
+        let path = staged.path.clone();
+        *guard = Some(staged);
+        Ok(path)
+    }
 }
 
 #[derive(Debug)]
@@ -273,6 +306,7 @@ impl Service {
                 "missing isolated supervisor".into(),
             ));
         }
+        let backend_path = backend.ensure_staged()?;
         let mut arguments: Vec<OsString> = vec![
             "--user".into(),
             "--wait".into(),
@@ -286,7 +320,7 @@ impl Service {
             "--property=TimeoutStopSec=10".into(),
             "--property=KillMode=control-group".into(),
             "--property=UMask=0077".into(),
-            backend.path.as_os_str().to_owned(),
+            backend_path.as_os_str().to_owned(),
             "--die-with-parent".into(),
             "--new-session".into(),
             "--unshare-all".into(),
@@ -383,9 +417,9 @@ impl Service {
         if source_reader && backend.kind != BackendKind::Bubblewrap {
             return Err(SandboxError::Unsupported(request.mode));
         }
+        let backend_path = backend.ensure_staged()?;
         if request.mode == SandboxMode::WorkspaceWrite
-            && backend
-                .path
+            && backend_path
                 .canonicalize()
                 .map_err(|_| SandboxError::Preparation)?
                 .starts_with(&workspace)
@@ -434,7 +468,7 @@ impl Service {
                 ]);
                 arguments.extend(["--chdir".into(), target_cwd, "--".into(), target_program]);
                 arguments.extend(request.arguments.into_iter().map(OsString::from));
-                (backend.path.clone(), arguments)
+                (backend_path, arguments)
             }
             BackendKind::Landlock => {
                 if request.stdio == rsi_sandbox::ProcessStdio::Pty {
@@ -451,7 +485,7 @@ impl Service {
                     target_program,
                 ];
                 arguments.extend(request.arguments.into_iter().map(OsString::from));
-                (backend.path.clone(), arguments)
+                (backend_path, arguments)
             }
         };
         let (wrapper, arguments, cwd) = if request.stdio == rsi_sandbox::ProcessStdio::Pty {
@@ -546,23 +580,27 @@ impl SandboxLocalFactory {
         arguments: &'static [&'static str],
         probe_budget: &mut ProbeBudget,
         temporary_root: &Path,
-    ) -> rsi_meta::Result<Option<(SelectedBackend, tempfile::TempDir)>> {
+    ) -> rsi_meta::Result<Option<SelectedBackend>> {
         if probe_budget.exhausted() {
             return Ok(None);
         }
-        let temporary_root = temporary_root.to_owned();
-        let staged =
-            tokio::task::spawn_blocking(move || stage_backend(kind, &path, &temporary_root))
+        let probe_root = temporary_root.to_owned();
+        let prepared =
+            tokio::task::spawn_blocking(move || prepare_probe_candidate(kind, &path, &probe_root))
                 .await
                 .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let Ok((backend, directory)) = staged else {
+        let Ok((backend, probe_dir, probe_path, created_root)) = prepared else {
             return Ok(None);
         };
-        if probe_budget
-            .available(self.probe.as_ref(), &backend.path, arguments)
-            .await
-        {
-            Ok(Some((backend, directory)))
+        let available = probe_budget
+            .available(self.probe.as_ref(), &probe_path, arguments)
+            .await;
+        drop(probe_dir);
+        if created_root {
+            let _ = std::fs::remove_dir(temporary_root);
+        }
+        if available {
+            Ok(Some(backend))
         } else {
             Ok(None)
         }
@@ -660,16 +698,11 @@ impl PluginFactory for SandboxLocalFactory {
                 "restricted sandbox backend is required but {reason}"
             )));
         }
-        let (backend, staged) = match selected {
-            Some((backend, staged)) => (Some(backend), Some(staged)),
-            None => (None, None),
-        };
         let sandbox: Arc<dyn Sandbox> = Arc::new(Service {
             #[cfg(windows)]
             temporary_root: Arc::new(temporary_root),
             generation: rsi_sandbox::SandboxGeneration::default(),
-            backend,
-            _staged: staged.map(Arc::new),
+            backend: selected,
             workers: Arc::new(tokio::sync::Semaphore::new(4)),
         });
         let supply = plan.context().provide_local::<SandboxContract>(sandbox)?;
@@ -888,23 +921,11 @@ fn validate_plan<T: AsRef<OsStr>>(
     Ok(())
 }
 
-fn stage_backend(
-    kind: BackendKind,
-    source: &Path,
-    temporary_root: &Path,
-) -> Result<(SelectedBackend, tempfile::TempDir)> {
-    use std::io::{ErrorKind, Read as _, Write as _};
-    std::fs::create_dir_all(temporary_root)
-        .map_err(|error| SandboxError::Probe(error.to_string()))?;
-    let directory = tempfile::Builder::new()
-        .prefix("rsi-sandbox-wrapper-")
-        .tempdir_in(temporary_root)
-        .map_err(|error| SandboxError::Probe(error.to_string()))?;
-    let staged = directory.path().join("wrapper");
+fn read_candidate_bytes(source: &Path) -> Result<(Arc<[u8]>, String)> {
+    use std::io::{ErrorKind, Read as _};
     let mut source = open_candidate(source)?;
-    let mut destination = create_staged_wrapper(&staged)?;
+    let mut bytes = Vec::new();
     let mut digest = Sha256::new();
-    let mut copied = 0;
     let mut buffer = [0; 8192];
     loop {
         let len = match source.read(&mut buffer) {
@@ -913,18 +934,31 @@ fn stage_backend(
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(SandboxError::Probe(error.to_string())),
         };
-        copied += len;
-        if copied > MAXIMUM_SANDBOX_WRAPPER_BYTES {
+        if bytes.len().saturating_add(len) > MAXIMUM_SANDBOX_WRAPPER_BYTES {
             return Err(SandboxError::Probe(format!(
                 "sandbox wrapper exceeds {MAXIMUM_SANDBOX_WRAPPER_BYTES} bytes"
             )));
         }
         let chunk = &buffer[..len];
-        destination
-            .write_all(chunk)
-            .map_err(|error| SandboxError::Probe(error.to_string()))?;
+        bytes.extend_from_slice(chunk);
         digest.update(chunk);
     }
+    Ok((Arc::from(bytes), hex::encode(digest.finalize())))
+}
+
+fn materialize_wrapper(bytes: &[u8], temporary_root: &Path) -> Result<StagedWrapper> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(temporary_root)
+        .map_err(|error| SandboxError::Probe(error.to_string()))?;
+    let directory = tempfile::Builder::new()
+        .prefix("rsi-sandbox-wrapper-")
+        .tempdir_in(temporary_root)
+        .map_err(|error| SandboxError::Probe(error.to_string()))?;
+    let staged = directory.path().join("wrapper");
+    let mut destination = create_staged_wrapper(&staged)?;
+    destination
+        .write_all(bytes)
+        .map_err(|error| SandboxError::Probe(error.to_string()))?;
     drop(destination);
     #[cfg(unix)]
     {
@@ -932,12 +966,22 @@ fn stage_backend(
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o500))
             .map_err(|error| SandboxError::Probe(error.to_string()))?;
     }
-    let backend = SelectedBackend {
-        kind,
+    Ok(StagedWrapper {
+        _directory: directory,
         path: staged,
-        sha256: hex::encode(digest.finalize()),
-    };
-    Ok((backend, directory))
+    })
+}
+
+fn prepare_probe_candidate(
+    kind: BackendKind,
+    source: &Path,
+    temporary_root: &Path,
+) -> Result<(SelectedBackend, tempfile::TempDir, PathBuf, bool)> {
+    let (bytes, sha256) = read_candidate_bytes(source)?;
+    let created_root = !temporary_root.exists();
+    let staged = materialize_wrapper(&bytes, temporary_root)?;
+    let backend = SelectedBackend::new(kind, bytes, sha256, temporary_root.to_owned());
+    Ok((backend, staged._directory, staged.path, created_root))
 }
 
 #[cfg(unix)]
@@ -1064,20 +1108,32 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn wrapper_staging_uses_selected_scratch_parent_and_cleans_up() {
+    fn wrapper_staging_is_lazy_uses_selected_scratch_parent_and_cleans_up() {
         let root = tempfile::tempdir().unwrap();
         let scratch = root.path().join("selected");
         let source = root.path().join("candidate");
         let contents = b"staging fixture".repeat(1800);
         std::fs::write(&source, &contents).unwrap();
-        let (backend, lease) = stage_backend(BackendKind::Landlock, &source, &scratch).unwrap();
-        assert_eq!(lease.path().parent(), Some(scratch.as_path()));
-        std::fs::write(source, b"replacement").unwrap();
-        assert_eq!(std::fs::read(&backend.path).unwrap(), contents);
+        let (backend, probe_dir, probe_path, created_root) =
+            prepare_probe_candidate(BackendKind::Landlock, &source, &scratch).unwrap();
+        assert_eq!(probe_dir.path().parent(), Some(scratch.as_path()));
+        assert_eq!(std::fs::read(&probe_path).unwrap(), contents);
+        drop(probe_dir);
+        if created_root {
+            let _ = std::fs::remove_dir(&scratch);
+        }
+        assert!(
+            !scratch.exists(),
+            "probe cleanup must leave zero files or empty scratch root on disk while idle"
+        );
+        std::fs::write(&source, b"replacement").unwrap();
+        let staged_path = backend.ensure_staged().unwrap();
+        let staged_dir = staged_path.parent().unwrap().to_owned();
+        assert_eq!(staged_dir.parent(), Some(scratch.as_path()));
+        assert_eq!(std::fs::read(&staged_path).unwrap(), contents);
         assert_eq!(backend.sha256, hex::encode(Sha256::digest(&contents)));
-        let staged = lease.path().to_owned();
-        drop(lease);
-        assert!(!staged.exists());
+        drop(backend);
+        assert!(!staged_dir.exists());
     }
 
     #[test]
@@ -1098,14 +1154,18 @@ mod tests {
         let workspace = root.path().canonicalize().unwrap();
         let source = workspace.join("source");
         std::fs::write(&source, b"launcher").unwrap();
-        let (backend, staged) =
-            stage_backend(BackendKind::Landlock, &source, &workspace.join(".tmp")).unwrap();
+        let (bytes, sha256) = read_candidate_bytes(&source).unwrap();
+        let backend = SelectedBackend::new(
+            BackendKind::Landlock,
+            bytes,
+            sha256,
+            workspace.join(".tmp"),
+        );
         let service = Service {
             #[cfg(windows)]
             temporary_root: Arc::new(workspace.join(".tmp")),
             generation: rsi_sandbox::SandboxGeneration::default(),
             backend: Some(backend),
-            _staged: Some(Arc::new(staged)),
             workers: Arc::new(tokio::sync::Semaphore::new(4)),
         };
         let request = ProcessRequest {
@@ -1130,7 +1190,6 @@ mod tests {
             temporary_root: Arc::new(std::env::temp_dir()),
             generation: rsi_sandbox::SandboxGeneration::default(),
             backend: None,
-            _staged: None,
             workers: Arc::new(tokio::sync::Semaphore::new(4)),
         };
         for mode in [
@@ -1239,14 +1298,20 @@ mod worker_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn cancelled_waiters_retain_worker_capacity_and_staged_backend_until_completion() {
-        let staged = Arc::new(tempfile::tempdir().unwrap());
-        let path = staged.path().to_owned();
+        let scratch = tempfile::tempdir().unwrap();
+        let backend = SelectedBackend::new(
+            BackendKind::Landlock,
+            Arc::from(b"worker-test".as_slice()),
+            hex::encode(Sha256::digest(b"worker-test")),
+            scratch.path().to_owned(),
+        );
+        let staged_wrapper = backend.ensure_staged().unwrap();
+        let path = staged_wrapper.parent().unwrap().to_owned();
         let service = Service {
             #[cfg(windows)]
             temporary_root: Arc::new(std::env::temp_dir()),
             generation: rsi_sandbox::SandboxGeneration::default(),
-            backend: None,
-            _staged: Some(staged),
+            backend: Some(backend),
             workers: Arc::new(tokio::sync::Semaphore::new(4)),
         };
         let runtime_thread = std::thread::current().id();

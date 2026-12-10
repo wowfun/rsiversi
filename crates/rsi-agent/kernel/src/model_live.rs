@@ -42,6 +42,7 @@ struct Lease {
     revision: u64,
     events: u64,
     began: Option<u64>,
+    fences: Option<(Arc<AtomicBool>, Arc<AtomicBool>)>,
     elapsed: u64,
     committed: bool,
 }
@@ -72,19 +73,39 @@ impl Lease {
             })));
         Ok(())
     }
-    fn validate_started(&self) -> TurnResult<()> {
+    fn bind_started_fences(&self) -> TurnResult<(Arc<AtomicBool>, Arc<AtomicBool>)> {
         let state = lock_state(&self.kernel.inner);
         let turn = self.kernel.validate_claim(&state, &self.claim)?;
+        let claim_fence = turn
+            .claim
+            .as_ref()
+            .ok_or(TurnError::StaleClaim)?
+            .live_fence
+            .clone();
         match turn.effects.get(&self.effect_id) {
             Some(ActiveEffect::Model {
                 started: true,
                 purpose,
-                ..
-            }) if purpose == &self.purpose => Ok(()),
+                started_fence: Some(effect_fence),
+            }) if purpose == &self.purpose => Ok((claim_fence, effect_fence.clone())),
             _ => Err(TurnError::Invalid(
                 "live model attempt requires its exact started effect".into(),
             )),
         }
+    }
+    fn validate_started_lock_free(&self) -> TurnResult<()> {
+        let Some((claim_fence, effect_fence)) = &self.fences else {
+            return Err(TurnError::Invalid("model clock has not started".into()));
+        };
+        if !claim_fence.load(Ordering::Acquire) {
+            return Err(TurnError::StaleClaim);
+        }
+        if !effect_fence.load(Ordering::Acquire) {
+            return Err(TurnError::Invalid(
+                "live model attempt requires its exact started effect".into(),
+            ));
+        }
+        Ok(())
     }
 }
 impl ModelAttemptLease for Lease {
@@ -92,7 +113,7 @@ impl ModelAttemptLease for Lease {
         if self.began.is_some() {
             return Err(TurnError::Invalid("model clock already started".into()));
         }
-        self.validate_started()?;
+        self.fences = Some(self.bind_started_fences()?);
         self.began = Some(self.kernel.inner.clock.now_ms());
         Ok(())
     }
@@ -108,7 +129,7 @@ impl ModelAttemptLease for Lease {
         if self.began.is_none() {
             return Err(TurnError::Invalid("model clock has not started".into()));
         }
-        self.validate_started()?;
+        self.validate_started_lock_free()?;
         if prefix.event_count() < self.events || self.committed {
             return Err(TurnError::Invalid(
                 "live prefix revision moved backwards or followed commit".into(),
@@ -179,6 +200,7 @@ pub(super) fn open(
         revision: 0,
         events: 0,
         began: None,
+        fences: None,
         elapsed: 0,
         committed: false,
     };

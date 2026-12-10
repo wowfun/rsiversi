@@ -1708,6 +1708,27 @@ impl<'de> Deserialize<'de> for SessionProtectionScope {
     }
 }
 
+#[derive(Debug, Default)]
+struct CachedFingerprint(std::sync::OnceLock<String>);
+
+impl Clone for CachedFingerprint {
+    fn clone(&self) -> Self {
+        let next = std::sync::OnceLock::new();
+        if let Some(value) = self.0.get() {
+            let _ = next.set(value.clone());
+        }
+        Self(next)
+    }
+}
+
+impl PartialEq for CachedFingerprint {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CachedFingerprint {}
+
 /// Immutable durable session header written with the first durable admission.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1733,6 +1754,9 @@ pub struct SessionHeader {
     #[serde(skip_serializing_if = "Option::is_none")]
     spawn_role: Option<SpawnRoleRecord>,
     initial_output: Option<InitialOutputContract>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    cached_fingerprint: CachedFingerprint,
 }
 
 #[allow(clippy::ref_option)]
@@ -1840,6 +1864,7 @@ impl<'de> Deserialize<'de> for SessionHeader {
                 .map(serde_json::from_value)
                 .transpose()
                 .map_err(serde::de::Error::custom)?,
+            cached_fingerprint: CachedFingerprint::default(),
         };
         header
             .validate()
@@ -1869,6 +1894,7 @@ impl SessionHeader {
             ));
         }
         self.protection = Some(scope);
+        self.cached_fingerprint = CachedFingerprint::default();
         self.validate()?;
         Ok(self)
     }
@@ -1922,6 +1948,7 @@ impl SessionHeader {
             delegation_policy: None,
             spawn_role: None,
             initial_output: None,
+            cached_fingerprint: CachedFingerprint::default(),
         };
         header.validate()?;
         Ok(header)
@@ -2081,6 +2108,7 @@ impl SessionHeader {
     pub fn with_agent_preset_id(mut self, agent_preset_id: AgentPresetId) -> Result<Self> {
         let grows = agent_preset_id.as_str().len() > self.agent_preset_id.as_str().len();
         self.agent_preset_id = agent_preset_id;
+        self.cached_fingerprint = CachedFingerprint::default();
         if grows {
             self.validate_encoded_size()?;
         }
@@ -2101,6 +2129,7 @@ impl SessionHeader {
         self.settings = self
             .settings
             .with_execution_policy(sandbox, require_approval)?;
+        self.cached_fingerprint = CachedFingerprint::default();
         self.validate()?;
         Ok(self)
     }
@@ -2119,6 +2148,7 @@ impl SessionHeader {
             turn_id: history.point.turn_id().clone(),
         });
         self.fork_origin = Some(SessionOrigin::Agent { origin });
+        self.cached_fingerprint = CachedFingerprint::default();
         self.validate()?;
         Ok(self)
     }
@@ -2156,6 +2186,7 @@ impl SessionHeader {
             child.creation_cwd = Some(self.creation_coordinates().clone());
         }
         child.protection.clone_from(&self.protection);
+        child.cached_fingerprint = CachedFingerprint::default();
         child.validate()?;
         Ok(child)
     }
@@ -2222,6 +2253,7 @@ impl SessionHeader {
                 )?);
             }
         }
+        child.cached_fingerprint = CachedFingerprint::default();
         child.validate()?;
         Ok(child)
     }
@@ -2233,6 +2265,7 @@ impl SessionHeader {
     /// Records a validated definition after installing its effective policy.
     pub fn with_spawn_role(mut self, role: Option<SpawnRoleRecord>) -> Result<Self> {
         self.spawn_role = role;
+        self.cached_fingerprint = CachedFingerprint::default();
         self.validate()?;
         Ok(self)
     }
@@ -2244,6 +2277,7 @@ impl SessionHeader {
     /// Binds an already validated contract to the initial spawn input.
     pub fn with_initial_output(mut self, output: Option<InitialOutputContract>) -> Result<Self> {
         self.initial_output = output;
+        self.cached_fingerprint = CachedFingerprint::default();
         self.validate()?;
         Ok(self)
     }
@@ -2255,6 +2289,7 @@ impl SessionHeader {
     /// Binds a validated restriction before the child Header is first admitted.
     pub fn with_delegation_policy(mut self, policy: Option<DelegationPolicy>) -> Result<Self> {
         self.delegation_policy = policy;
+        self.cached_fingerprint = CachedFingerprint::default();
         self.validate()?;
         Ok(self)
     }
@@ -2262,6 +2297,7 @@ impl SessionHeader {
     /// Replaces the default activation owner before a child Header becomes durable.
     pub fn with_execution_owner(mut self, owner: ExecutionOwner) -> Result<Self> {
         self.execution_owner = Some(owner);
+        self.cached_fingerprint = CachedFingerprint::default();
         self.validate()?;
         Ok(self)
     }
@@ -2324,15 +2360,21 @@ impl SessionHeader {
         )?;
         header.fork_origin = Some(SessionOrigin::Independent { history });
         header.protection.clone_from(&self.protection);
+        header.cached_fingerprint = CachedFingerprint::default();
         header.validate()?;
         Ok(header)
     }
 
     /// Returns lowercase SHA-256 of the exact canonical immutable header.
     pub fn fingerprint(&self) -> Result<String> {
+        if let Some(cached) = self.cached_fingerprint.0.get() {
+            return Ok(cached.clone());
+        }
         let bytes =
             serde_json::to_vec(self).map_err(|error| SessionError::Encoding(error.to_string()))?;
-        Ok(hex::encode(Sha256::digest(bytes)))
+        let digest = hex::encode(Sha256::digest(bytes));
+        let _ = self.cached_fingerprint.0.set(digest.clone());
+        Ok(digest)
     }
 }
 
@@ -3605,5 +3647,55 @@ impl ToolOrigin {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod fingerprint_cache_tests {
+    use super::*;
+
+    #[test]
+    fn header_fingerprint_caches_across_clones_and_invalidates_on_builders() {
+        let model = ModelRef::new("provider", "model").unwrap();
+        let settings = FrozenAgentSettings::new(
+            "settings-cache",
+            "be concise",
+            model,
+            SandboxMode::ReadOnly,
+            false,
+        )
+        .unwrap();
+        let header = SessionHeader::new_local(
+            SessionId::new("sess-cache-test").unwrap(),
+            1_700_000_000_000,
+            "/workspace",
+            AgentPresetId::new("default").unwrap(),
+            settings,
+        )
+        .unwrap();
+        let expected = hex::encode(Sha256::digest(serde_json::to_vec(&header).unwrap()));
+        assert_eq!(header.fingerprint().unwrap(), expected);
+        assert!(header.cached_fingerprint.0.get().is_some());
+
+        let cloned = header.clone();
+        assert_eq!(cloned, header);
+        assert_eq!(cloned.cached_fingerprint.0.get(), Some(&expected));
+        assert_eq!(cloned.fingerprint().unwrap(), expected);
+
+        let rebound = header
+            .clone()
+            .with_agent_preset_id(AgentPresetId::new("custom-preset").unwrap())
+            .unwrap();
+        assert!(rebound.cached_fingerprint.0.get().is_none());
+        let rebound_expected = hex::encode(Sha256::digest(serde_json::to_vec(&rebound).unwrap()));
+        assert_ne!(rebound_expected, expected);
+        assert_eq!(rebound.fingerprint().unwrap(), rebound_expected);
+
+        let strict = rebound
+            .with_execution_policy(SandboxMode::WorkspaceWrite, true)
+            .unwrap();
+        assert!(strict.cached_fingerprint.0.get().is_none());
+        let strict_expected = hex::encode(Sha256::digest(serde_json::to_vec(&strict).unwrap()));
+        assert_eq!(strict.fingerprint().unwrap(), strict_expected);
     }
 }

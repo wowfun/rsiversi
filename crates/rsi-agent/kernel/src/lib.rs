@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -749,6 +749,26 @@ struct TurnControl {
     claim: Option<ClaimOwner>,
     prepared_lane: Option<Arc<TreeClaimLane>>,
     effects: BTreeMap<EffectId, ActiveEffect>,
+    authoritative: bool,
+}
+
+impl Drop for TurnControl {
+    fn drop(&mut self) {
+        if self.authoritative {
+            if let Some(owner) = &self.claim {
+                owner.live_fence.store(false, Ordering::Release);
+            }
+            for effect in self.effects.values() {
+                if let ActiveEffect::Model {
+                    started_fence: Some(fence),
+                    ..
+                } = effect
+                {
+                    fence.store(false, Ordering::Release);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -771,6 +791,7 @@ struct ClaimOwner {
     claim: u64,
     live_seq: u64,
     mutations: Arc<mutation::ClaimMutationGate>,
+    live_fence: Arc<AtomicBool>,
     tree_lane: Arc<TreeClaimLane>,
 }
 
@@ -798,6 +819,7 @@ enum ActiveEffect {
     Model {
         purpose: rsi_agent_session_protocol::ModelEventPurpose,
         started: bool,
+        started_fence: Option<Arc<AtomicBool>>,
     },
     Image {
         started: bool,
@@ -864,6 +886,7 @@ impl TurnControl {
             claim: None,
             prepared_lane: None,
             effects: BTreeMap::new(),
+            authoritative: true,
         }
     }
 }
@@ -1051,7 +1074,8 @@ use recovery::{
 };
 use turn_state::{
     apply_executor_body, apply_recovered_fact, bounded_diagnostic, canonicalize_terminal,
-    clone_turn_control, deregister_executor, enqueue, kernel_turn_error, lock_state, next_fact,
+    clone_turn_control, deregister_executor, enqueue, install_staged_turn, kernel_turn_error,
+    lock_state, next_fact,
     publish_live_watermarks, push_pending, reserve_atomic_capacity, submission_conflict,
     turn_composition_error, turn_kernel_error, turn_not_found, turn_store_error,
 };
